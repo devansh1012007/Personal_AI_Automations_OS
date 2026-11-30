@@ -22,13 +22,8 @@ the CLI and API are both thin edges over the same `Runtime` object
 | `paa memory <subcommand>` | `cli/main.py:809` | Facts/search/signals/drain/world-model reads over the memory subsystem |
 | `paa chat` | `src/paa/cli/chat.py:211` | The chat surface — Textual TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:137` | Stdio MCP server exposing memory + chat as tools (SPEC 2 W4) |
-<<<<<<< HEAD
-| `paa tui` | `cli/main.py:539` | Interactive dashboard |
+| `paa tui` | `cli/main.py:636` | Interactive dashboard |
 | `Runtime.build()` | `src/paa/runtime.py:583` | Programmatic composition root (used by all edges) |
-=======
-| `paa tui` | `cli/main.py:540` | Interactive dashboard |
-| `Runtime.build()` | `src/paa/runtime.py:464` | Programmatic composition root (used by all edges) |
->>>>>>> origin/feat/themes
 
 ## Backend module responsibilities
 

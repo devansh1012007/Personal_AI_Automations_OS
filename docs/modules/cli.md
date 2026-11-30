@@ -31,12 +31,8 @@ never overstates backends or isolation (`cli/main.py:13`).
 | `doctor` | 256 | Report live backends + sandbox isolation level, plus chat model resolution, MCP token env and TUI-extra rows (SPEC 2 §3.1 C4.6) |
 | `serve` | 422 | Build Runtime + Daemon + FastAPI app; uvicorn on `api_host:api_port` |
 | `mode` | 469 | Show `PAA_POLICY__MODE=<value>` to set |
-<<<<<<< HEAD
-| `tui` | 485 | Run `run_tui()` |
-| `init` | 1351 | The onboarding wizard: the doctor's own checklist, written to `.env` with the why beside each key (W9 C9.6) |
-=======
 | `tui` | 636 | Resolve `--theme <name>` (W9B-4) then run `run_tui(theme=…)`: the dashboard's every render reads the selected palette |
->>>>>>> origin/feat/themes
+| `init` | 1363 | The onboarding wizard: the doctor's own checklist, written to `.env` with the why beside each key (W9 C9.6) |
 
 Sub-apps registered on the root app (same one-shot `Runtime` discipline unless
 the command is inherently long-running):

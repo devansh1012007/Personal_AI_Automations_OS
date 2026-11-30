@@ -110,15 +110,9 @@ flowchart TD
 ### Chain A: Task submission and execution (the main path)
 
 ```
-<<<<<<< HEAD
-CLI `paa submit` (cli/main.py:134)
+CLI `paa submit` (cli/main.py:135)
   → Runtime.submit() (runtime.py:267)
     → ChiefOrchestrator.submit() (src/paa/agents/orchestrator.py:309)
-=======
-CLI `paa submit` (cli/main.py:135)
-  → Runtime.submit() (runtime.py:245)
-    → ChiefOrchestrator.submit() (src/paa/agents/orchestrator.py:299)
->>>>>>> origin/feat/themes
       → LedgerStore.append(TASK_REQUESTED) (ledger/store.py:116)
       → LedgerStore.append(TASK_QUEUED)
       → queue.enqueue(StreamName.ORCHESTRATOR_CORE) (src/paa/agents/orchestrator.py:377)
