@@ -394,7 +394,7 @@ class Tracer:
             )
             return None
 
-        class _BridgeIdGenerator(IdGenerator):
+        class _BridgeIdGenerator(IdGenerator):  # type: ignore[misc]  # absent without paa[otel] the base is Any and strict mypy refuses the subclass; the class is only DEFINED inside the try that proved the import
             """Serves the paa span's own ids during a bridged handoff.
 
             ``start_span`` offers no way to set a span's own ids — they
