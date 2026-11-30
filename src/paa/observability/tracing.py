@@ -9,10 +9,13 @@ still genuinely useful — a span tree answers "where did those 40 seconds go?"
 without any collector at all.
 
 **Bridged** (``otlp_endpoint`` set *and* opentelemetry importable). The same
-spans are additionally handed to an OTLP exporter. ``opentelemetry`` is an
-optional extra (``pip install "paa[otel]"``) and is imported lazily, inside a
-function, so the package remains importable on a machine that has never seen
-it.
+spans are additionally handed to an OTLP exporter — **with their identity
+intact**: trace id, span id, parent span id and wall-clock timing all cross
+the bridge, so the tree a collector reconstructs is the tree the ring holds,
+and a run row's ``trace_id`` joins on the wire exactly as it does in
+process. ``opentelemetry`` is an optional extra (``pip install "paa[otel]"``)
+and is imported lazily, inside a function, so the package remains importable
+on a machine that has never seen it.
 
 The governing rule in this module: **a tracing failure must never break the
 operation being traced.** Telemetry is a diagnostic aid; an exporter that
@@ -60,6 +63,14 @@ _MAX_RETAINED_SPANS: Final[int] = 2048
 #: attribute because parenting must follow the *call* structure, and two
 #: concurrent tasks sharing one Tracer must not adopt each other's spans.
 _CURRENT_SPAN: ContextVar[Span | None] = ContextVar("paa_current_span", default=None)
+
+#: The ids of the paa span currently being handed to OTLP, set by the bridge
+#: around each handoff. A ContextVar for the same reason ``_CURRENT_SPAN`` is:
+#: the handoff runs inside the traced operation's own context, and two
+#: concurrent operations must not hand each other's ids to the wire.
+_BRIDGE_IDS: ContextVar[tuple[int, int] | None] = ContextVar(
+    "paa_otel_bridge_ids", default=None
+)
 
 
 def current_span() -> Span | None:
@@ -339,6 +350,19 @@ class Tracer:
 
         ``_otel_attempted`` matters: without it, a machine lacking the extra
         would retry a failing import on every single span.
+
+        The bridge is **identity-preserving**, and that is not a nicety —
+        it is the join. A run row keys on ``trace_id`` and the ledger
+        lineage keys on ``correlation_id``; an OTel span arrived at a
+        collector under a fresh OTel trace id and no parent would
+        describe *some* work, but not the work the ring recorded, and
+        the correspondence the subsystem claims would hold in process
+        and fail on the wire. So the handoff carries the paa span's
+        trace id (a UUID is 128 bits — exactly an OTel trace id), its
+        span id (64 bits, exactly an OTel span id), its parent link, and
+        its wall-clock timing, anchored at export time and offset by the
+        span's monotonic duration (the ring times with
+        ``perf_counter_ns``, which has no epoch meaning).
         """
         if self._otel_bridge is not None or self._otel_attempted:
             return self._otel_bridge
@@ -348,6 +372,7 @@ class Tracer:
             return None
 
         try:
+            from opentelemetry import context as otel_context
             from opentelemetry import trace as otel_trace
             from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
                 OTLPSpanExporter,
@@ -355,6 +380,11 @@ class Tracer:
             from opentelemetry.sdk.resources import Resource
             from opentelemetry.sdk.trace import TracerProvider
             from opentelemetry.sdk.trace.export import BatchSpanProcessor
+            from opentelemetry.sdk.trace.id_generator import (
+                IdGenerator,
+                RandomIdGenerator,
+            )
+            from opentelemetry.sdk.trace.sampling import ALWAYS_ON
         except ImportError:
             log.warning(
                 "tracing.otel_unavailable",
@@ -364,9 +394,44 @@ class Tracer:
             )
             return None
 
+        class _BridgeIdGenerator(IdGenerator):
+            """Serves the paa span's own ids during a bridged handoff.
+
+            ``start_span`` offers no way to set a span's own ids — they
+            come from the provider's id generator — so the bridge sets
+            them in a ContextVar immediately before each handoff and this
+            generator hands them back. Without it, every bridged span
+            would arrive under a fresh OTel trace id and the one join the
+            run row makes (``trace_id``) would match nothing on the wire.
+            A span started outside a handoff (nothing in this module does
+            that) falls back to random ids.
+            """
+
+            def __init__(self) -> None:
+                super().__init__()
+                self._fallback = RandomIdGenerator()
+
+            def generate_span_id(self) -> int:
+                ids = _BRIDGE_IDS.get()
+                return ids[1] if ids is not None else self._fallback.generate_span_id()
+
+            def generate_trace_id(self) -> int:
+                ids = _BRIDGE_IDS.get()
+                return ids[0] if ids is not None else self._fallback.generate_trace_id()
+
+            def is_trace_id_random(self) -> bool:
+                # A bridged trace id is the paa span's own, not a fresh
+                # random one — which is the whole point of the bridge.
+                return False
+
         try:
             provider = TracerProvider(
-                resource=Resource.create({"service.name": self._service_name})
+                resource=Resource.create({"service.name": self._service_name}),
+                id_generator=_BridgeIdGenerator(),
+                # The ring already decided to record these spans; a sampler
+                # dropping one would make the wire disagree with the ring
+                # about what happened.
+                sampler=ALWAYS_ON,
             )
             provider.add_span_processor(
                 BatchSpanProcessor(OTLPSpanExporter(endpoint=self._otlp_endpoint))
@@ -376,14 +441,61 @@ class Tracer:
             log.warning("tracing.otel_setup_failed", error=str(exc))
             return None
 
-        def bridge(span: Span) -> None:  # pragma: no cover - requires the extra
-            with otel_tracer.start_as_current_span(span.name) as otel_span:
-                for key, value in span.attributes.items():
-                    otel_span.set_attribute(key, value)
-                if span.status == SpanStatus.ERROR:
-                    otel_span.set_status(
-                        otel_trace.Status(otel_trace.StatusCode.ERROR, span.error or "")
-                    )
+        def bridge(span: Span) -> None:
+            # The timing anchor: the ring times spans monotonically
+            # (perf_counter_ns, no epoch meaning), the wire wants epoch
+            # nanoseconds. The bridge runs inside ``_finish``, immediately
+            # after ``end_ns`` is set, so "now" is the span's end to within
+            # the export call's own microseconds, and the start follows
+            # from the exact monotonic duration.
+            end_wall_ns = time.time_ns()
+            duration_ns = (span.end_ns - span.start_ns) if span.end_ns is not None else 0
+            start_wall_ns = end_wall_ns - duration_ns
+            trace_int = uuid.UUID(span.trace_id).int
+
+            parent: otel_trace.SpanContext | None = None
+            if span.parent_span_id is not None:
+                parent = otel_trace.SpanContext(
+                    trace_id=trace_int,
+                    span_id=int(span.parent_span_id, 16),
+                    is_remote=False,
+                    trace_flags=otel_trace.TraceFlags(otel_trace.TraceFlags.SAMPLED),
+                )
+
+            # An empty Context, never the ambient one: the bridge runs
+            # inside the traced operation, and an ambient OTel span (none
+            # exists today, but the bridge must not depend on that) would
+            # otherwise adopt it as a parent and splice this span into a
+            # trace it never belonged to.
+            context = otel_context.Context()
+            if parent is not None:
+                context = otel_trace.set_span_in_context(
+                    otel_trace.NonRecordingSpan(parent), context=context
+                )
+
+            token = _BRIDGE_IDS.set((trace_int, int(span.span_id, 16)))
+            try:
+                otel_span = otel_tracer.start_span(
+                    span.name, context=context, start_time=start_wall_ns
+                )
+                try:
+                    for key, value in span.attributes.items():
+                        otel_span.set_attribute(key, value)
+                    for event in span.events:
+                        otel_span.add_event(
+                            str(event["name"]),
+                            attributes=event.get("attributes") or None,
+                            timestamp=start_wall_ns
+                            + (int(event["timestamp_ns"]) - span.start_ns),
+                        )
+                    if span.status == SpanStatus.ERROR:
+                        otel_span.set_status(
+                            otel_trace.Status(otel_trace.StatusCode.ERROR, span.error or "")
+                        )
+                finally:
+                    otel_span.end(end_time=end_wall_ns)
+            finally:
+                _BRIDGE_IDS.reset(token)
 
         self._otel_bridge = bridge
         log.info("tracing.otel_bridged", endpoint=self._otlp_endpoint)
