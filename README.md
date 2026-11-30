@@ -47,6 +47,7 @@ uv pip install -e ".[dev]"
 Run it from the CLI (for example, with a local model via Ollama, or `echo` when offline):
 
 ```bash
+paa init                         # the onboarding wizard: the doctor's checklist, written to .env
 paa doctor                       # inspect configured backends, sandbox, and the chat/MCP posture
 paa submit "summarise my notes"  # submit a task
 paa ledger <correlation-id>      # inspect the event chain and causal history

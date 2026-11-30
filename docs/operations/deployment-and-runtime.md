@@ -4,7 +4,7 @@ PAA has two deployment topologies documented and implemented:
 
 1. **Laptop/default** — SQLite WAL + embedded fallbacks (Qdrant embedded,
    Kuzu/SQLite CTE, SQLite queue, local CAS). Idles at ~0MB RAM. No Docker
-   required (`README.md:81`).
+   required (`README.md:82`).
 2. **Docker/server** — Postgres + Qdrant + Redis + S3 via compose; only the
    ingestion API on `127.0.0.1:8787` publishes a port (`docs/deployment/docker.md`,
    `AGENTS.md:132`).
