@@ -6,7 +6,7 @@
 - **Path:** `src/paa/effects/`
 - **Main responsibility:** The smallest honest slice of README's Temporal composability rule: every journalled side effect is a *record* in the ledger (an `EffectSpec` riding the `PIPELINE_CALL_COMPLETED` row that performed it), the registry is a **reader** that derives a scope's effects and the already-compensated set from those rows, and `paa rollback` settles a scope's uncompensated effects as **new, separately authorized, journalled actions** — never an undo, never history editing.
 - **Architectural layer:** Core / ledger reader (no store of its own)
-- **Entrypoints:** `EffectSpec.for_call()` (`effects/spec.py:313`); `capture_prior()` (`effects/files.py:96`); `EffectRegistry.effects_for_scope()` / `compensated_effect_ids()` (`effects/registry.py:141`, `effects/registry.py:170`); `rollback_scope()` (`effects/rollback.py:155`); the CLI door `paa rollback <scope>` (`cli/main.py:266`)
+- **Entrypoints:** `EffectSpec.for_call()` (`effects/spec.py:313`); `capture_prior()` (`effects/files.py:96`); `EffectRegistry.effects_for_scope()` / `compensated_effect_ids()` (`effects/registry.py:141`, `effects/registry.py:170`); `rollback_scope()` (`effects/rollback.py:155`); the CLI door `paa rollback <scope>` (`cli/main.py:267`)
 - **Public interfaces:** `EffectKind`, `CompensationAction`, `CompensationSpec`, `OwnerRef`, `EffectSpec`, `effect_id_for` (`spec.py`); `CompensationOutcome`, `capture_prior`, `apply_compensation` (`files.py`); `EffectRegistry`, `EffectRegistryError`, `ScopeEffect`, `EFFECT_BEARING_EVENT_TYPES` (`registry.py`); `EffectOutcome`, `RollbackRefused`, `RollbackReport`, `rollback_scope`, the four `STATUS_*` words (`rollback.py`)
 - **Other modules that depend on it:** `pipelines/journal.py` (the one writing door, at module scope — the spec imports nothing beyond the stdlib, so no cycle) and `cli/main.py` (the verb, imported inside the command). Nothing else writes or reads effects: the package is deliberately at the edge of the ledger, not woven through it.
 
@@ -44,7 +44,7 @@ Two halves, both deterministic. `capture_prior` (`effects/files.py:96`) is the c
 
 ## The CLI door
 
-`paa rollback <scope> [--workspace DIR] [--json]` (`cli/main.py:266`) maps the report to the operator's shell: exit **0** when this run compensated at least one effect (irreversible effects may be reported alongside), **1** for nothing to roll back (unknown scope, no effects, nothing compensable, all already settled, or every attempt failed), **2** for usage — a scope that is not an id (checked before the runtime is built) or compensable file effects without `--workspace`, the named refusal. `--json` prints the report verbatim; the human table colour-codes the four statuses and names each effect's owner call.
+`paa rollback <scope> [--workspace DIR] [--json]` (`cli/main.py:267`) maps the report to the operator's shell: exit **0** when this run compensated at least one effect (irreversible effects may be reported alongside), **1** for nothing to roll back (unknown scope, no effects, nothing compensable, all already settled, or every attempt failed), **2** for usage — a scope that is not an id (checked before the runtime is built) or compensable file effects without `--workspace`, the named refusal. `--json` prints the report verbatim; the human table colour-codes the four statuses and names each effect's owner call.
 
 ## Inputs and outputs
 

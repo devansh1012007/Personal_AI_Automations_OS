@@ -6,7 +6,7 @@
 - **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:747`
 - **Main responsibility:** loop management as a TUI surface — the registry panel (trust, tier, version, evidence badge), install/activate/fork, and the six-check conformance run. A view plus a thin dispatcher: no new authority, no new gate, nothing model-decided.
 - **Architectural layer:** Presentation, on the C4.4 chat kit's thin-boundary rule (the operator dashboard stays Rich; the console is a screen of the chat app, not a sibling product)
-- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:321`), the Ctrl+B binding (`src/paa/tui/chat/app.py:256`), and `paa chat --console` (`src/paa/cli/chat.py:190`)
+- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:321`), the Ctrl+B binding (`src/paa/tui/chat/app.py:256`), and `paa chat --console` (`src/paa/cli/chat.py:241`)
 - **Public interfaces:** `ConsoleService`, `SkillPanelRow`, `PipelineForkRow`, `render_fork_overlay` (`src/paa/tui/chat/console.py`)
 - **Other modules that depend on it:** none — it is a leaf view; the chat app constructs it lazily, so a session that never opens the console pays nothing for it.
 
@@ -50,7 +50,7 @@ The one-line status area names outcomes with glyphs (✓/✗), never colour alon
 
 ### The doors
 
-Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:256`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:375`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:204`).
+Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:256`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:375`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:262`).
 
 ## Inputs and outputs
 

@@ -54,7 +54,7 @@ facade moves rather than pinned to yesterday's range.
    through the closed contract and drive the entrypoint against the result
    shape the host reads.
 3. **Install** — the door that makes the pipeline runnable:
-   `paa pipeline install <dir> --allow-unverified` (`cli/main.py:914`)
+   `paa pipeline install <dir> --allow-unverified` (`cli/main.py:926`)
    drives the five gates, the six-check conformance standard and the
    capability review, and stages the bytes under
    `PAA_HOME/pipelines/installed/<name>/<version>/` where the registry row

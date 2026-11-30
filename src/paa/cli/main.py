@@ -33,6 +33,7 @@ from paa.cli.acp import app as acp_app
 from paa.cli.attest import attest_app
 from paa.cli.attest import verify as verify_command
 from paa.cli.chat import app as chat_app
+from paa.cli.chat import resolve_theme_option
 from paa.cli.coder import register_agent
 from paa.cli.eval import eval_app
 from paa.cli.improve import improve as improve_command
@@ -632,11 +633,22 @@ def mode(
 
 
 @app.command()
-def tui() -> None:
+def tui(
+    theme: str | None = typer.Option(
+        None,
+        "--theme",
+        help="Palette the dashboard renders through — a builtin (default, "
+        "high-contrast, light) or a PAA_HOME/themes/<name>.toml override.",
+    ),
+) -> None:
     """Run the interactive dashboard until you quit."""
     from paa.tui.runner import run_tui
 
-    asyncio.run(run_tui())
+    # The theme resolves before run_tui builds the runtime: a bad name is a
+    # named refusal (exit 1, the selectable list) that costs a lookup, not a
+    # boot — the shared --theme door helper owns the rule for both surfaces.
+    selected = resolve_theme_option(theme)
+    asyncio.run(run_tui(theme=selected))
 
 
 def correlation_id_uuid(value: str) -> uuid.UUID:
