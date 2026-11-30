@@ -7,3 +7,6 @@ __pycache__/
 *.egg-info/
 .hypothesis/
 .env
+
+# The docs site render output (python -m paa.docssite --out) — generated, never committed.
+site/

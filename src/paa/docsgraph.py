@@ -104,6 +104,42 @@ IGNORED_DIRECTORIES: frozenset[str] = frozenset(
     }
 )
 
+#: The ADR index document — the one whose own index table is the ADR index
+#: the docs site renders as a page. Shared data, not a site-layer fact: the
+#: markdown-link lock allowlists its index-only rows against it too.
+ADR_INDEX_DOCUMENT = "docs/adr/README.md"
+
+#: The ADR index rows whose record body is not yet written. Every one names
+#: a file the index itself says does not exist yet — the document's own text
+#: (``docs/adr/README.md``:74-81) states that a row is a claim that a
+#: decision was taken, not that a document exists, and that the body is
+#: still to be written. A link from the index to one of these names is a
+#: sanctioned reference to a file that is expected to be absent; a link to
+#: any other missing file, or from any other document, is a defect.
+#:
+#: The markdown-link lock asserts over this set (every name is missing on
+#: disk and linked from the index) and the docs site declines to retarget
+#: it — one implementation, two consumers, the same rule on both sides.
+INDEX_ONLY_ADR_FILES: frozenset[str] = frozenset(
+    {
+        "0001-sqlite-over-postgres.md",
+        "0002-embedded-vector-store.md",
+        "0003-graph-engine.md",
+        "0004-content-addressed-cold-lake.md",
+        "0005-durable-queue-over-redis.md",
+        "0006-sandbox-without-gvisor.md",
+        "0007-model-provider-abstraction.md",
+        "0009-peak-rss-not-integral.md",
+        "0011-optional-router.md",
+        "0012-attention-score-division.md",
+        "0013-hybrid-retrieval-decay.md",
+        "0014-memory-domains-consolidated.md",
+        "0016-friction-score-denominator.md",
+        "0017-meta-learning-what-is-real.md",
+        "0018-mediated-delegation.md",
+    }
+)
+
 #: A ``path:line`` reference: a file path, a colon, and a line or a line
 #: range. The path must carry a **file extension**, and the extension must be
 #: alphabetic — a numeric one is a port or a version, not a file
@@ -123,6 +159,12 @@ _HEADING = re.compile(r"^\s*#{1,6}\s")
 
 #: An inline code span. The shorthand always lives in one.
 _SPAN = re.compile(r"`([^`\n]+)`")
+
+#: A backtick — the delimiter of an inline code span. Spans pair the way
+#: the parser pairs them (see :func:`reference_spans`): a backtick may
+#: close a span that opened on an earlier line, because a code span in
+#: CommonMark may cross a soft line break.
+_TICK = re.compile(r"`")
 
 #: A **continuation**: a bare ``:NNN`` that names a line in the file the
 #: surrounding citation named — the shorthand the module documents use for
@@ -190,7 +232,10 @@ class Citation:
     :param continuation: whether the citation is the bare ``:NNN`` shorthand.
     :param code_span: the ``(start, end)`` columns of the inline code span
         hosting the citation, **backticks included**, when the citation sits
-        inside one on the same line — ``None`` for a bare-text citation.
+        inside one on the same line — ``None`` for a bare-text citation. A
+        hosting span whose content says more than the citation (``[FACT
+        src/paa/x.py:173]``) still carries the span; whether that counts as
+        linkable is the consumer's policy, not the graph's.
     """
 
     line: int
@@ -241,6 +286,17 @@ def reference_spans(text: str) -> list[Citation]:
     Fenced code blocks are skipped: a shell snippet contains colons and
     numbers that are not citations.
 
+    Inline code spans pair the way a CommonMark parser pairs them — a
+    backtick may close a span that opened on an earlier line (``​`required_permissions =``
+    across a soft break), so a shorthand that lives in the second half of
+    such a span is extracted exactly when a reader's renderer would show
+    it as code. The pairing resets at blank lines and fences, where a
+    block boundary makes a carried backtick literal again; a span carried
+    across a tighter block boundary (two adjacent list items) would pair
+    one span too many — an approximation, measured invisible on this
+    corpus (zero continuation differences against the parser over every
+    in-scope document when it was adopted).
+
     The bare ``:NNN`` shorthand is extracted too, and resolved to the file it
     refers to. The resolution is the one a reader uses:
 
@@ -257,15 +313,34 @@ def reference_spans(text: str) -> list[Citation]:
     """
     found: list[Citation] = []
     in_fence = False
+    span_open = False
     section_path = ""
     carried_path = ""
     for number, line in enumerate(text.splitlines(), 1):
         if _FENCE.match(line):
             in_fence = not in_fence
+            span_open = False
             continue
         if in_fence:
             continue
-        spans = [(match.start(), match.end()) for match in _SPAN.finditer(line)]
+        if not line.strip():
+            span_open = False
+            continue
+        spans: list[tuple[int, int]] = []
+        open_start: int | None = None
+        closing_carried = span_open
+        for tick in _TICK.finditer(line):
+            if closing_carried:
+                # This backtick closes a span that opened on an earlier
+                # line; it starts nothing on this one.
+                closing_carried = False
+                continue
+            if open_start is None:
+                open_start = tick.start()
+            else:
+                spans.append((open_start, tick.end()))
+                open_start = None
+        span_open = open_start is not None
         is_heading = bool(_HEADING.match(line))
         line_path = ""
         heading_path = ""
@@ -285,7 +360,7 @@ def reference_spans(text: str) -> list[Citation]:
                     first=first,
                     last=last,
                     continuation=False,
-                    code_span=_hosting_span(match.start(), match.end(), spans, line),
+                    code_span=_hosting_span(match.start(), match.end(), spans),
                 )
             )
             line_path = match.group("path")
@@ -326,7 +401,7 @@ def reference_spans(text: str) -> list[Citation]:
 
 
 def _hosting_span(
-    start: int, end: int, spans: list[tuple[int, int]], line: str
+    start: int, end: int, spans: list[tuple[int, int]]
 ) -> tuple[int, int] | None:
     """The code span hosting a citation, when there is one on the same line.
 
@@ -334,18 +409,14 @@ def _hosting_span(
     :param end: the column the citation ends at, exclusive.
     :param spans: the ``(start, end)`` pairs of the line's code spans,
         backticks included.
-    :param line: the line itself, for the span-content check.
-    :return: the hosting span when the citation sits inside one whose content
-        is exactly the citation — the case the site rewrites into a link.
-        ``None`` for a bare-text citation **and** for a citation embedded in
-        a longer code span: both carry no span the site may replace.
+    :return: the hosting span, backticks included, or ``None`` when the
+        citation sits in no code span on its line. The span is reported as a
+        fact; whether its content is the citation alone is for the consumer
+        to decide.
     """
     for span_start, span_end in spans:
         if span_start <= start and end <= span_end:
-            content = line[span_start + 1 : span_end - 1].strip()
-            if line[start:end] == content:
-                return (span_start, span_end)
-            return None
+            return (span_start, span_end)
     return None
 
 
@@ -365,6 +436,58 @@ def find_references(text: str) -> list[tuple[int, str, int, int, bool]]:
         (citation.line, citation.path, citation.first, citation.last, citation.continuation)
         for citation in reference_spans(text)
     ]
+
+
+def full_citation(text: str) -> tuple[str, int, int] | None:
+    """Parse ``text`` as one exact full citation.
+
+    :param text: a candidate, stripped — typically an inline code span's
+        content.
+    :return: ``(path, first, last)``, or ``None`` when the text is not
+        exactly a ``path:line`` citation (the extension rule included: a
+        numeric extension is a port or a version, not a file).
+    """
+    match = _REFERENCE.fullmatch(text)
+    if match is None:
+        return None
+    if not match.group("path").rsplit(".", 1)[-1].isalpha():
+        return None
+    first = int(match.group("first"))
+    last = int(match.group("last")) if match.group("last") else first
+    return match.group("path"), first, last
+
+
+def continuation_lines(text: str) -> tuple[int, int] | None:
+    """Parse ``text`` as one exact bare ``:NNN`` continuation.
+
+    :param text: a candidate, stripped.
+    :return: ``(first, last)``, or ``None`` when the text is not exactly the
+        shorthand.
+    """
+    match = _CONTINUATION.fullmatch(text)
+    if match is None:
+        return None
+    first = int(match.group("first"))
+    last = int(match.group("last")) if match.group("last") else first
+    return first, last
+
+
+def scan_full_citations(text: str) -> list[tuple[int, int, str, int, int]]:
+    """Every full citation in ``text``, with its span.
+
+    :param text: the text to scan — typically one inline text token's
+        content, not a whole document (fences and headings are not handled
+        here; :func:`reference_spans` is the document-level scanner).
+    :return: ``(start, end, path, first, last)`` tuples in text order.
+    """
+    found: list[tuple[int, int, str, int, int]] = []
+    for match in _REFERENCE.finditer(text):
+        if not match.group("path").rsplit(".", 1)[-1].isalpha():
+            continue
+        first = int(match.group("first"))
+        last = int(match.group("last")) if match.group("last") else first
+        found.append((match.start(), match.end(), match.group("path"), first, last))
+    return found
 
 
 def build_index(root: Path = REPO_ROOT) -> dict[str, list[Path]]:

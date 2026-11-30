@@ -181,3 +181,12 @@ downstream consumers, then update the corresponding flow trace and this index.
 
 The [documentation audit](reviews/documentation-audit.md) records coverage, unresolved
 questions, and remaining gaps.
+
+## F. The rendered site
+
+This tree's markdown is the source of truth; the rendered view of it is one
+command away — `python -m paa.docssite --out site/` writes the HTML site
+(generated, git-ignored, never a second copy of any content), and
+`python -m paa.docssite --check` runs the render gates: defects,
+determinism, citation links, and the no-prose boundary that keeps the site
+layer a layout view only (`src/paa/docssite/render_gate.py`).

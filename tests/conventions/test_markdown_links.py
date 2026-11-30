@@ -30,13 +30,16 @@ examples, not links.
 
 One allowlist exists, and it is a category, not a list of failures that
 happen to pass today: the ADR index rows for decisions whose record body
-is still to be written. ``docs/adr/README.md:66-73`` states that a row in
+is still to be written. ``docs/adr/README.md:74-81`` states that a row in
 that index claims *a decision was taken*, not that a document exists, so
 an index-only link that points at a not-yet-written body is a sanctioned
 reference, and the file it names is expected to be absent. The allowlist
 names exactly those 15 file names, scoped to that one index document, and
 a test checks every entry against the tree — present on disk, or linked
-from nowhere else, would make the entry stale and fail the lock.
+from nowhere else, would make the entry stale and fail the lock. The list
+itself lives in :mod:`paa.docsgraph` beside the citation graph, so the
+docs site declines to retarget the same rows the lock sanctions — one
+implementation, two consumers.
 
 What the lock cannot see: reference-style links (``[text][ref]`` with a
 ``[ref]: target`` definition), a link whose target exists but is the
@@ -54,6 +57,16 @@ import sys
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
+
+# The allowlist's two constants are shared data from the citation graph
+# (:mod:`paa.docsgraph`), imported under the names this lock was written
+# against — the lock and the docs site sanction the same index-only rows
+# from one list, so the two can never disagree about which missing bodies
+# are sanctioned. Adding an entry there requires stating why the row is
+# index-only, the same way the ``path:line`` lock requires a reason for an
+# exclusion.
+from paa.docsgraph import ADR_INDEX_DOCUMENT as ADR_INDEX
+from paa.docsgraph import INDEX_ONLY_ADR_FILES as ALLOWLISTED_INDEX_ONLY_ADR_FILES
 
 #: The repository root, derived from this file's own location; the suite
 #: runs from wherever pytest was started.
@@ -93,35 +106,6 @@ IGNORED_DIRECTORIES: frozenset[str] = frozenset(
         ".venv",
         "__pycache__",
         "node_modules",
-    }
-)
-
-#: The one document whose index-only links are allowlisted.
-ADR_INDEX: str = "docs/adr/README.md"
-
-#: The 15 ADR index rows whose record body is not yet written. Every one
-#: of these names a file that the index itself says does not exist yet
-#: (``docs/adr/README.md:66-73``); a link to any other missing file from
-#: that document is still a defect. Adding a 16th entry requires stating
-#: why the row is index-only, the same way the ``path:line`` lock
-#: requires a reason for an exclusion.
-ALLOWLISTED_INDEX_ONLY_ADR_FILES: frozenset[str] = frozenset(
-    {
-        "0001-sqlite-over-postgres.md",
-        "0002-embedded-vector-store.md",
-        "0003-graph-engine.md",
-        "0004-content-addressed-cold-lake.md",
-        "0005-durable-queue-over-redis.md",
-        "0006-sandbox-without-gvisor.md",
-        "0007-model-provider-abstraction.md",
-        "0009-peak-rss-not-integral.md",
-        "0011-optional-router.md",
-        "0012-attention-score-division.md",
-        "0013-hybrid-retrieval-decay.md",
-        "0014-memory-domains-consolidated.md",
-        "0016-friction-score-denominator.md",
-        "0017-meta-learning-what-is-real.md",
-        "0018-mediated-delegation.md",
     }
 )
 
