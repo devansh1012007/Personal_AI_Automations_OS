@@ -4,7 +4,7 @@
 
 - **Name:** Observability
 - **Path:** `src/paa/observability/`
-- **Main responsibility:** Logging (structlog), metrics, tracing, and execution runs. **Built but untested** — exercised nowhere (`AGENTS.md:97`).
+- **Main responsibility:** Logging (structlog), metrics, tracing, and execution runs. Wired into the runtime's run door (`runtime.py:407` opens the `task.run` span) and validated end-to-end: the SPAN-to-EVENT correspondence is asserted against the ledger's own rows (`tests/observability/test_correspondence.py`), and the OTLP egress bridge is exercised over a real wire (`tests/observability/test_otlp_wire.py`).
 - **Architectural layer:** Cross-cutting / observability
 - **Entrypoints:** structlog configuration; metrics registry; trace recording; run recording
 - **Public interfaces:** `logging.py`, `metrics.py`, `tracing.py`, `runs.py` (specific public symbols to be confirmed by inspection)
@@ -25,7 +25,7 @@ local ledger only — no egress, `config.py:679`), `log_level`, `log_json`,
 - `runs.py`: execution runs over `Database` (`hot_serving_execution_runs`).
 
 Every module logs via `structlog.get_logger(__name__)` (e.g. `runtime.py:55`,
-`src/paa/agents/orchestrator.py:58`, `ledger/store.py:37`, `ledger/recovery.py:58`).
+`src/paa/agents/orchestrator.py:61`, `ledger/store.py:37`, `ledger/recovery.py:58`).
 
 ## Dependencies and connections
 
@@ -52,8 +52,9 @@ Every module logs via `structlog.get_logger(__name__)` (e.g. `runtime.py:55`,
 
 ## Known gaps
 
-- **Zero test coverage** — `src/paa/observability/` is exercised nowhere
-  (`AGENTS.md:97`).
+- The OTLP wire proof runs only where the `paa[otel]` extra is installed
+  (CI's gate (all)); without the extra it skips loudly by name, never
+  silently (`tests/observability/test_otlp_wire.py`).
 - Behavior beyond `structlog` logging and `ObservabilitySettings` defaults was
   not fully verifiable from the inspected files; treat as *partially verified*.
 

@@ -185,16 +185,16 @@ _FILE_NAME = re.compile(
 #: list of pins for citations nobody writes any more.
 PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     # The architecture doc's Chain A: task submission and execution.
-    ("docs/architecture/component-interactions.md", "runtime.py:245", "async def submit("),
-    ("docs/architecture/component-interactions.md", "runtime.py:355", "async def run("),
+    ("docs/architecture/component-interactions.md", "runtime.py:267", "async def submit("),
+    ("docs/architecture/component-interactions.md", "runtime.py:377", "async def run("),
     (
         "docs/architecture/component-interactions.md",
-        "src/paa/agents/orchestrator.py:299",
+        "src/paa/agents/orchestrator.py:309",
         "async def submit(",
     ),
     (
         "docs/architecture/component-interactions.md",
-        "src/paa/agents/orchestrator.py:441",
+        "src/paa/agents/orchestrator.py:451",
         "async def run(",
     ),
     ("docs/architecture/component-interactions.md", "ledger/store.py:116", "async def append("),
@@ -207,18 +207,18 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ("docs/architecture/component-interactions.md", "reasoning.py:62", "class StrategicPlanner"),
     ("docs/architecture/component-interactions.md", "policy.py:158", "async def handle("),
     # The doors the module docs name.
-    ("docs/modules/daemon.md", "runtime.py:456", "async def boot_recovery"),
-    ("docs/modules/ledger.md", "runtime.py:464", "async def build("),
-    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:464", "async def build("),
+    ("docs/modules/daemon.md", "runtime.py:575", "async def boot_recovery"),
+    ("docs/modules/ledger.md", "runtime.py:583", "async def build("),
+    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:583", "async def build("),
     # The extensibility re-audit's own evidence.
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:245",
+        "src/paa/runtime.py:267",
         "async def submit(",
     ),
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:355",
+        "src/paa/runtime.py:377",
         "async def run(",
     ),
     (

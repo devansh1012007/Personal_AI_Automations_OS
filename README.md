@@ -256,7 +256,7 @@ The following are gaps or proposed work, not completed features. The detailed, o
 | External harnesses | No ACP server or client exists (an earlier "experimental ACP server" claim described code that was never built); ACP v1 is planned for W7 (SPEC 2 §6). Running an external harness behind PAA's sandbox and measuring what activity remains outside observable boundaries is planned. |
 | Lifecycle accounting | A durable, scope-owned effect registry and crash reconciliation for provider outcomes are proposed; they must be validated before PAA claims general temporal composability. |
 | Dependency resolution | Task-specific declarations, provider resolution, bounded leases, and dependency-loss behavior are proposed; no universal resolver is claimed. |
-| Observability | Metrics, tracing, runs, and logging now have a dedicated suite (tests/observability, 185); the OTLP egress bridge is not exercised offline, and the server substrate's UUID row shapes are covered by a fake backend rather than a live Postgres. |
+| Observability | Metrics, tracing, runs, and logging have a dedicated suite (tests/observability, 190); the runtime wiring is real (the `task.run` span and the execution-run row at `runtime.py:407`), the SPAN-to-EVENT correspondence is asserted against the ledger's own rows, and the OTLP egress bridge is exercised over a real wire (extra-gated on `paa[otel]`, runs in CI's gate (all)). |
 | Codebase intelligence | Full repository indexing and LSP/symbol-aware context are not yet complete. |
 | Git workflow | Branch-per-task, conflict awareness, and verified commits remain work to complete. |
 | Ingestion | Minimal event-source integration is planned; broad Telegram/email/Slack and ambient bridges are not a current commitment. |
@@ -308,7 +308,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | MCP server (`paa mcp serve` — stdio, token, six tools) | Tested | 48 |
 | FastAPI ingestion + daemon + CLI | Tested | 27 |
 | Docker deployment + Postgres/S3 backends | Built; the pass harness ships (`scripts/live_server_pass.py`) — the operator's pass run pending | Parity + backend |
-| Observability (metrics, tracing, runs, logging) | Tested — golden + behavioural (tests/observability) | 185; OTLP egress bridge not exercised |
+| Observability (metrics, tracing, runs, logging) | Tested — golden + behavioural + the ledger-anchored correspondence and the OTLP wire proof (tests/observability) | 190; the wire proof runs where `paa[otel]` is installed (CI gate (all)) |
 
 <!-- STATUS:BEGIN -->
 **Generated status** (`scripts/status.py`): 246 `src/**/*.py` files, 107,295 physical lines; 5,691 tests collected.
