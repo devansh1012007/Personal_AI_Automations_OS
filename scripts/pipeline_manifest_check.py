@@ -178,9 +178,10 @@ def apply_overlay(manifest: dict[str, Any], overlay: dict[str, Any]) -> dict[str
         if not isinstance(spec, dict):
             raise ValueError(f"widened param: {key} (undeclared)")
         expected = {"int": int, "bool": bool}.get(spec["type"])
-        if expected is not None and not isinstance(value, expected) or isinstance(value, bool) != (
-            spec["type"] == "bool"
-        ):
+        type_is_wrong = (expected is not None and not isinstance(value, expected)) or (
+            isinstance(value, bool) != (spec["type"] == "bool")
+        )
+        if type_is_wrong:
             raise ValueError(f"widened param: {key} {value!r} is not a {spec['type']}")
         if spec["type"] == "int" and not spec["min"] <= value <= spec["max"]:
             raise ValueError(f"widened param: {key} {value} outside [{spec['min']}, {spec['max']}]")
@@ -212,8 +213,12 @@ def main() -> int:
         return 1
 
     narrowing = {
-        "capabilities": {"use_skill": ["read_file", "edit_file"], "commit": False, "remember": False,
-                          "think": {"roles": ["planner"]}},
+        "capabilities": {
+            "use_skill": ["read_file", "edit_file"],
+            "commit": False,
+            "remember": False,
+            "think": {"roles": ["planner"]},
+        },
         "limits": {"max_tokens": 100000, "max_calls": 200},
         "params": {"max_cycles": 3, "run_linter": False},
         "slots": {"critic": {"interface": "critic/1", "default": "agent:my-critic"}},
@@ -243,7 +248,7 @@ def main() -> int:
             apply_overlay(manifest, overlay)
             checks.append((f"widening rejected: {key}", False))
         except ValueError as exc:
-            checks.append((f"widening rejected: {key}", f"widened" in str(exc)))
+            checks.append((f"widening rejected: {key}", "widened" in str(exc)))
 
     for name, ok in checks:
         print(f"{'PASS' if ok else 'FAIL'}  {name}")

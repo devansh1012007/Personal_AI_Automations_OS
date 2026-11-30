@@ -23,7 +23,7 @@ Three legs, one invocation:
    holds two completed calls and no final result.
 2. **resume leg** — a fresh child is launched with
    ``resume.recorded_calls=2`` in the ``pipeline.initialize`` handshake; it
-   re-issues calls 1–3, the host answers 1–2 from the journal (the effects
+   re-issues calls 1-3, the host answers 1-2 from the journal (the effects
    log must not grow) and executes only call 3, and ``pipeline.run``
    completes.
 3. **divergence leg** — on a fresh journal, the child is told
@@ -131,9 +131,10 @@ async def run_child(
     next_host_id, final_result = 100, None
 
     async def send(method: str, params: dict[str, object], msg_id: object) -> None:
-        proc.stdin.write(
-            (json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}) + "\n").encode()
+        wire = json.dumps(
+            {"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}
         )
+        proc.stdin.write((wire + "\n").encode())
         await proc.stdin.drain()
 
     await send("pipeline.initialize",
@@ -159,7 +160,15 @@ async def run_child(
                 done = journal.completed(seq)
                 if done is not None and done.get("fingerprint") != fp:
                     journal.append({"seq": seq, "kind": "DIVERGED", "fingerprint": fp})
-                    reply = {"jsonrpc": "2.0", "id": message["id"], "error": {"code": DIVERGED_CODE, "message": "Diverged"}}
+                    diverged_error = {
+                        "code": DIVERGED_CODE,
+                        "message": "Diverged",
+                    }
+                    reply = {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "error": diverged_error,
+                    }
                 elif done is not None:  # replay: answer from the record, no effect
                     reply = {"jsonrpc": "2.0", "id": message["id"], "result": done["result"]}
                 else:
@@ -167,7 +176,9 @@ async def run_child(
                     result = {"effects": effects.read_text().count("\n") + 1}  # the "effect"
                     with effects.open("a", encoding="utf-8") as fh:
                         fh.write(f"effect seq={seq}\n")
-                    journal.append({"seq": seq, "kind": "COMPLETED", "fingerprint": fp, "result": result})
+                    journal.append(
+                        {"seq": seq, "kind": "COMPLETED", "fingerprint": fp, "result": result}
+                    )
                     reply = {"jsonrpc": "2.0", "id": message["id"], "result": result}
                 proc.stdin.write((json.dumps(reply) + "\n").encode())
                 await proc.stdin.drain()
@@ -210,7 +221,10 @@ def _child() -> int:
             cid = next_id
             next_id += 1
             sys.stdout.write(
-                json.dumps({"jsonrpc": "2.0", "id": cid, "method": CAPABILITY, "params": params}) + "\n"
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": cid, "method": CAPABILITY, "params": params}
+                )
+                + "\n"
             )
             sys.stdout.flush()
             response = json.loads(sys.stdin.readline())
@@ -220,7 +234,16 @@ def _child() -> int:
             total += int(response["result"]["effects"])
             if int(response["result"]["effects"]) == crash_after:
                 os._exit(9)  # hard kill: the crash leg
-        reply(request["id"], {"result": {"status": "completed", "summary": f"3 calls, {total} effects", "metrics": {"calls": 3}}})
+        reply(
+            request["id"],
+            {
+                "result": {
+                    "status": "completed",
+                    "summary": f"3 calls, {total} effects",
+                    "metrics": {"calls": 3},
+                }
+            },
+        )
         return 0
     return 0
 
@@ -265,8 +288,15 @@ def main() -> int:
         checks.append(("the stopped re-run issued exactly two calls", received == [1, 2]))
         diverged = [r for r in journal.records() if r.get("kind") == "DIVERGED"]
         checks.append(("journal flagged the changed call DIVERGED", bool(diverged)))
-        checks.append(("the DIVERGED record names the mutated call", diverged and diverged[0].get("seq") == 2))
-        checks.append(("no effect re-executed after the divergence", effects.read_text().count("\n") == 3))
+        checks.append(
+            (
+                "the DIVERGED record names the mutated call",
+                bool(diverged) and diverged[0].get("seq") == 2,
+            )
+        )
+        checks.append(
+            ("no effect re-executed after the divergence", effects.read_text().count("\n") == 3)
+        )
 
     for name, ok in checks:
         print(f"{'PASS' if ok else 'FAIL'}  {name}")

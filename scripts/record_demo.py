@@ -71,8 +71,11 @@ print("fake harness done")
 
 
 def git(ws: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", *args], cwd=ws, check=True, capture_output=True, text=True
+    git_exe = shutil.which("git")
+    if git_exe is None:
+        raise SystemExit("git is required for the demo baseline")
+    subprocess.run(  # noqa: S603  # argv is fixed: resolved git + literal args from this file, no shell, no caller input
+        [git_exe, *args], cwd=ws, check=True, capture_output=True, text=True
     )
 
 
@@ -113,7 +116,9 @@ def main() -> None:
         "--env", "PAA_SANDBOX__BACKEND=subprocess",
         "--", sys.executable, "-u", str(harness_file),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    proc = subprocess.run(  # noqa: S603  # argv is fixed: sys.executable + literal flags from this file, no shell, no caller input
+        cmd, capture_output=True, text=True, timeout=300
+    )
     print("record run exit:", proc.returncode)
     out = proc.stdout
     payload = json.loads(out[out.index("{"):])
@@ -130,7 +135,9 @@ def main() -> None:
         "\n".join(
             [
                 "$ paa record verify <run-dir>",
-                *(f"  ok   {k}" for k in ["schema", "sequence", "chain", "summary", "torn tail", "finalised"]),
+                *(f"  ok   {k}" for k in [
+                    "schema", "sequence", "chain", "summary", "torn tail", "finalised",
+                ]),
                 "",
                 f"{verdict.events} events, chain root {verdict.chain_root}, phase {verdict.phase}",
                 f"histogram: {json.dumps(verdict.histogram, sort_keys=True)}",
@@ -146,7 +153,7 @@ def main() -> None:
     # 3. the attested bundle + PR body
     attest_dir = Path(payload["attest_bundle"])
     shutil.copytree(attest_dir, DEMO / "attested-bundle")
-    pr_body = subprocess.run(
+    pr_body = subprocess.run(  # noqa: S603  # argv is fixed: sys.executable + literal subcommand, no shell, no caller input
         [sys.executable, "-m", "paa.cli.main", "attest", "pr", str(attest_dir)],
         capture_output=True, text=True, check=True,
     ).stdout
@@ -160,7 +167,7 @@ def main() -> None:
     event["data"]["mode"] = "bypass"
     lines[2] = json.dumps(event, separators=(",", ":"), sort_keys=True)
     (tampered / "record.jsonl").write_text("\n".join(lines) + "\n")
-    flip = subprocess.run(
+    flip = subprocess.run(  # noqa: S603  # argv is fixed: sys.executable + literal subcommand, no shell, no caller input
         [sys.executable, "-m", "paa.cli.main", "record", "verify", str(tampered)],
         capture_output=True, text=True,
     )
