@@ -57,6 +57,12 @@ from paa.ledger.mandate import (
 from paa.ledger.recovery import RecoveryEngine
 from paa.ledger.store import LedgerStore
 from paa.models.base import redact
+from paa.observability import (
+    ExecutionRunRepository,
+    Span,
+    Tracer,
+    bind_correlation,
+)
 from paa.pipelines.registry import DEFAULT_PIPELINE
 from paa.storage.relational import get_database
 from paa.storage.relational.base import RelationalBackend
@@ -215,6 +221,22 @@ class Runtime:
     an LLM-backed extractor when the flag is non-empty (supplied by T-003's
     ``LLMFactExtractor``), else the rule-based default.
     """
+    tracer: Tracer = field(default_factory=Tracer)
+    """The span tracer (RFC §10). Every run through :meth:`run` opens one
+    span named ``task.run`` carrying the lineage's ``correlation_id``, so
+    the span tree joins to the ledger lineage that caused it — the
+    SPAN-to-EVENT correspondence the observability subsystem claims, and
+    the one tests/observability asserts against the ledger's own rows.
+    Standalone ring by default; an ``otlp_endpoint`` in
+    ``settings.observability`` bridges the same spans to a collector.
+    """
+    runs: ExecutionRunRepository | None = None
+    """Execution-run rows (RFC §10.2) — derived state, never truth.
+
+    One row per run through :meth:`run`, keyed by the run span's trace id
+    and joined to the ledger lineage by ``correlation_id``. ``None`` only
+    on a hand-constructed Runtime; :meth:`build` always wires it.
+    """
     _boot_report: Any = None
 
     # -- lifecycle ---------------------------------------------------------
@@ -368,7 +390,65 @@ class Runtime:
         its models and its session, so it runs through its own one-shot
         door; reaching it here is refused loudly with that door named,
         never silently ignored — the selection was the operator's word.
+
+        The run is *observed* as well as driven (RFC §10): one span named
+        ``task.run`` carrying the lineage's ``correlation_id`` opens for
+        the whole drive, and one execution-run row keyed by that span's
+        trace id is written to ``hot_serving_execution_runs`` — opened
+        before the dispatch runs and closed after it, so a process killed
+        mid-run leaves the ``IN_FLIGHT`` row the recovery sweep resolves.
+        The join the observability subsystem claims — run row → span (by
+        trace id) → ledger lineage (by correlation id) — is real for every
+        run through this door. A telemetry failure (row write, span
+        bookkeeping) never fails the run: the row is derived state and the
+        ledger is the truth.
         """
+        async with self.tracer.span(
+            "task.run", correlation_id=str(correlation_id)
+        ) as span:
+            # The logging-side join: every log line emitted inside this
+            # drive carries the correlation id and the trace id as fields
+            # rather than as prose (RFC §10), so a log line, a span and a
+            # ledger row about the same work can be ordered against each
+            # other after the fact.
+            with bind_correlation(correlation_id, span.trace_id):
+                return await self._run_recorded(correlation_id, span)
+
+    async def _run_recorded(
+        self, correlation_id: CorrelationId | uuid.UUID, span: Span
+    ) -> Any:
+        """The dispatch, wrapped in its execution-run row.
+
+        The row is opened *before* the dispatch runs, with ``ended_at``
+        null — a process killed mid-run leaves evidence the run started,
+        which is the row the recovery sweep needs and the row an in-memory
+        buffer would have lost (:meth:`ExecutionRunRepository.start_run`'s
+        own rule). ``BaseException`` is caught so a cancellation closes the
+        row too; if the close itself is cancelled the row stays
+        ``IN_FLIGHT``, which is exactly the crash-mid-run state the sweep
+        exists to resolve. The re-raise is untouched.
+        """
+        trace_id = await self._open_run_row(correlation_id, span)
+        try:
+            outcome = await self._dispatch(correlation_id)
+        except BaseException as exc:
+            span.set_attribute("outcome.phase", "FAILED")
+            await self._close_run_row(
+                trace_id, exit_code=1, error_detail=f"{type(exc).__name__}: {exc}"
+            )
+            raise
+        phase = getattr(outcome, "phase", None)
+        if phase is not None:
+            span.set_attribute("outcome.phase", phase.value)
+        # ``ok`` is the TaskOutcome's own reading of the ledger's terminal
+        # event (COMMITTED or not); a composition result that raises no
+        # exception is a success, so the default is True.
+        exit_code = 0 if bool(getattr(outcome, "ok", True)) else 1
+        await self._close_run_row(trace_id, exit_code=exit_code)
+        return outcome
+
+    async def _dispatch(self, correlation_id: CorrelationId | uuid.UUID) -> Any:
+        """The dispatch itself: read the recorded selection and drive it."""
         from paa.pipelines.compose import ManagerPipeline
 
         pipeline = await self._recorded_request_field(correlation_id, "pipeline")
@@ -424,6 +504,45 @@ class Runtime:
             "task pipeline and builtin.manager",
             actual=pipeline,
         )
+
+    async def _open_run_row(
+        self, correlation_id: CorrelationId | uuid.UUID, span: Span
+    ) -> str | None:
+        """Open the run row for this drive, keyed by the span's trace id.
+
+        The row adopts the span's trace id so the join run row → span tree
+        matches on both substrates (the repository normalises it to the
+        canonical hyphenated form — see :meth:`ExecutionRunRepository.start_run`).
+        Failures are logged and swallowed: the row is derived state and the
+        ledger is the truth, and a telemetry failure must never fail the
+        run it observes. Returns ``None`` when no row was opened, which
+        :meth:`_close_run_row` reads as "nothing to close".
+        """
+        if self.runs is None:
+            return None
+        try:
+            return await self.runs.start_run(
+                correlation_id=correlation_id,
+                agent_role="orchestrator",
+                permission_mode=self.settings.policy.mode,
+                trace_id=span.trace_id,
+            )
+        except Exception as exc:
+            log.warning("runtime.run_row_open_failed", error=redact(str(exc)))
+            return None
+
+    async def _close_run_row(
+        self, trace_id: str | None, *, exit_code: int, error_detail: str | None = None
+    ) -> None:
+        """Close the run row. The same never-break rule as the open."""
+        if trace_id is None or self.runs is None:
+            return
+        try:
+            await self.runs.finish_run(
+                trace_id, exit_code=exit_code, error_detail=error_detail
+            )
+        except Exception as exc:
+            log.warning("runtime.run_row_close_failed", error=redact(str(exc)))
 
     async def _recorded_request_field(
         self, correlation_id: CorrelationId | uuid.UUID, field: str
@@ -576,6 +695,14 @@ class Runtime:
 
             backpressure = BackpressureController(settings.queue)
 
+        # The observability wiring: one tracer for the whole runtime (the
+        # standalone ring by default, the OTLP bridge when an endpoint is
+        # configured), and the run-row repository on the same db the ledger
+        # uses — run rows are derived from what the run does, so they must
+        # land in the same store the ledger lands in.
+        tracer = Tracer(settings)
+        runs = ExecutionRunRepository(db)
+
         orchestrator = ChiefOrchestrator(
             ledger,
             context_builder=agents["context_builder_planner"],
@@ -590,6 +717,7 @@ class Runtime:
             backpressure=backpressure,
             recovery=recovery,
             permission_mode=settings.policy.mode,
+            tracer=tracer,
         )
 
         runtime = cls(
@@ -606,6 +734,8 @@ class Runtime:
             agents=agents,
             sandbox=sandbox,
             memory_creator=memory_creator,
+            tracer=tracer,
+            runs=runs,
         )
 
         if run_recovery:
