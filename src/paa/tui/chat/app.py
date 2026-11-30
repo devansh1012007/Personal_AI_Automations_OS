@@ -92,6 +92,11 @@ from paa.tui.chat.widgets import (
     RailFact,
 )
 from paa.tui.chat.wiring import ChatWiring
+from paa.tui.theme import (
+    DEFAULT_THEME,
+    HIGH_CONTRAST_THEME,
+    Theme,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -267,10 +272,21 @@ class ChatApp(App[None]):
         session_id: uuid.UUID | None = None,
         journal: Journal | None = None,
         start_on_console: bool = False,
+        theme: Theme | None = None,
     ) -> None:
         super().__init__()
-        self.register_theme(chat_theme())
-        self.register_theme(chat_theme_hc())
+        # Themes as data (W9B-4): the selected data theme builds the
+        # app's primary Textual theme; F2's target is the builtin
+        # high-contrast palette (or the default, when high-contrast is
+        # what was selected — F2 always offers the other of the pair).
+        self._data_theme = theme if theme is not None else DEFAULT_THEME
+        f2_target = (
+            DEFAULT_THEME
+            if self._data_theme.name == HIGH_CONTRAST_THEME.name
+            else HIGH_CONTRAST_THEME
+        )
+        self.register_theme(chat_theme(self._data_theme))
+        self.register_theme(chat_theme_hc(f2_target))
         # The chat theme is the app's identity, set here rather than on_mount:
         # the app's own CSS ($trust, $memory, …) only resolves against these
         # variables, so an app mounted before any theme switch would parse its
@@ -1126,6 +1142,9 @@ class ChatApp(App[None]):
         self.show_log_drawer()
 
     def action_toggle_theme(self) -> None:
+        # F2 flips between the selected palette (registered under the
+        # primary id) and the escape-hatch pair member — exactly the
+        # pre-W9B-4 behaviour when the selection is the default.
         self.theme = HC_THEME_NAME if self.theme == CHAT_THEME_NAME else CHAT_THEME_NAME
 
     def action_escape(self) -> None:

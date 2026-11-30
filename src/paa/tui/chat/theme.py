@@ -23,16 +23,41 @@ variable           meaning
 keys, focus) inherits the cognition accent rather than introducing a seventh
 colour. ``$accent`` is the session colour.
 
+Since W9B-4 (polish roadmap §2) the palette values live in
+:mod:`paa.tui.theme` as **data** — a theme is a mapping from these semantic
+tokens to colours, loaded like an overlay — and this module is the seam that
+turns one data theme into a Textual theme: the derived mappings Textual
+needs (``primary`` = memory, ``warning`` = trust, …) are code because they
+are *rendering* decisions, not palette values a theme file could rewire.
+
+Two gates hold the seam. The loader already validated every value against
+the shared grammar (rich-parseable, no hide-capable attributes — see
+``paa/tui/theme.py``); here, because the chat widgets resolve variables
+through Textual's own parser, every chat token is re-parsed with the
+renderer's exact grammar before the app is built — a spelling rich accepts
+but Textual does not (``bright_cyan`` vs ``ansi_bright_cyan``) refuses at
+construction, still before the first frame renders.
+
 Backgrounds: ``ansi_default`` — the *terminal's* default, never a forced
-black (the design language's "bg = terminal default"). Two variants ship:
-``paa-chat`` and ``paa-chat-hc`` (high contrast — brighter foreground, the
-same semantic hues pushed lighter so they hold contrast against either a
-light or a dark terminal palette).
+black (the design language's "bg = terminal default"), and deliberately
+NOT a theme token: forcing a background is how a theme would break a light
+terminal, so no theme file can set one.
 """
 
 from __future__ import annotations
 
+from textual.color import ColorParseError
+from textual.style import Style as TextualStyle
 from textual.theme import Theme
+
+from paa.tui.theme import (
+    DEFAULT_THEME,
+    HIGH_CONTRAST_THEME,
+    ThemeError,
+)
+from paa.tui.theme import (
+    Theme as DataTheme,
+)
 
 __all__ = ["CHAT_THEME_NAME", "HC_THEME_NAME", "chat_theme", "chat_theme_hc"]
 
@@ -42,46 +67,59 @@ CHAT_THEME_NAME: str = "paa-chat"
 #: The high-contrast variant, toggled with F2 (see the app's bindings).
 HC_THEME_NAME: str = "paa-chat-hc"
 
-#: Cyan — memory/cognition. The dark variant is readable on both light and
-#: dark terminal palettes because the background is never forced.
-_MEMORY_DARK: str = "#31d0e0"
-_MEMORY_HC: str = "#5ce4f0"
+#: The chat tokens the seam reads from a data theme, in build order.
+_CHAT_TOKENS: tuple[str, ...] = (
+    "memory",
+    "trust",
+    "denial",
+    "session",
+    "success",
+    "surface",
+    "muted",
+)
 
-#: Amber — trust/ledger.
-_TRUST_DARK: str = "#e0a458"
-_TRUST_HC: str = "#f2c078"
-
-#: Red — denials and failures only.
-_DENIAL_DARK: str = "#e05252"
-_DENIAL_HC: str = "#ff7b7b"
-
-#: Violet — session/isolation.
-_SESSION_DARK: str = "#b08ce8"
-_SESSION_HC: str = "#c9a8f5"
-
-#: Green — success.
-_SUCCESS_DARK: str = "#5ec46a"
-_SUCCESS_HC: str = "#7fe08a"
-
-#: Dim system lines. De-emphasis is a *colour*, not rich's ``dim`` attribute:
-#: Textual's dim filter (``textual.filter.dim_style``) unpacks the colour
-#: triplet of every dimmed Segment, and a default/terminal-inherited colour
-#: has none — dimmed text on ``ansi_default`` (this theme's foreground)
-#: crashes the renderer. A mid grey reads on both light and dark terminals.
-_MUTED_DARK: str = "#8b8b94"
-_MUTED_HC: str = "#a8a8b2"
-
-_SURFACE_LIGHT: str = "rgba(127, 127, 127, 0.08)"
-_SURFACE_DARK: str = "rgba(200, 200, 200, 0.06)"
+#: The builtin names whose palettes read best with Textual's ``dark``
+#: flag off (today's rule: the high-contrast variant and the light theme;
+#: every other theme keeps the dark flag, the dark-terminal assumption).
+_NOT_DARK_NAMES: frozenset[str] = frozenset({"high-contrast", "light"})
 
 
-def _theme(*, name: str, hc: bool) -> Theme:
-    """Build one chat theme. The high-contrast flag lightens the accents."""
-    memory = _MEMORY_HC if hc else _MEMORY_DARK
-    trust = _TRUST_HC if hc else _TRUST_DARK
-    denial = _DENIAL_HC if hc else _DENIAL_DARK
-    session = _SESSION_HC if hc else _SESSION_DARK
-    success = _SUCCESS_HC if hc else _SUCCESS_DARK
+def _variable(theme: DataTheme, token: str) -> str:
+    """One chat token's value, parsed by the renderer that will draw it.
+
+    The loader validated the shared grammar at load; this is the second,
+    renderer-exact gate — a value Textual cannot parse refuses here,
+    naming the token and the value, before the app renders a frame.
+    """
+    value = theme.colour(f"chat.{token}")
+    try:
+        TextualStyle.parse(value)
+    except ColorParseError as exc:
+        raise ThemeError(
+            f"theme {theme.name!r} (from {theme.source}) sets "
+            f"chat.{token} = {value!r}, which Textual cannot render "
+            f"({exc}) — the chat tokens take hex colours or the base "
+            "ANSI names; bright ANSI spellings differ between renderers",
+            key=f"chat.{token}",
+        ) from exc
+    return value
+
+
+def _textual_theme(data: DataTheme, *, name: str) -> Theme:
+    """Build one Textual theme from one data theme.
+
+    Everything Textual needs that is not a palette value — ``primary``
+    inheriting the memory accent, ``warning`` riding trust, the
+    terminal-default background — is decided here, in code, because it
+    is a rendering rule, not a colour a theme file could set.
+    """
+    memory = _variable(data, "memory")
+    trust = _variable(data, "trust")
+    denial = _variable(data, "denial")
+    session = _variable(data, "session")
+    success = _variable(data, "success")
+    surface = _variable(data, "surface")
+    muted = _variable(data, "muted")
     return Theme(
         name=name,
         primary=memory,
@@ -90,29 +128,39 @@ def _theme(*, name: str, hc: bool) -> Theme:
         success=success,
         warning=trust,
         error=denial,
-        # The terminal's own default colours: the app never paints black over
-        # a light terminal (spec §3.2 "bg = terminal default"). ``ansi_default``
-        # is the special string Textual's ansi_* themes use for exactly this.
+        # The terminal's own default colours: the app never paints black
+        # over a light terminal (spec §3.2 "bg = terminal default").
+        # ``ansi_default`` is the special string Textual's ansi_* themes
+        # use for exactly this — and it is not a theme token (see the
+        # module docstring).
         background="ansi_default",
         foreground="ansi_default",
-        dark=not hc,
+        dark=data.name not in _NOT_DARK_NAMES,
         variables={
             "memory": memory,
             "trust": trust,
             "denial": denial,
             "session": session,
-            "surface": _SURFACE_DARK if not hc else _SURFACE_LIGHT,
-            "muted": _MUTED_HC if hc else _MUTED_DARK,
+            "surface": surface,
+            "muted": muted,
             "footer-key-foreground": memory,
         },
     )
 
 
-def chat_theme() -> Theme:
-    """The default chat theme (comfortable contrast, terminal-default bg)."""
-    return _theme(name=CHAT_THEME_NAME, hc=False)
+def chat_theme(theme: DataTheme = DEFAULT_THEME) -> Theme:
+    """The chat Textual theme for one data theme (default: the shipped
+    default palette — visually identical to the pre-W9B-4 literals, which
+    the regression pin in ``tests/tui/test_theme.py`` holds)."""
+    return _textual_theme(theme, name=CHAT_THEME_NAME)
 
 
-def chat_theme_hc() -> Theme:
-    """The high-contrast variant (F2 toggles; spec §3.2 accessibility)."""
-    return _theme(name=HC_THEME_NAME, hc=True)
+def chat_theme_hc(theme: DataTheme = HIGH_CONTRAST_THEME) -> Theme:
+    """The F2 high-contrast variant (spec §3.2 accessibility).
+
+    The escape hatch is the *builtin* high-contrast palette by design:
+    F2 is the emergency-contrast toggle, not a second selector — a
+    custom ``--theme`` start swaps the base palette, and F2 still lands
+    on maximum separation from there.
+    """
+    return _textual_theme(theme, name=HC_THEME_NAME)
