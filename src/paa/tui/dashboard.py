@@ -22,6 +22,7 @@ from paa.improvement.reflection import format_reflection_health
 from paa.ledger.replay import TaskPhase
 from paa.sandbox.base import sandbox_report_rows
 from paa.tui.snapshot import Snapshot
+from paa.tui.theme import DEFAULT_THEME, TOKEN_KINDS, Theme
 
 __all__ = [
     "render_dashboard",
@@ -33,22 +34,18 @@ __all__ = [
 ]
 
 
-def _phase_colour(phase: TaskPhase) -> str:
-    return {
-        TaskPhase.CREATED: "dim",
-        TaskPhase.QUEUED: "cyan",
-        TaskPhase.HYDRATING: "cyan",
-        TaskPhase.PLANNING: "yellow",
-        TaskPhase.POLICY_REVIEW: "yellow",
-        TaskPhase.EXECUTING: "green",
-        TaskPhase.VALIDATING: "green",
-        TaskPhase.AWAITING_HUMAN: "magenta",
-        TaskPhase.COMMITTED: "bright_green",
-        TaskPhase.FAILED: "red",
-        TaskPhase.BLOCKED: "bold red",
-        TaskPhase.ROLLED_BACK: "red",
-        TaskPhase.ABANDONED: "dim red",
-    }.get(phase, "white")
+def _phase_colour(phase: TaskPhase, theme: Theme) -> str:
+    """One phase's colour, read through the active theme (W9B-4).
+
+    A phase the enum grows without a token for falls back to the
+    ``unknown`` token rather than raising mid-render — the dashboard
+    loop must not die for a palette gap, and ``unknown`` is the honest
+    colour for a phase the theme never heard of.
+    """
+    token = f"dashboard.phase.{phase.value.lower()}"
+    if token in TOKEN_KINDS:
+        return theme.colour(token)
+    return theme.colour("dashboard.phase.unknown")
 
 
 def _fmt(value: Any) -> str:
@@ -61,7 +58,7 @@ def _fmt(value: Any) -> str:
     return str(value)
 
 
-def render_help() -> Panel:
+def render_help(theme: Theme = DEFAULT_THEME) -> Panel:
     lines = [
         "paa tui — command reference",
         "",
@@ -77,12 +74,18 @@ def render_help() -> Panel:
         "Tip: ``ledger`` shows every event in chronological order — that's the "
         "'explain why' view.",
     ]
-    body = Text("\n".join(lines), style="white")
-    return Panel(body, title="[bold]help[/bold]", border_style="cyan")
+    body = Text("\n".join(lines), style=theme.colour("dashboard.text"))
+    return Panel(
+        body, title="[bold]help[/bold]", border_style=theme.colour("dashboard.border")
+    )
 
 
-def render_dashboard(snapshot: Snapshot) -> Panel:
-    header = Text("paa — live dashboard", style="bold cyan", justify="center")
+def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
+    header = Text(
+        "paa — live dashboard",
+        style=theme.colour("dashboard.header"),
+        justify="center",
+    )
 
     # PLAN:integration-fix:P006 — the five named panels always render (even
     # when there are no open tasks), one sub-panel per field. ``None`` (or an
@@ -93,22 +96,26 @@ def render_dashboard(snapshot: Snapshot) -> Panel:
     # text changes style and a bare "[/red]" raises MarkupError and kills the
     # dashboard loop. Panel *titles* are fixed field names, never data.
     panels: list[Any] = [
-        _panel_attention(snapshot.attention_top),
-        _panel_memory(snapshot.memory_browser_counts),
-        _panel_decisions(snapshot.decision_tracker),
-        _panel_autonomy(snapshot.autonomy_state),
-        _panel_agents(snapshot.agent_monitor),
+        _panel_attention(snapshot.attention_top, theme),
+        _panel_memory(snapshot.memory_browser_counts, theme),
+        _panel_decisions(snapshot.decision_tracker, theme),
+        _panel_autonomy(snapshot.autonomy_state, theme),
+        _panel_agents(snapshot.agent_monitor, theme),
     ]
 
     if not snapshot.rows:
-        empty = Text("[dim]no active tasks[/dim]", justify="center")
+        muted = theme.colour("dashboard.muted")
+        empty = Text(f"[{muted}]no active tasks[/{muted}]", justify="center")
         summary = Text(
             f"mode: {snapshot.runtime_info.get('mode', '?')}   "
             f"vector: {type(snapshot.runtime_info.get('vector_store') or 'n/a').__name__}",
             justify="center",
-            style="dim",
+            style=muted,
         )
-        return Panel(Group(header, empty, summary, *panels), border_style="cyan")
+        return Panel(
+            Group(header, empty, summary, *panels),
+            border_style=theme.colour("dashboard.border"),
+        )
 
     table = Table(expand=True, box=None, show_header=True, header_style="bold")
     table.add_column("id", overflow="fold")
@@ -120,7 +127,7 @@ def render_dashboard(snapshot: Snapshot) -> Panel:
     for row in snapshot.rows:
         table.add_row(
             _short_id(row.correlation_id),
-            Text(row.phase.value, style=_phase_colour(row.phase)),
+            Text(row.phase.value, style=_phase_colour(row.phase, theme)),
             row.modality.value,
             str(row.attempts),
             str(row.tokens_consumed),
@@ -131,19 +138,26 @@ def render_dashboard(snapshot: Snapshot) -> Panel:
         )
 
     footer = Text(
-        "[dim]type a command and press Enter; "
-        "live updates refresh on each poll tick.[/dim]",
+        f"[{theme.colour('dashboard.muted')}]type a command and press Enter; "
+        f"live updates refresh on each poll tick.[/{theme.colour('dashboard.muted')}]",
         justify="center",
     )
-    return Panel(Group(header, table, *panels, footer), border_style="cyan")
+    return Panel(
+        Group(header, table, *panels, footer),
+        border_style=theme.colour("dashboard.border"),
+    )
 
 
 def _is_empty_panel(value: Any) -> bool:
     return value is None or (isinstance(value, (list, tuple, dict)) and len(value) == 0)
 
 
-def _panel_no_data(name: str) -> Panel:
-    return Panel(Text("No data yet", style="dim"), title=name, border_style="cyan")
+def _panel_no_data(name: str, theme: Theme) -> Panel:
+    return Panel(
+        Text("No data yet", style=theme.colour("dashboard.muted")),
+        title=name,
+        border_style=theme.colour("dashboard.border"),
+    )
 
 
 def _cell_text(value: Any) -> Text:
@@ -152,10 +166,10 @@ def _cell_text(value: Any) -> Text:
     return Text("-" if value is None else str(value))
 
 
-def _panel_attention(value: Any) -> Panel:
+def _panel_attention(value: Any, theme: Theme) -> Panel:
     name = "attention_top"
     if _is_empty_panel(value):
-        return _panel_no_data(name)
+        return _panel_no_data(name, theme)
     if isinstance(value, dict):
         # A {id: score} mapping: rank by score descending when numeric so
         # the row order is the attention order, not the dict order.
@@ -172,7 +186,7 @@ def _panel_attention(value: Any) -> Panel:
         table.add_column("score", justify="right")
         for rank, (cid, score) in enumerate(items, start=1):
             table.add_row(str(rank), _cell_text(cid), _cell_text(score))
-        return Panel(table, title=name, border_style="cyan")
+        return Panel(table, title=name, border_style=theme.colour("dashboard.border"))
     if isinstance(value, (list, tuple)):
         # Ranked rows: list order *is* the ranking (P-07 fills this). Dict
         # entries render one row per key; scalars render one row each.
@@ -198,14 +212,14 @@ def _panel_attention(value: Any) -> Panel:
                     row.append(_cell_text(item))
                     row.extend([_cell_text(None)] * (len(columns) - 1))
                 table.add_row(*row)
-            return Panel(table, title=name, border_style="cyan")
+            return Panel(table, title=name, border_style=theme.colour("dashboard.border"))
         table = Table(show_header=True, header_style="bold", expand=True)
         table.add_column("rank", justify="right")
         table.add_column("value", overflow="fold")
         for rank, item in enumerate(value, start=1):
             table.add_row(str(rank), _cell_text(item))
-        return Panel(table, title=name, border_style="cyan")
-    return Panel(Text(str(value)), title=name, border_style="cyan")
+        return Panel(table, title=name, border_style=theme.colour("dashboard.border"))
+    return Panel(Text(str(value)), title=name, border_style=theme.colour("dashboard.border"))
 
 
 def _counts_table(title: str, counts: dict[Any, Any]) -> Table:
@@ -225,10 +239,10 @@ def _counts_table(title: str, counts: dict[Any, Any]) -> Table:
     return table
 
 
-def _panel_memory(value: Any) -> Panel:
+def _panel_memory(value: Any, theme: Theme) -> Panel:
     name = "memory_browser_counts"
     if _is_empty_panel(value):
-        return _panel_no_data(name)
+        return _panel_no_data(name, theme)
     if isinstance(value, dict) and ("total" in value or "by_domain" in value):
         total = value.get("total", 0)
         by_domain = value.get("by_domain") or {}
@@ -238,17 +252,21 @@ def _panel_memory(value: Any) -> Panel:
             chunks.append(_counts_table("domain", by_domain))
         if isinstance(by_status, dict) and by_status:
             chunks.append(_counts_table("status", by_status))
-        return Panel(Group(*chunks), title=name, border_style="cyan")
+        return Panel(Group(*chunks), title=name, border_style=theme.colour("dashboard.border"))
     if isinstance(value, dict):
         # A plain {domain: count} mapping from a different caller.
-        return Panel(_counts_table("domain", value), title=name, border_style="cyan")
-    return Panel(Text(str(value)), title=name, border_style="cyan")
+        return Panel(
+            _counts_table("domain", value),
+            title=name,
+            border_style=theme.colour("dashboard.border"),
+        )
+    return Panel(Text(str(value)), title=name, border_style=theme.colour("dashboard.border"))
 
 
-def _panel_decisions(value: Any) -> Panel:
+def _panel_decisions(value: Any, theme: Theme) -> Panel:
     name = "decision_tracker"
     if _is_empty_panel(value):
-        return _panel_no_data(name)
+        return _panel_no_data(name, theme)
     if isinstance(value, (list, tuple)):
         table = Table(show_header=True, header_style="bold", expand=True)
         table.add_column("id", overflow="fold")
@@ -263,14 +281,14 @@ def _panel_decisions(value: Any) -> Panel:
                 )
             else:
                 table.add_row(_cell_text(item), _cell_text(None), _cell_text(None))
-        return Panel(table, title=name, border_style="cyan")
-    return Panel(Text(str(value)), title=name, border_style="cyan")
+        return Panel(table, title=name, border_style=theme.colour("dashboard.border"))
+    return Panel(Text(str(value)), title=name, border_style=theme.colour("dashboard.border"))
 
 
-def _panel_autonomy(value: Any) -> Panel:
+def _panel_autonomy(value: Any, theme: Theme) -> Panel:
     name = "autonomy_state"
     if _is_empty_panel(value):
-        return _panel_no_data(name)
+        return _panel_no_data(name, theme)
     if isinstance(value, dict):
         mode = value.get("mode", "?")
         awaiting = value.get("awaiting_gates", 0)
@@ -280,14 +298,14 @@ def _panel_autonomy(value: Any) -> Panel:
         if isinstance(ids, (list, tuple)) and ids:
             for cid in ids:
                 chunks.append(Text(f"  {_short_id(cid)}"))
-        return Panel(Group(*chunks), title=name, border_style="cyan")
-    return Panel(Text(str(value)), title=name, border_style="cyan")
+        return Panel(Group(*chunks), title=name, border_style=theme.colour("dashboard.border"))
+    return Panel(Text(str(value)), title=name, border_style=theme.colour("dashboard.border"))
 
 
-def _panel_agents(value: Any) -> Panel:
+def _panel_agents(value: Any, theme: Theme) -> Panel:
     name = "agent_monitor"
     if _is_empty_panel(value):
-        return _panel_no_data(name)
+        return _panel_no_data(name, theme)
     if isinstance(value, dict):
         agents = value.get("agents") or []
         roles = value.get("recent_roles") or []
@@ -298,11 +316,11 @@ def _panel_agents(value: Any) -> Panel:
             chunks.append(_cell_text(agents))
         if isinstance(roles, (list, tuple)) and roles:
             chunks.append(Text(f"recent roles: {', '.join(str(r) for r in roles)}"))
-        return Panel(Group(*chunks), title=name, border_style="cyan")
+        return Panel(Group(*chunks), title=name, border_style=theme.colour("dashboard.border"))
     if isinstance(value, (list, tuple)):
         single: list[Any] = [Text(f"agents: {', '.join(str(a) for a in value) or 'none'}")]
-        return Panel(Group(*single), title=name, border_style="cyan")
-    return Panel(Text(str(value)), title=name, border_style="cyan")
+        return Panel(Group(*single), title=name, border_style=theme.colour("dashboard.border"))
+    return Panel(Text(str(value)), title=name, border_style=theme.colour("dashboard.border"))
 
 
 def _short_id(cid: Any) -> str:
@@ -310,14 +328,15 @@ def _short_id(cid: Any) -> str:
     return s[:8] + "…" if len(s) > 11 else s
 
 
-def render_status(projection: dict[str, Any]) -> Panel:
+def render_status(projection: dict[str, Any], theme: Theme = DEFAULT_THEME) -> Panel:
     phase = projection.get("phase", TaskPhase.CREATED).value
     modality = projection.get("modality", ComplexityModality.STANDARD).value
     steps = f"{len(projection.get('completed_steps', []))}/{len(projection.get('plan_steps', []))}"
     errors = projection.get("errors", []) or []
+    muted = theme.colour("dashboard.muted")
     error_text = "\n".join(
         f"- {e.get('event_type', '?')}: {e.get('reason', '')}" for e in errors[:5]
-    ) or "[dim]none[/dim]"
+    ) or f"[{muted}]none[/{muted}]"
 
     content = (
         f"correlation: {projection.get('correlation_id', '-')}\n"
@@ -332,13 +351,21 @@ def render_status(projection: dict[str, Any]) -> Panel:
         f"awaiting: {projection.get('awaiting_reason') or '-'}\n"
         f"\nerrors:\n{error_text}"
     )
-    return Panel(content, title="[bold]status[/bold]", border_style="cyan")
+    return Panel(
+        content,
+        title="[bold]status[/bold]",
+        border_style=theme.colour("dashboard.border"),
+    )
 
 
-def render_ledger(events: list[Any], correlation_id: str) -> Panel:
+def render_ledger(
+    events: list[Any], correlation_id: str, theme: Theme = DEFAULT_THEME
+) -> Panel:
     if not events:
+        muted = theme.colour("dashboard.muted")
         return Panel(
-            Text(f"[dim]no events for {correlation_id}[/dim]"), title="[bold]ledger[/bold]"
+            Text(f"[{muted}]no events for {correlation_id}[/{muted}]"),
+            title="[bold]ledger[/bold]",
         )
     lines: list[str] = []
     for i, e in enumerate(events, start=1):
@@ -351,7 +378,11 @@ def render_ledger(events: list[Any], correlation_id: str) -> Panel:
             f"{i:>2}. v{version:<4} [{etype.value if etype else '?'}] agent={agent:<18} {when_s}"
         )
     body = Text("\n".join(lines))
-    return Panel(body, title=f"[bold]ledger[/bold]  {correlation_id[:8]}…", border_style="cyan")
+    return Panel(
+        body,
+        title=f"[bold]ledger[/bold]  {correlation_id[:8]}…",
+        border_style=theme.colour("dashboard.border"),
+    )
 
 
 def _type_label(value: Any) -> str:
@@ -360,9 +391,9 @@ def _type_label(value: Any) -> str:
     return type(value).__name__ if value else "none"
 
 
-def render_doctor(info: dict[str, Any]) -> Panel:
+def render_doctor(info: dict[str, Any], theme: Theme = DEFAULT_THEME) -> Panel:
     table = Table(show_header=True, header_style="bold", expand=True)
-    table.add_column("component", style="cyan")
+    table.add_column("component", style=theme.colour("dashboard.accent"))
     table.add_column("status")
     table.add_row("version", info.get("version", "?"))
     table.add_row("home", str(info.get("home", "?")))
@@ -401,7 +432,8 @@ def render_doctor(info: dict[str, Any]) -> Panel:
                 f"{sb_name} ({getattr(level, 'name', '?')})" if level is not None else sb_name,
             )
     else:
-        table.add_row("sandbox", "[dim]none (dry-run)[/dim]")
+        muted = theme.colour("dashboard.muted")
+        table.add_row("sandbox", f"[{muted}]none (dry-run)[/{muted}]")
     open_tasks = len(info.get("open_tasks", []))
     table.add_row("open tasks", str(open_tasks))
     # PLAN:integration-fix:P013 — the TUI mirror of the CLI doctor's
@@ -409,7 +441,7 @@ def render_doctor(info: dict[str, Any]) -> Panel:
     # strings as format_reflection_health). Missing keys render disabled,
     # which matches the ReflectionSettings default.
     table.add_row("reflection.last_run_age_days", _reflection_doctor_value(info))
-    return Panel(table, border_style="cyan")
+    return Panel(table, border_style=theme.colour("dashboard.border"))
 
 
 def _reflection_doctor_value(info: dict[str, Any]) -> str:
@@ -430,13 +462,23 @@ def _reflection_doctor_value(info: dict[str, Any]) -> str:
     return format_reflection_health(health)
 
 
-def render_transcript(lines: list[str], hint: str | None = None) -> Group:
+def render_transcript(
+    lines: list[str], hint: str | None = None, theme: Theme = DEFAULT_THEME
+) -> Group:
     rendered: list[Any] = []
     for line in lines:
-        style = "dim" if any(line.startswith(p) for p in ("> ", "(", "[", "→")) else "white"
+        # The muted set is the same prefix shape as before the theme seam:
+        # transcript lines the dashboard itself prefixed stay de-emphasised.
+        style = (
+            theme.colour("dashboard.muted")
+            if any(line.startswith(p) for p in ("> ", "(", "[", "→"))
+            else theme.colour("dashboard.text")
+        )
         rendered.append(Text(line, style=style))
     if hint is not None:
-        rendered.append(Text(hint, style="yellow"))
+        rendered.append(Text(hint, style=theme.colour("dashboard.hint")))
     if not rendered:
-        rendered.append(Text("(no transcript yet)", style="dim italic"))
+        rendered.append(
+            Text("(no transcript yet)", style=theme.colour("dashboard.empty"))
+        )
     return Group(*rendered)

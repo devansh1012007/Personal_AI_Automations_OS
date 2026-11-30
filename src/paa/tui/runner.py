@@ -47,6 +47,7 @@ from paa.tui.dashboard import (
 )
 from paa.tui.dispatcher import CommandKind, CommandResult, dispatch
 from paa.tui.snapshot import CorrelationRow, Snapshot
+from paa.tui.theme import DEFAULT_THEME, Theme
 
 __all__ = ["build_panel_fields", "run_tui"]
 
@@ -380,7 +381,7 @@ async def build_panel_fields(settings: Any, rt: Any) -> dict[str, Any]:
     return fields
 
 
-async def _read_line(stdin: Any) -> str | None:
+async def _read_line(stdin: Any, muted: str) -> str | None:
     """Read one line from stdin; return None on EOF (Ctrl-D).
 
     ``stdin`` is either a callable returning one line (tests inject a reader;
@@ -398,7 +399,7 @@ async def _read_line(stdin: Any) -> str | None:
 
     def _real_read() -> str | None:
         try:
-            return input("[dim]paa>[/dim] ")
+            return input(f"[{muted}]paa>[/{muted}] ")
         except EOFError:
             return None
 
@@ -411,26 +412,32 @@ async def _read_line(stdin: Any) -> str | None:
     return line if line is not None else None
 
 
-async def _execute(rt: Any, result: CommandResult, transcript: list[str]) -> str | None:
+async def _execute(
+    rt: Any, result: CommandResult, transcript: list[str], theme: Theme
+) -> str | None:
     """Run a side-effecting command; append transcript lines; return text or None."""
     args = result.args
     cid_raw = args.get("correlation_id")
+    ok = theme.colour("dashboard.outcome.ok")
+    error = theme.colour("dashboard.error")
 
     match result.kind:
         case CommandKind.NEW if "goal" in args:
             goal = args["goal"]
             cid = await rt.submit(goal, modality=ComplexityModality.STANDARD)
-            transcript.append(f"[green]submitted[/green] {cid} for: {goal}")
+            transcript.append(f"[{ok}]submitted[/{ok}] {cid} for: {goal}")
             return f"submitted {cid}\n{goal}"
         case CommandKind.DRIVE:
             if not cid_raw:
-                return "[red]drive requires an id[/red]"
+                return f"[{error}]drive requires an id[/{error}]"
             outcome = await rt.run(_parse_correlation_id(cid_raw))
-            colour = "green" if getattr(outcome, "ok", False) else "yellow"
-            transcript.append(f"[{colour}]ran[/colour] {cid_raw} -> {outcome.phase.value}")
+            colour = ok if getattr(outcome, "ok", False) else theme.colour(
+                "dashboard.outcome.pending"
+            )
+            transcript.append(f"[{colour}]ran[/{colour}] {cid_raw} -> {outcome.phase.value}")
             err = getattr(outcome, "error", None)
             if err:
-                transcript.append(f"[red]error:[/red] {err}")
+                transcript.append(f"[{error}]error:[/{error}] {err}")
             return f"ran {cid_raw} -> {outcome.phase.value}"
         case CommandKind.GATE:
             assert cid_raw is not None, "gate requires a correlation id"
@@ -441,7 +448,7 @@ async def _execute(rt: Any, result: CommandResult, transcript: list[str]) -> str
             state = await rt.orchestrator.clear_human_gate(
                 _parse_correlation_id(cid_raw), approved=approved, note=note
             )
-            transcript.append(f"[green]gate cleared[/green] {cid_raw} approved={approved}")
+            transcript.append(f"[{ok}]gate cleared[/{ok}] {cid_raw} approved={approved}")
             return f"gate cleared: {state.phase.value}"
         case CommandKind.HELP:
             transcript.append(result.note or "help shown")
@@ -452,30 +459,34 @@ async def _execute(rt: Any, result: CommandResult, transcript: list[str]) -> str
             raise ValueError(f"unhandled kind: {result.kind}")
 
 
-async def _display_panels(rt: Any, result: CommandResult, transcript: list[str]) -> list[Any]:
+async def _display_panels(
+    rt: Any, result: CommandResult, transcript: list[str], theme: Theme
+) -> list[Any]:
     """Build Rich panels for purely-display commands."""
     panels: list[Any] = []
     kind = result.kind
 
     if kind == CommandKind.DOCTOR:
         info = await _build_info(rt.settings, rt)
-        panels.append(render_doctor(info))
+        panels.append(render_doctor(info, theme))
     elif kind == CommandKind.STATUS:
         cid = result.args.get("correlation_id")
         if cid:
             proj = await _latest_projection(rt, cid)
             if proj is not None:
-                panels.append(render_status(proj))
+                panels.append(render_status(proj, theme))
     elif kind == CommandKind.LEDGER:
         cid = result.args.get("correlation_id")
         if cid:
             events = await _latest_events(rt, cid)
             if events:
-                panels.append(render_ledger(events, cid))
+                panels.append(render_ledger(events, cid, theme))
     elif kind == CommandKind.HELP:
-        panels.append(render_help())
+        panels.append(render_help(theme))
     else:
-        panels.append(Text("(no extra view)", style="dim italic"))
+        panels.append(
+            Text("(no extra view)", style=theme.colour("dashboard.empty"))
+        )
     return panels
 
 
@@ -503,12 +514,16 @@ def _parse_correlation_id(value: str) -> CorrelationId:
         raise ValueError(f"invalid correlation id: {value!r}") from exc
 
 
-async def run_tui(*, stdin: Any = None, rt: Any = None) -> None:
+async def run_tui(
+    *, stdin: Any = None, rt: Any = None, theme: Theme | None = None
+) -> None:
     """Run the interactive dashboard until the operator quits.
 
     If ``rt`` is not provided, a real :class:`Runtime` is built from settings.
     A runtime can be injected for tests (in which case ``Runtime.build`` is
-    never invoked — useful for keeping test runs offline).
+    never invoked — useful for keeping test runs offline). ``theme`` is the
+    active data theme every render reads through (W9B-4); ``None`` is the
+    shipped default — visually identical to the pre-theme literals.
     """
     from paa.config import get_settings, reset_settings_cache
 
@@ -519,6 +534,7 @@ async def run_tui(*, stdin: Any = None, rt: Any = None) -> None:
         from paa.runtime import Runtime
 
         rt = await Runtime.build(run_recovery=False)
+    active = theme if theme is not None else DEFAULT_THEME
     console = Console()
     try:
         transcript: list[str] = []
@@ -539,24 +555,25 @@ async def run_tui(*, stdin: Any = None, rt: Any = None) -> None:
                 autonomy_state=panels["autonomy_state"],
                 agent_monitor=panels["agent_monitor"],
             )
-            console.print(render_dashboard(snapshot))
+            console.print(render_dashboard(snapshot, active))
 
-            raw = await _read_line(stdin)
+            raw = await _read_line(stdin, active.colour("dashboard.muted"))
             if raw is None:
                 break
 
             try:
                 result = dispatch(raw, snapshot)
             except ValueError as exc:
-                console.print(f"[red]{exc}[/red]")
+                error = active.colour("dashboard.error")
+                console.print(f"[{error}]{exc}[/{error}]")
                 await asyncio.sleep(INLINE_PAUSE_SECONDS)
                 continue
 
-            text = await _execute(rt, result, transcript)
+            text = await _execute(rt, result, transcript, active)
             if text:
-                console.print(Text(text, style="green"))
+                console.print(Text(text, style=active.colour("dashboard.success")))
 
-            for panel in await _display_panels(rt, result, transcript):
+            for panel in await _display_panels(rt, result, transcript, active):
                 console.print(panel)
 
             if result.kind is CommandKind.QUIT:
