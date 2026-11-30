@@ -184,6 +184,7 @@ TYPE_CHECKING_CLASSES: dict[str, str] = {
     "paa.api.app": "B",
     "paa.cli.eval": "C",
     "paa.cli.improve": "C",
+    "paa.cli.init_wizard": "C",
     "paa.cli.main": "C",
     "paa.coder.agent": "C",
     "paa.coder.model_adapter": "E",
@@ -308,6 +309,11 @@ TYPE_CHECKING_NOTES: dict[str, str] = {
         "names paa.ledger.store (the storage-backed ledger chain) beside the "
         "improve gate and pipeline types, which no plain CLI path loads: "
         "+54.5 ms"
+    ),
+    "paa.cli.init_wizard": (
+        "names paa.config and paa.runtime for the walk's annotation-only seams — "
+        "the runtime is imported inside run_wizard, and the guard keeps both off "
+        "a CLI module's import path, the same rule as paa.cli.main: +419.1 ms"
     ),
     "paa.cli.main": (
         "names paa.runtime: +12.1 ms, and AGENTS.md forbids paa.runtime in a CLI that "

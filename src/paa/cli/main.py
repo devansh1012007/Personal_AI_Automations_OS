@@ -1335,5 +1335,49 @@ app.add_typer(acp_app, name="acp")
 # self-hosted MCP server's tools as chat capabilities.
 app.add_typer(skills_app, name="skills")
 
+
+# ---------------------------------------------------------------------------
+# ``paa init`` — the onboarding wizard (W9 C9.6, polish roadmap §1): a
+# single command, defined here at the file's end and imported lazily so no
+# line above it moves (the documentation cites this file by line number,
+# and the conventions lock holds those citations). The substance lives in
+# ``paa.cli.init_wizard``; the sandbox step reuses the doctor's own probe
+# helpers, so the wizard and ``paa doctor`` cannot report different truths
+# on the same host.
+# ---------------------------------------------------------------------------
+
+
+@app.command()
+def init(
+    interactive: bool = typer.Option(
+        False,
+        "--interactive",
+        help="Prompt before writing anything (the default run writes only "
+        "unset keys and never changes a set one).",
+    ),
+) -> None:
+    """Configure a first run: the doctor's checklist, written to .env.
+
+    Walks the doctor's own checklist in order — home directory, storage
+    backend, sandbox backend probe (the degradation stated, never silent),
+    model provider (the offline echo provider: a first loop that works
+    with no key, and says so), permission mode — writing each unset key
+    into the .env of the current directory with the why as a comment
+    beside it. A key that is already set is reported with its current
+    value and left untouched: an operator's configured runtime is
+    production, not a setup artifact. Ends at the scaffold door,
+    `paa pipeline new` — printed, not run. Exit codes: 0 configured,
+    1 a step refused (named), 2 usage.
+    """
+    from paa.cli.init_wizard import run_wizard
+
+    async def _do() -> int:
+        return await run_wizard(console, interactive=interactive)
+
+    code = _run(_do())
+    if code:
+        raise typer.Exit(code)
+
+
 if __name__ == "__main__":
     app()

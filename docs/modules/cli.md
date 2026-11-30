@@ -32,6 +32,7 @@ never overstates backends or isolation (`cli/main.py:13`).
 | `serve` | 422 | Build Runtime + Daemon + FastAPI app; uvicorn on `api_host:api_port` |
 | `mode` | 469 | Show `PAA_POLICY__MODE=<value>` to set |
 | `tui` | 485 | Run `run_tui()` |
+| `init` | 1351 | The onboarding wizard: the doctor's own checklist, written to `.env` with the why beside each key (W9 C9.6) |
 
 Sub-apps registered on the root app (same one-shot `Runtime` discipline unless
 the command is inherently long-running):
@@ -54,6 +55,27 @@ recovery is opt-in per command (an operator decision, `coder/agent.py:134`);
 `--allow`/`--deny`, `--resume`, `--list-tools`. Confirm callback: `always_yes`
 under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
 (`cli/coder.py:54`–`:173`).
+
+### `paa init` — the onboarding wizard (`init_wizard.py`)
+
+Walks the doctor's own checklist in order — home directory, storage backend,
+sandbox backend probe, model provider, permission mode — writing each unset
+key into the `.env` of the current directory with the why as a comment beside
+it (`cli/init_wizard.py:133`); the file teaches while it configures. A key
+that is already set, in the environment or in `.env`, is reported with its
+value, source and why and left untouched — an operator's configured runtime
+is production, not a setup artifact. The sandbox step reuses the doctor's own
+probe helpers (`collect_sandbox_facts` + `sandbox_report_rows`) and states
+the degradation the factory only logs — `auto` degrades to process-level
+isolation, never silently. The model step defaults to the offline echo pair
+(`PAA_MODELS__LOCAL_PROVIDER=echo`, `PAA_MODELS__ESCALATION_PROVIDER=none`):
+a first loop that works with no key, and says so. The walk ends at the
+scaffold door — `paa pipeline new` is printed, never run. `--interactive` is
+the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
+run is non-interactive and idempotent — a re-run reports what is already set
+and writes nothing (`cli/init_wizard.py:424`). Exit codes: 0 configured,
+1 a step refused (named), 2 usage. The door is registered at the end of
+`cli/main.py:1351` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 

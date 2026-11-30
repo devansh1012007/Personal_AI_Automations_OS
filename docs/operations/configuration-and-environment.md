@@ -21,6 +21,26 @@ that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:931`).
    including test runs). Environment still wins; `reset_dotenv_cache()` exists
    for tests that chdir (`config.py:500`).
 
+## `paa init` — the guided way to write this file
+
+`paa init` walks the doctor's own checklist in order — home directory,
+storage backend, sandbox backend probe (the degradation stated, never
+silent), model provider (the offline echo pair: a first loop that works
+with no key), permission mode — and writes each **unset** key into the
+`.env` of the current working directory with the why as a comment beside
+it (`cli/init_wizard.py:133`); the file teaches while it configures.
+
+A key that is already set, in the environment or in `.env`, is reported
+with its value, source and why and left untouched — the wizard never edits
+an existing setting without naming the old value and asking
+(`--interactive` is the asking half; the default run is non-interactive
+and changes nothing that is set). The sandbox step reuses the doctor's own
+probe helpers, so the two commands cannot report different truths on the
+same host. Idempotent: a re-run reports what is already set and why, and
+writes nothing (`cli/init_wizard.py:424`). The walk ends by printing the
+scaffold door, `paa pipeline new` — offered, never run. Exit codes:
+0 configured, 1 a step refused (named), 2 usage.
+
 ## Settings tree (verified against config.py)
 
 ### `Settings` (top level)
@@ -261,7 +281,7 @@ Provider `api_key_env` tuples are defined per row in `registry.py:_SPECS`
 - gVisor is opt-in, Linux-only (`docker compose -f docker-compose.yml -f
   docker-compose.gvisor.yml up -d`).
 - The laptop default is SQLite WAL + embedded fallbacks (idles at ~0MB,
-  `README.md:81`).
+  `README.md:82`).
 
 ## Validation
 
