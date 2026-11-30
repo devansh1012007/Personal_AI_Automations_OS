@@ -1,0 +1,242 @@
+"""The ``--theme`` doors: ``paa chat --theme`` and ``paa tui --theme`` (W9B-4).
+
+Polish roadmap §2 names the operator surface of themes-as-data: a small
+builtin set (default, high-contrast, light) plus per-user overrides under
+``PAA_HOME/themes/``. Both doors share ONE resolution rule
+(:func:`paa.cli.chat.resolve_theme_option`): the name resolves to a loaded
+:class:`paa.tui.theme.Theme` against ``PAA_HOME`` **before any runtime is
+built** — a typo is a named refusal (exit 1) carrying the loader's own
+message, which for an unknown name lists every selectable name — and the
+loaded theme is threaded to the surface.
+
+Neither TUI is ever started here: the chat app runner and the dashboard
+runner are monkeypatched with recorders, the same way
+:mod:`tests.cli.test_chat_console_cli` pins the ``--console`` seam without
+opening the app. Assertions read ``_plain()`` output — the runner's Rich
+styling can wrap a token mid-token, and these are content assertions (the
+W9-INT lesson, fourth instance of the class).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from paa.cli.main import app
+
+runner = CliRunner()
+
+#: Rendered CLI output as content: no escape sequences, no line breaks — the
+#: runner's Rich-styled help can wrap a token mid-token, and these assertions
+#: are about content (the ``tests/coder/test_agent.py`` precedent).
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _plain(output: str) -> str:
+    """Rendered CLI output as content: no escape sequences, no line breaks."""
+    return _ANSI.sub("", output).replace("\r", "").replace("\n", "")
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Every test gets a throwaway home + the offline stack.
+
+    Same shape as :mod:`tests.cli.test_chat_console_cli`: the root CLI
+    callback configures structlog per settings, so the log level is raised
+    to keep stdout assertable. Named ``home`` because the per-user-override
+    tests write ``themes/`` files into it.
+    """
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("PAA_HOME", str(home))
+    monkeypatch.setenv("PAA_MODELS__LOCAL_PROVIDER", "echo")
+    monkeypatch.setenv("PAA_MODELS__ESCALATION_PROVIDER", "none")
+    monkeypatch.setenv("PAA_POLICY__MODE", "AUTO")
+    monkeypatch.setenv("PAA_SANDBOX__BACKEND", "subprocess")
+    monkeypatch.setenv("PAA_OBSERVABILITY__LOG_LEVEL", "WARNING")
+    from paa.config import reset_settings_cache
+
+    reset_settings_cache()
+    yield home
+    reset_settings_cache()
+
+
+@pytest.fixture
+def captured() -> dict[str, Any]:
+    """What the monkeypatched runner received, by keyword."""
+    return {}
+
+
+@pytest.fixture
+def fake_chat_runner(
+    captured: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replace the chat TUI runner with a recorder (no app is started)."""
+
+    async def _record(*args: Any, **kwargs: Any) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr("paa.cli.chat._run_tui", _record)
+
+
+@pytest.fixture
+def fake_tui_runner(
+    captured: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replace the dashboard runner with a recorder (no TUI is started)."""
+
+    async def _record(*args: Any, **kwargs: Any) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr("paa.tui.runner.run_tui", _record)
+
+
+class TestTheFlagsAreRegistered:
+    def test_chat_help_names_the_theme_flag(self) -> None:
+        result = runner.invoke(app, ["chat", "--help"])
+        assert result.exit_code == 0
+        help_text = _plain(result.stdout)
+        assert "--theme" in help_text
+        # The help carries the door's own vocabulary: the builtin set the
+        # roadmap names, and where an override lives.
+        assert "default" in help_text
+        assert "high-contrast" in help_text
+        assert "light" in help_text
+        assert "themes/<name>.toml" in help_text
+
+    def test_tui_help_names_the_theme_flag(self) -> None:
+        result = runner.invoke(app, ["tui", "--help"])
+        assert result.exit_code == 0
+        help_text = _plain(result.stdout)
+        assert "--theme" in help_text
+        assert "high-contrast" in help_text
+        assert "themes/<name>.toml" in help_text
+
+
+class TestTheNamedRefusal:
+    def test_chat_unknown_theme_refuses_naming_the_selectable_set(self) -> None:
+        result = runner.invoke(app, ["chat", "--theme", "nope"])
+        assert result.exit_code == 1
+        out = _plain(result.stdout)
+        assert "no theme named 'nope'" in out
+        # Every selectable name, both sources, in the loader's own order.
+        assert "default, high-contrast, light" in out
+        assert "themes/<name>.toml" in out
+
+    def test_tui_unknown_theme_refuses_naming_the_selectable_set(self) -> None:
+        result = runner.invoke(app, ["tui", "--theme", "nope"])
+        assert result.exit_code == 1
+        out = _plain(result.stdout)
+        assert "no theme named 'nope'" in out
+        assert "default, high-contrast, light" in out
+
+    def test_a_refusal_names_the_theme_without_starting_anything(
+        self, captured: dict[str, Any], fake_tui_runner: None
+    ) -> None:
+        """The refusal fires before the runner: nothing was started."""
+        result = runner.invoke(app, ["tui", "--theme", "nope"])
+        assert result.exit_code == 1
+        assert captured == {}
+
+    def test_a_theme_file_the_loader_refuses_surfaces_its_own_message(
+        self, home: Path
+    ) -> None:
+        """A known name whose file is hostile refuses with file + key named."""
+        themes = home / "themes"
+        themes.mkdir(parents=True, exist_ok=True)
+        (themes / "hostile.toml").write_text(
+            '[theme]\n"chat.memory" = "conceal"\n', encoding="utf-8"
+        )
+        result = runner.invoke(app, ["tui", "--theme", "hostile"])
+        assert result.exit_code == 1
+        out = _plain(result.stdout)
+        assert "hostile.toml" in out
+        assert "chat.memory" in out
+        assert "conceal" in out
+
+    def test_a_theme_name_shaped_like_a_path_refuses(
+        self, captured: dict[str, Any], fake_tui_runner: None
+    ) -> None:
+        """The fork rule: a name is a bare file name, never a walk."""
+        result = runner.invoke(app, ["tui", "--theme", "../escape"])
+        assert result.exit_code == 1
+        out = _plain(result.stdout)
+        assert "not a bare name" in out
+        assert captured == {}
+
+
+class TestTheThemeFlows:
+    def test_chat_default_is_the_default_palette(
+        self, captured: dict[str, Any], fake_chat_runner: None
+    ) -> None:
+        from paa.tui.theme import DEFAULT_THEME
+
+        result = runner.invoke(app, ["chat"])
+        assert result.exit_code == 0
+        assert captured["theme"] is DEFAULT_THEME
+
+    def test_chat_builtin_name_flows_to_the_app(
+        self, captured: dict[str, Any], fake_chat_runner: None
+    ) -> None:
+        from paa.tui.theme import LIGHT_THEME
+
+        result = runner.invoke(app, ["chat", "--theme", "light"])
+        assert result.exit_code == 0
+        # Identity, not equality: the door resolved the builtin object the
+        # surfaces render through — no copy, no re-parse.
+        assert captured["theme"] is LIGHT_THEME
+
+    def test_tui_default_is_the_default_palette(
+        self, captured: dict[str, Any], fake_tui_runner: None
+    ) -> None:
+        from paa.tui.theme import DEFAULT_THEME
+
+        result = runner.invoke(app, ["tui"])
+        assert result.exit_code == 0
+        assert captured["theme"] is DEFAULT_THEME
+
+    def test_tui_builtin_name_flows_to_the_runner(
+        self, captured: dict[str, Any], fake_tui_runner: None
+    ) -> None:
+        from paa.tui.theme import HIGH_CONTRAST_THEME
+
+        result = runner.invoke(app, ["tui", "--theme", "high-contrast"])
+        assert result.exit_code == 0
+        assert captured["theme"] is HIGH_CONTRAST_THEME
+
+    def test_a_per_user_file_wins_and_lists(
+        self, captured: dict[str, Any], fake_tui_runner: None, home: Path
+    ) -> None:
+        """The roadmap's per-user override, through the door end to end."""
+        themes = home / "themes"
+        themes.mkdir(parents=True, exist_ok=True)
+        dusk = themes / "dusk.toml"
+        dusk.write_text('[theme]\n"chat.memory" = "#ff00ff"\n', encoding="utf-8")
+        result = runner.invoke(app, ["tui", "--theme", "dusk"])
+        assert result.exit_code == 0
+        theme = captured["theme"]
+        assert theme.name == "dusk"
+        # Loud precedence: the source names the file that won.
+        assert theme.source == str(dusk)
+        assert theme.colour("chat.memory") == "#ff00ff"
+        # Partial file: the unset tokens keep the default's baseline.
+        assert theme.colour("dashboard.error") == "red"
+        # And the unknown-name refusal now lists it as selectable.
+        refusal = runner.invoke(app, ["tui", "--theme", "other"])
+        assert refusal.exit_code == 1
+        assert "default, high-contrast, light, dusk" in _plain(refusal.stdout)
+
+
+class TestThePlainCombination:
+    def test_theme_with_plain_is_a_usage_error(self) -> None:
+        """The plain loop has no palette; accepted-and-ignored would lie."""
+        result = runner.invoke(app, ["chat", "--theme", "light", "--plain"])
+        assert result.exit_code == 2
+        out = _plain(result.stdout)
+        assert "--theme picks the palette" in out
+        assert "Drop --plain" in out

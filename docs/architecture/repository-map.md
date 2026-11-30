@@ -114,18 +114,18 @@ responsibility and the files it contains. All paths are repository-relative.
 
 | Entry point | File | Function |
 |---|---|---|
-| `paa` CLI | `cli/main.py:52` | `app = typer.Typer(...)`; `__main__` at line 935 |
-| `paa submit` | `cli/main.py:133` | `submit` |
-| `paa serve` | `cli/main.py:476` | `serve` |
-| `paa doctor` | `cli/main.py:310` | `doctor` |
-| `paa recover` | `cli/main.py:292` | `recover` |
-| `paa ledger` | `cli/main.py:219` | `ledger` |
-| `paa gate` | `cli/main.py:265` | `gate` |
+| `paa` CLI | `cli/main.py:53` | `app = typer.Typer(...)`; `__main__` at line 935 |
+| `paa submit` | `cli/main.py:134` | `submit` |
+| `paa serve` | `cli/main.py:477` | `serve` |
+| `paa doctor` | `cli/main.py:311` | `doctor` |
+| `paa recover` | `cli/main.py:293` | `recover` |
+| `paa ledger` | `cli/main.py:220` | `ledger` |
+| `paa gate` | `cli/main.py:266` | `gate` |
 | `paa agent` | `src/paa/cli/coder.py:54` | `register_agent` → `agent` |
-| `paa tui` | `cli/main.py:539` | `tui` |
-| `paa memory` | `cli/main.py:797` | `memory_app`: facts/search/signals/drain/world-model |
+| `paa tui` | `cli/main.py:540` | `tui` |
+| `paa memory` | `cli/main.py:809` | `memory_app`: facts/search/signals/drain/world-model |
 | `paa observe` | `src/paa/cli/observe.py:147` | `observe`: run a CLI under observation, leave a T1 bundle (SPEC 2 W7) |
-| `paa chat` | `src/paa/cli/chat.py:160` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
+| `paa chat` | `src/paa/cli/chat.py:211` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:137` | stdio MCP server (SPEC 2 W4) |
 | Programmatic runtime | `src/paa/runtime.py:464` | `Runtime.build()` |
 | API factory | `src/paa/api/app.py:54` | `create_app(runtime)` |

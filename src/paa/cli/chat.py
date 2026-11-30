@@ -16,6 +16,15 @@ and this module is the seam that picks the front-end:
   substrate's native re-read, so both spellings are aliases of one option.
 * ``--model`` names a registry row for the turn model; ``echo`` (the default)
   is offline and deterministic, so a chat demo needs no network and no key.
+* ``--theme`` names a palette the chat app renders through (W9B-4, polish
+  roadmap §2): one of the builtins (``default``, ``high-contrast``, ``light``)
+  or a ``PAA_HOME/themes/<name>.toml`` override. The name is resolved to
+  :class:`paa.tui.theme.Theme` **before the runtime is built** — a theme typo
+  costs a lookup, not a boot (the ``--session`` rule) — and the loaded theme
+  is data, so the resolution works without the ``[tui]`` extra too. The plain
+  loop refuses the flag rather than silently ignoring it: it has no palette
+  to pick (plain text, one dim rail), and an accepted-but-ignored flag is a
+  quiet lie.
 * ``--console`` opens the app on the Loop Console screen (C8.5) — loop
   management first (registry panel, install/fork through the gates,
   conformance), with Esc climbing back to the conversation. It is a TUI
@@ -40,6 +49,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from paa.config import Settings
+    from paa.tui.theme import Theme
 
 __all__ = ["app"]
 
@@ -116,10 +126,48 @@ def _check_model(settings: Settings) -> None:
         raise typer.Exit(1) from exc
 
 
+def resolve_theme_option(name: str | None) -> Theme:
+    """The ``--theme`` door lookup, shared by ``paa chat`` and ``paa tui``.
+
+    ``None`` (the flag absent) is the shipped default palette — visually
+    identical to the pre-theme literals, which the regression pin in
+    ``tests/tui/test_theme.py`` holds. A name resolves through
+    :func:`paa.tui.theme.resolve_theme` against ``PAA_HOME`` (a per-user
+    ``themes/<name>.toml`` wins over a builtin, loudly: the loaded theme's
+    ``source`` names the file). A name that does not resolve — unknown, or a
+    user file the loader refuses — is a named refusal (exit 1) carrying the
+    loader's own message (the unknown-name one lists every selectable name),
+    and it fires here, before the runtime is built, because a theme typo
+    should cost a lookup, not a boot (the ``--session`` flag's own rule).
+
+    Defined in this module (not ``paa.cli.main``) because the import graph
+    is one-way: ``main`` imports the chat sub-app, never the reverse.
+    """
+    from paa.config import get_settings
+    from paa.tui.theme import DEFAULT_THEME, ThemeError, resolve_theme
+
+    if name is None:
+        return DEFAULT_THEME
+    try:
+        return resolve_theme(name, home=get_settings().home)
+    except ThemeError as exc:
+        console.print(f"[red]theme refused:[/red] {exc.message}")
+        raise typer.Exit(1) from None
+
+
 async def _run_tui(
-    settings: Settings, session_id: uuid.UUID | None, *, start_on_console: bool = False
+    settings: Settings,
+    session_id: uuid.UUID | None,
+    *,
+    start_on_console: bool = False,
+    theme: Theme | None = None,
 ) -> None:
-    """Build the runtime, wire the chat surface, run the Textual app."""
+    """Build the runtime, wire the chat surface, run the Textual app.
+
+    ``theme`` is the resolved data theme the app renders through; ``None``
+    is the app's own default (the shipped palette), so the no-``--theme``
+    start and the explicit ``--theme default`` start are identical.
+    """
     from paa.runtime import Runtime
     from paa.tui.chat.app import ChatApp
     from paa.tui.chat.wiring import ChatWiring
@@ -129,7 +177,10 @@ async def _run_tui(
         wiring = ChatWiring.from_runtime(runtime, settings=settings.chat)
         _redirect_runtime_logs_to_file(wiring.home)
         chat_app = ChatApp(
-            wiring, session_id=session_id, start_on_console=start_on_console
+            wiring,
+            session_id=session_id,
+            start_on_console=start_on_console,
+            theme=theme,
         )
         await chat_app.run_async()
     finally:
@@ -194,6 +245,13 @@ def chat(
         "(trust, tier, version), install/activate/fork through the real "
         "gates, and the six-check conformance run. Esc returns to the chat.",
     ),
+    theme: str | None = typer.Option(
+        None,
+        "--theme",
+        help="Palette the chat app renders through — a builtin (default, "
+        "high-contrast, light) or a PAA_HOME/themes/<name>.toml override. "
+        "F2 still toggles the high-contrast escape hatch.",
+    ),
 ) -> None:
     """Open the chat surface: the TUI by default, or --plain."""
     if ctx.invoked_subcommand is not None:
@@ -209,6 +267,15 @@ def chat(
         )
         raise typer.Exit(2)
 
+    if theme is not None and plain:
+        console.print(
+            "[red]--theme picks the palette the chat app renders through[/red] "
+            "— the plain loop has no palette to pick (plain text, one dim "
+            "rail). Drop --plain to select a theme, or run the plain loop "
+            "as-is."
+        )
+        raise typer.Exit(2)
+
     parsed_session = _parse_session_id(session)
     settings = _resolved_settings(model)
     _check_model(settings)
@@ -219,6 +286,15 @@ def chat(
         run_plain_session(settings, session_id=parsed_session)
         return
 
+    # The theme resolves on the TUI path only, after the plain early-return
+    # (the plain loop has no palette — the combination already refused above;
+    # resolving here would also make a plain start pay the ledger import
+    # chain for nothing, the import budget test_chat_startup pins) and
+    # before the Textual probe and the runtime build: it is pure data, the
+    # cheapest refusal left on the path, and a typo must not wait for a
+    # boot to surface.
+    selected_theme = resolve_theme_option(theme)
+
     if importlib.util.find_spec("textual") is None:
         console.print(
             "[red]the chat TUI needs Textual[/red] — install the [tui] extra: "
@@ -228,6 +304,13 @@ def chat(
         raise typer.Exit(1)
 
     try:
-        asyncio.run(_run_tui(settings, parsed_session, start_on_console=open_console))
+        asyncio.run(
+            _run_tui(
+                settings,
+                parsed_session,
+                start_on_console=open_console,
+                theme=selected_theme,
+            )
+        )
     except KeyboardInterrupt:  # pragma: no cover — the TUI handles Ctrl+C itself
         console.print("[dim]left paa chat[/dim]")
