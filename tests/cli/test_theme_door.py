@@ -174,6 +174,17 @@ class TestTheThemeFlows:
     def test_chat_default_is_the_default_palette(
         self, captured: dict[str, Any], fake_chat_runner: None
     ) -> None:
+        # The chat door probes for Textual BEFORE the runner this fixture
+        # captures (cli/chat.py's find_spec guard), so without the [tui]
+        # extra the door exits 1 and there is nothing to capture. The door's
+        # refusal shape is the extra's own; this test is about the palette
+        # the TUI runner receives, and runs where the TUI runs — gate (dev)
+        # and gate (all) both install [tui].
+        pytest.importorskip(
+            "textual",
+            reason="the chat door refuses before the captured runner without "
+            "the [tui] extra; gate (dev)/(all) install it",
+        )
         from paa.tui.theme import DEFAULT_THEME
 
         result = runner.invoke(app, ["chat"])
@@ -183,6 +194,13 @@ class TestTheThemeFlows:
     def test_chat_builtin_name_flows_to_the_app(
         self, captured: dict[str, Any], fake_chat_runner: None
     ) -> None:
+        # Same shape as the default-palette test above: the captured runner
+        # sits behind the door's Textual probe.
+        pytest.importorskip(
+            "textual",
+            reason="the chat door refuses before the captured runner without "
+            "the [tui] extra; gate (dev)/(all) install it",
+        )
         from paa.tui.theme import LIGHT_THEME
 
         result = runner.invoke(app, ["chat", "--theme", "light"])
