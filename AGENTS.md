@@ -767,6 +767,32 @@ a subagent branch (feat/registration) because its files were disjoint from the r
 
 **The review round is closed — all six findings fixed** (the High first: the installer now fails closed; the two execution paths are one selection door recorded in the ledger; the audit tells the current truth and the citation lock now sees semantic drift; registration is open; the one real connection leak is fixed; the artefacts are gone from the tree).
 
+### Campaign: W9B-POLISH — the cooldown polish built (2026-11-30, opened)
+
+The operator ordered the not-yet-done work. The board's own audit of what remains:
+the C9.6 design pair (`docs/plans/2026-11-27-polish-roadmap.md`,
+`docs/plans/2026-11-27-multi-user-design.md`) is DESIGN by the spec's own rule —
+the polish roadmap's rows are the buildable remainder, in the roadmap's own
+suggested order (init unblocks adoption; the validation rows prove the runtime
+before its surface is polished; themes; the docs site renders a corpus that
+should stop moving first). Multi-user stays gated on the G1 extension
+(single-user daily use proven) — the operator's own runs, not this campaign's.
+The named debt from W9A-INT rides row zero. Base branch: **wave-9b** (from
+6b78a7b). Push-on-green rule in force AT EVERY GREEN COMMIT, not at campaign
+close — the round's first attempt lost three green commits to a sandbox recycle
+by holding them for the integration push, the exact failure mode the rule
+exists to prevent.
+
+| Task ID | Agent | Assignment | Status | Evidence / notes |
+|---|---|---|---|---|
+| W9B-0 | orchestrator | the named debt: `ruff check .` (wider than CI's scoped `src tests` gate) flags 18 errors across three P0-era scripts (`pipeline_journal_spike.py` 9, `record_demo.py` 6, `pipeline_manifest_check.py` 3) — fix them mechanically so the wider gate is green too | pending | |
+| W9B-1 | subagent (feat/init) | `paa init` — the onboarding wizard (polish roadmap §1): walk the doctor's own checklist in order (home, storage backend, sandbox probe with the degradation warning stated, model provider defaulting to the offline echo provider, permission mode), write `.env`-shaped settings with the WHY as a comment beside each, end by offering the scaffold door (`paa pipeline new`); exit 0/1/2 like every door, idempotent, and never edit an existing setting without naming the old value | pending | |
+| W9B-2 | subagent (feat/otel) | observability validated (C5.5, polish roadmap §4 row 1): a real end-to-end pass — a run whose spans arrive at a collector and are asserted against the ledger's own rows, the assertion target the SPAN-to-EVENT correspondence (the claim observability makes); the OTLP bridge (`paa[otel]`) driven over a real wire in the suite where the extra is installed, the standalone ring asserted otherwise, never skipped silently | pending | |
+| W9B-3 | orchestrator | the Docker live-server pass (polish roadmap §4 row 2): the operator-run confirmation CI cannot substitute for — build the harness + runbook (`scripts/live_server_pass.py` + docs/operations section) that drives `paa serve` under the compose topology with the live S3/postgres stack, checks the health surface, runs one green loop end-to-end, and emits a pass/fail report with evidence; the sandbox has no Docker, so the pass itself is the operator's to run and the harness is tested mocked | pending | |
+| W9B-4 | subagent (feat/themes) | themes as data (polish roadmap §2): a mapping from the existing semantic tokens (verdict colours, trust levels, evidence-tier badges) to colours, declared as data, loaded like overlays (the loader's *shape*, not its tighten-only rule — a theme has no widening concept, only "changes how it renders, never what is shown"); `paa chat --theme <name>`, a small builtin set (default, high-contrast, light), per-user overrides under `PAA_HOME/themes/` | pending | |
+| W9B-5 | subagent (feat/docssite) | the docs site (polish roadmap §3): a static generator whose ONLY job is layout — it reads the in-tree markdown and the citation graph (which the conventions suite already builds as data) and renders; a site gate renders and diffs so a citation that would render broken on the site fails the same gate; the compatibility matrix and the ADR index are the two justified pages; no prose ever lives in the site layer | pending | |
+| W9B-INT | orchestrator | integration on wave-9b: merges, the full gate, board evidence, push, CI green | pending | |
+
 ### Archived campaign: T-VERIFY (2026-11-24, complete)
 
 See git history 5e0a0d8..8d4eecf and the delivered satisfaction report
