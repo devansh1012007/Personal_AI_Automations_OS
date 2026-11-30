@@ -73,10 +73,16 @@ the overlay loader validates an overlay before any pipeline code runs.
 
 from __future__ import annotations
 
+import re
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import MappingProxyType
 from typing import Final, Literal
+
+from rich.errors import StyleSyntaxError
+from rich.style import Style
 
 from paa.core.errors import PaaError
 
@@ -90,6 +96,9 @@ __all__ = [
     "TOKEN_KINDS",
     "Theme",
     "ThemeError",
+    "load_theme",
+    "resolve_theme",
+    "theme_names",
 ]
 
 #: Which renderer validates a token's value (see the module docstring).
@@ -364,3 +373,272 @@ BUILTIN_THEME_NAMES: Final[tuple[str, ...]] = (
     HIGH_CONTRAST_THEME.name,
     LIGHT_THEME.name,
 )
+
+
+# ---------------------------------------------------------------------------
+# Value validation — one rule per token kind, each naming what was refused
+# ---------------------------------------------------------------------------
+
+#: The rich style attributes a ``text`` token may NOT carry, each for a
+#: named reason: ``conceal``/``blink``/``strike``/``reverse`` can suppress
+#: or distort the rendering (the roadmap's "a theme that could hide a
+#: verdict" — made mechanical), ``bgcolor`` is a new rendering concept no
+#: token has today, ``link`` injects content, and ``frame``/``encircle``/
+#: ``overline``/``underline2``/``blink2`` are chrome effects with no
+#: semantic home. Rich cannot parse alpha colours at all, so a text
+#: colour is opaque by construction — translucency cannot make text
+#: invisible. The safe set is rich's remainder: bold, dim, italic,
+#: underline, and one optional colour.
+_FORBIDDEN_TEXT_ATTRIBUTES: Final[tuple[str, ...]] = (
+    "bgcolor",
+    "conceal",
+    "blink",
+    "blink2",
+    "strike",
+    "reverse",
+    "link",
+    "overline",
+    "underline2",
+    "encircle",
+    "frame",
+)
+
+#: The surface grammar, spelled here because the surface's renderer is
+#: Textual and this module must not import it: hex3, hex6, hex8 (alpha),
+#: ``rgb()`` and ``rgba()`` — every spelling Textual's colour parser
+#: accepts that is also unambiguous. No names and no attributes: a
+#: surface is one colour, and names would need Textual's own table.
+_SURFACE_COLOUR_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}"
+    r"|rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)"
+    r"|rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,"
+    r"\s*(\d*\.?\d+)\s*\))"
+)
+
+
+def _validate_text_value(token: str, value: str, origin: str) -> None:
+    """A text token must be a rich style of colour + safe attributes.
+
+    Rich is the renderer every text token ultimately reaches (the chat
+    widgets convert theme variables to rich styles), so its parser is
+    the grammar's floor; the attribute check above it is the boundary.
+    """
+    try:
+        style = Style.parse(value)
+    except StyleSyntaxError as exc:
+        raise ThemeError(
+            f"{origin}: theme token {token!r} value {value!r} is not a "
+            f"colour rich can render ({exc})",
+            key=token,
+        ) from exc
+    carried = {
+        name for name in _FORBIDDEN_TEXT_ATTRIBUTES if getattr(style, name) is not None
+    }
+    if carried:
+        # Named per attribute: the refusal tells the operator exactly
+        # which word to remove, and why the word is not theirs to set.
+        raise ThemeError(
+            f"{origin}: theme token {token!r} value {value!r} carries "
+            f"{sorted(carried)!r} — a theme maps tokens to colours; "
+            "attributes that can hide or re-shape what is shown "
+            "(conceal, blink, …), backgrounds and links are refused",
+            key=token,
+        )
+
+
+def _validate_surface_value(token: str, value: str, origin: str) -> None:
+    """A surface token must be one Textual colour (alpha allowed)."""
+    match = _SURFACE_COLOUR_RE.fullmatch(value.strip())
+    if match is None:
+        raise ThemeError(
+            f"{origin}: theme token {token!r} value {value!r} is not a "
+            "surface colour — hex (#rgb, #rrggbb, #rrggbbaa), rgb(..) or "
+            "rgba(..); a surface is one colour, no attributes",
+            key=token,
+        )
+    numbers = [group for group in match.groups() if group is not None]
+    # Three captured groups = rgb (channels only); four = rgba (channels
+    # + alpha); hex spellings capture none. The ranges differ per part,
+    # so the check reads the shape, not the last element blindly.
+    if len(numbers) == 4:
+        channels, alpha = numbers[:3], numbers[3]
+    else:
+        channels, alpha = numbers, None
+    if any(int(channel) > 255 for channel in channels) or (
+        alpha is not None and float(alpha) > 1.0
+    ):
+        # rgb channels are 0-255; the rgba alpha is 0-1. A value outside
+        # its range is a typo (alpha 1.5, channel 300), not a colour.
+        raise ThemeError(
+            f"{origin}: theme token {token!r} value {value!r} is out of "
+            "range — rgb channels are 0-255 and the rgba alpha is 0-1",
+            key=token,
+        )
+
+
+def _validate_value(token: str, value: object, origin: str) -> str:
+    """Validate one token's value against its kind; return it as a str."""
+    if not isinstance(value, str):
+        if isinstance(value, Mapping):
+            # A quoted key followed by a dot ("chat.memory".x = 1) nests
+            # a table under a *known* token — the loader's caller cannot
+            # reach this from the unknown-key path, so it is defensive.
+            raise ThemeError(
+                f"{origin}: theme token {token!r} is a table, not a "
+                "colour — dotted token keys must be quoted "
+                '("chat.memory = …" nests; write "chat.memory" = …)',
+                key=token,
+            )
+        raise ThemeError(
+            f"{origin}: theme token {token!r} must be a colour string, "
+            f"got {type(value).__name__}",
+            key=token,
+        )
+    kind = TOKEN_KINDS[token]
+    if kind == "text":
+        _validate_text_value(token, value, origin)
+    else:
+        _validate_surface_value(token, value, origin)
+    return value
+
+
+# ---------------------------------------------------------------------------
+# The loader — the overlay loader's shape: parse, validate, refuse by name
+# ---------------------------------------------------------------------------
+
+#: The closed section set a theme file may carry. One section today; a
+#: new section is a vocabulary decision that must be made here, loudly.
+_THEME_SECTIONS: Final[frozenset[str]] = frozenset({"theme"})
+
+#: A theme name is a bare file name — a name shaped like a path would
+#: walk the filesystem from ``PAA_HOME/themes/`` (the fork name's rule).
+_THEME_NAME_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+
+
+def load_theme(source: str | Path, *, name: str | None = None) -> Theme:
+    """Parse and validate one theme file, over the default's baseline.
+
+    ``source`` is the TOML text or a path to it; ``name`` defaults to the
+    path's stem and is required for a text source. The file may set any
+    subset of the inventory — unset tokens keep :data:`DEFAULT_THEME`'s
+    values, the same partial-set shape the overlay loader gives ``[params]``
+    (a fork restates a whole declaration; a tweak sets one token).
+
+    Every refusal path names the file and the key: unreadable, not UTF-8,
+    not TOML, a section outside ``[theme]``, a key outside the inventory,
+    a value its renderer cannot draw or that carries a hide-capable
+    attribute. All of them fire **before any surface has rendered**.
+    """
+    if isinstance(source, Path):
+        origin = str(source)
+        resolved_name: str | None = name if name is not None else source.stem
+        try:
+            text = source.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ThemeError(f"theme file unreadable: {exc}") from exc
+        except UnicodeDecodeError as exc:
+            raise ThemeError(f"theme file is not valid UTF-8: {exc}") from exc
+    else:
+        origin = "<theme text>"
+        resolved_name = name
+        text = source
+    if resolved_name is None:
+        raise ThemeError("a theme loaded from text needs a name= argument")
+    try:
+        parsed: dict[str, object] = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ThemeError(f"{origin}: theme is not valid TOML: {exc}") from exc
+
+    unknown_sections = set(parsed) - _THEME_SECTIONS
+    if unknown_sections:
+        raise ThemeError(
+            f"{origin}: theme carries sections {sorted(unknown_sections)!r} "
+            f"outside the theme vocabulary {sorted(_THEME_SECTIONS)!r}"
+        )
+    section = parsed.get("theme", {})
+    if not isinstance(section, Mapping):
+        raise ThemeError(f"{origin}: theme section [theme] must be a table")
+
+    colours: dict[str, str] = {}
+    for key, value in section.items():
+        if key not in TOKEN_KINDS:
+            if isinstance(value, Mapping):
+                # A bare dotted key nests a table, so the unknown key is
+                # the first path segment — the most likely TOML mistake,
+                # and the refusal names the fix rather than the symptom.
+                raise ThemeError(
+                    f"{origin}: theme token {key!r} is a table, not a "
+                    "colour — dotted token keys must be quoted "
+                    '("chat.memory = …" nests; write "chat.memory" = …)',
+                    key=key,
+                )
+            known = ", ".join(sorted(TOKEN_KINDS))
+            raise ThemeError(
+                f"{origin}: theme sets {key!r}, which is not a theme token — "
+                f"the inventory is closed ({known}); a key that would change "
+                "what is shown is a policy change, not a theme",
+                key=key,
+            )
+        colours[key] = _validate_value(key, value, origin)
+
+    return Theme(
+        name=resolved_name,
+        source=origin,
+        colours={**DEFAULT_THEME.colours, **colours},
+    )
+
+
+def theme_names(home: Path | None) -> list[str]:
+    """Every selectable theme name: builtins first, then the user's files.
+
+    The unknown-theme refusal reads this, so what it lists is exactly
+    what :func:`resolve_theme` would accept — no drift between the two.
+    """
+    names = list(BUILTIN_THEME_NAMES)
+    if home is not None:
+        themes_dir = home / THEMES_DIR_NAME
+        if themes_dir.is_dir():
+            names.extend(
+                path.stem
+                for path in sorted(themes_dir.glob("*.toml"))
+                if path.is_file() and path.stem not in names
+            )
+    return names
+
+
+def resolve_theme(name: str, *, home: Path | None = None) -> Theme:
+    """Resolve one theme name to a loaded theme — the door's one lookup.
+
+    Precedence: a per-user file ``PAA_HOME/themes/<name>.toml`` **wins**
+    over a builtin of the same name. The roadmap's own phrase is
+    "per-user overrides under ``PAA_HOME/themes/``" — a user file that
+    could not override the builtin it names would make that phrase a dead
+    letter. The pipeline registry shows the alternative's failure mode: a
+    local row that shadows a builtin there is silently unreachable, which
+    is exactly what ``ConsoleService.fork_pipeline`` refuses. Here the
+    shadow is the feature, so it is loud instead of silent: the loaded
+    :class:`Theme`'s ``source`` names the file that won, and the
+    unknown-name refusal lists where each name comes from.
+
+    A name is a bare file name (no path separators — the fork rule); an
+    unknown name refuses listing every selectable name.
+    """
+    if not _THEME_NAME_RE.fullmatch(name) or name in {".", ".."}:
+        raise ThemeError(
+            f"theme name {name!r} is not a bare name — a theme is a file "
+            f"under {THEMES_DIR_NAME}/, not a path",
+            key=name,
+        )
+    if home is not None:
+        path = home / THEMES_DIR_NAME / f"{name}.toml"
+        if path.is_file():
+            return load_theme(path)
+    builtin = BUILTIN_THEMES.get(name)
+    if builtin is not None:
+        return builtin
+    raise ThemeError(
+        f"no theme named {name!r} — selectable: "
+        f"{', '.join(theme_names(home))} (builtins first, then "
+        f"{THEMES_DIR_NAME}/<name>.toml under PAA_HOME)",
+        key=name,
+    )
