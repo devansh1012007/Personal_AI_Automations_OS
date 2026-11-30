@@ -33,13 +33,17 @@ from typing import TextIO
 
 import pytest
 from rich.console import Console
+from typer.testing import CliRunner
 
 from paa.cli.init_wizard import (
     append_setting,
     env_file_values,
     run_wizard,
 )
+from paa.cli.main import app
 from paa.core.types import PermissionMode
+
+runner = CliRunner()
 
 #: Every key the wizard owns, in checklist order. A "fresh machine" is one
 #: where none of these is set anywhere — the first-run scenario the wizard
@@ -408,3 +412,46 @@ class TestTheExitContract:
         assert "init refused" in out
         assert "could not be built for the probe" in out
         assert "no substrate anywhere" in out
+
+
+class TestTheDoor:
+    """The registered door: the help surface, usage, and the exit contract.
+
+    The door is a thin registration over ``run_wizard`` — everything above
+    pins the walk; these pin the surface an operator meets first.
+    """
+
+    def test_the_root_help_lists_the_wizard(self) -> None:
+        result = runner.invoke(app, ["--help"])
+        assert result.exit_code == 0
+        assert "init" in _plain(result.stdout)
+
+    def test_the_doors_help_names_the_checklist_and_the_boundary(self) -> None:
+        result = runner.invoke(app, ["init", "--help"])
+        assert result.exit_code == 0
+        plain = _plain(result.stdout)
+        # The help teaches the two things an operator must know before
+        # running it on a configured machine: the checklist it walks and
+        # the never-change-a-set-key boundary.
+        assert "doctor's own checklist" in plain
+        assert "home directory" in plain
+        assert "permission mode" in plain
+        assert "left untouched" in plain
+        assert "--interactive" in plain
+
+    def test_usage_is_exit_2(self) -> None:
+        # Typer's own usage errors exit 2 — the door keeps the standard
+        # contract rather than re-implementing it.
+        result = runner.invoke(app, ["init", "--bogus"])
+        assert result.exit_code == 2
+
+    @pytest.mark.slow
+    def test_a_first_run_through_the_door_configures_and_exits_zero(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _fresh_environment(monkeypatch, tmp_path)
+        result = runner.invoke(app, ["init"])
+        assert result.exit_code == 0
+        plain = _plain(result.stdout)
+        assert "paa pipeline new my-first-loop" in plain
+        assert env_file_values(tmp_path / ".env")["PAA_POLICY__MODE"] == "ASK"
