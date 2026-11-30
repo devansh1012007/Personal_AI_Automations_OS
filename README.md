@@ -307,7 +307,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Chat TUI + plain fallback (`paa.tui.chat`) | Tested | 1 headless e2e + 2 startup-budget smoke |
 | MCP server (`paa mcp serve` — stdio, token, six tools) | Tested | 48 |
 | FastAPI ingestion + daemon + CLI | Tested | 27 |
-| Docker deployment + Postgres/S3 backends | Built; live-server run still needs a pass | Parity + backend |
+| Docker deployment + Postgres/S3 backends | Built; the pass harness ships (`scripts/live_server_pass.py`) — the operator's pass run pending | Parity + backend |
 | Observability (metrics, tracing, runs, logging) | Tested — golden + behavioural (tests/observability) | 185; OTLP egress bridge not exercised |
 
 <!-- STATUS:BEGIN -->

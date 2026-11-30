@@ -146,9 +146,46 @@ All state under `PAA_HOME` (default `~/.paa`, outside the repo):
 - `src/paa/observability/` (logging, metrics, tracing, runs) is built but
   **untested** — exercised nowhere (`AGENTS.md:97`).
 
+## The live-server pass (the operator-run confirmation)
+
+CI's `gate (all)` proves the tests pass against live postgres, seaweedfs and
+rustfs. It cannot prove the deployment: that the compose stack as the
+operator configured it boots the runtime, the runtime binds the server
+backends rather than the laptop's embedded fallbacks, the ingestion API
+answers on the host's loopback, and real work flows through the daemon over
+the live substrate. That confirmation is `scripts/live_server_pass.py`,
+run on the Docker host after `docker compose up -d --build`:
+
+```bash
+.venv/bin/python scripts/live_server_pass.py            # the model-free pass
+.venv/bin/python scripts/live_server_pass.py --with-task "summarise the notes"
+```
+
+The checks, each named in the report with its evidence: compose-up (every
+service up/healthy), health (`GET /health` answers `ok`), backends (the
+live substrate is `PostgresDatabase`/`RedisMessageQueue`/`QdrantVectorStore`
+— not the laptop fallbacks), daemon-loop (one well-formed signal reaches a
+terminal sync_status through the daemon's own 1.0s ingestion loop, not a
+forced drain — the one thing no API door can prove on its own), memory-read
+(the drained signal's fact is readable through `/memory/facts`), and sandbox
+(`paa doctor` inside the container reports the container sandbox backend, so
+a silent degradation to subprocess isolation cannot look healthy). The
+`--with-task` door adds a real task driven to `COMMITTED` — opt-in because
+it needs the operator's model provider, and a deployment without one is a
+legitimate configuration.
+
+A check that cannot run refuses (exit 1, named); the pass never passes
+silently. `--no-compose` restricts to the API surface;
+`--no-sandbox` documents a deliberate subprocess-isolation deployment.
+The harness itself is tested against fakes
+(`tests/deployment/test_live_server_pass.py`) — the deployment is the
+operator's to prove, on the host only the operator has.
+
 ## Gaps / unverified
 
-- Docker live-server run still needs a pass (README build-status table).
+- Docker live-server pass: the harness ships
+  (`scripts/live_server_pass.py`, above); the operator's pass run on a real
+  Docker host is the remaining step (README build-status table).
 - No CI config, Makefile, or pre-commit hook (`AGENTS.md:28`).
 - No systemd unit, no Kubernetes manifests.
 - `PAA_ALLOW_NON_LOOPBACK=1` is the only escape hatch for the loopback API; no
