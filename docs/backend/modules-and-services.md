@@ -29,7 +29,7 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
 
-**Consumers:** `Runtime.build()` (`runtime.py:456`), `PolicyRiskAgent`
+**Consumers:** `Runtime.build()` (`runtime.py:575`), `PolicyRiskAgent`
 (`policy.py:132`), `BackpressureController` (`backpressure.py:86`), model router
 (`router.py:143`), and essentially every subsystem.
 
@@ -116,16 +116,16 @@ boots recovery (`boot`).
 
 **Key logic:**
 - `submit()` writes `TASK_REQUESTED` then `TASK_QUEUED`, applies backpressure,
-  enqueues to `StreamName.ORCHESTRATOR_CORE` (`src/paa/agents/orchestrator.py:290`).
+  enqueues to `StreamName.ORCHESTRATOR_CORE` (`src/paa/agents/orchestrator.py:300`).
 - `run()` drives a submitted task to terminal; returns early if already
-  terminal (`src/paa/agents/orchestrator.py:417`).
+  terminal (`src/paa/agents/orchestrator.py:427`).
 - The pipeline's `_execute_steps` retries each step up to `max_step_retries`
   (default 2) (`src/paa/pipelines/builtin.py:766`).
 - Delegation graph enforces depth/cycle/node bounds per correlation
-  (`src/paa/agents/orchestrator.py:519`, `delegation.py:87`).
+  (`src/paa/agents/orchestrator.py:577`, `delegation.py:87`).
 
 **Failure behavior:** `PaaError` during execution → `EXECUTION_FAILED` event,
-then re-project (`src/paa/agents/orchestrator.py:457`).
+then re-project (`src/paa/agents/orchestrator.py:467`).
 
 ### `reasoning.py` — planner, critic, router, worker
 **Responsibility:** `StrategicPlanner` compiles goals into steps (model or

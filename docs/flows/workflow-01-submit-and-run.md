@@ -9,35 +9,35 @@ to `MUTATION_COMMITTED`. All paths verified against `src/paa/agents/orchestrator
 |---|---|---|
 | CLI | `paa submit "fix the login bug"` | `cli/main.py:133` → `Runtime.submit()` |
 | API | `POST /tasks?run=true` | `api/app.py:107` → `Runtime.submit()` + `Runtime.run()` |
-| Programmatic | `rt.submit_and_run("...")` | `runtime.py:445` |
+| Programmatic | `rt.submit_and_run("...")` | `runtime.py:564` |
 
 ## Step-by-step execution
 
 ### 1. Submit — durable intake
 
-`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:290`):
+`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:300`):
 1. Mint `CorrelationId` (`new_correlation_id()`, `core/types.py:50`).
-2. Classify modality (`_classify()`, `src/paa/agents/orchestrator.py:381`) — heuristic: keywords
+2. Classify modality (`_classify()`, `src/paa/agents/orchestrator.py:391`) — heuristic: keywords
    (`refactor`, `implement`, `build`, `debug`, `fix`) → `COMPLEX`; `migrate`/`redesign`
    → `MAX`; target agent + short goal → `SIMPLE`; else `STANDARD`.
-3. Emit `TASK_REQUESTED` (`emit()`, `src/paa/agents/orchestrator.py:264`) → `LedgerStore.append()`
+3. Emit `TASK_REQUESTED` (`emit()`, `src/paa/agents/orchestrator.py:274`) → `LedgerStore.append()`
    (`ledger/store.py:116`) → row in `system_state_ledger`, head projection upserted.
 4. Apply backpressure (`_apply_backpressure()` — may degrade modality if queue
-   deep, `src/paa/agents/orchestrator.py:396`; `backpressure.py:77`).
+   deep, `src/paa/agents/orchestrator.py:406`; `backpressure.py:77`).
 5. Emit `TASK_QUEUED`.
 6. If queue configured: `queue.enqueue(StreamName.ORCHESTRATOR_CORE,
-   {correlation_id, goal})` (`src/paa/agents/orchestrator.py:324`) → `queue_messages`.
+   {correlation_id, goal})` (`src/paa/agents/orchestrator.py:334`) → `queue_messages`.
 
 Return `correlation_id` to caller. Submission does **not** execute — the request
 is durable before any work (`orchestrator.py` docstring).
 
 ### 2. Run — project existing state
 
-`ChiefOrchestrator.run(cid)` (`src/paa/agents/orchestrator.py:417`):
+`ChiefOrchestrator.run(cid)` (`src/paa/agents/orchestrator.py:427`):
 1. `project(ledger, cid)` (`ledger/replay.py:543`) → `TaskProjection`.
-2. If `state.is_terminal`, return immediately (`src/paa/agents/orchestrator.py:417`).
+2. If `state.is_terminal`, return immediately (`src/paa/agents/orchestrator.py:427`).
 3. Build `AgentContext` from `MODALITY_PROFILES[state.modality]` (`_context_for`,
-   `src/paa/agents/orchestrator.py:464`) — token budget, permission mode, recursion depth.
+   `src/paa/agents/orchestrator.py:474`) — token budget, permission mode, recursion depth.
 
 ### 3. Hydrate — build context packet
 

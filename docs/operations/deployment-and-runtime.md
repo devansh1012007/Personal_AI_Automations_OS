@@ -26,7 +26,7 @@ live-server run still needs a pass (parity + backend verification pending).
 
 ## Runtime startup
 
-Programmatic: `Runtime.build()` (`src/paa/runtime.py:464`):
+Programmatic: `Runtime.build()` (`src/paa/runtime.py:583`):
 1. `Settings()` → `ensure_directories()` creates all state dirs
    (`config.py:886`).
 2. `Database` connects + applies `schema_sqlite.sql`.
@@ -34,13 +34,13 @@ Programmatic: `Runtime.build()` (`src/paa/runtime.py:464`):
 4. Model router built (or a `model_adapter` injected); `RouterModelAdapter`
    wraps it.
 5. Optional backends: `_try_vector`, `_try_graph`, `_try_queue` — degrade, never
-   raise (`runtime.py:630`–`:650`).
+   raise (`runtime.py:760`–`:780`).
 6. `_build_agents()` constructs planner, policy, worker, critic, context
-   builders, router (`runtime.py:771`).
-7. `_acquire_sandbox()` — 5s probe, falls back to subprocess (`runtime.py:728`).
-8. `ChiefOrchestrator` assembled with all collaborators (`runtime.py:479`).
+   builders, router (`runtime.py:901`).
+7. `_acquire_sandbox()` — 5s probe, falls back to subprocess (`runtime.py:858`).
+8. `ChiefOrchestrator` assembled with all collaborators (`runtime.py:598`).
 9. `boot_recovery()` runs `RecoveryEngine.boot_sweep()` before accepting work
-   (`runtime.py:456`).
+   (`runtime.py:575`).
 
 CLI one-shot commands build a `Runtime`, do one thing, print, and close
 (`cli/main.py:112`). `paa serve` builds one `Runtime`, starts the `Daemon` and
@@ -143,8 +143,11 @@ All state under `PAA_HOME` (default `~/.paa`, outside the repo):
   (`cli/main.py:310`).
 - `GET /health` returns backend type names and open task count
   (`api/app.py:71`).
-- `src/paa/observability/` (logging, metrics, tracing, runs) is built but
-  **untested** — exercised nowhere (`AGENTS.md:97`).
+- `src/paa/observability/` (logging, metrics, tracing, runs) is wired into
+  the runtime's run door (`runtime.py:703` builds the tracer) and tested —
+  190 tests in `tests/observability/`, including the SPAN-to-EVENT
+  correspondence asserted against the ledger's own rows and the OTLP
+  egress bridge over a real wire (extra-gated on `paa[otel]`).
 
 ## The live-server pass (the operator-run confirmation)
 
