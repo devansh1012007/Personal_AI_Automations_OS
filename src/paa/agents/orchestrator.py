@@ -21,6 +21,8 @@ failure is the only possible one.
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -42,6 +44,7 @@ from paa.core.types import (
 from paa.ledger.events import LedgerEvent
 from paa.ledger.mandate import Mandate
 from paa.ledger.replay import TaskPhase, TaskProjection, project
+from paa.observability.tracing import Tracer
 from paa.pipelines.base import GateQuestion, PipelineTask
 from paa.pipelines.builtin import (
     BuiltinPipelineFacade,
@@ -201,6 +204,7 @@ class ChiefOrchestrator:
         metrics: Any = None,
         permission_mode: PermissionMode = PermissionMode.ASK,
         max_step_retries: int = 2,
+        tracer: Tracer | None = None,
     ) -> None:
         self._ledger = ledger
         self._queue = queue
@@ -209,6 +213,12 @@ class ChiefOrchestrator:
         self._metrics = metrics
         self._mode = permission_mode
         self._max_step_retries = max_step_retries
+        # Optional by injection rather than by import success: a test (or a
+        # hand-wired host) that constructs the orchestrator directly gets no
+        # spans, and ``Runtime.build`` — the composition root — is the one
+        # place the tracer is handed in, so a run through the runtime's own
+        # door is a run whose spans carry the correlation identity.
+        self._tracer = tracer
 
         self._agents: dict[str, Agent] = {}
         for agent in (
@@ -473,11 +483,12 @@ class ChiefOrchestrator:
         )
 
         try:
-            await self._pipeline.run(task, self._facade(agent_ctx))
-            # The pipeline's PipelineResult (status/summary/metrics) is
-            # deliberately not surfaced yet: the TaskOutcome is derived from
-            # the ledger, which is the truth; P4's selection surfaces it.
-            state = await project(self._ledger, correlation_id)
+            async with self._drive_span(agent_ctx):
+                await self._pipeline.run(task, self._facade(agent_ctx))
+                # The pipeline's PipelineResult (status/summary/metrics) is
+                # deliberately not surfaced yet: the TaskOutcome is derived from
+                # the ledger, which is the truth; P4's selection surfaces it.
+                state = await project(self._ledger, correlation_id)
         except PaaError as exc:
             await self.emit(
                 agent_ctx.correlation_id,
@@ -496,6 +507,29 @@ class ChiefOrchestrator:
             self._delegations.discard(agent_ctx.correlation_id)
 
         return TaskOutcome(agent_ctx.correlation_id, state.phase, state)
+
+    @asynccontextmanager
+    async def _drive_span(self, agent_ctx: AgentContext) -> AsyncIterator[None]:
+        """One span around the pipeline drive, when a tracer is injected.
+
+        The span nests under the run door's ``task.run`` span (the tracer
+        parents by call structure) and carries the same ``correlation_id``
+        attribute, so every span of a run — not just the root — joins to
+        the ledger lineage that caused it. A ``PaaError`` from the drive
+        marks the span ``ERROR``, which is the span-side record of the
+        ``EXECUTION_FAILED`` event the host emits on the same failure: the
+        two records must never disagree. No tracer injected: a no-op, so
+        the orchestrator's own tests are unchanged.
+        """
+        if self._tracer is None:
+            yield
+            return
+        async with self._tracer.span(
+            "task.execute",
+            correlation_id=str(agent_ctx.correlation_id),
+            modality=agent_ctx.modality.value,
+        ):
+            yield
 
     def _facade(self, agent_ctx: AgentContext) -> BuiltinPipelineFacade:
         """Mint the capability facade for one run — the host grants (ADR-0051)."""
