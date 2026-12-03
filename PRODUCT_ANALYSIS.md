@@ -227,7 +227,7 @@ Primary references:
 - [How Factories work](https://docs.warp.dev/factories/how-factories-work/)
 - [Factory Blueprints](https://docs.warp.dev/factories/blueprints/)
 - [Triggers](https://docs.warp.dev/platform/triggers/)
-- [Automation Platform](https://www.warp.dev/automation-platform)
+- [Automation Platform](https://docs.warp.dev/platform/overview/)
 - [Warp pricing](https://www.warp.dev/pricing)
 
 ### 4.2 The product strategy behind the features
