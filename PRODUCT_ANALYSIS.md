@@ -545,3 +545,93 @@ Warp's product, docs, blueprints, triggers, CLI, pricing, and automation pages w
 - Warp capabilities and prices are based on official public pages, not reverse-engineering.
 - Customer segment, willingness-to-pay, retention and moat conclusions are hypotheses until tested.
 - Recommendations are not claims about existing functionality.
+
+
+---
+
+## 11. Additional competitor: HumanLayer
+
+**Checked:** 2026-12-04. This section supersedes any earlier description of HumanLayer as merely a human-approval SDK or a narrow orchestration component.
+
+### 11.1 What HumanLayer is now
+
+The current [HumanLayer website](https://www.humanlayer.dev/) positions HumanLayer as a **multiplayer coding-agent workspace and cloud**. Its core workflow groups tasks, agent sessions, artifacts and worktrees, and exposes those objects in a shared team interface.
+
+It is materially closer to PAA's broad agent-workflow ambition than Warp is in a few areas:
+- a task can contain multiple sessions for research, design, implementation and review;
+- task artifacts can be shared, commented on and fed back into agent sessions;
+- guided workflows include Questions, Research, Design, Structure, Plan and Implement (QRSPI), alongside RPI, PRD-oriented, Oneshot and Freeform variants;
+- multi-repository workspaces and Git worktrees support changes spanning repositories;
+- local and remote daemons run coding-agent sessions on developer machines, remote hosts or automation jobs;
+- integrations include GitHub, Linear, Jira and Slack, and the current docs describe Claude Code, Codex and other coding-agent providers.
+
+Sources: [HumanLayer overview](https://www.humanlayer.dev/), [workflow guide](https://docs.humanlayer.com/guide/skills-workflows), [workflow phase rationale](https://docs.humanlayer.com/explanation/workflow-phases), [task model](https://docs.humanlayer.com/explanation/tasks), [workspace setup](https://docs.humanlayer.com/guide/workspaces).
+
+**Correction to the simple competitive framing:** HumanLayer is not just a UI for approvals. Its code and documentation describe a full product stack: desktop/web UI, local/remote daemon, CLI, API, task/session sync, agent plugins, worktree management, workflow artifacts and team collaboration. The public repository is a Bun/TypeScript monorepo with web/native apps, daemons, API, sync services and packages. See [humanlayer/humanlayer](https://github.com/humanlayer/humanlayer).
+
+### 11.2 Where HumanLayer is stronger than PAA
+
+| Dimension | HumanLayer advantage | PAA's current position |
+|---|---|---|
+| Team collaboration | Shared tasks, comments on plans/designs, collaborative artifacts, live prompting and shared sessions | PAA has local chat/TUI, CLI, threads and handoff packets; it does not provide comparable multi-user collaboration |
+| Workflow UX | Opinionated QRSPI/RPI and PRD-oriented journeys with review checkpoints before implementation | PAA has pipeline infrastructure and deterministic orchestration, but not the same polished collaborative workflow surface |
+| Workspaces | Task-scoped Git worktrees, multi-repository configurations, per-machine overrides and task files | PAA has workspace/sandbox execution and evidence capture; its end-user multi-repo workspace product is much thinner |
+| Remote operation | Local and remote daemons controlled from a shared interface; work can continue on another host | PAA is local-first, with service/deployment backends, but not an equivalent remote-daemon product |
+| Session visibility | Mirrors prompts, replies, tool calls/results, subagents, status and diffs into task/session views; its Claude Code plugin mirrors permission requests and presents approval cards | PAA has a recorder, observer, ledger and evidence bundle, with a more explicit assurance model but less polished live collaboration |
+| Integration surface | GitHub, Linear, Jira, Slack and several coding-agent integrations are part of the product workflow | PAA has MCP/ACP and harness seams, but fewer first-class collaborative source integrations |
+| Organization UX | Shared tasks, organization accounts, invitations, access controls and an enterprise-oriented product surface | PAA's mandate requester is explicitly asserted rather than authenticated; current runtime is single-user |
+
+HumanLayer's task model is especially instructive: sessions remain separate while task files, comments and decisions are shared. Task files sync between workstations, but the docs explicitly say this is task-file sync, not a backup of the full repository or the whole workstation. [HumanLayer task model](https://docs.humanlayer.com/explanation/tasks).
+
+### 11.3 Where PAA can be stronger, if it proves it
+
+HumanLayer clearly exposes session activity and human permission approvals. Its Claude Code plugin documents mirroring prompts, tool calls/results, subagents and permission asks, and it lets a user answer approval prompts from the web UI. Therefore PAA must not differentiate itself with the vague claims “we log tool calls” or “we have human approvals.”
+
+PAA's defensible claim must be narrower:
+
+1. **Independent deterministic authorization.** PAA records a task mandate and policy version and checks managed operations in its own runtime. A model's answer or a UI approval is not allowed to override deterministic hard limits.
+2. **Explicit capture semantics.** PAA distinguishes calls actually mediated through its proxy (T2) from external effects merely observed from workspace/Git changes (T1).
+3. **Portable verification.** PAA's attested bundle is designed to be checked offline, outside the originating app and machine, with hashes, a chain and a signature.
+4. **Effect accounting and recovery.** PAA models unknown outcomes, task-scoped effects and eligible compensation rather than assuming a visible session transcript is sufficient to recover external state.
+5. **Backend-specific containment truth.** PAA reports the actual sandbox level and limitations rather than treating a remote daemon or worktree as equivalent to a security boundary.
+
+These are implementation-level distinctions, not a claim that HumanLayer lacks every related mechanism. The reviewed HumanLayer site, docs and public source describe session/event persistence, permission approvals, daemon execution, task-level access and enterprise audit-log positioning. I did not find a publicly documented equivalent to PAA's offline-verifiable attested change-bundle contract or its T1/T2 evidence vocabulary in the materials reviewed. That is a bounded research finding, not proof that no internal or future capability exists.
+
+### 11.4 HumanLayer's security boundary: an important distinction
+
+HumanLayer's remote-daemon documentation explicitly says that coding agents receive the file and network access of the OS user running the daemon, and recommends using an account with only the access required. Its automation-session guide also describes a mode where permission prompts are bypassed for the coding agent launched by the automation job.
+
+This is a legitimate operational model: isolate the host/account, manage credentials, and rely on the agent's own controls where appropriate. It is not the same as a PAA-controlled sandbox and deterministic capability boundary. Conversely, PAA's subprocess sandbox is not a VM or network firewall, so PAA must not claim blanket superiority either.
+
+Sources: [HumanLayer remote daemon security model](https://docs.humanlayer.com/explanation/remote-daemons), [automation sessions](https://docs.humanlayer.com/guide/automation-sessions).
+
+### 11.5 The commercial status changes the comparison
+
+HumanLayer's founders announced on **November 4, 2026** that HumanLayer was joining Factory. The announcement said the existing hosted platform would remain available during a transition, with options for exporting data, migrating to Factory or self-hosting the open-source project. Factory's announcement says the team planned to bring selected capabilities, including multiplayer tasks/workstreams and collaboration on agent-written plans and design documents, into Factory.
+
+HumanLayer's **November 22, 2026** release notes then stated that HumanLayer Cloud was shutting down and that new-organization creation now explains the shutdown. This is the most recent specific service-status statement found in the official material checked on December 4.
+
+The public website still displays a Starter plan and a Pro price of $100/user/month, plus Enterprise features. Treat those as legacy/transition-page information, not proof that a new customer can currently purchase a durable hosted service. The public announcement does not specify an exact cloud shutdown date. The open-source repository is Apache-2.0, but its README describes the self-host deployment materials as a reference that users should expect to adapt, not a supported turnkey installation.
+
+Sources: [HumanLayer announcement](https://www.humanlayer.dev/blog/humanlayer-joins-factory), [Factory announcement](https://factory.com/news/humanlayer), [November 22 release notes](https://docs.humanlayer.com/release-notes), [current pricing page](https://www.humanlayer.dev/), [open-source repository](https://github.com/humanlayer/humanlayer).
+
+**Strategic consequence:** HumanLayer is still a strong product and technical reference, but its near-term competitive threat as an independently growing hosted SaaS is lower and less certain than its feature set would imply. The more important future competitor may be Factory incorporating HumanLayer's multiplayer workflows into a larger governed engineering platform.
+
+### 11.6 What PAA should learn, and what it should not build
+
+Adopt the product mechanics, not the entire application:
+- a task as the umbrella for multiple independent sessions;
+- versioned research/design/plan artifacts that remain separate from agent transcripts;
+- comment-driven review that sends human feedback back into the next agent turn;
+- explicit workflow checkpoints before costly implementation;
+- repository/worktree scope and clear multi-repo task identity;
+- live reviewer visibility into what is happening and what is waiting for a decision.
+
+Do not immediately build:
+- a desktop app, mobile app and shared cloud UI;
+- a full collaboration database and live-sync stack;
+- an always-on fleet of remote daemons;
+- a second workflow language;
+- a large connector surface.
+
+The best product position remains complementary: HumanLayer-like systems coordinate people, tasks and sessions; PAA supplies independent authority, containment, effect accounting and portable evidence where a customer needs stronger assurance.

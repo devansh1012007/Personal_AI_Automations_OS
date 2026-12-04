@@ -349,3 +349,53 @@ A phase is complete only when:
 - the roadmap status is updated with commit/test evidence.
 
 **A code path existing, a unit test passing, or a planned interface being documented is not sufficient to mark a customer workflow complete.**
+
+
+---
+
+## 14. HumanLayer interoperability and workflow lessons
+
+HumanLayer is a high-value reference for task/session organization, collaborative design artifacts, RPI/QRSPI checkpoints, worktree management and live approval UX. It is not a reason to redirect PAA into building a full coding-agent IDE.
+
+### H14.1 Product comparison validation (research only)
+
+**Acceptance criteria**
+- Compare PAA's current CLI/threads/pipelines/record/attest flow against HumanLayer's task/session/artifact model.
+- Write down which PAA user journeys genuinely require collaboration versus portable assurance.
+- Keep the product boundary explicit: workspace owns team collaboration; PAA owns managed execution assurance.
+- Do not add UI or collaboration services in this task.
+
+### H14.2 HumanLayer/Factory interoperability spike (conditional, 2–4 days)
+
+**Dependencies:** P1 real-harness adapter and a version-pinned HumanLayer test environment.
+
+**Experiment**
+1. Start a supported coding-agent session through a HumanLayer-managed local or remote daemon.
+2. Evaluate one supported integration path: process wrapper, supported plugin/hook, or PAA MCP proxy configuration.
+3. Run one benign file-edit/test task and one policy-denied task.
+4. Capture before/after Git state and PAA record.
+5. Identify every action that crossed the PAA proxy and every effect seen only as T1.
+6. Kill or disconnect the process and test cancellation/unknown-outcome classification.
+7. Verify the resulting bundle independently.
+
+**Acceptance**
+- The integration report names exact product/CLI/plugin versions.
+- PAA's mediation coverage is measured and labelled honestly.
+- HumanLayer's own approval UI cannot override a PAA hard deny.
+- No claim of complete mediation is made unless the evidence supports it.
+- If double-supervision breaks lifecycle semantics or the useful boundary coverage is too low, stop the adapter experiment and support PAA standalone instead.
+
+### H14.3 Adopt workflow mechanics without rebuilding the workbench
+
+Add to the PAA product backlog only if pilot users validate the need:
+- task-level grouping of related PAA thread segments;
+- a small set of versioned research/design/plan artifacts;
+- comment/decision records associated with those artifacts;
+- explicit human-owned checkpoints before execution;
+- links between task/workspace, PAA run and final attested bundle.
+
+**Acceptance:** the existing thread/pipeline/ledger abstractions are reused; no separate workflow DSL, collaboration database or web app is created just to imitate HumanLayer.
+
+### H14.4 Commercial-status note
+
+HumanLayer announced its move to Factory on November 4, 2026. Its November 22 release notes say HumanLayer Cloud is shutting down and new-organization creation is blocked. Its hosted pricing page still displays paid tiers, so the page must not be treated as a reliable live offer. There is no exact cloud shutdown date in the reviewed official notice. Future competitive analysis should include Factory's incorporation of HumanLayer's multiplayer workflows.

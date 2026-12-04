@@ -587,3 +587,45 @@ Focused tests should be run first, then the full gate. Service-dependent tests n
 - docs/source consistency.
 
 **This architecture document is a target design, not proof that the target integrations or team service have been implemented.**
+
+
+---
+
+## 16. Interoperability with HumanLayer-like workspaces
+
+### 16.1 Product boundary
+
+HumanLayer's current product is a task/session/artifact collaboration workspace. Its public repository describes a desktop/web app, daemon, CLI, API, task sync, plugins and cloud services. This is a different architectural centre from PAA's runtime/ledger/verifier.
+
+PAA should accept work from an external workspace rather than own its user/task collaboration layer. The external platform remains the source of:
+- organization/user membership and task collaboration;
+- comments, design documents and workflow selections;
+- agent session launch and team-facing session UX.
+
+PAA remains the source of:
+- PAA mandate and policy snapshots for managed work;
+- capability grant and sandbox facts;
+- T1/T2 capture record;
+- effect ownership/reconciliation state;
+- PAA evidence bundle and independent verification result.
+
+### 16.2 Candidate integration seams
+
+| Seam | Candidate mechanism | What must be verified first |
+|---|---|---|
+| Launch | Wrap an agent CLI or daemon-started process with `paa record run` | Process ownership, stdout/TTY behavior, child process tree, host/session lifecycle and cancellation |
+| Tool mediation | Configure harness MCP tools through PAA's proxy | Which tools truly route through the proxy; what direct shell/network calls bypass it |
+| Workspace evidence | Observe a HumanLayer-managed task worktree with PAA's T1 observer | Correct task/repo identity, before/after manifest, Git state and exclusion of task metadata/secrets |
+| Human approvals | Keep workspace approval UX while PAA applies its own deterministic policy | The workspace's approval signal must not override local hard denies or expand the mandate |
+| Artifact handoff | Export a PAA bundle and link it from the workspace task/PR | Stable API/export mechanism and authenticated artifact association |
+| CI | Verify PAA bundle against repository/PR head | Trust roots, commit binding, artifact origin and fork-safe workflow |
+
+### 16.3 Do not share a trust boundary by accident
+
+A task comment, workspace permission, agent approval card or remote-daemon launch token is not automatically a PAA mandate or capability grant. An external workspace identity is an assertion until PAA verifies it through a trusted authentication integration. A workspace launch does not prove the launched process is sandboxed.
+
+PAA's integration adapter must map external task/session identifiers to local run IDs, preserve the external identity claim and its assurance level, and mint PAA authority separately. If no authenticated identity binding exists, the bundle must say that the requester was asserted.
+
+### 16.4 Implementation constraint
+
+Do not parse or depend on HumanLayer's internal Postgres schema, Electric sync stream or private API as a required PAA integration. Prefer documented CLI, protocol, plugin or export seams. If the only practical option is an unstable private implementation detail, label the adapter experimental and pin it to exact versions.

@@ -628,3 +628,50 @@ These are not questions that an implementation agent should silently settle:
 - [Open Policy Agent](https://www.openpolicyagent.org/docs)
 - [Cedar policy language](https://docs.cedarpolicy.com/)
 - [Temporal durable execution](https://docs.temporal.io/durable-execution)
+
+
+---
+
+## 13. Competitive boundary: HumanLayer and the collaboration layer
+
+The current HumanLayer product is a multiplayer coding-agent workspace with task grouping, multi-session workflows, collaborative plans/design artifacts, worktrees, remote daemons, approvals and live session visibility. These capabilities are a useful product reference, but they are not the primary PAA product.
+
+### 13.1 PAA's role relative to HumanLayer-like platforms
+
+| Concern | Workspace/orchestration platform (e.g. HumanLayer) | PAA |
+|---|---|---|
+| Task intake and team collaboration | Owns tasks, users, comments, sessions and workstreams | Accepts a scoped task/mandate or an execution ticket |
+| Planning and workflow UX | Owns research/design/plan checkpoints and interactive artifact reviews | Supplies a deterministic execution/policy boundary and records selected artifacts as evidence |
+| Agent process lifecycle | Launches and coordinates supported agent sessions on local/remote daemons | Contains and observes the work for which PAA is explicitly responsible |
+| Permission prompts | Presents harness-native approvals to users | Applies deterministic policy and scoped capability checks; a user approval cannot bypass hard limits |
+| Session visibility | Presents live prompts, tool calls, status and diffs | Records mediated events and observed effects with explicit capture-tier semantics |
+| Verification | May show tests, diffs and agent-reported results | Verifies artifact integrity, evidence binding and declared requirements independently |
+| Team experience | Owns multi-user UI and collaboration | Exposes stable interfaces and portable bundles for workspace/CI consumers |
+
+PAA should be usable underneath or alongside a team workspace. It should not require customers to abandon their task system or adopt a second collaboration UI.
+
+### 13.2 Integration requirement, not an assumed compatibility claim
+
+HumanLayer's public architecture includes plugins and daemon-launched sessions. Its Claude Code plugin can mirror prompts, tool calls/results and approval requests. That creates a plausible integration experiment, but it does not prove that PAA can transparently mediate all actions inside a HumanLayer-managed daemon.
+
+The first integration spike must establish:
+- which exact HumanLayer launch/plugin path is used;
+- whether PAA can wrap the process or only observe hooks;
+- which calls can be routed through PAA's MCP proxy;
+- which filesystem/network operations remain outside that proxy;
+- whether double supervision changes cancellation, process ownership or session resume;
+- how T1/T2 coverage is reported without interfering with HumanLayer's own permission UX.
+
+Do not advertise a HumanLayer integration until those questions are answered by a real, version-pinned test.
+
+### 13.3 Features PAA should deliberately defer
+
+Do not build a full collaborative agent IDE, multiplayer prompt editor, mobile/web session console, remote daemon fleet, shared design-document editor or an alternative RPI workflow platform in the first product phases. These features are expensive, push PAA into a crowded category, and do not strengthen its primary assurance claim.
+
+PAA may adopt artifact/checkpoint concepts through its existing thread and pipeline abstractions, but should expose a small reviewer/evidence view rather than rebuild a team workspace.
+
+### 13.4 Competitive and ecosystem neutrality
+
+PAA's evidence contract should be independent of the orchestrator that starts a run. A HumanLayer-like platform, Warp, Factory, Claude Code, Codex, OpenCode or a custom harness may initiate work. PAA only claims authority, containment or mediation for effects that cross a boundary it actually controls.
+
+The system must not infer “fully mediated” from the fact that an adapter or workspace platform launched the process.
