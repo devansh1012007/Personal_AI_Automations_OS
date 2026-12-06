@@ -24,8 +24,19 @@
 
 ## Waves
 ### Wave 0 (investigation)
-- Agents: INV-capture, INV-harness, INV-policy, INV-cli
-- Status: starting
+- Agents: INV-capture DONE, INV-policy DONE, INV-harness re-running (rate-limit retry), INV-cli re-running (rate-limit retry)
+- Status: 2/4 reports complete
+
+## Wave 0 findings (digests)
+### INV-capture (P0.1, P0.3) — DONE, confidence high
+- P0.1 PARTIAL: capture spine exists; 5/6 bullets met. Gaps: (a) no standalone `policy_digest` recorded fact (policy is journalled verbatim, tamper-evident only transitively via chain root); (b) T2 `tool_call`/`tool_result` lack explicit `call_id` — causal linkage is positional + argv-echo only, JSON-RPC `id` read but dropped at dispatch. Both additive within `paa-record/1`, no bump. SURFACE. Write-set: recorder/{proxy,record}.py + tests + record-format.md.
+- P0.3 PARTIAL: offline/read-only/JSON/trust-pinned verifier strong; 5/7 bullets met. Gaps: (a) exit codes only 0/1/2 — warnings share 0 with clean-valid, no POLICY_REJECTED/INCOMPLETE/UNKNOWN state; (b) no test-to-diff manifest consistency check; (c) 2/8 hostile tests missing (path traversal, symlink — both structurally blocked but unpinned). SURFACE, additive `state` field + exit-code map. CONTRACT: exit-code numbers + §6.3 states SHARED with INV-cli.
+- Cross-domain: P0.2 real-harness adapter gates P0.1 live acceptance; exit-code/state vocabulary shared with INV-cli.
+### INV-policy (P0.4, P0.6, P1.2) — DONE, confidence high
+- P0.4 PARTIAL: four profile names (read_only/workspace_write/ask_on_sensitive/ci_verify_only) appear NOWHERE in src; only `PermissionMode` taxonomy (AUTO/ASK/SUPERVISED/LOCKDOWN/SAFE/HIGH_RISK) exists and is enforced. No mode denies all workspace writes. POLICY_* payloads lack profile version+digest, structured target, capability, deterministic-vs-human flag. DEEP. Recommended Option A: profiles-as-DATA mapping to existing enforcement + new PermissionMode.READ_ONLY grant row.
+- P0.6 PARTIAL: doctor honest on backend+isolation (refuses PROCESS-as-VM) but OMITS network row (separate from fs/process) and never names missing scanner/proxy/signing-key/adapter. `preflight()` has network_severed vocab but doctor calls `diagnose()` not `preflight()`. SURFACE-MED. Reuse preflight vocab.
+- P1.2 MISSING but correctly DEFERRED (spec gates on P0.4 semantics stabilizing). Design recorded (strict pydantic extra=forbid loader). DEEP when built.
+- 2 operator-gated AGENTS.md policy decisions left untouched; fixed child PATH not proposed for widening.
 
 ## Deep dives
 | Task | Agent | Design approved by | Report | Reviewers |
