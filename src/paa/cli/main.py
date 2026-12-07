@@ -645,7 +645,10 @@ def _sandbox_adapter_status(sandbox: Any, facts: Mapping[str, Any]) -> str:
     if level == "NONE":
         return "degraded (dry-run: nothing executes, nothing is contained)"
     if facts.get("real_containment") is not True:
-        return f"degraded ({level}: no syscall boundary; a confused agent is stopped, a hostile one is not)"
+        return (
+            f"degraded ({level}: no syscall boundary; "
+            "a confused agent is stopped, a hostile one is not)"
+        )
     return f"supported ({level}: real containment)"
 
 

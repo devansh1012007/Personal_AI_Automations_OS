@@ -551,7 +551,7 @@ async def _run_coder_pipeline(
     pipeline-shaped, traceable lineage.
     """
     from paa.cli.coder import always_yes, prompt_yes
-    from paa.coder.agent import CoderAgent, MUTATING_RUNTIME_TOOLS
+    from paa.coder.agent import MUTATING_RUNTIME_TOOLS, CoderAgent
     from paa.coder.permissions import (
         DEFAULT_MUTATING_TOOLS,
         PermissionMode,

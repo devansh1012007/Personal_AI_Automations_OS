@@ -561,7 +561,9 @@ class WslSandbox(Sandbox):
         if have_setsid:
             recorder_path = _shell_quote(f"{wsl_workspace}/{pgid_name}")
             wrapped = f"printf %s $$ >{recorder_path}; {wrapped}"
-        launch: list[str] = ["setsid", "sh", "-c", wrapped] if have_setsid else ["sh", "-c", wrapped]
+        launch: list[str] = (
+            ["setsid", "sh", "-c", wrapped] if have_setsid else ["sh", "-c", wrapped]
+        )
 
         started = time.perf_counter()
         try:

@@ -30,8 +30,8 @@ This module holds the fix in two layers:
 
 from __future__ import annotations
 
+import contextlib
 import os
-import shutil
 import signal
 import socket
 import subprocess
@@ -123,10 +123,8 @@ class TestTheLiveRoundTrip:
         pidfile = run / "redis.pid"
         if pidfile.exists():
             pid = int(pidfile.read_text().strip())
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
             for _ in range(20):
                 if not _port_answers_ping():
                     return
