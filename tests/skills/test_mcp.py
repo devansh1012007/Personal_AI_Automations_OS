@@ -108,6 +108,7 @@ def _facts():
         "cwd": os.getcwd(),
         "pid": os.getpid(),
         "env_keys": sorted(os.environ),
+        "env": dict(os.environ),
         "ambient_leak": os.environ.get("PAA_TEST_AMBIENT_LEAK"),
         "allowed": os.environ.get("PAA_MCP_ALLOWED"),
         "token": os.environ.get("PAA_TEST_TOOL_TOKEN"),
@@ -674,22 +675,26 @@ class TestPolicyAllowlist:
 
 
 class TestSecretDelivery:
-    async def test_a_secret_reaches_the_child_only_through_the_proxy(
-        self, server_script: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    async def test_no_revealed_value_reaches_the_child_env(
+        self, server_script: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The env_allowlist travels the broker, never the parent's environ.
+        """The value-never-leaks invariant, scanned from inside the child.
 
-        The same *name* carries a different value in the parent's ambient
-        environment than in the broker: the child must see the broker's
-        value — proving the value travelled the invocation's deliberate env
-        allowlist and not inheritance — while an unrelated ambient sentinel
-        stays absent. No ledger is bound to this invocation, so the revealed
-        value has nowhere to leak into; the test is the value's only reader.
+        The chain's rule is one sentence, stated in three places
+        (:mod:`paa.skills.secrets`, the USA's step 5, the contracts' own
+        ``env_allowlist`` docstring): a broker-resolved value is *never*
+        written to the child's environment. An env var is readable by every
+        line of agent-authored code in the server, sits in
+        ``/proc/<pid>/environ`` and is inherited by every grandchild — which
+        is why the environment is not a delivery channel at all. The child
+        here reports its whole environment, and the test scans it: the
+        broker's sentinel appears in no value, under its own name or any
+        other, while the ambient decoys planted in the parent's environ are
+        absent too — nothing ambient reaches the child by construction.
         """
+        token = "tok-via-broker-42"
         monkeypatch.setenv("PAA_TEST_TOOL_TOKEN", "ambient-wrong-value")
         monkeypatch.setenv(CANARY_VAR, "never-inherit-me")
-        workspace = tmp_path / "ws"
-        workspace.mkdir()
 
         adapter = McpServerAdapter(
             _command(server_script, "facts"), sandbox=SubprocessSandbox()
@@ -705,14 +710,19 @@ class TestSecretDelivery:
             sandbox=SubprocessSandbox(),
             timeout=10.0,
             secret_broker=_FakeBroker(
-                {"PAA_TEST_TOOL_TOKEN": SecretValue("PAA_TEST_TOOL_TOKEN", "tok-via-broker-42")}
+                {"PAA_TEST_TOOL_TOKEN": SecretValue("PAA_TEST_TOOL_TOKEN", token)}
             ),
         )
         assert result.ok
-        facts = result.output
-        assert facts["token"] == "tok-via-broker-42"
-        assert facts["ambient_leak"] is None
-        assert CANARY_VAR not in facts["env_keys"]
+        child_env = result.output["env"]
+        # The never-leaks invariant: the broker's value is in no env var...
+        assert token not in child_env.values()
+        assert child_env.get("PAA_TEST_TOOL_TOKEN") is None
+        assert result.output["token"] is None
+        # ...and nothing ambient was inherited under any name either.
+        assert CANARY_VAR not in child_env
+        assert "ambient-wrong-value" not in child_env.values()
+        assert "never-inherit-me" not in child_env.values()
 
     async def test_an_env_allowlist_without_a_broker_refuses(self) -> None:
         """A contract that names secrets but no proxy is an unspeakable one.

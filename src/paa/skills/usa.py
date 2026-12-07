@@ -42,7 +42,11 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from paa.core.errors import PermissionDeniedError, SkillContractError
+from paa.core.errors import (
+    PermissionDeniedError,
+    SchemaValidationError,
+    SkillContractError,
+)
 from paa.core.types import Permission, PermissionMode
 from paa.skills.contracts import SkillResult
 from paa.validation.schema_validator import SchemaValidator
@@ -262,11 +266,21 @@ class UnifiedSkillAdapter:
                 adapter=contract.provider,
             )
 
-        # The SchemaValidator is the runtime's single output gate (RFC §13); use
-        # it rather than re-deriving validation so skill output is judged by the
-        # exact same subset every other host-side check uses.
-        raw_errors = self._validator.check(result.output, contract.output_schema)
-        schema_errors = [str(e) for e in raw_errors]
+        # The SchemaValidator is the runtime's single output gate (RFC §13),
+        # and ``validate_tool_output`` is its skill-facing front door: the
+        # unsupported-keyword refusal — a blocking ``$ref`` this subset
+        # cannot honour is rejected, never silently treated as satisfied —
+        # fires for skill output exactly as it does for every other
+        # host-side check. The refusal arrives as a ``SchemaValidationError``
+        # and is reported the way an instance error is: as data, scored,
+        # not raised — execution already happened, so it is a sample.
+        try:
+            self._validator.validate_tool_output(
+                contract.output_schema, result.output, skill_name=skill_name
+            )
+            schema_errors: list[str] = []
+        except SchemaValidationError as exc:
+            schema_errors = [str(error) for error in exc.errors]
         output_valid = not schema_errors
 
         delta = self._reliability_up if output_valid else -self._reliability_down

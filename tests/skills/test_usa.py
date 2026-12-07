@@ -111,6 +111,43 @@ class TestEndToEnd:
         assert stored is not None
         assert stored.reliability_weight == pytest.approx(0.40)  # 0.5 - down
 
+    async def test_unsupported_keyword_in_output_schema_is_refused(
+        self, wired
+    ) -> None:
+        """A ``$ref`` the subset cannot honour is refused, never ignored.
+
+        The schema gate's rule (RFC §13, docs/adr/0028) is that a blocking
+        keyword it cannot honour — ``$ref`` above all — is refused rather
+        than validated as though the constraint were satisfied: a silently
+        dropped ``$ref`` is a constraint the author believed was enforced
+        and never was. Skill output must reach that same refusal through the
+        adapter — the gate's ``validate_tool_output`` front door — instead of
+        a bypassing ``check`` that scores the output as valid. The skill here
+        returns an int where the referenced sub-schema demands a string, so
+        the only green outcome is the refusal arriving: output invalid, the
+        error naming ``$ref``, and reliability adjusted as for any other
+        unbelievable output.
+        """
+        usa, registry, native = wired
+        contract = _native_contract(
+            "ref-skill",
+            output_schema={
+                "type": "object",
+                "properties": {"payload": {"$ref": "#/$defs/payload"}},
+                "$defs": {"payload": {"type": "string"}},
+            },
+        )
+        await _register(registry, native, contract, lambda args: {"payload": 123})
+
+        result = await usa.dispatch("ref-skill", {}, mode=PermissionMode.AUTO)
+        assert result.ok  # the mechanism ran...
+        assert result.output_valid is False  # ...but the gate refused its schema
+        assert any("$ref" in error for error in result.schema_errors)
+
+        stored = await registry.get("ref-skill")
+        assert stored is not None
+        assert stored.reliability_weight == pytest.approx(0.40)  # 0.5 - down
+
     async def test_crash_lowers_reliability_and_returns(self, wired) -> None:
         usa, registry, native = wired
         contract = _native_contract("boom-skill")
