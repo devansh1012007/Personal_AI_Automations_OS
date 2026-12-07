@@ -138,7 +138,11 @@ class TestTheRoundTrip:
         test_bundle = _observe_a_fake_test_run(git_ws, home)
         bundle_dir = _attest(git_ws, home, test_bundle)
         result = runner.invoke(app, ["verify", "--json", str(bundle_dir)])
-        assert result.exit_code == 0
+        # The same T1-only bundle as the round trip above, so the same
+        # §6.3 exit contract: the JSON door shares EXIT_BY_STATE (a CI
+        # consumer reads the process exit code, not the prose), and a
+        # T1-only bundle is VERIFIED_WITH_WARNINGS — exit 3, never 0.
+        assert result.exit_code == 3
         payload = json.loads(result.output[result.output.index("{"):])
         assert payload["ok"] is True
         assert [c["name"] for c in payload["checks"]] == [
@@ -177,7 +181,10 @@ class TestTheRoundTrip:
         clean = runner.invoke(
             app, ["verify", str(bundle_dir), "--workspace", str(git_ws)]
         )
-        assert clean.exit_code == 0, clean.output
+        # Exit 3, not 0: the workspace matches, but the bundle is still
+        # T1-only (the round-trip test's own pin), and no door of `paa
+        # verify` may render a T1-only run as a plain green exit 0.
+        assert clean.exit_code == 3, clean.output
         assert "matches the attested manifest" in clean.output
 
         (git_ws / "feature.txt").write_text("drifted\n", encoding="utf-8")

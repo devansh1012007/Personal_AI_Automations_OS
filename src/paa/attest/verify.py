@@ -141,6 +141,11 @@ _B64_KEY_RE = re.compile(r"[A-Za-z0-9+/]{32,128}={0,2}")
 #: surface. The two strings are pinned equal by the consistency tests.
 _OBSERVE_SCHEMA = "paa-observe-bundle/1"
 
+#: The recorder's flight-record schema tag, mirrored the same way: the
+#: T1-only derivation needs to know whether a recorded (T2) flight record
+#: is embedded without importing the recorder into the verifier.
+_RECORD_SCHEMA = "paa-record/1"
+
 # -- the §6.3 report-state vocabulary ---------------------------------------
 # The spec's six unambiguous states (NEW_PRODUCT_SPEC.md §6.3). They are a
 # *verifier output*, never a bundle field: the artifact is unchanged, and the
@@ -806,6 +811,7 @@ def verify_bundle(
 
     # -- the summary, so the verdict quotes what it verified ----------------
     test_entries = _rows((parsed_sections.get("tests") or {}).get("entries"))
+    command_entries = _rows((parsed_sections.get("commands") or {}).get("entries"))
     approval_entries = _rows((parsed_sections.get("approvals") or {}).get("entries"))
     observed = sum(1 for e in test_entries if e.get("source") == "observed")
     warnings: list[str] = []
@@ -817,6 +823,24 @@ def verify_bundle(
     if test_entries and observed == 0:
         warnings.append(
             "every test row is asserted: no observe bundle witnessed a test run"
+        )
+    # The T1-only half of the same forbidden-failure fix (§6.3): a witnessed
+    # row is only as strong as the tier that witnessed it, and an observe
+    # bundle is T1 — it saw the effect, never the calls. When the evidence
+    # carries no recorded flight record (``paa-record/1``, the T2 capture)
+    # the run is T1-only, and a T1-only run must never read as a plain
+    # green VERIFIED — the module docstring's own promise, which the
+    # all-asserted warning alone only half kept.
+    witnessed_rows = observed + sum(
+        1 for e in command_entries if e.get("source") == "observed"
+    )
+    has_flight_record = any(
+        str(row.get("kind") or "") == _RECORD_SCHEMA for row in evidence_rows
+    )
+    if witnessed_rows and not has_flight_record:
+        warnings.append(
+            "the run is T1-only: observe bundles (T1) witnessed it, but no "
+            "recorded flight record (paa-record/1, the T2 capture) is embedded"
         )
     # The builder's honesty caveats are signed in the diff section. A green
     # integrity verdict must still tell the reviewer that git was absent or
