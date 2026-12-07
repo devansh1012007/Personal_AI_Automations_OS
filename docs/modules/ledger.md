@@ -36,10 +36,10 @@ Responsibilities:
 the store assigns them inside the append transaction; the sealed copy is
 returned (`sealed()`, `events.py:201`).
 
-`canonical_json()` (`events.py:40`): sorted keys, no whitespace, non-ASCII
+`canonical_json()` (`src/paa/ledger/events.py:41`): sorted keys, no whitespace, non-ASCII
 preserved — any serialization change breaks the hash chain (data migration).
 
-`compute_idempotency_key()` (`events.py:68`):
+`compute_idempotency_key()` (`src/paa/ledger/events.py:92`):
 `SHA-256(correlation_id|event_type|attempt|discriminator)`. `attempt` permits
 genuine retries; `discriminator` distinguishes concurrent same-typed events
 (e.g. step index). This is ADR-0008 — the RFC's original key (without attempt)
@@ -105,10 +105,10 @@ from that version.
 5. `_requeue()` enqueues to `StreamName.ORCHESTRATOR_CORE`; failure logged,
    non-fatal (`recovery.py:1363`).
 6. `_record_sweep()` appends `RECOVERY_REPLAY_COMPLETED`, suppressed if the
-   latest event is already one (idempotent sweeps; `recovery.py:1209`).
+   latest event is already one (idempotent sweeps; `src/paa/ledger/recovery.py:1214`).
 
 `RecoveryOutcome`: `RESUMED`, `ROLLED_BACK`, `PARKED_HUMAN`, `ABANDONED`,
-`UNRECOVERABLE`, `ALREADY_TERMINAL` (`recovery.py:90`).
+`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:93`).
 
 ## Inputs and outputs
 
@@ -125,7 +125,7 @@ from that version.
 | Component | Relationship | Why it connects | Source |
 |---|---|---|---|
 | `ChiefOrchestrator` | calls `LedgerStore.append` | Emits every state transition | `src/paa/agents/orchestrator.py:272` |
-| `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:583` |
+| `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:597` |
 | `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:905` |
 | `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:568` |
 | `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:156` |
@@ -135,7 +135,7 @@ from that version.
 ## Runtime behavior
 
 - Initialized by `Runtime.build()`; `boot_recovery()` runs at startup
-  (`runtime.py:575`).
+  (`runtime.py:589`).
 - All writes are async, inside `Database.transaction()` (`BEGIN IMMEDIATE`).
 - Termination: append returns the sealed event; no long-running loop.
 
@@ -155,7 +155,7 @@ from that version.
   if terminal), `ledger/replay.py` (`_PHASE_MAP` / `_NON_PHASE_EVENTS`), and
   `agents/orchestrator.py` emitter (`AGENTS.md:41`).
 - Changing `canonical_json` serialization breaks the hash chain — data
-  migration (`events.py:40`).
+  migration (`src/paa/ledger/events.py:41`).
 - Tests: `tests/ledger/` (71 tests per README).
 
 ## Known gaps

@@ -43,7 +43,7 @@ CRITICAL finding, **never skipped** (`:360`). `scan_or_raise()` raises
 Pure-Python unified-diff parse/dry-run/apply/rollback with workspace jail
 (`safe_relative_path` blocks traversal/absolute/symlink/NUL, `:270`).
 Transactional apply with in-memory rollback journal (`PatchApplier.apply`,
-`:693`). `compute_patch_sha256` normalises line endings (`:859`).
+`:707`). `compute_patch_sha256` normalises line endings (`:859`).
 
 ### `schema_validator.py` — SchemaValidator
 Pure-Python JSON Schema subset; `$ref`/`if`/`then`/`else` always rejected;
@@ -72,7 +72,7 @@ Manifest capture + drift detection (`hash_file`).
 | Component | Relationship | Why | Source |
 |---|---|---|---|
 | `CriticReviewer` → `Engine` | `validate(output)` | Review step output | `reasoning.py:275` |
-| `CriticValidatorAdapter` (runtime) → `Engine` | adapt call shape | Bridge critic ↔ engine | `runtime.py:99` |
+| `CriticValidatorAdapter` (runtime) → `Engine` | adapt call shape | Bridge critic ↔ engine | `src/paa/runtime.py:100` |
 | `Engine` → `Scanner/Validator/PytestRunner/Snapshot` | delegate checks | Compose verdict | `validation/engine.py:227` |
 | `USA` → `SchemaValidator` | `validate_tool_output()` | Validate skill output | `usa.py` |
 | `PytestRunner` → `Sandbox` | `run(spec)` | Execute tests contained | `test_runner.py` |

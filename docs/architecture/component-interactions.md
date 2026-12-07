@@ -90,11 +90,11 @@ flowchart TD
 | `StrategicPlanner` (`agents/reasoning.py:62`) | Compiles a goal + context into ordered execution steps | `StrategicPlanner.handle()` (`reasoning.py:78`) | `ModelLike` (model adapter); `MODALITY_PROFILES` | Orchestrator (`_plan`) | Emits no events directly; returns plan dict |
 | `PolicyRiskAgent` (`agents/policy.py:132`) | Deterministic risk gate; no model consulted | `PolicyRiskAgent.handle()` (`policy.py:158`) | `Database` (policy rules), vector store + embedder (anti-goals), `PolicySettings` | Orchestrator (`_check_policy`) | Reads `hot_serving_policy_rules`; returns verdict dict |
 | `CriticReviewer` (`agents/reasoning.py:194`) | Reviews worker output; deterministic validation first, model second | `CriticReviewer.handle()` (`reasoning.py:221`) | `ModelLike`, `DeterministicValidationEngine` | Orchestrator (`_critique`) | Returns verdict (`PASS`/`FAIL_REJECT_RETRY`/`FAIL_ESCALATE`) |
-| `WorkerCell` (`agents/reasoning.py:413`) | Executes one plan step inside a sandbox | `WorkerCell.handle()` (`reasoning.py:431`) | `Sandbox` backend, `SandboxSpec` | Orchestrator (`_execute_steps`) | Runs sandboxed process; returns patch/stdout |
+| `WorkerCell` (`agents/reasoning.py:413`) | Executes one plan step inside a sandbox | `WorkerCell.handle()` (`src/paa/agents/reasoning.py:449`) | `Sandbox` backend, `SandboxSpec` | Orchestrator (`_execute_steps`) | Runs sandboxed process; returns patch/stdout |
 | `PlannerContextBuilder` / `WorkerContextBuilder` (`agents/context_agents.py:296`) | Build context packets (planner: all domains; worker: narrative blocked) | `.handle()` | `Database`, vector, graph, embedder, `BoundedContextGatherer` | Orchestrator (`_hydrate`) | Read-only fetches; no writes |
 | `BoundedContextGatherer` (`context/gatherer.py`) | Enforces hard token ceiling on context packet | `compile()` | `TokenBudget`, `CharEstimator` | Context builders | Pure computation; no persistence |
 | `EscalatingModelRouter` (`models/router.py:165`) | Local-first routing with explicit, logged escalation to frontier | `complete()` / `complete_structured()` | Local provider, optional frontier provider, `LedgerStore` | `RouterModelAdapter` (via agents) | Writes `MODEL_ESCALATED` ledger event before frontier call |
-| `RouterModelAdapter` (`runtime.py:132`) | Bridges agents' `ModelLike` protocol to the escalation router | `complete_structured()` (`runtime.py:155`) | `EscalatingModelRouter` | All reasoning agents | No persistence (router logs escalations) |
+| `RouterModelAdapter` (`src/paa/runtime.py:133`) | Bridges agents' `ModelLike` protocol to the escalation router | `complete_structured()` (`src/paa/runtime.py:156`) | `EscalatingModelRouter` | All reasoning agents | No persistence (router logs escalations) |
 | `RecoveryEngine` (`ledger/recovery.py:905`) | Post-crash boot sweep: replay, reconcile workspace, re-queue | `RecoveryEngine.boot_sweep()` (`recovery.py:991`) | `LedgerStore`, `Database`, optional `WorkspaceSnapshotter`, optional queue requeuer | `ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:875`) | Writes `RECOVERY_REPLAY_COMPLETED`/`STATE_ROLLBACK_TRIGGERED`/`TASK_ABANDONED` events; restores workspace |
 | `Daemon` (`daemon.py:53`) | Background loops: dispatch, ingestion, maintenance | `Daemon.start()` (`daemon.py:91`) | `Runtime`, `MemoryCreator`, `DecaySweeper` | `paa serve` (`cli/main.py:592`) | Claims queue messages; runs decay sweep; ingests signals |
 | `MemoryCreator` (`memory/creator.py`) | Ingests unprocessed signals into hot-serving facts | `MemoryCreator.run_batch()` | `Database`, `FactRepository` | Daemon ingestion loop | Writes entities/facts |
@@ -111,18 +111,18 @@ flowchart TD
 
 ```
 CLI `paa submit` (cli/main.py:135)
-  → Runtime.submit() (runtime.py:267)
+  → Runtime.submit() (runtime.py:268)
     → ChiefOrchestrator.submit() (src/paa/agents/orchestrator.py:309)
       → LedgerStore.append(TASK_REQUESTED) (ledger/store.py:116)
       → LedgerStore.append(TASK_QUEUED)
       → queue.enqueue(StreamName.ORCHESTRATOR_CORE) (src/paa/agents/orchestrator.py:377)
 CLI `paa run <id>` / daemon dispatch / API `?run=true`
-  → Runtime.run() (runtime.py:377)
+  → Runtime.run() (runtime.py:378)
     → ChiefOrchestrator.run() (src/paa/agents/orchestrator.py:451)
       → project(ledger, cid) (ledger/replay.py:546)
-      → _hydrate → context builder (context_agents.py:372)
-      → _plan → planner (reasoning.py:62)
-      → _check_policy → policy agent (policy.py:158)
+      → _hydrate → context builder (context_agents.py:400)
+      → _plan → planner (reasoning.py:82)
+      → _check_policy → policy agent (policy.py:183)
       → _execute_steps: per step
         → EXECUTION_STARTED (ledger)
         → WorkerCell.handle → sandbox.run (reasoning.py:431)
@@ -186,8 +186,8 @@ paa agent "prompt" (cli/coder.py:44)
         → ToolPermissionPolicy.evaluate() (permissions.py:220)
         → confirm callback on ASK (loop.py:231)
         → tool.run() → build_runtime_tools tool (runtime_tools.py)
-          → e.g. submit_task → Runtime.submit() (runtime.py:267)
-          → e.g. run_task → Runtime.run() (runtime.py:377)
+          → e.g. submit_task → Runtime.submit() (runtime.py:268)
+          → e.g. run_task → Runtime.run() (runtime.py:378)
         → HookRegistry.fire(POST_TOOL_USE)
 ```
 
@@ -236,8 +236,8 @@ paa agent "prompt" (cli/coder.py:44)
 | Change | Likely blast radius |
 |---|---|
 | Change `EventType` vocabulary | Must also touch `replay.py::_PHASE_MAP`, `store.py` (`TERMINAL_EVENTS` in `_update_head`), and `orchestrator.py` emitters (`AGENTS.md:88`) |
-| Remove `LedgerStore.append` idempotency | Retries would duplicate events; breaks at-least-once → effectively-once (`events.py:68`) |
-| Change `canonical_json` serialization | Breaks the hash chain; all existing `event_hash` values invalid (data migration) (`events.py:40`) |
+| Remove `LedgerStore.append` idempotency | Retries would duplicate events; breaks at-least-once → effectively-once (`src/paa/ledger/events.py:92`) |
+| Change `canonical_json` serialization | Breaks the hash chain; all existing `event_hash` values invalid (data migration) (`src/paa/ledger/events.py:41`) |
 | Remove `Database` single write lock | Concurrent appends could collide on `uq_ledger_version` (`ledger/store.py:12`) |
 | Make policy model-driven | Violates the "no model in control path / security loop" guarantee (`policy.py:7`) |
 | Remove sandbox from WorkerCell | Worker would execute on host; loses containment (`reasoning.py:441`) |

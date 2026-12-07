@@ -69,7 +69,7 @@ append-only. The only "mutation" of the head row is the upsert in
 ### Can a retry cause duplication?
 Idempotency keys (`SHA-256(correlation_id|event_type|attempt|discriminator)`)
 make redelivery of the same attempt a no-op (`ledger/store.py:144`), while a genuine
-retry bumps `attempt` (`events.py:68`). ADR-0008 fixed the RFC's original
+retry bumps `attempt` (`src/paa/ledger/events.py:92`). ADR-0008 fixed the RFC's original
 scheme (which made retries impossible under a UNIQUE constraint).
 
 ## 2. Memory / fact lifecycle
@@ -188,7 +188,7 @@ model is consulted (`validation/engine.py:238`).
 Patch dry-run computes full post-patch content before any write; `safe_
 relative_path` blocks traversal/absolute/symlink/NUL escapes
 (`validation/patch.py:270`). `PatchApplier.apply` is atomic (temp + fsync +
-rename) with in-memory rollback journal (`validation/patch.py:693`).
+rename) with in-memory rollback journal (`src/paa/validation/patch.py:707`).
 
 ### Commit
 On `CRITIQUE_CONCLUDED` verdict `PASS`, orchestrator emits `EXECUTION_COMPLETED`;

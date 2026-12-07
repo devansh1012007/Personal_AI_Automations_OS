@@ -62,10 +62,10 @@ interval and drains nothing (`daemon.py:154`).
      (`recovery.py:1333`).
    - `_record_sweep()` — appends `RECOVERY_REPLAY_COMPLETED` audit event,
      suppressed if the latest event is already one (idempotent sweeps;
-     `recovery.py:1209`).
+     `src/paa/ledger/recovery.py:1214`).
 
 `RecoveryOutcome`: `RESUMED`, `ROLLED_BACK`, `PARKED_HUMAN`, `ABANDONED`,
-`UNRECOVERABLE`, `ALREADY_TERMINAL` (`recovery.py:90`).
+`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:93`).
 
 Idempotent by design — running the sweep twice yields the same end state
 (`recovery.py:17`).

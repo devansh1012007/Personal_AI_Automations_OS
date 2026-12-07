@@ -15,7 +15,7 @@
 Provider-agnostic and local-first with explicit, ledger-logged escalation
 (ADR-0007/0015). Swapping the model is a config change, not a rewrite
 (`models/base.py:13`). The model seam is `ModelLike.complete_structured(prompt,
-schema)`; `RouterModelAdapter` (`runtime.py:132`) and `RouterToolCallingModel`
+schema)`; `RouterModelAdapter` (`src/paa/runtime.py:133`) and `RouterToolCallingModel`
 (`coder/model_adapter.py:123`) are the only two places that know about
 `EscalatingModelRouter`.
 
@@ -29,7 +29,7 @@ the provider classes are, and they need only httpx (`AGENTS.md:85`).
   defaults 0.0 for replay determinism (`models/base.py:463`).
 - `ModelProvider` ABC: `complete()`, `healthcheck()` (must never raise,
   `models/base.py:897`), `complete_structured()` with validate-and-repair up to `max_retries`
-  then `StructuredOutputError` (`models/base.py:969`).
+  then `StructuredOutputError` (`src/paa/models/base.py:1052`).
 - `validate_against_schema()` — pure-Python JSON Schema subset; unsupported
   keywords ignored, never guessed (`models/base.py:567`).
 - `redact()` — scrubs `sk-`, Bearer, `api_key=` patterns from errors/logs
@@ -57,7 +57,7 @@ escalation writes `MODEL_ESCALATED` ledger event **before** the frontier call
 (`router.py:452`), with `leaves_machine = frontier.tier >= FRONTIER` and the
 per-router sequence number as the event's `discriminator`, so two escalations
 in one lineage are two events rather than one suppressed duplicate. Escalation
-without a ledger store logs a warning (unaudited, `router.py:628`).
+without a ledger store logs a warning (unaudited, `src/paa/models/router.py:659`).
 
 **Configuration resolution** (`router.py:91`, `resolve_model_settings`): the
 router and `get_model_router` accept either a full `Settings` or its `models`
@@ -101,9 +101,9 @@ resolution; the undocumented tolerance that fallback carried (a
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `RouterModelAdapter` → `EscalatingModelRouter` | `complete_structured()` | Bridge agents' ModelLike to router | `runtime.py:155` |
+| `RouterModelAdapter` → `EscalatingModelRouter` | `complete_structured()` | Bridge agents' ModelLike to router | `src/paa/runtime.py:156` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:26` |
-| `Router` → local/frontier `ModelProvider` | `complete/complete_structured` | Inference + escalation | `router.py:401`, `:436` |
+| `Router` → local/frontier `ModelProvider` | `complete/complete_structured` | Inference + escalation | `src/paa/models/router.py:432`, `:436` |
 | `Router` → `LedgerStore` | `append(MODEL_ESCALATED)` | Audit escalation | `router.py:654` |
 | `Context builders` → embedder | `embed()` | Vector search | `context_agents.py:247` |
 | `Registry` → `dotenv_value` | read provider API key | Credentials without os.environ | `models/registry.py:104` |

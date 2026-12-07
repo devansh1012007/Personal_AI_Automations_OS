@@ -53,7 +53,7 @@ The journal is **host-side**: the pipeline process never writes it, never
 sees it, and cannot lie to it. Every capability call a pipeline makes carries
 a monotonic per-run sequence number `seq` and a fingerprint
 `sha256(canonical_json({method, params}))` — the same canonicalisation
-`ledger/events.py:40` already uses for every payload hash, so the journal's
+`src/paa/ledger/events.py:41` already uses for every payload hash, so the journal's
 identity rules cannot drift from the ledger's.
 
 The host answers a call as follows (spec §3.3, frozen here):
@@ -94,11 +94,11 @@ itself:
    twice and diffing the call sequence.
 3. **Unknown outcomes are never auto-repeated.** A `PROPOSED` row with no
    outcome is classified `applied` / `not_applied` / `unknown` by the same
-   decision table `ledger/recovery.py:498` already implements for tool calls,
+   decision table `src/paa/ledger/recovery.py:501` already implements for tool calls,
    and a mutating call classified `unknown` is reported to the pipeline as
    `-32008 OutcomeUnknown` — the pipeline decides, the host never re-executes
    on its behalf. This is D-6, lifted from the coder journal
-   (`ledger/recovery.py:202`) to the platform, unchanged: repeating a shell or
+   (`src/paa/ledger/recovery.py:205`) to the platform, unchanged: repeating a shell or
    git effect whose outcome is unknown can duplicate a commit; asking is
    cheaper than duplicating.
 

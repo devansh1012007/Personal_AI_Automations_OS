@@ -57,7 +57,7 @@ f. `_requeue(projection)` (`recovery.py:1333`): enqueue to `StreamName.ORCHESTRA
    records the task as open, so a later sweep retries (`recovery.py:1363`).
 g. `_record_sweep()` (`recovery.py:1186`): append `RECOVERY_REPLAY_COMPLETED` audit event,
    suppressed if the latest event is already one (keeps repeated sweeps
-   no-op; ADR-0010 idempotency fix) (`recovery.py:1209`).
+   no-op; ADR-0010 idempotency fix) (`src/paa/ledger/recovery.py:1214`).
 
 ## Outcomes
 
@@ -78,7 +78,7 @@ g. `_record_sweep()` (`recovery.py:1186`): append `RECOVERY_REPLAY_COMPLETED` au
 Recovery is idempotent: running twice yields the same end state
 (`recovery.py:17`). A crash during recovery is survivable because each sweep
 re-reads the ledger and the audit-event suppression prevents unbounded growth
-(`recovery.py:1209`).
+(`src/paa/ledger/recovery.py:1214`).
 
 ## Sequence diagram
 
