@@ -50,21 +50,39 @@ NDArrayF32 = np.ndarray[Any, np.dtype[np.float32]]
 
 @dataclass(slots=True)
 class Prototype:
-    """A task class represented by the mean of its exemplar embeddings."""
+    """A task class represented by the mean of its exemplar embeddings.
+
+    ``vector`` is the L2-normalised mean — the unit prototype that
+    :meth:`PrototypicalClassifier.classify` scores queries against.
+    ``mean`` carries the *un-normalised* running mean the next
+    incremental update needs: a prototype that kept only its unit
+    direction has lost the mean's magnitude, and folding one more
+    exemplar into the unit vector is not a running mean — the
+    incremental path would drift from :meth:`PrototypicalClassifier.fit`
+    on identical data. ``None`` only on a prototype constructed from a
+    bare vector, whose best estimate of its own mean is that vector.
+    """
 
     label: str
     vector: NDArrayF32
     exemplar_count: int = 0
+    mean: NDArrayF32 | None = None
 
     def updated_with(self, embedding: NDArrayF32) -> Prototype:
         """Return a new prototype folding in one more exemplar (running mean).
 
-        Incremental so a class adapts as new examples arrive without recomputing
-        from the whole history — the "learn from few, keep learning" property.
+        Incremental so a class adapts as new examples arrive without
+        recomputing from the whole history — the "learn from few, keep
+        learning" property. The update runs on the un-normalised running
+        mean and re-normalises once at the end, which makes it exactly
+        :meth:`PrototypicalClassifier.fit`'s prototype computed one
+        exemplar at a time: folding the same exemplars in one by one and
+        fitting on them all at once land on the same vector.
         """
         n = self.exemplar_count
-        new_vec = np.asarray((self.vector * n + embedding) / (n + 1), dtype=np.float32)
-        return Prototype(self.label, _normalise(new_vec), n + 1)
+        base = self.vector if self.mean is None else self.mean
+        new_mean = np.asarray((base * n + embedding) / (n + 1), dtype=np.float32)
+        return Prototype(self.label, _normalise(new_mean), n + 1, mean=new_mean)
 
 
 @dataclass(slots=True)
@@ -104,15 +122,19 @@ class PrototypicalClassifier:
         """Build prototypes from ``(label, embedding)`` pairs.
 
         Each class's prototype is the L2-normalised mean of its exemplar
-        embeddings — the definition of a prototypical-network prototype.
+        embeddings — the definition of a prototypical-network prototype —
+        and the un-normalised mean is kept beside it so later incremental
+        updates (:meth:`add_exemplar`) continue the same running mean
+        rather than approximating it from the unit vector.
         """
         grouped: dict[str, list[NDArrayF32]] = {}
         for label, emb in exemplars:
             grouped.setdefault(label, []).append(_normalise(np.asarray(emb, dtype=np.float32)))
-        self._prototypes = {
-            label: Prototype(label, _normalise(np.mean(vecs, axis=0)), len(vecs))
-            for label, vecs in grouped.items()
-        }
+        prototypes: dict[str, Prototype] = {}
+        for label, vecs in grouped.items():
+            mean = np.asarray(np.mean(vecs, axis=0), dtype=np.float32)
+            prototypes[label] = Prototype(label, _normalise(mean), len(vecs), mean=mean)
+        self._prototypes = prototypes
         log.debug("meta.fitted", classes=len(self._prototypes))
 
     def add_exemplar(self, label: str, embedding: NDArrayF32) -> None:
@@ -120,7 +142,7 @@ class PrototypicalClassifier:
         emb = _normalise(np.asarray(embedding, dtype=np.float32))
         existing = self._prototypes.get(label)
         if existing is None:
-            self._prototypes[label] = Prototype(label, emb, 1)
+            self._prototypes[label] = Prototype(label, emb, 1, mean=emb)
         else:
             self._prototypes[label] = existing.updated_with(emb)
 
