@@ -46,7 +46,7 @@ from typing import Any
 import structlog
 
 from paa.core.types import Permission, PermissionMode
-from paa.marketplace.package import SkillPackage
+from paa.marketplace.package import PackageError, SkillPackage
 from paa.marketplace.signing import SignatureState, signing_is_secure, verify
 from paa.storage.relational.base import RelationalBackend
 
@@ -203,7 +203,16 @@ class PackageInstaller:
                 "the AST gate has no scanner — a gate that cannot run "
                 "refuses (fail closed), it does not pass"
             )
-        for name, source in package.python_sources().items():
+        try:
+            sources = package.python_sources()
+        except PackageError as exc:
+            # A source the gate cannot decode cannot be scanned, and the
+            # same fail-closed rule applies: the gate refuses with the
+            # package's own bounded reason rather than scanning nothing —
+            # the old path scanned the file as empty text, a silent pass
+            # for exactly the file most likely to be hiding something.
+            return str(exc)
+        for name, source in sources.items():
             findings = self._scanner.scan(source, filename=name)
             hard = [f for f in findings if getattr(f, "severity", None) and _is_block(f)]
             if hard:

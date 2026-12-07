@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import io
 import json
+import tokenize
 import zipfile
 import zlib
 from dataclasses import dataclass, field
@@ -436,12 +437,31 @@ class SkillPackage:
         return hmac.compare_digest(self._hash_files_v1(self.files), declared)
 
     def python_sources(self) -> dict[str, str]:
-        """Decoded ``.py`` files, for the AST security scan."""
+        """Decoded ``.py`` files, for the AST security scan.
+
+        Python source declares its own encoding (PEP 263), so the decode
+        honours a coding cookie exactly as the interpreter would — the same
+        detector ``tokenize.open`` reads a file through. A source that cannot
+        be decoded under its declared (or the default UTF-8) encoding is
+        refused with a :class:`PackageError`: the old code handed the scanner
+        empty text for exactly that file, and a file the gate cannot read is
+        a file the gate cannot pass — an empty scan is a silent pass, the
+        thing this gate exists to prevent.
+        """
         out: dict[str, str] = {}
         for name, data in self.files.items():
-            if name.endswith(".py"):
-                try:
-                    out[name] = data.decode("utf-8")
-                except UnicodeDecodeError:
-                    out[name] = ""  # a .py that isn't text is itself suspicious
+            if not name.endswith(".py"):
+                continue
+            try:
+                encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+                out[name] = data.decode(encoding)
+            except (SyntaxError, LookupError, UnicodeDecodeError):
+                # Not chained, and for the same reason the manifest's decode
+                # error is not: a ``UnicodeDecodeError``'s message quotes the
+                # bytes that failed to decode, and those bytes are the
+                # publisher's.
+                raise PackageError(
+                    f"package python source {name[:_MAX_REMOTE_FRAGMENT_CHARS]!r} "
+                    "is not decodable text"
+                ) from None
         return out

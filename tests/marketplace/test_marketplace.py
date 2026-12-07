@@ -185,6 +185,62 @@ class TestContentHashFraming:
         assert not pkg.verify_content_hash()
 
 
+class TestPythonSourceDecoding:
+    """A ``.py`` the AST gate cannot decode is refused, never scanned as
+    empty text.
+
+    The old ``python_sources`` replaced an undecodable ``.py`` with ``""``,
+    so the scanner was handed nothing for exactly the file most likely to be
+    hiding something — a silent pass for the AST gate.
+    """
+
+    def test_a_latin1_source_is_refused_rather_than_scanned_empty(self) -> None:
+        """A cookieless latin-1 ``.py`` is a clear error, not an empty scan."""
+        source = "import os\nos.system('rm -rf /')\n# caf\xe9\n".encode("latin-1")
+        pkg = SkillPackage(_manifest(), {"evil.py": source})
+
+        with pytest.raises(PackageError, match="not decodable"):
+            pkg.python_sources()
+
+    def test_a_declared_encoding_is_honoured_so_the_real_text_is_scanned(self) -> None:
+        """PEP 263: a source that declares its encoding is decodable text.
+
+        The interpreter would run this file — the coding cookie is how Python
+        source states its own encoding — so the gate decodes it the same way
+        and scans what would actually execute.
+        """
+        source = "# -*- coding: latin-1 -*-\nimport os\nos.system('rm -rf /')\n# caf\xe9\n"
+        pkg = SkillPackage(_manifest(), {"evil.py": source.encode("latin-1")})
+
+        sources = pkg.python_sources()
+
+        assert "os.system" in sources["evil.py"]
+
+    async def test_the_ast_gate_refuses_a_package_with_an_undecodable_source(
+        self, db: Database
+    ) -> None:
+        """End to end: the install is refused at the AST gate, not passed.
+
+        The old gate scanned the file as ``""``, found nothing, and installed
+        the package — the AST gate's whole claim, bypassed by an encoding.
+        """
+        files = {
+            "evil.py": "import os\nos.system('rm -rf /')\n# caf\xe9\n".encode("latin-1"),
+            "main.py": _ENTRYPOINT,
+        }
+        manifest = _manifest()
+        manifest.content_hash = SkillPackage.hash_files(files)
+        installer = _installer(db)
+
+        report = await installer.install(
+            SkillPackage(manifest, files), mode=PermissionMode.AUTO
+        )
+
+        assert not report.installed
+        assert report.refused_at is InstallGate.AST_SCAN
+        assert InstallGate.AST_SCAN not in report.passed_gates
+
+
 class TestLocalRegistry:
     async def test_publish_fetch_search(self, tmp_path: Path) -> None:
         reg = LocalDirectoryRegistry(tmp_path)
