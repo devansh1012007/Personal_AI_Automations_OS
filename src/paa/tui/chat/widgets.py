@@ -349,7 +349,8 @@ class MessageStream(ScrollView):
         """Re-render one block in place (streaming flush, finalize, density)."""
         width = self._content_width()
         index = self._blocks.index(block)
-        old = len(block.strips) if block.strips is not None else 0
+        old = self._starts[index + 1] - self._starts[index]
+        block.strips = None  # text or caret changed: cached strips are stale
         count = self._measure(block, width)
         delta = count - old
         if delta:
