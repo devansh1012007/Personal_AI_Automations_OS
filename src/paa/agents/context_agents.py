@@ -338,6 +338,34 @@ class _BaseContextBuilder(Agent):
             )
         return elements
 
+    async def _entity_ids(self, fact_ids: list[str]) -> list[str]:
+        """Translate hot-fact ids into the entity ids the graph is keyed on.
+
+        A hot element's ``id`` is the *fact's* id (``hot_serving_active_facts.id``),
+        because that is what deduplication and :func:`~paa.memory.touch.touch_recalled`
+        need. Graph nodes are a different namespace entirely —
+        ``hot_serving_entity_index.id`` — so feeding fact ids to
+        :meth:`_graph_neighbours` traverses from nodes that do not exist and
+        the graph tier silently contributes nothing, however many edges the
+        store holds. The translation happens here, at the planner/graph
+        boundary, in one indexed lookup; a fact with no live row (superseded
+        between retrieval and traversal) drops out rather than being guessed
+        at, and the input order is preserved so the traversal budget still
+        follows the hot tier's importance ordering.
+        """
+        if self._db is None or not fact_ids:
+            return []
+
+        ordered = list(dict.fromkeys(fact_ids))
+        placeholders = ",".join("?" for _ in ordered)
+        rows = await self._db.fetch_all(
+            "SELECT id, entity_id FROM hot_serving_active_facts "
+            f"WHERE id IN ({placeholders}) AND superseded_by IS NULL",
+            ordered,
+        )
+        found = {as_text(row["id"]): as_text(row["entity_id"]) for row in rows}
+        return [entity_id for fact_id in ordered if (entity_id := found.get(fact_id))]
+
     async def _graph_neighbours(
         self, entity_ids: list[str], ctx: AgentContext
     ) -> list[ContextElement]:
@@ -381,7 +409,14 @@ class PlannerContextBuilder(_BaseContextBuilder):
 
         hot = await self._hot_facts(terms)
         semantic = await self._semantic(goal)
-        graph = await self._graph_neighbours([e.id for e in hot[:5]], ctx)
+        # The hot tier's elements carry *fact* ids; the graph is keyed on
+        # *entity* ids. Translating at this boundary is what makes the
+        # traversal able to start anywhere at all — a fact id names no graph
+        # node on either backend, so the graph tier was silently empty
+        # before the translation existed.
+        graph = await self._graph_neighbours(
+            await self._entity_ids([e.id for e in hot[:5]]), ctx
+        )
 
         packet = self._gatherer.compile(
             hot_facts=hot,
