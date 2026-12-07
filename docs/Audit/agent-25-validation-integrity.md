@@ -60,33 +60,33 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 
 ## Execution paths traced
 
-1. **Worker output → critic gate** (`runtime.py:114-129 CriticValidatorAdapter.validate` →
-   `engine.py:214-266 validate`): adapter maps the worker output dict onto a
+1. **Worker output → critic gate** (`src/paa/runtime.py:115-130 CriticValidatorAdapter.validate` →
+   `src/paa/validation/engine.py:214-268 validate`): adapter maps the worker output dict onto a
    `ValidationArtifact` with `source_files`, `patch`, `payload(+schema)`,
    `workspace_path=settings.storage.workspace_root` — and **never** sets `run_tests` or
    `expected_manifest_hash`; `DeterministicValidationEngine()` is constructed with no sandbox
    (`runtime.py:936`), so `test_runner` is `None`. The wired gate therefore runs at most
    schema → AST → patch. Check order and short-circuit semantics verified
-   (`engine.py:227-249`); empty-artifact → FAIL verified (`engine.py:261-262`).
+   (`src/paa/validation/engine.py:227-251`); empty-artifact → FAIL verified (`src/paa/validation/engine.py:263-264`).
 2. **Critic consumption** (`reasoning.py:271-282 _deterministic`): catches any engine exception
    and fails closed (`FAIL_REJECT_RETRY`); model verdict can only downgrade (order verified at
    `reasoning.py:225-237`).
 3. **Execute → critique → commit ordering** (`pipelines/builtin.py:766-862`): the worker applies
    patches to the real workspace *during* execution via the coder write tools
-   (`fs_write_tools.py:519-566 _execute`: dry_run → jail → apply); the critic validates the
+   (`src/paa/coder/fs_write_tools.py:544-593 _execute`: dry_run → jail → apply); the critic validates the
    output dict **after** those bytes landed; `VALIDATION_FAILED` (builtin.py:810-823) triggers
    a retry whose attempts run against the already-mutated tree; `MUTATION_COMMITTED`
    (builtin.py:494-513) closes the loop. `FsWriteSession.rollback_all`
-   (`fs_write_tools.py:138-145`) has no caller in `src/`.
+   (`src/paa/coder/fs_write_tools.py:139-146`) has no caller in `src/`.
 4. **Patch lifecycle**: `parse` (patch.py:338-463) → `dry_run`/`_plan_file` (467-622) →
    `_apply_hunks`/`_locate` (624-678) → `PatchApplier.apply` (693-759, TOCTOU re-verify via
    `_verify_prior` 761-800) → `_atomic_write` (827-852) → `rollback` (802-824). Path safety:
    `safe_relative_path` (270-322). Coder-side second jail pass: `fs_write_tools.py:539-540`.
 5. **AST scanner**: `scan` (ast_scanner.py:360-460: NUL → CRITICAL, SyntaxError → CRITICAL,
    depth-bounded walk 559-577) → visitor rules (imports 612-661, calls 665-815, literals
-   817-879, file-scope obfuscation 883-906) → engine blocking filter (engine.py:330-342).
+   817-879, file-scope obfuscation 883-906) → engine blocking filter (src/paa/validation/engine.py:332-344).
    Bypass probes executed (see findings F-25-02..04).
-6. **Schema gate**: `engine._check_schema` (engine.py:295-314) → `SchemaValidator.check`
+6. **Schema gate**: `engine._check_schema` (src/paa/validation/engine.py:297-316) → `SchemaValidator.check`
    (schema_validator.py:483-485) → `validate_instance` (172-218) → `_validate_instance`
    (221-400), shapes via `core/json_schema.py` (`KEYWORD_SPECS` 158-192, `value_defects`
    252-333, `_walk_schema_shape` 380-414). Unsupported-keyword screen lives only in
@@ -252,7 +252,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Component: validation/schema_validator + engine
 - Location: src/paa/validation/schema_validator.py:483-485 (`check` calls
   `validate_instance` directly, skipping the unsupported-keyword screen at :453-466);
-  engine.py:304 (`self.schema_validator.check(...)` is the wired path);
+  src/paa/validation/engine.py:306 (`self.schema_validator.check(...)` is the wired path);
   docs/adr/0028 lines 112-115 acknowledge the screen "is reachable only through
   `SchemaValidator.validate`, not through the `check` that the skill output gate uses"
 - Root cause: `check()` was written as a non-raising variant but omits the
@@ -339,9 +339,9 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: consistency
 - Component: validation/engine + runtime
-- Location: src/paa/runtime.py:117-123 (adapter builds `ValidationArtifact` from five keys
+- Location: src/paa/runtime.py:118-124 (adapter builds `ValidationArtifact` from five keys
   only), :933-938 (`DeterministicValidationEngine()` with no `sandbox` → `test_runner=None` at
-  engine.py:212); engine.py:245-249 (`run_tests` branch), :377-398 (drift check)
+  src/paa/validation/engine.py:212); src/paa/validation/engine.py:245-249 (`run_tests` branch), :377-398 (drift check)
 - Root cause: the adapter predates (or never grew) the two artifact fields; the engine's
   "check 5 runs the artifact" tier is therefore unreachable from the only production caller
   (`PytestRunner` is exercised only by `evals/runner.py:409`).
@@ -366,7 +366,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Category: correctness
 - Component: validation/engine + coder/fs_write_tools + pipelines/builtin
 - Location: src/paa/pipelines/builtin.py:777-829 (retry loop re-executes against the mutated
-  tree; `VALIDATION_FAILED` at :810-823 carries no revert), src/paa/coder/fs_write_tools.py:519-566
+  tree; `VALIDATION_FAILED` at :810-823 carries no revert), src/paa/coder/fs_write_tools.py:544-593
   (tools apply immediately), :138-145 (`FsWriteSession.rollback_all` — no caller in `src/`)
 - Root cause: the coder write tools commit bytes to the workspace during execution, but the
   deterministic gate that would refuse the artifact runs afterwards (on the output dict); a
@@ -424,7 +424,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Category: robustness
 - Component: validation/schema_validator + engine
 - Location: src/paa/validation/schema_validator.py:212-218, 221-400 and
-  core/json_schema.py:380-414 (both walks recurse per nesting level, unbounded); engine.py:304
+  core/json_schema.py:380-414 (both walks recurse per nesting level, unbounded); src/paa/validation/engine.py:306
   has no guard; contrast the manifest door's `MAX_MANIFEST_DEPTH` iterative walk at
   attest/verify.py:101-105, 159-185 which solves exactly this problem
 - Root cause: schema nesting depth is attacker-influenced (worker output dict) and the
@@ -495,14 +495,14 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Category: correctness / security
 - Component: validation/workspace + engine
 - Location: src/paa/validation/workspace.py:195-197 (symlinked files are skipped into
-  `skipped`, which never enters `manifest_hash` at :232-240); engine.py:377-398
+  `skipped`, which never enters `manifest_hash` at :232-240); src/paa/validation/engine.py:379-400
   (`_check_drift` compares only `manifest_hash`, ignores `snapshot.skipped`)
 - Root cause: symlinks are excluded for good walk-safety reasons, but the *delta* between
   "no symlink" and "symlink present" is invisible to the hash.
 - Trigger: post-checkpoint addition of `ws/link -> /etc/passwd`; crash-recovery drift check
   runs and reports no drift.
 - Expected: "a mismatch raises ReplayIntegrityError instead of resuming onto a workspace
-  that has silently drifted" (workspace.py:10-13) — a new symlink is drift.
+  that has silently drifted" (src/paa/validation/workspace.py:10-13) — a new symlink is drift.
 - Actual: manifest hash unchanged → `has_drifted` False; `skipped` surfaces only as a count
   in `to_payload` (:266), which the engine never reads.
 - Impact: a symlink-escape foothold can be planted without tripping the recovery integrity
@@ -540,7 +540,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: correctness
 - Component: validation/patch
-- Location: src/paa/validation/patch.py:521-536 (DELETE branch checks only
+- Location: src/paa/validation/patch.py:535-550 (DELETE branch checks only
   `target.is_file()`; `hunks_applied=len(file_patch.hunks)` is recorded without applying
   or matching anything)
 - Root cause: deletion is planned from the path alone; the hunks (whose `source_lines`
@@ -562,7 +562,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Category: security (defense-in-depth)
 - Component: validation/test_runner + engine
 - Location: src/paa/validation/test_runner.py:178-179 (`command.extend(extra_args);
-  command.extend(test_paths)` — no leading-dash check), engine.py:416-419 (artifact passes
+  command.extend(test_paths)` — no leading-dash check), src/paa/validation/engine.py:418-421 (artifact passes
   `test_paths` through)
 - Root cause: pytest treats `-…` arguments as options; a test path beginning with `-`
   injects flags (`-p <plugin>` loading a workspace-resident module, `-c <file>`,

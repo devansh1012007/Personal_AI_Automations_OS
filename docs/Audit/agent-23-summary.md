@@ -35,7 +35,7 @@ Triage the entire documentation tree (559 md files): staleness, contradiction, d
 ## Tests inspected
 n/a — docs tooling. Inspected instead:
 - `tests/conventions/test_docs_references.py` (the docs path:line lock): scope = all `docs/**` + README + AGENTS.md; exclusions `{"docs/agent-ops", "docs/plans"}` asserted at :187; three assertions (path names exactly one file, line exists, not blank); self-documented blind spot "wrong without being broken". This lock is real, runs in the suite, and explains why none of the anchor-drift findings fail CI.
-- `src/paa/docssite` render gate (`python -m paa.docssite --check`: defects, determinism, 1,669 citation links, no-prose walk; referenced docs/README.md:185–192, AGENTS.md W9B-5 row) — not executed (read-only rule; would modify `site/`), existence and gate doors verified from code/board.
+- `src/paa/docssite` render gate (`python -m paa.docssite --check`: defects, determinism, 1,669 citation links, no-prose walk; referenced docs/README.md:185-192, AGENTS.md W9B-5 row) — not executed (read-only rule; would modify `site/`), existence and gate doors verified from code/board.
 - `scripts/status.py --check` wired into CI (.github/workflows/c...
 
 ## Conclusions
