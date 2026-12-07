@@ -29,9 +29,12 @@ Three properties the implementation holds:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
+import os
 import shutil
+import signal
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -40,6 +43,7 @@ from typing import Any
 
 from paa.core.errors import PaaError
 from paa.improve.proposal import PatchProposal
+from paa.sandbox._win32 import IS_WINDOWS
 
 __all__ = [
     "CommandOutcome",
@@ -210,15 +214,46 @@ def copy_repo(repo_root: Path, dest: Path) -> Path:
     return dest
 
 
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    """Kill the gate's whole process group — leader and descendants.
+
+    Killing only the leader is the hang: a descendant the gate left
+    behind keeps the stdout/stderr write ends open, so the capped readers
+    never see EOF and ``wait()`` — which asyncio resolves at exit-and-EOF,
+    not at exit — stalls past the clock, indefinitely for a daemon. The
+    spawn used ``start_new_session``, so ``proc.pid`` *is* the group id
+    and the group stays killable after the leader is reaped, when
+    ``os.getpgid`` would have stopped answering (the remembered-pgid rule
+    the sandbox backend's tree kill applies). A group with no survivors
+    makes the ``killpg`` a suppressed no-op; Windows has no process
+    groups, so there the leader's own kill is the whole arm.
+    """
+    if not IS_WINDOWS:
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    # Belt and braces: if the group kill did not land, the leader dies.
+    with contextlib.suppress(ProcessLookupError, OSError):
+        proc.kill()
+
+
 async def _run_command(argv: Sequence[str], cwd: Path, timeout_s: int) -> CommandOutcome:
     """Run one gate command: fixed argv, no shell, capped reads, a clock."""
     started = time.monotonic()
+    popen_kwargs: dict[str, Any] = {}
+    if not IS_WINDOWS:
+        # Own session => own process group, so the group kill reaches the
+        # gate's grandchildren — the same spawn shape the sandbox backend
+        # uses, and for the same reason: start_new_session is implemented
+        # in the child after fork by CPython itself and is safe in a
+        # threaded parent, which preexec_fn is not.
+        popen_kwargs["start_new_session"] = True
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
             cwd=str(cwd),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **popen_kwargs,
         )
     except OSError as exc:
         # A gate command that cannot even start is a resolved red, with the
@@ -243,8 +278,20 @@ async def _run_command(argv: Sequence[str], cwd: Path, timeout_s: int) -> Comman
     try:
         await asyncio.wait_for(proc.wait(), timeout=timeout_s)
     except TimeoutError:
-        timed_out = True
-        proc.kill()
+        # asyncio's wait() resolves at exit-and-EOF, not at exit: a
+        # descendant holding the pipe write ends stalls it even with the
+        # gate itself already dead. ``returncode`` is the kernel-level
+        # exit — the child watcher sets it the moment the process dies —
+        # so it separates the two timeout shapes. Either way the whole
+        # group dies: a leader-only kill is the hang this clock exists
+        # to prevent.
+        if proc.returncode is None:
+            # The gate is genuinely past its clock — a resolved red.
+            timed_out = True
+        # else the gate exited inside its budget and the timeout fired
+        # on the orphaned pipes alone; the group kill closes them and the
+        # verdict resolves on the gate's own exit code.
+        _kill_group(proc)
         await proc.wait()
     out_stored, out_sha, out_len, out_trunc = await stdout_task
     err_stored, err_sha, err_len, err_trunc = await stderr_task
