@@ -10,6 +10,7 @@ cannot disagree about what happened.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from typing import Any
 
@@ -18,6 +19,19 @@ from paa.chat.loop import ChatReply
 from paa.core.types import EventType
 
 LONG_TEXT = "stream me across several twelve-character chunks, please. " * 3
+
+
+class _MemSink:
+    """The in-memory :class:`wire.FrameSink` the serve loop writes into."""
+
+    def __init__(self) -> None:
+        self.frames: list[dict[str, Any]] = []
+
+    def write(self, data: bytes) -> None:
+        self.frames.append(json.loads(data.decode("utf-8")))
+
+    async def drain(self) -> None:
+        return None
 
 
 class TestHandshake:
@@ -46,6 +60,53 @@ class TestHandshake:
         h = acp()
         response = await h.call("initialize", {"protocolVersion": "1"})
         assert response["error"]["code"] == wire.INVALID_PARAMS
+
+
+class TestPromptCancellation:
+    async def test_a_cancel_that_wins_the_race_to_the_first_step_answers(
+        self, acp
+    ) -> None:
+        """A cancel before the prompt task's first step still gets an answer.
+
+        The prompt turn runs as its own task so the read loop stays free
+        for ``session/cancel`` — but a cancel processed before that task
+        has taken its first step cancels a coroutine that never began,
+        whose ``except CancelledError`` acknowledgement can therefore
+        never run. The request still owes the client the ACP
+        acknowledgement: the wire gets the ``cancelled`` stop reason, not
+        silence forever. Both frames are pre-fed so the read loop
+        processes them back-to-back, without ever yielding to the task —
+        the deterministic shape of the race.
+        """
+        h = acp()
+        await h.initialize()
+        session_id = await h.new_session()
+
+        prompt = {
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": "hi"}],
+            },
+        }
+        cancel = {
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {"sessionId": session_id},
+        }
+        reader = asyncio.StreamReader()
+        reader.feed_data(wire.encode_frame(prompt))
+        reader.feed_data(wire.encode_frame(cancel))
+        reader.feed_eof()
+
+        sink = _MemSink()
+        await h.server.serve(reader, sink)
+
+        replies = [f for f in sink.frames if f.get("id") == 42 and "method" not in f]
+        assert len(replies) == 1, f"the prompt request was never answered: {sink.frames}"
+        assert replies[0]["result"]["stopReason"] == wire.STOP_CANCELLED
 
 
 class TestEnvelopes:
