@@ -22,17 +22,23 @@ concurrency:
 
 jobs:
   # ------------------------------------------------------------------
-  # The documentation site. Every push to main and every version tag
-  # publishes the docssite to GitHub Pages. The site build is GATED, not
-  # just rendered: `--check` runs the same four render gates the test
-  # suite runs, so a corpus that would render defects never publishes —
-  # the gate is the strict part, the Pages upload is just the delivery.
+  # The documentation site. Every push to main publishes the docssite to
+  # GitHub Pages. The site build is GATED, not just rendered: `--check`
+  # runs the same four render gates the test suite runs, so a corpus
+  # that would render defects never publishes — the gate is the strict
+  # part, the Pages upload is just the delivery.
+  #
+  # MAIN ONLY, never tags: the github-pages environment's protection
+  # rules admit deployments from protected branches, so a tag is refused
+  # ("Tag ... is not allowed to deploy to github-pages"), and a tag's
+  # commit is one main has already published anyway — the tag points
+  # backwards, it never carries a page main does not have.
   # ------------------------------------------------------------------
   pages:
     name: pages (docssite)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: read
       pages: write
