@@ -120,6 +120,24 @@ def _parse_runtime_range(text: str) -> tuple[tuple[str, tuple[int, ...]], ...]:
     return tuple(clauses)
 
 
+def _version_scan_key(dirname: str) -> tuple[bool, tuple[int, ...], str]:
+    """Order version directory names numerically: ``0.10.0`` after ``0.9.0``.
+
+    The installed scan keeps the highest version of a name (the newest
+    package the installer staged), and "highest" must be a numeric
+    judgement: as text, ``"0.10.0"`` sorts *before* ``"0.9.0"``, so a
+    lexicographic scan order would have last-wins register the older
+    package. A dotted-numeric version orders by its integer parts; a
+    name that is not one (a pre-release tag) cannot be ordered
+    numerically and sorts after every numeric version by its raw name —
+    deterministic, and never ahead of a real version.
+    """
+    parts = dirname.split(".")
+    if parts and all(part.isdigit() for part in parts):
+        return (False, tuple(int(part) for part in parts), "")
+    return (True, (), dirname)
+
+
 class LocalManifestError(PipelineError):
     """A local manifest cannot be loaded: malformed or off-contract.
 
@@ -470,6 +488,11 @@ class PipelineRegistry:
         names must agree with it (``<name>/<version>``), or the row is
         named in ``local_errors`` rather than silently dropped — the
         same rule the flat layout follows.
+
+        Several versions of one name may be staged side by side; the
+        row is the **highest** version, ordered numerically
+        (:func:`_version_scan_key`) — not whichever directory a
+        lexicographic scan happened to visit last.
         """
         self._installed = {}
         if self._local_dir is None:
@@ -480,7 +503,9 @@ class PipelineRegistry:
         for name_dir in sorted(root.iterdir()):
             if not name_dir.is_dir():
                 continue
-            for version_dir in sorted(name_dir.iterdir()):
+            for version_dir in sorted(
+                name_dir.iterdir(), key=lambda d: _version_scan_key(d.name)
+            ):
                 if not version_dir.is_dir():
                     continue
                 manifest = version_dir / "pipeline.toml"

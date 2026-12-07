@@ -341,6 +341,36 @@ class TestTheInstalledLayout:
         assert "tdd-loop/9.9.9" in registry.local_errors
         assert "version" in registry.local_errors["tdd-loop/9.9.9"]
 
+    def test_the_highest_installed_version_is_the_row(self, tmp_path: Path) -> None:
+        """Two staged versions of one name: the higher version wins.
+
+        The version directories are read as *text* by the scan order, and
+        ``"0.10.0"`` sorts before ``"0.9.0"`` lexicographically — a scan
+        that simply kept the last directory it visited would register the
+        older package. Selection between staged versions is explicit and
+        numeric: the newest installed version is the row, and it is the
+        only row for the name (the registry's one-row-per-name shape).
+        """
+        home = tmp_path / "home"
+        for version in ("0.9.0", "0.10.0"):
+            staged = self._stage(home, version=version)
+            # The manifest's version must agree with its directory, so the
+            # staged text carries the version it is staged under.
+            (staged / "pipeline.toml").write_text(
+                _VALID_MANIFEST.replace('version = "0.1.0"', f'version = "{version}"'),
+                encoding="utf-8",
+            )
+        registry = PipelineRegistry(local_dir=home / "pipelines")
+        row = registry.get("tdd-loop")
+        assert row is not None
+        assert row.version == "0.10.0"
+        assert row.source.endswith("installed/tdd-loop/0.10.0/pipeline.toml")
+        assert row.trust == "installed"
+        assert [r.version for r in registry.list() if r.name == "tdd-loop"] == [
+            "0.10.0"
+        ]
+        assert registry.local_errors == {}
+
     def test_an_off_contract_staged_manifest_is_named(self, tmp_path: Path) -> None:
         home = tmp_path / "home"
         staged = self._stage(home)
