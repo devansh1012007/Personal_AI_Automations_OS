@@ -163,18 +163,33 @@ class TierSweeper:
         reference = now or utc_now()
         effective_dry = self._dry_run if dry_run is None else dry_run
         report = TierReport()
-        cursor = ""
+        # REV R-W5-002: the first page carries NO id predicate.
+        # SQLite ids are TEXT so a "" sentinel sorts below every
+        # id, but Postgres ids are UUID and '' is not a valid uuid
+        # param — the old cursor="" raised on the first page and
+        # the sweep never ran on the Postgres substrate. Subsequent
+        # pages keep the total-order keyset cursor (id > cursor,
+        # ORDER BY id), which both engines order identically.
+        cursor: str | None = None
 
         while True:
-            rows = await self._db.fetch_all(
-                "SELECT id, memory_domain, tier, tier_updated_at, created_at "
-                "FROM hot_serving_active_facts WHERE superseded_by IS NULL AND id > ? "
-                "ORDER BY id LIMIT ?",
-                (cursor, self._batch),
-            )
+            if cursor is None:
+                rows = await self._db.fetch_all(
+                    "SELECT id, memory_domain, tier, tier_updated_at, created_at "
+                    "FROM hot_serving_active_facts WHERE superseded_by IS NULL "
+                    "ORDER BY id LIMIT ?",
+                    (self._batch,),
+                )
+            else:
+                rows = await self._db.fetch_all(
+                    "SELECT id, memory_domain, tier, tier_updated_at, created_at "
+                    "FROM hot_serving_active_facts WHERE superseded_by IS NULL AND id > ? "
+                    "ORDER BY id LIMIT ?",
+                    (cursor, self._batch),
+                )
             if not rows:
                 break
-            cursor = rows[-1]["id"]
+            cursor = str(rows[-1]["id"])
 
             for row in rows:
                 report.scanned += 1
