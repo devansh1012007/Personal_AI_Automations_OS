@@ -389,10 +389,24 @@ class UnifiedDiffValidator:
                 )
             old_path, new_path, hunks = None, None, []
 
+        def hunk_expects_source_lines() -> bool:
+            """Whether the hunk being read is still short of source lines.
+
+            A removed line whose *content* begins with ``"-- "`` — an SQL
+            comment, a Lisp argument — is spelled ``"--- "`` in the diff, the
+            exact prefix of an old-file header. Inside an unfinished hunk the
+            body wins; a ``--- `` line is only a header outside hunk runs,
+            i.e. once the hunk has consumed its declared source count.
+            """
+            if header is None:
+                return False
+            provisional = Hunk(*header[:4], tuple(current))
+            return len(provisional.source_lines) < header[1]
+
         while index < len(lines):
             line = lines[index]
 
-            if line.startswith("--- "):
+            if line.startswith("--- ") and not hunk_expects_source_lines():
                 flush_file()
                 raw = line[4:].split("\t")[0].strip()
                 old_path = None if raw in _DEV_NULL else raw

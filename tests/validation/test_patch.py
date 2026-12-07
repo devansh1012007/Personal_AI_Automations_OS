@@ -303,6 +303,82 @@ def test_a_dangling_minus_header_is_refused() -> None:
         UnifiedDiffValidator().parse("--- a/x.txt\n")
 
 
+def test_a_removed_line_starting_with_two_dashes_is_body_not_a_header(
+    tmp_path: Path,
+) -> None:
+    """A hunk line ``--- verbose`` removes ``-- verbose``; it is not a header.
+
+    ``-- `` prefixes real content — SQL comments, Lisp arguments, option
+    lists — and the removal marker turns them into the exact spelling of an
+    old-file header. Before the fix the parser mistook such a line for one,
+    demanded a ``+++ `` line that was never coming, and refused a valid
+    patch (WS-H9).
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "options.txt").write_bytes(b"header\n-- verbose\nfooter\n")
+
+    body = "@@ -1,3 +1,2 @@\n header\n--- verbose\n footer\n"
+    patch = _diff("options.txt", "options.txt", body)
+    parsed = UnifiedDiffValidator().parse(patch)
+    assert parsed[0].hunks[0].source_lines == ["header", "-- verbose", "footer"]
+
+    plan = UnifiedDiffValidator().dry_run(patch, workspace)
+
+    assert not plan.rejected
+    assert plan.ok
+    assert plan.entries[0].new_content == b"header\nfooter\n"
+
+
+def test_a_removed_and_added_pair_that_spells_a_header_is_still_body(
+    tmp_path: Path,
+) -> None:
+    """``--- old`` followed by ``+++ new`` inside a hunk is not a file header.
+
+    Before the fix the pair was read as a header for a file literally named
+    ``old``, and the patch then failed with "declares a file but contains
+    no hunks" (WS-H9).
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "notes.txt").write_bytes(b"keep\n-- old flag\ntail\n")
+
+    body = "@@ -1,3 +1,3 @@\n keep\n--- old flag\n+++ new banner\n tail\n"
+    plan = UnifiedDiffValidator().dry_run(_diff("notes.txt", "notes.txt", body), workspace)
+
+    assert not plan.rejected
+    assert plan.ok
+    assert plan.entries[0].new_content == b"keep\n++ new banner\ntail\n"
+
+
+def test_a_real_header_after_a_completed_hunk_still_starts_a_new_file(
+    tmp_path: Path,
+) -> None:
+    """Header detection returns once the hunk has its declared count.
+
+    A hunk's run ends with its counts, not with the next ``--- `` — so a
+    two-file patch whose first hunk is complete must still have its second
+    ``--- ``/``+++ `` pair read as a header, even though that first hunk
+    contains a removed line starting with ``-- ``.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "one.txt").write_bytes(b"a\n-- flag\nb\n")
+    (workspace / "two.txt").write_bytes(b"x\ny\n")
+
+    first = "@@ -1,3 +1,2 @@\n a\n--- flag\n b\n"
+    second = "@@ -1,2 +1,3 @@\n x\n y\n+z\n"
+    patch = _diff("one.txt", "one.txt", first) + _diff("two.txt", "two.txt", second)
+
+    plan = UnifiedDiffValidator().dry_run(patch, workspace)
+
+    assert not plan.rejected
+    assert plan.ok
+    assert plan.files_changed == ["one.txt", "two.txt"]
+    assert plan.entries[0].new_content == b"a\nb\n"
+    assert plan.entries[1].new_content == b"x\ny\nz\n"
+
+
 def test_a_modify_gaining_a_trailing_newline_keeps_it(tmp_path: Path) -> None:
     """The new side decides, not the prior file (MAJOR-1).
 
