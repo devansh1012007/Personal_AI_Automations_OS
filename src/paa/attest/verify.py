@@ -926,6 +926,15 @@ def _workspace_check(
     try:
         from paa.observe.bundle import snapshot_manifest
 
+        if not workspace.is_dir():
+            # A path that is not a directory walks to an empty manifest,
+            # which would report every attested file as deleted — checkout
+            # drift that is really a failed walk. Say what happened.
+            return CheckResult(
+                "workspace",
+                False,
+                "workspace could not be walked (the path is not a directory)",
+            )
         current = snapshot_manifest(workspace.resolve()).by_path()
     except (OSError, ValueError, TypeError) as exc:
         return CheckResult(
