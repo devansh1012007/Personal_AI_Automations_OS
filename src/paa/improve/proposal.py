@@ -196,7 +196,10 @@ def proposal_from_report(
             "guarded loop proposes only for domains reflection flagged"
         )
     target = Path(repo_root) / target_file
-    prior = target.read_text(encoding="utf-8") if target.exists() else ""
+    # Raw bytes, not read_text: the prior digest must be over the same
+    # bytes apply() hashes, or a CRLF target can never apply.
+    prior_bytes = target.read_bytes() if target.exists() else b""
+    prior = prior_bytes.decode("utf-8")
     rule = engine.synthesize_rule(friction).rstrip("\n")
     content = _append_managed_rule(prior, rule)
     rationale = (
@@ -218,7 +221,7 @@ def proposal_from_report(
             FileChange(
                 path=target_file,
                 content=content,
-                prior_sha256=hashlib.sha256(prior.encode("utf-8")).hexdigest(),
+                prior_sha256=hashlib.sha256(prior_bytes).hexdigest(),
             ),
         ),
         domain=friction.domain,
