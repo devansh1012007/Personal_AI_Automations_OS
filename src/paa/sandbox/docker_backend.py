@@ -95,6 +95,12 @@ DEFAULT_IMAGE = "paa/base_worker:v4.1"
 #: anything the container is told about its own filesystem has to use this.
 _CONTAINER_WORKSPACE = Path("/workspace")
 
+#: The ``PATH`` a Linux container gets when the inherited one is
+#: Windows-shaped. It matches the Linux branch of
+#: :func:`~paa.sandbox.base.build_child_env`, so a container launched from a
+#: Windows host sees the same command search path as one launched from Linux.
+_CONTAINER_DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
+
 #: The uid:gid a container runs as when nothing better is known.
 #:
 #: It matches every image this repository ships (all of them declare
@@ -142,6 +148,17 @@ def _is_safe_user_spec(user: str) -> bool:
     something unexpected" into "use the known-good fallback" instead.
     """
     return bool(_USER_SPEC_PATTERN.match(user.strip()))
+
+
+def _is_windows_path_value(value: str) -> bool:
+    """Whether a ``PATH`` value is Windows-shaped: a drive letter or a backslash.
+
+    Used to decide the remap, not to validate: the value came from the host
+    bootstrap env, which on Windows is always Windows-shaped — including
+    forward-spelled drive roots (``C:/tools``), which carry no backslash but
+    are exactly as unusable inside a Linux container.
+    """
+    return "\\" in value or bool(re.match(r"^[A-Za-z]:", value))
 
 
 def _docker_timestamp(raw: object) -> float | None:
@@ -885,6 +902,15 @@ class DockerSandbox(Sandbox):
         ):
             if key in {"SYSTEMROOT", "WINDIR", "PATHEXT", "TEMP", "TMP"}:
                 continue  # Windows-only bootstrap keys are meaningless in Linux
+            if key == "PATH" and _is_windows_path_value(value):
+                # The Windows bootstrap env's PATH names Windows directories
+                # (drive letters, backslashes) — unusable in a Linux container
+                # and a leak of the host toolchain's shape. PATH cannot join
+                # the strip set above: a Linux container needs one, so the
+                # Windows-shaped value is *remapped*. A PATH the caller
+                # allowlisted deliberately (``spec.env``) is not
+                # Windows-shaped and passes through untouched.
+                value = _CONTAINER_DEFAULT_PATH
             args += ["--env", f"{key}={value}"]
 
         return args

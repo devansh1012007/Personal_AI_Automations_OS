@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import time
 from datetime import UTC, datetime
@@ -35,6 +36,7 @@ from pydantic import ValidationError
 from paa.config import SandboxSettings
 from paa.core.errors import SandboxError
 from paa.core.types import MODALITY_PROFILES, ComplexityModality
+from paa.sandbox import base as sandbox_base
 from paa.sandbox import build_backend, docker_backend, get_sandbox
 from paa.sandbox.base import IsolationLevel, SandboxSpec
 from paa.sandbox.docker_backend import DockerSandbox
@@ -1063,6 +1065,60 @@ def test_home_and_tmpdir_name_the_containers_workspace(tmp_path: Path) -> None:
     envs = [args[i + 1] for i, a in enumerate(args) if a == "--env"]
     assert "HOME=/workspace" in envs
     assert "TMPDIR=/workspace" in envs
+
+
+def _env_assignments(args: list[str]) -> list[str]:
+    """Every ``KEY=VALUE`` the argv passes with ``--env``, in order."""
+    return [args[i + 1] for i, a in enumerate(args) if a == "--env"]
+
+
+def test_a_windows_host_path_does_not_leak_into_the_linux_container(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Windows ``PATH`` must not survive into a Linux container's env.
+
+    ``build_child_env``'s Windows branch derives ``PATH`` from ``SystemRoot``
+    (``C:\\Windows\\system32;...``) — the right answer for a Windows child
+    and a broken one for a Linux container, where every element names a
+    directory that does not exist. The Windows-key strip set cannot simply
+    drop ``PATH`` the way it drops ``SYSTEMROOT``: a Linux container needs a
+    ``PATH``, so the Windows-shaped value is remapped to the Linux default.
+    """
+    # Simulate the Windows host: build_child_env reads IS_WINDOWS from its
+    # own module's globals, so flipping it there flips the branch the real
+    # function takes — no hand-built fake env, the actual Windows shape.
+    monkeypatch.setattr(sandbox_base, "IS_WINDOWS", True)
+    sb = DockerSandbox(SandboxSettings())
+    spec = SandboxSpec(command=("sh", "-c", "true"), workspace_path=tmp_path)
+    args = sb._build_args(spec, tmp_path, "paa-test")
+
+    envs = _env_assignments(args)
+    assert envs, "the argv must pass an environment at all"
+    for assignment in envs:
+        _key, _sep, value = assignment.partition("=")
+        assert "\\" not in value, f"backslash leaked into the container env: {assignment!r}"
+        assert not re.match(r"^[A-Za-z]:", value), (
+            f"drive letter leaked into the container env: {assignment!r}"
+        )
+    # And PATH is remapped to a usable Linux default, not dropped.
+    assert f"PATH={docker_backend._CONTAINER_DEFAULT_PATH}" in envs
+
+
+def test_a_caller_allowlisted_linux_path_survives_the_remap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A ``PATH`` the spec allowlisted deliberately is not clobbered.
+
+    The remap exists for the Windows bootstrap value, not for the caller:
+    ``spec.env`` is the documented way to hand a workload a toolchain, and a
+    Linux-shaped allowlisted value must reach the container verbatim.
+    """
+    monkeypatch.setattr(sandbox_base, "IS_WINDOWS", True)
+    sb = DockerSandbox(SandboxSettings())
+    spec = _spec_with(tmp_path, env={"PATH": "/opt/tools:/usr/bin:/bin"})
+    args = sb._build_args(spec, tmp_path, "paa-test")
+
+    assert "PATH=/opt/tools:/usr/bin:/bin" in _env_assignments(args)
 
 
 # ---------------------------------------------------------------------------
