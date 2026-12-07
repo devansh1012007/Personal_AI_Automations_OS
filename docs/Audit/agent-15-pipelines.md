@@ -34,7 +34,7 @@ Fully read (every line):
 
 **Total: 17 files, 12,060 LOC** (all 11,578 LOC of the assigned module plus the child SDK).
 
-Targeted-depth supporting reads (cross-module evidence for findings/cross-checks): `src/paa/ledger/events.py:60-110` (idempotency key), `src/paa/ledger/store.py:114-150` (dedupe-returns-existing), `src/paa/ledger/replay.py:200-240` (attempts fold rule), `src/paa/ledger/recovery.py:416-430, 1230-1270` (sweep event set + retry ceiling), `src/paa/agents/orchestrator.py:460-560` (host failure path, `emit` default attempt=0), `src/paa/cli/pipeline.py` (run doors, ~lines 143-700), `src/paa/runtime.py:450-500` (manager dispatch), `docs/modules/pipelines.md` (Known gaps), `docs/adr/0050`, `0052`, `0055`.
+Targeted-depth supporting reads (cross-module evidence for findings/cross-checks): `src/paa/ledger/events.py:60-110` (idempotency key), `src/paa/ledger/store.py:114-150` (dedupe-returns-existing), `src/paa/ledger/replay.py:200-240` (attempts fold rule), `src/paa/ledger/recovery.py:425-439, 1230-1270` (sweep event set + retry ceiling), `src/paa/agents/orchestrator.py:460-560` (host failure path, `emit` default attempt=0), `src/paa/cli/pipeline.py` (run doors, ~lines 143-700), `src/paa/runtime.py:450-500` (manager dispatch), `docs/modules/pipelines.md` (Known gaps), `docs/adr/0050`, `0052`, `0055`.
 
 ## Execution paths traced
 
@@ -57,7 +57,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: consistency / honesty
 - Component: pipelines.compose / cli / runtime
-- Location: src/paa/pipelines/compose.py:755-779 (stub runner); src/paa/cli/pipeline.py:659 (`runners = default_host_runners(registry)`); src/paa/runtime.py:496 (`runners=default_host_runners(registry)`)
+- Location: src/paa/pipelines/compose.py:755-779 (stub runner); src/paa/cli/pipeline.py:673 (`runners = default_host_runners(registry)`); src/paa/runtime.py:496 (`runners=default_host_runners(registry)`)
 - Root cause: `default_host_runners` — the only runner table both production composition doors use — mints a runner that returns `PipelineResult(status=COMPLETED, summary=f"delegation received by {run.name}")` without executing anything (compose.py:768-773). The docstring admits "Wiring the full one-shot drivers per worker is the improve-wave follow-up", but the consumers present it as real delegation: the CLI driver's docstring (cli/pipeline.py:592-594) claims "The workers are the registered builtins' own one-shot drivers".
 - Trigger: any `builtin.manager` run through either production door, e.g. `paa pipeline run builtin.manager '{"delegations":[{"pipeline":"coder.tool-loop","goal":"fix the test"}]}'`.
 - Expected: a journalled `sub_run` COMPLETED row attests the child actually ran (the ledger-is-the-truth invariant).
@@ -72,7 +72,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Category: correctness / replay-integrity
 - Component: pipelines.rpc_host
 - Location: src/paa/pipelines/rpc_host.py:270 (`"ctx.use_skill": _WireMethod("use_skill", Capability.USE_SKILL, False)`), :937 (replay check runs for all calls), :985-1024 (only journalled methods get PROPOSED/outcome rows); src/paa/pipelines/replay.py:155-157 (`record is None → EXECUTE`)
-- Root cause: `use_skill` consumes a `seq` but is never written to `PIPELINE_CALL_*` (the docstring delegates its journaling to the facade's `TOOL_CALL_*` vocabulary). On a resumed run, `ReplayView.check(seq, "use_skill", …)` finds no record and returns `EXECUTE`, so the host re-executes the tool. The transcript-serving mechanism the in-process coder path uses (`ServedToolResults`, replay.py:245-307) is not wired into `RpcPipelineHost` at all — no `served` parameter, no `ToolSequenceDivergedError` on the wire.
+- Root cause: `use_skill` consumes a `seq` but is never written to `PIPELINE_CALL_*` (the docstring delegates its journaling to the facade's `TOOL_CALL_*` vocabulary). On a resumed run, `ReplayView.check(seq, "use_skill", …)` finds no record and returns `EXECUTE`, so the host re-executes the tool. The transcript-serving mechanism the in-process coder path uses (`ServedToolResults`, src/paa/pipelines/replay.py:245-307) is not wired into `RpcPipelineHost` at all — no `served` parameter, no `ToolSequenceDivergedError` on the wire.
 - Trigger: an out-of-process pipeline crashes mid-run after issuing mutating tool calls; recovery re-drives the run; the child re-issues `ctx.use_skill` at the same seqs.
 - Expected: per ADR-0050 rule 3, a mutating call the record cannot speak for is refused `-32008` or served from the record — never silently re-executed; divergence also cannot detect a re-issued *different* tool at a recorded seq (no fingerprint).
 - Actual: every re-issued tool call executes again; a diverging child can run different tools at the same seqs with no `PIPELINE_RUN_DIVERGED`.
@@ -113,7 +113,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: security / policy
 - Component: pipelines.compose / runtime
-- Location: src/paa/runtime.py:493-498 (`run_composition(...)` without `allowed=`); contrast src/paa/cli/pipeline.py:668 (`allowed=tuple(allow) if allow else None`); src/paa/pipelines/compose.py:293-299, 393 (scope enforced per child selection only when passed); compose.py:786-791 documents `allowed` as "the mandate's pipeline scope, enforced on every child selection"
+- Location: src/paa/runtime.py:493-498 (`run_composition(...)` without `allowed=`); contrast src/paa/cli/pipeline.py:682 (`allowed=tuple(allow) if allow else None`); src/paa/pipelines/compose.py:293-299, 393 (scope enforced per child selection only when passed); compose.py:786-791 documents `allowed` as "the mandate's pipeline scope, enforced on every child selection"
 - Root cause: the `Runtime._dispatch` manager path omits the scope, so a task recorded as `pipeline="builtin.manager"` can delegate to any registered pipeline regardless of the mandate that authorized the run.
 - Trigger: a mandate whose pipeline scope excludes a child pipeline; the manager's decomposition names it.
 - Expected: ADR-0052's authority rule ("authority limits pipelines (mandate scope)") holds transitively through `sub_run`.
@@ -130,7 +130,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Location: src/paa/pipelines/packages.py:1308-1327 (`_stage`: `shutil.rmtree(target)` → `mkdir` → per-file writes); src/paa/pipelines/registry.py:485-488 (`if not manifest.is_file(): continue` — a partial dir is skipped with **no** `local_errors` entry)
 - Root cause: re-installing the same `(name, version)` destroys the previous staging before writing the new one, with no temp-dir swap. Between `rmtree` and completion of `_write_files` the staged directory is partial; the registry scan silently skips version dirs without a `pipeline.toml`, so the row vanishes and nothing names the broken state.
 - Trigger: process crash/power loss during a same-version re-install.
-- Expected: upgrade atomicity (stage into a temp dir, atomic rename), and/or record the partial staging in `local_errors` like every other off-contract state ("named, not silently dropped", registry.py:439-444's own rule).
+- Expected: upgrade atomicity (stage into a temp dir, atomic rename), and/or record the partial staging in `local_errors` like every other off-contract state ("named, not silently dropped", src/paa/pipelines/registry.py:457-462's own rule).
 - Actual: the previously working installed pipeline disappears from list/selection; the operator must notice by absence.
 - Impact: silent loss of a runnable pipeline; contradicts the module's own zero-trace *refusal* design (a crash here is a half-write with no trace either way).
 - Recommended fix: stage to `<version>.tmp` then rename; make `_scan_installed` name version dirs that exist but lack a manifest.
@@ -169,7 +169,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: correctness
 - Component: pipelines.registry
-- Location: src/paa/pipelines/registry.py:480-512 (`for version_dir in sorted(name_dir.iterdir())` … `self._installed[declaration.name] = …` — last write wins); contrast src/paa/pipelines/publish.py:284-287 (numeric `_version_tuple` ordering on the publish side)
+- Location: src/paa/pipelines/registry.py:503-537 (`for version_dir in sorted(name_dir.iterdir())` … `self._installed[declaration.name] = …` — last write wins); contrast src/paa/pipelines/publish.py:284-287 (numeric `_version_tuple` ordering on the publish side)
 - Root cause: version directories are sorted as strings and the final one overwrites the registry row. `"0.10.0" < "0.9.0"` lexicographically, so with both staged, 0.9.0 wins and 0.10.0 is unreachable. `docs/modules/pipelines.md` Known gaps admits "one version per installed name (the last scan wins)", but the *ordering rule* that picks the winner is the defect beyond the documented gap.
 - Trigger: two staged versions whose string sort contradicts semver (0.9 vs 0.10, 1.9 vs 1.10).
 - Expected: numeric ordering or an explicit multi-version refusal.
@@ -184,7 +184,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Category: correctness / registration lifecycle
 - Component: pipelines.registry
 - Location: src/paa/pipelines/registry.py:514-527 (`list()` = builtins + local + installed), :529-533 (`get()` returns the first match); no conflict detection in `_scan_local`/`_scan_installed`
-- Root cause: a local manifest whose name equals a builtin (or an installed package's) registers successfully and is then unreachable — `get()` always resolves the earlier row. The registry's own rule is that a bad manifest is "named, not silently dropped" (registry.py:439-444), but a *valid* shadowing one is dropped silently.
+- Root cause: a local manifest whose name equals a builtin (or an installed package's) registers successfully and is then unreachable — `get()` always resolves the earlier row. The registry's own rule is that a bad manifest is "named, not silently dropped" (src/paa/pipelines/registry.py:457-462), but a *valid* shadowing one is dropped silently.
 - Trigger: `PAA_HOME/pipelines/builtin.plan-execute-critique/pipeline.toml` with a matching `[pipeline].name`; or a local name colliding with an installed one (the runnable row loses).
 - Expected: the collision recorded in `local_errors` (or the scan refused).
 - Actual: `paa pipeline list` shows both rows, but selection silently prefers the shadowing one; no error anywhere.
@@ -291,7 +291,7 @@ The module is unusually disciplined for its size: the ADR-0050 journal/replay ma
 1. **Wire transport wiring (dormancy scope)**: `RpcPipelineHost` has no production caller (verified by grep across src/tests/scripts). Who mints the facade behind it, and with which grant/journal policies, determines the real severity of F-15-02/F-15-07/F-15-08/F-15-12. Owned by whoever lands the P3 run door.
 2. **`requires_runtime` enforcement at run time for installed rows**: checked at install (`compatibility_refusal`) and at wire-run (`_range_satisfied`, rpc_host.py:493-499), but a facade upgrade after install leaves staged packages un-rechecked; the future installed-run door must re-check. Cross-module (registry + future door).
 3. **Mandate-scope recording for Runtime dispatch**: `Runtime._dispatch` reads the pipeline name from the recorded request without re-validating it against any scope (not only for manager); whether submit-time validation suffices is the runtime/mandate owner's call.
-4. **`ServedToolResults` transcript dependence** (replay.py:245-307): tool replay is position-indexed against a session transcript; truncation or loss would silently shorten the serve queue and re-execute the tail. The in-code doc admits the transcript is "the only place the answer text lives" — the failure mode if transcripts are garbage-collected deserves an owner (coder/recovery side).
+4. **`ServedToolResults` transcript dependence** (src/paa/pipelines/replay.py:245-307): tool replay is position-indexed against a session transcript; truncation or loss would silently shorten the serve queue and re-execute the tail. The in-code doc admits the transcript is "the only place the answer text lives" — the failure mode if transcripts are garbage-collected deserves an owner (coder/recovery side).
 5. **`ManagerPipeline.run` delegation-input merge** (compose.py:609): `child_input = {"goal": …, **entry["input"]}` lets a delegation's `input.goal` silently override the declared goal — trivial today, worth a refusal when the decomposition grows real consumers.
 6. **`register_context_provider` global registry** (slots.py:144-166): process-global, replace-on-register, no interface-override guard (re-registering an `agent:x` ref would retype its interface). Host-owned today; flag for the P4 overlay loader owner.
 7. **Conformance runtime cost**: `every_builtin_conformance` spawns real subprocesses (observe, improve git fixtures) per run; no owner named for keeping it green on machines without git.

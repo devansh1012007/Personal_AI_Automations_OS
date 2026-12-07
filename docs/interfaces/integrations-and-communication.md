@@ -57,7 +57,7 @@ Default routing: `ModelSettings.local_provider="ollama"`, `local_model=
 ### Structured output
 Every structured call is validated via `validate_against_schema` (pure-Python
 JSON Schema subset) before the caller sees it; up to `max_retries` repair
-attempts, then `StructuredOutputError` (`models/base.py:969`). `ModelTurn.tokens` is
+attempts, then `StructuredOutputError` (`src/paa/models/base.py:1052`). `ModelTurn.tokens` is
 always 0 on the `complete_structured` path (`AGENTS.md:160`).
 
 ### Providers not used at module scope
@@ -127,7 +127,7 @@ uvicorn over the FastAPI app plus the daemon loops over one shared runtime
   uses `attempt` + `discriminator="step-N"` for idempotency.
 - Queue: `max_delivery_attempts=3`, `visibility_timeout_seconds=300` (`config.py:659`).
 - Ledger: idempotency key suppresses duplicate redelivery; `attempt` permits
-  genuine retries (`events.py:68`).
+  genuine retries (`src/paa/ledger/events.py:92`).
 
 ## 6. What is NOT integrated (honest gaps)
 

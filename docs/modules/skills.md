@@ -46,7 +46,7 @@ Jaccard re-rank; corrupt rows tolerated (logged, returned None) (`skills/registr
 or `PermissionDeniedError` (missing permissions) before execution (`:142`).
 `_BoundSecretProxy` delegates to broker with bound grants — adapter cannot
 widen permissions (`:70`). `_finalise()` validates output via `SchemaValidator`
-and nudges reliability (`:235`).
+and nudges reliability (`:239`).
 
 ### `secrets.py` — SecretBroker
 Host-side secret broker. Skills emit `get_secret` system call; host resolves
@@ -87,7 +87,7 @@ invalidates handle on exit (`skills/secrets.py:522`). Audit log of accesses/deni
 | `USA` → `SkillRegistry` | `discover()` | Find contract | `usa.py:132` |
 | `USA` → adapter | `invoke()` | Run skill | `usa.py:142` |
 | `USA` → `SecretBroker` | bound proxy | Skills never get secrets | `usa.py:142` |
-| `USA` → `SchemaValidator` | `validate_tool_output()` | Validate skill output | `usa.py:235` |
+| `USA` → `SchemaValidator` | `validate_tool_output()` | Validate skill output | `src/paa/skills/usa.py:239` |
 | `ClawHubAdapter` → `Sandbox` | `run(spec)` | Contained skill entrypoint | `claw_hub.py:435` |
 | `MCPClient` → `SandboxSession` | stdio JSON-RPC over the duplex session | contained MCP server session | `mcp.py` |
 
@@ -96,7 +96,7 @@ invalidates handle on exit (`skills/secrets.py:522`). Audit log of accesses/deni
 - `cryptography` imported lazily (never at module scope) — XOR fallback keeps
   minimal install importable (`secrets.py:205`).
 - Adapter `invoke` returns adapter `SkillResult`; USA wraps into runtime
-  `SkillResult` with `output_valid`/`schema_errors` (`usa.py:235`).
+  `SkillResult` with `output_valid`/`schema_errors` (`src/paa/skills/usa.py:239`).
 
 ## Failure behavior
 

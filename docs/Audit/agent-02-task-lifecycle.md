@@ -75,8 +75,8 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: correctness
 - Component: agents/pipelines (orchestrator → WorkerCell)
-- Location: src/paa/agents/reasoning.py:451; src/paa/agents/orchestrator.py:538–546; src/paa/pipelines/builtin.py:792; src/paa/agents/base.py:247–265
-- Root cause: `WorkerCell.handle` builds its `SandboxSpec` with `workspace_path=str(ctx.metadata.get("workspace_path", "."))` (reasoning.py:451). Nothing in `src/` ever sets `AgentContext.metadata["workspace_path"]`: `_context_for` (orchestrator.py:538–546) constructs the run context with no metadata, `PipelineTask` (pipelines/base.py:362–380) has no workspace field, and even if the parent had metadata, `AgentContext.child()` (base.py:247–265) does not copy `metadata` into the child context used by `ctx.call_agent(WORKER, ..., agent_ctx.child())` (builtin.py:792). The task's declared `workspace_path` (recorded on TASK_REQUESTED, replayed into `TaskProjection.workspace_path`) is never propagated to execution.
+- Location: src/paa/agents/reasoning.py:451; src/paa/agents/orchestrator.py:538-546; src/paa/pipelines/builtin.py:792; src/paa/agents/base.py:247-265
+- Root cause: `WorkerCell.handle` builds its `SandboxSpec` with `workspace_path=str(ctx.metadata.get("workspace_path", "."))` (reasoning.py:451). Nothing in `src/` ever sets `AgentContext.metadata["workspace_path"]`: `_context_for` (orchestrator.py:538-546) constructs the run context with no metadata, `PipelineTask` (pipelines/base.py:362-380) has no workspace field, and even if the parent had metadata, `AgentContext.child()` (src/paa/agents/base.py:249-267) does not copy `metadata` into the child context used by `ctx.call_agent(WORKER, ..., agent_ctx.child())` (builtin.py:792). The task's declared `workspace_path` (recorded on TASK_REQUESTED, replayed into `TaskProjection.workspace_path`) is never propagated to execution.
 - Trigger: any production run where `WorkerCell` has a sandbox (runtime.py:944) — every sandboxed plan step.
 - Expected: the step's sandbox jail is the task's declared workspace (or the mandate's scope), the scope the mandate and policy were granted against.
 - Actual: the jail resolves to the orchestrator process's current working directory (`.`), whatever directory the daemon/CLI happened to be started in; a mutating step writes files there, and the critic validator separately validates against `settings.storage.workspace_root` (runtime.py:937) — three different roots for one task.
@@ -89,21 +89,21 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: consistency
 - Component: pipelines/builtin + ledger/replay
-- Location: src/paa/pipelines/builtin.py:853–861 (CRITIQUE_CONCLUDED emitted without `attempt`); src/paa/ledger/replay.py:250–251 (last critique row wins `validation_verdict`); store dedupe at src/paa/ledger/store.py:119–181
+- Location: src/paa/pipelines/builtin.py:853-861 (CRITIQUE_CONCLUDED emitted without `attempt`); src/paa/ledger/replay.py:250-251 (last critique row wins `validation_verdict`); store dedupe at src/paa/ledger/store.py:119-181
 - Root cause: `_critique` emits `CRITIQUE_CONCLUDED` with `discriminator=f"step-{index}"` and the default `attempt=0`, so every attempt of one step hashes to the same ADR-0008 key; the store suppresses the second row. The projection's `validation_verdict` is taken from the last *recorded* critique row — i.e. the first attempt's FAIL — even though the step later passed on a retry and the task committed.
 - Trigger: a critic (flaky model, or a deterministic engine failure that clears) rejects attempt 0 and passes attempt 1 of the same step; the step completes and the task commits.
 - Expected: the ledger/projection shows the verdict that actually admitted the step (PASS on attempt 1).
 - Actual: the only `CRITIQUE_CONCLUDED` row says FAIL; the committed projection carries `validation_verdict="FAIL_REJECT_RETRY"` with `phase=COMMITTED`. That verdict is operator-visible (src/paa/coder/runtime_tools.py:283 `task_status`, src/paa/tui/dashboard.py:350).
 - Impact: the audit trail — the repo's stated source of truth — contradicts the commit decision for every retried-then-passed step. Known trap: `tests/agents/test_orchestrator.py:281` (`test_a_retried_step_records_one_critique_not_three`) pins the suppression and names the loss, but the committed-with-FAIL-verdict consequence is pinned nowhere and never fixed.
 - Recommended fix: pass `attempt=attempt` (and/or a critique ordinal discriminator) in `_critique`'s emit so each attempt's verdict is its own row; keep the store's dedupe for true redeliveries.
-- Missing test: a critic-fails-then-passes test asserting the committed projection's `validation_verdict == "PASS"` (today it asserts only `COMMITTED` + presence of `VALIDATION_FAILED`, tests/agents/test_orchestrator.py:973–983).
+- Missing test: a critic-fails-then-passes test asserting the committed projection's `validation_verdict == "PASS"` (today it asserts only `COMMITTED` + presence of `VALIDATION_FAILED`, tests/agents/test_orchestrator.py:973-983).
 
 ### [F-02-03] A resumed run restarts the per-step attempt counter at 0, so post-crash retries collide with the original run's ledger keys
 - Severity: Medium
 - Confidence: likely
 - Category: correctness (idempotency)
 - Component: pipelines/builtin `_execute_steps` + recovery/daemon
-- Location: src/paa/pipelines/builtin.py:777–823 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt` and `discriminator=f"step-{index}"`); re-entry via src/paa/daemon.py:150–166 → src/paa/agents/orchestrator.py:451–509
+- Location: src/paa/pipelines/builtin.py:777-823 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt` and `discriminator=f"step-{index}"`); re-entry via src/paa/daemon.py:150-166 → src/paa/agents/orchestrator.py:451-509
 - Root cause: `attempt` is the loop-local retry index, not a continuation of the lineage's attempt count (`TaskProjection.attempts` exists but is ignored here). After a crash mid-step (EXECUTION_STARTED rows already written), the boot sweep re-queues the resumable lineage and `_execute_steps` re-emits EXECUTION_STARTED/VALIDATION_FAILED with attempt 0… for the same `step-<index>` discriminator — the same idempotency keys the crashed run already used. The store suppresses them; the worker still re-executes.
 - Trigger: crash (or daemon restart) while a step is mid-retry; recovery re-queue re-runs the pipeline.
 - Expected: re-execution rows are distinguishable (fresh keys), so the audit trail shows every real execution.
@@ -117,8 +117,8 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: correctness
 - Component: agents/delegation
-- Location: src/paa/agents/delegation.py:104–113 (`projected = self._node_count + 1` on every propose); 123–129 (`release` removes the edge only); docstring intent at 16–19 and 47–58
-- Root cause: `_node_count` increments on every `propose` and is never decremented by `release`, so the "expanded-node ceiling" (documented as bounding *distinct live nodes* / "wide fan-out") is actually a cumulative delegation budget per correlation. `release` exists specifically to allow sequential fan-out ("a→b, b finishes, a→c…"), but the node budget defeats it: at STANDARD, `max_plan_nodes()` = 3 (core/types.py:593–623 with B=2, D=1), so a fourth sequential delegation in one lineage is refused though at most one node is live.
+- Location: src/paa/agents/delegation.py:104-113 (`projected = self._node_count + 1` on every propose); 123–129 (`release` removes the edge only); docstring intent at 16–19 and 47–58
+- Root cause: `_node_count` increments on every `propose` and is never decremented by `release`, so the "expanded-node ceiling" (documented as bounding *distinct live nodes* / "wide fan-out") is actually a cumulative delegation budget per correlation. `release` exists specifically to allow sequential fan-out ("a→b, b finishes, a→c…"), but the node budget defeats it: at STANDARD, `max_plan_nodes()` = 3 (core/types.py:593-623 with B=2, D=1), so a fourth sequential delegation in one lineage is refused though at most one node is live.
 - Trigger: any agent doing more than `max_plan_nodes()` sequential delegations within one correlation (once delegation gains callers — see below).
 - Expected: ceiling bounds concurrent expanded nodes; released delegations free budget.
 - Actual: budget is consumed permanently, including by re-proposing the same edge after release.
@@ -131,8 +131,8 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: roadmap gap
 - Component: thread/engine + thread/record + cli/thread
-- Location: src/paa/thread/record.py:70–79 (`ThreadStatus`); src/paa/thread/engine.py:450–456 (`_refuse_closed` guards CLOSED); src/paa/cli/thread.py:209–458 (verbs: new/run/swap/show/list — no close); grep: `ThreadStatus.CLOSED` is set nowhere in `src/`
-- Root cause: `closed` (and `paused`) exist in the vocabulary and the engine refuses segments on them, but nothing in the engine or CLI performs the transition; the only way to reach CLOSED is hand-editing the JSON file (as `tests/thread/test_engine.py:368–380` itself must do to test the guard). `PAUSED` is documented as unset by design (record.py:71–75); `CLOSED` is not — its docstring presents it as an enforced state.
+- Location: src/paa/thread/record.py:70-79 (`ThreadStatus`); src/paa/thread/engine.py:450-456 (`_refuse_closed` guards CLOSED); src/paa/cli/thread.py:209-458 (verbs: new/run/swap/show/list — no close); grep: `ThreadStatus.CLOSED` is set nowhere in `src/`
+- Root cause: `closed` (and `paused`) exist in the vocabulary and the engine refuses segments on them, but nothing in the engine or CLI performs the transition; the only way to reach CLOSED is hand-editing the JSON file (as `tests/thread/test_engine.py:368-380` itself must do to test the guard). `PAUSED` is documented as unset by design (src/paa/thread/record.py:71-75); `CLOSED` is not — its docstring presents it as an enforced state.
 - Trigger: an operator who wants to retire a thread ("terminal tasks cannot acquire new work" — the invariant this package should own for threads).
 - Expected: a `paa thread close <id>` verb (ledger row + status flip) so the refusal is reachable.
 - Actual: threads are open forever; the protection against further segments exists only for hand-edited records.
@@ -145,10 +145,10 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: consistency
 - Component: thread/engine + thread/journal
-- Location: src/paa/thread/engine.py:313–330 (journal `segment_started` → `open_segment` → `save_thread`); 469–503 (`_close_dangling` reads `thread.last_open_segment()` from the file, never the ledger); docstring claim at src/paa/thread/journal.py:141–147
+- Location: src/paa/thread/engine.py:313-330 (journal `segment_started` → `open_segment` → `save_thread`); 469–503 (`_close_dangling` reads `thread.last_open_segment()` from the file, never the ledger); docstring claim at src/paa/thread/journal.py:141-147
 - Root cause: the engine journals STARTED *before* persisting the segment to the file (ledger-before-effect, correct), but the recovery that closes a crash-dangled segment scans the *file*, not the lineage. A crash in the window between the ledger append and `save_thread` leaves a STARTED row with no matching ENDED row forever: the next touch finds no open segment in the file and opens a new one.
-- Trigger: process kill between `journal.segment_started` (engine.py:316) and `save_thread` (engine.py:330).
-- Expected: recovery reconciles from the ledger — the package's own stated invariant ("the ledger is the truth… the file is a projection", thread/__init__.py:30–34; journal.py's claim that the open segment "is only recoverable because the row came first").
+- Trigger: process kill between `journal.segment_started` (src/paa/thread/engine.py:316) and `save_thread` (src/paa/thread/engine.py:330).
+- Expected: recovery reconciles from the ledger — the package's own stated invariant ("the ledger is the truth… the file is a projection", `thread/__init__.py:30-34`; journal.py's claim that the open segment "is only recoverable because the row came first").
 - Actual: recovery trusts the projection; the dangling ledger row survives permanently and `paa ledger <thread-id>` shows a stint that never ended. No work is lost and nothing re-executes, so impact is audit hygiene only.
 - Recommended fix: derive dangling segments from the lineage (STARTED without ENDED per `segment_id`) in `_close_dangling`, or surface the mismatch in `paa doctor`.
 - Missing test: a kill-between-append-and-save test asserting the next `run_segment` closes the ledger-side segment as `interrupted`.
@@ -158,7 +158,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: consistency
 - Component: thread/engine
-- Location: src/paa/thread/engine.py:159–166 (docstring: "Stateless between calls… so two processes… cannot corrupt each other"); 290–391 (`load` → mutate → `save_thread`, no locking or version check); src/paa/thread/record.py:144–158 (`open_segment`'s duplicate-id refusal only sees the in-memory copy)
+- Location: src/paa/thread/engine.py:159-166 (docstring: "Stateless between calls… so two processes… cannot corrupt each other"); 290–391 (`load` → mutate → `save_thread`, no locking or version check); src/paa/thread/record.py:144-158 (`open_segment`'s duplicate-id refusal only sees the in-memory copy)
 - Root cause: every engine method is load-modify-write over `<id>.json` with no file lock, no `updated_at` compare-and-swap, and no coordination through the ledger. Two concurrent `run_segment` calls on the same thread both load the record, both journal their own STARTED rows (distinct segment ids — the duplicate-id guard cannot catch them), both spawn harnesses into the same workspace, and the second `save_thread` silently overwrites the first — one segment (and its packet pointer) vanishes from the file while its ledger rows remain.
 - Trigger: two CLI invocations (`paa thread run` ×2) on one thread; or a crashed process's replacement overlapping a retry.
 - Expected: either a lock/CAS on the record (refuse the second writer) or detection of the lost update on next load (ledger rows vs file rows disagree).
@@ -172,8 +172,8 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: consistency
 - Component: agents/orchestrator
-- Location: src/paa/agents/orchestrator.py:620–636 (`STATE_ROLLBACK_TRIGGERED`, `attempt=0`, `discriminator=f"delegation-block:{sender}->{target}:depth{exc.depth}"`)
-- Root cause: the discriminator omits the guard reason and any occurrence counter, so two *different* refusal events for the same (sender, target, depth) — a cycle refusal, then after release a node-ceiling refusal; or the same refusal twice in one run — hash to the same ADR-0008 key and the store suppresses the second (store.py:119–181). The payload carries `cycle` but the key does not.
+- Location: src/paa/agents/orchestrator.py:620-636 (`STATE_ROLLBACK_TRIGGERED`, `attempt=0`, `discriminator=f"delegation-block:{sender}->{target}:depth{exc.depth}"`)
+- Root cause: the discriminator omits the guard reason and any occurrence counter, so two *different* refusal events for the same (sender, target, depth) — a cycle refusal, then after release a node-ceiling refusal; or the same refusal twice in one run — hash to the same ADR-0008 key and the store suppresses the second (src/paa/ledger/store.py:119-181). The payload carries `cycle` but the key does not.
 - Trigger: repeated delegations refused within one correlation.
 - Expected: each refusal decision is recorded (the event is the audit record of a guard firing).
 - Actual: only the first refusal of each (sender, target, depth) triple appears in the lineage; "makes a redelivered block idempotent" holds, but it also dedupes genuinely distinct blocks.
@@ -186,7 +186,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: correctness
 - Component: agents/policy
-- Location: src/paa/agents/policy.py:156 (`self._rule_cache: … | None = None`), 267–278 (`_load_rules` caches on first read; no TTL, no invalidation)
+- Location: src/paa/agents/policy.py:181 (`self._rule_cache: … | None = None`), 267–278 (`_load_rules` caches on first read; no TTL, no invalidation)
 - Root cause: `hot_serving_policy_rules` rows are read once per process and cached for the process lifetime. The orchestrator is a long-lived daemon (daemon.py claims tasks continuously), so operator-authored block rules added or tightened after boot are invisible to the gate until restart.
 - Trigger: operator inserts a block rule while the daemon is running; next task with the banned pattern.
 - Expected: the security gate sees the current rule table (or an explicitly bounded staleness).
@@ -200,7 +200,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: likely
 - Category: consistency (migration edge)
 - Component: agents/orchestrator
-- Location: src/paa/agents/orchestrator.py:841–856 (release emits `attempt=state.attempts`, `discriminator=question.discriminator`); 713–725 (`gate_history` yields `discriminator=None` for pre-amendment questions)
+- Location: src/paa/agents/orchestrator.py:841-856 (release emits `attempt=state.attempts`, `discriminator=question.discriminator`); 713–725 (`gate_history` yields `discriminator=None` for pre-amendment questions)
 - Root cause: for a lineage whose `AWAITING_HUMAN_ATTESTATION` rows predate the ADR-0034 amendment, `question.discriminator` is `None`, so both releases emit with `discriminator=None`; if `state.attempts` is equal across the two parks (true whenever no EXECUTION_STARTED row separates them — e.g. context-builder park → cleared → planner → policy park, attempts still 0), the second `HUMAN_GATE_CLEARED` shares the first release's key and is suppressed. The projection never leaves AWAITING_HUMAN for the second question.
 - Trigger: a pre-amendment parked lineage, released, parked again, and released again — the "one lineage, two questions" case the amendment was written for, in its legacy-data corner.
 - Expected: the second release records and releases.
@@ -214,7 +214,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: improvement
 - Component: thread/handoff + cli/thread
-- Location: src/paa/thread/handoff.py:285–310 (`read_packet`) and docstring claim at 8–11 ("A later reader recomputes the hash… compares it to the segment's row"); src/paa/cli/thread.py:374–415 (`thread show` prints the truncated hash, never verifies); grep: the only `read_packet` + sha256 comparison in the tree is tests/thread/test_engine.py:110–112
+- Location: src/paa/thread/handoff.py:285-310 (`read_packet`) and docstring claim at 8–11 ("A later reader recomputes the hash… compares it to the segment's row"); src/paa/cli/thread.py:374-415 (`thread show` prints the truncated hash, never verifies); grep: the only `read_packet` + sha256 comparison in the tree is tests/thread/test_engine.py:110-112
 - Root cause: the "checkable fact" is checked by no shipped tool. `paa thread show` renders `packet_sha256[:8]` from the record and never opens the packet file; nothing recomputes and compares.
 - Trigger: an operator auditing "context intact" after a swap (the C7.5 acceptance line).
 - Expected: a verify path (show verifies by default, or `paa thread verify <id>`) surfacing a mismatch as a refusal.
@@ -228,10 +228,10 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: likely
 - Category: correctness
 - Component: agents/orchestrator
-- Location: src/paa/agents/orchestrator.py:485–509 (`except PaaError` around the pipeline drive only)
-- Root cause: agent-raised exceptions are converted to results by `Agent.run` (base.py:348–363) and pipeline errors are `PipelineError(PaaError)` (pipelines/base.py:129), so the common paths are covered. But exceptions from the surrounding machinery — e.g. `TaskPhase(payload["resume_phase"])` raising `ValueError` on a malformed release payload during a `project()` call (replay.py:265), a pydantic `ValidationError`, or a store-level non-PaaError — propagate out of `run()` without the `EXECUTION_FAILED` row the failure path exists to write, leaving the lineage non-terminal with no failure record until the boot sweep.
+- Location: src/paa/agents/orchestrator.py:485-509 (`except PaaError` around the pipeline drive only)
+- Root cause: agent-raised exceptions are converted to results by `Agent.run` (src/paa/agents/base.py:350-365) and pipeline errors are `PipelineError(PaaError)` (pipelines/base.py:129), so the common paths are covered. But exceptions from the surrounding machinery — e.g. `TaskPhase(payload["resume_phase"])` raising `ValueError` on a malformed release payload during a `project()` call (src/paa/pipelines/replay.py:265), a pydantic `ValidationError`, or a store-level non-PaaError — propagate out of `run()` without the `EXECUTION_FAILED` row the failure path exists to write, leaving the lineage non-terminal with no failure record until the boot sweep.
 - Trigger: any non-PaaError raised inside the drive span.
-- Expected: the host's contract ("the orchestrator records outcomes in the ledger", base.py:356–358) — record a failure event for *any* exception, then re-raise.
+- Expected: the host's contract ("the orchestrator records outcomes in the ledger", src/paa/agents/base.py:358-360) — record a failure event for *any* exception, then re-raise.
 - Actual: bare traceback to the caller; the lineage's last row is whatever stage event preceded the crash.
 - Impact: recovery still classifies the lineage as resumable (non-terminal), so no work is lost — the gap is the missing audit row and the caller seeing a raw traceback instead of a `TaskOutcome`.
 - Recommended fix: widen to `except Exception` → emit `EXECUTION_FAILED` with a redacted, bounded payload → re-raise (mirroring `Agent.run`'s hardening).
@@ -242,7 +242,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: testing
 - Component: tests/agents, tests/effects, tests/thread
-- Location: tests/agents/test_orchestrator.py:1024–1049 (`TestResume` runs the task once and asserts no redundant re-run — it never drives `run()` twice on a partially-executed lineage); tests/effects/ (no test exercises a *blobbed* effect or compensation row — the registry's refusal path registry.py:113–139, the exact double-compensation guard ADR-0054 §2 exists for, is untested in the effects suite; `FakeBlobStore` is used only as the prior-bytes store); tests/thread/ (no concurrency test, no kill-between-ledger-and-file test — see F-02-06/07)
+- Location: tests/agents/test_orchestrator.py:1024-1049 (`TestResume` runs the task once and asserts no redundant re-run — it never drives `run()` twice on a partially-executed lineage); tests/effects/ (no test exercises a *blobbed* effect or compensation row — the registry's refusal path src/paa/pipelines/registry.py:113-157, the exact double-compensation guard ADR-0054 §2 exists for, is untested in the effects suite; `FakeBlobStore` is used only as the prior-bytes store); tests/thread/ (no concurrency test, no kill-between-ledger-and-file test — see F-02-06/07)
 - Root cause: the suite pins happy paths, refusal paths and the chaos drill thoroughly, but the three ways state can silently diverge — resume after mid-step crash, blob-resolve refusal, concurrent thread writers — are unpinned.
 - Trigger: the production conditions each gap models.
 - Expected: one pinning test per divergence path (named per finding above).
@@ -268,8 +268,8 @@ The task state machine, human-gate machinery and effects registry are in notably
 
 (for the orchestrator / other agents)
 
-1. **Submit idempotency across the door**: `ChiefOrchestrator.submit` mints a fresh correlation per call (orchestrator.py:309–389); a client retry at the HTTP/API or queue layer creates a duplicate task lineage. Whether `api/app.py` or the queue dedupes by request key is outside my scope — needs the API/queue owner to confirm.
-2. **Payload discipline asymmetry**: thread titles are hashed/previewed into the ledger (thread/journal.py:122–131), while `TASK_REQUESTED` carries the raw operator goal verbatim (orchestrator.py:338–345) and `_execute_steps` journals full step payloads (builtin.py:778–787). If the thread rule reflects a real threat model, the task side may owe the same treatment — payload-discipline owner to rule.
+1. **Submit idempotency across the door**: `ChiefOrchestrator.submit` mints a fresh correlation per call (orchestrator.py:309-389); a client retry at the HTTP/API or queue layer creates a duplicate task lineage. Whether `api/app.py` or the queue dedupes by request key is outside my scope — needs the API/queue owner to confirm.
+2. **Payload discipline asymmetry**: thread titles are hashed/previewed into the ledger (thread/journal.py:122-131), while `TASK_REQUESTED` carries the raw operator goal verbatim (orchestrator.py:338-345) and `_execute_steps` journals full step payloads (builtin.py:778-787). If the thread rule reflects a real threat model, the task side may owe the same treatment — payload-discipline owner to rule.
 3. **Queue claim exclusivity**: two daemon processes claiming from `orchestrator_core` concurrently — double-execution semantics live in `storage/queue` (another agent's scope); F-02-03 assumes the sweep/claim re-queues a crashed lineage exactly once.
 4. **Backpressure modality ordering**: `_apply_backpressure` degrades after `TASK_REQUESTED` (whose `execution_mode` keeps the original modality) and before `TASK_QUEUED`; the fold's `modality` follows the last event so the projection is consistent, but any consumer reading the *first* event's execution_mode would see the pre-degradation value.
 5. **Inventory note**: `REPOSITORY_INVENTORY.md` lists `tests/tasks/` as an existing test directory without a src mapping; no such directory exists in this checkout — likely a stale inventory line, harmless.

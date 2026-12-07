@@ -129,8 +129,8 @@ from paa.docsgraph import (
 #: list of pins for citations nobody writes any more.
 PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     # The architecture doc's Chain A: task submission and execution.
-    ("docs/architecture/component-interactions.md", "runtime.py:267", "async def submit("),
-    ("docs/architecture/component-interactions.md", "runtime.py:377", "async def run("),
+    ("docs/architecture/component-interactions.md", "runtime.py:268", "async def submit("),
+    ("docs/architecture/component-interactions.md", "runtime.py:378", "async def run("),
     (
         "docs/architecture/component-interactions.md",
         "src/paa/agents/orchestrator.py:309",
@@ -145,29 +145,29 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ("docs/architecture/component-interactions.md", "ledger/replay.py:546", "async def project("),
     (
         "docs/architecture/component-interactions.md",
-        "context_agents.py:372",
+        "context_agents.py:400",
         "class PlannerContextBuilder",
     ),
-    ("docs/architecture/component-interactions.md", "reasoning.py:62", "class StrategicPlanner"),
-    ("docs/architecture/component-interactions.md", "policy.py:158", "async def handle("),
+    ("docs/architecture/component-interactions.md", "reasoning.py:82", "class StrategicPlanner"),
+    ("docs/architecture/component-interactions.md", "policy.py:183", "async def handle("),
     # The doors the module docs name.
-    ("docs/modules/daemon.md", "runtime.py:575", "async def boot_recovery"),
-    ("docs/modules/ledger.md", "runtime.py:583", "async def build("),
-    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:583", "async def build("),
+    ("docs/modules/daemon.md", "runtime.py:589", "async def boot_recovery"),
+    ("docs/modules/ledger.md", "runtime.py:597", "async def build("),
+    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:597", "async def build("),
     # The extensibility re-audit's own evidence.
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:267",
+        "src/paa/runtime.py:268",
         "async def submit(",
     ),
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:377",
+        "src/paa/runtime.py:378",
         "async def run(",
     ),
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/marketplace/installer.py:219",
+        "src/paa/marketplace/installer.py:234",
         "_gate_smoke_test",
     ),
 )

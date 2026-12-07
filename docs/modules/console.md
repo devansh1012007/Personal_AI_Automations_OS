@@ -42,7 +42,7 @@ No new event type and no new gate: mutations ride the extension surface's own `E
 `ConsoleScreen` (`src/paa/tui/chat/screens.py:747`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:529`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
 
 - `ConsoleInspectModal` (`src/paa/tui/chat/screens.py:568`) — one pipeline's declaration as text, the facts `paa pipeline inspect` prints.
-- `ConformanceModal` (`src/paa/tui/chat/screens.py:585`) — the standard's own one-page report, verdict per check.
+- `ConformanceModal` (`src/paa/tui/chat/screens.py:604`) — the standard's own one-page report, verdict per check.
 - `ForkNameModal` (`src/paa/tui/chat/screens.py:613`) — one input; a refused fork name is shown inside the still-open modal, so the operator fixes the name in place.
 - `InstallSourceModal` (`src/paa/tui/chat/screens.py:667`) — two stages in one modal: the source (a directory, or `personal`), then the candidate list; Enter is the operator's opt-in for unsigned local skills, the same opt-in `paa skills install --allow-unverified` asks for.
 

@@ -14,7 +14,7 @@
 
 Agents exchange typed messages rather than prose (RFC §13). The base class owns
 cross-cutting concerns — permission checks, budget accounting, timing, ledger
-emission — so no agent can skip them (`agents/base.py:296`).
+emission — so no agent can skip them (`src/paa/agents/base.py:298`).
 
 The Chief Orchestrator owns the task lifecycle: hydrate → plan → policy →
 execute → commit, writing a ledger event before every side effect
@@ -68,7 +68,7 @@ recovery.
   must reach policy + sandbox).
 - `CriticReviewer` (`:194`) — deterministic validation first, model second;
   model can only downgrade (`:226`).
-- `TaskRouter` (`:303`) — optional; `should_route()` bypasses when a target
+- `TaskRouter` (`:323`) — optional; `should_route()` bypasses when a target
   agent is named or <3 eligible agents (`:331`, ADR-0011).
 - `WorkerCell` (`:413`) — runs one step in a sandbox; `required_permissions =
   (SANDBOX_RUN,)` (`:429`); returns patch/stdout, never applies its own patch.
@@ -109,7 +109,7 @@ from DB (`:234`), anti-goals (cosine ≥0.82 or phrase match, `:262`). Risk scor
 | `ChiefOrchestrator` → all agents | calls `agent.run(message, ctx)` | Drive lifecycle phases | `src/paa/pipelines/builtin.py:701`, `:757`, `:444`, `:792`, `:849` |
 | `Agent` → `DelegationRegistry` | `delegate()` | Orchestrator owns delegation graph | `agents/base.py:373`, `src/paa/agents/orchestrator.py:577` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:95`, `:246`, `:353` |
-| `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `runtime.py:99` |
+| `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:100` |
 | `PolicyRiskAgent` → `Database` | `fetch_all(hot_serving_policy_rules)` | Operator rules | `policy.py:255` |
 | `Context builders` → `Database`/vector/graph | fetch facts/semantic/graph | Build context packet | `context_agents.py:144`, `:244`, `:341` |
 | `Runtime.build` | constructs all agents | Composition root | `runtime.py:901` |
@@ -136,7 +136,7 @@ from DB (`:234`), anti-goals (cosine ≥0.82 or phrase match, `:262`). Risk scor
 ## Modification impact
 
 - Changing an agent's `handle()` signature breaks the `Agent` ABC contract
-  (`agents/base.py:296`).
+  (`src/paa/agents/base.py:298`).
 - Adding a delegation requires `can_delegate = True` and orchestrator
   registration (`agents/base.py:308`, `src/paa/agents/orchestrator.py:230`).
 - Changing `TERMINAL_EVENTS` affects recovery scanning (`core/types.py:273`,

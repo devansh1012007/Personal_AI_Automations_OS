@@ -38,10 +38,10 @@ Reconcile VISION and ROADMAP against the actual implementation: per roadmap item
 - `tests/evals/` (7 files, 1,085 LOC, 63 test functions incl. the 2×5 matrix
   acceptance): exercises the real runner, real ledger appends, real sandbox
   subprocesses, real PytestRunner, and (gated on `cryptography`) real Ed25519
-  verification (`tests/evals/test_matrix.py:43–45`). Verdict determinism across
-  re-runs is pinned (`test_eval_runner.py:190–218`). Genuine: **yes** — the harness
+  verification (`tests/evals/test_matrix.py:43-45`). Verdict determinism across
+  re-runs is pinned (`test_eval_runner.py:190-218`). Genuine: **yes** — the harness
   measures real file states and real test outcomes; the *subjects* are fakes, and
-  the fakes say so (`evals/harnesses/recorded_fake.py:1–32`).
+  the fakes say so (`evals/harnesses/recorded_fake.py:1-32`).
 - `tests/coder/` (19 files; spot-inspected: `test_journal.py` 30 tests,
   `test_recovery_chaos.py` 32, `test_secret_hygiene.py` 25, tool suites 188): cover
   H1.1/H1.2/H1.6 including ledger-before-effect ordering, idempotent duplicates,

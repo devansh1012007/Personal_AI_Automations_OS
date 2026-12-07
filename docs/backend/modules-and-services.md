@@ -342,7 +342,7 @@ subset); `redact` (secret scrubbing); `extract_json_object`; `minimal_instance_f
 
 **Failure behavior:** `healthcheck()` must never raise (`models/base.py:897`).
 `complete_structured` retries up to `max_retries`, then raises
-`StructuredOutputError` with schema errors (`models/base.py:969`).
+`StructuredOutputError` with schema errors (`src/paa/models/base.py:1052`).
 
 ### `models/registry.py` — Provider registry
 **Responsibility:** `ProviderSpec` rows for ~20 providers (OpenAI family +
@@ -472,7 +472,7 @@ passed>0).
 |---|---|---|
 | Duplicate ledger event | `ledger/store.py:144` | Return existing event (idempotent) |
 | Model unavailability | `router.py:335` | Escalate if permitted; else `ModelUnavailableError` |
-| Structured output invalid | `router.py:333` | Escalate trigger; `StructuredOutputError` after retries |
+| Structured output invalid | `src/paa/models/router.py:364` | Escalate trigger; `StructuredOutputError` after retries |
 | Policy violation | `policy.py:153` | `STATUS_BLOCKED` verdict → `POLICY_BLOCKED`/`SECURITY_VIOLATION` event |
 | Missing permission | `agents/base.py:333` | `AgentResult.failure` (`PermissionDeniedError`) |
 | Sandbox step failure | `src/paa/pipelines/builtin.py:812` | `VALIDATION_FAILED`; retry up to `max_step_retries` |

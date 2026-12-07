@@ -11,7 +11,7 @@ test wherever feasible.
 | Location | Defect | Status |
 |---|---|---|
 | `src/paa/sandbox/docker_backend.py:883` | Docker backend leaks a Windows PATH into the Linux container (build_child_env integration) | shifted |
-| `src/paa/sandbox/subprocess_backend.py:906` | `run_within` awaits `proc.wait()`, which blocks on pipe EOF, not on process exit: a grandchild that inherited stdout/stderr stalls the on... | present |
+| `src/paa/sandbox/subprocess_backend.py:914` | `run_within` awaits `proc.wait()`, which blocks on pipe EOF, not on process exit: a grandchild that inherited stdout/stderr stalls the on... | present |
 | `src/paa/sandbox/wsl_backend.py:272` | `cd` failure fails OPEN: workload still execs, `ulimit -v` memory cap silently skipped | shifted |
 | `src/paa/sandbox/wsl_backend.py:275` | `unshare --pid --fork --mount-proc` without `--user`/root: EPERM on a stock Ubuntu-24.04 distro makes EVERY run fail instead of degrading | shifted |
 | `src/paa/sandbox/wsl_backend.py:377` | timeout "kill" terminates only the Windows `wsl.exe` client; the Linux workload survives while the result claims it was killed | shifted |
@@ -19,7 +19,7 @@ test wherever feasible.
 1. `docker_backend.py:883` - add `PATH` to the Windows-key strip set (lines 886-887)
    or remap it to a Linux default PATH. Test: no backslash/drive-letter survives into
    the container env.
-2. `subprocess_backend.py:906` - stop relying on pipe EOF: on timeout kill the captured
+2. `src/paa/sandbox/subprocess_backend.py:914` - stop relying on pipe EOF: on timeout kill the captured
    process group first (SIGKILL to the pgid recorded at spawn), then reap and collect.
    Test: grandchild holding pipes must not outlive the timeout.
 3. `wsl_backend.py:272` - make `cd` failure fatal inside the inner `sh -c`
@@ -53,7 +53,7 @@ Effort: 5-6 days (highest risk; platform-dependent testing). Owns the Windows/WS
    with the workspace as cwd.
 4. `reasoning.py:451` (metadata key) - wire the producer that sets the documented key or
    read the single shared constant. One source of truth, one test.
-5. `specialists/coding.py:121` - propagate routing context into the specialist's model call
+5. `src/paa/agents/specialists/coding.py:121` - propagate routing context into the specialist's model call
    and the audit attribution payload. Test: captured request carries the context.
 
 Effort: 4-5 days.
@@ -124,11 +124,11 @@ trip and still rejects everything downstream. Effort: 0.5 day.
 | Location | Defect | Status |
 |---|---|---|
 | `src/paa/skills/adapters/mcp.py:757` | `_invocation_env` writes revealed secret values into the sandbox child's environment, contradicting the chain's own value-never-leaks inv... | - |
-| `src/paa/skills/usa.py:268` | Unified Skill Adapter bypasses the schema gate's unsupported-keyword refusal; `validate_tool_output`/`validate` are dead code | - |
+| `src/paa/skills/usa.py:239` | Unified Skill Adapter bypasses the schema gate's unsupported-keyword refusal; `validate_tool_output`/`validate` are dead code | - |
 
-1. `mcp.py:757` - `_invocation_env` must never place revealed secret values into the child
+1. `src/paa/skills/adapters/mcp.py:757` - `_invocation_env` must never place revealed secret values into the child
    environment; enforce the never-leaks invariant with an env-scan test.
-2. `usa.py:268` - route `validate_tool_output` through the same unsupported-keyword refusal
+2. `src/paa/skills/usa.py:239` - route `validate_tool_output` through the same unsupported-keyword refusal
    as the schema gate. Test: unsupported keyword through the adapter.
 
 Effort: 1-1.5 days.
@@ -171,9 +171,9 @@ resync. Test: 128 KiB frame; proxy survives with an error response. Effort: 0.5 
 | `src/paa/tui/runner.py:70` | `_gather_rows` passes `CorrelationHead` objects where uuids are expected; against the real `LedgerStore` the task table is always empty a... | - |
 | `src/paa/tui/runner.py:391` | 397, 406-411 (with 560-562) — `_read_line` conflates "input timeout" with EOF: the interactive dashboard exits after 20 idle seconds, and... | - |
 
-1. `runner.py:70` - convert CorrelationHead to the correlation id the LedgerStore API
+1. `src/paa/tui/runner.py:164` - convert CorrelationHead to the correlation id the LedgerStore API
    documents before the call. Test against a real LedgerStore (not a mock).
-2. `runner.py:391` - distinguish input timeout from EOF in `_read_line`: EOF exits,
+2. `src/paa/tui/runner.py:391` - distinguish input timeout from EOF in `_read_line`: EOF exits,
    timeout continues. Tests: both paths against the real runner.
 
 Effort: 1 day.
@@ -186,10 +186,10 @@ Effort: 1 day.
 | `src/paa/acp/server.py:258` | session/cancel racing the prompt task's first step leaves the session/prompt request unanswered forever | - |
 | `src/paa/docssite/links.py:601` | markdown link to an absolute or root-escaping destination crashes the render with unhandled ValueError (and diverges from the markdown-li... | - |
 | `src/paa/improvement/meta.py:66` | incremental prototype update is not a running mean; diverges from `fit()` on identical data | - |
-| `src/paa/pipelines/registry.py:483` | `_scan_installed` silently collapses multiple installed versions; lexicographic sort can register the OLDER one | - |
+| `src/paa/pipelines/registry.py:497` | `_scan_installed` silently collapses multiple installed versions; lexicographic sort can register the OLDER one | - |
 | `src/paa/runtime.py:255` | `Runtime.close()` never releases the model layer's HTTP sessions: `EscalatingModelRouter` has no `aclose`, so the teardown entry is a per... | - |
 
-1. `pipelines/registry.py:483` - register all installed versions or select by explicit rule
+1. `src/paa/pipelines/registry.py:497` - register all installed versions or select by explicit rule
    (highest semver). Test: two installed versions.
 2. `acp/server.py:258` - answer the session/prompt request when cancel races the first
    step. Test: cancel before first step.

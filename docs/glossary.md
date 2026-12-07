@@ -18,7 +18,7 @@ where a meaning is inferred rather than verified, it is labelled.
   `src/paa/ledger/events.py:159`.
 - **Idempotency key** — `SHA-256(correlation_id|event_type|attempt|discriminator)`;
   deduplicates at-least-once redelivery while permitting genuine retries via the
-  `attempt` counter. `src/paa/ledger/events.py:68`.
+  `attempt` counter. `src/paa/ledger/events.py:92`.
 
 ## Ledger concepts
 
@@ -36,7 +36,7 @@ where a meaning is inferred rather than verified, it is labelled.
   `src/paa/ledger/events.py:37`.
 - **canonical_json** — Sorted-key, whitespace-free JSON used for payload hashing;
   any serialization change breaks the hash chain (a data migration).
-  `src/paa/ledger/events.py:40`.
+  `src/paa/ledger/events.py:41`.
 - **Correlation head / head projection** — One row per lineage in
   `system_state_correlation_head` tracking the latest state version, event type,
   and whether the lineage is terminal. Recovery scans only `is_terminal = 0`
@@ -130,7 +130,7 @@ Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
   `src/paa/coder/model_adapter.py:118`.
 - **ToolPermissionPolicy** — Allow/deny/ask per tool call; deny always wins
   (even under bypass); PLAN mode refuses all mutating tools.
-  `src/paa/coder/permissions.py:191`.
+  `src/paa/coder/permissions.py:192`.
 
 ## Skills / marketplace
 

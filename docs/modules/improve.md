@@ -38,7 +38,7 @@ COMPLETED or FAILED) and each replay-aware:
    refuses (`gate.py:116`).
 5. **Commit** — apply, then attest, then git: the change lands as a C7.2
    attested change bundle (`attest/bundle.py:521`) and the git commit runs
-   behind the host-git integrity gate (`gitcommit.py:211`), never around it.
+   behind the host-git integrity gate (`src/paa/improve/gitcommit.py:229`), never around it.
 
 Two lines the module holds at all costs:
 
@@ -102,7 +102,7 @@ a host wires no seam: a loop that cannot ask must not silently approve.
 
 ### `improve/gitcommit.py` — host-side git behind the integrity gate
 
-`guarded_git_commit` (`improve/gitcommit.py:211`) probes the repository's local
+`guarded_git_commit` (`src/paa/improve/gitcommit.py:229`) probes the repository's local
 config against the coder package's deny table (ADR-0047) before anything
 is staged, stages named files only (jailed inside the repository, never
 protected paths), commits with fixed argv under a hardened child

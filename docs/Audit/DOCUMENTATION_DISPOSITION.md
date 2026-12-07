@@ -15,7 +15,7 @@ Author: agent-23 (100% of 559 markdown files triaged programmatically — link c
 
 ## ADR state
 
-All 37 present ADRs are marked **Accepted** (extracted programmatically). ADR-0001/0003 "missing" is a **documented index-only state** (`adr/README.md:74-76` is correct; the copies at AGENTS.md:323 and docs/README.md:144 are stale — they imply files should exist). 15 broken index links + 1 real broken content link (35 further breakages inside `agent-ops/` run trails are allowed to rot by policy — correct call, leave them).
+All 37 present ADRs are marked **Accepted** (extracted programmatically). ADR-0001/0003 "missing" is a **documented index-only state** (`docs/adr/README.md:74-76` is correct; the copies at AGENTS.md:323 and docs/README.md:144 are stale — they imply files should exist). 15 broken index links + 1 real broken content link (35 further breakages inside `agent-ops/` run trails are allowed to rot by policy — correct call, leave them).
 
 ## Per-document disposition (top-level)
 

@@ -109,7 +109,7 @@ new facts, `creator.py:1516`), context gatherer semantic search
 - Explicit `"kuzu"`: raises `ImportError` if kuzu absent.
 - `"sqlite"`: always succeeds (recursive CTE traversal).
 
-Consumers: `Runtime._try_graph` (`runtime.py:773`), context builder graph
+Consumers: `Runtime._try_graph` (`src/paa/runtime.py:787`), context builder graph
 neighbours (`context_agents.py:206`, bounded by `graph_hops` from modality
 profile).
 
@@ -130,7 +130,7 @@ Configuration: `StorageSettings.backend_queue`, `StorageSettings.redis_url`
 `BackpressureController` (`backpressure.py:77`): pure NORMAL / DEGRADED /
 SHEDDING decision on queue depth; control-plane streams always accepted.
 
-Consumers: `Runtime` (`runtime.py:623`), `ChiefOrchestrator.submit` enqueues
+Consumers: `Runtime` (`src/paa/runtime.py:637`), `ChiefOrchestrator.submit` enqueues
 (`src/paa/agents/orchestrator.py:334`), daemon dispatch claims (`daemon.py:159`),
 recovery requeue (`recovery.py:1333`), API backpressure gate
 (`api/app.py:200`).

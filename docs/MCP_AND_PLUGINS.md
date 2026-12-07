@@ -81,7 +81,7 @@ Everything else in this document is plumbing around those two.
 | gVisor container hardening | **already good** | `--read-only`, `--tmpfs /tmp`, `--memory`+`--memory-swap`, `--cpus`, `--pids-limit`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--network none` |
 | `runsc` on this host | **installed and registered** | `/usr/local/bin/runsc` → `runsc version release-20261012.0` (official release, checksum-verified); `/etc/docker/daemon.json` registers the runtime with `--host-uds=all` so the bind-mounted Docker socket reaches gVisor. |
 | Docker daemon | **works, `runsc` and `runc`** | `docker info --format '{{json .Runtimes}}'` lists `runsc`; the runtime reports `VM` only when it is confirmed present, else `NAMESPACE`. |
-| The worker image `paa/base_worker:v4.1` | **built in Phase 0** | `deploy/worker/Dockerfile` — the image `DockerSandbox` launches for a plan step. It never existed before: it was a *string* in `src/paa/sandbox/docker_backend.py:91`, `src/paa/ledger/events.py:166` and the two SQL schemas, with no Dockerfile behind it. |
+| The worker image `paa/base_worker:v4.1` | **built in Phase 0** | `deploy/worker/Dockerfile` — the image `DockerSandbox` launches for a plan step. It never existed before: it was a *string* in `src/paa/sandbox/docker_backend.py:91`, `src/paa/ledger/events.py:190` and the two SQL schemas, with no Dockerfile behind it. |
 | The toolbox image `paa/toolbox:v1` | **built in Phase 0** | `deploy/toolbox/Dockerfile` — the image MCP servers and plugin commands run in. Carries Node 24, because most published MCP servers are npm packages started with `npx`. |
 | The `paa` daemon image | **can launch containers as of Phase 0** | the Docker client is installed (Docker's official static build, pinned by SHA-256), `/var/run/docker.sock` is mounted, and the socket's GID is added to the container user via `group_add` + `DOCKER_GID`. |
 | Skill registry (DB-backed, reliability, permissions) | **implemented but never constructed** | `src/paa/skills/{registry,usa}.py` — no call site outside `src/paa/skills/` |
@@ -161,7 +161,7 @@ Requires: `runsc` installed **and registered with the Docker daemon**
 
 `DockerSandbox` already does exactly this and already reports honestly: the runtime it
 requests comes from the configuration
-(`src/paa/sandbox/docker_backend.py:235-238`), and the isolation level it reports is
+(`src/paa/sandbox/docker_backend.py:252-255`), and the isolation level it reports is
 `VM` only when that runtime is confirmed present (`src/paa/sandbox/docker_backend.py:382-393`).
 **No code change needed for L1 of the one-shot `run()` path** — it needs a host that is
 actually configured. The duplex `open()` path is the remaining gap: `DockerSandbox.open()`

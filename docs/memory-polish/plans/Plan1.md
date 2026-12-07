@@ -92,7 +92,7 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 *Before (signal ingestion → fact):*
 1. Operator POSTs to `/signals` → row in `cold_lake_signals` `[api/app.py:175]`.
 2. Daemon `_ingestion_loop` claims row → `MemoryCreator.run_batch` `[daemon.py:173]`.
-3. `RuleBasedExtractor` produces candidates (no model) `[creator.py:486]`.
+3. `RuleBasedExtractor` produces candidates (no model) `[src/paa/memory/creator.py:499]`.
 4. Entity resolution + contradiction check + one-transaction commit `[creator.py:1359-1505]`.
 5. Fact visible via direct DB query only — no CLI, no API.
 
@@ -201,7 +201,7 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 | No vector store attached | `creator.py:1070` (`VectorEmbeddingSink`) | Facts stay `pending`; recall degrades, never dies | existing |
 | Memory command with no DB | `cli/main.py` | Clean refusal via `_settings_or_refuse` | C01 |
 | Concurrent drain + daemon drain | `creator.py:1336-1363` (`_claim`) | Atomic claim; second caller gets none | existing |
-| LLM summarizer raises | `world_model.py:210-220` | Falls back to deterministic path | C06 |
+| LLM summarizer raises | `src/paa/memory/world_model.py:216-226` | Falls back to deterministic path | C06 |
 
 ---
 
