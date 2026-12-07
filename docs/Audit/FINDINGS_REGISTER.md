@@ -55,8 +55,8 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-01-01 | Medium | testing / consistency | src/paa_pipeline, tests/conventions | tests/conventions/test_import_conventions.py:81 (`PACKAGE_ROOT = Path(paa.__file | confirmed | not individually verified | OPEN |
 | F-01-02 | Medium | consistency / architecture | src/paa/config.py, src/paa/ledger/replay | src/paa/config.py:341-346 (function-local import; comment: "a module-level impor | confirmed | not individually verified | OPEN |
 | F-01-04 | Medium | docs | docs/architecture/ | docs/architecture/overview.md:6 ("roughly 28,000 lines with ~755 tests" — actual | confirmed | not individually verified | OPEN |
-| F-02-02 (merged alias — see canonical) | Medium | consistency | pipelines/builtin + ledger/replay | src/paa/pipelines/builtin.py:853-861 (CRITIQUE_CONCLUDED emitted without `attemp | confirmed | not individually verified | OPEN |
-| F-02-03 | Medium | correctness (idempotency) | pipelines/builtin `_execute_steps` + rec | src/paa/pipelines/builtin.py:777-823 (`for attempt in range(self._max_step_retri | likely | not individually verified | OPEN |
+| F-02-02 (merged alias — see canonical) | Medium | consistency | pipelines/builtin + ledger/replay | src/paa/pipelines/builtin.py:853-861 (CRITIQUE_CONCLUDED emitted without `attempt`) | confirmed | not individually verified | OPEN |
+| F-02-03 | Medium | correctness (idempotency) | pipelines/builtin `_execute_steps` + rec | src/paa/pipelines/builtin.py:777-823 (`for attempt in range(self._max_step_retries + 1)`) | likely | not individually verified | OPEN |
 | F-02-07 | Medium | consistency | thread/engine | src/paa/thread/engine.py:159-166 (docstring: "Stateless between calls… so two pr | confirmed | not individually verified | OPEN |
 | F-03-02 | Medium | security / consistency | paa.ledger.events, paa.ledger.store | src/paa/ledger/events.py:119-128 (digest material: only `prev`, `correlation_id` | confirmed | not individually verified | OPEN |
 | F-03-03 | Medium | correctness / reliability | paa.ledger.replay | src/paa/ledger/replay.py:265 (`TaskPhase(payload.get("resume_phase", ...))` — Va | confirmed | not individually verified | OPEN |
@@ -150,7 +150,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-21-07 | Medium | testing | tests/memory/test_touch_unification.py ( | tests/memory/test_touch_unification.py:42-48 (`inspect.signature` asserts `param | confirmed | not individually verified | OPEN |
 | F-22-02 | Medium | testing / consistency | CI + packaging | pyproject.toml:10 (`requires-python = ">=3.11"`), :194 (mypy `python_version = " | confirmed | not individually verified | OPEN |
 | F-22-03 | Medium | testing | CI + sandbox/_win32 | .github/workflows/ci.yml:85,483,542 (`runs-on: ubuntu-latest` — the only platfor | confirmed | not individually verified | OPEN |
-| F-22-04 | Medium | consistency | packaging + deployment images | pyproject.toml:7 (`version = "4.1.0"`) vs src/paa/__init__.py:10 (`__version__ = | confirmed | not individually verified | OPEN |
+| F-22-04 | Medium | consistency | packaging + deployment images | pyproject.toml:7 (`version = "4.1.0"`) vs `src/paa/__init__.py:10` (`__version__ = "4.1.0"`) | confirmed | not individually verified | OPEN |
 | F-22-05 | Medium | dependency compatibility / reproducibili | pyproject + CI + Dockerfile wheelhouse | pyproject.toml:20-33 (core deps: `pydantic>=2.9`, `pydantic-settings>=2.6`, `aio | confirmed | not individually verified | OPEN |
 | F-22-06 | Medium | testing / deployment | deploy/worker, deploy/toolbox, CI | .github/workflows/ci.yml:581-622 (embed-image job builds only `Dockerfile` and ` | confirmed | not individually verified | OPEN |
 | F-22-07 | Medium | testing | tests/deployment + CI | tests/deployment/test_compose_config.py:15-18 ("No YAML parser is needed — and n | confirmed | not individually verified | OPEN |
@@ -177,7 +177,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-25-09 | Medium | correctness | validation/engine + coder/fs_write_tools | src/paa/pipelines/builtin.py:777-829 (retry loop re-executes against the mutated | confirmed | not individually verified | OPEN |
 | F-25-10 | Medium | security / correctness | agents/policy (ADR-0035 enforcement) | src/paa/agents/policy.py:52 (pattern), :85-98 + :374-393 (`_flatten` | confirmed | not individually verified | OPEN |
 | F-26-03 | Medium | consistency / roadmap gap | memory + storage/graph | src/paa/storage/graph/base.py:328 / kuzu_backend.py:284 / src/paa/storage/graph/sqlite_backend.py:185  | confirmed | not individually verified | OPEN |
-| F-26-05 | Medium | audit truthfulness | storage/vector + agents/context_agents | src/paa/storage/vector/__init__.py:133-152 (`vector.fallback_to_numpy` log only) | confirmed | not individually verified | OPEN |
+| F-26-05 | Medium | audit truthfulness | storage/vector + agents/context_agents | `src/paa/storage/vector/__init__.py:133-152` (`vector.fallback_to_numpy` log only) | confirmed | not individually verified | OPEN |
 | F-26-06 | Medium | security / audit truthfulness | models/router + ledger/mandate | src/paa/models/router.py:437, 443 (`permission_mode: PermissionMode = Permission | confirmed | not individually verified | OPEN |
 | F-26-07 | Medium | audit truthfulness / consistency | pipelines/builtin + orchestrator + daemo | src/paa/pipelines/builtin.py:766-833 (no CancelledError arm — contrast coder/loo | confirmed | not individually verified | OPEN |
 | F-26-08 | Medium | reliability | storage/queue + daemon | src/paa/storage/queue/sqlite_backend.py:341-381 and redis_backend.py:429+ (imple | confirmed | not individually verified | OPEN |
@@ -271,8 +271,8 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-17-06 (merged alias — see canonical) | Low | correctness / ux | api/app.py | src/paa/api/app.py:70-104 (`status="ok"` hardcoded at :83); src/paa/daemon.py:13 | confirmed | not individually verified | OPEN |
 | F-17-07 | Low | consistency / security (defense-in-depth | cli/observe.py vs cli/record.py | src/paa/cli/observe.py:41-60 + 174–186 (`_RESERVED_CHILD_ENV` refuses PATH/LD_PR | confirmed | not individually verified | OPEN |
 | F-17-08 | Low | consistency | cli (cross-command) | refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192– | confirmed | not individually verified | OPEN |
-| F-17-09 | Low | ux | cli/main.py | src/paa/cli/main.py:149 (`mod = ComplexityModality(modality.upper()) if modality | confirmed | not individually verified | OPEN |
-| F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:815-818 (` | confirmed | not individually verified | OPEN |
+| F-17-09 | Low | ux | cli/main.py | src/paa/cli/main.py:149 (`mod = ComplexityModality(modality.upper()) if modality else None`) | confirmed | not individually verified | OPEN |
+| F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:815-818 | confirmed | not individually verified | OPEN |
 | F-17-12 | Low | correctness | cli/main.py + ledger/store.py | src/paa/cli/main.py:461-466 (`events_since(..., limit=100_000)`, ascending defau | likely | not individually verified | OPEN |
 | F-17-13 | Low | correctness / reliability | acp/server.py | src/paa/acp/server.py:357-394 (`on_delta` runs inside the turn's try; a `BrokenP | likely | not individually verified | OPEN |
 | F-17-15 | Low | security / ux | cli/main.py + api | src/paa/cli/main.py:603-606 (serving banner, no warning), config.py:917-932 (esc | confirmed | not individually verified | OPEN |
@@ -355,7 +355,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-16-12 | Nit | correctness | coder/git_tools.py | src/paa/coder/git_tools.py:743-764 | confirmed | not individually verified | OPEN |
 | F-17-10 | Nit | docs | cli/pipeline.py | src/paa/cli/pipeline.py:47 (`help="List, inspect, run and trace pipelines."`) vs | confirmed | not individually verified | OPEN |
 | F-17-14 | Nit | consistency | api/app.py | src/paa/api/app.py:107-112 (`submit_task` passes `essential=False`), :354–372 (` | confirmed | not individually verified | OPEN |
-| F-17-16 | Nit | ux | docssite/__main__.py | src/paa/docssite/__main__.py:58-65 (`write_site` runs, then defects are reported | confirmed | not individually verified | OPEN |
+| F-17-16 | Nit | ux | docssite/__main__.py | `src/paa/docssite/__main__.py:58-65` (`write_site` runs, then defects are reported | confirmed | not individually verified | OPEN |
 | F-18-22 | Nit | ux | paa.tui.chat.errors | src/paa/tui/chat/errors.py:99-104 (MODEL_RETRYABLE text: "model error, retrying  | confirmed | not individually verified | OPEN |
 | F-18-23 | Nit | correctness | paa.tui.dashboard | src/paa/tui/dashboard.py:57 (`strftime("%H:%:%M:%S")` — stray colon), dashboard. | confirmed | not individually verified | OPEN |
 | F-19-12 | Nit | security (log injection) | src/paa/observability/logging.py; src/pa | src/paa/observability/logging.py:105-120 (processor chain — no redaction, no new | likely | not individually verified | OPEN |
@@ -385,7 +385,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-23-17 | Improvement | testing (docs tooling) | tests/conventions/, scripts | docs/plans/2026-11-09-next-spec-revised.md:100 (N0.1: "add `test_markdown_links. | confirmed | not individually verified | OPEN |
 | F-05-15 | Roadmap gap | consistency | pipelines/builtin.py | src/paa/pipelines/builtin.py:494-501 (`commit` docstring: the ADR-0051 "commit r | confirmed | not individually verified | OPEN |
 | F-08-15 | Roadmap gap | roadmap gap | src/paa/agents/orchestrator.py, src/paa/ | src/paa/ledger/replay.py:65-66 (AWAITING_HUMAN excluded from resumable — parks p | confirmed | not individually verified | OPEN |
-| F-11-02 | Roadmap gap | roadmap/correctness | `paa.memory.creator` / `paa.storage.grap | `src/paa/runtime.py:676,793-801,907-918` (creator built without `graph_store`; s | confirmed | not individually verified | OPEN |
+| F-11-02 | Roadmap gap | roadmap/correctness | `paa.memory.creator` / `paa.storage.graph` | `src/paa/runtime.py:676,793-801,907-918` (creator built without `graph_store`; s | confirmed | not individually verified | OPEN |
 | F-24-05 | Roadmap gap | testing / roadmap | src/paa/evals | `src/paa/evals/harnesses.py:22-26` ("the two adapters shipped here are **scripte | confirmed | not individually verified | OPEN |
 | F-24-06 | Roadmap gap | roadmap | Horizon 1 exit / gate G1 | `docs/operations/2026-11-09-next-spec/g1-decision.md:3` ("Status: PENDING — oper | confirmed | not individually verified | OPEN |
 | F-24-10 | Roadmap gap | roadmap | Horizon 2 / decision gate G2 / belief B3 | H2.6 done-when `docs/ROADMAP.md:103` ("A written measurement: what share of the  | confirmed | not individually verified | OPEN |

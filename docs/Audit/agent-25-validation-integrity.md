@@ -432,7 +432,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Trigger: `payload_schema` nested ~50k levels (probe: `RecursionError` raised out of
   `validate_instance`).
 - Expected: hostile input becomes a finding, never an exception (the package's own
-  contract, validation/__init__.py:1-12).
+  contract, `validation/__init__.py:1-12`).
 - Actual: in the wired path `CriticReviewer._deterministic` catches it and fails closed
   (reasoning.py:274-278), so the gate is safe but the taxonomy degrades to a bare
   "validation_engine: maximum recursion depth exceeded" finding; direct callers of

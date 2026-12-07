@@ -270,7 +270,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: ux
 - Component: docssite/__main__.py
-- Location: src/paa/docssite/__main__.py:58-65 (`write_site` runs, then defects are reported and exit 1).
+- Location: `src/paa/docssite/__main__.py:58-65` (`write_site` runs, then defects are reported and exit 1).
 - Trigger: rendering a tree with a broken markdown link.
 - Expected (arguable): either render-then-report (current, defensible — the evidence is inspectable) or refuse to write a site the gate would fail.
 - Actual: pages containing `no-such-target` destinations land in `site/` with exit 1.

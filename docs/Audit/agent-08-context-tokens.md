@@ -231,7 +231,7 @@ Tests inspected: see "Tests inspected" below.
 - Trigger: `add_exemplar` called repeatedly on a class whose exemplars are not near-parallel.
 - Expected: "running mean" per the docstring — incremental update should equal the batch prototype on the same exemplars.
 - Actual: `classify` after incremental updates differs from `fit` on the same data; no test pins batch-vs-incremental equivalence (tests/improvement/test_improvement.py:159-191 covers behavior, not equality).
-- Impact: Drift in a classification module that is explicitly analysis-only (improve/__init__.py:32-39); no production caller misranks today.
+- Impact: Drift in a classification module that is explicitly analysis-only (`improve/__init__.py:32-39`); no production caller misranks today.
 - Recommended fix: Keep the unnormalised running sum alongside the normalised prototype, or redefine `updated_with` as an EWMA and say so.
 - Missing test: `fit(exemplars)` == sequential `add_exemplar` result on a spread cluster (assert allclose).
 
