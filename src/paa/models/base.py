@@ -586,9 +586,13 @@ def validate_against_schema(
 
     Supported: ``type`` (single or list), ``enum``, ``const``, ``properties``,
     ``required``, ``additionalProperties`` (boolean form), ``items``,
+    ``prefixItems``, ``additionalItems`` (it constrains the items at or
+    beyond ``prefixItems`` that ``items`` does not),
     ``minItems``/``maxItems``, ``minLength``/``maxLength``,
-    ``minimum``/``maximum``, ``anyOf``/``oneOf``/``allOf``. Everything else is
-    ignored; see the module comment above.
+    ``minimum``/``maximum``, ``anyOf``/``oneOf``/``allOf`` — and, anywhere a
+    schema is expected, the two boolean schemas: ``true`` accepts every value
+    and ``false`` refuses every one. Everything else is ignored; see the
+    module comment above.
     """
     if defects := _malformed_keywords(schema):
         raise MalformedSchemaError(
@@ -599,7 +603,7 @@ def validate_against_schema(
 
 
 def _validate_against_schema(
-    instance: Any, schema: dict[str, Any], *, path: str = "$"
+    instance: Any, schema: dict[str, Any] | bool, *, path: str = "$"
 ) -> list[str]:
     """The recursive half of :func:`validate_against_schema`.
 
@@ -607,7 +611,20 @@ def _validate_against_schema(
     schema, and the entry point has already walked the whole tree once.
     """
     errors: list[str] = []
+    # A boolean schema is legal JSON Schema and it carries the half of the
+    # language that decides *rejection*: ``false`` refuses every value. The
+    # check has to come before the shape guard below, because
+    # ``isinstance(False, dict)`` is False — a shape guard ahead of it would
+    # swallow the forbidding schema on its way out and accept the very value
+    # the schema exists to reject. The sibling validators
+    # (:mod:`paa.skills.contracts`, :mod:`paa.validation.schema_validator`)
+    # state the same rule in the same words.
+    if schema is False:
+        errors.append(f"{path}: schema forbids any value here")
+        return errors
     if not isinstance(schema, dict) or not schema:
+        # A boolean ``true`` schema accepts anything, and a node that is
+        # neither a mapping nor a boolean is not ours to interpret.
         return errors
 
     declared = schema.get("type")
@@ -647,11 +664,12 @@ def _validate_combinator(
 ) -> list[str]:
     if not isinstance(branches, list):
         return []
-    results = [
-        _validate_against_schema(instance, b, path=path)
-        for b in branches
-        if isinstance(b, dict)
-    ]
+    # Every branch counts, the boolean ones included: the shape walk has
+    # already guaranteed each element is a schema, and filtering the
+    # booleans out here made ``anyOf: [false]`` — a schema that permits
+    # nothing — validate everything, because the branch was dropped rather
+    # than checked.
+    results = [_validate_against_schema(instance, b, path=path) for b in branches]
     if not results:
         return []
     passing = sum(1 for r in results if not r)
@@ -672,13 +690,20 @@ def _validate_object(instance: dict[str, Any], schema: dict[str, Any], path: str
         if name not in instance:
             errors.append(f"{path}: missing required property {name!r}")
 
-    if schema.get("additionalProperties") is False and properties:
+    # No ``and properties`` guard: with no declared properties, *every* key
+    # is an additional one, and the only object that satisfies the schema is
+    # the empty one. Skipping the check when ``properties`` was empty made
+    # ``{"additionalProperties": false}`` accept any object at all.
+    if schema.get("additionalProperties") is False:
         for name in instance:
             if name not in properties:
                 errors.append(f"{path}: unexpected property {name!r}")
 
     for name, sub_schema in properties.items():
-        if name in instance and isinstance(sub_schema, dict):
+        # No ``isinstance(sub_schema, dict)`` guard either: a boolean
+        # property schema is a schema — ``false`` refuses the value, ``true``
+        # accepts it — and the recursive half is where that is decided.
+        if name in instance:
             errors.extend(
                 _validate_against_schema(instance[name], sub_schema, path=f"{path}.{name}")
             )
@@ -691,10 +716,35 @@ def _validate_array(instance: list[Any], schema: dict[str, Any], path: str) -> l
         errors.append(f"{path}: expected at least {minimum} items, got {len(instance)}")
     if (maximum := schema.get("maxItems")) is not None and len(instance) > maximum:
         errors.append(f"{path}: expected at most {maximum} items, got {len(instance)}")
-    if isinstance(item_schema := schema.get("items"), dict):
-        for index, item in enumerate(instance):
+
+    prefix = schema.get("prefixItems")
+    prefix = prefix if isinstance(prefix, list) else []
+    for index, sub_schema in enumerate(prefix):
+        if index < len(instance):
             errors.extend(
-                _validate_against_schema(item, item_schema, path=f"{path}[{index}]")
+                _validate_against_schema(instance[index], sub_schema, path=f"{path}[{index}]")
+            )
+
+    # "Is there an item schema", not "is it a mapping": a boolean ``items``
+    # schema is a schema, and ``items: false`` forbids every item it covers.
+    # It covers the items beyond the positional prefix — all of them when
+    # there is no prefix — which is the 2020-12 reading of the keyword.
+    if (item_schema := schema.get("items")) is not None:
+        for index in range(len(prefix), len(instance)):
+            errors.extend(
+                _validate_against_schema(instance[index], item_schema, path=f"{path}[{index}]")
+            )
+    elif (additional := schema.get("additionalItems")) is not None:
+        # ``additionalItems`` is the array-side sibling of
+        # ``additionalProperties``: it constrains the items the schema does
+        # not account for — those at or beyond ``prefixItems`` — and it has
+        # nothing to add where ``items`` already governs them, which is
+        # draft-07's own rule for the keyword. The keyword carries no entry
+        # in the shared shape table, so a value that is not a schema is
+        # ignored rather than guessed at.
+        for index in range(len(prefix), len(instance)):
+            errors.extend(
+                _validate_against_schema(instance[index], additional, path=f"{path}[{index}]")
             )
     return errors
 
@@ -728,7 +778,9 @@ def minimal_instance_for_schema(schema: dict[str, Any], *, name: str | None = No
     the literal minimum. When it is absent, ``{}`` would technically satisfy
     the schema but would make the echo provider useless as a stand-in, so every
     declared property is filled instead. Extra declared properties never
-    invalidate an object, so both branches are correct.
+    invalidate an object, so both branches are correct. A property whose
+    schema is ``false`` is never emitted at all: nothing can satisfy it, so
+    the smallest valid instance is the one that leaves it out.
 
     **A malformed keyword in ``schema`` is raised as
     :class:`MalformedSchemaError`,** for the same reason
@@ -761,8 +813,16 @@ def _minimal_instance_for_schema(schema: dict[str, Any], *, name: str | None = N
         return allowed[0]
     for keyword in ("anyOf", "oneOf", "allOf"):
         branches = schema.get(keyword)
-        if isinstance(branches, list) and branches and isinstance(branches[0], dict):
-            return _minimal_instance_for_schema(branches[0], name=name)
+        if not isinstance(branches, list):
+            continue
+        # The first *dict* branch, not the first branch: a leading ``false``
+        # can never be satisfied and a leading ``true`` constrains nothing,
+        # so the smallest instance comes from the first branch that says
+        # something. Skipping past the booleans used to drop the caller's
+        # only satisfiable alternative and fall through to a default string.
+        for branch in branches:
+            if isinstance(branch, dict):
+                return _minimal_instance_for_schema(branch, name=name)
 
     declared = schema.get("type")
     if isinstance(declared, list):
@@ -774,14 +834,37 @@ def _minimal_instance_for_schema(schema: dict[str, Any], *, name: str | None = N
         properties = schema.get("properties") or {}
         required = schema.get("required")
         wanted = list(required) if required else list(properties)
+        # A ``false`` property schema forbids the key's value outright, so the
+        # key is left out — emitting a placeholder for it was the builder's
+        # own copy of the dropped-constraint bug this module's validator half
+        # carries the fix for.
         return {
             key: _minimal_instance_for_schema(properties.get(key) or {}, name=key)
             for key in wanted
+            if properties.get(key) is not False
         }
     if declared == "array":
-        item_schema = schema.get("items") if isinstance(schema.get("items"), dict) else {}
-        count = int(schema.get("minItems") or 0)
-        return [_minimal_instance_for_schema(item_schema or {}) for _ in range(count)]
+        prefix = schema.get("prefixItems")
+        prefix = prefix if isinstance(prefix, list) else []
+        # The schema for the items beyond the positional prefix: ``items``
+        # where it is present, else ``additionalItems`` (draft-07's name for
+        # the same role), else the empty schema.
+        tail = schema.get("items")
+        if tail is None:
+            tail = schema.get("additionalItems")
+        if not isinstance(tail, (dict, bool)):
+            tail = {}
+        items: list[Any] = []
+        # One item per positional schema — a stand-in that omits every
+        # declared position is useless — then as many more as ``minItems``
+        # demands, stopping where a ``false`` schema forbids the next item.
+        while len(items) < max(len(prefix), int(schema.get("minItems") or 0)):
+            index = len(items)
+            sub = prefix[index] if index < len(prefix) else tail
+            if sub is False:
+                break
+            items.append(_minimal_instance_for_schema(sub if isinstance(sub, dict) else {}))
+        return items
     if declared == "integer":
         return int(schema.get("minimum") or 0)
     if declared == "number":
