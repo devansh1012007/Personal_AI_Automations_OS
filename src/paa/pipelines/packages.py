@@ -1514,11 +1514,25 @@ def compatibility_refusal(requires_paa: str, running_version: str) -> str | None
     return None
 
 
+#: The closed identifier rule a package's ``name`` and ``version`` must
+#: take: both become path components under
+#: ``pipelines/installed/<name>/<version>/`` (and the publish flow's
+#: ``<name>-<version>.paapkg``), so each must be one safe directory name
+#: on every platform the tree runs on — a leading alphanum, then
+#: letters, digits, ``.``/``_``/``-``, bounded length — the same shape
+#: the scaffold's own name rule pins. A separator-bearing or dot-leading
+#: value cannot walk the staging write (or the re-install's rmtree)
+#: outside ``PAA_HOME``, and refuses at the declaration stage, before
+#: any gate and before any byte lands on disk.
+_IDENTIFIER_SHAPE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
 def _read_declaration(directory: Path) -> PipelineDeclaration:
     """Parse ``pipeline.toml`` under the SAME closed contract as local
     manifests — the ADR-0052 rules are the rules; an off-contract
     declaration (unknown section, undeclarable capability, bad
-    ``run.resume``) is a named refusal before any gate runs.
+    ``run.resume``, a name/version that is not one safe path component)
+    is a named refusal before any gate runs.
 
     Module-level since C9.1: the publish flow reads a source declaration
     through this same reader, so a package's declaration parses one way
@@ -1538,6 +1552,19 @@ def _read_declaration(directory: Path) -> PipelineDeclaration:
             f"the declaration is off contract: {exc.message}",
             stage=STAGE_DECLARATION,
         ) from exc
+    # The identity becomes the staging layout (<name>/<version> under
+    # ``pipelines/installed``): a hostile declaration cannot shape it
+    # into a traversal (``../``, separators, a dot-leading component).
+    if not _IDENTIFIER_SHAPE.match(declaration.name) or not _IDENTIFIER_SHAPE.match(
+        declaration.version
+    ):
+        raise PipelinePackageError(
+            f"the declaration names pipeline {declaration.name!r} v"
+            f"{declaration.version!r} — a name and a version each stage as "
+            "one path component, so each must start with a letter or digit "
+            "and carry only letters, digits, '.', '_' or '-'",
+            stage=STAGE_DECLARATION,
+        )
     entrypoint = directory / PIPELINE_ENTRYPOINT
     if not entrypoint.is_file():
         raise PipelinePackageError(
