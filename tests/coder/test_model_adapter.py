@@ -203,6 +203,27 @@ class TestPromptRendering:
         assert "POLICY_BLOCKED" in body
         assert "earlier turns collapsed" in body
 
+    async def test_system_window_entry_is_preserved(self) -> None:
+        """A ``system`` window turn reaches the model as a system message.
+
+        The resume recovery note (``Session.inject_recovery_note``) rides in
+        as one; dropping it would resume a run without telling the model
+        which interrupted calls are ``unknown``/``applied``/``not_applied``.
+        """
+
+        model, router = _model()
+        await model.propose(
+            [
+                {"role": "system", "content": "Recovery note — do not re-run."},
+                {"role": "user", "content": "continue"},
+            ],
+            TOOLS,
+        )
+
+        roles = [m[0] for m in router.calls[0]["messages"]]
+        assert roles == ["system", "system", "user"]
+        assert "Recovery note" in router.calls[0]["messages"][1][1]
+
     async def test_custom_instructions_are_appended(self) -> None:
         model, router = _model(instructions="PAA_HOME is /tmp/paa-test.")
         await model.propose([], TOOLS)
