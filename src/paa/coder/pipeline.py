@@ -44,6 +44,7 @@ from typing import Any
 import structlog
 
 from paa.agents.base import AgentContext, AgentMessage, AgentResult
+from paa.coder.agent import MUTATING_RUNTIME_TOOLS
 from paa.coder.hooks import HookContext, HookEvent, HookRegistry
 from paa.coder.journal import (
     args_preview_redacted,
@@ -59,7 +60,12 @@ from paa.coder.loop import (
     _deny_confirm,
     isolation_level_of,
 )
-from paa.coder.permissions import PermissionOutcome, ToolPermissionPolicy
+from paa.coder.permissions import (
+    DEFAULT_MUTATING_TOOLS,
+    PermissionOutcome,
+    ToolPermissionPolicy,
+)
+from paa.coder.runtime_tools import READ_ONLY_TOOLS
 from paa.coder.session import Session, TurnRole
 from paa.coder.workspace import Workspace
 from paa.core.errors import PaaError
@@ -136,10 +142,15 @@ class CoderLoopFacade:
     Holds everything the classic loop's constructor holds — model, tools,
     session, permissions, hooks, confirm callback, the coder journal, the
     workspace — because those are the host's services, not the mind's. The
-    two capability methods are the loop's effects, journalled where they
-    happen: ``think`` through the run's :class:`CallJournal`
-    (``PIPELINE_CALL_*``), ``use_skill`` through the coder session's
-    :class:`~paa.coder.loop.ToolJournal` (``TOOL_CALL_*``, per ADR-0051 —
+    permission gate is the primary path's, not a weaker re-mint: whatever
+    policy the facade runs (its default or the host's own object), it is
+    clamped in place to :meth:`CoderAgent.build`'s mutating floor, so the
+    facade cannot reintroduce a PLAN-mode exemption the primary path has
+    closed (WS-H3). The two capability methods are the loop's effects,
+    journalled where they happen: ``think`` through the run's
+    :class:`CallJournal` (``PIPELINE_CALL_*``), ``use_skill`` through the
+    coder session's :class:`~paa.coder.loop.ToolJournal`
+    (``TOOL_CALL_*``, per ADR-0051 —
     no double journaling, so the CallJournal's ``seq`` numbers only the
     calls it journals and the tool calls keep their ``session:call_id``
     identity).
@@ -171,7 +182,31 @@ class CoderLoopFacade:
         self._model = model
         self._tools = tools
         self._session = session
-        self._perms = permissions or ToolPermissionPolicy()
+        # WS-H3 policy parity: the facade must not be a policy bypass. The
+        # primary path (:meth:`CoderAgent.build`) classifies the mutating
+        # runtime tools — ``submit_task`` / ``run_task`` / ``remember_fact``
+        # match no ``DEFAULT_MUTATING_TOOLS`` glob, so only the
+        # ``MUTATING_RUNTIME_TOOLS`` tuple keeps PLAN mode from silently
+        # exempting them. The default gate is therefore the same
+        # composition, built from the same shared constants (never a
+        # re-spelling), and a host-minted gate is clamped *in place* to the
+        # same mutating floor: ``use_skill`` keeps routing through the one
+        # ``evaluate`` — no second check — and the gate object stays the
+        # host's own, so the two doors cannot drift. The clamp reuses the
+        # policy's own classification (``_is_mutating``; the policy class
+        # offers no public seam for extending it) and is inert outside PLAN
+        # mode, the only mode that consults the mutating set.
+        self._perms = permissions or ToolPermissionPolicy(
+            allow=[*READ_ONLY_TOOLS],
+            mutating_tools=(*DEFAULT_MUTATING_TOOLS, *MUTATING_RUNTIME_TOOLS),
+        )
+        uncovered = [
+            name
+            for name in MUTATING_RUNTIME_TOOLS
+            if not self._perms._is_mutating(name)
+        ]
+        if uncovered:
+            self._perms._mutating_tools = (*self._perms._mutating_tools, *uncovered)
         self._hooks = hooks or HookRegistry()
         self._confirm = confirm or _deny_confirm
         self._tool_journal = tool_journal
