@@ -206,6 +206,25 @@ class LogDrawer(_PaaModal):
         yield RichLog(id="log-drawer", wrap=True, markup=False, highlight=False)
         yield Footer()
 
+    def on_mount(self) -> None:
+        """Render the journal ring after compose — the drawer fills itself.
+
+        The fill used to live in ``ChatApp.show_log_drawer`` and queried the
+        RichLog immediately after ``push_screen``; Textual mounts a pushed
+        screen's children asynchronously, so the query ran against a
+        childless screen and the NoMatches killed the app. Rendering here,
+        after compose (the way every screen in this module fills itself),
+        is race-free by construction.
+        """
+        rich_log = self.query_one("#log-drawer", RichLog)
+        for row in _chat_app(self).journal.ring:
+            fields = " ".join(
+                f"{key}={value}"
+                for key, value in row.items()
+                if key not in ("ts", "event")
+            )
+            rich_log.write(f"{row['ts']}  {row['event']}  {fields}")
+
 
 class DoctorModal(_PaaModal):
     """``/doctor`` — the checks this surface can actually run, honestly labelled."""
