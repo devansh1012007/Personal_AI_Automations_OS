@@ -282,6 +282,37 @@ class EscalatingModelRouter:
     def reset_usage(self) -> None:
         self._usage.clear()
 
+    # -- lifecycle ----------------------------------------------------------
+
+    async def aclose(self) -> None:
+        """Release the providers' resources — their HTTP sessions.
+
+        :meth:`paa.runtime.Runtime.close` calls this when the runtime tears
+        down. An HTTP-backed provider owns the httpx client it lazily
+        created, and a router that never released them turned every
+        runtime teardown into a leak of connection pools: the runtime's
+        close path always looked for an ``aclose`` here, and the absence
+        of one made that entry a permanent no-op. Providers with nothing
+        to release (the in-process echo, say) are skipped — teardown must
+        not depend on which seam a test or a deployment injected — and a
+        provider whose release fails is warned about, never raised, so
+        one dead endpoint cannot mask the closing of the rest.
+        """
+        for provider in (self._local, self._frontier):
+            if provider is None:
+                continue
+            closer = getattr(provider, "aclose", None)
+            if closer is None:
+                continue
+            try:
+                await closer()
+            except Exception as exc:  # teardown must not mask the real error
+                log.warning(
+                    "model_router.close_error",
+                    provider=provider.name,
+                    error=str(exc),
+                )
+
     async def healthcheck(
         self, *, permission_mode: PermissionMode | None = None
     ) -> dict[str, bool]:
