@@ -236,9 +236,11 @@ class MCPClient:
         close, unless the caller supplies one (then the caller owns it) — and
         ``env`` is the **explicit allowlist** merged over the backend's
         bootstrap set by :func:`~paa.sandbox.base.build_child_env`, never a
-        copy of ``os.environ``. A secret reaches the child only by being placed
-        in ``env`` deliberately; the adapter resolves its contracts'
-        ``env_allowlist`` through the bound secret proxy to build exactly that.
+        copy of ``os.environ``. It is not a secret channel: the
+        value-never-leaks invariant (:mod:`paa.skills.secrets`) forbids the
+        child's environment as a delivery channel for credentials, and the
+        adapter places no secret material in ``env`` at all — see
+        :meth:`McpServerAdapter._invocation_env`.
 
         ``timeout_seconds`` is the session's **lifetime** wall clock and
         defaults to ``None`` (no deadline): an MCP server legitimately waits
@@ -731,19 +733,26 @@ class McpServerAdapter(SkillAdapter):
     def _invocation_env(
         self, contract: SkillContract, secret_broker: SecretProvider | None
     ) -> dict[str, str]:
-        """The deliberate child env: broker-resolved allowlist names only.
+        """The deliberate child env — and it carries no secret material.
 
-        ``invocation.env_allowlist`` names the secrets the server may see; each
-        is resolved **through the bound secret proxy** (the host's
-        ``PERM_SECRET_READ`` check happens inside the broker, and the value
-        redacts itself everywhere but the explicit ``reveal()`` this path
-        uses) and lands in the spec's explicit env allowlist — the
-        ``SandboxSpec`` docstring's supported way to hand a workload a
-        credential it genuinely needs. The parent environment is never a
-        source: nothing ambient reaches the child by construction.
+        ``invocation.env_allowlist`` names the secrets the server may *read
+        through the bound secret proxy* (the contracts' rule: a list of
+        names, never values). Resolving each name here keeps the broker's
+        gate host-side — the ``PERM_SECRET_READ`` check, the audit record
+        and the fail-loud unknown-name refusal all fire before the server
+        child is spawned — but the redacting handle is never revealed: the
+        chain's value-never-leaks invariant (:mod:`paa.skills.secrets`, the
+        USA's step 5) forbids the child's environment as a delivery channel
+        outright, because an env var is readable by every line of
+        agent-authored code in the server, sits in ``/proc/<pid>/environ``
+        and is inherited by every grandchild. No value — revealed or not —
+        is ever placed in the returned env; a server that genuinely needs a
+        credential obtains it through the proxy, one operation at a time.
+        The parent environment is never a source either: nothing ambient
+        reaches the child by construction.
 
-        Called only after the policy gate has passed, so a refused call never
-        resolves — never even touches — a secret value.
+        Called only after the policy gate has passed, so a refused call
+        never resolves — never even touches — a secret value.
         """
         names = contract.invocation.env_allowlist
         if not names:
@@ -754,13 +763,13 @@ class McpServerAdapter(SkillAdapter):
                 "was bound to this dispatch",
                 skill_name=contract.skill_name,
             )
-        env: dict[str, str] = {}
         for secret_name in names:
-            # ``reveal()`` is the one greppable way out of redaction; this is
-            # its deliberate use site, and the value goes nowhere but the spec
-            # env — never a log line, never a ledger payload.
-            env[secret_name] = secret_broker.get_secret(secret_name).reveal()
-        return env
+            # Resolved for the broker's gate (permission, audit record,
+            # unknown-name refusal) and dropped unrevealed: there is no
+            # ``reveal()`` on this path, and no value is ever placed in the
+            # env the child will see.
+            secret_broker.get_secret(secret_name)
+        return {}
 
     async def invoke(
         self,
