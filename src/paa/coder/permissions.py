@@ -81,15 +81,16 @@ class PermissionDecision:
 
 #: What ``*`` compiles to inside an allow/ask argument pattern: any run of
 #: characters *except* the ones that start a new shell command (``;``, ``&``,
-#: ``|``, a backtick, ``$``, a newline). Combined with the ``^`` ... ``$``
-#: anchoring in ``PermissionRule.parse``, an allow written ``bash(git
-#: status*)`` matches ``git status`` and ``git status --short -b`` but not
-#: ``git status; rm -rf ~`` — the tail cannot carry a chained verb. ``?``
-#: compiles to one character from the same class.
-_ALLOW_GLOB_TAIL = r"[^;&|`$\n]*"
+#: ``|``, a backtick, ``$``, a newline) or smuggle one behind a redirect or
+#: process substitution (``<``, ``>``, ``(``, ``)``). Combined with the
+#: ``^`` ... ``$`` anchoring in ``PermissionRule.parse``, an allow written
+#: ``bash(git status*)`` matches ``git status`` and ``git status --short -b``
+#: but not ``git status; rm -rf ~`` — the tail cannot carry a chained verb.
+#: ``?`` compiles to one character from the same class.
+_ALLOW_GLOB_TAIL = r"[^;&|`$\n<>()]*"
 
 #: See :data:`_ALLOW_GLOB_TAIL`.
-_ALLOW_GLOB_ONE = r"[^;&|`$\n]"
+_ALLOW_GLOB_ONE = r"[^;&|`$\n<>()]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +139,7 @@ class PermissionRule:
           status``); and even ``^``-anchored with an open ``.*`` tail it
           matched a command that *starts* with the prefix and chains
           another verb behind it (``git status; rm -rf ~``). The compiled
-          form is ``^git\ status[^;&|`$\n]*$`` — the tail may carry
+          form is ``^git\ status[^;&|`$\n<>()]*$`` — the tail may carry
           arguments but may not cross a command boundary, and the ``$``
           forces the tail to reach the end of the string. Narrowing an
           allow is always the safe direction; a legitimate chained call is
