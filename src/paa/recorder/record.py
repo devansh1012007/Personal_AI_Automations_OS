@@ -250,7 +250,9 @@ def _tail_sha256(handle: Any) -> str | None:
     tail that does not verify is a tail this record refuses to extend,
     whatever wrote it. A final line without its newline is a torn
     write; it is not a tail to extend either, so the caller refuses
-    instead.
+    instead. Size is not damage: the window grows backwards until it
+    holds the whole last line, so an oversized but complete event is a
+    chain link like any other, not a misread tail.
     """
     handle.seek(0, os.SEEK_END)
     size = handle.tell()
@@ -265,7 +267,17 @@ def _tail_sha256(handle: Any) -> str | None:
             "writer; refusing to extend a record whose last event is "
             "incomplete (verify it: paa record verify)"
         )
-    last = blob.rsplit(b"\n", 2)[-2] if b"\n" in blob[:-1] else blob[:-1]
+    # The window must hold the *whole* last complete line — an oversized
+    # but newline-terminated event is a valid tail, not a torn write —
+    # so the window grows backwards until the line's own leading newline
+    # is in view (or the file's start is, meaning the tail is line one).
+    cut = blob.rfind(b"\n", 0, len(blob) - 1)
+    while cut == -1 and window < size:
+        window = min(size, window * 2)
+        handle.seek(size - window)
+        blob = handle.read(window)
+        cut = blob.rfind(b"\n", 0, len(blob) - 1)
+    last = blob[cut + 1 : -1] if cut != -1 else blob[:-1]
     try:
         event = json.loads(last.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:

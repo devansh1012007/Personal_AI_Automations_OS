@@ -174,6 +174,23 @@ class TestCrashDiscipline:
         with pytest.raises(RecordError, match="torn write"):
             resumed.append("policy_config", {"mode": "ask"})
 
+    def test_an_oversized_but_complete_tail_is_not_a_torn_write(
+        self, tmp_path: Path
+    ) -> None:
+        """A >1 MiB event line is a chain link, not a crashed writer.
+
+        The tail check reads past any fixed window: an oversized but
+        newline-terminated line verifies and extends like any other, so
+        one big argv cannot wedge every append that follows it.
+        """
+        record = _create(tmp_path)
+        record.append("tool_call", {"argv": ["python", "-c", "x" * (1 << 20)]})
+        record.append("tool_result", {"ok": True})  # wedged before the fix
+        record.finalise()
+        verdict = verify_record(record.run_dir)
+        assert verdict.ok
+        assert not verdict.torn_tail
+
 
 class TestTheTwoWriterDiscipline:
     def test_a_second_writer_extends_the_same_chain_no_splice_no_loss(
