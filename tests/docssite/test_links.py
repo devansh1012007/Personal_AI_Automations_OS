@@ -286,6 +286,36 @@ def test_a_missing_target_is_a_defect(tmp_path: Path) -> None:
     assert "no-such-target" in linker.defects[0]
 
 
+def test_an_absolute_or_root_escaping_destination_is_a_named_broken_link(
+    tmp_path: Path,
+) -> None:
+    """A destination that resolves outside the repository is broken, named.
+
+    An absolute destination, or one with enough ``..`` to climb out of the
+    repository root, can resolve to a file that really exists — but it is
+    not in the tree the site renders: there is no site page for it and no
+    GitHub URL to send the reader to. The render says so with the same
+    token-shaped diagnostic every other broken link gets — it does not
+    crash on the subpath computation — and the destination is left
+    exactly as written.
+    """
+    root = _tree(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Outside\n", encoding="utf-8")
+    absolute = outside.as_posix()
+    linker, html = _link(
+        f"See [the escape](../../outside.md) and [the absolute]({absolute}).",
+        root=root,
+    )
+    assert len(linker.defects) == 2
+    for destination in ("../../outside.md", absolute):
+        assert f"docs/note.md:1 {destination} — out-of-tree" in linker.defects
+    assert linker.link_skips == []
+    # Nothing to retarget them to: both destinations render as written.
+    assert '<a href="../../outside.md">' in html
+    assert f'<a href="{absolute}">' in html
+
+
 def test_an_index_only_adr_row_is_left_as_written(tmp_path: Path) -> None:
     """The ADR index's not-yet-written bodies are sanctioned, not defects.
 

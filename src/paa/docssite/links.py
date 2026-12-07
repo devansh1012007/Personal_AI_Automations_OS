@@ -11,7 +11,10 @@ Two kinds of link live in the rendered pages, and each has one owner:
   nothing is a defect the render gate fails on — except the ADR index's own
   index-only rows, the one category the markdown-link lock sanctions
   (:data:`paa.docsgraph.INDEX_ONLY_ADR_FILES`, shared data), which are left
-  exactly as written.
+  exactly as written. A target that resolves *outside the repository* — an
+  absolute destination, or one with enough ``..`` to climb out — is a defect
+  too (``out-of-tree``), reported rather than crashed on, and also left as
+  written.
 * **citations** (``path:line``, extracted by :mod:`paa.docsgraph`) — rendered
   as cross-links by :class:`InlineLinker`, which defers to the same scanner
   the conventions lock asserts over: the linker locates occurrences in the
@@ -587,7 +590,11 @@ class InlineLinker:
         index-only rows, the one category the markdown-link lock sanctions
         from the same shared data, which are left exactly as written: the
         document's own prose says the body is still to be written, and the
-        site neither adds nor removes the promise.
+        site neither adds nor removes the promise. A target that resolves
+        *outside the repository* — an absolute destination, or one with
+        enough ``..`` to climb out — is a defect too, named
+        ``out-of-tree`` rather than crashed on: the site has no page for it
+        and GitHub no URL, so the destination is left exactly as written.
 
         :param token: a ``link_open`` or ``image`` token — mutated in place.
         :param line: the link's paragraph first line, 1-based.
@@ -613,6 +620,14 @@ class InlineLinker:
                 )
                 return
             self.defects.append(f"{self._document}:{line} {destination} — no-such-target")
+            return
+        if not resolved.is_relative_to(self._root):
+            # The destination resolved, but to something outside the
+            # repository the site renders — there is no site page for it
+            # and no GitHub URL to send the reader to. The broken link is
+            # named like every other; the subpath computation below would
+            # otherwise raise, and a render must report, not crash.
+            self.defects.append(f"{self._document}:{line} {destination} — out-of-tree")
             return
         relative = resolved.relative_to(self._root).as_posix()
         if relative in self._corpus and resolved.suffix == ".md":
