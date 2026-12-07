@@ -489,6 +489,11 @@ class SkillContract(BaseModel):
             return ()
         if isinstance(value, (str, bytes)):
             raise ValueError("required_permissions must be a list, not a bare string")
+        if not isinstance(value, (list, tuple)):
+            # A JSON scalar (5, true, ...) is not iterable: iterating it here
+            # would raise TypeError, which pydantic does not wrap and neither
+            # parse() nor the registry's corrupt-row guard catches.
+            raise ValueError("required_permissions must be a list of permission names")
 
         valid = {p.value for p in Permission} | {p.name for p in Permission}
         resolved: list[Permission] = []
