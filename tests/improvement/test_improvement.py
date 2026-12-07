@@ -186,6 +186,44 @@ class TestPrototypicalClassifier:
         # Prototype is now the mean direction; a diagonal query classifies as a.
         assert clf.classify(np.array([1.0, 1.0], dtype=np.float32)).label == "a"
 
+    def test_incremental_updates_match_fit_on_identical_data(self) -> None:
+        """``add_exemplar`` one at a time is ``fit`` on the same exemplars.
+
+        The prototype update is a running mean, and a running mean computed
+        one exemplar at a time is the same mean computed all at once:
+        folding the same exemplars in one by one must land on the same
+        vector fitting them in one batch does. "Learn from few, keep
+        learning" is only honest if the incremental path is the same
+        learner, not an approximation that drifts as exemplars arrive.
+        """
+        rng = np.random.default_rng(7)
+        exemplars = [
+            ("a", rng.standard_normal(8).astype(np.float32)) for _ in range(5)
+        ] + [
+            ("b", rng.standard_normal(8).astype(np.float32)) for _ in range(4)
+        ]
+
+        batch = PrototypicalClassifier()
+        batch.fit(exemplars)
+
+        incremental = PrototypicalClassifier()
+        for label, emb in exemplars:
+            incremental.add_exemplar(label, emb)
+
+        assert incremental.labels == batch.labels == ["a", "b"]
+        for label in ("a", "b"):
+            inc = incremental._prototypes[label]
+            batched = batch._prototypes[label]
+            assert inc.exemplar_count == batched.exemplar_count
+            np.testing.assert_allclose(
+                inc.vector, batched.vector, rtol=1e-5, atol=1e-6
+            )
+            # The un-normalised running mean is what the next incremental
+            # update continues from — the fit prototype's own mean.
+            np.testing.assert_allclose(
+                inc.mean, batched.mean, rtol=1e-5, atol=1e-6
+            )
+
     def test_empty_classifier_returns_unknown(self) -> None:
         result = PrototypicalClassifier().classify(np.array([1.0], dtype=np.float32))
         assert result.label == "unknown"

@@ -44,7 +44,10 @@ What the server does with each method (the v1-minimal subset, ADR-0053):
     actually stops work: the task is cancelled, the chat loop's shielded
     handler journals ``CHAT_TURN_CANCELLED`` on the session lineage, and the
     prompt request is then answered with the ``cancelled`` stop reason —
-    the ACP contract's acknowledgement.
+    the ACP contract's acknowledgement. A cancel that wins the race to the
+    turn's first step cancels a task that never began, whose handler can
+    therefore never write that acknowledgement — in that one case the
+    cancel path writes it itself, so the request is answered either way.
 
 ``fs/read_text_file``
     Answered from the session's own ``cwd`` through the shared jailed,
@@ -124,6 +127,19 @@ class _AcpSession:
     chat_id: uuid.UUID
     cwd: Path
     prompt_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    #: The in-flight prompt's request id — the cancel path needs it when
+    #: it, not the turn task, must write the acknowledgement (see
+    #: :meth:`ACPServer._handle_notification`).
+    prompt_request_id: Any = field(default=None, repr=False)
+    #: Whether the turn task reached its first step. A task cancelled
+    #: before it ever ran cannot execute its ``except CancelledError``
+    #: acknowledgement, so "not started" is exactly the case where the
+    #: cancel path owes the wire the answer instead.
+    prompt_started: bool = field(default=False, repr=False)
+    #: Whether the in-flight prompt request's reply has been written —
+    #: the guard against a second cancel double-answering a request the
+    #: first one already settled.
+    prompt_replied: bool = field(default=False, repr=False)
 
 
 class ACPServer:
@@ -256,6 +272,22 @@ class ACPServer:
         if session is None or session.prompt_task is None:
             return  # nothing in flight: a cancel of an idle session is a no-op
         session.prompt_task.cancel()
+        if session.prompt_started or session.prompt_replied:
+            # The turn took its first step (it owns the acknowledgement —
+            # its ``except CancelledError`` writes it), or the request was
+            # already answered by an earlier cancel of this same turn.
+            return
+        # A cancel that wins the race to the prompt task's first step
+        # cancels a coroutine that never began: its acknowledgement
+        # handler can never run, and the request would hang forever.
+        # The cancel path writes the ACP acknowledgement itself.
+        await self._answer(
+            session,
+            session.prompt_request_id,
+            result_response(
+                session.prompt_request_id, stop_reason_result(STOP_CANCELLED)
+            ),
+        )
 
     # -- the methods ------------------------------------------------------------
 
@@ -342,6 +374,11 @@ class ACPServer:
                 "first (ACP v1 serves one turn per session at a time)",
             )
         text = parse_prompt_text(params.get("prompt"))
+        # The per-turn wire state: the turn task owns this request's reply
+        # from its first step on, and nothing has been answered yet.
+        session.prompt_request_id = request_id
+        session.prompt_started = False
+        session.prompt_replied = False
         task = asyncio.create_task(
             self._run_prompt(session, request_id, text),
             name=f"acp-prompt:{session.session_id[:8]}",
@@ -352,6 +389,12 @@ class ACPServer:
 
     async def _run_prompt(self, session: _AcpSession, request_id: Any, text: str) -> None:
         """Drive one turn; stream its deltas; answer the request at the end."""
+        # First statement on purpose: from the moment the turn begins, it
+        # owns its request's acknowledgement — a cancel that lands after
+        # this point is answered by the handlers below, and a cancel that
+        # lands *before* it (the task never ran) is answered by the cancel
+        # path instead. This line is the boundary between the two.
+        session.prompt_started = True
         message_id = uuid.uuid4().hex
 
         async def on_delta(delta: str) -> None:
@@ -399,6 +442,7 @@ class ACPServer:
         """Write one prompt request's reply, unless the connection is closing."""
         if self._closing:
             return  # the client hung up; writing to a dead pipe helps nobody
+        session.prompt_replied = True
         await self._send(response)
 
     # -- shared helpers -----------------------------------------------------------
@@ -432,7 +476,15 @@ class ACPServer:
         """Await every in-flight prompt turn (tests and shutdown)."""
         tasks = [t for t in self._prompt_tasks if not t.done()]
         for task in tasks:
-            await task
+            try:
+                await task
+            except asyncio.CancelledError:
+                # A turn cancelled before its first step never ran, so its
+                # body never caught the cancellation — awaiting it re-raises
+                # here. The request was answered by the cancel path (or the
+                # connection is closing and nothing will be written), and
+                # teardown must not turn a settled cancellation into a crash.
+                continue
 
     async def _shutdown(self) -> None:
         """EOF teardown: cancel turns, end sessions — once, best-effort."""
