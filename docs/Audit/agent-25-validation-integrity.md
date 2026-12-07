@@ -96,7 +96,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    `truncated_output`) → `parse` (203-287). Honest-pass invariant `ok` (82-93) requires
    pytest present ∧ collected ∧ exit 0 ∧ passed>0 — verified against the "missing pytest" and
    "no tests collected" traps.
-8. **Scenario J (bundle claims success)**: `verify_bundle` (verify.py:296-639): manifest door
+8. **Scenario J (bundle claims success)**: `verify_bundle` (verify.py:508-885): manifest door
    (313-374) → blob index vs signed sections/evidence rows (376-476) → chain re-walk
    (478-501) → signature over canonical signed header incl. blobs+notes+claims (503-564,
    signed header 524-537) → key door (566-591) → optional workspace door (593-595, 653-712) →

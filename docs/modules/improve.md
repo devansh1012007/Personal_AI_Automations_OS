@@ -50,7 +50,7 @@ Two lines the module holds at all costs:
 - **Self-modification inherits the evidence chain.** The commit stage has
   exactly one door — the attested bundle — carrying the mandate, the diff,
   the observed validation commands and the human approval, verifiable
-  offline by the existing C7.2 verify path (`attest/verify.py:296`).
+  offline by the existing C7.2 verify path (`attest/verify.py:508`).
 
 **The honesty line (ADR-0017):** prototypical few-shot classification ≠
 gradient meta-learning. This loop is not meta-learning at all — it is a
