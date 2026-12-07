@@ -24,21 +24,73 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUN=/tmp/paa-test-env
 mkdir -p "$RUN"
 
-# ---- Redis (redislite ships a real redis-server; we start one detached) ----
+# ---- Redis (redislite ships a real redis-server) --------------------
+# redislite tears the server it spawned down when the owning python exits
+# (its atexit shutdown), so the old shape here — a heredoc python that
+# constructed Redis() and returned — killed the server it had just
+# started before the ping loop ran, and "redis: up" was printed after 20
+# failed pings (audit WS-H12 #6). The fix: a keeper process owns the
+# client and parks in signal.pause(); the server lives as long as the
+# keeper, and `down` TERMs the keeper, whose handler shuts the server
+# down explicitly.
+redis_ping() {
+    # A real PING. With redis-cli when it is installed, a raw socket
+    # otherwise — the check must not silently pass because a tool is
+    # missing, and must not silently fail for the same reason.
+    if command -v redis-cli >/dev/null 2>&1; then
+        redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG
+    else
+        "$(command -v python)" -c 'import socket
+s = socket.create_connection(("127.0.0.1", 6379), 1.0)
+s.sendall(b"*1\r\n$4\r\nPING\r\n")
+raise SystemExit(0 if b"+PONG" in s.recv(64) else 1)' 2>/dev/null
+    fi
+}
+
 up_redis() {
-    if command -v redis-cli >/dev/null 2>&1 && redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
+    if redis_ping; then
         echo "redis: already up on 6379"; return
     fi
-    "$(dirname "$(command -v python)")"/python - <<'EOF'
+    cat >"$RUN/redis-keeper.py" <<'PY'
+"""Own the redislite server for as long as the shell needs it.
+
+redislite shuts the server down when the owning python exits (atexit),
+so a heredoc that constructs Redis() and returns kills the server it
+just started (audit WS-H12 #6). This process parks holding the client;
+SIGTERM shuts the server down explicitly so `down` is real cleanup, not
+an orphan.
+"""
+import os, signal, sys
 import redislite
-redislite.Redis(serverconfig={"port": "6379", "bind": "127.0.0.1",
-                              "save": "", "appendonly": "no"})
-EOF
+
+r = redislite.Redis(serverconfig={
+    "port": "6379", "bind": "127.0.0.1", "save": "", "appendonly": "no",
+})
+
+def _stop(signum, frame):
+    try:
+        r.shutdown()
+    finally:
+        sys.exit(0)
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+print("keeper: pid=%d owning the redislite server" % os.getpid(), flush=True)
+signal.pause()
+PY
+    PYBIN="$(command -v python)"; [ -x "$PYBIN" ] || PYBIN="$(command -v python3)"
+    nohup "$PYBIN" "$RUN/redis-keeper.py" >"$RUN/redis.log" 2>&1 &
+    echo $! >"$RUN/redis.pid"
     for _ in $(seq 20); do
-        redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG && break
+        redis_ping && break
         sleep 0.5
     done
-    echo "redis: up on 6379 (redislite)"
+    if redis_ping; then
+        echo "redis: up on 6379 (redislite, keeper $(cat "$RUN/redis.pid"))"
+    else
+        echo "redis: FAILED to come up on 6379 (log: $RUN/redis.log)" >&2
+        return 1
+    fi
 }
 
 # ---- PostgreSQL (pgserver's binaries; pg_trgm compiled from the PG source,
@@ -158,7 +210,7 @@ Run the suite with:
 EOF
     ;;
 status)
-    redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null || echo "redis: down"
+    redis_ping && echo "redis: up on 6379" || echo "redis: down"
     "$PGBIN/pg_isready" -h "$RUN/pg" 2>/dev/null || echo "postgres: down"
     curl -s -o /dev/null -w "seaweedfs(9000): %{http_code}\n" http://127.0.0.1:9000/ || echo "seaweedfs: down"
     curl -s -o /dev/null -w "garage(9020): %{http_code}\n" http://127.0.0.1:9020/ || echo "garage: down"
@@ -167,6 +219,8 @@ down)
     pkill -f "weed server" 2>/dev/null || true
     pkill -f "garage.*garage.toml" 2>/dev/null || true
     [ -x "$PGBIN/pg_ctl" ] && "$PGBIN/pg_ctl" -D "$RUN/pg" stop -m fast >/dev/null 2>&1 || true
+    # TERM the keeper; its handler shuts the redislite server it owns down.
+    [ -f "$RUN/redis.pid" ] && kill -TERM "$(cat "$RUN/redis.pid")" 2>/dev/null || true
     redis-cli -h 127.0.0.1 -p 6379 shutdown nosave 2>/dev/null || true
     echo "down"
     ;;
