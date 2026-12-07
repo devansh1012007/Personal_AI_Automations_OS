@@ -537,6 +537,179 @@ jobs:
       - name: check the README status block
         run: .venv/bin/python scripts/status.py --check
 
+  # ------------------------------------------------------------------
+  # The coverage floor (strict CI). The gate answers "do the tests
+  # pass"; this job answers the stricter question: "is enough of the
+  # product actually exercised to notice when it breaks?"
+  #
+  # The floor is measured, not aspirational: the full suite on main
+  # covers 86% of src/paa (35,967 statements, 4,914 missed). The floor
+  # is set at 84 — two points of headroom so an honest fluctuation does
+  # not turn the build red, while a real coverage regression (a module
+  # losing its tests, a suite silently skipping) does. When the number
+  # is raised, raise the floor with it; the comment here is the record.
+  # ------------------------------------------------------------------
+  coverage:
+    name: coverage (floor 84)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: set up python
+        uses: actions/setup-python@a26af69be8c1345ad39738e11d89c39c1e9d1572 # v6.1.0
+        with:
+          python-version: "3.12"
+
+      - name: create the virtualenv
+        run: |
+          set -eu
+          python -m venv .venv
+
+      # The dev extra carries the api/s3/attest/tui extras their suites
+      # import at collection time; without it the collected count lies.
+      - name: install the package (dev shape)
+        run: |
+          set -eu
+          retry() {
+            for attempt in 1 2 3 4 5; do
+              if "$@"; then return 0; fi;
+              echo "attempt $attempt failed: $* — retrying in $((attempt * 10))s" >&2;
+              sleep $((attempt * 10));
+            done;
+            return 1;
+          }
+          export PIP_RETRIES=10
+          retry .venv/bin/python -m pip install -e ".[dev]" pytest-cov
+
+      - name: measure coverage (full suite, floor 84)
+        run: |
+          .venv/bin/python -m pytest tests/ \
+            -o addopts="--strict-markers --strict-config" \
+            --cov=paa --cov-report=term-missing:skip-covered \
+            --cov-fail-under=84
+
+  # ------------------------------------------------------------------
+  # The dependency audit (strict CI). Every dependency in the developer
+  # install is audited against the PyPI vulnerability database. The
+  # audit runs on the FROZEN environment, not on the live tree, and the
+  # local editable package is excluded: `paa` is not on PyPI, so asking
+  # the database about it is not an audit, it is an error. A single
+  # known-vulnerable dependency fails the build — strict means no
+  # waivers for "probably fine".
+  # ------------------------------------------------------------------
+  audit:
+    name: dependency audit (pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: set up python
+        uses: actions/setup-python@a26af69be8c1345ad39738e11d89c39c1e9d1572 # v6.1.0
+        with:
+          python-version: "3.12"
+
+      - name: create the virtualenv
+        run: |
+          set -eu
+          python -m venv .venv
+
+      - name: install the package (dev shape) and the auditor
+        run: |
+          set -eu
+          retry() {
+            for attempt in 1 2 3 4 5; do
+              if "$@"; then return 0; fi;
+              echo "attempt $attempt failed: $* — retrying in $((attempt * 10))s" >&2;
+              sleep $((attempt * 10));
+            done;
+            return 1;
+          }
+          export PIP_RETRIES=10
+          retry .venv/bin/python -m pip install -e ".[dev]" pip-audit
+
+      - name: audit the frozen dependency set
+        run: |
+          set -eu
+          # Freeze excludes the editable install; the auditor sees a
+          # requirements file of exact pins, which is the developer
+          # environment the gate and coverage jobs actually ran in.
+          .venv/bin/pip freeze --exclude-editable > audit-requirements.txt
+          .venv/bin/pip-audit -r audit-requirements.txt
+
+  # ------------------------------------------------------------------
+  # The packaging gate (strict CI). The gate proves the source imports
+  # and the tests pass from a checkout; this job proves the artifact a
+  # user would actually install is intact: both distributions build,
+  # pass twine's strict checks, and the wheel carries the package —
+  # including the non-Python resources (the storage schema) that a
+  # broken wheel build silently drops.
+  # ------------------------------------------------------------------
+  packaging:
+    name: packaging (build + twine)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: set up python
+        uses: actions/setup-python@a26af69be8c1345ad39738e11d89c39c1e9d1572 # v6.1.0
+        with:
+          python-version: "3.12"
+
+      - name: create the virtualenv
+        run: |
+          set -eu
+          python -m venv .venv
+
+      - name: install the build tooling
+        run: |
+          set -eu
+          retry() {
+            for attempt in 1 2 3 4 5; do
+              if "$@"; then return 0; fi;
+              echo "attempt $attempt failed: $* — retrying in $((attempt * 10))s" >&2;
+              sleep $((attempt * 10));
+            done;
+            return 1;
+          }
+          export PIP_RETRIES=10
+          retry .venv/bin/python -m pip install build twine
+
+      - name: build the distributions
+        run: |
+          set -eu
+          .venv/bin/python -m build --sdist --wheel .
+
+      - name: twine check (strict)
+        run: |
+          .venv/bin/python -m twine check --strict dist/*
+
+      - name: the wheel carries the package and its resources
+        run: |
+          set -eu
+          .venv/bin/python - <<'PY'
+          import glob, zipfile
+          wheel = glob.glob("dist/*.whl")
+          assert len(wheel) == 1, f"expected exactly one wheel, got {wheel}"
+          names = zipfile.ZipFile(wheel[0]).namelist()
+          assert any(n.endswith("paa/__init__.py") for n in names), \
+              "the wheel does not carry the package"
+          assert any(n.endswith("schema_sqlite.sql") for n in names), \
+              "the wheel does not carry the storage schema"
+          print(f"wheel intact: {len(names)} entries, package and schema present")
+          PY
+
   embed-image:
     name: embed image separation
     runs-on: ubuntu-latest
