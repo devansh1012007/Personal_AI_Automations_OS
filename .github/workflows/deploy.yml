@@ -83,6 +83,11 @@ jobs:
 
       - name: configure pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+        with:
+          # Pages was not enabled on this repository when the workflow
+          # first ran; enablement turns it on here so a fresh checkout
+          # of the workflow works everywhere.
+          enablement: true
 
       - name: upload the site artifact
         uses: actions/upload-pages-artifact@0252fc4ba7626f0298f0cf00902a25c6afc77fa8 # v3.0.0
