@@ -151,7 +151,7 @@ from paa.mcp.protocol import (
     result_response,
     wire_code_for,
 )
-from paa.memory.creator import MemoryCreator
+from paa.memory.creator import MemoryCreator, SignalEnvelope
 from paa.memory.facts import Entity, Fact, FactRepository
 from paa.models.base import redact
 from paa.pipelines.base import (
@@ -932,9 +932,16 @@ class MCPServer:
         }
         if self._signals is None:
             # Degrade-never-raise, the facade's own shape: no cold lake means
-            # no persisted signal, but the semantic path still runs on the
-            # bare payload envelope.
-            result = await self._creator.process_signal(payload)
+            # no persisted signal, but the semantic path still runs — on an
+            # unpersisted envelope, because process_signal reads a mapping as
+            # a cold-lake row and a bare payload has no "id" to read.
+            result = await self._creator.process_signal(SignalEnvelope(
+                id=uuid.uuid4().hex,
+                channel=CHAT_CHANNEL,
+                payload=payload,
+                raw=canonical_json(payload),
+                persisted=False,
+            ))
             signal_id: str | None = None
         else:
             signal = await self._signals.record(
