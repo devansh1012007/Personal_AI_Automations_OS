@@ -31,6 +31,7 @@ import contextlib
 import re
 import shutil
 import time
+import uuid
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -56,6 +57,12 @@ log = structlog.get_logger(__name__)
 _HEALTHCHECK_TIMEOUT_SECONDS = 15.0
 _DRAIN_TIMEOUT_SECONDS = 5.0
 
+#: How long the timeout path waits for the distro-side kill command to
+#: answer. The kill is issued through a fresh ``wsl.exe`` invocation, and it
+#: must not stall the timeout it exists to enforce — the client kill and the
+#: drain follow it regardless.
+_DISTRO_KILL_TIMEOUT_SECONDS = 5.0
+
 #: Shell metacharacters that must never reach the ``bash -lc`` string we build.
 #: The command itself is quoted, but a workspace path containing a quote would
 #: otherwise break out of the quoting — so paths are validated, not trusted.
@@ -68,6 +75,13 @@ _UNSAFE_PATH_CHARS = re.compile(r"""['"$`\\\n\r]""")
 #: adding them when it cannot read the answer — the capability verification
 #: decides what actually runs.
 _UNSHARE_USER_FLAGS: tuple[str, ...] = ("--user", "--map-root-user")
+
+#: Prefix of the per-run file, inside the workspace, in which the
+#: distro-side supervisor records its process-group id — see
+#: :meth:`WslSandbox._kill_distro_tree` for why the timeout needs it. The
+#: workspace is the one directory both sides of the Windows/WSL boundary can
+#: see, so the distro writes and the host reads the same file.
+_PGID_FILE_PREFIX = ".paa-wsl-pgid-"
 
 
 def to_wsl_path(windows_path: Path | str) -> str:
@@ -324,6 +338,67 @@ class WslSandbox(Sandbox):
             return None
         return extra if proc.returncode == 0 else None
 
+    async def _kill_distro_tree(self, pgid_file: Path) -> None:
+        """Kill the distro-side process group recorded in ``pgid_file``.
+
+        ``proc.kill()`` on the run's child reaches only the Windows
+        ``wsl.exe`` client; the Linux workload it relayed keeps running —
+        with the workspace open — while the result would claim it was
+        killed. The run's distro-side supervisor (see ``run``) records its
+        own pgid in the workspace, and this reads it back and kills the
+        whole group through a fresh ``wsl.exe`` invocation, *before* the
+        caller kills the client.
+
+        Every failure is a warning, never a raise: this runs inside the
+        timeout path, whose job is to end the run, and a kill that could not
+        be targeted degrades to the client-only kill rather than to an
+        exception. The recorded pgid is digits-only by validation — a
+        workload that overwrote the file with another pid gains nothing it
+        did not already have, since it runs as the same distro user and
+        could have issued the same kill itself.
+        """
+        try:
+            raw = pgid_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            log.warning(
+                "sandbox.wsl.timeout_no_pgid",
+                pid_file=str(pgid_file),
+                detail=(
+                    "the distro-side process group could not be identified, so "
+                    "only the wsl.exe client can be killed"
+                ),
+            )
+            return
+        if not raw.isdigit():
+            log.warning(
+                "sandbox.wsl.timeout_bad_pgid", pid_file=str(pgid_file), value=raw[:64]
+            )
+            return
+        pgid = int(raw)
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                "wsl.exe",
+                "-d",
+                self._distro,
+                "--",
+                "sh",
+                "-c",
+                # No ``--`` separator: dash (Ubuntu's /bin/sh) rejects it
+                # ("Illegal number: -") while accepting the negative pgid
+                # directly, and the pgid is digits-only by validation anyway.
+                f"kill -KILL -{pgid}",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(killer.wait(), timeout=_DISTRO_KILL_TIMEOUT_SECONDS)
+        except (OSError, TimeoutError) as exc:
+            log.warning("sandbox.wsl.distro_kill_failed", pgid=pgid, reason=str(exc))
+            return
+        if killer.returncode != 0:
+            log.warning(
+                "sandbox.wsl.distro_kill_failed", pgid=pgid, returncode=killer.returncode
+            )
+
     def _build_inner_command(
         self,
         spec: SandboxSpec,
@@ -467,6 +542,27 @@ class WslSandbox(Sandbox):
         wrapped = f"env -i PATH=/usr/local/bin:/usr/bin:/bin HOME={_shell_quote(wsl_workspace)} "
         wrapped += f"{env_assignments} {inner}" if env_assignments else inner
 
+        # The distro-side tree is made killable from the host: the supervisor
+        # shell is a session leader of its own (``setsid``, probed like any
+        # other tool) and records its pgid — its pid — in the workspace, the
+        # one directory both sides of the boundary can see. ``proc.kill()``
+        # reaches only the Windows ``wsl.exe`` client; on timeout the recorded
+        # group is what the host can actually kill (see
+        # :meth:`_kill_distro_tree`). The recorder runs *before* the env
+        # chain so ``$$`` is the setsid'd shell itself, and every process the
+        # chain spawns — env, unshare, the workload, its descendants —
+        # inherits that group. Without setsid the group cannot be identified
+        # precisely, so no file is recorded and the timeout honestly
+        # degrades to the client-only kill (with a warning) rather than
+        # guessing at a group it might share with unrelated distro processes.
+        have_setsid = await self._has_tool("setsid")
+        pgid_name = f"{_PGID_FILE_PREFIX}{uuid.uuid4().hex[:12]}"
+        pgid_file = workspace / pgid_name
+        if have_setsid:
+            recorder_path = _shell_quote(f"{wsl_workspace}/{pgid_name}")
+            wrapped = f"printf %s $$ >{recorder_path}; {wrapped}"
+        launch: list[str] = ["setsid", "sh", "-c", wrapped] if have_setsid else ["sh", "-c", wrapped]
+
         started = time.perf_counter()
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -474,9 +570,7 @@ class WslSandbox(Sandbox):
                 "-d",
                 self._distro,
                 "--",
-                "sh",
-                "-c",
-                wrapped,
+                *launch,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 stdin=asyncio.subprocess.DEVNULL,
@@ -501,6 +595,13 @@ class WslSandbox(Sandbox):
             timed_out = True
             killed_reason = "timeout"
             stdout_raw, stderr_raw = b"", b""
+            # The distro-side tree dies FIRST: proc.kill() below reaches only
+            # the Windows wsl.exe client, and the Linux workload would keep
+            # running — with the workspace open — while the result claimed it
+            # was killed. Killing the recorded group also closes the client's
+            # pipes from the far end, so the drain that follows is not held
+            # hostage by a survivor.
+            await self._kill_distro_tree(pgid_file)
             with contextlib.suppress(ProcessLookupError, OSError):
                 proc.kill()
             with contextlib.suppress(TimeoutError):
@@ -508,6 +609,11 @@ class WslSandbox(Sandbox):
             log.warning(
                 "sandbox.wsl.timeout", distro=self._distro, timeout=spec.timeout_seconds
             )
+
+        # The pgid file served its purpose — the run is over, killed or not —
+        # and must not linger in the workspace the next run inherits.
+        with contextlib.suppress(OSError):
+            pgid_file.unlink(missing_ok=True)
 
         truncated = len(stdout_raw) > cap or len(stderr_raw) > cap
         duration_ms = (time.perf_counter() - started) * 1000.0

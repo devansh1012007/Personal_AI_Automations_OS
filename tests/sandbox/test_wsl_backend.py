@@ -15,7 +15,9 @@ on any host:
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -195,6 +197,11 @@ class _FakeWslRunner:
         self.unshare_works: bool = True
         self.distro_kill_returncode: int = 0
         self.run_process: _FakeWslProcess | None = None
+        #: Hook called with the wrapped command when the run spawns — the
+        #: seam where the real distro-side supervisor writes its pgid file.
+        #: A test plays that part by parsing the recorder redirect out of
+        #: the command and writing the file it names.
+        self.on_run_spawn: Callable[[str], None] | None = None
 
     # -- scripted answers ---------------------------------------------------
 
@@ -235,6 +242,8 @@ class _FakeWslRunner:
         # ("sh", "-c", wrapped).
         if tail[0] == "setsid" or tail[:2] == ("sh", "-c"):
             self.run_calls.append(argv)
+            if self.on_run_spawn is not None:
+                self.on_run_spawn(tail[-1])
             if self.run_process is not None:
                 return self.run_process
             return self._new_process(stdout=b"ok\n")
@@ -392,3 +401,70 @@ class TestTheUnshareCapabilityProbe:
         assert len(uid_probes) == 1
         assert len(verifications) == 1
         assert len(tool_probes) == 1
+
+
+# ---------------------------------------------------------------------------
+# The timeout — the distro-side tree dies before the wsl.exe client
+# ---------------------------------------------------------------------------
+
+
+class TestTheTimeoutKillsTheDistroSide:
+    async def test_the_distro_side_tree_dies_before_the_wsl_exe_client(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        """A timeout must kill the Linux workload, not just its Windows relay.
+
+        ``proc.kill()`` reaches only the ``wsl.exe`` client; the distro-side
+        process it launched keeps running — with the workspace open — while
+        the result claims it was killed. The run therefore makes the
+        distro-side supervisor a session leader of its own (``setsid``),
+        has it record its pgid in the workspace (a directory both sides of
+        the boundary can see), and on timeout kills that group through a
+        fresh ``wsl.exe`` invocation *before* killing the client.
+        """
+        pgid = 31337
+        # The workload outlives its budget: the run's communicate() hangs
+        # until the (real) wait_for fires the timeout.
+        fake_wsl.run_process = _FakeWslProcess(
+            pid=4242, communicate_hangs=True, events=fake_wsl.events
+        )
+
+        def play_the_distro_side_supervisor(wrapped: str) -> None:
+            """Do what the setsid'd supervisor does: record the pgid.
+
+            The fake cannot execute shell, so the test plays the one part of
+            the distro the ordering depends on: parse the recorder redirect
+            out of the wrapped command and write the pgid file it names.
+            """
+            match = re.search(r"printf %s \$\$ >'([^']+)'", wrapped)
+            assert match is not None, (
+                "the run does not record a distro-side pgid: " f"{wrapped!r}"
+            )
+            name = match.group(1).rsplit("/", 1)[-1]
+            (tmp_path / name).write_text(f"{pgid}\n", encoding="utf-8")
+
+        fake_wsl.on_run_spawn = play_the_distro_side_supervisor
+
+        result = await _ready_backend().run(
+            SandboxSpec(
+                command=("python", "-c", "import time; time.sleep(120)"),
+                workspace_path=tmp_path,
+                memory_mb=256,
+                timeout_seconds=0.5,
+            )
+        )
+
+        # The run reports the timeout it enforced...
+        assert result.timed_out is True
+        assert result.killed_reason == "timeout"
+        # ...and the client was launched through a setsid'd supervisor...
+        assert fake_wsl.run_calls[-1][4] == "setsid"
+        # ...whose distro-side group was killed *before* the client was:
+        # one timeline, two events, in exactly that order. (The kill spells
+        # the pgid the way dash accepts: ``kill -KILL -<pgid>``, no ``--``.)
+        assert fake_wsl.events == [
+            f"distro_kill:kill -KILL -{pgid}",
+            "client_kill",
+        ]
+        # The pgid file does not linger in the workspace after the run.
+        assert not list(tmp_path.glob(".paa-wsl-pgid-*"))
