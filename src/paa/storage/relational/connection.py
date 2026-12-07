@@ -80,6 +80,16 @@ class Cursor(Protocol):
         """Up to ``size`` remaining rows."""
         ...
 
+    async def close(self) -> None:
+        """Release the driver's resources for this cursor.
+
+        Declared because the translating wrapper's own ``close`` needs
+        it — the protocol is what a repository may ask of a cursor, and
+        closing one is half of that (the context-manager form is the
+        other half).
+        """
+        ...
+
 
 class Result:
     """A cursor that is both awaitable and an async context manager.

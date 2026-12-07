@@ -272,7 +272,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-17-07 | Low | consistency / security (defense-in-depth | cli/observe.py vs cli/record.py | src/paa/cli/observe.py:41-60 + 174–186 (`_RESERVED_CHILD_ENV` refuses PATH/LD_PR | confirmed | not individually verified | OPEN |
 | F-17-08 | Low | consistency | cli (cross-command) | refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192– | confirmed | not individually verified | OPEN |
 | F-17-09 | Low | ux | cli/main.py | src/paa/cli/main.py:149 (`mod = ComplexityModality(modality.upper()) if modality else None`) | confirmed | not individually verified | OPEN |
-| F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:815-818 | confirmed | not individually verified | OPEN |
+| F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:818-821 | confirmed | not individually verified | OPEN |
 | F-17-12 | Low | correctness | cli/main.py + ledger/store.py | src/paa/cli/main.py:461-466 (`events_since(..., limit=100_000)`, ascending defau | likely | not individually verified | OPEN |
 | F-17-13 | Low | correctness / reliability | acp/server.py | src/paa/acp/server.py:357-394 (`on_delta` runs inside the turn's try; a `BrokenP | likely | not individually verified | OPEN |
 | F-17-15 | Low | security / ux | cli/main.py + api | src/paa/cli/main.py:603-606 (serving banner, no warning), config.py:917-932 (esc | confirmed | not individually verified | OPEN |
