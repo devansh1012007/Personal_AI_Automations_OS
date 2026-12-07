@@ -16,6 +16,11 @@ Every iteration:
 4. render inline panels for ``status`` / ``ledger`` / ``doctor`` / ``help``
 5. sleep a beat before repeating
 
+A quiet operator is not an exit: the read window bounds how long each *wait*
+for a command line lasts, never the read itself — while the operator is idle
+the dashboard keeps refreshing, and only EOF (Ctrl-D) or ``quit`` ends the
+loop.
+
 Side effects produce transcript lines (``text = await _execute(...)``); display
 results are :class:`rich.console.Group` panels returned from a helper. Both get
 printed between dashboard redraws, so the operator always sees fresh state when
@@ -56,6 +61,14 @@ log = structlog.get_logger(__name__)
 REFRESH_SECONDS = 2.0
 INLINE_PAUSE_SECONDS = 0.25
 
+# How many refresh beats one wait for a command line spans before the
+# dashboard redraws (see :func:`run_tui`). The window bounds the *wait*,
+# never the read: a read that outlives it stays in flight, so an idle
+# operator gets a refreshed dashboard instead of an exit, and the line they
+# eventually type reaches the one live read instead of being swallowed by
+# an abandoned one.
+_READ_WINDOW_TICKS = 10
+
 # PLAN:integration-fix:P006 — bound on how many open lineages a panel scans
 # per build. The dashboard rebuilds every 2s tick; an unbounded per-row scan
 # would grow without limit as open tasks grow. The counts panel is a single
@@ -67,7 +80,11 @@ _PANEL_SCAN_LIMIT = 50
 async def _gather_rows(rt: Any) -> list[CorrelationRow]:
     rows: list[CorrelationRow] = []
     try:
-        for cid in await rt.ledger.open_correlations():
+        for head in await rt.ledger.open_correlations():
+            # The real LedgerStore returns CorrelationHead rows; the store's
+            # reads below are keyed by the correlation id the head carries,
+            # so hand them the id, never the head object itself.
+            cid = _correlation_id_of(head)
             try:
                 proj = await project_lineage(rt.ledger, cid)
             except Exception as exc:  # pragma: cover - surface in .errors
@@ -382,19 +399,21 @@ async def build_panel_fields(settings: Any, rt: Any) -> dict[str, Any]:
 
 
 async def _read_line(stdin: Any, muted: str) -> str | None:
-    """Read one line from stdin; return None on EOF (Ctrl-D).
+    """Read one line from stdin; return None on EOF (Ctrl-D) and on nothing else.
 
     ``stdin`` is either a callable returning one line (tests inject a reader;
     production uses :func:`input`) or ``None`` to read from the real terminal.
     The blocking read runs on a worker thread so the asyncio loop is not held.
+
+    This function never times out — a read, once started, stays in flight
+    until it yields a line or EOF. Distinguishing the two is the caller's
+    job: :func:`run_tui` bounds how long it *waits* (an expired window is an
+    idle operator, not an exit) while the pending read survives via
+    :func:`asyncio.shield`, so no second read is ever started beside a
+    blocked one.
     """
     if callable(stdin):
-        try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(stdin), timeout=REFRESH_SECONDS * 10
-            )
-        except TimeoutError:
-            return None
+        return await asyncio.to_thread(stdin)
     loop = asyncio.get_running_loop()
 
     def _real_read() -> str | None:
@@ -403,13 +422,7 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
         except EOFError:
             return None
 
-    try:
-        line = await asyncio.wait_for(
-            loop.run_in_executor(None, _real_read), timeout=REFRESH_SECONDS * 10
-        )
-    except TimeoutError:
-        return None
-    return line if line is not None else None
+    return await loop.run_in_executor(None, _real_read)
 
 
 async def _execute(
@@ -558,6 +571,11 @@ async def run_tui(
         rt = await Runtime.build(run_recovery=False)
     active = theme if theme is not None else DEFAULT_THEME
     console = Console()
+    # One command read in flight at a time. The window bounds each await of
+    # the read, never the read itself (``asyncio.shield`` keeps it alive
+    # across timeouts), so an input timeout means "redraw and keep waiting"
+    # while only a real EOF (``None``) or ``quit`` exits the loop.
+    read_task: asyncio.Task[str | None] | None = None
     try:
         transcript: list[str] = []
         while True:
@@ -579,7 +597,20 @@ async def run_tui(
             )
             console.print(render_dashboard(snapshot, active))
 
-            raw = await _read_line(stdin, active.colour("dashboard.muted"))
+            if read_task is None:
+                read_task = asyncio.create_task(
+                    _read_line(stdin, active.colour("dashboard.muted"))
+                )
+            try:
+                raw = await asyncio.wait_for(
+                    asyncio.shield(read_task),
+                    timeout=REFRESH_SECONDS * _READ_WINDOW_TICKS,
+                )
+            except TimeoutError:
+                # Input timeout, not EOF: the operator is merely quiet. The
+                # pending read stays in flight; redraw and keep waiting.
+                continue
+            read_task = None
             if raw is None:
                 break
 
@@ -603,6 +634,8 @@ async def run_tui(
 
             await asyncio.sleep(INLINE_PAUSE_SECONDS)
     finally:
+        if read_task is not None and not read_task.done():
+            read_task.cancel()
         await rt.close()
 
 
