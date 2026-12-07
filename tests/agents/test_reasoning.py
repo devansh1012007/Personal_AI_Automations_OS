@@ -9,12 +9,14 @@ verdict must be un-overridable by the model.
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from paa.agents.base import AgentContext, AgentMessage, MessageType
 from paa.agents.reasoning import CriticReviewer, StrategicPlanner, TaskRouter, WorkerCell
 from paa.core.types import ComplexityModality, Permission, PermissionMode
+from paa.sandbox.dryrun_backend import DryRunSandbox
 
 
 def _ctx(modality: ComplexityModality = ComplexityModality.COMPLEX) -> AgentContext:
@@ -282,3 +284,160 @@ class TestWorkerPermissions:
         )
         assert result.ok
         assert result.value["dry_run"] is True
+
+
+class TestWorkerSandboxWorkspace:
+    """The jail a step runs in is a workspace — never the process CWD.
+
+    The worker used to default its ``SandboxSpec.workspace_path`` to ``"."``,
+    which resolves to whatever directory the server process happened to
+    start in. That is not a workspace anybody authorised: it can be the
+    repository, ``$HOME`` or ``/``, and a mutating step wrote there while
+    the policy gate believed the work was contained.
+    """
+
+    @staticmethod
+    def _step() -> dict[str, Any]:
+        return {"action": "run", "command": ["python3", "-c", "pass"]}
+
+    async def test_a_step_runs_with_the_threaded_workspace_as_its_cwd(
+        self, tmp_path: Path
+    ) -> None:
+        """The finding's contract, end to end: the workspace is the cwd.
+
+        A real subprocess backend, a real child, and a step that prints its
+        own working directory — so the assertion is about where the step
+        *ran*, not about the spec the worker built on the way there.
+        """
+        from paa.sandbox.subprocess_backend import SubprocessSandbox
+
+        worker = WorkerCell(sandbox=SubprocessSandbox(), workspace=str(tmp_path))
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {
+                    "step": {
+                        "action": "where am i",
+                        "command": ["python3", "-c", "import os; print(os.getcwd())"],
+                    },
+                    "index": 0,
+                },
+            ),
+            _ctx(),
+        )
+
+        assert result.ok, result
+        assert Path(result.value["stdout"].strip()).resolve() == tmp_path.resolve()
+
+    async def test_without_any_workspace_the_jail_is_not_the_process_cwd(self) -> None:
+        """A task that declares nothing gets an empty jail, not the CWD.
+
+        Refusing outright would take down every runtime whose composition
+        root has not yet been taught to thread a workspace, so the
+        fail-closed posture is the *smallest* jail available: a fresh
+        scratch directory with nothing in it to read and nowhere in it that
+        matters to write. The one thing it must never be is ``.``.
+        """
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+
+        result = await worker.run(
+            _msg(MessageType.EXECUTION_REQUEST, {"step": self._step(), "index": 0}), _ctx()
+        )
+
+        assert result.ok, result
+        jail = Path(dry.last_invocation["workspace_path"])
+        assert jail.is_dir()
+        assert jail.resolve() != Path.cwd().resolve(), (
+            "a workspace-less step was jailed in the server process's CWD"
+        )
+
+    async def test_the_scratch_jail_is_per_task_and_shared_by_that_task_s_steps(self) -> None:
+        """One task's steps see one jail; the next task gets its own.
+
+        Steps of a plan can legitimately build on each other's files, so the
+        fallback must not hand every step a fresh directory — but tasks must
+        not see each other's scratch either.
+        """
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+        first, second = _ctx(), _ctx()
+
+        for ctx in (first, first, second):
+            result = await worker.run(
+                _msg(MessageType.EXECUTION_REQUEST, {"step": self._step(), "index": 0}), ctx
+            )
+            assert result.ok, result
+
+        jails = [Path(invocation["workspace_path"]) for invocation in dry.invocations]
+        assert jails[0] == jails[1], "steps of one task must share that task's jail"
+        assert jails[0] != jails[2], "two tasks must not share a scratch jail"
+
+
+class TestWorkerWorkspaceMetadataKey:
+    """The metadata key is a contract between two modules, so it has one name.
+
+    A producer (an orchestrator's run context, a pipeline facade) sets
+    ``AgentContext.metadata[WORKSPACE_METADATA_KEY]``; the worker reads it.
+    Written as two independent string literals — one per side — the key is
+    free to drift the day one side is renamed, and the jail silently falls
+    back to scratch while both sides still look correct in a diff. The
+    constant is the single source of truth; this test imports it and drives
+    the worker through it, so the worker is pinned to reading *exactly* the
+    key the constant names, no private spelling of its own.
+    """
+
+    async def test_the_workspace_under_the_documented_key_reaches_the_sandbox(
+        self, tmp_path: Path
+    ) -> None:
+        from paa.agents.reasoning import WORKSPACE_METADATA_KEY
+
+        assert WORKSPACE_METADATA_KEY == "workspace_path"
+
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+        ctx = AgentContext(
+            correlation_id=uuid.uuid4(),
+            modality=ComplexityModality.COMPLEX,
+            permission_mode=PermissionMode.AUTO,
+            metadata={WORKSPACE_METADATA_KEY: str(tmp_path)},
+        )
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {"step": {"action": "run", "command": ["python3", "-c", "pass"]}, "index": 0},
+            ),
+            ctx,
+        )
+
+        assert result.ok, result
+        assert dry.last_invocation["workspace_path"] == str(tmp_path)
+
+    async def test_the_declared_workspace_wins_over_the_constructor_default(
+        self, tmp_path: Path
+    ) -> None:
+        """The task's own declaration is more specific than the root's default."""
+        from paa.agents.reasoning import WORKSPACE_METADATA_KEY
+
+        dry = DryRunSandbox()
+        default = tmp_path / "default"
+        default.mkdir()
+        worker = WorkerCell(sandbox=dry, workspace=str(default))
+        ctx = AgentContext(
+            correlation_id=uuid.uuid4(),
+            modality=ComplexityModality.COMPLEX,
+            permission_mode=PermissionMode.AUTO,
+            metadata={WORKSPACE_METADATA_KEY: str(tmp_path)},
+        )
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {"step": {"action": "run", "command": ["python3", "-c", "pass"]}, "index": 0},
+            ),
+            ctx,
+        )
+
+        assert result.ok, result
+        assert dry.last_invocation["workspace_path"] == str(tmp_path)

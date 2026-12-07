@@ -13,12 +13,13 @@ so routing can be asserted without spending a real model token.
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from paa.agents.base import AgentContext, MessageType
+from paa.agents.base import AgentContext, AgentMessage, MessageType
 from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
 from paa.coder.agent import MUTATING_RUNTIME_TOOLS
 from paa.coder.permissions import DEFAULT_MUTATING_TOOLS
@@ -433,3 +434,52 @@ async def test_coding_never_delegates_out(
     coding = orch.get("coding")
     assert coding is not None
     assert coding.can_delegate is False
+
+
+class TestRoutingContext:
+    """The specialist's model call must carry the delegation's routing context.
+
+    The escalation router decides *whether this call may leave the machine*
+    from the modality and the permission mode, and attributes the crossing
+    to the lineage from the correlation id. A specialist that drops them
+    escalates under the adapter's permissive default mode and records any
+    crossing against a synthetic correlation id — the escalation policy is
+    bypassed and the audit trail cannot say which task's work left.
+
+    The planner, critic and router all forward this context
+    (``reasoning.py``); the specialist answers to the same rule, and the
+    scripted model records every call, so the captured request is asserted
+    directly.
+    """
+
+    async def test_the_model_call_carries_modality_mode_lineage_and_reason(
+        self,
+    ) -> None:
+        from paa.agents.specialists.coding import CodingSpecialist
+
+        model = _ScriptedTurnModel()
+        specialist = CodingSpecialist(model=model)
+        cid = uuid.uuid4()
+        ctx = AgentContext(
+            correlation_id=cid,
+            modality=ComplexityModality.COMPLEX,
+            permission_mode=PermissionMode.SUPERVISED,
+        )
+        message = AgentMessage(
+            task_id=uuid.uuid4(),
+            correlation_id=cid,
+            sender="orchestrator",
+            recipient="coding",
+            intent=MessageType.DELEGATION,
+            payload={"goal": "fix the flaky login test"},
+        )
+
+        result = await specialist.run(message, ctx)
+
+        assert result.ok, result
+        assert len(model.calls) == 1
+        kwargs = model.calls[0]["kwargs"]
+        assert kwargs["modality"] is ComplexityModality.COMPLEX
+        assert kwargs["permission_mode"] is PermissionMode.SUPERVISED
+        assert kwargs["correlation_id"] == cid
+        assert kwargs["reason"] == "coding delegation"

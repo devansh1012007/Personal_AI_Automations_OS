@@ -88,6 +88,24 @@ _NET_PATTERNS = re.compile(
     r"\b(requests\.|urllib|httpx\.|socket\.|curl\s|wget\s|aiohttp)", re.IGNORECASE
 )
 
+#: Path-shaped candidates the traversal scan reads from a rendered plan.
+#:
+#: The renderer space-joins argv lists (see ``PolicyRiskAgent._render``), so
+#: by the time text reaches this check a command's arguments are bare
+#: whitespace-delimited tokens — a quoted string and a bare token are the
+#: same argument in two spellings, and a scan that reads only the quoted
+#: spelling is blind to the very shape the renderer itself produces. A
+#: single backslash separates path components as surely as a slash
+#: (``C:\work\..\..\secrets`` climbs out of a workspace exactly as
+#: ``../../secrets`` does), which is also how the forbidden roots above are
+#: spelled. Both spellings of both separators are normalised into one
+#: candidate shape here, so the traversal verdict never depends on how the
+#: planner happened to spell an argument.
+_TRAVERSAL_CANDIDATES = re.compile(
+    r"[\"']([^\"']*[\\/][^\"']*)[\"']"  # a quoted argument, either quote style
+    r"|(\S*[\\/]\S*)"  # a bare token, as an argv list renders
+)
+
 
 def _flatten(value: Any) -> str:
     """Render any plan value as searchable text, argv lists included.
@@ -246,13 +264,21 @@ class PolicyRiskAgent(Agent):
         return None
 
     def _check_paths(self, blob: str) -> PolicyVerdict | None:
-        """Refuse writes to system roots and traversal out of the workspace."""
+        """Refuse writes to system roots and traversal out of the workspace.
+
+        The traversal half reads every path-shaped argument the rendered
+        plan carries, in either spelling the renderer emits: quoted or bare,
+        slash- or backslash-separated (see :data:`_TRAVERSAL_CANDIDATES`,
+        which is where those shapes are normalised). A candidate that climbs
+        (``..``) is refused wherever it sits.
+        """
         for root in _FORBIDDEN_WRITE_ROOTS:
             if root.lower() in blob.lower():
                 return PolicyVerdict.blocked(f"write to protected system path: {root}")
 
         if self._workspace_root is not None:
-            for candidate in re.findall(r"[\"']([^\"']*(?:/|\\\\)[^\"']*)[\"']", blob):
+            for match in _TRAVERSAL_CANDIDATES.finditer(blob):
+                candidate = match.group(1) or match.group(2)
                 if ".." in candidate:
                     return PolicyVerdict.blocked(f"path traversal in argument: {candidate!r}")
         return None

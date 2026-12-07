@@ -658,3 +658,50 @@ class TestTouchOnRecall:
         assert sorted(calls[0]) == sorted(ids)
         for fact_id in ids:
             assert (await _use_row(db, fact_id))["use_count"] == 1
+
+
+class TestTheGraphTierTraversesEntities:
+    """The planner's graph tier must start from *entity* ids, not fact ids.
+
+    A hot element's ``id`` is the fact's id, because deduplication and
+    ``touch_recalled`` need it. Graph nodes live in a different id namespace
+    entirely — ``hot_serving_entity_index.id`` — so a planner that feeds
+    hot-fact ids to the traversal asks the graph to start from nodes that do
+    not exist. Both backends answer that question the same way: no paths,
+    silently. The graph tier then contributes nothing to any planner packet,
+    no matter how many edges the store holds.
+
+    The contract test here is the one the audit asked for: seed an edge
+    anchored at a hot fact's *entity* and assert graph-derived elements
+    appear in the planner packet. Under the id-namespace bug it fails
+    immediately — the edge exists, the fact is hot, and the packet still
+    carries no graph element.
+    """
+
+    async def test_an_edge_at_a_hot_fact_s_entity_reaches_the_planner_packet(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        from paa.storage.graph.base import GraphEdge
+        from paa.storage.graph.sqlite_backend import SqliteGraphStore
+
+        graph = SqliteGraphStore(db)
+        widget = await repo.upsert_entity("concept", "Widget")
+        gadget = await repo.upsert_entity("concept", "Gadget")
+        await _seed(repo, widget, "is", "widget calibration data")
+        await graph.upsert_edge(
+            GraphEdge(from_entity_id=widget, to_entity_id=gadget, rel_type="DEPENDS_ON")
+        )
+
+        builder = PlannerContextBuilder(db=db, graph_store=graph)
+
+        result = await builder.handle(_planner_msg("widget calibration data"), _worker_ctx())
+
+        assert result.ok, result
+        packet = result.value or {}
+        graph_elements = [
+            element for element in packet.get("elements", []) if element["id"].startswith("graph:")
+        ]
+        assert graph_elements, (
+            "the graph tier contributed nothing: an edge anchored at a hot "
+            "fact's entity produced no planner-packet element"
+        )

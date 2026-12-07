@@ -673,6 +673,89 @@ class TestPathGuards:
         assert "traversal" in verdict["reason"], verdict
 
 
+class TestTheTraversalScanSeesEveryRenderedShape:
+    """The traversal check must read the shapes the renderer itself emits.
+
+    ``_render`` space-joins argv lists on purpose — so a command arrives as
+    *unquoted* tokens (``cp x ../../secrets.txt``), and the scanner "must see
+    the same thing whether a command comes as a string or a list" (the
+    renderer's own docstring). The traversal scan used to read only quoted
+    substrings, so the one shape the renderer deliberately produces was the
+    one shape the gate could not see: an argv-list plan climbed out of the
+    workspace unchallenged while its quoted spelling was refused.
+
+    The second blind spot was the backslash count. The forbidden roots are
+    spelled with a **single** backslash (``C:\\Windows``), but the traversal
+    pattern required two — so ``C:\\work\\..\\..\\secrets`` passed a gate
+    that would have refused ``../../secrets`` for saying the same thing.
+    """
+
+    @staticmethod
+    def _gated() -> PolicyRiskAgent:
+        return PolicyRiskAgent(
+            settings=PolicySettings(), workspace_root=Path("/workspace/project")
+        )
+
+    async def test_an_unquoted_argv_token_is_scanned(self) -> None:
+        """The argv-list shape: the renderer's own normalisation of a command."""
+        agent = self._gated()
+        steps = [{"action": "write", "command": ["cp", "x", "../../other-project/secrets.txt"]}]
+
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "traversal" in verdict["reason"], verdict
+
+    async def test_an_unquoted_string_command_is_scanned(self) -> None:
+        agent = self._gated()
+        steps = [{"action": "write", "command": "cp x ../secrets.txt"}]
+
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "traversal" in verdict["reason"], verdict
+
+    async def test_a_single_backslash_path_is_scanned(self) -> None:
+        """One backslash separates path components as surely as a slash.
+
+        The quoted spelling is the shape the old pattern claimed to cover;
+        it never matched, because the pattern demanded two backslashes.
+        """
+        agent = self._gated()
+        steps = [
+            {"action": "copy", "command": "copy 'x' 'C:\\work\\..\\..\\Windows\\secrets.txt'"}
+        ]
+
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "traversal" in verdict["reason"], verdict
+
+    async def test_a_single_backslash_argv_token_is_scanned(self) -> None:
+        """Both blind spots at once: unquoted *and* single-backslash."""
+        agent = self._gated()
+        steps = [{"action": "copy", "command": ["copy", "C:\\work\\..\\..\\secrets.txt"]}]
+
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "traversal" in verdict["reason"], verdict
+
+    async def test_a_benign_path_with_separator_but_no_climb_still_passes(self) -> None:
+        """A separator alone is not a traversal; the climb (``..``) is.
+
+        The widened scan must not turn every slash-bearing argument into a
+        refusal — the ordinary shape of a plan step is a relative path, and
+        a gate that refused those would be refused for the wrong reason.
+        """
+        agent = self._gated()
+        steps = [{"action": "write", "command": ["cp", "x", "reports/q3.md"]}]
+
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_APPROVED", verdict
+
+
 class TestAntiGoals:
     async def test_keyword_anti_goal_match_blocks(self) -> None:
         """Without a vector store the gate degrades to phrase matching — still

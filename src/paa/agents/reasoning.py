@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
+from pathlib import Path
 from typing import Any, Protocol
 
 import structlog
@@ -18,9 +20,27 @@ import structlog
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult
 from paa.core.types import AgentRole, ComplexityModality
 
-__all__ = ["CriticReviewer", "ModelLike", "StrategicPlanner", "TaskRouter"]
+__all__ = [
+    "WORKSPACE_METADATA_KEY",
+    "CriticReviewer",
+    "ModelLike",
+    "StrategicPlanner",
+    "TaskRouter",
+]
 
 log = structlog.get_logger(__name__)
+
+#: The ``AgentContext.metadata`` key that carries a task's workspace into
+#: the worker sandbox.
+#:
+#: One constant, named in one place, because the key is a **contract between
+#: two modules**: a producer (the orchestrator's run context, a pipeline
+#: facade) sets it and :class:`WorkerCell` reads it. Two independent string
+#: literals — one per side — are a key that drifts the day one side is
+#: renamed: the producer writes a name the worker no longer reads, the jail
+#: silently falls back to scratch, and both sides still look correct in a
+#: diff. Producers import this constant; the worker reads no other spelling.
+WORKSPACE_METADATA_KEY = "workspace_path"
 
 
 class ModelLike(Protocol):
@@ -421,11 +441,27 @@ class WorkerCell(Agent):
     role = AgentRole.WORKER
     can_delegate = True
 
-    def __init__(self, *, sandbox: Any = None, **kw: Any) -> None:
+    def __init__(
+        self,
+        *,
+        sandbox: Any = None,
+        workspace: str | Path | None = None,
+        **kw: Any,
+    ) -> None:
         from paa.core.types import Permission
 
         super().__init__(**kw)
         self._sandbox = sandbox
+        self._workspace = workspace
+        #: Per-lineage scratch jails for tasks that declared no workspace.
+        #:
+        #: Keyed by correlation id so the steps of one task share one jail
+        # (a plan's step two may build on step one's files) while separate
+        # tasks never see each other's scratch. The directories outlive the
+        # task — /tmp cleanup is the platform's job — but each holds only
+        # what an undeclared-workspace step wrote, which is nothing anyone
+        # authorised anywhere else.
+        self._scratch: dict[str, str] = {}
         self.required_permissions = (Permission.SANDBOX_RUN,)
 
     async def handle(self, message: AgentMessage, ctx: AgentContext) -> AgentResult[dict[str, Any]]:
@@ -448,7 +484,7 @@ class WorkerCell(Agent):
             # the security property of ``build_child_env`` intact while letting a
             # host that only ships ``python3`` run sandboxed steps.
             command=list(step.get("command", [])) or ["python3", "-c", "pass"],
-            workspace_path=str(ctx.metadata.get("workspace_path", ".")),
+            workspace_path=self._workspace_for(ctx),
             env={},  # never inherit the host environment
             memory_mb=profile.memory_mb,
             cpu_cores=profile.cpu_cores,
@@ -481,3 +517,43 @@ class WorkerCell(Agent):
             latency_ms=result.duration_ms,
             telemetry={"peak_rss_mb": result.peak_rss_mb},
         )
+
+    def _workspace_for(self, ctx: AgentContext) -> str:
+        """Resolve the jail a step runs in — never the process CWD.
+
+        Resolution order: the task's own declared workspace
+        (``ctx.metadata[WORKSPACE_METADATA_KEY]``), then the workspace the
+        composition root threaded in at construction, then a fresh per-task
+        scratch directory.
+
+        The trailing ``"."`` default this method replaces was not a
+        workspace at all: it resolved to whatever directory the server
+        process happened to start in — the repository, ``$HOME`` or ``/`` —
+        and a mutating step wrote there while every layer above believed the
+        work was contained in a task workspace. A task that declares nothing
+        now gets an *empty* jail instead: the step can still run, but there
+        is nothing in it to read and nowhere in it that matters to write.
+        That is the fail-closed posture that does not also take down every
+        runtime whose composition root has not yet been taught to thread a
+        workspace; the fallback is loud (a warning names the lineage and the
+        scratch path) rather than silent.
+        """
+        declared = ctx.metadata.get(WORKSPACE_METADATA_KEY)
+        if declared:
+            return str(declared)
+        if self._workspace:
+            return str(self._workspace)
+
+        key = str(ctx.correlation_id)
+        if key not in self._scratch:
+            self._scratch[key] = tempfile.mkdtemp(prefix=f"paa-task-{key[:8]}-")
+            log.warning(
+                "worker.no_task_workspace_scratch_allocated",
+                correlation_id=key,
+                scratch=self._scratch[key],
+                detail=(
+                    "no workspace was declared for this task; the step is jailed "
+                    "in a fresh scratch directory, not the process CWD"
+                ),
+            )
+        return self._scratch[key]
