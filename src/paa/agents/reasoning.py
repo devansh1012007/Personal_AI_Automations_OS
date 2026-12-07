@@ -20,9 +20,27 @@ import structlog
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult
 from paa.core.types import AgentRole, ComplexityModality
 
-__all__ = ["CriticReviewer", "ModelLike", "StrategicPlanner", "TaskRouter"]
+__all__ = [
+    "WORKSPACE_METADATA_KEY",
+    "CriticReviewer",
+    "ModelLike",
+    "StrategicPlanner",
+    "TaskRouter",
+]
 
 log = structlog.get_logger(__name__)
+
+#: The ``AgentContext.metadata`` key that carries a task's workspace into
+#: the worker sandbox.
+#:
+#: One constant, named in one place, because the key is a **contract between
+#: two modules**: a producer (the orchestrator's run context, a pipeline
+#: facade) sets it and :class:`WorkerCell` reads it. Two independent string
+#: literals — one per side — are a key that drifts the day one side is
+#: renamed: the producer writes a name the worker no longer reads, the jail
+#: silently falls back to scratch, and both sides still look correct in a
+#: diff. Producers import this constant; the worker reads no other spelling.
+WORKSPACE_METADATA_KEY = "workspace_path"
 
 
 class ModelLike(Protocol):
@@ -504,7 +522,7 @@ class WorkerCell(Agent):
         """Resolve the jail a step runs in — never the process CWD.
 
         Resolution order: the task's own declared workspace
-        (``ctx.metadata["workspace_path"]``), then the workspace the
+        (``ctx.metadata[WORKSPACE_METADATA_KEY]``), then the workspace the
         composition root threaded in at construction, then a fresh per-task
         scratch directory.
 
@@ -520,7 +538,7 @@ class WorkerCell(Agent):
         workspace; the fallback is loud (a warning names the lineage and the
         scratch path) rather than silent.
         """
-        declared = ctx.metadata.get("workspace_path")
+        declared = ctx.metadata.get(WORKSPACE_METADATA_KEY)
         if declared:
             return str(declared)
         if self._workspace:

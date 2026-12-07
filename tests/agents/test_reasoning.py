@@ -372,3 +372,72 @@ class TestWorkerSandboxWorkspace:
         jails = [Path(invocation["workspace_path"]) for invocation in dry.invocations]
         assert jails[0] == jails[1], "steps of one task must share that task's jail"
         assert jails[0] != jails[2], "two tasks must not share a scratch jail"
+
+
+class TestWorkerWorkspaceMetadataKey:
+    """The metadata key is a contract between two modules, so it has one name.
+
+    A producer (an orchestrator's run context, a pipeline facade) sets
+    ``AgentContext.metadata[WORKSPACE_METADATA_KEY]``; the worker reads it.
+    Written as two independent string literals — one per side — the key is
+    free to drift the day one side is renamed, and the jail silently falls
+    back to scratch while both sides still look correct in a diff. The
+    constant is the single source of truth; this test imports it and drives
+    the worker through it, so the worker is pinned to reading *exactly* the
+    key the constant names, no private spelling of its own.
+    """
+
+    async def test_the_workspace_under_the_documented_key_reaches_the_sandbox(
+        self, tmp_path: Path
+    ) -> None:
+        from paa.agents.reasoning import WORKSPACE_METADATA_KEY
+
+        assert WORKSPACE_METADATA_KEY == "workspace_path"
+
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+        ctx = AgentContext(
+            correlation_id=uuid.uuid4(),
+            modality=ComplexityModality.COMPLEX,
+            permission_mode=PermissionMode.AUTO,
+            metadata={WORKSPACE_METADATA_KEY: str(tmp_path)},
+        )
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {"step": {"action": "run", "command": ["python3", "-c", "pass"]}, "index": 0},
+            ),
+            ctx,
+        )
+
+        assert result.ok, result
+        assert dry.last_invocation["workspace_path"] == str(tmp_path)
+
+    async def test_the_declared_workspace_wins_over_the_constructor_default(
+        self, tmp_path: Path
+    ) -> None:
+        """The task's own declaration is more specific than the root's default."""
+        from paa.agents.reasoning import WORKSPACE_METADATA_KEY
+
+        dry = DryRunSandbox()
+        default = tmp_path / "default"
+        default.mkdir()
+        worker = WorkerCell(sandbox=dry, workspace=str(default))
+        ctx = AgentContext(
+            correlation_id=uuid.uuid4(),
+            modality=ComplexityModality.COMPLEX,
+            permission_mode=PermissionMode.AUTO,
+            metadata={WORKSPACE_METADATA_KEY: str(tmp_path)},
+        )
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {"step": {"action": "run", "command": ["python3", "-c", "pass"]}, "index": 0},
+            ),
+            ctx,
+        )
+
+        assert result.ok, result
+        assert dry.last_invocation["workspace_path"] == str(tmp_path)
