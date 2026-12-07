@@ -27,8 +27,10 @@ partially absorbed. Two rules implement it:
    diagnosed from evidence rather than reconstructed from a log line.
 2. **One transaction per signal.** Entity creation, every fact and the signal's
    status change commit together. A crash mid-signal therefore leaves the
-   signal ``processing`` and zero facts — a state the next batch simply redoes —
-   instead of ``processed`` with half its facts, which nothing could detect.
+   signal ``processing`` and zero facts — a state the next batch simply redoes
+   (via :meth:`MemoryCreator.requeue_stranded`, the sweep that returns expired
+   ``processing`` claims to ``unprocessed``) — instead of ``processed`` with
+   half its facts, which nothing could detect.
 
 On contradiction the creator writes **nothing**. Both records are quarantined by
 :class:`~paa.memory.contradiction.ContradictionDetector` and the result asks the
@@ -58,7 +60,7 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
 
 import structlog
@@ -121,6 +123,17 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _MARKER_INJECTION = re.compile(r"<!--\s*paa:managed:", re.IGNORECASE)
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+#: How old a ``processing`` claim must be before the requeue sweep
+#: (:meth:`MemoryCreator.requeue_stranded`) hands the signal back to the
+#: queue. The claim transaction is atomic across creators, but the
+#: processing after it is not: a live creator holds its claimed signals for
+#: the duration of one batch, and the lease must outlive that window —
+#: including an LLM extractor's retries — so the sweep never steals a signal
+#: a live creator is still working on. Five minutes is orders of magnitude
+#: above the worst legitimate in-flight time and still bounded for crash
+#: recovery.
+STRANDED_CLAIM_LEASE = timedelta(minutes=5)
 
 
 class MalformedSignalError(PaaError):
@@ -1297,8 +1310,14 @@ class MemoryCreator:
         :meth:`process_signal` is caught, recorded against *that* signal, and
         the pass continues — otherwise a single bad row at the head of the
         backlog would stall ingestion permanently and look like an idle system.
+
+        The pass opens with the stranded-claim sweep
+        (:meth:`requeue_stranded`): crash-stranded ``processing`` signals whose
+        claim lease has expired go back to ``unprocessed`` first, so this
+        batch — not some future one — is "the next batch" that redoes them.
         """
         report = BatchReport()
+        await self.requeue_stranded()
         for envelope in await self._claim(limit):
             report.claimed += 1
             try:
@@ -1376,6 +1395,41 @@ class MemoryCreator:
                 )
 
         return [self._envelope_from_row(row) for row in rows]
+
+    async def requeue_stranded(self, *, older_than: timedelta | None = None) -> int:
+        """Return crash-stranded ``processing`` signals to ``unprocessed``.
+
+        Failure containment rule 2 (module docstring) promises that a crash
+        mid-signal leaves the row ``processing`` with zero facts — "a state
+        the next batch simply redoes". :meth:`_claim` only ever selects
+        ``unprocessed`` rows, so without this sweep that promise was false:
+        the crashed claim stranded the signal in ``processing`` forever.
+
+        ``older_than`` is the claim lease (default
+        :data:`STRANDED_CLAIM_LEASE`). A claim younger than it may still
+        belong to a live creator mid-batch — the claim transaction is
+        atomic, the processing after it is not — so it is left alone; a
+        claim whose stamp is older, or missing (a stamp-less claim can
+        never age past a lease), goes back to ``unprocessed`` for the next
+        :meth:`_claim` to redo. Idempotent; returns the number requeued.
+        """
+        from paa.storage.relational.database import to_iso, utc_now
+
+        lease = STRANDED_CLAIM_LEASE if older_than is None else older_than
+        cutoff = to_iso(utc_now() - lease)
+        # One statement in its own transaction: the WHERE re-checks
+        # ``processing`` so a row that finished between the cutoff
+        # computation and this write is left untouched, and the rowcount
+        # is the answer without a second query.
+        requeued = await self._db.execute(
+            "UPDATE cold_lake_signals SET sync_status = 'unprocessed' "
+            "WHERE sync_status = 'processing' "
+            "AND (processed_at IS NULL OR processed_at <= ?)",
+            (cutoff,),
+        )
+        if requeued:
+            log.info("memory.stranded_claims_requeued", count=requeued)
+        return requeued
 
     # -- phases ------------------------------------------------------------
 
