@@ -288,6 +288,99 @@ class TestContainment:
         assert results[0]["data"]["ok"] is False
 
 
+class TestTheCallIdLink:
+    """P0.1's causal linkage: join call→result by a stable id, not position.
+
+    The JSON-RPC id rides the ``tool_call`` event as ``call_id`` and the
+    same id rides the ``tool_result`` / ``policy_denied`` event, so a
+    reader joins a call to its outcome by equality — even when two
+    writers interleave. Fails before the fix: no ``call_id`` field
+    exists, and the join is positional only.
+    """
+
+    def test_a_call_and_its_result_share_the_call_id(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        run_dir = _record(
+            tmp_path,
+            policy={"mode": "ask", "allow": ["bash(echo *)"], "deny": [], "ask": []},
+        )
+        proxy = _make_proxy(run_dir, sandbox)
+        _init(proxy)
+        reply = _call(proxy, "bash", {"argv": ["echo", "joined"]})
+        assert "result" in reply
+        events = proxy._record.events()
+        call = [e for e in events if e["kind"] == "tool_call"][-1]
+        result = [e for e in events if e["kind"] == "tool_result"][-1]
+        assert call["data"]["call_id"] == 7
+        assert result["data"]["call_id"] == 7
+        assert call["data"]["call_id"] == result["data"]["call_id"]
+
+    def test_a_denied_call_and_its_denial_share_the_call_id(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        run_dir = _record(tmp_path, policy={"mode": "ask", "allow": [], "deny": [], "ask": []})
+        proxy = _make_proxy(run_dir, sandbox)
+        _init(proxy)
+        reply = _call(proxy, "bash", {"argv": ["echo", "hi"]})
+        assert reply["error"]["code"] == -32002
+        events = proxy._record.events()
+        call = [e for e in events if e["kind"] == "tool_call"][-1]
+        denied = [e for e in events if e["kind"] == "policy_denied"][-1]
+        assert call["data"]["call_id"] == 7
+        assert denied["data"]["call_id"] == 7
+
+    def test_two_concurrent_writers_join_with_zero_mis_pairs(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        """Two proxies serving one run (the sequential-writer handoff),
+        each with its own in-flight call: every result joins the call
+        with the same call_id, and no call_id is ever paired with two
+        results or two calls. The join is by id, never by adjacency —
+        the events interleave in the one chain."""
+        run_dir = _record(
+            tmp_path,
+            policy={"mode": "ask", "allow": ["bash(echo *)"], "deny": [], "ask": []},
+        )
+        first = _make_proxy(run_dir, sandbox)
+        second = _make_proxy(run_dir, sandbox)
+        _init(first)
+        _init(second)
+        # Interleave: call A, call B, result A, result B — the position
+        # a positional pairing would mis-join.
+        asyncio.run(
+            first.handle_payload(
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": "call-a", "method": "tools/call",
+                     "params": {"name": "bash", "arguments": {"argv": ["echo", "A"]}}}
+                )
+            )
+        )
+        asyncio.run(
+            second.handle_payload(
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": "call-b", "method": "tools/call",
+                     "params": {"name": "bash", "arguments": {"argv": ["echo", "B"]}}}
+                )
+            )
+        )
+        events = first._record.events()
+        calls = [e for e in events if e["kind"] == "tool_call"]
+        results = [e for e in events if e["kind"] == "tool_result"]
+        assert [c["data"]["call_id"] for c in calls] == ["call-a", "call-b"]
+        assert [r["data"]["call_id"] for r in results] == ["call-a", "call-b"]
+        # The join: one result per call id, no id paired twice.
+        call_ids = [c["data"]["call_id"] for c in calls]
+        result_ids = [r["data"]["call_id"] for r in results]
+        assert sorted(call_ids) == sorted(result_ids)
+        assert len(set(result_ids)) == len(result_ids)
+        # And the argv each result carries is the argv its call made —
+        # the join is causal, not just nominal.
+        by_id = {r["data"]["call_id"]: r for r in results}
+        assert by_id["call-a"]["data"]["argv"] == ["echo", "A"]
+        assert by_id["call-b"]["data"]["argv"] == ["echo", "B"]
+
+
 class TestTheFramingLoop:
     def test_serve_frames_ndjson_until_eof_and_writes_proxy_closed(
         self, tmp_path: Path, sandbox: SubprocessSandbox

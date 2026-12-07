@@ -439,6 +439,17 @@ class DockerSandbox(Sandbox):
                 # not be silently applied to the others (ADR-0031).
                 "container_start_grace_seconds": self._settings.container_start_grace_seconds,
                 "container_start_budget": "separate from the work budget",
+                # Network posture. ``describe()`` has no spec, so this is the
+                # *default* posture: a spec that leaves ``allow_network`` at
+                # its default (False) gets ``--network none`` — real egress
+                # severance, the guarantee the subprocess backend cannot make.
+                # A spec may set it True, in which case the container joins the
+                # configured network below (or the daemon's default bridge when
+                # that is unset). Reported separately from the isolation level
+                # because a network control is not a filesystem/process one
+                # (SPEC §8.2.6).
+                "allow_network": False,
+                "network": self._settings.default_container_network,
             }
         )
         map_error = self._settings.host_path_map_error

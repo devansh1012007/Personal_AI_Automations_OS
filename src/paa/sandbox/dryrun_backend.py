@@ -71,6 +71,19 @@ class DryRunSandbox(Sandbox):
     def isolation_level(self) -> IsolationLevel:
         return IsolationLevel.NONE
 
+    def describe(self) -> dict[str, Any]:
+        """Backend identity, plus the network fact the doctor renders.
+
+        Nothing executes here, so there is no network posture to assert — the
+        honest tri-state value is ``None`` (unknown), not a fabricated
+        "blocked". The row still renders, so an operator reading a dry-run
+        deployment sees "network: unknown" rather than a missing row that
+        implies confinement (SPEC §8.2.6).
+        """
+        described = super().describe()
+        described["allow_network"] = None
+        return described
+
     async def healthcheck(self) -> bool:
         """Always healthy — there is nothing that could be unhealthy."""
         return True

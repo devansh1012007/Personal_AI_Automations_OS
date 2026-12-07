@@ -47,9 +47,20 @@ Three properties the format holds by construction:
   bundle's honest T1 floor).
 
 The summary, ``record.json``, is the fast handle: schema, phase, run
-identity, the policy that was in force, event counts, the chain root
+identity, the policy that was in force, that policy's digest
+(``policy_digest`` — P0.1's standalone recorded fact, recomputable as
+``sha256(canonical_json(policy))``), event counts, the chain root
 and the artifact paths. It is written twice (``started`` before the
 harness spawns, ``final`` after the last event), atomically.
+
+Two additive facts ride inside ``/1`` (no schema bump, no new event
+kind, A-003): ``policy_digest`` on the summary and on the
+``policy_config`` event data (stamped by :meth:`RunRecord.append`, the
+one choke point every writer goes through), and ``call_id`` on the
+proxy's ``tool_call`` / ``tool_result`` / ``policy_denied`` event data
+(the JSON-RPC id, threaded through the proxy — the stable causal link
+a reader joins call→result by). Old records simply lack the keys;
+readers treat them as optional.
 """
 
 from __future__ import annotations
@@ -79,6 +90,7 @@ __all__ = [
     "RecordError",
     "RecordVerdict",
     "RunRecord",
+    "policy_digest",
     "read_summary",
     "verify_record",
 ]
@@ -118,6 +130,19 @@ class RecordError(PaaError):
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def policy_digest(policy: Mapping[str, Any]) -> str:
+    """The SHA-256 of the policy's canonical JSON — P0.1's recorded digest.
+
+    One digest function for the summary field and the ``policy_config``
+    event data, so the two can never disagree: a reviewer recomputes
+    ``sha256(canonical_json(summary.policy))`` and compares. Canonical
+    JSON is :func:`paa.ledger.events.canonical_json` (sorted keys, no
+    whitespace) — the same construction the chain rides, not a
+    reimplementation.
+    """
+    return hashlib.sha256(canonical_json(dict(policy)).encode("utf-8")).hexdigest()
 
 
 def _event_digest(envelope: Mapping[str, Any]) -> str:
@@ -435,6 +460,14 @@ class RunRecord:
             )
 
         self.events_path.parent.mkdir(parents=True, exist_ok=True)
+        # The policy digest is a recorded fact (P0.1): the writer appends
+        # the policy verbatim (the recorder core does), and the digest is
+        # stamped here — the one choke point every writer goes through —
+        # so the summary field and the event data can never disagree.
+        # Additive key inside /1: a caller that already supplied one is
+        # left untouched.
+        if kind == "policy_config" and "policy_digest" not in data:
+            data = {**data, "policy_digest": policy_digest(data)}
         # ``a+b``: atomic-append writes with a readable position for the
         # tail check. One fd for both, so the flock covers the pair.
         with self.events_path.open("a+b") as handle:
@@ -557,6 +590,7 @@ class RunRecord:
                 "recorder_version": recorder_version,
                 "created_at": _utc_now_iso(),
                 "policy": policy,
+                "policy_digest": policy_digest(policy),
                 "honesty": honesty,
                 "events": 0,
                 "chain_root": GENESIS,

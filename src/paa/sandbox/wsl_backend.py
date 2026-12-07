@@ -149,6 +149,16 @@ class WslSandbox(Sandbox):
                 "distro": self._distro,
                 "container_start_grace_seconds": 0,
                 "container_start_budget": "not applicable — this backend has no start phase",
+                # Network posture is *conditional* here, so it is reported as
+                # unknown rather than asserted: ``unshare --net`` severs egress
+                # only when the distro actually has ``unshare`` (probed at run
+                # time) and the spec denies the network. ``describe()`` has
+                # neither the probe result nor a spec, so the honest tri-state
+                # value is ``None`` (unknown) — the same vocabulary
+                # :meth:`preflight` uses, where ``None`` is the third state and
+                # not a "no". Understating containment is safe; overstating it
+                # is not.
+                "network_severed": None,
             }
         )
         return described

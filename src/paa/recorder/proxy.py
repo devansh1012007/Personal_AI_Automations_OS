@@ -199,7 +199,7 @@ class RecordProxy:
         if not has_id:
             return None  # notifications are acknowledged by silence
         try:
-            result = await self._dispatch(method, params)
+            result = await self._dispatch(method, params, request_id)
         except McpError as exc:
             return error_response(request_id, exc.code, exc.message, exc.details or None)
         except RecordError:
@@ -219,7 +219,9 @@ class RecordProxy:
             )
         return result_response(request_id, result)
 
-    async def _dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _dispatch(
+        self, method: str, params: dict[str, Any], request_id: Any
+    ) -> dict[str, Any]:
         if method == "initialize":
             return self._handle_initialize(params)
         if not self._initialized:
@@ -230,7 +232,7 @@ class RecordProxy:
         if method == "tools/list":
             return {"tools": [dict(spec) for spec in TOOL_SPECS.values()]}
         if method == "tools/call":
-            return await self._handle_call(params)
+            return await self._handle_call(params, request_id)
         if method == "ping":
             return {}
         raise McpError(METHOD_NOT_FOUND, f"unknown method {method!r}")
@@ -272,7 +274,7 @@ class RecordProxy:
             ),
         }
 
-    async def _handle_call(self, params: dict[str, Any]) -> dict[str, Any]:
+    async def _handle_call(self, params: dict[str, Any], request_id: Any) -> dict[str, Any]:
         name = params.get("name")
         arguments = params.get("arguments") or {}
         if not isinstance(name, str) or not name:
@@ -280,10 +282,17 @@ class RecordProxy:
         if not isinstance(arguments, dict):
             raise McpError(INVALID_PARAMS, "tools/call 'arguments' must be an object")
 
-        # 1. The attempt is a fact before it is a decision.
+        # 1. The attempt is a fact before it is a decision. The JSON-RPC
+        # id rides it as ``call_id`` — the stable causal link a reader
+        # joins call→result by, even when two writers interleave.
         self._record.append(
             "tool_call",
-            {"tool": name, "arguments": _journal_args(name, arguments), "via": "proxy"},
+            {
+                "tool": name,
+                "arguments": _journal_args(name, arguments),
+                "via": "proxy",
+                "call_id": request_id,
+            },
         )
 
         # 2. Shape: nonsense cannot be weighed by policy.
@@ -314,6 +323,7 @@ class RecordProxy:
                     "resolution": resolution,
                     "reason": reason,
                     "rule": decision.rule,
+                    "call_id": request_id,
                 },
             )
             raise McpError(PERMISSION_DENIED, reason, tool=name, resolution=resolution)
@@ -331,6 +341,7 @@ class RecordProxy:
                 "tool": name,
                 "argv": normalised.get("argv"),
                 "policy": decision.reason,
+                "call_id": request_id,
                 **execution.to_json(),
             },
         )

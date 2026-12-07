@@ -1366,6 +1366,14 @@ class SubprocessSandbox(Sandbox):
             {
                 "container_start_grace_seconds": 0,
                 "container_start_budget": "not applicable — this backend has no start phase",
+                # Network posture, as a fact of the backend rather than of a
+                # single spec: this backend runs the workload on the host's own
+                # network stack and cannot sever it, so egress is *allowed*
+                # (``network_severed`` is always False — the same vocabulary
+                # :meth:`preflight` reports). The doctor renders this as its
+                # own row, separate from the isolation level, because a
+                # process-level sandbox is not network isolation (SPEC §8.2.6).
+                "network_severed": False,
             }
         )
         return described

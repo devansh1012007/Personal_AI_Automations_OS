@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -433,6 +433,7 @@ def doctor() -> None:
                 type(rt.model_router).__name__ if rt.model_router else "none",
             )
             sandbox = rt.sandbox
+            facts: dict[str, Any] = {}
             if sandbox is not None:
                 # ORDERING IS LOAD-BEARING. ``diagnose()`` is what asks the
                 # Docker daemon whether the requested OCI runtime is
@@ -552,6 +553,43 @@ def doctor() -> None:
                         '`uv tool install "paa[tui]"` enables the TUI'
                     ),
                 )
+            # P0.6 named limitations. A missing security component is reported
+            # as its own row, never silently omitted: an operator must be able
+            # to see that the AST gate, the policy proxy, the signing key or
+            # real containment is absent, rather than infer it from a docstring.
+            # Each row is a presence probe; none can fail the doctor.
+            if importlib.util.find_spec("paa.validation.ast_scanner") is not None:
+                table.add_row("ast scanner", "present (deterministic Python pre-scan)")
+            else:
+                table.add_row(
+                    "ast scanner",
+                    "ABSENT — Python source runs without the static security gate",
+                )
+            if importlib.util.find_spec("paa.recorder.proxy") is not None:
+                table.add_row(
+                    "mcp proxy",
+                    "available (`paa record proxy` mediates tool calls through policy)",
+                )
+            else:
+                table.add_row(
+                    "mcp proxy",
+                    "ABSENT — tool calls are not mediated by the policy proxy",
+                )
+            # Signing key: presence and *path* only — the key material is never
+            # read into the diagnostic, and a private key must never reach the
+            # operator's terminal (SPEC §8.2.4 secret minimization).
+            key_path = settings.home / "attest" / "attest-key.json"
+            if key_path.exists():
+                table.add_row("signing key", f"present ({key_path})")
+            else:
+                table.add_row(
+                    "signing key",
+                    f"absent ({key_path} — generated on first `paa attest`)",
+                )
+            # Sandbox adapter: degraded/unsupported is named, not hidden. The
+            # isolation level is on the sandbox row above; this row says whether
+            # the adapter is fit for real containment at all.
+            table.add_row("sandbox adapter", _sandbox_adapter_status(sandbox, facts))
             console.print(table)
         finally:
             await rt.close()
@@ -567,6 +605,26 @@ async def _sandbox_facts(sandbox: Any) -> dict[str, Any]:
     two surfaces is how they *draw* the facts, not how they obtain them.
     """
     return await collect_sandbox_facts(sandbox)
+
+
+def _sandbox_adapter_status(sandbox: Any, facts: Mapping[str, Any]) -> str:
+    """Name the sandbox adapter's fitness for real containment (P0.6).
+
+    A diagnostic-surface reading of the facts the backend already reported: it
+    never re-probes and never raises. The point is that "degraded" and
+    "unsupported" are *named*, so an operator does not read a bare
+    "subprocess (PROCESS)" and assume the adapter confines a hostile workload.
+    """
+    if sandbox is None:
+        return "unsupported (no sandbox backend — dry-run; nothing is contained)"
+    if facts.get("diagnostic_error"):
+        return "degraded (diagnostics failed — the adapter could not report itself)"
+    level = str(facts.get("isolation_level", "?"))
+    if level == "NONE":
+        return "degraded (dry-run: nothing executes, nothing is contained)"
+    if facts.get("real_containment") is not True:
+        return f"degraded ({level}: no syscall boundary; a confused agent is stopped, a hostile one is not)"
+    return f"supported ({level}: real containment)"
 
 
 @app.command()

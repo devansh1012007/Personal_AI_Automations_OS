@@ -113,9 +113,13 @@ class TestTheRoundTrip:
         test_bundle = _observe_a_fake_test_run(git_ws, home)
         bundle_dir = _attest(git_ws, home, test_bundle)
 
+        # A T1-only bundle (an observe bundle witnessed the run, but the
+        # capture tier is T1) is VERIFIED_WITH_WARNINGS, never a plain green
+        # VERIFIED — the forbidden-failure fix. The exit code is the distinct
+        # non-zero code for that state, not 0.
         result = runner.invoke(app, ["verify", str(bundle_dir)])
-        assert result.exit_code == 0, result.output
-        assert "verified" in result.output
+        assert result.exit_code == 3, result.output
+        assert "VERIFIED_WITH_WARNINGS" in result.output
         assert "self-asserted" in result.output
         assert "tests observed/asserted: 1/0" in result.output
 
@@ -124,7 +128,8 @@ class TestTheRoundTrip:
         pinned = runner.invoke(
             app, ["verify", str(bundle_dir), "--trust", str(key_file)]
         )
-        assert pinned.exit_code == 0, pinned.output
+        assert pinned.exit_code == 3, pinned.output
+        assert "VERIFIED_WITH_WARNINGS" in pinned.output
         assert "pinned" in pinned.output
 
     def test_verify_json_names_every_check(
@@ -137,7 +142,7 @@ class TestTheRoundTrip:
         payload = json.loads(result.output[result.output.index("{"):])
         assert payload["ok"] is True
         assert [c["name"] for c in payload["checks"]] == [
-            "manifest", "blobs", "chain", "signature", "key",
+            "manifest", "blobs", "chain", "signature", "key", "consistency",
         ]
         assert payload["observed_tests"] == 1
         assert payload["approvals"] == 1
@@ -201,7 +206,9 @@ class TestRefusalsAndLabels:
         line = next(ln for ln in result.output.splitlines() if ln.startswith("bundle:"))
         bundle_dir = Path(line.split("bundle:", 1)[1].strip())
         verdict = runner.invoke(app, ["verify", str(bundle_dir)])
-        assert verdict.exit_code == 0
+        # Asserted-only is VERIFIED_WITH_WARNINGS (exit 3), never a green 0.
+        assert verdict.exit_code == 3
+        assert "VERIFIED_WITH_WARNINGS" in verdict.output
         assert "tests observed/asserted: 0/1" in verdict.output
 
     def test_a_malformed_approval_is_refused(
