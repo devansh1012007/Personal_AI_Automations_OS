@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Sequence
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -182,6 +183,101 @@ class TestClaimOrder:
             "sig-2",
             "sig-3",
         ]
+
+
+class TestStrandedClaimRecovery:
+    """A crash mid-signal strands the row in ``processing`` — the module
+    docstring (failure containment, rule 2) promises that "the next batch
+    simply redoes" that state. The claim only selects ``unprocessed`` rows,
+    so without a requeue sweep the promise was false: the crashed claim
+    stranded the signal forever.
+    """
+
+    async def _insert_unprocessed(self, db: Database, signal_id: str) -> None:
+        from paa.storage.relational.database import dumps
+
+        await db.execute(
+            "INSERT INTO cold_lake_signals "
+            "(id, received_at, channel, raw_payload, content_hash, sync_status) "
+            "VALUES (?,?,?,?,?, 'unprocessed')",
+            (
+                signal_id,
+                to_iso(utc_now()),
+                "test",
+                dumps({"facts": [{"subject": "Alpha", "predicate": "status", "object": "active"}]}),
+                "h" + uuid.uuid4().hex[:20],
+            ),
+        )
+
+    async def _status(self, db: Database, signal_id: str) -> str:
+        return await db.fetch_value(
+            "SELECT sync_status FROM cold_lake_signals WHERE id = ?", (signal_id,)
+        )
+
+    async def test_crash_stranded_signal_is_redone_by_next_batch(self, db: Database) -> None:
+        signal_id = str(uuid.uuid4())
+        await self._insert_unprocessed(db, signal_id)
+
+        # Crash injection: the claim commits (row -> 'processing'), then the
+        # process dies before the per-signal transaction runs. The claimed
+        # envelopes are abandoned on the floor.
+        victim = MemoryCreator(db)
+        claimed = await victim._claim(10)
+        assert [envelope.id for envelope in claimed] == [signal_id]
+        assert await self._status(db, signal_id) == "processing"
+        # Zero facts: the crash left nothing half-written (rule 2's other half).
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_active_facts") == 0
+        # The claim's lease expired while the process was down.
+        await db.execute(
+            "UPDATE cold_lake_signals SET processed_at = ? WHERE id = ?",
+            (to_iso(utc_now() - timedelta(minutes=10)), signal_id),
+        )
+
+        # Recovery: a restarted creator's next batch redoes the signal.
+        report = await MemoryCreator(db).run_batch(limit=10)
+
+        assert report.claimed == 1
+        assert report.processed == 1
+        assert await self._status(db, signal_id) == "processed"
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_active_facts") == 1
+
+    async def test_fresh_claim_is_not_stolen_by_the_sweep(self, db: Database) -> None:
+        """The sweep is leased, not blind: a claim younger than the lease may
+        still belong to a live creator mid-batch, and requeueing it would let
+        two creators process the same signal.
+        """
+        signal_id = str(uuid.uuid4())
+        await self._insert_unprocessed(db, signal_id)
+        creator = MemoryCreator(db)
+        await creator._claim(10)
+        assert await self._status(db, signal_id) == "processing"
+
+        assert await creator.requeue_stranded() == 0
+        assert await self._status(db, signal_id) == "processing"
+
+        # With the lease explicitly waived the same sweep recovers it.
+        assert await creator.requeue_stranded(older_than=timedelta(0)) == 1
+        assert await self._status(db, signal_id) == "unprocessed"
+
+    async def test_null_claim_stamp_is_treated_as_stranded(self, db: Database) -> None:
+        """A 'processing' row with no claim stamp can never age past a lease;
+        it must not be stranded by the sweep's cutoff either."""
+        await db.execute(
+            "INSERT INTO cold_lake_signals "
+            "(id, received_at, channel, raw_payload, content_hash, sync_status, processed_at) "
+            "VALUES (?,?,?,?,?, 'processing', NULL)",
+            (
+                "sig-lost-stamp",
+                to_iso(utc_now()),
+                "test",
+                "{}",
+                "hash-lost",
+            ),
+        )
+
+        assert await MemoryCreator(db).requeue_stranded() == 1
+        assert await self._status(db, "sig-lost-stamp") == "unprocessed"
+
 
 
 class _RecordingSink:

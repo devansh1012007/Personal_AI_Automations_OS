@@ -22,8 +22,10 @@ from __future__ import annotations
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 import pytest
+from pydantic import BaseModel
 
 from paa.core.errors import LedgerError
 from paa.core.types import ComplexityModality, EventType, new_correlation_id, new_session_id
@@ -230,6 +232,80 @@ class TestChainIntegrity:
         report = await ledger.verify_all_chains()
         assert str(bad) in report
         assert str(good) not in report
+
+
+class _Point(BaseModel):
+    """A stand-in for the pydantic models real emitters embed in payloads."""
+
+    x: int
+    y: int
+
+
+class TestCanonicalPayloadRoundTrip:
+    """The digest and the persisted row must commit to the same payload.
+
+    ``compute_event_digest`` canonicalises through ``_json_fallback``
+    (datetime -> UTC ISO with ``T``, set -> sorted list, BaseModel -> JSON
+    dump), while the row's payload column was serialised by the storage
+    layer's ``dumps`` (``default=str``), which writes ``str(datetime)`` (a
+    space, not ``T``) and a set's repr. A payload carrying any of those
+    shapes therefore hashed one form and stored another: the event
+    verified in memory but every read-back — chain verification, replay,
+    recovery — reported tampering on an intact row, forever.
+    """
+
+    async def test_datetime_bearing_payload_round_trips_and_verifies(
+        self, ledger: LedgerStore
+    ) -> None:
+        cid = new_correlation_id()
+        payload = {"finished_at": datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=UTC)}
+        sealed = await _append(ledger, cid, EventType.PIPELINE_CALL_COMPLETED, payload=payload)
+
+        # The sealed copy carries the canonical form the digest committed to...
+        assert sealed.payload == {"finished_at": "2026-01-02T03:04:05.123456+00:00"}
+
+        # ...and the row read back holds the same form, so the chain verifies.
+        (stored,) = await ledger.read_correlation(cid)
+        assert stored.payload == sealed.payload
+        assert stored.verify_digest()
+        ok, problems = await ledger.verify_chain(cid)
+        assert ok, problems
+
+    async def test_set_and_model_bearing_payloads_round_trip_and_verify(
+        self, ledger: LedgerStore
+    ) -> None:
+        cid = new_correlation_id()
+        payload = {"tags": {"beta", "alpha"}, "cursor": _Point(x=1, y=2)}
+        sealed = await _append(ledger, cid, EventType.TASK_REQUESTED, payload=payload)
+
+        assert sealed.payload == {"tags": ["alpha", "beta"], "cursor": {"x": 1, "y": 2}}
+
+        (stored,) = await ledger.read_correlation(cid)
+        assert stored.payload == sealed.payload
+        assert stored.verify_digest()
+        ok, problems = await ledger.verify_chain(cid)
+        assert ok, problems
+
+    async def test_canonical_digest_is_a_fixed_point(self, ledger: LedgerStore) -> None:
+        """Sealing an already-canonical payload must not change its digest:
+        at-least-once redelivery hands the store the sealed (canonical)
+        copy, and its suppression/re-append decision must not wobble."""
+        cid = new_correlation_id()
+        sealed = await _append(
+            ledger,
+            cid,
+            EventType.TASK_REQUESTED,
+            payload={"finished_at": datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)},
+        )
+
+        resealed = sealed.sealed(
+            sequence_id=sealed.sequence_id or 0,
+            state_version=sealed.state_version or 0,
+            prev_hash=sealed.prev_hash or GENESIS_HASH,
+        )
+
+        assert resealed.event_hash == sealed.event_hash
+        assert resealed.payload == sealed.payload
 
 
 class TestAnEventThatWasNeverSealed:

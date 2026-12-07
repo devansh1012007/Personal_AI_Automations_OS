@@ -12,7 +12,10 @@ The sequence is:
 2. Replay each lineage to a :class:`~paa.ledger.replay.TaskProjection`.
 3. Compare the projected workspace checkpoint against the live filesystem.
 4. On drift, restore the checkpoint and record ``STATE_ROLLBACK_TRIGGERED``.
-5. Re-queue what is safely resumable; park what is not.
+5. Re-queue what is safely resumable; park what is not. A re-queued
+   workspace task is checkpointed first — the sweep is the last stop
+   before execution may mutate the tree again, and the mark it leaves is
+   the baseline the next crash's drift is measured against.
 
 Design rule: recovery is **idempotent**. Running the sweep twice must produce
 the same end state, because a crash *during* recovery is entirely possible.
@@ -30,8 +33,14 @@ from typing import Any, Protocol, runtime_checkable
 
 import structlog
 
+from paa.core.errors import PaaError
 from paa.core.types import EventType
-from paa.ledger.events import LedgerEvent
+from paa.ledger.events import (
+    BlobStoreLike,
+    LedgerEvent,
+    is_blobbed_payload,
+    resolve_blobbed_payload,
+)
 from paa.ledger.replay import TaskPhase, TaskProjection, project
 from paa.ledger.store import CorrelationHead, LedgerStore
 from paa.storage.relational.base import RelationalBackend
@@ -816,7 +825,53 @@ def _is_pipeline_package_only_lineage(events: list[LedgerEvent]) -> bool:
     return bool(kinds) and kinds <= _PIPELINE_PACKAGE_EVENT_TYPES
 
 
-def find_interrupted_pipeline_calls(events: list[LedgerEvent]) -> list[LedgerEvent]:
+def _discriminator_call_seq(event: LedgerEvent) -> int | None:
+    """A call row's ``seq`` from its sealed ADR-0008 discriminator.
+
+    The journal writes ``call:<seq>:<KIND>`` into a *column* of its own,
+    so the identity survives the N2.6 blob stub replacing the payload —
+    the same fallback ``fold_call_journal`` uses for the fold.
+    """
+    parts = (event.discriminator or "").split(":")
+    if len(parts) != 3 or parts[0] != "call":
+        return None
+    try:
+        return int(parts[1])
+    except ValueError:
+        return None
+
+
+def _pipeline_call_seq(
+    event: LedgerEvent, *, blob_store: BlobStoreLike | None
+) -> int | None:
+    """One pipeline call row's ``seq``, visible through a blob stub.
+
+    A COMPLETED row whose ``result_json`` pushed the payload past the
+    inline limit is stored as a stub carrying none of the original
+    fields, ``seq`` included. When a blob store is supplied the stub is
+    resolved and verified first; whatever resolution left behind (no
+    store, an unresolvable blob, a malformed descriptor), the seq falls
+    back to the discriminator rather than letting the row vanish from
+    the scan — an invisible outcome row reads as an interrupted call,
+    and the sweep would append a false FAILED for a call that finished.
+    """
+    payload: dict[str, Any] = event.payload
+    if is_blobbed_payload(dict(payload)):
+        if blob_store is not None:
+            try:
+                payload = resolve_blobbed_payload(dict(payload), blob_store)
+            except (ValueError, PaaError):
+                # An unresolvable blob degrades to the stub; the
+                # discriminator below still carries the seq.
+                payload = event.payload
+        if is_blobbed_payload(dict(payload)):
+            return _discriminator_call_seq(event)
+    return _payload_int(payload, "seq")
+
+
+def find_interrupted_pipeline_calls(
+    events: list[LedgerEvent], *, blob_store: BlobStoreLike | None = None
+) -> list[LedgerEvent]:
     """Every ``PIPELINE_CALL_PROPOSED`` with no outcome, in ledger order.
 
     Keyed by payload ``seq`` — the journal's own call identity — and
@@ -826,13 +881,22 @@ def find_interrupted_pipeline_calls(events: list[LedgerEvent]) -> list[LedgerEve
     integer seq) are skipped, never raised: the sweep survives a bad
     lineage. ``PIPELINE_RUN_DIVERGED`` is a run-level row, not a call
     outcome, so it resolves nothing here.
+
+    Blob-backed rows count (N2.6): an oversized outcome payload is
+    stored as a stub that carries none of the original fields, ``seq``
+    included, and a row the scan cannot see reads as an interrupted
+    call. ``blob_store``, when supplied, resolves the stub (verified —
+    :func:`paa.ledger.events.resolve_blobbed_payload` checks the digest
+    and the canonical bytes); with or without a store, the seq falls
+    back to the sealed discriminator ``call:<seq>:<KIND>``, the identity
+    that survives blobbing by design.
     """
     proposed: dict[int, LedgerEvent] = {}
     resolved: set[int] = set()
     for event in events:
         if event.event_type not in _PIPELINE_CALL_KINDS:
             continue
-        seq = _payload_int(event.payload, "seq")
+        seq = _pipeline_call_seq(event, blob_store=blob_store)
         if seq is None:
             continue
         if event.event_type is EventType.PIPELINE_CALL_PROPOSED:
@@ -966,6 +1030,7 @@ class RecoveryEngine:
         requeuer: Requeuer | None = None,
         max_attempts: int = 3,
         verify_chains: bool = True,
+        blob_store: BlobStoreLike | None = None,
     ) -> None:
         self._store = store
         self._db = db
@@ -973,6 +1038,11 @@ class RecoveryEngine:
         self._requeuer = requeuer
         self._max_attempts = max_attempts
         self._verify_chains = verify_chains
+        # Optional N2.6 plumbing: resolves blobbed call rows for the
+        # interrupted-call scan. Without it the scan still sees every
+        # row's seq through the sealed discriminator, so an unwired
+        # runtime loses resolution fidelity, never correctness.
+        self._blob_store = blob_store
 
     # -- checkpointing -----------------------------------------------------
 
@@ -984,8 +1054,10 @@ class RecoveryEngine:
     ) -> str:
         """Record a verified filesystem checkpoint. Returns the manifest hash.
 
-        Called before a sandbox is allowed to mutate a workspace, so there is
-        always a known-good state to fall back to. Without a snapshotter this
+        Called before a sandbox is allowed to mutate a workspace — by the
+        boot sweep at re-queue time (:meth:`_checkpoint_for_resume`), the
+        last stop before execution resumes — so there is always a
+        known-good state to fall back to. Without a snapshotter this
         degrades to a no-op marker rather than failing — a runtime with no
         workspace mutation still needs recovery to work.
         """
@@ -1165,7 +1237,9 @@ class RecoveryEngine:
             # The only rows written here close calls a crash left
             # proposed-but-outcome-less, so the replay path sees a FAILED
             # row it can classify instead of an eternal proposal.
-            interrupted_calls = find_interrupted_pipeline_calls(events)
+            interrupted_calls = find_interrupted_pipeline_calls(
+                events, blob_store=self._blob_store
+            )
             await close_interrupted_pipeline_calls(self._store, interrupted_calls)
             log.info(
                 "recovery.skipped_pipeline_lineage",
@@ -1261,6 +1335,11 @@ class RecoveryEngine:
         else:
             outcome = RecoveryOutcome.RESUMED
 
+        # Before the re-queue hands the lineage back into flight: the
+        # sandbox may mutate the workspace the moment execution resumes,
+        # and without a mark the next crash's drift has no baseline to be
+        # measured against (see _checkpoint_for_resume).
+        await self._checkpoint_for_resume(projection)
         await self._requeue(projection)
         await self._record_sweep(projection, outcome, drifted)
         return CorrelationRecovery(
@@ -1310,6 +1389,35 @@ class RecoveryEngine:
         )
 
     # -- workspace reconciliation -----------------------------------------
+
+    async def _checkpoint_for_resume(self, projection: TaskProjection) -> None:
+        """Checkpoint the workspace a resumed task is about to mutate.
+
+        This is the write that was missing: ``checkpoint`` existed but
+        nothing called it, so no mark ever landed in
+        ``hot_serving_recovery_marks`` and :meth:`_reconcile_workspace`
+        always took its "no mark" branch — the restore/rollback path
+        could never fire outside tests.
+
+        The re-queue below is the last stop before a sandbox may mutate
+        the tree again, so the mark taken here is the known-good state
+        the *next* crash falls back to. It is taken **after**
+        reconciliation, never before: a pre-reconcile mark would overwrite
+        the existing baseline with the drifted tree it is about to fix,
+        and after a restore the re-written manifest is the restored one,
+        so the baseline survives intact. Tasks with no workspace (the
+        common case) and engines with no snapshotter checkpoint nothing,
+        exactly as :meth:`checkpoint`'s own degradation rules say. The
+        first sweep of a lineage cannot detect drift — no baseline exists
+        yet — and this call is what establishes it.
+        """
+        if self._snapshotter is None or not projection.workspace_path:
+            return
+        await self.checkpoint(
+            uuid.UUID(projection.correlation_id),
+            projection.state_version,
+            Path(projection.workspace_path),
+        )
 
     async def _reconcile_workspace(
         self, projection: TaskProjection
