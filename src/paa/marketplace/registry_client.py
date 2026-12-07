@@ -412,12 +412,78 @@ class LocalDirectoryRegistry(MarketplaceRegistry):
         return hits[:limit]
 
     async def fetch(self, package_name: str, version: str | None = None) -> SkillPackage:
-        candidates = sorted(self._dir.glob(f"{package_name}-*.paapkg"))
+        """Fetch by pinned identity, and verify what is about to be served.
+
+        The old resolution was a filename match — a glob of
+        ``{package_name}-*`` plus an ``endswith(version)`` filter — so a
+        version pin was a *suffix* match (a request for ``1.0`` was answered
+        with ``11.0``) and a request without one was a lexicographic pick
+        over every file the glob touched (a request for ``demo`` was answered
+        with the package ``demo-extra``). The directory is pinned per request
+        instead: an exact version resolves the one file
+        ``{package_name}-{version}.paapkg``, a request without one resolves
+        the greatest file whose manifest really is the asked-for package, and
+        every archive about to be served is checked against the request — a
+        manifest that disagrees with what was asked for is an error, never a
+        silent substitute.
+        """
         if version is not None:
-            candidates = [c for c in candidates if c.stem.endswith(version)]
-        if not candidates:
-            raise FileNotFoundError(f"no package {package_name!r} (version={version}) in registry")
-        return SkillPackage.load(candidates[-1])
+            return self._fetch_pinned(package_name, version)
+        return self._fetch_latest(package_name)
+
+    def _fetch_pinned(self, package_name: str, version: str) -> SkillPackage:
+        """The one file an exact request names, verified against its manifest."""
+        target = (self._dir / f"{package_name}-{version}.paapkg").resolve()
+        if not self._is_inside_registry(target) or not target.is_file():
+            raise self._missing(package_name, version)
+        package = SkillPackage.load(target)
+        m = package.manifest
+        if m.package_name != package_name or m.version != version:
+            # Facts only: the filename on disk, the identity asked for. What
+            # the archive claims to be is data, and it does not reach the log.
+            log.warning(
+                "marketplace.fetch_identity_mismatch",
+                file=target.name,
+                package=package_name,
+                version=version,
+            )
+            raise self._missing(package_name, version)
+        return package
+
+    def _fetch_latest(self, package_name: str) -> SkillPackage:
+        """The greatest file the directory holds *for this package*.
+
+        A glob of ``{package_name}-*`` also matches other packages whose
+        names extend it (``demo-*`` matches ``demo-extra-*``), and a
+        filename cannot tell the two apart — only the manifest inside can.
+        Candidates are therefore taken greatest-first and the first one
+        whose manifest really is the asked-for package wins; the rest are
+        somebody else's files, not this request's answer.
+        """
+        for candidate in sorted(self._dir.glob(f"{package_name}-*.paapkg"), reverse=True):
+            if not self._is_inside_registry(candidate.resolve()):
+                continue
+            package = SkillPackage.load(candidate)
+            if package.manifest.package_name == package_name:
+                return package
+        raise self._missing(package_name, None)
+
+    def _is_inside_registry(self, resolved: Path) -> bool:
+        """Whether a resolved path is inside the registry's own directory.
+
+        The resolution of a request is built from the caller's words, so it
+        is pinned to the directory before anything is read from it: a name
+        or version carrying path segments cannot walk the fetch outside the
+        registry it was addressed to.
+        """
+        return resolved.is_relative_to(self._dir.resolve())
+
+    @staticmethod
+    def _missing(package_name: str, version: str | None) -> FileNotFoundError:
+        """The registry's one way of saying the request names nothing here."""
+        return FileNotFoundError(
+            f"no package {package_name!r} (version={version}) in registry"
+        )
 
     async def publish(self, package: SkillPackage) -> None:
         """Write the package and its index entry.

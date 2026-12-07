@@ -341,6 +341,82 @@ class TestLocalRegistry:
         ]
 
 
+class TestFetchServesExactlyWhatWasAsked:
+    """``fetch`` resolves by filename, and a filename is not an identity.
+
+    The old resolution was a glob of ``{name}-*`` plus an ``endswith``
+    version filter, so a pin was a *suffix* match and "latest" was a
+    lexicographic pick over every file the glob touched — a request for
+    ``1.0`` could be answered with ``11.0``, and a request for ``demo`` with
+    the package ``demo-extra``. The served archive is now pinned per request
+    and checked against the request before it leaves the registry.
+    """
+
+    async def test_a_version_pin_is_not_a_suffix_match(self, tmp_path: Path) -> None:
+        """Asking for 1.0 in a directory holding 1.0 and 11.0 gets 1.0.
+
+        ``google_search-11.0.paapkg`` ends with ``1.0`` and sorted last, so
+        the old pick served 11.0 to a request that pinned 1.0 — a silent
+        substitute of a different version.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(version="1.0"))
+        await reg.publish(_package(version="11.0"))
+
+        fetched = await reg.fetch("google_search", "1.0")
+
+        assert fetched.manifest.version == "1.0"
+
+    async def test_a_short_version_pin_is_never_answered_by_a_longer_one(
+        self, tmp_path: Path
+    ) -> None:
+        """The audit's own trigger: ``fetch("demo", "0")`` in a directory
+        holding only ``demo-1.2.10.paapkg``.
+
+        The old suffix match answered it — with 1.2.10. A pin that names no
+        file in the directory is an error, not a best effort.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="1.2.10"))
+
+        with pytest.raises(FileNotFoundError):
+            await reg.fetch("demo", "0")
+
+    async def test_latest_is_not_a_different_package(self, tmp_path: Path) -> None:
+        """``demo-*`` also matches ``demo-extra-*``; the glob is not an identity.
+
+        ``demo-extra-2.0.0.paapkg`` sorted after ``demo-1.0.0.paapkg``, so
+        the old "latest" pick served a different package's archive to a
+        request for ``demo``.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="1.0.0"))
+        await reg.publish(_package(package_name="demo-extra", version="2.0.0"))
+
+        fetched = await reg.fetch("demo")
+
+        assert fetched.manifest.package_name == "demo"
+        assert fetched.manifest.version == "1.0.0"
+
+    async def test_a_file_that_lies_about_its_identity_is_not_served(
+        self, tmp_path: Path
+    ) -> None:
+        """A file named for one package whose manifest names another.
+
+        The filename is the directory's word and the manifest is the
+        archive's; when they disagree, the request is refused rather than
+        answered with whatever happens to be in the file.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="other", version="9.9"))
+        (tmp_path / "google_search-1.0.0.paapkg").write_bytes(
+            (tmp_path / "other-9.9.paapkg").read_bytes()
+        )
+
+        with pytest.raises(FileNotFoundError):
+            await reg.fetch("google_search", "1.0.0")
+
+
 class TestInstallerGates:
     """Each gate rejects its attack, and rejection leaves zero registry rows."""
 
