@@ -1147,6 +1147,25 @@ _FTS_TRIGGERS: tuple[str, ...] = (
     "trg_entity_fts_update",
 )
 
+#: The FTS5 query the contentless-index rebuild's guard probes with: the
+#: OR of every three-character prefix a ``json.dumps`` ``ensure_ascii=True``
+#: escape sequence can begin with (``\\u0`` .. ``\\uf``).
+#:
+#: Those grams are the fingerprint of *raw-text* trigrams — the tokens the
+#: v5 sync indexed from the raw ``aliases`` blob, where every non-ASCII
+#: alias was stored as its ``\\uXXXX`` escape. A freshly-built store's
+#: index is populated from the normalised columns (``ensure_ascii=False``
+#: text, so an alias is indexed as its own characters), and it can never
+#: hold an escape-prefix gram; an index that still carries one is an index
+#: the v5 sync populated and nothing rebuilt. Case-only differences are
+#: deliberately not probed: the trigram tokenizer folds case on both the
+#: indexed text and the query, so raw ``"Widget"`` and normalised
+#: ``"widget"`` produce the same tokens and a raw-indexed row is already
+#: indistinguishable from a fresh one.
+_FTS_ESCAPE_GRAMS: str = " OR ".join(
+    f'"\\u{digit}"' for digit in "0123456789abcdef"
+)
+
 
 def _entity_norm_column_step(table: str, column: str) -> MigrationStep:
     """The step that adds one stored-normalisation column (ADR-0029).
@@ -1420,6 +1439,91 @@ def _entity_norm_backfill_step(table: str, column: str) -> MigrationStep:
                 ),
             )
         ),
+    )
+
+
+def _entity_fts_rebuild_step(table: str, column: str) -> MigrationStep:
+    """The step that rebuilds the contentless FTS index from the row's text.
+
+    WS-H8 - ``hot_serving_entity_fts`` is a *contentless* FTS5 table
+    (``content=''``): it keeps no copy of the text it indexes, so nothing
+    can rebuild it from itself — the only record of a row's trigrams is
+    the text the sync triggers were handed when the row was written. On
+    the migrate-forward path that record is the wrong one: a database at
+    version 5 carries rows the v5 sync indexed from the **raw** columns
+    (the raw ``aliases`` blob is ``ensure_ascii=True`` text, so a
+    non-ASCII alias was indexed as its ``\\uXXXX`` *escape sequence*),
+    and the trigger swap above re-points the sync at the normalised
+    columns without ever removing what the old sync wrote. The backfill's
+    ``UPDATE`` fires the new update trigger, but its ``'delete'`` half is
+    handed the row's *old* normalised values — ``NULL``, for a row that
+    has never been normalised — and a contentless table's ``'delete'``
+    removes exactly the tokens it is handed, no more. The raw-text
+    trigrams therefore stay in the index as ghost entries no fresh
+    database holds, and because every later ``UPDATE``/``DELETE`` fires
+    the *norm* triggers — which only ever remove the normalised tokens —
+    they stay there permanently: a trigram query whose grams overlap the
+    escaped blob is answered by the migrated store and not by a fresh
+    one, forever.
+
+    The repair is the only honest move a contentless table has: clear it
+    outright (FTS5's ``'delete-all'`` command) and re-populate it in full
+    with ``(rowid, text)`` inserts from the normalised columns — which
+    the preceding backfill step has just filled for every row — so the
+    migrated index holds exactly the tokens a freshly-built store's
+    triggers would have written. The step runs *after* the backfill for
+    that reason, and because the ``'delete-all'`` wipes whatever the
+    backfill's trigger-fires indexed, leaving the re-population as the
+    only writer and the result free of duplicates. A database whose
+    entity table is empty rebuilds nothing: the guard's probe matches no
+    document, so the statements never run.
+
+    The guard probes the index itself, because no catalog marker can
+    witness it: the trigger swap has already happened earlier in the same
+    transaction, so by the time this step runs the catalog describes the
+    *new* sync whether or not the *old* sync's tokens are still in the
+    index. The probe is the escape-prefix gram query (:data:`_FTS_ESCAPE_GRAMS`)
+    — the one class of raw-text trigrams that survives in a stale index
+    and that a clean index can never hold (see the constant's note for
+    why case-only raw text is deliberately not probed). Re-running the
+    step against a rebuilt index finds no escape gram and changes
+    nothing, which is the guard-on-effect rule the rest of the list
+    follows. PostgreSQL has no FTS table; its half is empty, for the same
+    reason the trigger swap's is.
+    """
+    return MigrationStep(
+        description=(
+            f"{table} rebuilds the contentless FTS index from the "
+            "stored-normalised text"
+        ),
+        table=table,
+        column=column,
+        sqlite=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=(
+                        "SELECT 1 WHERE EXISTS ("
+                        "  SELECT 1 FROM hot_serving_entity_fts "
+                        "  WHERE hot_serving_entity_fts MATCH ?"
+                        ")"
+                    ),
+                    guard_params=(_FTS_ESCAPE_GRAMS,),
+                    statements=(
+                        (
+                            "INSERT INTO hot_serving_entity_fts"
+                            "(hot_serving_entity_fts) VALUES ('delete-all')"
+                        ),
+                        (
+                            "INSERT INTO hot_serving_entity_fts"  # noqa: S608
+                            "(rowid, canonical_name, aliases) "
+                            "SELECT rowid, canonical_name_norm, aliases_norm "
+                            f"FROM {table}"
+                        ),
+                    ),
+                ),
+            )
+        ),
+        postgres=EngineStep(),
     )
 
 
@@ -1697,6 +1801,9 @@ MIGRATIONS: tuple[Migration, ...] = (
                 "hot_serving_entity_index", "canonical_name_norm"
             ),
             _entity_norm_backfill_step(
+                "hot_serving_entity_index", "canonical_name_norm"
+            ),
+            _entity_fts_rebuild_step(
                 "hot_serving_entity_index", "canonical_name_norm"
             ),
         ),
