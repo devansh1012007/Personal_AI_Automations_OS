@@ -41,7 +41,14 @@ log = structlog.get_logger(__name__)
 #: rule any of the prose above states. ADR-0035 records the change and its
 #: cost.
 _IRREVERSIBLE_PATTERNS: tuple[tuple[str, str], ...] = (
-    (r"\brm\s+-[rRf]{1,2}\b", "recursive force delete"),
+    # rm: r/R/f anywhere in a short-flag cluster, whatever flags or paths
+    # sit around it (the 1-2-char rule missed -rfv, -rv and trailing -rf),
+    # plus the --recursive long form.
+    (
+        r"\brm\s+(?:\S+\s+)*-[a-zA-Z]*[rRf][a-zA-Z]*\b"
+        r"|\brm\s+.*--recursive\b",
+        "recursive force delete",
+    ),
     (r"\bshutil\.rmtree\b", "recursive tree delete"),
     (r"\bos\.(remove|unlink|rmdir)\b", "file deletion"),
     (r"\bDROP\s+(TABLE|DATABASE|SCHEMA)\b", "destructive DDL"),
