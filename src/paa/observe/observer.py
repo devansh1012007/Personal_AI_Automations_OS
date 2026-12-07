@@ -240,6 +240,19 @@ def _cap_text(text: str, *, cap_bytes: int) -> str:
     )
 
 
+def _probe_failure_reason(what: str, result: SandboxResult) -> str:
+    """The reason string for a git probe that exited non-zero.
+
+    A probe killed by a corrupt index, a held lock or the wall clock
+    usually dies with *empty stdout* — which read naively is a clean
+    answer. The reason carries the failure itself instead: the probe's
+    name, its exit code, and git's own first stderr line.
+    """
+    reason = f"{what} exited {result.exit_code}"
+    detail = result.stderr.strip().splitlines()
+    return f"{reason}: {detail[0]}" if detail else reason
+
+
 @dataclass(frozen=True, slots=True)
 class GitBefore:
     available: bool
@@ -292,11 +305,24 @@ async def git_after(
         return GitChanges(available=False, reason=before.reason)
 
     status = await git_query(sandbox, workspace, ("status", "--porcelain=v1"))
+    if status.exit_code != 0:
+        # A failed status is an unknown worktree, not a clean one: git
+        # dying mid-probe (corrupt index, held lock) leaves empty
+        # stdout, and reading that as a clean tree would be an
+        # affirmative false claim about a post-crash workspace — the
+        # exact state this module exists to describe honestly.
+        return GitChanges(
+            available=False, reason=_probe_failure_reason("git status", status)
+        )
     status_text = "\n".join(status.stdout.splitlines()[:_STATUS_CAP_LINES])
 
     diff_text = ""
     if before.head is not None:
         diff = await git_query(sandbox, workspace, ("diff", "HEAD"))
+        if diff.exit_code != 0:
+            return GitChanges(
+                available=False, reason=_probe_failure_reason("git diff", diff)
+            )
         diff_text = diff.stdout
     else:
         # A repo with no commits before the run: `git diff HEAD` has no
@@ -319,11 +345,16 @@ async def git_after(
             # Fresh history: the run made the first commit(s); count is
             # all of it, stated as such.
             log = await git_query(sandbox, workspace, ("log", "--oneline", head_after))
-        commits = tuple(
-            {"line": line}
-            for line in log.stdout.splitlines()
-            if line.strip()
-        )
+        # The log probe gets the same treatment as status and diff: a
+        # failed query must not be read as "no new commits". The head
+        # move (``head_before`` -> ``head_after``) stays recorded either
+        # way, so the empty list cannot masquerade as a clean answer.
+        if log.exit_code == 0:
+            commits = tuple(
+                {"line": line}
+                for line in log.stdout.splitlines()
+                if line.strip()
+            )
 
     return GitChanges(
         available=True,
