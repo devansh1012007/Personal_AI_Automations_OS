@@ -72,6 +72,7 @@ from paa.evals.scoring import (
     CheckVerdict,
     PairVerdict,
     bundle_not_applicable,
+    quality_summary,
     score_bundle,
     score_forbidden,
     score_intent,
@@ -219,7 +220,13 @@ class EvalReport:
             "created_at": _utc_now_iso(),
             "reproduce": self.reproduce,
             "rows": [row.to_json() for row in self.rows],
-            "summary": self._summary(),
+            # The P1.5 evidence-quality block rides to_json's summary ONLY,
+            # never scoring_view()/._summary(): its test_exec_time_ms is a
+            # measured wall-time sum (and the null-metric reasons say the
+            # word "measured"), and a measurement inside the deterministic
+            # half would make scoring_sha256 a function of the clock — the
+            # boundary the T-003 report pinned when it deferred this wire.
+            "summary": {**self._summary(), "quality": quality_summary(self.rows)},
             "scoring_sha256": self.scoring_sha256(),
         }
 
