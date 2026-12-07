@@ -207,7 +207,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: docs / ux
 - Component: README + cli/main.py
-- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:815-818 (`entity: str = typer.Argument(...)`).
+- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:818-821 (`entity: str = typer.Argument(...)`).
 - Trigger: a new user pastes the README line.
 - Expected: either the README shows `paa memory facts <entity>` or the command lists something useful with no argument.
 - Actual: typer usage error, exit 2.

@@ -19,7 +19,7 @@ import hashlib
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Final, Protocol, Self
+from typing import Any, Final, Protocol, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
@@ -86,7 +86,10 @@ def canonical_payload(payload: dict[str, Any]) -> dict[str, Any]:
     point, so the canonical form re-serialises to exactly the bytes the
     digest committed to.
     """
-    return json.loads(canonical_json(payload))
+    # A dict's canonical JSON is an object, so the load is a dict; the
+    # cast states that fixed point for the type checker (json.loads
+    # alone would hand the caller an Any).
+    return cast("dict[str, Any]", json.loads(canonical_json(payload)))
 
 
 def compute_idempotency_key(
