@@ -47,7 +47,7 @@ jobs:
           fetch-depth: 1
 
       - name: set up python
-        uses: actions/setup-python@a26af69be8c1345ad39738e11d89c39c1e9d1572 # v6.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -82,16 +82,16 @@ jobs:
           .venv/bin/python -m paa.docssite --out site
 
       - name: configure pages
-        uses: actions/configure-pages@983c777e11aaff37fc42045188d9fe4b8d2d8d37 # v5.0.0
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
       - name: upload the site artifact
-        uses: actions/upload-pages-artifact@56afc609e74202658d3ff79b2861b7f2b580ed71 # v3.0.0
+        uses: actions/upload-pages-artifact@0252fc4ba7626f0298f0cf00902a25c6afc77fa8 # v3.0.0
         with:
           path: site
 
       - name: deploy to github pages
         id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2bce0b8c1354bead454743d # v4.0.0
+        uses: actions/deploy-pages@f33f41b675f0ab2dc5a6863c9a170fe83af3571e # v4.0.0
 
   # ------------------------------------------------------------------
   # The release. Version tags only (v*). A release publishes exactly what
@@ -115,7 +115,7 @@ jobs:
           fetch-depth: 1
 
       - name: set up python
-        uses: actions/setup-python@a26af69be8c1345ad39738e11d89c39c1e9d1572 # v6.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
