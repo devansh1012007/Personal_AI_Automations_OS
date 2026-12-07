@@ -6,6 +6,7 @@ a specific attack, and that a rejected package leaves ZERO trace in the registry
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -117,6 +118,71 @@ class TestPackaging:
         a = SkillPackage.hash_files({"x": b"1", "y": b"2"})
         b = SkillPackage.hash_files({"y": b"2", "x": b"1"})
         assert a == b
+
+
+class TestContentHashFraming:
+    """The content hash is the tamper-detection gate's whole claim.
+
+    The v1 framing joined ``name\\0bytes\\0`` for each sorted file, so the
+    boundary between one file's content and the next file's name was itself
+    content-shaped: a payload could be rearranged into another payload with
+    the same byte stream, and two *different* payloads shared one hash —
+    which is the claim the gate makes and could not keep.
+    """
+
+    def test_two_different_payloads_never_share_a_hash(self) -> None:
+        """The classic v1 collision, closed.
+
+        ``{"a": b"x", "b": b"y"}`` and ``{"a": b"x\\0b\\0y"}`` framed to the
+        identical stream ``a\\0x\\0b\\0y\\0`` — the second payload is the
+        first one's stream re-cut at different boundaries, so tampering with
+        the file set was undetectable by the content hash alone.
+        """
+        two_files = {"a": b"x", "b": b"y"}
+        one_file = {"a": b"x\x00b\x00y"}
+
+        assert SkillPackage.hash_files(two_files) != SkillPackage.hash_files(one_file)
+
+    def test_a_v1_collision_cannot_satisfy_a_hash_the_publisher_declared(self) -> None:
+        """The colliding payload does not verify under the declared hash.
+
+        The hash a manifest declares is pinned to the framing it was computed
+        with, so a payload that merely re-cuts the same v1 byte stream is a
+        mismatch, not a pass.
+        """
+        files = {"a": b"x", "b": b"y"}
+        manifest = _manifest()
+        manifest.content_hash = SkillPackage.hash_files(files)
+        pkg = SkillPackage(manifest, files)
+        assert pkg.verify_content_hash()
+
+        pkg.files = {"a": b"x\x00b\x00y"}  # the payload that framed identically in v1
+
+        assert not pkg.verify_content_hash()
+
+    def test_an_archive_hashed_before_the_version_bump_still_verifies(self) -> None:
+        """Backcompat: a bare v1 digest is verified under its own framing.
+
+        An archive published before the version bump carries a bare SHA-256
+        hex digest — the v1 framing — and it must stay readable: the digest
+        is recomputed under the framing it was computed with, and tampering
+        with the payload still fails it.
+        """
+        files = {"a": b"x", "b": b"y"}
+        v1 = hashlib.sha256()
+        for name in sorted(files):
+            v1.update(name.encode("utf-8"))
+            v1.update(b"\x00")
+            v1.update(files[name])
+            v1.update(b"\x00")
+        manifest = _manifest()
+        manifest.content_hash = v1.hexdigest()
+        pkg = SkillPackage(manifest, files)
+
+        assert pkg.verify_content_hash()
+
+        pkg.files["a"] = b"tampered"
+        assert not pkg.verify_content_hash()
 
 
 class TestLocalRegistry:
