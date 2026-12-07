@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # =====================================================================
-# PAA embeddings image — DERIVED from paa/runtime:4.1 (ADR-0042).
+# PAA embeddings image — DERIVED from paa/runtime:4.2 (ADR-0042).
 #
 # PLAN:integration-fix:P005
 #
@@ -12,8 +12,8 @@
 # THIS image on top of it. The embed image is opt-in and built in CI;
 # it is never deployed by default (plan §K).
 #
-# The base tag is pinned to `paa/runtime:4.1` — the tag
-# docker-compose.yml builds and runs (`image: paa/runtime:4.1` at
+# The base tag is pinned to `paa/runtime:4.2` — the tag
+# docker-compose.yml builds and runs (`image: paa/runtime:4.2` at
 # docker-compose.yml:67 and :86) — never `latest`, never a digest.
 # A digest here would be the wrong pin: the base image is a local
 # build on that tag, not a pull, so ADR-0030's digest-pin rule for
@@ -55,7 +55,7 @@
 # the `paa serve` command. Do not re-stage.
 # =====================================================================
 
-FROM paa/runtime:4.1
+FROM paa/runtime:4.2
 
 # pip's own retry budget, for the same reason the base wheelhouse
 # sets them (Dockerfile:39-42): a slow index gets a long timeout and

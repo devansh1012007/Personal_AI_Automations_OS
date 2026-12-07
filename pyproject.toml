@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "paa"
-version = "4.1.0"
+version = "4.2.0"
 description = "Personal Autonomous Cognitive Operating System Runtime — a local-first, event-sourced agent substrate"
 readme = "README.md"
 requires-python = ">=3.11"

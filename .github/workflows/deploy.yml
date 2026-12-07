@@ -1,0 +1,259 @@
+name: deploy
+
+# The publishing pipeline. CI (ci.yml) answers "is this commit good" on
+# every push; this workflow answers "what do we do with a commit that is
+# good": the documentation site on every push to main, and — only for
+# version tags — the release artifacts (sdist, wheel, SBOM, GitHub
+# Release) and the container images on GHCR.
+#
+# `"on":` and not `on:` — same YAML 1.1 quirk ci.yml documents.
+"on":
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ------------------------------------------------------------------
+  # The documentation site. Every push to main and every version tag
+  # publishes the docssite to GitHub Pages. The site build is GATED, not
+  # just rendered: `--check` runs the same four render gates the test
+  # suite runs, so a corpus that would render defects never publishes —
+  # the gate is the strict part, the Pages upload is just the delivery.
+  # ------------------------------------------------------------------
+  pages:
+    name: pages (docssite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: set up python
+        uses: actions/setup-python@a26af69be8c1345ad39738e11d89c39c1e9d1572 # v6.1.0
+        with:
+          python-version: "3.12"
+
+      - name: create the virtualenv
+        run: |
+          set -eu
+          python -m venv .venv
+
+      # The dev shape: the docssite renders on core (markdown-it arrives
+      # transitively via rich), but the --check gates walk the same
+      # conventions the suite enforces, and those want the full shape.
+      - name: install the package (dev shape)
+        run: |
+          set -eu
+          retry() {
+            for attempt in 1 2 3 4 5; do
+              if "$@"; then return 0; fi;
+              echo "attempt $attempt failed: $* — retrying in $((attempt * 10))s" >&2;
+              sleep $((attempt * 10));
+            done;
+            return 1;
+          }
+          export PIP_RETRIES=10
+          retry .venv/bin/python -m pip install -e ".[dev]"
+
+      - name: run the render gates (strict)
+        run: |
+          .venv/bin/python -m paa.docssite --check
+
+      - name: build the site
+        run: |
+          .venv/bin/python -m paa.docssite --out site
+
+      - name: configure pages
+        uses: actions/configure-pages@983c777e11aaff37fc42045188d9fe4b8d2d8d37 # v5.0.0
+
+      - name: upload the site artifact
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ff79b2861b7f2b580ed71 # v3.0.0
+        with:
+          path: site
+
+      - name: deploy to github pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2bce0b8c1354bead454743d # v4.0.0
+
+  # ------------------------------------------------------------------
+  # The release. Version tags only (v*). A release publishes exactly what
+  # it has re-validated itself: the distributions are built here, twine
+  # --strict'd here, wheel-integrity asserted here, the dependency set is
+  # audited here — the release never publishes an artifact it did not
+  # check in this same run. CI runs the full suite on the tag in
+  # parallel; this job is the shipping gate, not the testing gate.
+  # ------------------------------------------------------------------
+  release:
+    name: release (dist + sbom)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: set up python
+        uses: actions/setup-python@a26af69be8c1345ad39738e11d89c39c1e9d1572 # v6.1.0
+        with:
+          python-version: "3.12"
+
+      - name: create the virtualenv
+        run: |
+          set -eu
+          python -m venv .venv
+
+      - name: install the release tooling
+        run: |
+          set -eu
+          retry() {
+            for attempt in 1 2 3 4 5; do
+              if "$@"; then return 0; fi;
+              echo "attempt $attempt failed: $* — retrying in $((attempt * 10))s" >&2;
+              sleep $((attempt * 10));
+            done;
+            return 1;
+          }
+          export PIP_RETRIES=10
+          retry .venv/bin/python -m pip install -e ".[dev]" build twine pip-audit cyclonedx-bom
+
+      - name: audit the frozen dependency set (strict)
+        run: |
+          set -eu
+          .venv/bin/pip freeze --exclude-editable > audit-requirements.txt
+          .venv/bin/pip-audit -r audit-requirements.txt
+
+      - name: build the distributions
+        run: |
+          set -eu
+          .venv/bin/python -m build --sdist --wheel .
+
+      - name: twine check (strict)
+        run: |
+          .venv/bin/python -m twine check --strict dist/*
+
+      - name: the wheel carries the package and its resources
+        run: |
+          set -eu
+          .venv/bin/python - <<'PY'
+          import glob, zipfile
+          wheel = glob.glob("dist/*.whl")
+          assert len(wheel) == 1, f"expected exactly one wheel, got {wheel}"
+          names = zipfile.ZipFile(wheel[0]).namelist()
+          assert any(n.endswith("paa/__init__.py") for n in names), \
+              "the wheel does not carry the package"
+          assert any(n.endswith("schema_sqlite.sql") for n in names), \
+              "the wheel does not carry the storage schema"
+          print(f"wheel intact: {len(names)} entries")
+          PY
+
+      - name: generate the SBOM (CycloneDX)
+        run: |
+          set -eu
+          .venv/bin/cyclonedx-py requirements audit-requirements.txt \
+            -o sbom.cdx.json --of JSON
+          .venv/bin/python - <<'PY'
+          import json
+          sbom = json.load(open("sbom.cdx.json"))
+          assert sbom.get("components"), "the SBOM carries no components"
+          print(f"sbom intact: {len(sbom['components'])} components, "
+                f"specVersion {sbom['specVersion']}")
+          PY
+
+      - name: create the GitHub release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            dist/* sbom.cdx.json
+
+  # ------------------------------------------------------------------
+  # The container images. Version tags only. The image tag convention is
+  # the repository's existing one: MAJOR.MINOR (4.2), not the full semver
+  # — the compose pin and Dockerfile.embed's FROM are written in that
+  # form, and this job ASSERTS they match the tag it was asked to build
+  # before building anything: a tag that disagrees with the pins is a
+  # red build, not an image built from the wrong base.
+  # ------------------------------------------------------------------
+  images:
+    name: images (ghcr)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: derive and assert the image tag
+        run: |
+          set -eu
+          VERSION="${GITHUB_REF_NAME#v}"      # 4.2.0
+          IMAGE_TAG="${VERSION%.*}"           # 4.2 — the compose/FROM pin form
+          # The pins are the contract. A tag that disagrees with them is
+          # refused here, before anything is built.
+          grep -q "^FROM paa/runtime:${IMAGE_TAG}$" Dockerfile.embed
+          grep -q "image: paa/runtime:${IMAGE_TAG}$" docker-compose.yml
+          echo "pins held: Dockerfile.embed FROM and compose image pin both say ${IMAGE_TAG}"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "IMAGE_TAG=${IMAGE_TAG}" >> "$GITHUB_ENV"
+
+      - name: build the base runtime image
+        run: |
+          set -eu
+          docker build \
+            -t "paa/runtime:${IMAGE_TAG}" \
+            -t "ghcr.io/${GITHUB_REPOSITORY_OWNER}/paa/runtime:${IMAGE_TAG}" \
+            -t "ghcr.io/${GITHUB_REPOSITORY_OWNER}/paa/runtime:latest" \
+            .
+
+      - name: build the embed image
+        run: |
+          set -eu
+          docker build -f Dockerfile.embed \
+            -t "paa/runtime:embed" \
+            -t "ghcr.io/${GITHUB_REPOSITORY_OWNER}/paa/runtime:embed" \
+            .
+
+      - name: log in to ghcr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          echo "${GITHUB_TOKEN}" | docker login ghcr.io \
+            -u "${GITHUB_REPOSITORY_OWNER}" --password-stdin
+
+      - name: push the images
+        run: |
+          set -eu
+          docker push "ghcr.io/${GITHUB_REPOSITORY_OWNER}/paa/runtime:${IMAGE_TAG}"
+          docker push "ghcr.io/${GITHUB_REPOSITORY_OWNER}/paa/runtime:latest"
+          docker push "ghcr.io/${GITHUB_REPOSITORY_OWNER}/paa/runtime:embed"

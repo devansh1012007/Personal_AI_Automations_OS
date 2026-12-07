@@ -51,7 +51,7 @@ services:
     # The SAME build section as the `paa` service below, and the reason is
     # that this service has to be startable on its own.
     #
-    # Without it, `image:` alone means "pull it" — and `paa/runtime:4.1` is
+    # Without it, `image:` alone means "pull it" — and `paa/runtime:4.2` is
     # not on any registry. It worked only by accident: the `paa` service's
     # build produced the same tag in the same invocation, so the image was
     # already in the local store by the time `paa-init` started. Start
@@ -64,7 +64,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: paa/runtime:4.1
+    image: paa/runtime:4.2
     user: "0:0"
     entrypoint: ["sh", "-c"]
     command:
@@ -83,7 +83,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: paa/runtime:4.1
+    image: paa/runtime:4.2
     restart: unless-stopped
     env_file: .env
     environment:

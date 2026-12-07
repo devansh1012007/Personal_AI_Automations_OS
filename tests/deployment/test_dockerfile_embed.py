@@ -26,9 +26,9 @@ def _lines() -> list[str]:
 
 
 def test_base_image_is_pinned_exactly() -> None:
-    """The pin is the contract (ADR-0042): `FROM paa/runtime:4.1`, exactly."""
+    """The pin is the contract (ADR-0042): `FROM paa/runtime:4.2`, exactly."""
     from_lines = [line for line in _lines() if line.startswith("FROM ")]
-    assert from_lines == ["FROM paa/runtime:4.1"]
+    assert from_lines == ["FROM paa/runtime:4.2"]
 
 
 def test_install_carries_the_retry_convention() -> None:

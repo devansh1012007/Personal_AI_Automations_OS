@@ -7,6 +7,6 @@ personal hardware. See ``docs/architecture/overview.md`` for the design and
 
 from __future__ import annotations
 
-__version__ = "4.1.0"
+__version__ = "4.2.0"
 
 __all__ = ["__version__"]

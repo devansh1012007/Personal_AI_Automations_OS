@@ -725,12 +725,12 @@ jobs:
     # embed image is a CI artefact, never a compose service (ADR-0042:
     # built in CI, not deployed by default), so it must not appear in
     # docker-compose.yml. The base tag is the compose pin itself:
-    # `image: paa/runtime:4.1` (docker-compose.yml:67) — and the
+    # `image: paa/runtime:4.2` (docker-compose.yml:67) — and the
     # derived image's FROM pins the same tag (Dockerfile.embed), so
     # the two cannot drift apart without one of the grep assertions
     # below going red.
     env:
-      PAA_BASE_IMAGE: paa/runtime:4.1
+      PAA_BASE_IMAGE: paa/runtime:4.2
       PAA_EMBED_IMAGE: paa/runtime:embed
 
     steps:
@@ -744,11 +744,11 @@ jobs:
       - name: assert Dockerfile.embed pins the base tag (never latest)
         run: |
           set -eu
-          # The pin is the contract (ADR-0042): `FROM paa/runtime:4.1`,
+          # The pin is the contract (ADR-0042): `FROM paa/runtime:4.2`,
           # exactly, on its own line. A `latest` or an unpinned FROM
           # would make the two builds below measure different images
           # than the compose file runs.
-          grep -q '^FROM paa/runtime:4.1$' Dockerfile.embed
+          grep -q '^FROM paa/runtime:4.2$' Dockerfile.embed
           echo "pin held: Dockerfile.embed starts from ${{ env.PAA_BASE_IMAGE }}"
 
       - name: build the base runtime image
