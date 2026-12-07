@@ -16,8 +16,10 @@ signing is detectable independently of the signature.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import io
 import json
+import tokenize
 import zipfile
 import zlib
 from dataclasses import dataclass, field
@@ -84,6 +86,24 @@ _ZIP_ERRORS = (
     OSError,
     zlib.error,
 )
+
+#: The content-hash framing version. v1 framed each sorted entry as
+#: ``name\0bytes\0`` — ambiguous, because a boundary between one file's
+#: content and the next file's name could be forged in content itself
+#: (``{"a": b"x", "b": b"y"}`` and ``{"a": b"x\0b\0y"}`` framed to the
+#: identical stream). v2 length-prefixes every name and every body, so the
+#: stream has exactly one reading; the prefix a v2 digest carries
+#: (``v2:<hex>``) also lets a verifier tell it from a bare v1 digest and
+#: check each under the framing it was computed with.
+_HASH_VERSION = 2
+
+#: What a v2 content hash is prefixed with, so the framing it was computed
+#: under is stated by the digest itself and never guessed.
+_HASH_PREFIX = f"v{_HASH_VERSION}:"
+
+#: The domain tag a v2 hash begins its stream with: bytes that name what is
+#: being hashed, so a v2 content hash cannot be re-used as some other hash.
+_HASH_DOMAIN = f"paa.content-hash.v{_HASH_VERSION}".encode("ascii")
 
 
 #: A sentinel for "this did not parse". A JSON document can legitimately be
@@ -249,10 +269,37 @@ class SkillPackage:
 
     @staticmethod
     def hash_files(files: dict[str, bytes]) -> str:
-        """Content hash over the payload: sorted ``name\\0bytes`` concatenation.
+        """Content hash over the payload: sorted, length-framed, versioned.
 
-        Sorting makes it order-independent; the ``\\0`` separators stop a file
-        named to collide with another's content from forging the same hash.
+        Sorting makes it order-independent; every name and every body is
+        prefixed with its byte length (an 8-byte big-endian count), so the
+        stream has exactly one reading and two different payloads cannot
+        share one hash — the v1 ``name\\0bytes\\0`` framing let a boundary
+        be forged in content itself. The digest carries the framing version
+        as its prefix (``v2:<hex>``), which is what lets
+        :meth:`verify_content_hash` check it strictly while still reading
+        archives hashed before the bump.
+        """
+        h = hashlib.sha256()
+        h.update(_HASH_DOMAIN)
+        for name in sorted(files):
+            name_bytes = name.encode("utf-8")
+            body = files[name]
+            h.update(len(name_bytes).to_bytes(8, "big"))
+            h.update(name_bytes)
+            h.update(len(body).to_bytes(8, "big"))
+            h.update(body)
+        return f"{_HASH_PREFIX}{h.hexdigest()}"
+
+    @staticmethod
+    def _hash_files_v1(files: dict[str, bytes]) -> str:
+        """The v1 framing — kept only to verify archives hashed under it.
+
+        A bare SHA-256 digest in a manifest's ``content_hash`` is a v1 hash:
+        an archive published before the version bump, whose data must stay
+        readable. It is never computed for new packages — :meth:`hash_files`
+        is the only writer — only re-derived for comparison by
+        :meth:`verify_content_hash`.
         """
         h = hashlib.sha256()
         for name in sorted(files):
@@ -374,16 +421,47 @@ class SkillPackage:
         return cls.from_bytes(Path(path).read_bytes())
 
     def verify_content_hash(self) -> bool:
-        """Whether the payload still matches the manifest's declared hash."""
-        return self.hash_files(self.files) == self.manifest.content_hash
+        """Whether the payload still matches the manifest's declared hash.
+
+        The declared digest states the framing it was computed under: a
+        ``v2:``-prefixed digest is checked strictly against the v2 framing,
+        and a bare hex digest is a v1 hash — an archive from before the
+        version bump — verified under the framing it was computed with, so
+        old data stays readable. The comparison is constant-time: this is
+        the tamper-detection check, and a timing side-channel on it would be
+        a strange but real way to learn a digest one byte at a time.
+        """
+        declared = self.manifest.content_hash
+        if declared.startswith(_HASH_PREFIX):
+            return hmac.compare_digest(self.hash_files(self.files), declared)
+        return hmac.compare_digest(self._hash_files_v1(self.files), declared)
 
     def python_sources(self) -> dict[str, str]:
-        """Decoded ``.py`` files, for the AST security scan."""
+        """Decoded ``.py`` files, for the AST security scan.
+
+        Python source declares its own encoding (PEP 263), so the decode
+        honours a coding cookie exactly as the interpreter would — the same
+        detector ``tokenize.open`` reads a file through. A source that cannot
+        be decoded under its declared (or the default UTF-8) encoding is
+        refused with a :class:`PackageError`: the old code handed the scanner
+        empty text for exactly that file, and a file the gate cannot read is
+        a file the gate cannot pass — an empty scan is a silent pass, the
+        thing this gate exists to prevent.
+        """
         out: dict[str, str] = {}
         for name, data in self.files.items():
-            if name.endswith(".py"):
-                try:
-                    out[name] = data.decode("utf-8")
-                except UnicodeDecodeError:
-                    out[name] = ""  # a .py that isn't text is itself suspicious
+            if not name.endswith(".py"):
+                continue
+            try:
+                encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+                out[name] = data.decode(encoding)
+            except (SyntaxError, LookupError, UnicodeDecodeError):
+                # Not chained, and for the same reason the manifest's decode
+                # error is not: a ``UnicodeDecodeError``'s message quotes the
+                # bytes that failed to decode, and those bytes are the
+                # publisher's.
+                raise PackageError(
+                    f"package python source {name[:_MAX_REMOTE_FRAGMENT_CHARS]!r} "
+                    "is not decodable text"
+                ) from None
         return out

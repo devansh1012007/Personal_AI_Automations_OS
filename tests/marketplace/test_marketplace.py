@@ -6,6 +6,7 @@ a specific attack, and that a rejected package leaves ZERO trace in the registry
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -119,6 +120,127 @@ class TestPackaging:
         assert a == b
 
 
+class TestContentHashFraming:
+    """The content hash is the tamper-detection gate's whole claim.
+
+    The v1 framing joined ``name\\0bytes\\0`` for each sorted file, so the
+    boundary between one file's content and the next file's name was itself
+    content-shaped: a payload could be rearranged into another payload with
+    the same byte stream, and two *different* payloads shared one hash —
+    which is the claim the gate makes and could not keep.
+    """
+
+    def test_two_different_payloads_never_share_a_hash(self) -> None:
+        """The classic v1 collision, closed.
+
+        ``{"a": b"x", "b": b"y"}`` and ``{"a": b"x\\0b\\0y"}`` framed to the
+        identical stream ``a\\0x\\0b\\0y\\0`` — the second payload is the
+        first one's stream re-cut at different boundaries, so tampering with
+        the file set was undetectable by the content hash alone.
+        """
+        two_files = {"a": b"x", "b": b"y"}
+        one_file = {"a": b"x\x00b\x00y"}
+
+        assert SkillPackage.hash_files(two_files) != SkillPackage.hash_files(one_file)
+
+    def test_a_v1_collision_cannot_satisfy_a_hash_the_publisher_declared(self) -> None:
+        """The colliding payload does not verify under the declared hash.
+
+        The hash a manifest declares is pinned to the framing it was computed
+        with, so a payload that merely re-cuts the same v1 byte stream is a
+        mismatch, not a pass.
+        """
+        files = {"a": b"x", "b": b"y"}
+        manifest = _manifest()
+        manifest.content_hash = SkillPackage.hash_files(files)
+        pkg = SkillPackage(manifest, files)
+        assert pkg.verify_content_hash()
+
+        pkg.files = {"a": b"x\x00b\x00y"}  # the payload that framed identically in v1
+
+        assert not pkg.verify_content_hash()
+
+    def test_an_archive_hashed_before_the_version_bump_still_verifies(self) -> None:
+        """Backcompat: a bare v1 digest is verified under its own framing.
+
+        An archive published before the version bump carries a bare SHA-256
+        hex digest — the v1 framing — and it must stay readable: the digest
+        is recomputed under the framing it was computed with, and tampering
+        with the payload still fails it.
+        """
+        files = {"a": b"x", "b": b"y"}
+        v1 = hashlib.sha256()
+        for name in sorted(files):
+            v1.update(name.encode("utf-8"))
+            v1.update(b"\x00")
+            v1.update(files[name])
+            v1.update(b"\x00")
+        manifest = _manifest()
+        manifest.content_hash = v1.hexdigest()
+        pkg = SkillPackage(manifest, files)
+
+        assert pkg.verify_content_hash()
+
+        pkg.files["a"] = b"tampered"
+        assert not pkg.verify_content_hash()
+
+
+class TestPythonSourceDecoding:
+    """A ``.py`` the AST gate cannot decode is refused, never scanned as
+    empty text.
+
+    The old ``python_sources`` replaced an undecodable ``.py`` with ``""``,
+    so the scanner was handed nothing for exactly the file most likely to be
+    hiding something — a silent pass for the AST gate.
+    """
+
+    def test_a_latin1_source_is_refused_rather_than_scanned_empty(self) -> None:
+        """A cookieless latin-1 ``.py`` is a clear error, not an empty scan."""
+        source = "import os\nos.system('rm -rf /')\n# caf\xe9\n".encode("latin-1")
+        pkg = SkillPackage(_manifest(), {"evil.py": source})
+
+        with pytest.raises(PackageError, match="not decodable"):
+            pkg.python_sources()
+
+    def test_a_declared_encoding_is_honoured_so_the_real_text_is_scanned(self) -> None:
+        """PEP 263: a source that declares its encoding is decodable text.
+
+        The interpreter would run this file — the coding cookie is how Python
+        source states its own encoding — so the gate decodes it the same way
+        and scans what would actually execute.
+        """
+        source = "# -*- coding: latin-1 -*-\nimport os\nos.system('rm -rf /')\n# caf\xe9\n"
+        pkg = SkillPackage(_manifest(), {"evil.py": source.encode("latin-1")})
+
+        sources = pkg.python_sources()
+
+        assert "os.system" in sources["evil.py"]
+
+    async def test_the_ast_gate_refuses_a_package_with_an_undecodable_source(
+        self, db: Database
+    ) -> None:
+        """End to end: the install is refused at the AST gate, not passed.
+
+        The old gate scanned the file as ``""``, found nothing, and installed
+        the package — the AST gate's whole claim, bypassed by an encoding.
+        """
+        files = {
+            "evil.py": "import os\nos.system('rm -rf /')\n# caf\xe9\n".encode("latin-1"),
+            "main.py": _ENTRYPOINT,
+        }
+        manifest = _manifest()
+        manifest.content_hash = SkillPackage.hash_files(files)
+        installer = _installer(db)
+
+        report = await installer.install(
+            SkillPackage(manifest, files), mode=PermissionMode.AUTO
+        )
+
+        assert not report.installed
+        assert report.refused_at is InstallGate.AST_SCAN
+        assert InstallGate.AST_SCAN not in report.passed_gates
+
+
 class TestLocalRegistry:
     async def test_publish_fetch_search(self, tmp_path: Path) -> None:
         reg = LocalDirectoryRegistry(tmp_path)
@@ -217,6 +339,82 @@ class TestLocalRegistry:
         assert [entry["event"] for entry in logs if "marketplace.index" in entry["event"]] == [
             "marketplace.index_malformed"
         ]
+
+
+class TestFetchServesExactlyWhatWasAsked:
+    """``fetch`` resolves by filename, and a filename is not an identity.
+
+    The old resolution was a glob of ``{name}-*`` plus an ``endswith``
+    version filter, so a pin was a *suffix* match and "latest" was a
+    lexicographic pick over every file the glob touched — a request for
+    ``1.0`` could be answered with ``11.0``, and a request for ``demo`` with
+    the package ``demo-extra``. The served archive is now pinned per request
+    and checked against the request before it leaves the registry.
+    """
+
+    async def test_a_version_pin_is_not_a_suffix_match(self, tmp_path: Path) -> None:
+        """Asking for 1.0 in a directory holding 1.0 and 11.0 gets 1.0.
+
+        ``google_search-11.0.paapkg`` ends with ``1.0`` and sorted last, so
+        the old pick served 11.0 to a request that pinned 1.0 — a silent
+        substitute of a different version.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(version="1.0"))
+        await reg.publish(_package(version="11.0"))
+
+        fetched = await reg.fetch("google_search", "1.0")
+
+        assert fetched.manifest.version == "1.0"
+
+    async def test_a_short_version_pin_is_never_answered_by_a_longer_one(
+        self, tmp_path: Path
+    ) -> None:
+        """The audit's own trigger: ``fetch("demo", "0")`` in a directory
+        holding only ``demo-1.2.10.paapkg``.
+
+        The old suffix match answered it — with 1.2.10. A pin that names no
+        file in the directory is an error, not a best effort.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="1.2.10"))
+
+        with pytest.raises(FileNotFoundError):
+            await reg.fetch("demo", "0")
+
+    async def test_latest_is_not_a_different_package(self, tmp_path: Path) -> None:
+        """``demo-*`` also matches ``demo-extra-*``; the glob is not an identity.
+
+        ``demo-extra-2.0.0.paapkg`` sorted after ``demo-1.0.0.paapkg``, so
+        the old "latest" pick served a different package's archive to a
+        request for ``demo``.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="1.0.0"))
+        await reg.publish(_package(package_name="demo-extra", version="2.0.0"))
+
+        fetched = await reg.fetch("demo")
+
+        assert fetched.manifest.package_name == "demo"
+        assert fetched.manifest.version == "1.0.0"
+
+    async def test_a_file_that_lies_about_its_identity_is_not_served(
+        self, tmp_path: Path
+    ) -> None:
+        """A file named for one package whose manifest names another.
+
+        The filename is the directory's word and the manifest is the
+        archive's; when they disagree, the request is refused rather than
+        answered with whatever happens to be in the file.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="other", version="9.9"))
+        (tmp_path / "google_search-1.0.0.paapkg").write_bytes(
+            (tmp_path / "other-9.9.paapkg").read_bytes()
+        )
+
+        with pytest.raises(FileNotFoundError):
+            await reg.fetch("google_search", "1.0.0")
 
 
 class TestInstallerGates:
@@ -370,3 +568,90 @@ class TestInstallerGates:
         report = await installer.install(pkg, mode=PermissionMode.AUTO)
         assert report.installed
         assert report.signature_state is SignatureState.VALID
+
+
+def _staged_package(members: dict[str, bytes], entrypoint: str) -> SkillPackage:
+    """A package whose smoke gate would stage exactly ``members``.
+
+    The installer can be handed a package built in memory, so the staging
+    loop sees member names no archive loader ever validated — which is the
+    surface these tests pin.
+    """
+    manifest = _manifest(entrypoints=[entrypoint])
+    manifest.content_hash = SkillPackage.hash_files(members)
+    return SkillPackage(manifest, members)
+
+
+class TestSmokeGateStaging:
+    """The staging loop writes member names to disk before it executes them.
+
+    A package's member names are the publisher's word, and the smoke gate is
+    the one place the runtime writes them out and then runs what it wrote —
+    so every name is validated as a *string* before anything touches the
+    filesystem, because the ``Path`` arithmetic the loop uses means different
+    things on different operating systems.
+    """
+
+    async def test_a_windows_drive_absolute_member_is_refused(self, db: Database) -> None:
+        """``C:/evil/main.py`` must never be staged or executed.
+
+        On a Windows host ``stage / "C:/evil/main.py"`` is ``C:/evil/main.py``
+        — the member replaces the staging root and the smoke sandbox's own
+        directory is escaped before the entrypoint ever runs. The old loop
+        wrote and executed whatever names the package carried.
+        """
+        installer = _installer(db)
+        pkg = _staged_package({"C:/evil/main.py": _ENTRYPOINT}, "C:/evil/main.py")
+
+        report = await installer.install(pkg, mode=PermissionMode.AUTO)
+
+        assert not report.installed
+        assert report.refused_at is InstallGate.SMOKE_TEST
+        assert "unsafe path" in (report.reason or "")
+
+    async def test_a_windows_drive_absolute_backslash_member_is_refused(
+        self, db: Database
+    ) -> None:
+        """The backslash spelling of the same escape is refused too.
+
+        ``C:\\evil\\main.py`` is one contained filename on POSIX and a
+        drive-absolute path on Windows; either way it is not a name the
+        staging root was asked to hold.
+        """
+        installer = _installer(db)
+        pkg = _staged_package({"C:\\evil\\main.py": _ENTRYPOINT}, "C:\\evil\\main.py")
+
+        report = await installer.install(pkg, mode=PermissionMode.AUTO)
+
+        assert not report.installed
+        assert report.refused_at is InstallGate.SMOKE_TEST
+        assert "unsafe path" in (report.reason or "")
+
+    async def test_a_parent_relative_member_is_refused(self, db: Database) -> None:
+        """A ``..`` segment walks out of the staging root on every platform."""
+        installer = _installer(db)
+        pkg = _staged_package({"../escaped/main.py": _ENTRYPOINT}, "../escaped/main.py")
+
+        report = await installer.install(pkg, mode=PermissionMode.AUTO)
+
+        assert not report.installed
+        assert report.refused_at is InstallGate.SMOKE_TEST
+        assert "unsafe path" in (report.reason or "")
+
+    async def test_an_absolute_member_is_refused_and_never_written(
+        self, db: Database, tmp_path: Path
+    ) -> None:
+        """A rooted member is refused before a single byte is staged.
+
+        The old loop wrote it verbatim — outside the throwaway staging
+        directory, where no cleanup would reach it — and then executed it.
+        """
+        escaped = tmp_path / "escaped.py"
+        installer = _installer(db)
+        pkg = _staged_package({str(escaped): _ENTRYPOINT}, str(escaped))
+
+        report = await installer.install(pkg, mode=PermissionMode.AUTO)
+
+        assert not report.installed
+        assert report.refused_at is InstallGate.SMOKE_TEST
+        assert not escaped.exists(), "a refused package must leave zero filesystem trace"
