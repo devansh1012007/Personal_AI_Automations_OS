@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import enum
 import json
+import re
 import sys
 import tempfile
 import uuid
@@ -57,6 +58,11 @@ log = structlog.get_logger(__name__)
 #: (the child pays its own boot cost inside the budget) and short enough
 #: that a hung entrypoint cannot stall an install by minutes.
 _SMOKE_TIMEOUT_SECONDS = 20.0
+
+#: The most characters of a member name a refusal may quote. A member name
+#: is the publisher's word, and a message is a format: the name may appear
+#: in a refusal reason only as a bounded, quoted fragment, never whole.
+_MAX_MEMBER_FRAGMENT_CHARS = 64
 
 
 class InstallGate(str, enum.Enum):
@@ -259,6 +265,18 @@ class PackageInstaller:
         if entrypoint not in package.files:
             return f"declared entrypoint {entrypoint!r} is not in the package"
 
+        for name in package.files:
+            # The staging loop writes member names to disk and then executes
+            # one of them, so a name that could escape the staging root is
+            # refused before a single byte is written. The check is on the
+            # string, not on a ``Path``, so it means the same thing on every
+            # host — see ``_unsafe_member_reason``.
+            if (why := _unsafe_member_reason(name)) is not None:
+                return (
+                    f"unsafe path in package: {name[:_MAX_MEMBER_FRAGMENT_CHARS]!r} "
+                    f"({why})"
+                )
+
         with tempfile.TemporaryDirectory(prefix="paa-smoke-") as scratch:
             stage = Path(scratch) / "skill"
             stage.mkdir()
@@ -356,6 +374,34 @@ def _is_block(finding: Any) -> bool:
     sev = getattr(finding, "severity", None)
     name = getattr(sev, "value", str(sev)).lower() if sev is not None else ""
     return name in ("block", "critical", "high", "error")
+
+
+def _unsafe_member_reason(name: str) -> str | None:
+    """Why an archive member name cannot be staged, or ``None`` if it can.
+
+    The smoke gate stages a package by writing its member names into a
+    throwaway directory and then executing one of them, and the installer
+    can be handed a package built in memory — so the names are checked here,
+    where they are used, and not only by the archive loader. The check is on
+    the *string*, before any ``Path`` arithmetic, because ``Path`` is
+    platform-dependent and the danger is exactly the path another operating
+    system would see in the same name:
+
+    * a Windows drive prefix (``C:`` …, either separator) is drive-absolute
+      there — ``stage / "C:/evil"`` is ``C:/evil``, not a subdirectory;
+    * a leading ``/`` or ``\\`` is rooted on POSIX and Windows respectively;
+    * a ``..`` segment under either separator climbs out of the staging
+      root on every platform.
+    """
+    if not name:
+        return "the member name is empty"
+    if re.match(r"^[A-Za-z]:", name):
+        return "the member name is drive-absolute"
+    if name.startswith(("/", "\\")):
+        return "the member name is absolute"
+    if any(part == ".." for part in re.split(r"[/\\]", name)):
+        return "the member name climbs out of the staging root"
+    return None
 
 
 def _smoke_json_object(stdout: str) -> dict[str, Any] | None:

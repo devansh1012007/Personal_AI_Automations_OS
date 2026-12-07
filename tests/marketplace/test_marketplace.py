@@ -370,3 +370,90 @@ class TestInstallerGates:
         report = await installer.install(pkg, mode=PermissionMode.AUTO)
         assert report.installed
         assert report.signature_state is SignatureState.VALID
+
+
+def _staged_package(members: dict[str, bytes], entrypoint: str) -> SkillPackage:
+    """A package whose smoke gate would stage exactly ``members``.
+
+    The installer can be handed a package built in memory, so the staging
+    loop sees member names no archive loader ever validated — which is the
+    surface these tests pin.
+    """
+    manifest = _manifest(entrypoints=[entrypoint])
+    manifest.content_hash = SkillPackage.hash_files(members)
+    return SkillPackage(manifest, members)
+
+
+class TestSmokeGateStaging:
+    """The staging loop writes member names to disk before it executes them.
+
+    A package's member names are the publisher's word, and the smoke gate is
+    the one place the runtime writes them out and then runs what it wrote —
+    so every name is validated as a *string* before anything touches the
+    filesystem, because the ``Path`` arithmetic the loop uses means different
+    things on different operating systems.
+    """
+
+    async def test_a_windows_drive_absolute_member_is_refused(self, db: Database) -> None:
+        """``C:/evil/main.py`` must never be staged or executed.
+
+        On a Windows host ``stage / "C:/evil/main.py"`` is ``C:/evil/main.py``
+        — the member replaces the staging root and the smoke sandbox's own
+        directory is escaped before the entrypoint ever runs. The old loop
+        wrote and executed whatever names the package carried.
+        """
+        installer = _installer(db)
+        pkg = _staged_package({"C:/evil/main.py": _ENTRYPOINT}, "C:/evil/main.py")
+
+        report = await installer.install(pkg, mode=PermissionMode.AUTO)
+
+        assert not report.installed
+        assert report.refused_at is InstallGate.SMOKE_TEST
+        assert "unsafe path" in (report.reason or "")
+
+    async def test_a_windows_drive_absolute_backslash_member_is_refused(
+        self, db: Database
+    ) -> None:
+        """The backslash spelling of the same escape is refused too.
+
+        ``C:\\evil\\main.py`` is one contained filename on POSIX and a
+        drive-absolute path on Windows; either way it is not a name the
+        staging root was asked to hold.
+        """
+        installer = _installer(db)
+        pkg = _staged_package({"C:\\evil\\main.py": _ENTRYPOINT}, "C:\\evil\\main.py")
+
+        report = await installer.install(pkg, mode=PermissionMode.AUTO)
+
+        assert not report.installed
+        assert report.refused_at is InstallGate.SMOKE_TEST
+        assert "unsafe path" in (report.reason or "")
+
+    async def test_a_parent_relative_member_is_refused(self, db: Database) -> None:
+        """A ``..`` segment walks out of the staging root on every platform."""
+        installer = _installer(db)
+        pkg = _staged_package({"../escaped/main.py": _ENTRYPOINT}, "../escaped/main.py")
+
+        report = await installer.install(pkg, mode=PermissionMode.AUTO)
+
+        assert not report.installed
+        assert report.refused_at is InstallGate.SMOKE_TEST
+        assert "unsafe path" in (report.reason or "")
+
+    async def test_an_absolute_member_is_refused_and_never_written(
+        self, db: Database, tmp_path: Path
+    ) -> None:
+        """A rooted member is refused before a single byte is staged.
+
+        The old loop wrote it verbatim — outside the throwaway staging
+        directory, where no cleanup would reach it — and then executed it.
+        """
+        escaped = tmp_path / "escaped.py"
+        installer = _installer(db)
+        pkg = _staged_package({str(escaped): _ENTRYPOINT}, str(escaped))
+
+        report = await installer.install(pkg, mode=PermissionMode.AUTO)
+
+        assert not report.installed
+        assert report.refused_at is InstallGate.SMOKE_TEST
+        assert not escaped.exists(), "a refused package must leave zero filesystem trace"
