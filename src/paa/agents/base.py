@@ -225,7 +225,9 @@ class AgentContext(BaseModel):
     permission_mode: PermissionMode = PermissionMode.ASK
     recursion_depth: int = Field(default=0, ge=0)
 
-    tokens_budget: int = 0
+    # None = not set, no enforcement; an explicit 0 is a real ceiling —
+    # nothing may be spent (the SIMPLE profile's "LLM bypassed" sentinel).
+    tokens_budget: int | None = None
     tokens_spent: int = 0
     deadline: datetime | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -236,12 +238,12 @@ class AgentContext(BaseModel):
 
     @property
     def tokens_remaining(self) -> int:
-        return max(0, self.tokens_budget - self.tokens_spent)
+        return max(0, (self.tokens_budget or 0) - self.tokens_spent)
 
     def spend(self, tokens: int) -> None:
         """Charge tokens, raising once the budget is gone."""
         self.tokens_spent += tokens
-        if self.tokens_budget and self.tokens_spent > self.tokens_budget:
+        if self.tokens_budget is not None and self.tokens_spent > self.tokens_budget:
             raise BudgetExceededError("tokens", self.tokens_budget, self.tokens_spent)
 
     def child(self, **overrides: Any) -> AgentContext:

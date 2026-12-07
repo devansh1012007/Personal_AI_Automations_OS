@@ -277,7 +277,7 @@ class BuiltinPipelineFacade:
         return self._agent_ctx.permission_mode
 
     @property
-    def tokens_budget(self) -> int:
+    def tokens_budget(self) -> int | None:
         return self._agent_ctx.tokens_budget
 
     @property
