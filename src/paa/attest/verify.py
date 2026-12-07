@@ -359,7 +359,11 @@ def _consistency_check(
     a bundle's embedded commands are never executed (§4.2 security rule).
     Evidence rows that are not observe bundles (the recorder's
     ``paa-record/1`` flight records) carry no comparable workspace identity
-    and are skipped, not failed.
+    and are skipped, not failed: the row's own signed ``kind`` names which
+    artifact it cites, and the skip is decided on that kind *before* the
+    parse — a flight record is JSONL (one JSON object per line), so strict
+    ``json.loads`` is this door's instrument for observe bundles, never a
+    format claim about every evidence blob the chain may carry.
     """
     diff_section = parsed_sections.get("diff") or {}
     diff_git = _mapping(diff_section.get("git"))
@@ -373,6 +377,15 @@ def _consistency_check(
     for row in evidence_rows:
         digest = str(row.get("sha256") or "")
         run_id = str(row.get("run_id") or "")
+        kind = str(row.get("kind") or "")
+        if kind and kind != _OBSERVE_SCHEMA:
+            # Not an observe bundle (the recorder's ``paa-record/1`` flight
+            # record above all): it carries no workspace/git identity to
+            # compare, so it is not this door's subject — skipped, never
+            # failed. The kind is signed (it rides the evidence section,
+            # inside the chain and the signature), so a row cannot relabel
+            # itself out of the cross-check without breaking the bundle.
+            continue
         try:
             data = _read_blob(bundle_dir, digest)
         except _BlobProblem as exc:
@@ -384,9 +397,12 @@ def _consistency_check(
             problems.append(f"evidence:{run_id}: not UTF-8 JSON")
             continue
         if not isinstance(observed, dict) or observed.get("schema") != _OBSERVE_SCHEMA:
-            # Not an observe bundle (e.g. a paa-record/1 flight record): it
-            # has no workspace/git identity to compare, so it is not a
-            # consistency failure — it is simply not this door's subject.
+            # The row claimed to be (or defaulted to) an observe bundle but
+            # the bytes are not one: that is a consistency failure, not a
+            # skip — a lying row is exactly what this door exists to catch.
+            problems.append(
+                f"evidence:{run_id}: not a {_OBSERVE_SCHEMA} blob as its row claims"
+            )
             continue
         compared += 1
         obs_run = _mapping(observed.get("run"))
