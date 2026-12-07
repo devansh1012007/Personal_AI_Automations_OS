@@ -12,7 +12,10 @@ The sequence is:
 2. Replay each lineage to a :class:`~paa.ledger.replay.TaskProjection`.
 3. Compare the projected workspace checkpoint against the live filesystem.
 4. On drift, restore the checkpoint and record ``STATE_ROLLBACK_TRIGGERED``.
-5. Re-queue what is safely resumable; park what is not.
+5. Re-queue what is safely resumable; park what is not. A re-queued
+   workspace task is checkpointed first — the sweep is the last stop
+   before execution may mutate the tree again, and the mark it leaves is
+   the baseline the next crash's drift is measured against.
 
 Design rule: recovery is **idempotent**. Running the sweep twice must produce
 the same end state, because a crash *during* recovery is entirely possible.
@@ -1051,8 +1054,10 @@ class RecoveryEngine:
     ) -> str:
         """Record a verified filesystem checkpoint. Returns the manifest hash.
 
-        Called before a sandbox is allowed to mutate a workspace, so there is
-        always a known-good state to fall back to. Without a snapshotter this
+        Called before a sandbox is allowed to mutate a workspace — by the
+        boot sweep at re-queue time (:meth:`_checkpoint_for_resume`), the
+        last stop before execution resumes — so there is always a
+        known-good state to fall back to. Without a snapshotter this
         degrades to a no-op marker rather than failing — a runtime with no
         workspace mutation still needs recovery to work.
         """
@@ -1330,6 +1335,11 @@ class RecoveryEngine:
         else:
             outcome = RecoveryOutcome.RESUMED
 
+        # Before the re-queue hands the lineage back into flight: the
+        # sandbox may mutate the workspace the moment execution resumes,
+        # and without a mark the next crash's drift has no baseline to be
+        # measured against (see _checkpoint_for_resume).
+        await self._checkpoint_for_resume(projection)
         await self._requeue(projection)
         await self._record_sweep(projection, outcome, drifted)
         return CorrelationRecovery(
@@ -1379,6 +1389,35 @@ class RecoveryEngine:
         )
 
     # -- workspace reconciliation -----------------------------------------
+
+    async def _checkpoint_for_resume(self, projection: TaskProjection) -> None:
+        """Checkpoint the workspace a resumed task is about to mutate.
+
+        This is the write that was missing: ``checkpoint`` existed but
+        nothing called it, so no mark ever landed in
+        ``hot_serving_recovery_marks`` and :meth:`_reconcile_workspace`
+        always took its "no mark" branch — the restore/rollback path
+        could never fire outside tests.
+
+        The re-queue below is the last stop before a sandbox may mutate
+        the tree again, so the mark taken here is the known-good state
+        the *next* crash falls back to. It is taken **after**
+        reconciliation, never before: a pre-reconcile mark would overwrite
+        the existing baseline with the drifted tree it is about to fix,
+        and after a restore the re-written manifest is the restored one,
+        so the baseline survives intact. Tasks with no workspace (the
+        common case) and engines with no snapshotter checkpoint nothing,
+        exactly as :meth:`checkpoint`'s own degradation rules say. The
+        first sweep of a lineage cannot detect drift — no baseline exists
+        yet — and this call is what establishes it.
+        """
+        if self._snapshotter is None or not projection.workspace_path:
+            return
+        await self.checkpoint(
+            uuid.UUID(projection.correlation_id),
+            projection.state_version,
+            Path(projection.workspace_path),
+        )
 
     async def _reconcile_workspace(
         self, projection: TaskProjection

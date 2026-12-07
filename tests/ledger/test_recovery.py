@@ -471,6 +471,90 @@ class TestWorkspaceReconciliation:
         assert report.scanned == 1  # reported, not crashed
 
 
+class TestResumeCheckpointsTheWorkspace:
+    """The restore path was dead wiring in production.
+
+    Nothing outside tests ever called :meth:`RecoveryEngine.checkpoint`,
+    so ``_reconcile_workspace`` always saw "no mark" and drift could
+    never be detected — the tests above had to write the mark by hand.
+    The sweep now checkpoints the workspace of every lineage it
+    re-queues: the re-queue is the last stop before a sandbox may mutate
+    the tree again, and the mark it leaves is the baseline the *next*
+    crash's drift is measured against. The first sweep of a lineage
+    cannot detect drift (no baseline exists yet); it establishes one.
+    """
+
+    async def test_resume_writes_the_checkpoint_the_next_crash_needs(
+        self,
+        ledger: LedgerStore,
+        db: Database,
+        workspace: Path,
+        snapshotter: FakeSnapshotter,
+        requeuer: RecordingRequeuer,
+    ) -> None:
+        original = (workspace / "src" / "auth.py").read_bytes()
+        snapshotter.remember_tree(workspace)
+        cid, _ = await start_task(ledger, workspace=workspace)
+        await ledger.append(
+            LedgerEvent.create(cid, EventType.EXECUTION_STARTED, payload={"step_index": 0})
+        )
+
+        # First boot: the sweep resumes the task and — the fix — records
+        # the baseline the next crash will be measured against.
+        report = await engine(ledger, db, snapshotter, requeuer).boot_sweep()
+        assert report.count(RecoveryOutcome.RESUMED) == 1
+        assert (
+            await db.fetch_value(
+                "SELECT COUNT(*) FROM hot_serving_recovery_marks WHERE correlation_id = ?",
+                (str(cid),),
+            )
+            == 1
+        )
+
+        # Second crash, this time with half-applied edits on disk.
+        (workspace / "src" / "auth.py").write_bytes(b"def login(:\n  # truncated")
+        (workspace / "src" / ".tmp_partial").write_bytes(b"garbage")
+
+        second = await engine(ledger, db, snapshotter, requeuer).boot_sweep()
+        recovery = second.recoveries[0]
+
+        # The restore path fires without any hand-written checkpoint.
+        assert recovery.outcome is RecoveryOutcome.ROLLED_BACK
+        assert "src/auth.py" in recovery.drifted_paths
+        assert "src/.tmp_partial" in recovery.drifted_paths
+        assert (workspace / "src" / ".tmp_partial").exists() is False
+        assert (workspace / "src" / "auth.py").read_bytes() == original
+        types = [e.event_type for e in await ledger.read_correlation(cid)]
+        assert EventType.STATE_ROLLBACK_TRIGGERED in types
+
+    async def test_parked_task_is_not_checkpointed(
+        self,
+        ledger: LedgerStore,
+        db: Database,
+        workspace: Path,
+        snapshotter: FakeSnapshotter,
+    ) -> None:
+        """A parked task is not re-queued, so nothing may mutate its tree:
+        checkpointing it would only pin state the human has not yet seen."""
+        cid, _ = await start_task(ledger, workspace=workspace)
+        await ledger.append(
+            LedgerEvent.create(
+                cid, EventType.AWAITING_HUMAN_ATTESTATION, payload={"reason": "gate"}
+            )
+        )
+
+        report = await engine(ledger, db, snapshotter).boot_sweep()
+
+        assert report.count(RecoveryOutcome.PARKED_HUMAN) == 1
+        assert (
+            await db.fetch_value(
+                "SELECT COUNT(*) FROM hot_serving_recovery_marks WHERE correlation_id = ?",
+                (str(cid),),
+            )
+            == 0
+        )
+
+
 class TestHardCrashSimulation:
     """Kill the process, reopen the database, prove nothing was lost."""
 
