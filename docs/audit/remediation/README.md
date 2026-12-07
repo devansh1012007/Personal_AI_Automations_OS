@@ -5,13 +5,13 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
 
 ## Status at a glance
 
-| Severity | Total | Fixed (PR #5) | Remaining | Planned in |
-|---|---|---|---|---|
-| CRITICAL | 4 | 4 | 0 | Phase P0 (integration) |
-| HIGH | 69 | 36 | 33 | Phase P1 - 12 workstreams |
-| MEDIUM | 211 | 1 | 210 | Phase P2 - module batches |
-| LOW | 389 | 0 | 389 | Phase P3 - themed sweeps |
-| **Total** | **673** | **41** | **632** | 8-week roadmap |
+| Severity | Total | Fixed (PR #5) | Fixed (P1) | Remaining | Planned in |
+|---|---|---|---|---|---|
+| CRITICAL | 4 | 4 | 0 | 0 | Phase P0 (integration) — done |
+| HIGH | 69 | 36 | 33 | 0 | Phase P1 - 12 workstreams — done |
+| MEDIUM | 211 | 1 | 0 | 210 | Phase P2 - module batches |
+| LOW | 389 | 0 | 0 | 389 | Phase P3 - themed sweeps |
+| **Total** | **673** | **41** | **33** | **599** | 8-week roadmap |
 
 - The 38 commits already on this branch (`audit/automated-fixes`, PR #5) resolve
   41 findings: 4 CRITICAL, 36 HIGH, 1 MEDIUM. Mapping: see `plan-data.json` ->

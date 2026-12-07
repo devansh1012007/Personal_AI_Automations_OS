@@ -3,73 +3,73 @@ CRITICAL,src/paa/coder/git_integrity.py,197,197,integrity gate blind past 64 KB 
 CRITICAL,src/paa/tui/chat/widgets.py,327,327,assistant replies never render: `_measure`'s cached-strips branch ignores text changes,w3_a24,1,FIXED-PR5,cc1d4a4
 CRITICAL,src/paa/tui/runner.py,572,572,any display command or a blank line crashes the whole TUI (`_execute` raises for STATUS/LEDGER/DOCTOR/IGNORE),w3_a26,1,FIXED-PR5,762463a
 CRITICAL,src/paa/validation/ast_scanner.py,614,614,`import os.path` alias mangling defeats all `os.*` denied-attribute rules,w3_a28,1,FIXED-PR5,02e4fd6
-HIGH,scripts/test-env.sh,32,32,"redislite server is shut down when the heredoc python exits; ""redis: up"" is false",w3_a39,1,REMAINING,
-HIGH,src/paa/acp/server.py,258,258,session/cancel racing the prompt task's first step leaves the session/prompt request unanswered forever,w1_a03,1,REMAINING,
+HIGH,scripts/test-env.sh,32,32,"redislite server is shut down when the heredoc python exits; ""redis: up"" is false",w3_a39,1,FIXED-P1,1d1cf2a
+HIGH,src/paa/acp/server.py,258,258,session/cancel racing the prompt task's first step leaves the session/prompt request unanswered forever,w1_a03,1,FIXED-P1,616334a
 HIGH,src/paa/agents/base.py,244,244,"zero token budget silently disables all spend enforcement (0 means ""unlimited"" here but ""no tokens"" everywhere else)",w1_a04,1,FIXED-PR5,3db005d
-HIGH,src/paa/agents/context_agents.py,384,384,planner feeds FACT ids to graph traversal that requires ENTITY ids; graph tier silently always empty,w1_a05,1,REMAINING,
+HIGH,src/paa/agents/context_agents.py,384,384,planner feeds FACT ids to graph traversal that requires ENTITY ids; graph tier silently always empty,w1_a05,1,FIXED-P1,4b45382
 HIGH,src/paa/agents/policy.py,44,44,"SAFE-mode block on `rm -rf` bypassed by combined short flags and long forms (`rm -rfv`, `rm -rv`, `rm --recursive --force`)",w1_a06,2,FIXED-PR5,d534d36
-HIGH,src/paa/agents/policy.py,241,241,traversal gate cannot see the plan shapes it is documented to scan (unquoted and single-backslash paths),cross_a14,1,REMAINING,
-HIGH,src/paa/agents/reasoning.py,451,451,task workspace never reaches the worker sandbox; steps run in the server process's cwd,cross_a14,1,REMAINING,
-HIGH,src/paa/agents/reasoning.py,451,451,WorkerCell sandbox workspace reads a metadata key nobody ever sets; jail silently becomes the host process CWD,w1_a07,1,REMAINING,
-HIGH,src/paa/agents/specialists/coding.py,121,121,"specialist's model call drops all routing context, breaking escalation policy and audit attribution",w1_a08,1,REMAINING,
+HIGH,src/paa/agents/policy.py,241,241,traversal gate cannot see the plan shapes it is documented to scan (unquoted and single-backslash paths),cross_a14,1,FIXED-P1,850dfd1
+HIGH,src/paa/agents/reasoning.py,451,451,task workspace never reaches the worker sandbox; steps run in the server process's cwd,cross_a14,1,FIXED-P1,7d7ae16
+HIGH,src/paa/agents/reasoning.py,451,451,WorkerCell sandbox workspace reads a metadata key nobody ever sets; jail silently becomes the host process CWD,w1_a07,1,FIXED-P1,fb6796c
+HIGH,src/paa/agents/specialists/coding.py,121,121,"specialist's model call drops all routing context, breaking escalation policy and audit attribution",w1_a08,1,FIXED-P1,3898856
 HIGH,src/paa/cli/acp.py,191,191,`acp.close()` skipped on every error path: spawned agent leaks as an orphan process,w1_a15,1,FIXED-PR5,086e40e
 HIGH,src/paa/cli/pipeline.py,581,581,`--yes` never reaches the coder facade; every ASK-gated tool call is silently auto-denied,w1_a20,1,FIXED-PR5,4050dcd
 HIGH,src/paa/coder/fs_write_tools.py,527,527,apply_patch reads protected files and leaks a content-match oracle before the protected-path check,w1_a24,1,FIXED-PR5,2e26846
 HIGH,src/paa/coder/model_adapter.py,188,188,"crash-recovery note (`role: ""system""`) is silently dropped from the model's window","cross_a09,w1_a27",2,FIXED-PR5,776afed
 HIGH,src/paa/coder/permissions.py,89,89,"allow-rule glob tail lets shell process substitution and redirection through, so a scoped allow authorizes arbitrary chained execution",w1_a28,1,FIXED-PR5,61a95b9
-HIGH,src/paa/coder/pipeline.py,174,174,the coder pipeline facade path reintroduces the PLAN-mode exemption for the mutating runtime tools that `CoderAgent.build` fixed,cross_a09,1,REMAINING,
+HIGH,src/paa/coder/pipeline.py,174,174,the coder pipeline facade path reintroduces the PLAN-mode exemption for the mutating runtime tools that `CoderAgent.build` fixed,cross_a09,1,FIXED-P1,d258be3
 HIGH,src/paa/context/allocator.py,337,337,"allocation notify enqueued onto the task-dispatch stream is consumed as a ""run this correlation"" command",w1_a32,1,FIXED-PR5,e7c89f3
-HIGH,src/paa/docssite/links.py,601,601,markdown link to an absolute or root-escaping destination crashes the render with unhandled ValueError (and diverges from the markdown-link lock),w1_a39,1,REMAINING,
+HIGH,src/paa/docssite/links.py,601,601,markdown link to an absolute or root-escaping destination crashes the render with unhandled ValueError (and diverges from the markdown-link lock),w1_a39,1,FIXED-P1,47dabe5
 HIGH,src/paa/improve/gitcommit.py,270,270,unscoped `git commit` sweeps pre-staged index content into the attested improve commit,w1_a46,1,FIXED-PR5,3e78686
 HIGH,src/paa/improve/proposal.py,199,199,prior digest computed over newline-normalized text but verified against raw bytes; any CRLF target always refuses to apply,w1_a47,1,FIXED-PR5,59f6c80
 HIGH,src/paa/improve/validation.py,244,244,gate timeout not enforced end-to-end; killed gate's orphaned grandchild can hang `run_validation` indefinitely,w1_a48,1,FIXED-PR5,8a19f7f
-HIGH,src/paa/improvement/meta.py,66,66,incremental prototype update is not a running mean; diverges from `fit()` on identical data,w2_a01,1,REMAINING,
-HIGH,src/paa/ledger/events.py,119,119,digest commits to payload shapes the persisted row serialises differently; any payload carrying a `datetime`/`set`/`BaseModel` permanently fails chain verification,w2_a03,1,REMAINING,
-HIGH,src/paa/ledger/recovery.py,833,833,"Blobbed `PIPELINE_CALL_COMPLETED` rows are invisible to the interrupted-call scan, so the boot sweep appends a false `PIPELINE_CALL_FAILED` onto calls that completed",cross_a10,1,REMAINING,
-HIGH,src/paa/ledger/recovery.py,979,979,"Workspace drift reconciliation is dead wiring: nothing ever checkpoints, so the sweep's restore/rollback path can never fire",cross_a10,1,REMAINING,
-HIGH,src/paa/marketplace/installer.py,265,265,staging loop writes/execute-trusts unvalidated member names; Windows drive-absolute members escape the smoke sandbox dir,w2_a06,1,REMAINING,
-HIGH,src/paa/marketplace/package.py,251,251,"content-hash framing is ambiguous: two different payloads share one hash, defeating the tamper-detection claim",w2_a07,1,REMAINING,
-HIGH,src/paa/marketplace/package.py,386,386,"non-UTF-8 `.py` is scanned as an empty source, silently bypassing the installer's AST gate",cross_a11,1,REMAINING,
-HIGH,src/paa/marketplace/registry_client.py,414,414,LocalDirectoryRegistry.fetch can serve a different package/version than requested,"cross_a11,w2_a07",2,REMAINING,
+HIGH,src/paa/improvement/meta.py,66,66,incremental prototype update is not a running mean; diverges from `fit()` on identical data,w2_a01,1,FIXED-P1,99e35f3
+HIGH,src/paa/ledger/events.py,119,119,digest commits to payload shapes the persisted row serialises differently; any payload carrying a `datetime`/`set`/`BaseModel` permanently fails chain verification,w2_a03,1,FIXED-P1,c5274c3
+HIGH,src/paa/ledger/recovery.py,833,833,"Blobbed `PIPELINE_CALL_COMPLETED` rows are invisible to the interrupted-call scan, so the boot sweep appends a false `PIPELINE_CALL_FAILED` onto calls that completed",cross_a10,1,FIXED-P1,142e52c
+HIGH,src/paa/ledger/recovery.py,979,979,"Workspace drift reconciliation is dead wiring: nothing ever checkpoints, so the sweep's restore/rollback path can never fire",cross_a10,1,FIXED-P1,336de4b
+HIGH,src/paa/marketplace/installer.py,265,265,staging loop writes/execute-trusts unvalidated member names; Windows drive-absolute members escape the smoke sandbox dir,w2_a06,1,FIXED-P1,64a47b7
+HIGH,src/paa/marketplace/package.py,251,251,"content-hash framing is ambiguous: two different payloads share one hash, defeating the tamper-detection claim",w2_a07,1,FIXED-P1,392d7af
+HIGH,src/paa/marketplace/package.py,386,386,"non-UTF-8 `.py` is scanned as an empty source, silently bypassing the installer's AST gate",cross_a11,1,FIXED-P1,3c6d3ac
+HIGH,src/paa/marketplace/registry_client.py,414,414,LocalDirectoryRegistry.fetch can serve a different package/version than requested,"cross_a11,w2_a07",2,FIXED-P1,ab5d29a
 HIGH,src/paa/mcp/protocol.py,236,236,one frame >64 KiB kills the whole MCP session (readline limit overrun unhandled),w2_a09,1,FIXED-PR5,5482181
 HIGH,src/paa/mcp/server.py,937,937,"memory_remember ""degrade-never-raise"" path crashes with KeyError('id') on every call",w2_a10,1,FIXED-PR5,1eed307
-HIGH,src/paa/memory/creator.py,1350,1350,claimed signals stranded in `processing` forever; module docstring claims the opposite,w2_a11,1,REMAINING,
+HIGH,src/paa/memory/creator.py,1350,1350,claimed signals stranded in `processing` forever; module docstring claims the opposite,w2_a11,1,FIXED-P1,39c7dce
 HIGH,src/paa/memory/decay.py,201,201,"keyset sweep's first page uses `cursor=""""` sentinel, which fails on the Postgres substrate (UUID ids), so the decay sweep never runs there",w2_a12,1,FIXED-PR5,d2d254f
 HIGH,src/paa/memory/tier.py,166,166,"Postgres sweep dies on first keyset page (`cursor = """"` vs UUID id)",w2_a14,1,FIXED-PR5,d2d254f
 HIGH,src/paa/memory/world_model.py,246,246,"fence-marker ""SECURITY"" guard only rejects the current section's markers; cross-section marker smuggling passes",w2_a15,1,FIXED-PR5,c6fa73b
 HIGH,src/paa/models/anthropic_provider.py,235,235,"`if request.temperature:` silently drops temperature 0.0, so every default Anthropic request runs at the server default of 1.0","cross_a06,w2_a16",2,FIXED-PR5,4defcaa
-HIGH,src/paa/models/base.py,694,694,"model-layer validator silently drops boolean schemas (`items: false`, `anyOf: [false]`) and `additionalProperties: false` without `properties`; the runtime gate rejects the same schema",cross_a03,1,REMAINING,
+HIGH,src/paa/models/base.py,694,694,"model-layer validator silently drops boolean schemas (`items: false`, `anyOf: [false]`) and `additionalProperties: false` without `properties`; the runtime gate rejects the same schema",cross_a03,1,FIXED-P1,2828274
 HIGH,src/paa/models/registry.py,345,345,`tier` override silently ignored for the `ollama` kind; escalation audit reports a remote provider as local,cross_a06,1,FIXED-PR5,4defcaa
 HIGH,src/paa/models/registry.py,357,357,`.env` credentials silently unsupported for `anthropic`/`gemini` kinds (default escalation route broken on laptop installs),w2_a20,1,FIXED-PR5,4defcaa
 HIGH,src/paa/observe/observer.py,294,294,"git_after ignores every git exit code; a failed `git status`/`git diff` is reported as a ""clean worktree""",w2_a24,1,FIXED-PR5,77f0208
 HIGH,src/paa/pipelines/packages.py,1319,1319,installed-package staging traverses paths via an unvalidated declaration name/version,"cross_a08,w2_a29",2,FIXED-PR5,6be22b6
-HIGH,src/paa/pipelines/registry.py,483,483,`_scan_installed` silently collapses multiple installed versions; lexicographic sort can register the OLDER one,w2_a30,1,REMAINING,
+HIGH,src/paa/pipelines/registry.py,483,483,`_scan_installed` silently collapses multiple installed versions; lexicographic sort can register the OLDER one,w2_a30,1,FIXED-P1,24eef1f
 HIGH,src/paa/recorder/core.py,286,286,sandbox session never closed when the run aborts between open and close: orphaned harness tree escapes the whole-tree kill,w2_a33,1,FIXED-PR5,607758d
-HIGH,src/paa/recorder/proxy.py,154,154,a > 64 KiB NDJSON frame raises ValueError out of `read_frame` and kills the proxy instead of getting the promised error reply,w2_a34,1,REMAINING,
+HIGH,src/paa/recorder/proxy.py,154,154,a > 64 KiB NDJSON frame raises ValueError out of `read_frame` and kills the proxy instead of getting the promised error reply,w2_a34,1,FIXED-P1,d93dd9b
 HIGH,src/paa/recorder/record.py,259,284,any event line > 1 MiB is misdiagnosed as a torn write; every later append fails and the record is permanently wedged,w2_a34,1,FIXED-PR5,720d30d
-HIGH,src/paa/runtime.py,255,255,"`Runtime.close()` never releases the model layer's HTTP sessions: `EscalatingModelRouter` has no `aclose`, so the teardown entry is a permanent silent no-op","cross_a01,cross_a02,w2_a35",4,REMAINING,
-HIGH,src/paa/sandbox/docker_backend.py,872,883,Docker backend leaks a Windows PATH into the Linux container (build_child_env integration),cross_a07,1,REMAINING,
-HIGH,src/paa/sandbox/subprocess_backend.py,906,906,"`run_within` awaits `proc.wait()`, which blocks on pipe EOF, not on process exit: a grandchild that inherited stdout/stderr stalls the one-shot indefinitely (never returns when `timeout_seconds=None`)",w2_a39,1,REMAINING,
-HIGH,src/paa/sandbox/wsl_backend.py,262,272,"`cd` failure fails OPEN: workload still execs, `ulimit -v` memory cap silently skipped","cross_a07,w2_a40",2,REMAINING,
-HIGH,src/paa/sandbox/wsl_backend.py,265,275,`unshare --pid --fork --mount-proc` without `--user`/root: EPERM on a stock Ubuntu-24.04 distro makes EVERY run fail instead of degrading,w2_a40,1,REMAINING,
-HIGH,src/paa/sandbox/wsl_backend.py,367,377,"timeout ""kill"" terminates only the Windows `wsl.exe` client; the Linux workload survives while the result claims it was killed","cross_a07,w2_a40",2,REMAINING,
+HIGH,src/paa/runtime.py,255,255,"`Runtime.close()` never releases the model layer's HTTP sessions: `EscalatingModelRouter` has no `aclose`, so the teardown entry is a permanent silent no-op","cross_a01,cross_a02,w2_a35",4,FIXED-P1,716fd11
+HIGH,src/paa/sandbox/docker_backend.py,872,883,Docker backend leaks a Windows PATH into the Linux container (build_child_env integration),cross_a07,1,FIXED-P1,7cb4194
+HIGH,src/paa/sandbox/subprocess_backend.py,906,906,"`run_within` awaits `proc.wait()`, which blocks on pipe EOF, not on process exit: a grandchild that inherited stdout/stderr stalls the one-shot indefinitely (never returns when `timeout_seconds=None`)",w2_a39,1,FIXED-P1,d398463
+HIGH,src/paa/sandbox/wsl_backend.py,262,272,"`cd` failure fails OPEN: workload still execs, `ulimit -v` memory cap silently skipped","cross_a07,w2_a40",2,FIXED-P1,8c25970
+HIGH,src/paa/sandbox/wsl_backend.py,265,275,`unshare --pid --fork --mount-proc` without `--user`/root: EPERM on a stock Ubuntu-24.04 distro makes EVERY run fail instead of degrading,w2_a40,1,FIXED-P1,efc7f54
+HIGH,src/paa/sandbox/wsl_backend.py,367,377,"timeout ""kill"" terminates only the Windows `wsl.exe` client; the Linux workload survives while the result claims it was killed","cross_a07,w2_a40",2,FIXED-P1,4ad9ad7
 HIGH,src/paa/skills/adapters/claw_hub.py,325,325,one non-UTF-8 SKILL.md aborts discovery of the entire hub,w2_a42,1,FIXED-PR5,5bfb8e5
-HIGH,src/paa/skills/adapters/mcp.py,757,757,"`_invocation_env` writes revealed secret values into the sandbox child's environment, contradicting the chain's own value-never-leaks invariant",cross_a11,1,REMAINING,
+HIGH,src/paa/skills/adapters/mcp.py,757,757,"`_invocation_env` writes revealed secret values into the sandbox child's environment, contradicting the chain's own value-never-leaks invariant",cross_a11,1,FIXED-P1,c6426e9
 HIGH,src/paa/skills/contracts.py,495,495,scalar `required_permissions` raises TypeError that escapes `parse()`'s error wrapping and kills ALL registry reads (one corrupt row = total discovery outage),w2_a44,1,FIXED-PR5,532bb55
-HIGH,src/paa/skills/usa.py,268,268,Unified Skill Adapter bypasses the schema gate's unsupported-keyword refusal; `validate_tool_output`/`validate` are dead code,cross_a03,1,REMAINING,
+HIGH,src/paa/skills/usa.py,268,268,Unified Skill Adapter bypasses the schema gate's unsupported-keyword refusal; `validate_tool_output`/`validate` are dead code,cross_a03,1,FIXED-P1,a8b6ff6
 HIGH,src/paa/storage/queue/redis_backend.py,401,401,"nack deletes the claimed entry before publishing its successor, so a crash or publish failure permanently loses the message",w3_a05,1,FIXED-PR5,2c4f266
 HIGH,src/paa/storage/relational/connection.py,311,311,fetch-time driver errors escape the translation boundary inside transactions (raw `sqlite3.*` exceptions reach repositories),w3_a07,1,FIXED-PR5,73aae35
-HIGH,src/paa/storage/relational/schema_sqlite.sql,244,244,contentless FTS sync contract is broken on the migrate-forward path: raw-text trigrams become permanent ghost entries,w3_a40,1,REMAINING,
+HIGH,src/paa/storage/relational/schema_sqlite.sql,244,244,contentless FTS sync contract is broken on the migrate-forward path: raw-text trigrams become permanent ghost entries,w3_a40,1,FIXED-P1,1794948
 HIGH,src/paa/storage/vector/numpy_backend.py,239,239,"duplicate point id within one upsert batch raises IndexError and corrupts the collection (in memory, then on disk)","cross_a05,w3_a12",2,FIXED-PR5,8dbe573
 HIGH,src/paa/tui/chat/app.py,1130,1130,F12 log drawer crashes the app: `query_one` on a pushed screen before it composes,w3_a20,1,FIXED-PR5,20d6b6b
 HIGH,src/paa/tui/dashboard.py,341,341,render_status passes data-bearing f-string to Panel; a closing markup tag in a ledger error payload kills the whole dashboard loop,w3_a25,1,FIXED-PR5,c4146be
-HIGH,src/paa/tui/runner.py,70,70,`_gather_rows` passes `CorrelationHead` objects where uuids are expected; against the real `LedgerStore` the task table is always empty and `row_for` can never match,"cross_a12,w3_a26",2,REMAINING,
-HIGH,src/paa/tui/runner.py,391,391,"397, 406-411 (with 560-562) — `_read_line` conflates ""input timeout"" with EOF: the interactive dashboard exits after 20 idle seconds, and the blocked `input()` thread is leaked and hangs process exit","cross_a12,w3_a26",2,REMAINING,
+HIGH,src/paa/tui/runner.py,70,70,`_gather_rows` passes `CorrelationHead` objects where uuids are expected; against the real `LedgerStore` the task table is always empty and `row_for` can never match,"cross_a12,w3_a26",2,FIXED-P1,7a3e981
+HIGH,src/paa/tui/runner.py,391,391,"397, 406-411 (with 560-562) — `_read_line` conflates ""input timeout"" with EOF: the interactive dashboard exits after 20 idle seconds, and the blocked `input()` thread is leaked and hangs process exit","cross_a12,w3_a26",2,FIXED-P1,5c1d969
 HIGH,src/paa/tui/runner.py,424,424,"459 (with 572) — `_execute` raises on every display-only command; `run_tui` calls it without a kind guard or error boundary, so `doctor`, `status`, `ledger`, blank lines and any side-effect failure crash the TUI",cross_a12,1,FIXED-PR5,762463a
 HIGH,src/paa/tui/runner.py,444,444,`gate <id>` typed without `--approve`/`--reject` silently REJECTS the gate (terminally blocks the task),w3_a26,1,FIXED-PR5,762463a
 HIGH,src/paa/validation/ast_scanner.py,640,640,`from os import *` binds denied callables through a non-blocking MEDIUM finding,w3_a28,1,FIXED-PR5,02e4fd6
 HIGH,src/paa/validation/engine.py,245,245,test suite runs even when earlier checks failed (documented invariant not enforced),w3_a29,1,FIXED-PR5,fbfa08f
-HIGH,src/paa/validation/patch.py,395,395,removed lines starting with `-- ` are misparsed as new file headers; valid patches are rejected,w3_a29,1,REMAINING,
+HIGH,src/paa/validation/patch.py,395,395,removed lines starting with `-- ` are misparsed as new file headers; valid patches are rejected,w3_a29,1,FIXED-P1,58a51fb
 HIGH,src/paa/validation/schema_validator.py,393,393,multipleOf check raises OverflowError/ValueError instead of returning a verdict,w3_a30,1,FIXED-PR5,6b9da65
 HIGH,tests/cli/test_cli.py,517,517,"`test_agent_handles_model_error` never raises `ModelUnavailableError`; it raises `TypeError`, and its assertions pass by accident",w4_a24,1,FIXED-PR5,da6b33f
 MEDIUM,.env.example,34,34,documented `PAA_STORAGE__S3_ENDPOINT` override is silently ignored: docker-compose.yml hardcodes it and `environment:` beats `env_file`,w3_a38,1,REMAINING,
