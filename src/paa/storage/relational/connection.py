@@ -292,6 +292,56 @@ def translate_sqlite_error(exc: BaseException) -> Exception:
     )
 
 
+class _TranslatingCursor:
+    """The cursor a transaction hands out, kept inside the boundary.
+
+    The statement boundary in :meth:`SqliteTransactionConnection.execute`
+    sees only the failure the statement itself raises — the prepare and
+    the first step. SQLite steps a result set lazily, so a fault met
+    part-way through the rows — a corrupt JSON document, a lock taken
+    while the cursor is being walked — surfaces from the *fetch*, which
+    no statement boundary can reach. The fetch methods here apply the
+    same translation, so the errors that escape a transaction body are
+    the neutral ones whichever step produced them.
+
+    Everything else forwards to the driver's cursor unchanged —
+    ``rowcount`` because a write path reports it, ``close`` because
+    :class:`Result` closes the cursor on ``async with`` exit, and the
+    cursor must actually be closed rather than lost behind the wrapper.
+    """
+
+    __slots__ = ("_cursor",)
+
+    def __init__(self, cursor: Cursor) -> None:
+        self._cursor = cursor
+
+    @property
+    def rowcount(self) -> int:
+        """Rows affected by the statement, or -1 when the driver cannot say."""
+        return self._cursor.rowcount
+
+    async def fetchone(self) -> Any:
+        try:
+            return await self._cursor.fetchone()
+        except sqlite3.Error as exc:
+            raise translate_sqlite_error(exc) from exc
+
+    async def fetchall(self) -> list[Any]:
+        try:
+            return await self._cursor.fetchall()
+        except sqlite3.Error as exc:
+            raise translate_sqlite_error(exc) from exc
+
+    async def fetchmany(self, size: int) -> list[Any]:
+        try:
+            return await self._cursor.fetchmany(size)
+        except sqlite3.Error as exc:
+            raise translate_sqlite_error(exc) from exc
+
+    async def close(self) -> None:
+        await self._cursor.close()
+
+
 class SqliteTransactionConnection:
     """The SQLite side of the common transaction contract.
 
@@ -310,9 +360,13 @@ class SqliteTransactionConnection:
 
     async def _execute(self, sql: str, params: Sequence[Any]) -> Cursor:
         try:
-            return cast(Cursor, await self._conn.execute(sql, tuple(params)))
+            cursor = cast(Cursor, await self._conn.execute(sql, tuple(params)))
         except sqlite3.Error as exc:
             raise translate_sqlite_error(exc) from exc
+        # A step-time failure escapes through the fetches, not through this
+        # await, so the cursor handed back is the translating one — see
+        # :class:`_TranslatingCursor`.
+        return _TranslatingCursor(cursor)
 
     async def executemany(self, sql: str, rows: Iterable[Sequence[Any]]) -> None:
         try:

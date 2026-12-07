@@ -64,6 +64,7 @@ from paa.validation.patch import (
     PatchJournal,
     PatchPlan,
     UnifiedDiffValidator,
+    safe_relative_path,
 )
 
 __all__ = [
@@ -516,14 +517,40 @@ def _whole_file_patch(
     return header + body + no_newline
 
 
+def _protect_declared(session: FsWriteSession, patch_text: str) -> None:
+    """Jail-then-protect every path a patch declares, before planning.
+
+    ``dry_run`` hunk-matches each MODIFY/DELETE target against the file's
+    prior bytes, so a protected path that reached planning would leak a
+    content-match oracle: a guessed line that matches yields the frozen
+    ``protected path`` refusal while a wrong guess yields a hunk-level
+    ``does not apply cleanly`` reason. Refusing on the declared paths
+    alone — before any file is read — keeps the refusal frozen whatever
+    the patch guesses. Parse failures and jail escapes are left to
+    ``dry_run``, which refuses them without reading any file.
+    """
+    try:
+        file_patches = session.validator.parse(patch_text)
+    except ValidationError:
+        return  # dry_run re-parses and refuses; no file is read for it
+    for file_patch in file_patches:
+        try:
+            relative = safe_relative_path(file_patch.path, session.workspace.root)
+        except ValidationError:
+            continue  # an escape is dry_run's rejection, not a read
+        _jail_resolved(session.workspace, session.workspace.root / relative)
+
+
 def _execute(
     session: FsWriteSession,
     patch_text: str,
     tool_name: str,
     single_path: str | None,
 ) -> dict[str, Any]:
-    """dry_run → jail every entry → apply → record. Returns the success
-    payload; every expected failure raises :class:`_ToolError`."""
+    """Protect every declared path, then dry_run → jail every entry →
+    apply → record. Returns the success payload; every expected failure
+    raises :class:`_ToolError`."""
+    _protect_declared(session, patch_text)
     try:
         plan = session.validator.dry_run(patch_text, session.workspace.root)
     except OSError as exc:
@@ -534,8 +561,8 @@ def _execute(
         reasons = [f"{entry.relative_path}: {entry.reason}" for entry in plan.failures()]
         raise _ToolError("patch does not apply cleanly", reasons=reasons)
     # Jail-then-protect every entry *before* apply touches the disk.
-    # (write_file/edit_file already jailed their single path before the
-    # prior read; this is the check that protects multi-file patches.)
+    # (The declared paths were already refused before dry_run read any
+    # of them; this re-checks the planned entries before the writes.)
     for entry in plan.entries:
         _jail_resolved(session.workspace, session.workspace.root / Path(entry.relative_path))
     journal = _apply(session, plan)

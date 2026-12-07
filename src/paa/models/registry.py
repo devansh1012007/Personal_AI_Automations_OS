@@ -348,6 +348,7 @@ def build_provider(
         return OllamaProvider(
             model,
             base_url=base or "http://127.0.0.1:11434",
+            tier=effective_tier,
             timeout=timeout,
             max_retries=max_retries,
             max_transport_retries=max_transport_retries,

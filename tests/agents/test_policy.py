@@ -281,11 +281,16 @@ class _Case(NamedTuple):
 #: the more common one — unrefused, and every other assertion here would
 #: still pass.
 _COVERED: dict[str, _Case] = {
-    r"\brm\s+-[rRf]{1,2}\b": _Case(
+    r"\brm\s+(?:\S+\s+)*-[a-zA-Z]*[rRf][a-zA-Z]*\b"
+    r"|\brm\s+.*--recursive\b": _Case(
         "recursive force delete",
         (
             ("rm", "-rf", "/data"),
             ("rm", "-r", "/data/tree"),
+            ("rm", "-rfv", "/tmp/build"),
+            ("rm", "-rv", "/tmp/cache"),
+            ("rm", "--recursive", "--force", "/data"),
+            ("rm", "/data/tree", "-rf"),
         ),
     ),
     r"\bshutil\.rmtree\b": _Case(

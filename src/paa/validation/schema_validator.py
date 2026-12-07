@@ -47,6 +47,7 @@ keeps this package's import graph out of the model layer's.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -390,12 +391,25 @@ def _validate_instance(
             errors.append(SchemaError(path, f"{payload} must be greater than {bound}"))
         if (bound := _keyword_value(schema, "exclusiveMaximum")) is not None and payload >= bound:
             errors.append(SchemaError(path, f"{payload} must be less than {bound}"))
-        if (
-            (divisor := _keyword_value(schema, "multipleOf")) is not None
-            and divisor
-            and abs(payload / divisor - round(payload / divisor)) > 1e-9
-        ):
-            errors.append(SchemaError(path, f"{payload} is not a multiple of {divisor}"))
+        if (divisor := _keyword_value(schema, "multipleOf")) is not None and divisor:
+            # ``json.loads`` accepts NaN and Infinity tokens, and an integer
+            # payload can be large enough that the quotient has no float to
+            # live in. Neither may take the gate down — a payload, however
+            # extreme, gets a verdict. A non-finite payload is not a JSON
+            # number at all, so it is rejected; where no remainder can be
+            # computed, the constraint is not applied rather than guessed.
+            if isinstance(payload, float) and not math.isfinite(payload):
+                errors.append(SchemaError(path, f"{payload} is not a finite number"))
+            else:
+                try:
+                    quotient = payload / divisor
+                    not_multiple = (
+                        math.isfinite(quotient) and abs(quotient - round(quotient)) > 1e-9
+                    )
+                except OverflowError:
+                    not_multiple = False
+                if not_multiple:
+                    errors.append(SchemaError(path, f"{payload} is not a multiple of {divisor}"))
 
     return errors
 

@@ -398,11 +398,15 @@ class RedisMessageQueue(MessageQueue):
         envelope["attempts"] = attempts
         envelope["last_error"] = str(error)[:_MAX_ERROR_CHARS]
 
-        await self.client.xack(key, self._keys.group, handle)
-        await self.client.xdel(key, handle)
-
+        # Publish the successor before retiring the failed entry. Retiring
+        # first would leave a crash — or a failed successor write — with
+        # nothing in Redis left to redeliver, losing the message outright.
+        # Published-first, the worst a crash can do is duplicate a delivery,
+        # which at-least-once consumers already tolerate.
         if attempts >= int(envelope.get("max_attempts", self._settings.max_delivery_attempts)):
             dead_id = await self.client.xadd(self._keys.dead(stream), {"d": dumps(envelope)})
+            await self.client.xack(key, self._keys.group, handle)
+            await self.client.xdel(key, handle)
             log.warning(
                 "queue.dead_lettered",
                 message_id=message_id,
@@ -418,11 +422,14 @@ class RedisMessageQueue(MessageQueue):
         visible_after = now + timedelta(seconds=max(0.0, retry_delay_seconds))
         envelope["visible_after"] = to_iso(visible_after)
         if retry_delay_seconds > 0:
-            handle = await self._park_delayed(stream, envelope, visible_after)
+            successor = await self._park_delayed(stream, envelope, visible_after)
         else:
-            handle = str(await self.client.xadd(key, {"d": dumps(envelope)}))
+            successor = str(await self.client.xadd(key, {"d": dumps(envelope)}))
 
-        return _envelope_to_message(f"{stream.value}{_ID_SEP}{handle}", stream, envelope)
+        await self.client.xack(key, self._keys.group, handle)
+        await self.client.xdel(key, handle)
+
+        return _envelope_to_message(f"{stream.value}{_ID_SEP}{successor}", stream, envelope)
 
     # -- recovery ----------------------------------------------------------
 

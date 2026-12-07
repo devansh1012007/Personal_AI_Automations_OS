@@ -611,7 +611,11 @@ class _SecurityVisitor(ast.NodeVisitor):
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            self.aliases[alias.asname or alias.name.split(".")[0]] = alias.name
+            # A bare submodule import (``import os.path``) binds the *root*
+            # package, so ``os`` must map to ``os`` — storing the submodule
+            # path would resolve ``os.system`` to a name no rule matches.
+            bound = alias.asname or alias.name.split(".")[0]
+            self.aliases[bound] = alias.name if alias.asname else bound
             if self.policy.is_module_denied(alias.name):
                 self._add(
                     node,
@@ -644,6 +648,13 @@ class _SecurityVisitor(ast.NodeVisitor):
                     Severity.MEDIUM,
                     f"wildcard import from {module!r} hides what is actually bound",
                 )
+                # Pessimistic binding: a star import may bind any exported
+                # name, so every denied attribute of this module is recorded
+                # as bound and a bare call resolves to its denied origin.
+                prefix = f"{module}."
+                for key in self.policy.denied_attributes:
+                    if key.startswith(prefix) and "." not in key[len(prefix):]:
+                        self.imported_names[key[len(prefix):]] = key
                 continue
             dotted = f"{module}.{alias.name}" if module else alias.name
             bound = alias.asname or alias.name

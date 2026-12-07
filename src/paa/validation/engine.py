@@ -241,8 +241,10 @@ class DeterministicValidationEngine:
                     return report
 
         # Tests run last and only if everything above cleared — this is the
-        # only check that executes the artifact.
-        if artifact.run_tests:
+        # only check that executes the artifact. Accumulated (non-hard)
+        # failures do not clear either: the verdict is already FAIL, and
+        # running the suite would execute source the scanner did not clear.
+        if artifact.run_tests and report.verdict is ValidationVerdict.PASS:
             result = await self._check_tests(artifact)
             report.checks.append(result)
             if not result.passed:

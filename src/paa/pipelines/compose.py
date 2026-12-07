@@ -837,7 +837,9 @@ async def run_composition(
         session_id=task.session_id,
         modality=task.modality,
         permission_mode=task.permission_mode,
-        tokens_budget=effective_limits.max_tokens or 0,
+        # None (unset limit) = no enforcement; a literal 0 is a real
+        # zero budget, which is not what an absent max_tokens means.
+        tokens_budget=effective_limits.max_tokens,
     )
     facade = BuiltinPipelineFacade(
         CompositionHost(ManagerPipeline.name),

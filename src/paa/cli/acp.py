@@ -189,18 +189,23 @@ def client(
         runtime = await Runtime.build()
         try:
             acp = AcpClient(agent_command, policy=policy, ledger=runtime.ledger)
-            await acp.start(sandbox, workspace=workspace.resolve())
+            try:
+                await acp.start(sandbox, workspace=workspace.resolve())
 
-            async def render(update: dict[str, Any]) -> None:
-                _render_update(console, update)
+                async def render(update: dict[str, Any]) -> None:
+                    _render_update(console, update)
 
-            await acp.initialize()
-            session_id = await acp.new_session()
-            stop = await acp.prompt(
-                session_id, prompt, on_update=render, timeout_seconds=timeout_s
-            )
-            await acp.close()
-            return stop
+                await acp.initialize()
+                session_id = await acp.new_session()
+                stop = await acp.prompt(
+                    session_id, prompt, on_update=render, timeout_seconds=timeout_s
+                )
+                return stop
+            finally:
+                # Unconditional teardown: a timeout or a failed turn must
+                # not orphan the agent tree. close() is idempotent and safe
+                # even if start() failed (session is None).
+                await acp.close()
         finally:
             await runtime.close()
 

@@ -63,6 +63,7 @@ from paa.observability import (
     Tracer,
     bind_correlation,
 )
+from paa.pipelines.base import PipelineStatus
 from paa.pipelines.registry import DEFAULT_PIPELINE
 from paa.storage.relational import get_database
 from paa.storage.relational.base import RelationalBackend
@@ -438,12 +439,25 @@ class Runtime:
             )
             raise
         phase = getattr(outcome, "phase", None)
+        status = getattr(outcome, "status", None)
         if phase is not None:
             span.set_attribute("outcome.phase", phase.value)
+        elif isinstance(status, PipelineStatus):
+            # A ``PipelineResult`` carries no ``phase``: its terminal word is
+            # the status enum itself.
+            span.set_attribute("outcome.phase", status.value)
         # ``ok`` is the TaskOutcome's own reading of the ledger's terminal
-        # event (COMMITTED or not); a composition result that raises no
-        # exception is a success, so the default is True.
-        exit_code = 0 if bool(getattr(outcome, "ok", True)) else 1
+        # event (COMMITTED or not). A ``builtin.manager`` composition returns
+        # a ``PipelineResult`` instead, which has no ``ok``: compose returns
+        # FAILED and NEEDS_HUMAN results without raising, so only COMPLETED
+        # closes the row as a success on that door.
+        if hasattr(outcome, "ok"):
+            ok = bool(outcome.ok)
+        elif isinstance(status, PipelineStatus):
+            ok = status is PipelineStatus.COMPLETED
+        else:
+            ok = True
+        exit_code = 0 if ok else 1
         await self._close_run_row(trace_id, exit_code=exit_code)
         return outcome
 

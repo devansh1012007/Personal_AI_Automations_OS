@@ -98,6 +98,7 @@ def test_url_insteadof_requires_url_prefix() -> None:
 class _FakeResult:
     exit_code: int
     stdout: str
+    truncated: bool = False
     timed_out: bool = False
 
 
@@ -172,6 +173,18 @@ async def test_gate_refuses_probe_timeout(tmp_path: Path) -> None:
         return _FakeResult(exit_code=0, stdout="", timed_out=True)
 
     with pytest.raises(PaaError, match="timed out"):
+        await repo_config_gate(tmp_path, run_git)
+
+
+async def test_gate_refuses_truncated_probe_output(tmp_path: Path) -> None:
+    """The runner caps stored output: a config padded past the cap puts
+    deny-table keys appended after the cutoff outside the scanned window,
+    so a truncated listing cannot be shown safe and is refused."""
+
+    async def run_git(argv: tuple[str, ...], cwd: Path) -> _FakeResult:
+        return _FakeResult(exit_code=0, stdout="user.name\0t\n", truncated=True)
+
+    with pytest.raises(PaaError, match="truncated"):
         await repo_config_gate(tmp_path, run_git)
 
 

@@ -41,6 +41,7 @@ the state a crash leaves behind and stops there (``resume="none"``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import shlex
 import sys
@@ -257,32 +258,41 @@ class RecorderCore:
                 memory_mb=memory_mb,
             )
         )
-        record.append(
-            "child_spawned",
-            {
-                "pid": session.pid,
-                "backend": self._sandbox.name,
-                "isolation_level": self._sandbox.isolation_level.name,
-                "timeout_s": timeout_s,
-                "memory_mb": memory_mb,
-                "env": "PAA_RECORD_* + caller allowlist",
-            },
-        )
-
-        # The relay: harness stdout -> operator stdout, live. The
-        # artifacts' transcripts come from the session's capture at
-        # close; this loop is the operator's window, not the record's.
-        stdin_task = self._relay_stdin_if_tty(session, asyncio.get_running_loop())
         try:
-            while True:
-                chunk = await session.read()
-                if not chunk:
-                    break
-                if not quiet:
-                    self._write_stdout(chunk)
-        finally:
-            if stdin_task is not None:
-                stdin_task.stop()
+            record.append(
+                "child_spawned",
+                {
+                    "pid": session.pid,
+                    "backend": self._sandbox.name,
+                    "isolation_level": self._sandbox.isolation_level.name,
+                    "timeout_s": timeout_s,
+                    "memory_mb": memory_mb,
+                    "env": "PAA_RECORD_* + caller allowlist",
+                },
+            )
+
+            # The relay: harness stdout -> operator stdout, live. The
+            # artifacts' transcripts come from the session's capture at
+            # close; this loop is the operator's window, not the record's.
+            stdin_task = self._relay_stdin_if_tty(session, asyncio.get_running_loop())
+            try:
+                while True:
+                    chunk = await session.read()
+                    if not chunk:
+                        break
+                    if not quiet:
+                        self._write_stdout(chunk)
+            finally:
+                if stdin_task is not None:
+                    stdin_task.stop()
+        except BaseException:
+            # An abort between open and close must still run the close:
+            # it is the whole-tree kill, and skipping it orphans the
+            # harness tree outside the evidence boundary. close() is
+            # idempotent, and its own failure must not mask the abort.
+            with contextlib.suppress(Exception):
+                await session.close()
+            raise
         result = await session.close()
 
         record.append(

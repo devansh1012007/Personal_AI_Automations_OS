@@ -233,7 +233,16 @@ async def read_frame(reader: asyncio.StreamReader) -> str | None:
     peer that terminates lines over-eagerly cannot inject empty requests.
     """
     while True:
-        line = await reader.readline()
+        try:
+            line = await reader.readline()
+        except ValueError:
+            # The reader's 64 KiB line limit overflowed: one frame too large
+            # for the StreamReader. readline() already discarded the buffered
+            # chunk (through its newline when the separator was reached, else
+            # cleared to drain the remainder), so skipping on resyncs the
+            # stream at the next line boundary — one oversized frame must not
+            # end the connection, the serve loop's own resilience contract.
+            continue
         if not line:
             return None  # EOF: the client closed the pipe (cleanly or by crash)
         text = line.decode("utf-8", errors="replace").strip()

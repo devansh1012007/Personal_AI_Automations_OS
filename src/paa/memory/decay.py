@@ -198,19 +198,35 @@ class DecaySweeper:
 
         reference = now or utc_now()
         report = DecayReport()
-        cursor = ""
+        # REV R-W5-002: the first page carries NO id predicate.
+        # SQLite ids are TEXT so a "" sentinel sorts below every
+        # id, but Postgres ids are UUID and '' is not a valid uuid
+        # param — the old cursor="" raised on the first page and
+        # the sweep never ran on the Postgres substrate. Subsequent
+        # pages keep the total-order keyset cursor (id > cursor,
+        # ORDER BY id), which both engines order identically.
+        cursor: str | None = None
 
         while True:
-            rows = await self._db.fetch_all(
-                "SELECT id, entity_id, predicate, object_value, memory_domain, "
-                "       initial_confidence, last_queried_at "
-                "FROM hot_serving_active_facts WHERE superseded_by IS NULL AND id > ? "
-                "ORDER BY id LIMIT ?",
-                (cursor, self._batch),
-            )
+            if cursor is None:
+                rows = await self._db.fetch_all(
+                    "SELECT id, entity_id, predicate, object_value, memory_domain, "
+                    "       initial_confidence, last_queried_at "
+                    "FROM hot_serving_active_facts WHERE superseded_by IS NULL "
+                    "ORDER BY id LIMIT ?",
+                    (self._batch,),
+                )
+            else:
+                rows = await self._db.fetch_all(
+                    "SELECT id, entity_id, predicate, object_value, memory_domain, "
+                    "       initial_confidence, last_queried_at "
+                    "FROM hot_serving_active_facts WHERE superseded_by IS NULL AND id > ? "
+                    "ORDER BY id LIMIT ?",
+                    (cursor, self._batch),
+                )
             if not rows:
                 break
-            cursor = rows[-1]["id"]
+            cursor = str(rows[-1]["id"])
 
             doomed: list[tuple[str, dict[str, object]]] = []
             for row in rows:

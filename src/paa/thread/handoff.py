@@ -230,9 +230,19 @@ async def collect_git_summary(sandbox: Sandbox, workspace: Path) -> dict[str, An
     if resolved.exit_code == 0:
         head = resolved.stdout.strip() or None
 
-    status_lines, status_cut = _bounded_lines(
-        (await git_query(sandbox, workspace, ("status", "--porcelain=v1"))).stdout
-    )
+    status = await git_query(sandbox, workspace, ("status", "--porcelain=v1"))
+    if status.exit_code != 0:
+        # A failed status is an unknown tree, not a clean one: git dying
+        # mid-probe (corrupt index, held lock) leaves empty stdout, and
+        # reading that as ``dirty: False`` would be an affirmative false
+        # claim about the tree the incoming harness inherits. The reason
+        # wording matches the observer's probe-failure vocabulary.
+        reason = f"git status exited {status.exit_code}"
+        detail = status.stderr.strip().splitlines()
+        if detail:
+            reason += f": {detail[0]}"
+        return {"available": False, "reason": reason}
+    status_lines, status_cut = _bounded_lines(status.stdout)
 
     commits: list[str] = []
     commits_cut = False

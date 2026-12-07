@@ -1,0 +1,60 @@
+# Audit Remediation Plan - Personal_AI_Automations_OS
+
+Companion workspace for the full document `PAA_Audit_Remediation_Plan.docx` (also committed
+here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-validation.
+
+## Status at a glance
+
+| Severity | Total | Fixed (PR #5) | Remaining | Planned in |
+|---|---|---|---|---|
+| CRITICAL | 4 | 4 | 0 | Phase P0 (integration) |
+| HIGH | 69 | 36 | 33 | Phase P1 - 12 workstreams |
+| MEDIUM | 211 | 1 | 210 | Phase P2 - module batches |
+| LOW | 389 | 0 | 389 | Phase P3 - themed sweeps |
+| **Total** | **673** | **41** | **632** | 8-week roadmap |
+
+- The 38 commits already on this branch (`audit/automated-fixes`, PR #5) resolve
+  41 findings: 4 CRITICAL, 36 HIGH, 1 MEDIUM. Mapping: see `plan-data.json` ->
+  `fixed_findings`.
+- The post-pull re-validation checked the 44 findings whose files changed
+  upstream: **none was fixed upstream**, all remain actionable with shifted line
+  numbers (see `findings-ledger.csv` columns `line_after_pull` / `status`).
+- Branch integration (PR #5 onto updated main) is milestone M0 and must precede
+  new fix work.
+
+## Phase P1 workstreams (33 remaining HIGH)
+
+| WS | Name | Findings | Files |
+|---|---|---|---|
+| WS-H1 | Sandbox isolation hardening | 5 | src/paa/sandbox/docker_backend.py; src/paa/sandbox/subprocess_backend.py; src/paa/sandbox/wsl_backend.py |
+| WS-H2 | Agent orchestration correctness | 5 | src/paa/agents/context_agents.py; src/paa/agents/policy.py; src/paa/agents/reasoning.py; src/paa/agents/specialists/coding.py |
+| WS-H3 | Coder facade policy parity | 1 | src/paa/coder/pipeline.py |
+| WS-H4 | Marketplace & package integrity | 4 | src/paa/marketplace/installer.py; src/paa/marketplace/package.py; src/paa/marketplace/registry_client.py |
+| WS-H5 | Memory & ledger durability | 4 | src/paa/memory/creator.py; src/paa/ledger/events.py; src/paa/ledger/recovery.py |
+| WS-H6 | Model contract layer | 1 | src/paa/models/base.py |
+| WS-H7 | Skills runtime security | 2 | src/paa/skills/adapters/mcp.py; src/paa/skills/usa.py |
+| WS-H8 | Storage schema contracts | 1 | src/paa/storage/relational/schema_sqlite.sql |
+| WS-H9 | Validation patch parser | 1 | src/paa/validation/patch.py |
+| WS-H10 | Recorder proxy frame limits | 1 | src/paa/recorder/proxy.py |
+| WS-H11 | TUI data contracts | 2 | src/paa/tui/runner.py |
+| WS-H12 | Cross-module HIGH sweep | 6 | src/paa/pipelines/registry.py; src/paa/acp/server.py; src/paa/docssite/links.py; src/paa/improvement/meta.py; src/paa/runtime.py; scripts/test-env.sh |
+
+## Files in this directory
+
+- `README.md` - this overview
+- `phase-p0-integration.md` - branch integration recipe (M0)
+- `phase-p1-high-workstreams.md` - per-workstream fix approaches, acceptance, effort
+- `phase-p2-p3-medium-low.md` - module batches (210 MEDIUM) and themed sweeps (389 LOW)
+- `verification-and-rollout.md` - regression matrix, CI gates, risks, rollback
+- `progress.md` - weekly fixed/remaining snapshot
+- `findings-ledger.csv` - all 673 findings with post-pull coordinates, status and fix commits
+- `plan-data.json` - machine-readable mapping used to generate the plan document
+- `PAA_Audit_Remediation_Plan.docx` / `.pdf` - the full plan document
+
+## Definition of done (every finding)
+
+1. Regression test reproduces the defect (red on pre-fix code).
+2. Minimal fix restoring the documented contract; public APIs unchanged.
+3. Focused module suite + shared regression matrix green.
+4. Ledger row annotated with the fix commit (status `FIXED-*`).
+5. Commit message references the finding (path:line + short title).

@@ -17,7 +17,8 @@ What is pinned here
   frames (one bad line must not end the connection — the client adapter's
   own resilience contract, mirrored).
 * Framing: NDJSON out; NDJSON and ``Content-Length`` both read (per-message
-  autodetect, the client adapter's framing inverted).
+  autodetect, the client adapter's framing inverted); a frame over the
+  reader's 64 KiB line limit is dropped without ending the session.
 """
 
 from __future__ import annotations
@@ -307,6 +308,35 @@ class TestFraming:
         assert len(sink.frames) == 2
         assert json.loads(sink.frames[0].decode("utf-8"))["error"]["code"] == PARSE_ERROR
         assert json.loads(sink.frames[1].decode("utf-8"))["id"] == 1
+
+    async def test_a_frame_over_the_reader_limit_does_not_end_the_session(
+        self, mcp
+    ) -> None:
+        h = mcp()
+        # A ~70 KB chat_send: valid NDJSON, but over the StreamReader's
+        # default 64 KiB line limit. The read loop must drop the oversized
+        # frame and keep serving — the same resilience the malformed-line
+        # test pins, at the framing limit (one overrun must not kill the
+        # whole session).
+        oversized = encode_frame(
+            {
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "tools/call",
+                "params": {"name": "chat_send", "arguments": {"message": "x" * 70000}},
+            }
+        )
+        sink = _Recorder()
+        await h.server.serve(_feed(oversized + encode_frame(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INITIALIZE}
+        )), sink)
+        # The oversized frame is unreadable past the limit and is dropped;
+        # the stream resynced at its newline, so the next frame is served.
+        assert [json.loads(f.decode("utf-8"))["id"] for f in sink.frames] == [1]
+        assert (
+            json.loads(sink.frames[0].decode("utf-8"))["result"]["protocolVersion"]
+            == PROTOCOL_VERSION
+        )
 
 
 class TestInternalFault:

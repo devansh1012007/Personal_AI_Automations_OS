@@ -150,6 +150,12 @@ def _content_hash(text: str) -> str:
 
 _BEGIN = "<!-- paa:managed:BEGIN {section} -->"
 _END = "<!-- paa:managed:END {section} -->"
+# SECURITY boundary helper for update_belief_state: every section's fence
+# token starts with this BEGIN/END prefix, so scanning managed content with
+# it rejects markers of *any* section, not just the section being written
+# (a foreign section's marker smuggled into the block would hijack that
+# section's reads and surgery just as badly as its own would).
+_FENCE_MARKER_RE = re.compile(r"<!--\s*paa:managed:(?:BEGIN|END)")
 # Non-greedy, DOTALL: capture exactly one managed block, newline-tolerant.
 _BLOCK_RE_TMPL = r"{begin}\n?(.*?)\n?{end}"
 
@@ -241,13 +247,14 @@ class WorldModel:
         if self._sync_enabled is False:
             log.info("world_model.sync_disabled", document=doc.value, section=section)
             return
-        begin_marker = _BEGIN.format(section=section)
-        end_marker = _END.format(section=section)
-        if begin_marker in content or end_marker in content:
+        if _FENCE_MARKER_RE.search(content):
             # SECURITY: the managed content must never carry the fence itself —
             # a caller building text from untrusted input (e.g. a ledger
             # payload) would otherwise smuggle markers into the block and
-            # corrupt later block surgery. Reject at the boundary.
+            # corrupt later block surgery. Reject at the boundary, for any
+            # section: the per-section hygiene check below must stay
+            # per-section (files legitimately hold several fences), so the
+            # content check is the only place that can be global.
             raise ValueError(
                 f"managed content for {doc.value} (section {section!r}) contains fence markers"
             )

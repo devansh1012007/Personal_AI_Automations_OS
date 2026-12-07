@@ -551,9 +551,14 @@ async def _run_coder_pipeline(
     pipeline-shaped, traceable lineage.
     """
     from paa.cli.coder import always_yes, prompt_yes
-    from paa.coder.agent import CoderAgent
-    from paa.coder.permissions import PermissionMode, ToolPermissionPolicy
+    from paa.coder.agent import CoderAgent, MUTATING_RUNTIME_TOOLS
+    from paa.coder.permissions import (
+        DEFAULT_MUTATING_TOOLS,
+        PermissionMode,
+        ToolPermissionPolicy,
+    )
     from paa.coder.pipeline import CoderLoopFacade, CoderToolLoopPipeline
+    from paa.coder.runtime_tools import READ_ONLY_TOOLS
     from paa.coder.session import Session
     from paa.config import get_settings
     from paa.core.types import new_correlation_id
@@ -584,7 +589,16 @@ async def _run_coder_pipeline(
             session=built.session,
             run_id=run_id,
             call_journal=journal,
-            permissions=ToolPermissionPolicy(mode=resolved_mode),
+            confirm=always_yes if yes else prompt_yes,
+            # The same policy composition ``CoderAgent.build`` mints for the
+            # classic loop: the standing read-only allow and the runtime
+            # tools the filesystem/shell globs miss — without the latter,
+            # plan mode would let submit_task/run_task/remember_fact through.
+            permissions=ToolPermissionPolicy(
+                mode=resolved_mode,
+                allow=[*READ_ONLY_TOOLS],
+                mutating_tools=(*DEFAULT_MUTATING_TOOLS, *MUTATING_RUNTIME_TOOLS),
+            ),
         )
         task = PipelineTask(
             correlation_id=run_id, session_id=None, goal=goal, params=params

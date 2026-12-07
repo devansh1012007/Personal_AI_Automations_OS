@@ -85,6 +85,19 @@ class TestContextBudget:
         with pytest.raises(BudgetExceededError):
             ctx.spend(200)
 
+    def test_zero_budget_refuses_any_spend(self) -> None:
+        """0 is a real ceiling — the SIMPLE profile's "LLM bypassed" sentinel
+        (core/types.py) — not an unset one."""
+        ctx = _ctx(tokens_budget=0)
+        with pytest.raises(BudgetExceededError):
+            ctx.spend(1)
+
+    def test_unset_budget_enforces_nothing(self) -> None:
+        """None is the "not set" value; enforcement never fires against it."""
+        ctx = _ctx(tokens_budget=None)
+        ctx.spend(10_000)
+        assert ctx.tokens_spent == 10_000
+
     def test_child_halves_budget_by_depth(self) -> None:
         ctx = _ctx()  # COMPLEX ceiling is 4096
         child = ctx.child()

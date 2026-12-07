@@ -200,6 +200,11 @@ class RouterToolCallingModel:
                 rendered.append(Message.assistant(str(entry.get("content") or "")))
             elif role == "user":
                 rendered.append(Message.user(str(entry.get("content") or "")))
+            elif role == "system":
+                # e.g. the resume recovery note (Session.inject_recovery_note).
+                # The request layer folds system turns into the preamble the
+                # way each provider wants, so pass it through in position.
+                rendered.append(Message.system(str(entry.get("content") or "")))
             elif role == "summary":
                 rendered.append(
                     Message.user(f"[summary of earlier conversation]\n{entry.get('content', '')}")

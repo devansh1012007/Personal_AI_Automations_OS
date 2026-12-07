@@ -16,6 +16,9 @@ What these tests pin:
 * **the identity gate** — a host that cannot author a commit refuses
   before anything is staged, naming the remedy (a commit misattributed
   to a fabricated author is a lie in the record);
+* **the commit pathspec** — only the approved paths are committed:
+  content already staged before the loop ran stays staged, never swept
+  into the attested commit;
 * **the fixed argv** — staging and committing are the only things that
   happen, and the new HEAD is the commit's own id.
 """
@@ -97,6 +100,29 @@ class TestTheGuardedCommit:
         assert result.staged == ("playbooks.md",)
         subject = _git(repo, "log", "--format=%s", "-1").stdout.strip()
         assert subject == "improve: record the lesson"
+
+    async def test_pre_staged_foreign_content_stays_uncommitted(
+        self, repo: Path, paa_home: Path
+    ) -> None:
+        """The pathspec rule: the commit records only the approved paths.
+
+        Content the operator staged before the loop ran — WIP that was
+        never proposed, validated, or approved — stays staged, uncommitted.
+        """
+        (repo / "wip-feature.txt").write_text("wip\n", encoding="utf-8")
+        _git(repo, "add", "--", "wip-feature.txt")
+        (repo / "playbooks.md").write_text(
+            "# ops playbooks\n\nnew rule\n", encoding="utf-8"
+        )
+        result = await guarded_git_commit(
+            repo, ["playbooks.md"], "improve: record the lesson"
+        )
+        assert result.head == _head(repo)
+        assert result.staged == ("playbooks.md",)
+        committed = _git(repo, "show", "--name-only", "--format=", "HEAD").stdout
+        assert committed.split() == ["playbooks.md"]
+        status = _git(repo, "status", "--porcelain").stdout.splitlines()
+        assert status == ["A  wip-feature.txt"]
 
     async def test_a_subdirectory_root_is_refused(
         self, tmp_path: Path, paa_home: Path

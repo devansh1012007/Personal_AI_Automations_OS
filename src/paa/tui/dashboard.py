@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from rich.console import Group
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -334,21 +335,28 @@ def render_status(projection: dict[str, Any], theme: Theme = DEFAULT_THEME) -> P
     steps = f"{len(projection.get('completed_steps', []))}/{len(projection.get('plan_steps', []))}"
     errors = projection.get("errors", []) or []
     muted = theme.colour("dashboard.muted")
+    # content below is a str, so Rich parses it as markup: ledger payloads
+    # (error messages, verdicts, awaiting reasons) land here verbatim and a
+    # bare "[/red]" would raise MarkupError and kill the dashboard loop.
+    # Escape every payload-sourced field — the rule render_dashboard enforces
+    # — while the fixed labels and the styled "none" fallback stay markup.
     error_text = "\n".join(
-        f"- {e.get('event_type', '?')}: {e.get('reason', '')}" for e in errors[:5]
+        f"- {escape(str(e.get('event', '?')))}: "
+        f"{escape(str(e.get('message') or e.get('reason') or ''))}"
+        for e in errors[:5]
     ) or f"[{muted}]none[/{muted}]"
 
     content = (
-        f"correlation: {projection.get('correlation_id', '-')}\n"
-        f"session: {projection.get('session_id') or '-'}\n"
+        f"correlation: {escape(str(projection.get('correlation_id', '-')))}\n"
+        f"session: {escape(str(projection.get('session_id') or '-'))}\n"
         f"phase: {phase}\n"
         f"modality: {modality}\n"
         f"steps: {steps} done\n"
         f"attempts: {projection.get('attempts', 0)}\n"
         f"tokens consumed: {projection.get('tokens_consumed', 0)}\n"
-        f"policy: {projection.get('policy_decision') or '-'}\n"
-        f"validation verdict: {projection.get('validation_verdict') or '-'}\n"
-        f"awaiting: {projection.get('awaiting_reason') or '-'}\n"
+        f"policy: {escape(str(projection.get('policy_decision') or '-'))}\n"
+        f"validation verdict: {escape(str(projection.get('validation_verdict') or '-'))}\n"
+        f"awaiting: {escape(str(projection.get('awaiting_reason') or '-'))}\n"
         f"\nerrors:\n{error_text}"
     )
     return Panel(

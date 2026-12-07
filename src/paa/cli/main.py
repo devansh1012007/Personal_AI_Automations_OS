@@ -163,10 +163,26 @@ def submit(
             console.print(f"[bold]correlation:[/bold] {cid}")
             if run:
                 outcome = await rt.run(cid)
-                colour = "green" if outcome.ok else "yellow"
-                console.print(f"[{colour}]phase: {outcome.phase.value}[/{colour}]")
-                if outcome.error:
-                    console.print(f"[red]error:[/red] {outcome.error}")
+                # ``Runtime.run`` returns a TaskOutcome for the default task
+                # pipeline, but a builtin.manager lineage comes back as a
+                # PipelineResult (status/summary) — the run itself finished
+                # either way, so report the shape that actually arrived.
+                phase = getattr(outcome, "phase", None)
+                if phase is not None:
+                    colour = "green" if outcome.ok else "yellow"
+                    console.print(f"[{colour}]phase: {phase.value}[/{colour}]")
+                    if outcome.error:
+                        console.print(f"[red]error:[/red] {outcome.error}")
+                else:
+                    colour = (
+                        "green"
+                        if outcome.status.value == "completed"
+                        else "yellow"
+                    )
+                    console.print(
+                        f"[{colour}]status: {outcome.status.value}[/{colour}]"
+                        f" {outcome.summary}"
+                    )
             else:
                 console.print("[dim]queued (run with the daemon or `paa run <id>`)[/dim]")
         finally:
@@ -184,7 +200,13 @@ def run(correlation_id: str = typer.Argument(..., help="A queued task's id.")) -
         try:
             resolved = await _resolve_task(rt, correlation_id)
             outcome = await rt.run(resolved)
-            console.print(f"phase: {outcome.phase.value}")
+            # The two shapes ``submit`` prints: a builtin.manager lineage
+            # returns a PipelineResult, which carries no ``phase``.
+            phase = getattr(outcome, "phase", None)
+            if phase is not None:
+                console.print(f"phase: {phase.value}")
+            else:
+                console.print(f"status: {outcome.status.value} {outcome.summary}")
         finally:
             await rt.close()
 

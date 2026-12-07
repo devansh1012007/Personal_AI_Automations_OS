@@ -99,6 +99,7 @@ class GitOutcome:
     exit_code: int
     stdout: str
     stderr: str
+    truncated: bool
     timed_out: bool
 
 
@@ -116,12 +117,19 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-async def _read_capped(stream: asyncio.StreamReader | None) -> str:
-    """Read a pipe storing at most the cap, draining the rest."""
+async def _read_capped(stream: asyncio.StreamReader | None) -> tuple[str, bool]:
+    """Read a pipe storing at most the cap, draining the rest.
+
+    Returns the stored text and whether output past the cap was dropped:
+    the integrity gate's probe contract refuses a config listing the cap
+    cut short, so the marker must survive the copy (truncation is
+    flagged, never silent).
+    """
     if stream is None:
-        return ""
+        return "", False
     chunks: list[bytes] = []
     stored = 0
+    truncated = False
     while True:
         chunk = await stream.read(65536)
         if not chunk:
@@ -129,8 +137,12 @@ async def _read_capped(stream: asyncio.StreamReader | None) -> str:
         if stored < _GIT_OUTPUT_CAP:
             room = _GIT_OUTPUT_CAP - stored
             chunks.append(chunk[:room])
+            if len(chunk) > room:
+                truncated = True
             stored += min(len(chunk), room)
-    return b"".join(chunks).decode("utf-8", errors="replace")
+        else:
+            truncated = True
+    return b"".join(chunks).decode("utf-8", errors="replace"), truncated
 
 
 async def _run_git(argv: tuple[str, ...], *, cwd: Path) -> GitOutcome:
@@ -174,9 +186,15 @@ async def _run_git(argv: tuple[str, ...], *, cwd: Path) -> GitOutcome:
         timed_out = True
         proc.kill()
         exit_code = await proc.wait()
-    stdout = await stdout_task
-    stderr = await stderr_task
-    return GitOutcome(exit_code=exit_code, stdout=stdout, stderr=stderr, timed_out=timed_out)
+    stdout, stdout_truncated = await stdout_task
+    stderr, stderr_truncated = await stderr_task
+    return GitOutcome(
+        exit_code=exit_code,
+        stdout=stdout,
+        stderr=stderr,
+        truncated=stdout_truncated or stderr_truncated,
+        timed_out=timed_out,
+    )
 
 
 async def is_git_repository(root: Path) -> bool:
@@ -221,6 +239,13 @@ async def guarded_git_commit(
     jailed inside the repository and not protected — the same frozen
     order the coder's stage tool applies. The refusal names the path and
     the reason; it never quotes file content.
+
+    The commit itself names the approved paths as an explicit pathspec:
+    a commit without one records the whole index, silently sweeping
+    content the operator had staged before this loop ran — never
+    proposed, validated, or approved — into the attested commit. An
+    empty ``paths`` refuses outright; foreign staged entries stay
+    staged, never committed.
     """
     root = Path(repo_root).resolve()
     workspace = Workspace(root=root)
@@ -262,6 +287,17 @@ async def guarded_git_commit(
         relative.append(resolved.relative_to(root).as_posix())
 
     # 5. stage, then commit, then read the new HEAD — all fixed argv.
+    #    The commit carries the approved paths explicitly: with no
+    #    pathspec, git records the entire index, sweeping anything the
+    #    operator had staged before this loop ran into the attested
+    #    commit — content the human gate never saw — so an empty
+    #    approved set refuses here, before anything is staged.
+    if not relative:
+        raise PaaError(
+            "no staging paths were approved; refusing to commit — a commit "
+            "without a pathspec would record the entire index, sweeping in "
+            "content the loop never proposed and the human never approved"
+        )
     stage = await _run_git(("git", "--no-pager", "add", "--", *relative), cwd=root)
     if stage.exit_code != 0 or stage.timed_out:
         raise PaaError(
@@ -277,6 +313,8 @@ async def guarded_git_commit(
             "--no-gpg-sign",
             "-m",
             message,
+            "--",
+            *relative,
         ),
         cwd=root,
     )

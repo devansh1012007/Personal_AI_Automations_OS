@@ -166,7 +166,7 @@ class CoderLoopFacade:
         served_tools: ServedToolResults | None = None,
         modality: ComplexityModality = ComplexityModality.STANDARD,
         permission_mode: PermissionMode = PermissionMode.ASK,
-        tokens_budget: int = 0,
+        tokens_budget: int | None = None,
     ) -> None:
         self._model = model
         self._tools = tools
@@ -214,7 +214,7 @@ class CoderLoopFacade:
         return self._agent_ctx.permission_mode
 
     @property
-    def tokens_budget(self) -> int:
+    def tokens_budget(self) -> int | None:
         return self._agent_ctx.tokens_budget
 
     @property

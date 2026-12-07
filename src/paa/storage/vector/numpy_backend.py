@@ -223,8 +223,12 @@ class NumpyVectorStore(VectorStore):
 
             # Validate the whole batch before mutating anything: a batch that
             # fails halfway would leave the collection in a state no caller
-            # asked for, and the vectors are cheap to check.
-            prepared: list[tuple[str, FloatArray, dict[str, Any]]] = []
+            # asked for, and the vectors are cheap to check. A repeated id
+            # collapses last-wins — the same outcome as upserting that id
+            # twice across batches — so the mutation loop below never sees
+            # one id twice and indexes a matrix row the vstack has not
+            # created yet.
+            merged: dict[str, tuple[FloatArray, dict[str, Any]]] = {}
             for point in points:
                 payload = validate_payload(point.payload, substrate=_SUBSTRATE, point_id=point.id)
                 vector = as_unit_vector(
@@ -233,10 +237,10 @@ class NumpyVectorStore(VectorStore):
                     substrate=_SUBSTRATE,
                     context=f"upsert {collection}/{point.id}",
                 )
-                prepared.append((point.id, vector, payload))
+                merged[point.id] = (vector, payload)
 
             appended: list[FloatArray] = []
-            for point_id, vector, payload in prepared:
+            for point_id, (vector, payload) in merged.items():
                 row = target.index.get(point_id)
                 if row is None:
                     target.index[point_id] = len(target.ids)

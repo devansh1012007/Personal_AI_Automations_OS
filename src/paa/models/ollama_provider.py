@@ -50,6 +50,7 @@ class OllamaProvider(HttpModelProvider):
         model: str = "qwen2.5:3b-instruct",
         *,
         base_url: str = DEFAULT_BASE_URL,
+        tier: ModelTier = ModelTier.LOCAL,
         timeout: float = 120.0,
         max_retries: int = 2,
         max_transport_retries: int = 2,
@@ -79,6 +80,7 @@ class OllamaProvider(HttpModelProvider):
             client=client,
         )
         self._model = model
+        self._tier = tier
         self._keep_alive = keep_alive
 
     @property
@@ -87,7 +89,10 @@ class OllamaProvider(HttpModelProvider):
 
     @property
     def tier(self) -> ModelTier:
-        return ModelTier.LOCAL
+        # LOCAL by default; the caller overrides when the daemon is configured
+        # as an escalation target on a non-loopback host, so the router's
+        # privacy audit records such a call as leaving the machine.
+        return self._tier
 
     @property
     def model(self) -> str:

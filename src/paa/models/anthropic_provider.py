@@ -13,9 +13,10 @@ surface used here is four headers and one JSON body; adding a package (and its
 transitive tree) to a runtime budgeted for ~3.5 GB of RAM to avoid writing that
 down is a bad trade.
 
-**Secret discipline.** The API key is read from the environment at call time,
-is never stored on the instance beyond the variable *name*, never appears in a
-log line, and is passed through :func:`~paa.models.base.redact` before any
+**Secret discipline.** The API key is read from the environment (or the CWD
+``.env``, via :func:`~paa.config.dotenv_value`) at call time, is never stored
+on the instance beyond the variable *name*, never appears in a log line, and
+is passed through :func:`~paa.models.base.redact` before any
 response body can reach an exception. :meth:`healthcheck` returns ``False``
 when no key is configured rather than raising, so a machine with no credential
 degrades to local-only operation instead of crashing at startup.
@@ -30,6 +31,7 @@ from typing import Any
 import httpx
 import structlog
 
+from paa.config import dotenv_value
 from paa.models._http import HttpModelProvider
 from paa.models.base import (
     CompletionRequest,
@@ -115,10 +117,14 @@ class AnthropicProvider(HttpModelProvider):
 
     @property
     def has_credentials(self) -> bool:
-        return bool(os.environ.get(self._api_key_env))
+        return bool(os.environ.get(self._api_key_env) or dotenv_value(self._api_key_env))
 
     def _api_key(self) -> str:
-        key = os.environ.get(self._api_key_env)
+        # Environment first, then the CWD ``.env`` — the same contract
+        # :func:`paa.config.dotenv_value` exists to cover. Without the second
+        # lookup a credential placed in ``.env`` is read by config and silently
+        # ignored here, surfacing as a configuration error mid-escalation.
+        key = os.environ.get(self._api_key_env) or dotenv_value(self._api_key_env)
         if not key:
             raise ModelUnavailableError(
                 "no API key is configured for the escalation provider",
@@ -232,7 +238,7 @@ class AnthropicProvider(HttpModelProvider):
         }
         if (system := request.system_prompt) is not None:
             body["system"] = system
-        if request.temperature:
+        if request.temperature is not None:
             body["temperature"] = request.temperature
         if request.stop:
             body["stop_sequences"] = list(request.stop)

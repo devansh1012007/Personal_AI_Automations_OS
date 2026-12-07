@@ -49,7 +49,6 @@ from textual.binding import Binding, BindingType
 from textual.command import DiscoveryHit, Hit, Hits, Provider
 from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
-from textual.widgets import RichLog
 
 from paa import __version__
 from paa.chat.context_bundle import build_context_bundle
@@ -1128,15 +1127,13 @@ class ChatApp(App[None]):
         self._show(SessionsScreen())
 
     def show_log_drawer(self) -> None:
+        """F12 — push the drawer; it renders the journal ring on its own mount.
+
+        The ring fill lives in :meth:`LogDrawer.on_mount`: a pushed screen's
+        children mount asynchronously, so querying ``#log-drawer`` here ran
+        before compose and raised NoMatches out of the key binding.
+        """
         self.push_screen(LogDrawer())
-        rich_log = self.screen.query_one("#log-drawer", RichLog)
-        for row in self.journal.ring:
-            fields = " ".join(
-                f"{key}={value}"
-                for key, value in row.items()
-                if key not in ("ts", "event")
-            )
-            rich_log.write(f"{row['ts']}  {row['event']}  {fields}")
 
     def action_log_drawer(self) -> None:
         self.show_log_drawer()

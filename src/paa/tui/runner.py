@@ -441,7 +441,15 @@ async def _execute(
             return f"ran {cid_raw} -> {outcome.phase.value}"
         case CommandKind.GATE:
             assert cid_raw is not None, "gate requires a correlation id"
-            approved: bool | None = args.get("approved") == "y"
+            # The dispatcher carries the decision tri-state ("y"/"n"/""):
+            # "" means no --approve/--reject flag was given. A bare
+            # `gate <id>` must never record a decision — collapsing it to
+            # False would terminally reject the task — so refuse the
+            # flagless form with usage instead.
+            decision = args.get("approved", "")
+            if not decision:
+                return f"[{error}]gate requires --approve or --reject[/{error}]"
+            approved: bool | None = decision == "y"
             note: str | None = None
             if "note=" in args:
                 note = args["note="][len("note="):]
@@ -455,6 +463,16 @@ async def _execute(
             return None
         case CommandKind.QUIT:
             return "quitting"
+        case CommandKind.IGNORE:
+            # Dispatcher contract: a blank line is swallowed and the loop
+            # continues — nothing to run, nothing to print.
+            return None
+        case CommandKind.STATUS | CommandKind.LEDGER | CommandKind.DOCTOR:
+            # Display-only: there is no side effect to run here;
+            # _display_panels renders the view. Raising would propagate out
+            # of run_tui and kill the whole dashboard on the first
+            # `status` / `ledger` / `doctor`.
+            return None
         case _:
             raise ValueError(f"unhandled kind: {result.kind}")
 
@@ -483,6 +501,10 @@ async def _display_panels(
                 panels.append(render_ledger(events, cid, theme))
     elif kind == CommandKind.HELP:
         panels.append(render_help(theme))
+    elif kind == CommandKind.IGNORE:
+        # A swallowed blank line: no side effect and no view — print
+        # nothing rather than the "(no extra view)" filler.
+        return panels
     else:
         panels.append(
             Text("(no extra view)", style=theme.colour("dashboard.empty"))

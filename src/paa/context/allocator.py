@@ -334,11 +334,19 @@ class AttentionAllocator:
             if persisted.event_id == event.event_id:
                 emitted += 1
                 try:
+                    # No top-level payload correlation_id: the sole
+                    # ``orchestrator:core`` consumer (the daemon dispatch
+                    # loop) treats ``payload["correlation_id"]`` as a
+                    # task-run command, so the notify must not speak that
+                    # dialect — it would re-drive the notified lineage
+                    # past any human gate. The lineage rides as message
+                    # metadata (the ``correlation_id`` kwarg) and in the
+                    # persisted ledger event; the decision back-reference
+                    # is ``event_id`` / ``idempotency_key``.
                     await queue.enqueue(
                         StreamName.ORCHESTRATOR_CORE,
                         {
                             "kind": "attention_allocation",
-                            "correlation_id": str(item.correlation_id),
                             "item_id": item.item_id,
                             "score": item.score,
                             "inputs": item.inputs,
