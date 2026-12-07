@@ -102,6 +102,9 @@ class _ProbeResult(Protocol):
     def stdout(self) -> str: ...
 
     @property
+    def truncated(self) -> bool: ...
+
+    @property
     def timed_out(self) -> bool: ...
 
 
@@ -178,6 +181,10 @@ async def repo_config_gate(ws_root: Path, run_git: _ProbeRunner) -> None:
     matches (tolerated for symmetry with ``--get``), anything else = a
     config git cannot even read — including a deleted ``.git/config`` —
     which is itself a workspace that cannot be shown safe, and is refused.
+    A listing truncated at the runner's output cap is refused the same way:
+    keys past the cutoff would be invisible to the scan, and a config
+    padded past the cap could hide exactly the deny-table entries this
+    gate exists for.
     """
     try:
         result = await run_git(
@@ -196,6 +203,12 @@ async def repo_config_gate(ws_root: Path, run_git: _ProbeRunner) -> None:
         raise PaaError(f"git executable could not be started: {exc}") from exc
     if result.timed_out:
         raise PaaError("repo config probe timed out")
+    if result.truncated:
+        raise PaaError(
+            "refusing host-side git: the repository config listing was "
+            "truncated at the probe's output cap — a config padded past it "
+            "could hide program-naming keys, so it cannot be shown safe"
+        )
     if result.exit_code not in (0, 1):
         raise PaaError(
             "refusing host-side git: the repository config could not be "
