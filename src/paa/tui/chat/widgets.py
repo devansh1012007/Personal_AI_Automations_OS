@@ -489,7 +489,21 @@ class MessageStream(ScrollView):
             max_height=_MAX_RENDER_LINES,
         )
         lines = console.render_lines(Markdown(block.text), options, pad=False)
-        strips = [Strip(list(row)) for row in lines]
+        # Rich's Markdown emits Segments with ``style=None`` (plain paragraphs
+        # carry no style at all), but Textual's render filters dereference
+        # ``Segment.style`` unguarded — see ``_NO_STYLE`` above — so every
+        # segment is normalized to a bare rich Style on the way in.
+        strips = [
+            Strip(
+                [
+                    segment
+                    if segment.style is not None
+                    else Segment(segment.text, _NO_STYLE, segment.control)
+                    for segment in row
+                ]
+            )
+            for row in lines
+        ]
         if block.streaming:
             strips[-1] = Strip([*strips[-1], Segment("▌", self._caret_style())])
         for _ in range(self._gap()):
