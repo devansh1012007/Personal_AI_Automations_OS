@@ -44,14 +44,17 @@ Framing, error codes and the protocol version are
 :mod:`paa.mcp.protocol`'s, verbatim — one framing codebase serves the
 MCP server, the MCP client and this proxy, which is the SPEC's own
 rule (W7 C7.6's "one framing kit" pulled forward to every surface that
-exists today).
+exists today). The one proxy-side addition: a frame too large for the
+framing kit's 64 KiB line limit is *answered* with a ``FRAME_TOO_LARGE``
+error rather than skipped, because a harness whose call vanished
+unanswered has no way to know it must resend smaller.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from paa.coder.permissions import (
     PermissionMode,
@@ -77,10 +80,27 @@ from paa.recorder.record import RecordError, RunRecord, read_summary
 from paa.recorder.tools import TOOL_SPECS, execute_tool, validate_arguments
 from paa.sandbox.base import Sandbox
 
-__all__ = ["RecordProxy", "policy_from_summary"]
+__all__ = [
+    "FRAME_TOO_LARGE",
+    "PROXY_FRAME_LIMIT",
+    "PROXY_NAME",
+    "RecordProxy",
+    "policy_from_summary",
+]
 
 #: How the proxy renders in the initialize handshake.
 PROXY_NAME = "paa-record-proxy"
+
+#: The largest NDJSON frame the proxy will read — asyncio's default
+#: StreamReader line limit, which the CLI's stdin reader wires. A frame
+#: over it is answered with :data:`FRAME_TOO_LARGE` and the stream
+#: resyncs at the next line boundary; the proxy never dies on one.
+PROXY_FRAME_LIMIT: Final = 64 * 1024
+
+#: PAA extension: the frame exceeded :data:`PROXY_FRAME_LIMIT`. The next
+#: free slot after :mod:`paa.mcp.protocol`'s ``-32001..-32009`` run,
+#: inside the JSON-RPC server-defined range.
+FRAME_TOO_LARGE: Final = -32010
 
 #: Cap on the journalled rendering of a call's arguments — the record is
 #: evidence, not a dump; the executed tool sees the full arguments.
@@ -113,6 +133,54 @@ def policy_from_summary(summary: dict[str, Any]) -> ToolPermissionPolicy:
     )
 
 
+# ---------------------------------------------------------------------------
+# The oversize guard — one reader wrapper so the serve loop can answer
+# ---------------------------------------------------------------------------
+
+
+class _FrameTooLarge(Exception):
+    """A frame over :data:`PROXY_FRAME_LIMIT`, already off the wire.
+
+    Deliberately *not* a :class:`ValueError`: the shared ``read_frame``
+    catches ValueError (its own resilience contract is to skip), and the
+    proxy's contract is to answer — so the overrun must slip past that
+    catch and reach :meth:`RecordProxy.serve`.
+    """
+
+
+class _FrameLimitReader:
+    """A reader that surfaces oversized frames instead of skipping them.
+
+    Wraps the peer reader ``read_frame`` reads from. ``readline`` turns
+    the reader's line-limit overrun into :class:`_FrameTooLarge` — and
+    refuses any line already over :data:`PROXY_FRAME_LIMIT`, so the
+    answer holds even if the reader behind it is wired with a larger
+    limit. The reader has already discarded the oversized line by then
+    (``readline`` consumes it through its newline when that had arrived,
+    else clears the buffer to drain the remainder), so raising resyncs
+    the stream at the next line boundary. ``readexactly`` passes through:
+    the framing kit's header-framed path reads bodies through it.
+    """
+
+    def __init__(self, reader: Any) -> None:
+        self._reader = reader
+
+    async def readline(self) -> bytes:
+        try:
+            line: bytes = await self._reader.readline()
+        except ValueError as exc:
+            # The reader's line limit overflowed on this frame.
+            raise _FrameTooLarge from exc
+        size = len(line) - 1 if line.endswith(b"\n") else len(line)
+        if size > PROXY_FRAME_LIMIT:
+            raise _FrameTooLarge
+        return line
+
+    async def readexactly(self, n: int) -> bytes:
+        data: bytes = await self._reader.readexactly(n)
+        return data
+
+
 class RecordProxy:
     """One run's MCP server over stdio: journal, decide, execute, answer.
 
@@ -141,17 +209,39 @@ class RecordProxy:
         """Serve NDJSON requests from ``reader`` until end of stream.
 
         One frame in, one reply out, in order — the JSON-RPC 2.0 stdio
-        shape, identical to the C4.5 server's loop. On EOF the proxy
-        writes its ``proxy_closed`` event: the harness hung up, and the
-        record says so.
+        shape, identical to the C4.5 server's loop. A frame over
+        :data:`PROXY_FRAME_LIMIT` is answered with a
+        :data:`FRAME_TOO_LARGE` error and the loop continues: the proxy
+        is the harness's only door to the run, so no frame may kill it
+        or pass unanswered. On EOF the proxy writes its ``proxy_closed``
+        event: the harness hung up, and the record says so.
         """
         if self._record.phase == "final":
             raise RecordError(
                 f"{self._run_dir} is already finalised — the proxy serves a "
                 "live run, and one that ended has nothing left to mediate"
             )
+        # ``Any`` on purpose: the serve loop's readers are duck-typed
+        # (the stdio path's StreamReader, the tests' fakes), and so is
+        # the guard that now sits in front of one.
+        framed: Any = _FrameLimitReader(reader)
         while True:
-            payload = await read_frame(reader)
+            try:
+                payload = await read_frame(framed)
+            except _FrameTooLarge:
+                # The guard has already discarded the oversized line, so
+                # answering here resyncs at the next frame — the frame's
+                # own id is inside bytes nobody could read, so the reply
+                # carries none.
+                reply = error_response(
+                    None,
+                    FRAME_TOO_LARGE,
+                    "frame exceeds the proxy's "
+                    f"{PROXY_FRAME_LIMIT // 1024} KiB NDJSON frame limit",
+                )
+                sink.write(encode_frame(reply))
+                await sink.drain()
+                continue
             if payload is None:
                 self._record.append(
                     "proxy_closed",
