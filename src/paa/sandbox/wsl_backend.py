@@ -239,6 +239,16 @@ class WslSandbox(Sandbox):
         Layered, weakest assumption first, so that a distro missing a tool
         loses only that tool's guarantee:
 
+        ``cd <workspace> || exit 127``
+            The gate everything else stands behind, and it is **fatal**:
+            ``resolve_workspace`` validates the *Windows* side of the path,
+            while the distro sees the ``/mnt/<drive>/...`` translation, which
+            can be missing over there even though the host path exists. A
+            ``cd ... && limits; exec`` shape would short-circuit only the
+            limit chain and still exec the workload — in the wrong directory,
+            with the ``ulimit -v`` cap silently skipped: a fail-open jail.
+            Exit 127 is the shell's own "could not get there" code.
+
         ``ulimit -v``
             Address-space cap in KB. Enforced by the kernel at ``brk``/``mmap``
             time, so unlike a sampling watchdog it cannot be outrun by a spike.
@@ -269,7 +279,12 @@ class WslSandbox(Sandbox):
         limits.append("ulimit -c 0")
 
         quoted_cmd = " ".join(_shell_quote(part) for part in spec.command)
-        inner = f"cd {_shell_quote(wsl_workspace)} && {'; '.join(limits)}; exec {quoted_cmd}"
+        # The `|| exit 127` (not `&&`) is what makes the gate fatal — see the
+        # ``cd`` entry in the docstring above.
+        inner = (
+            f"cd {_shell_quote(wsl_workspace)} || exit 127; "
+            f"{'; '.join(limits)}; exec {quoted_cmd}"
+        )
 
         if have_unshare:
             unshare_flags = ["--pid", "--fork", "--mount-proc"]
