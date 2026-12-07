@@ -10,16 +10,24 @@ transactions survive, uncommitted ones vanish.
 
 from __future__ import annotations
 
+import hashlib
+import types
 import uuid
 from pathlib import Path
 
 import pytest
 
 from paa.core.types import EventType, new_correlation_id, new_session_id
-from paa.ledger.events import LedgerEvent
-from paa.ledger.recovery import RecoveryEngine, RecoveryOutcome, _session_uuid
+from paa.ledger.events import LedgerEvent, is_blobbed_payload
+from paa.ledger.recovery import (
+    RecoveryEngine,
+    RecoveryOutcome,
+    _session_uuid,
+    find_interrupted_pipeline_calls,
+)
 from paa.ledger.replay import TaskPhase, TaskProjection, project
 from paa.ledger.store import LedgerStore
+from paa.pipelines.journal import CallJournal
 from paa.storage.relational.database import Database
 from tests.conftest import FakeSnapshotter, RecordingRequeuer
 
@@ -620,3 +628,95 @@ class TestCheckpointing:
         mark = await eng._latest_mark(cid)
         assert mark["state_version"] == 5
         assert mark["manifest_hash"] == second
+
+
+class _MemoryBlobStore:
+    """The two-method blob contract over a dict (the effects suite's double).
+
+    Content-addressed and in-memory; ``get`` raises the cold lake's own
+    ``NotFound`` so the resolution paths see the real error vocabulary
+    rather than a ``KeyError`` no production store raises.
+    """
+
+    def __init__(self) -> None:
+        self._blobs: dict[str, bytes] = {}
+
+    def put(self, data: bytes, *, compress: bool = True) -> object:
+        digest = hashlib.sha256(data).hexdigest()
+        self._blobs[digest] = data
+        return types.SimpleNamespace(sha256=digest)
+
+    def get(self, digest: str) -> bytes:
+        from paa.storage.coldlake.errors import NotFound
+
+        if digest not in self._blobs:
+            raise NotFound("blob not found", substrate="memory")
+        return self._blobs[digest]
+
+
+async def _run_with_blobbed_outcome(ledger: LedgerStore) -> tuple[uuid.UUID, _MemoryBlobStore]:
+    """One journalled run whose only call completed with an oversized result.
+
+    The COMPLETED row's ``result_json`` pushes the payload past the inline
+    limit (N2.6), so the row keeps only the blob stub — none of the
+    original payload fields, ``seq`` included.
+    """
+    blobs = _MemoryBlobStore()
+    run_id = new_correlation_id()
+    journal = CallJournal(ledger, run_id, blob_store=blobs)
+    await journal.run_started("demo", "1.0.0")
+    await journal.call_proposed(1, "tool.render", {"a": 1})
+    await journal.call_completed(1, "tool.render", {"report": "x" * 9_000})
+    return run_id, blobs
+
+
+class TestBlobbedCallRowsAreVisibleToTheSweep:
+    """N2.6: a blobbed outcome row still counts as an outcome.
+
+    ``find_interrupted_pipeline_calls`` keyed rows by payload ``seq`` only,
+    so a ``PIPELINE_CALL_COMPLETED`` row whose payload had been offloaded
+    to the blob store was invisible to the scan: its PROPOSED looked
+    unclosed, and the boot sweep appended a false
+    ``PIPELINE_CALL_FAILED`` for a call that had in fact finished.
+    """
+
+    async def test_blobbed_completed_row_resolves_its_proposal(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        run_id, blobs = await _run_with_blobbed_outcome(ledger)
+        events = await ledger.read_correlation(run_id)
+
+        # The outcome row really is a stub — the defect's precondition.
+        assert any(
+            e.event_type is EventType.PIPELINE_CALL_COMPLETED
+            and is_blobbed_payload(dict(e.payload))
+            for e in events
+        )
+
+        # Without a store: the seq falls back to the sealed discriminator.
+        assert find_interrupted_pipeline_calls(events) == []
+        # With the store wired: the payload itself resolves, same answer.
+        assert find_interrupted_pipeline_calls(events, blob_store=blobs) == []
+
+    async def test_unresolvable_blob_degrades_to_the_discriminator(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        run_id, _ = await _run_with_blobbed_outcome(ledger)
+        events = await ledger.read_correlation(run_id)
+
+        # A store that cannot serve the blob must degrade to the
+        # discriminator, not raise and not re-close the call.
+        empty = _MemoryBlobStore()
+        assert find_interrupted_pipeline_calls(events, blob_store=empty) == []
+
+    async def test_boot_sweep_writes_no_false_failed_for_a_blobbed_call(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        run_id, _ = await _run_with_blobbed_outcome(ledger)
+
+        report = await engine(ledger, db).boot_sweep()
+
+        assert report.count(RecoveryOutcome.SKIPPED_PIPELINE_LINEAGE) == 1
+        events = await ledger.read_correlation(run_id)
+        assert not any(e.event_type is EventType.PIPELINE_CALL_FAILED for e in events)
+        assert find_interrupted_pipeline_calls(events) == []
