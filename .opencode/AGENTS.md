@@ -18,6 +18,25 @@ engineering workflow (context first, atomic phases, independent review) still ap
 Skills are advertised to every agent in this project; an agent loads one by calling the `skill`
 tool with the exact ID above. Do not load every skill for trivial changes.
 
+## Repository skills
+
+Eight `paa-*` skills encode this repository's own engineering rules and are available to every
+agent alongside the UI pack:
+
+| Skill ID | Use when |
+| --- | --- |
+| `paa-quality-gate` | Verifying a change (ruff → mypy → pytest), interpreting markers, or a gate failure. |
+| `paa-ledger-event` | Adding or changing an `EventType`, its replay projection, recovery, or goldens. |
+| `paa-relational-schema` | Schema, migration, or SQL changes - especially `LIKE` patterns and `LIMIT` ordering. |
+| `paa-pipeline-change` | Pipelines, declarations, conformance runners, the facade, or the wire protocol. |
+| `paa-sandbox-change` | Sandbox backends, container launch, child environment, budgets, image builds. |
+| `paa-docs-and-adr` | Docs edits, a new ADR, an RFC deviation, or re-anchoring citations. |
+| `paa-coder-agent` | Work in `src/paa/coder`, the agent loop, tool policy, or `paa agent`. |
+| `paa-agent-ops` | Multi-agent campaigns, the coordination board, wave reports, green decisions. |
+
+These are reference skills: load the one that matches the work, and the root `AGENTS.md`
+workflow (context first, atomic phases, independent review) still governs how the change is made.
+
 ## Required sequence for substantial work
 
 1. Read the user's request and the repository-level instructions.

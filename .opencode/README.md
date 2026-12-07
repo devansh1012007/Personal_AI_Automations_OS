@@ -1,7 +1,8 @@
 # .opencode
 
-Project-level OpenCode configuration for interface work in this repository: five agents, five
-skills, and the shared references and templates the skills draw on.
+Project-level OpenCode configuration for this repository: five UI agents, the five-skill UI pack
+with its shared references and templates, and eight `paa-*` skills that encode the repository's
+own engineering rules.
 
 ## Layout
 
@@ -22,6 +23,14 @@ skills, and the shared references and templates the skills draw on.
     ├── ux-engineering-and-user-comfort/SKILL.md
     ├── tui-web-ui-plan-reviewer/SKILL.md
     ├── tui-web-ui-coder/SKILL.md
+    ├── paa-agent-ops/SKILL.md
+    ├── paa-coder-agent/SKILL.md
+    ├── paa-docs-and-adr/SKILL.md
+    ├── paa-ledger-event/SKILL.md
+    ├── paa-pipeline-change/SKILL.md
+    ├── paa-quality-gate/SKILL.md
+    ├── paa-relational-schema/SKILL.md
+    ├── paa-sandbox-change/SKILL.md
     ├── references/
     │   ├── web-design-playbook.md
     │   ├── tui-design-playbook.md
@@ -47,6 +56,22 @@ display `name` in the frontmatter.
 | `ui-ux-engineer` | primary or subagent | Finds and ranks UX, comfort, and accessibility improvements. |
 | `ui-plan-reviewer` | subagent only | Independently critiques a plan or finished implementation. |
 | `ui-coder` | primary or subagent | Implements an approved plan in small verified phases. |
+
+## Repository skills
+
+Besides the UI pack, these eight skills encode this repository's own engineering rules. They are
+project-level, so any agent can load them.
+
+| Skill ID | Use when |
+| --- | --- |
+| `paa-quality-gate` | Verifying a change (ruff → mypy → pytest), interpreting markers, or a gate failure. |
+| `paa-ledger-event` | Adding or changing an `EventType`, its replay projection, recovery, or goldens. |
+| `paa-relational-schema` | Schema, migration, or SQL changes - especially `LIKE` patterns and `LIMIT` ordering. |
+| `paa-pipeline-change` | Pipelines, declarations, conformance runners, the facade, or the wire protocol. |
+| `paa-sandbox-change` | Sandbox backends, container launch, child environment, budgets, image builds. |
+| `paa-docs-and-adr` | Docs edits, a new ADR, an RFC deviation, or re-anchoring citations. |
+| `paa-coder-agent` | Work in `src/paa/coder`, the agent loop, tool policy, or `paa agent`. |
+| `paa-agent-ops` | Multi-agent campaigns, the coordination board, wave reports, green decisions. |
 
 ## How to use
 
