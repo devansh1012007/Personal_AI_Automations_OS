@@ -120,7 +120,20 @@ class CodingSpecialist(Agent):
         tool_calls: list[dict[str, Any]] = []
         if self._model is not None:
             raw = await self._model.complete_structured(
-                f"coding delegation: {goal}", turn_schema(list(CODING_TOOL_NAMES))
+                f"coding delegation: {goal}",
+                turn_schema(list(CODING_TOOL_NAMES)),
+                # Forward the routing context exactly as the reasoning agents
+                # do: the escalation router decides *whether this call may
+                # leave the machine* from the modality and the permission
+                # mode, and attributes the crossing to the lineage from the
+                # correlation id. A specialist that drops them escalates
+                # under the adapter's permissive default mode and records
+                # the crossing against a synthetic correlation id — the
+                # audit trail then cannot say which task's work left.
+                modality=ctx.modality,
+                permission_mode=ctx.permission_mode,
+                correlation_id=ctx.correlation_id,
+                reason="coding delegation",
             )
             text = str(raw.get("text", text))
             calls = raw.get("tool_calls", [])
