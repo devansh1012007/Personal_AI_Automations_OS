@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import signal
 import sys
 import time
@@ -100,6 +101,19 @@ _ENV_CHILD = (
     "print(os.environ.get('PAA_TEST_HOST_SECRET', '<ABSENT>'))\n"
     "print(os.environ.get('PAA_SESSION_ALLOWED', '<ABSENT>'))\n"
     "print('|'.join(sorted(os.environ)))\n"
+)
+
+#: A one-shot whose grandchild outlives it *holding both pipes*: the root
+#: announces the grandchild's pid (the handshake that proves it is up), exits
+#: immediately, and the sleeping grandchild keeps the stdout/stderr write
+#: ends open. ``Process.wait()`` completes when every pipe is disconnected —
+#: not when the root exits — so this is the exact shape that stalls a
+#: ``run_within`` past its budget while a survivor walks away with the pipes.
+_PIPE_HOLDING_ONESHOT = (
+    "import subprocess, sys\n"
+    "grandchild = subprocess.Popen(\n"
+    "    [sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+    "print('grandchild', grandchild.pid, flush=True)\n"
 )
 
 
@@ -634,6 +648,58 @@ class TestRunWithin:
                     timeout_seconds=10.0,
                 ),
             )
+
+    async def test_a_grandchild_holding_the_pipes_does_not_outlive_the_timeout(
+        self, tmp_path: Path
+    ) -> None:
+        """The timeout kills the pipes' holder instead of waiting on it.
+
+        ``Process.wait()`` returns on pipe EOF, not process exit: a root that
+        died while a grandchild inherited stdout/stderr still looks
+        "running" to the wait, and the budget expires on pipes the workload
+        left behind. The timeout path must therefore SIGKILL the process
+        group recorded at spawn — the group the grandchild inherited —
+        *first*, so the reap and the capture that follow are not held
+        hostage by the surviving write ends, and the survivor itself is dead
+        by the time the run returns.
+        """
+        sandbox = SubprocessSandbox()
+        session = await sandbox.open(session_spec(tmp_path, _ECHO_CHILD))
+        one_shot = SandboxSpec(
+            command=(sys.executable, "-c", _PIPE_HOLDING_ONESHOT),
+            workspace_path=tmp_path,
+            timeout_seconds=2.0,
+            memory_mb=256,
+        )
+
+        started = time.monotonic()
+        result = await sandbox.run_within(session, one_shot)
+        elapsed = time.monotonic() - started
+
+        # The budget was spent and the result says so.
+        assert result.timed_out is True
+        assert result.killed_reason == "timeout"
+        # The grandchild announced itself before the pipes stalled; the
+        # capture must hold that announcement, not lose it to a drain bound.
+        match = re.search(r"^grandchild (\d+)$", result.stdout, re.MULTILINE)
+        assert match is not None, f"grandchild pid was not captured: {result.stdout!r}"
+        grandchild_pid = int(match.group(1))
+        # And the holder of the pipes is dead once the run has returned: it
+        # must not outlive the timeout it violated. (Death is asynchronous to
+        # the kill, so the probe polls — bounded, because a survivor that
+        # never dies must fail the test rather than hang it.)
+        deadline = time.monotonic() + 5.0
+        while not _pid_is_gone(grandchild_pid):
+            if time.monotonic() > deadline:
+                pytest.fail(f"grandchild {grandchild_pid} survived the timeout")
+            await asyncio.sleep(0.05)
+        # The run returns promptly after its budget: the drain bounds are the
+        # fallback for a survivor that escaped the group, not the plan. The
+        # failure mode under test costs two full bounds (one per stream);
+        # one bound's worth of margin absorbs a slow host.
+        assert elapsed < 7.0, f"run_within stalled {elapsed:.1f}s past its budget"
+
+        await session.close()
 
 
 # ---------------------------------------------------------------------------

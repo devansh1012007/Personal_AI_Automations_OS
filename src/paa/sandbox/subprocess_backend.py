@@ -882,6 +882,14 @@ class SubprocessSandboxSession(SandboxSession):
         if job_active:
             job_active = job.assign(proc.pid)
 
+        # The child's process group, recorded at spawn and never recomputed.
+        # The child was made a session/group leader (``start_new_session``),
+        # so the pgid *is* its pid — but it can only be learned while the
+        # child exists: ``os.getpgid`` stops answering once asyncio's child
+        # watcher has reaped it, and the group must stay killable after that.
+        # See the timeout branch below for why the group matters there.
+        pgid: int | None = None if IS_WINDOWS else proc.pid
+
         memory_enforcement = "job_object" if job_active else "watchdog"
         killed_reason: str | None = None
         timed_out = False
@@ -918,6 +926,19 @@ class SubprocessSandboxSession(SandboxSession):
                         timeout_seconds=spec.timeout_seconds,
                         command=list(spec.command)[:3],
                     )
+                    # The recorded group dies FIRST, unconditionally.
+                    # ``proc.wait()`` returns on pipe EOF, not process exit,
+                    # so a root that already exited while a grandchild held
+                    # stdout/stderr still looks "running" to the expired
+                    # wait — and ``_kill_tree`` would then early-return on
+                    # the dead root's returncode and leave the grandchild
+                    # (and the pipes, and therefore the reap and the capture
+                    # below) alive past the budget. SIGKILLing the group
+                    # closes every write end the tree owns, so what follows
+                    # completes without waiting on the drain bounds.
+                    if pgid is not None:
+                        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                            os.killpg(pgid, signal.SIGKILL)
                     await self._sandbox._kill_tree(proc, job)
                     exit_code = await self._sandbox._reap(proc)
         except asyncio.CancelledError:
