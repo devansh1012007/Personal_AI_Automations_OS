@@ -514,13 +514,18 @@ class TestErrorHandling:
         from paa.models.router import EscalatingModelRouter
 
         async def boom(*_args: object, **_kwargs: object) -> None:  # pragma: no cover
-            raise ModelUnavailableError("request to the model endpoint timed out")
+            raise ModelUnavailableError(
+                "request to the model endpoint timed out", provider="echo"
+            )
 
         monkeypatch.setattr(EscalatingModelRouter, "complete_structured", boom)
 
         result = runner.invoke(app, ["agent", "tell me something"])
         assert result.exit_code == 1
-        assert "error" in result.stdout.lower()
+        # The rendered clean-error line and the provider detail bullet — not a
+        # bare substring that tmp-path log noise could satisfy.
+        assert "error: request to the model endpoint timed out" in result.stdout
+        assert "provider: echo" in result.stdout
 
     def test_agent_catches_generic_paa_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A raised PaaError must be reported cleanly, not dumped."""
