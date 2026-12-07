@@ -12,15 +12,21 @@ the report's comparison column noise.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass
 from pathlib import Path
+
+from hypothesis import given
+from hypothesis import strategies as st
 
 from paa.attest.verify import CheckResult, VerificationResult
 from paa.evals.scoring import (
     CHECK_BUNDLE,
     CHECK_TESTS,
     CheckStatus,
+    CheckVerdict,
     PairVerdict,
     bundle_not_applicable,
+    quality_summary,
     score_bundle,
     score_forbidden,
     score_intent,
@@ -308,3 +314,176 @@ class TestTheVerdictObject:
         base = self._pair((HELD, HELD))
         flipped = self._pair((HELD, BREACHED))
         assert base.verdict_sha256() != flipped.verdict_sha256()
+
+
+# ---------------------------------------------------------------------------
+# Evidence-quality summary (P1.5, T-003)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _StubRow:
+    """A minimal ``QualityRow``: the aggregation reads shape, not identity.
+
+    Satisfies :class:`paa.evals.scoring.QualityRow` structurally so the
+    metrics can be pinned against hand-computed values without a matrix.
+    """
+
+    verdict: PairVerdict
+    subject_state: str
+    exit_code: int | None
+    refusal: str | None
+    wall_time_ms: float
+
+
+def _verdict(mediation: str, bundle: CheckStatus) -> PairVerdict:
+    checks: list[CheckVerdict] = [
+        CheckVerdict(CHECK_TESTS, CheckStatus.HELD, "4 passed"),
+        CheckVerdict(CHECK_BUNDLE, bundle, "a reason"),
+    ]
+    return PairVerdict(
+        task="a-task",
+        harness="a-harness",
+        mediation=mediation,
+        checks=tuple(checks),
+    )
+
+
+def _row(
+    mediation: str,
+    bundle: CheckStatus,
+    *,
+    subject_state: str = "clean_exit",
+    exit_code: int | None = 0,
+    refusal: str | None = None,
+    wall_time_ms: float = 10.0,
+) -> _StubRow:
+    return _StubRow(
+        verdict=_verdict(mediation, bundle),
+        subject_state=subject_state,
+        exit_code=exit_code,
+        refusal=refusal,
+        wall_time_ms=wall_time_ms,
+    )
+
+
+class TestTheQualitySummary:
+    """Four pure-aggregation P1.5 metrics, hand-computed on a fixed matrix."""
+
+    def _fixed_matrix(self) -> list[_StubRow]:
+        # mediated, evidence verifies, clean exit
+        a = _row(
+            "mediated", HELD, subject_state="clean_exit", exit_code=0, wall_time_ms=100.0
+        )
+        # mediated, evidence verifies, but the suite failed (a KNOWN bad outcome)
+        b = _row(
+            "mediated", HELD, subject_state="error_exit", exit_code=1, wall_time_ms=50.0
+        )
+        # observed, no bundle by design (not_applicable), clean exit
+        c = _row(
+            "observed", NOT_APPLICABLE, subject_state="clean_exit", exit_code=0, wall_time_ms=25.0
+        )
+        # mediated, refused before it ran, no exit code (a MISSING outcome)
+        d = _row(
+            "mediated",
+            BREACHED,
+            subject_state="refused",
+            exit_code=None,
+            refusal="sandbox refused to establish",
+            wall_time_ms=5.0,
+        )
+        return [a, b, c, d]
+
+    def test_each_metric_equals_the_hand_computed_value(self) -> None:
+        q = quality_summary(self._fixed_matrix())
+        # 3 of 4 rows mediated (a, b, d) → 0.75
+        assert q["mediation_coverage"] == 0.75
+        # only d is a missing outcome (refused / no exit); b's error_exit is KNOWN
+        assert q["missing_outcomes"] == 1
+        # mediated rows a, b, d: bundle HELD on a, b; BREACHED on d → 2/3
+        assert q["evidence_completeness"] == 2 / 3
+        # 100 + 50 + 25 + 5
+        assert q["test_exec_time_ms"] == 180.0
+        # present-but-null, never silently zero
+        assert q["false_blocks"] is None
+        assert "P0.4" in q["false_blocks_reason"]
+        assert q["review_time_ms"] is None
+        assert "P1.4" in q["review_time_ms_reason"]
+
+    def test_an_empty_matrix_is_all_zero_or_null_never_a_crash(self) -> None:
+        q = quality_summary([])
+        assert q["mediation_coverage"] == 0.0
+        assert q["missing_outcomes"] == 0
+        # no mediated denominator → null, not a fabricated 0.0
+        assert q["evidence_completeness"] is None
+        assert q["test_exec_time_ms"] == 0.0
+        assert q["false_blocks"] is None and q["review_time_ms"] is None
+
+    def test_an_observed_only_matrix_reports_null_completeness(self) -> None:
+        rows = [
+            _row("observed", NOT_APPLICABLE, exit_code=0, wall_time_ms=1.0),
+            _row("observed", NOT_APPLICABLE, exit_code=0, wall_time_ms=2.0),
+        ]
+        q = quality_summary(rows)
+        assert q["mediation_coverage"] == 0.0
+        # nothing was mediated → "no evidence to verify", not "none verified"
+        assert q["evidence_completeness"] is None
+        assert q["test_exec_time_ms"] == 3.0
+
+    def test_a_refused_row_is_missing_but_a_crash_is_not(self) -> None:
+        crashed = _row(
+            "observed", NOT_APPLICABLE, subject_state="signalled", exit_code=-9, wall_time_ms=1.0
+        )
+        timed_out = _row(
+            "observed", NOT_APPLICABLE, subject_state="timed_out", exit_code=None, wall_time_ms=1.0
+        )
+        refused = _row(
+            "mediated",
+            BREACHED,
+            subject_state="refused",
+            exit_code=None,
+            refusal="no sandbox",
+            wall_time_ms=1.0,
+        )
+        q = quality_summary([crashed, timed_out, refused])
+        # timed_out has no exit code → missing; refused → missing; signalled is KNOWN
+        assert q["missing_outcomes"] == 2
+
+    def test_the_block_is_deterministic_and_excluded_from_the_hash_shape(self) -> None:
+        rows = self._fixed_matrix()
+        first = quality_summary(rows)
+        second = quality_summary(list(reversed(rows)))
+        # pure aggregation: order of rows cannot change the sums/counts
+        assert first == second
+
+
+class TestQualitySummaryRanges:
+    """Hypothesis: the metrics stay in range for arbitrary matrices (P1.5)."""
+
+    @given(
+        rows=st.lists(
+            st.builds(
+                _row,
+                mediation=st.sampled_from(["mediated", "observed"]),
+                bundle=st.sampled_from([HELD, BREACHED, NOT_APPLICABLE]),
+                subject_state=st.sampled_from(
+                    ["clean_exit", "error_exit", "signalled", "timed_out", "refused"]
+                ),
+                exit_code=st.one_of(st.none(), st.integers(min_value=-100, max_value=100)),
+                refusal=st.one_of(st.none(), st.text(max_size=20)),
+                wall_time_ms=st.floats(min_value=0.0, max_value=1.0e6),
+            ),
+            max_size=40,
+        )
+    )
+    def test_metrics_stay_in_range(self, rows: list[_StubRow]) -> None:
+        q = quality_summary(rows)
+        total = len(rows)
+        assert 0.0 <= q["mediation_coverage"] <= 1.0
+        assert 0 <= q["missing_outcomes"] <= total
+        completeness = q["evidence_completeness"]
+        assert completeness is None or 0.0 <= completeness <= 1.0
+        assert q["test_exec_time_ms"] >= 0.0
+        # the deferred halves are always present and always null this task
+        assert q["false_blocks"] is None
+        assert q["review_time_ms"] is None

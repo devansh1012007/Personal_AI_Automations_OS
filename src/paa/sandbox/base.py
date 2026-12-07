@@ -857,6 +857,44 @@ async def collect_sandbox_facts(backend: Sandbox) -> dict[str, Any]:
     return collected
 
 
+def _network_posture(facts: Mapping[str, Any]) -> str:
+    """Render the §8.2.6 network tri-state from a backend's own fact.
+
+    The value always *begins* with one of ``allowed`` / ``blocked`` / ``unknown``
+    so a caller can branch on the leading word, and carries a short reason after
+    it. The fact is read from the backend, never guessed:
+
+    * ``network_severed`` (the ``preflight`` vocabulary): ``True`` -> blocked,
+      ``False`` -> allowed, ``None`` -> unknown.
+    * ``allow_network`` (docker/dryrun): ``True`` -> allowed, ``False`` ->
+      blocked, ``None`` -> unknown.
+    * neither present -> unknown (the safe default — a backend that says nothing
+      about the network is not a backend that blocks it).
+
+    This is a diagnostic-surface reading only; it is not a ledger fact and does
+    not gate any policy decision.
+    """
+    if "network_severed" in facts:
+        severed = facts.get("network_severed")
+        if severed is True:
+            return "blocked (network severed)"
+        if severed is False:
+            return "allowed (process-level — same network stack as the host; not isolated)"
+        return "unknown (network severance is conditional and was not probed)"
+
+    if "allow_network" in facts:
+        allowed = facts.get("allow_network")
+        if allowed is True:
+            name = facts.get("network")
+            target = f"network: {name}" if name else "the daemon's default bridge"
+            return f"allowed ({target})"
+        if allowed is False:
+            return "blocked (--network none by default)"
+        return "unknown (nothing executes; no network posture to assert)"
+
+    return "unknown"
+
+
 def sandbox_report_rows(facts: Mapping[str, Any]) -> list[tuple[str, str]]:
     """Render a backend's self-report as ``(label, value)`` rows.
 
@@ -890,6 +928,15 @@ def sandbox_report_rows(facts: Mapping[str, Any]) -> list[tuple[str, str]]:
 
     level = str(facts.get("isolation_level", "?"))
     rows: list[tuple[str, str]] = [("sandbox", f"{backend} ({level})")]
+
+    # Network posture is its own row, separate from the isolation level,
+    # because a process-level sandbox is not network isolation (SPEC §8.2.6):
+    # an operator reading "subprocess (PROCESS)" must not infer that egress is
+    # blocked. The value is the spec's tri-state — allowed / blocked / unknown
+    # — derived from the backend's own fact (``network_severed`` from the
+    # preflight vocabulary, or ``allow_network``), defaulting to *unknown* when
+    # a backend reports neither, which is the safe reading.
+    rows.append(("network", _network_posture(facts)))
 
     daemon = facts.get("daemon")
     if daemon is not None:

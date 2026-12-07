@@ -1,0 +1,174 @@
+{
+ "01": {
+  "Medium": 3,
+  "Low": 4,
+  "Improvement": 2,
+  "Nit": 1
+ },
+ "02": {
+  "High": 1,
+  "Medium": 3,
+  "Low": 9
+ },
+ "03": {
+  "High": 1,
+  "Medium": 4,
+  "Low": 3,
+  "Improvement": 1,
+  "Nit": 1
+ },
+ "04": {
+  "High": 2,
+  "Medium": 5,
+  "Low": 5,
+  "Nit": 1,
+  "Improvement": 1
+ },
+ "05": {
+  "High": 2,
+  "Medium": 6,
+  "Low": 5,
+  "Nit": 1,
+  "Roadmap gap": 1
+ },
+ "06": {
+  "Medium": 6,
+  "Low": 5,
+  "Improvement": 1,
+  "Nit": 2
+ },
+ "07": {
+  "High": 1,
+  "Medium": 7,
+  "Low": 6,
+  "Nit": 2
+ },
+ "08": {
+  "High": 1,
+  "Medium": 4,
+  "Low": 7,
+  "Nit": 2,
+  "Roadmap gap": 1
+ },
+ "09": {
+  "High": 2,
+  "Medium": 4,
+  "Low": 2,
+  "Nit": 1,
+  "Improvement": 1
+ },
+ "10": {
+  "High": 2,
+  "Medium": 4,
+  "Low": 4,
+  "Nit": 1,
+  "Improvement": 1
+ },
+ "11": {
+  "High": 1,
+  "Roadmap gap": 1,
+  "Medium": 4,
+  "Low": 4,
+  "Nit": 2
+ },
+ "12": {
+  "High": 2,
+  "Medium": 2,
+  "Low": 6,
+  "Nit": 1,
+  "Improvement": 2
+ },
+ "13": {
+  "High": 1,
+  "Medium": 5,
+  "Low": 4,
+  "Nit": 2,
+  "Improvement": 2
+ },
+ "14": {
+  "High": 1,
+  "Medium": 6,
+  "Low": 6,
+  "Nit": 3,
+  "Improvement": 1
+ },
+ "15": {
+  "High": 4,
+  "Medium": 4,
+  "Low": 6,
+  "Nit": 2
+ },
+ "16": {
+  "High": 2,
+  "Medium": 2,
+  "Low": 6,
+  "Nit": 2
+ },
+ "17": {
+  "High": 2,
+  "Medium": 3,
+  "Low": 9,
+  "Nit": 3,
+  "Improvement": 2
+ },
+ "18": {
+  "High": 2,
+  "Medium": 8,
+  "Low": 11,
+  "Nit": 2
+ },
+ "19": {
+  "High": 2,
+  "Medium": 6,
+  "Low": 3,
+  "Nit": 1
+ },
+ "20": {
+  "High": 3,
+  "Medium": 5,
+  "Low": 4,
+  "Improvement": 1,
+  "Nit": 1
+ },
+ "21": {
+  "High": 2,
+  "Medium": 5,
+  "Low": 4,
+  "Improvement": 1,
+  "Nit": 1
+ },
+ "22": {
+  "High": 1,
+  "Medium": 6,
+  "Low": 4
+ },
+ "23": {
+  "High": 1,
+  "Medium": 9,
+  "Low": 7,
+  "Nit": 2,
+  "Improvement": 1
+ },
+ "24": {
+  "Medium": 6,
+  "Low": 6,
+  "Roadmap gap": 5
+ },
+ "25": {
+  "Critical": 1,
+  "High": 2,
+  "Medium": 7,
+  "Low": 8,
+  "Nit": 3,
+  "Roadmap gap": 1
+ },
+ "26": {
+  "High": 7,
+  "Medium": 8,
+  "Low": 4
+ },
+ "27": {
+  "Medium": 2,
+  "Low": 1
+ }
+}

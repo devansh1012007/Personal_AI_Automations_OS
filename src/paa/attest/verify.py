@@ -12,7 +12,7 @@ whole point of an offline-verifiable artifact: the spec's acceptance
 line is *"a reviewer can verify one on a machine without PAA's
 database"*, and this module is where that is true.
 
-Five checks, each named so a failure says which door was breached:
+Six checks, each named so a failure says which door was breached:
 
 ``manifest``
     The manifest parses, carries the ``paa-attest-bundle/1`` schema tag,
@@ -50,6 +50,19 @@ deleted since the attestation) instead of a bare mismatch — so "verify
 on a clean checkout" means *this checkout, shown to match or shown how
 it doesn't*.
 
+An optional seventh check, ``consistency``, is what binds the evidence
+to the attested identity: for every embedded ``paa-observe-bundle/1`` evidence
+blob it recomputes the observe bundle's content hash and compares the git
+head the run ended on to the diff section's ``git.head``. A test bundle
+witnessing a *different* final tree than the one attested fails this door —
+"these tests ran against this change" becomes a checked fact, not a claim.
+
+The verdict is also graded onto the spec's six report states (§6.3):
+``state`` is derived from the checks and warnings and never exceeds the
+weakest required component (§3.2) — a T1-only or all-asserted run is
+``VERIFIED_WITH_WARNINGS``, never a bare green ``VERIFIED``. ``state`` is a
+verifier OUTPUT, not a bundle field; the artifact is unchanged.
+
 Every hostile input is a failed check, never an exception for the CLI
 to turn into a traceback. The verifier treats the entire bundle as
 untrusted bytes: shapes are checked before they are used, blob reads
@@ -77,6 +90,12 @@ from paa.attest.format import (
 from paa.ledger.events import canonical_json
 
 __all__ = [
+    "STATE_INCOMPLETE",
+    "STATE_INVALID",
+    "STATE_POLICY_REJECTED",
+    "STATE_UNKNOWN_OUTCOME",
+    "STATE_VERIFIED",
+    "STATE_VERIFIED_WITH_WARNINGS",
     "CheckResult",
     "VerificationResult",
     "read_section",
@@ -116,6 +135,28 @@ _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _EVIDENCE_ROLE_RE = re.compile(r"^evidence:[a-z0-9_.-]+:[^\s]+$")
 _B64_KEY_RE = re.compile(r"[A-Za-z0-9+/]{32,128}={0,2}")
 
+#: The observe bundle's schema tag, mirrored as a literal (never imported):
+#: the consistency door must recognise an embedded ``paa-observe-bundle/1``
+#: blob without dragging the observe package into the verifier's import
+#: surface. The two strings are pinned equal by the consistency tests.
+_OBSERVE_SCHEMA = "paa-observe-bundle/1"
+
+# -- the §6.3 report-state vocabulary ---------------------------------------
+# The spec's six unambiguous states (NEW_PRODUCT_SPEC.md §6.3). They are a
+# *verifier output*, never a bundle field: the artifact is unchanged, and the
+# verdict is projected from the checks and warnings at read time. The order of
+# the constants is the precedence order the derivation below applies — the
+# strongest state a bundle can honestly claim, bounded by its weakest required
+# component (§3.2). A caller (CI, the GitHub Action, a report renderer) reads
+# ``VerificationResult.state`` and maps it to a stable exit code; the numbers
+# live in ``cli/attest.py`` and are documented in the interface spec.
+STATE_VERIFIED = "VERIFIED"
+STATE_VERIFIED_WITH_WARNINGS = "VERIFIED_WITH_WARNINGS"
+STATE_POLICY_REJECTED = "POLICY_REJECTED"
+STATE_INCOMPLETE = "INCOMPLETE"
+STATE_UNKNOWN_OUTCOME = "UNKNOWN_OUTCOME"
+STATE_INVALID = "INVALID"
+
 
 class _BlobProblem(Exception):
     """A blob could not be read safely; the detail names the failure type."""
@@ -154,6 +195,11 @@ class VerificationResult:
     asserted_tests: int = 0
     approvals: int = 0
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    #: The §6.3 report state, derived from ``ok`` + ``warnings`` + the
+    #: evidence rows. Never a bundle field; a verifier OUTPUT. ``ok`` is the
+    #: integrity conjunction and stays the boolean CI already reads; ``state``
+    #: is the honest grade that never exceeds the weakest required component.
+    state: str = STATE_INVALID
 
 
 def _encodable(value: object, encoding: str = "utf-8") -> bool:
@@ -291,6 +337,151 @@ def _resolve_trust_key(trust_key: str) -> str | None:
         return None
     candidate = raw.get("public_key_b64") or raw.get("public_b64")
     return str(candidate) if candidate else None
+
+
+def _consistency_check(
+    bundle_dir: Path,
+    parsed_sections: dict[str, dict[str, Any]],
+    evidence_rows: list[dict[str, Any]],
+) -> CheckResult:
+    """Cross-check every embedded observe bundle against the attested diff.
+
+    The spec's §4.2 step 4: *test records refer to the same final
+    workspace/diff/commit identity*. For each ``paa-observe-bundle/1``
+    evidence blob the verifier recomputes the identity the run ended on —
+    its workspace, the git head it finished at, and the file count it saw —
+    and compares each to the diff section's. A test bundle that witnessed a
+    *different* final tree than the one attested fails this door, so "these
+    tests ran against this change" is a checked fact rather than a claim.
+
+    The blob is read through the same bounded, read-only path as every other
+    payload (``MAX_BLOB_BYTES``), and only ``json.loads`` is applied to it —
+    a bundle's embedded commands are never executed (§4.2 security rule).
+    Evidence rows that are not observe bundles (the recorder's
+    ``paa-record/1`` flight records) carry no comparable workspace identity
+    and are skipped, not failed.
+    """
+    diff_section = parsed_sections.get("diff") or {}
+    diff_git = _mapping(diff_section.get("git"))
+    diff_head = diff_git.get("head")
+    diff_manifest = _mapping(diff_section.get("manifest"))
+    diff_count = diff_manifest.get("count")
+    diff_workspace = str(diff_section.get("workspace") or "")
+
+    problems: list[str] = []
+    compared = 0
+    for row in evidence_rows:
+        digest = str(row.get("sha256") or "")
+        run_id = str(row.get("run_id") or "")
+        try:
+            data = _read_blob(bundle_dir, digest)
+        except _BlobProblem as exc:
+            problems.append(f"evidence:{run_id}: unreadable ({exc})")
+            continue
+        try:
+            observed = json.loads(data.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
+            problems.append(f"evidence:{run_id}: not UTF-8 JSON")
+            continue
+        if not isinstance(observed, dict) or observed.get("schema") != _OBSERVE_SCHEMA:
+            # Not an observe bundle (e.g. a paa-record/1 flight record): it
+            # has no workspace/git identity to compare, so it is not a
+            # consistency failure — it is simply not this door's subject.
+            continue
+        compared += 1
+        obs_run = _mapping(observed.get("run"))
+        obs_git = _mapping(observed.get("git"))
+        obs_head = obs_git.get("head_after")
+        obs_manifest = _mapping(observed.get("manifest"))
+        obs_count = obs_manifest.get("after_count")
+        obs_workspace = str(obs_run.get("workspace") or "")
+
+        drift: list[str] = []
+        if diff_workspace and obs_workspace and obs_workspace != diff_workspace:
+            drift.append("the run's workspace is not the attested workspace")
+        if diff_head and obs_head and obs_head != diff_head:
+            drift.append(
+                f"run head {str(obs_head)[:12]}… != attested head {str(diff_head)[:12]}…"
+            )
+        if (
+            isinstance(diff_count, int)
+            and isinstance(obs_count, int)
+            and obs_count != diff_count
+        ):
+            drift.append(f"run saw {obs_count} files, diff attests {diff_count}")
+        if drift:
+            problems.append(f"evidence:{run_id}: " + "; ".join(drift))
+
+    if problems:
+        return CheckResult("consistency", False, _summary(problems))
+    if compared == 0:
+        return CheckResult(
+            "consistency",
+            True,
+            "no embedded observe bundles to cross-check (not applicable)",
+        )
+    return CheckResult(
+        "consistency",
+        True,
+        f"{compared} embedded observe bundle(s) match the attested identity",
+    )
+
+
+def _derive_state(
+    ok: bool,
+    warnings: tuple[str, ...],
+    approval_entries: list[dict[str, Any]],
+    parsed_sections: dict[str, dict[str, Any]],
+    evidence_rows: list[dict[str, Any]],
+    bundle_dir: Path,
+) -> str:
+    """Project the checks and warnings onto the spec's §6.3 report state.
+
+    The grade never exceeds the weakest required component (§3.2), so the
+    precedence is the honest one: a broken byte (``INVALID``) outranks
+    everything, because a policy or evidence signal in an artifact that does
+    not verify is itself untrustworthy; a recorded policy denial
+    (``POLICY_REJECTED``) is a definite negative; an unreconciled side effect
+    (``UNKNOWN_OUTCOME``) is uncertainty; missing required evidence
+    (``INCOMPLETE``) is a gap; and only an intact bundle with no caveat is
+    ``VERIFIED``. A T1-only or all-asserted run is ``VERIFIED_WITH_WARNINGS``,
+    never a bare green ``VERIFIED`` — the forbidden-failure fix.
+    """
+    if not ok:
+        return STATE_INVALID
+    # A recorded rejection is a policy denial the run is graded on, even
+    # though the bundle is intact (the format records rejections, never
+    # refuses them).
+    if any(entry.get("decision") == "rejected" for entry in approval_entries):
+        return STATE_POLICY_REJECTED
+    # An embedded observe bundle whose child was killed mid-run and left the
+    # workspace changed is an effect that may have occurred and cannot be
+    # reconciled.
+    for row in evidence_rows:
+        digest = str(row.get("sha256") or "")
+        try:
+            data = _read_blob(bundle_dir, digest)
+            observed = json.loads(data.decode("utf-8"))
+        except (_BlobProblem, json.JSONDecodeError, UnicodeDecodeError, ValueError,
+                RecursionError):
+            continue
+        if not isinstance(observed, dict) or observed.get("schema") != _OBSERVE_SCHEMA:
+            continue
+        classification = _mapping(observed.get("classification"))
+        if (
+            classification.get("state")
+            in ("signalled", "timed_out", "resource_killed")
+            and classification.get("workspace_changed") is True
+        ):
+            return STATE_UNKNOWN_OUTCOME
+    # The full file manifest is a required piece of the exact-binding
+    # evidence; a truncated one is missing required evidence.
+    diff_manifest = _mapping((parsed_sections.get("diff") or {}).get("manifest"))
+    if diff_manifest.get("truncated") is True:
+        return STATE_INCOMPLETE
+    if warnings:
+        return STATE_VERIFIED_WITH_WARNINGS
+    return STATE_VERIFIED
 
 
 def verify_bundle(
@@ -594,6 +785,9 @@ def verify_bundle(
     if workspace is not None:
         checks.append(_workspace_check(bundle_dir, sections_declared, workspace))
 
+    # -- the consistency door: evidence bound to the attested identity -------
+    checks.append(_consistency_check(bundle_dir, parsed_sections, evidence_rows))
+
     # -- the summary, so the verdict quotes what it verified ----------------
     test_entries = _rows((parsed_sections.get("tests") or {}).get("entries"))
     approval_entries = _rows((parsed_sections.get("approvals") or {}).get("entries"))
@@ -623,9 +817,20 @@ def verify_bundle(
         )
     warnings.extend(git_notes)
 
+    ok = all(c.ok for c in checks)
+    final_checks = tuple(checks)
+    final_warnings = tuple(warnings)
+    state = _derive_state(
+        ok,
+        final_warnings,
+        approval_entries,
+        parsed_sections,
+        evidence_rows,
+        bundle_dir,
+    )
     return VerificationResult(
-        ok=all(c.ok for c in checks),
-        checks=tuple(checks),
+        ok=ok,
+        checks=final_checks,
         bundle_id=str(raw.get("bundle_id") or ""),
         chain_root=str(raw.get("chain_root") or ""),
         key_id=claim_key_id,
@@ -635,7 +840,8 @@ def verify_bundle(
         observed_tests=observed,
         asserted_tests=len(test_entries) - observed,
         approvals=len(approval_entries),
-        warnings=tuple(warnings),
+        warnings=final_warnings,
+        state=state,
     )
 
 

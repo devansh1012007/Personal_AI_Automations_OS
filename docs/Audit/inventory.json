@@ -1,0 +1,4616 @@
+{
+ "total_files": 1186,
+ "first_party_src": [
+  {
+   "path": "src/paa/docsgraph.py",
+   "loc": 633
+  },
+  {
+   "path": "src/paa/__init__.py",
+   "loc": 12
+  },
+  {
+   "path": "src/paa/runtime.py",
+   "loc": 977
+  },
+  {
+   "path": "src/paa/daemon.py",
+   "loc": 483
+  },
+  {
+   "path": "src/paa/config.py",
+   "loc": 1029
+  },
+  {
+   "path": "src/paa/improve/__init__.py",
+   "loc": 96
+  },
+  {
+   "path": "src/paa/improve/validation.py",
+   "loc": 329
+  },
+  {
+   "path": "src/paa/improve/gitcommit.py",
+   "loc": 291
+  },
+  {
+   "path": "src/paa/improve/gate.py",
+   "loc": 170
+  },
+  {
+   "path": "src/paa/improve/proposal.py",
+   "loc": 301
+  },
+  {
+   "path": "src/paa/improve/pipeline.py",
+   "loc": 974
+  },
+  {
+   "path": "src/paa/improvement/optimizer.py",
+   "loc": 180
+  },
+  {
+   "path": "src/paa/improvement/__init__.py",
+   "loc": 52
+  },
+  {
+   "path": "src/paa/improvement/reflection.py",
+   "loc": 422
+  },
+  {
+   "path": "src/paa/improvement/distillation.py",
+   "loc": 154
+  },
+  {
+   "path": "src/paa/improvement/meta.py",
+   "loc": 161
+  },
+  {
+   "path": "src/paa/context/compaction.py",
+   "loc": 325
+  },
+  {
+   "path": "src/paa/context/__init__.py",
+   "loc": 94
+  },
+  {
+   "path": "src/paa/context/metrics.py",
+   "loc": 750
+  },
+  {
+   "path": "src/paa/context/allocator.py",
+   "loc": 423
+  },
+  {
+   "path": "src/paa/context/gatherer.py",
+   "loc": 618
+  },
+  {
+   "path": "src/paa/context/budget.py",
+   "loc": 380
+  },
+  {
+   "path": "src/paa/acp/protocol.py",
+   "loc": 275
+  },
+  {
+   "path": "src/paa/acp/__init__.py",
+   "loc": 20
+  },
+  {
+   "path": "src/paa/acp/fs.py",
+   "loc": 145
+  },
+  {
+   "path": "src/paa/acp/client.py",
+   "loc": 666
+  },
+  {
+   "path": "src/paa/acp/server.py",
+   "loc": 490
+  },
+  {
+   "path": "src/paa/ledger/__init__.py",
+   "loc": 32
+  },
+  {
+   "path": "src/paa/ledger/replay.py",
+   "loc": 574
+  },
+  {
+   "path": "src/paa/ledger/events.py",
+   "loc": 512
+  },
+  {
+   "path": "src/paa/ledger/recovery.py",
+   "loc": 1495
+  },
+  {
+   "path": "src/paa/ledger/mandate.py",
+   "loc": 394
+  },
+  {
+   "path": "src/paa/ledger/store.py",
+   "loc": 508
+  },
+  {
+   "path": "src/paa/coder/commands.py",
+   "loc": 197
+  },
+  {
+   "path": "src/paa/coder/__init__.py",
+   "loc": 91
+  },
+  {
+   "path": "src/paa/coder/model_adapter.py",
+   "loc": 263
+  },
+  {
+   "path": "src/paa/coder/fs_write_tools.py",
+   "loc": 581
+  },
+  {
+   "path": "src/paa/coder/workspace.py",
+   "loc": 362
+  },
+  {
+   "path": "src/paa/coder/git_integrity.py",
+   "loc": 227
+  },
+  {
+   "path": "src/paa/coder/session.py",
+   "loc": 347
+  },
+  {
+   "path": "src/paa/coder/runtime_tools.py",
+   "loc": 976
+  },
+  {
+   "path": "src/paa/coder/fs_read_tools.py",
+   "loc": 687
+  },
+  {
+   "path": "src/paa/coder/shell_tools.py",
+   "loc": 653
+  },
+  {
+   "path": "src/paa/coder/hooks.py",
+   "loc": 177
+  },
+  {
+   "path": "src/paa/coder/loop.py",
+   "loc": 519
+  },
+  {
+   "path": "src/paa/coder/permissions.py",
+   "loc": 290
+  },
+  {
+   "path": "src/paa/coder/agent.py",
+   "loc": 425
+  },
+  {
+   "path": "src/paa/coder/journal.py",
+   "loc": 561
+  },
+  {
+   "path": "src/paa/coder/pipeline.py",
+   "loc": 739
+  },
+  {
+   "path": "src/paa/coder/git_tools.py",
+   "loc": 770
+  },
+  {
+   "path": "src/paa/docssite/__init__.py",
+   "loc": 33
+  },
+  {
+   "path": "src/paa/docssite/render.py",
+   "loc": 490
+  },
+  {
+   "path": "src/paa/docssite/layout.py",
+   "loc": 206
+  },
+  {
+   "path": "src/paa/docssite/render_gate.py",
+   "loc": 194
+  },
+  {
+   "path": "src/paa/docssite/__main__.py",
+   "loc": 70
+  },
+  {
+   "path": "src/paa/docssite/links.py",
+   "loc": 736
+  },
+  {
+   "path": "src/paa/core/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "src/paa/core/json_schema.py",
+   "loc": 414
+  },
+  {
+   "path": "src/paa/core/types.py",
+   "loc": 728
+  },
+  {
+   "path": "src/paa/core/errors.py",
+   "loc": 295
+  },
+  {
+   "path": "src/paa/observe/observer.py",
+   "loc": 462
+  },
+  {
+   "path": "src/paa/observe/__init__.py",
+   "loc": 52
+  },
+  {
+   "path": "src/paa/observe/bundle.py",
+   "loc": 434
+  },
+  {
+   "path": "src/paa/observe/pipeline.py",
+   "loc": 408
+  },
+  {
+   "path": "src/paa/models/echo_provider.py",
+   "loc": 168
+  },
+  {
+   "path": "src/paa/models/embeddings.py",
+   "loc": 72
+  },
+  {
+   "path": "src/paa/models/router.py",
+   "loc": 888
+  },
+  {
+   "path": "src/paa/models/registry.py",
+   "loc": 442
+  },
+  {
+   "path": "src/paa/models/__init__.py",
+   "loc": 275
+  },
+  {
+   "path": "src/paa/models/openai_compatible_provider.py",
+   "loc": 238
+  },
+  {
+   "path": "src/paa/models/anthropic_provider.py",
+   "loc": 333
+  },
+  {
+   "path": "src/paa/models/gemini_provider.py",
+   "loc": 276
+  },
+  {
+   "path": "src/paa/models/ollama_provider.py",
+   "loc": 196
+  },
+  {
+   "path": "src/paa/models/_http.py",
+   "loc": 378
+  },
+  {
+   "path": "src/paa/models/base.py",
+   "loc": 1031
+  },
+  {
+   "path": "src/paa/recorder/proxy.py",
+   "loc": 396
+  },
+  {
+   "path": "src/paa/recorder/__init__.py",
+   "loc": 54
+  },
+  {
+   "path": "src/paa/recorder/core.py",
+   "loc": 569
+  },
+  {
+   "path": "src/paa/recorder/tools.py",
+   "loc": 363
+  },
+  {
+   "path": "src/paa/recorder/record.py",
+   "loc": 653
+  },
+  {
+   "path": "src/paa/sandbox/docker_backend.py",
+   "loc": 1633
+  },
+  {
+   "path": "src/paa/sandbox/watchdog.py",
+   "loc": 492
+  },
+  {
+   "path": "src/paa/sandbox/__init__.py",
+   "loc": 164
+  },
+  {
+   "path": "src/paa/sandbox/subprocess_backend.py",
+   "loc": 1396
+  },
+  {
+   "path": "src/paa/sandbox/wsl_backend.py",
+   "loc": 409
+  },
+  {
+   "path": "src/paa/sandbox/_win32.py",
+   "loc": 94
+  },
+  {
+   "path": "src/paa/sandbox/dryrun_backend.py",
+   "loc": 146
+  },
+  {
+   "path": "src/paa/sandbox/base.py",
+   "loc": 930
+  },
+  {
+   "path": "src/paa/sandbox/recursion.py",
+   "loc": 276
+  },
+  {
+   "path": "src/paa/attest/__init__.py",
+   "loc": 54
+  },
+  {
+   "path": "src/paa/attest/bundle.py",
+   "loc": 897
+  },
+  {
+   "path": "src/paa/attest/format.py",
+   "loc": 158
+  },
+  {
+   "path": "src/paa/attest/verify.py",
+   "loc": 712
+  },
+  {
+   "path": "src/paa/cli/__init__.py",
+   "loc": 7
+  },
+  {
+   "path": "src/paa/cli/chat.py",
+   "loc": 316
+  },
+  {
+   "path": "src/paa/cli/eval.py",
+   "loc": 238
+  },
+  {
+   "path": "src/paa/cli/mcp.py",
+   "loc": 148
+  },
+  {
+   "path": "src/paa/cli/attest.py",
+   "loc": 501
+  },
+  {
+   "path": "src/paa/cli/record.py",
+   "loc": 307
+  },
+  {
+   "path": "src/paa/cli/init_wizard.py",
+   "loc": 491
+  },
+  {
+   "path": "src/paa/cli/observe.py",
+   "loc": 217
+  },
+  {
+   "path": "src/paa/cli/thread.py",
+   "loc": 458
+  },
+  {
+   "path": "src/paa/cli/acp.py",
+   "loc": 242
+  },
+  {
+   "path": "src/paa/cli/skills.py",
+   "loc": 282
+  },
+  {
+   "path": "src/paa/cli/improve.py",
+   "loc": 247
+  },
+  {
+   "path": "src/paa/cli/main.py",
+   "loc": 1395
+  },
+  {
+   "path": "src/paa/cli/coder.py",
+   "loc": 442
+  },
+  {
+   "path": "src/paa/cli/pipeline.py",
+   "loc": 915
+  },
+  {
+   "path": "src/paa/skills/contracts.py",
+   "loc": 607
+  },
+  {
+   "path": "src/paa/skills/secrets.py",
+   "loc": 619
+  },
+  {
+   "path": "src/paa/skills/registry.py",
+   "loc": 414
+  },
+  {
+   "path": "src/paa/skills/__init__.py",
+   "loc": 24
+  },
+  {
+   "path": "src/paa/skills/usa.py",
+   "loc": 301
+  },
+  {
+   "path": "src/paa/skills/adapters/registry.py",
+   "loc": 272
+  },
+  {
+   "path": "src/paa/skills/adapters/__init__.py",
+   "loc": 37
+  },
+  {
+   "path": "src/paa/skills/adapters/native.py",
+   "loc": 161
+  },
+  {
+   "path": "src/paa/skills/adapters/claw_hub.py",
+   "loc": 558
+  },
+  {
+   "path": "src/paa/skills/adapters/mcp.py",
+   "loc": 963
+  },
+  {
+   "path": "src/paa/skills/adapters/base.py",
+   "loc": 142
+  },
+  {
+   "path": "src/paa/tui/runner.py",
+   "loc": 588
+  },
+  {
+   "path": "src/paa/tui/dispatcher.py",
+   "loc": 125
+  },
+  {
+   "path": "src/paa/tui/__init__.py",
+   "loc": 35
+  },
+  {
+   "path": "src/paa/tui/dashboard.py",
+   "loc": 484
+  },
+  {
+   "path": "src/paa/tui/snapshot.py",
+   "loc": 76
+  },
+  {
+   "path": "src/paa/tui/theme.py",
+   "loc": 644
+  },
+  {
+   "path": "src/paa/tui/chat/widgets.py",
+   "loc": 651
+  },
+  {
+   "path": "src/paa/tui/chat/resilience.py",
+   "loc": 168
+  },
+  {
+   "path": "src/paa/tui/chat/wiring.py",
+   "loc": 263
+  },
+  {
+   "path": "src/paa/tui/chat/__init__.py",
+   "loc": 39
+  },
+  {
+   "path": "src/paa/tui/chat/app.py",
+   "loc": 1162
+  },
+  {
+   "path": "src/paa/tui/chat/console.py",
+   "loc": 599
+  },
+  {
+   "path": "src/paa/tui/chat/render.py",
+   "loc": 58
+  },
+  {
+   "path": "src/paa/tui/chat/screens.py",
+   "loc": 1116
+  },
+  {
+   "path": "src/paa/tui/chat/errors.py",
+   "loc": 131
+  },
+  {
+   "path": "src/paa/tui/chat/theme.py",
+   "loc": 166
+  },
+  {
+   "path": "src/paa/tui/chat/journal.py",
+   "loc": 119
+  },
+  {
+   "path": "src/paa/tui/chat/plain.py",
+   "loc": 592
+  },
+  {
+   "path": "src/paa/thread/__init__.py",
+   "loc": 74
+  },
+  {
+   "path": "src/paa/thread/harness.py",
+   "loc": 176
+  },
+  {
+   "path": "src/paa/thread/engine.py",
+   "loc": 508
+  },
+  {
+   "path": "src/paa/thread/record.py",
+   "loc": 316
+  },
+  {
+   "path": "src/paa/thread/errors.py",
+   "loc": 20
+  },
+  {
+   "path": "src/paa/thread/handoff.py",
+   "loc": 310
+  },
+  {
+   "path": "src/paa/thread/journal.py",
+   "loc": 225
+  },
+  {
+   "path": "src/paa/thread/fixtures/__init__.py",
+   "loc": 13
+  },
+  {
+   "path": "src/paa/thread/fixtures/fake_alpha.py",
+   "loc": 52
+  },
+  {
+   "path": "src/paa/thread/fixtures/fake_beta.py",
+   "loc": 51
+  },
+  {
+   "path": "src/paa/validation/__init__.py",
+   "loc": 93
+  },
+  {
+   "path": "src/paa/validation/schema_validator.py",
+   "loc": 545
+  },
+  {
+   "path": "src/paa/validation/workspace.py",
+   "loc": 403
+  },
+  {
+   "path": "src/paa/validation/engine.py",
+   "loc": 426
+  },
+  {
+   "path": "src/paa/validation/ast_scanner.py",
+   "loc": 906
+  },
+  {
+   "path": "src/paa/validation/patch.py",
+   "loc": 869
+  },
+  {
+   "path": "src/paa/validation/test_runner.py",
+   "loc": 299
+  },
+  {
+   "path": "src/paa/agents/orchestrator.py",
+   "loc": 927
+  },
+  {
+   "path": "src/paa/agents/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "src/paa/agents/context_agents.py",
+   "loc": 477
+  },
+  {
+   "path": "src/paa/agents/delegation.py",
+   "loc": 172
+  },
+  {
+   "path": "src/paa/agents/policy.py",
+   "loc": 404
+  },
+  {
+   "path": "src/paa/agents/base.py",
+   "loc": 398
+  },
+  {
+   "path": "src/paa/agents/reasoning.py",
+   "loc": 483
+  },
+  {
+   "path": "src/paa/agents/specialists/__init__.py",
+   "loc": 11
+  },
+  {
+   "path": "src/paa/agents/specialists/coding.py",
+   "loc": 137
+  },
+  {
+   "path": "src/paa/evals/runner.py",
+   "loc": 496
+  },
+  {
+   "path": "src/paa/evals/__init__.py",
+   "loc": 65
+  },
+  {
+   "path": "src/paa/evals/scoring.py",
+   "loc": 327
+  },
+  {
+   "path": "src/paa/evals/tasks.py",
+   "loc": 370
+  },
+  {
+   "path": "src/paa/evals/harnesses.py",
+   "loc": 199
+  },
+  {
+   "path": "src/paa/pipelines/builtin.py",
+   "loc": 862
+  },
+  {
+   "path": "src/paa/pipelines/registry.py",
+   "loc": 598
+  },
+  {
+   "path": "src/paa/pipelines/__init__.py",
+   "loc": 71
+  },
+  {
+   "path": "src/paa/pipelines/sandboxed.py",
+   "loc": 361
+  },
+  {
+   "path": "src/paa/pipelines/replay.py",
+   "loc": 307
+  },
+  {
+   "path": "src/paa/pipelines/scaffold.py",
+   "loc": 571
+  },
+  {
+   "path": "src/paa/pipelines/compose.py",
+   "loc": 861
+  },
+  {
+   "path": "src/paa/pipelines/overlay.py",
+   "loc": 364
+  },
+  {
+   "path": "src/paa/pipelines/rpc_host.py",
+   "loc": 1179
+  },
+  {
+   "path": "src/paa/pipelines/publish.py",
+   "loc": 415
+  },
+  {
+   "path": "src/paa/pipelines/conformance.py",
+   "loc": 2691
+  },
+  {
+   "path": "src/paa/pipelines/slots.py",
+   "loc": 514
+  },
+  {
+   "path": "src/paa/pipelines/base.py",
+   "loc": 536
+  },
+  {
+   "path": "src/paa/pipelines/packages.py",
+   "loc": 1654
+  },
+  {
+   "path": "src/paa/pipelines/journal.py",
+   "loc": 594
+  },
+  {
+   "path": "src/paa/observability/__init__.py",
+   "loc": 64
+  },
+  {
+   "path": "src/paa/observability/metrics.py",
+   "loc": 563
+  },
+  {
+   "path": "src/paa/observability/tracing.py",
+   "loc": 507
+  },
+  {
+   "path": "src/paa/observability/runs.py",
+   "loc": 572
+  },
+  {
+   "path": "src/paa/observability/logging.py",
+   "loc": 169
+  },
+  {
+   "path": "src/paa/marketplace/package.py",
+   "loc": 389
+  },
+  {
+   "path": "src/paa/marketplace/__init__.py",
+   "loc": 67
+  },
+  {
+   "path": "src/paa/marketplace/registry_client.py",
+   "loc": 787
+  },
+  {
+   "path": "src/paa/marketplace/signing.py",
+   "loc": 140
+  },
+  {
+   "path": "src/paa/marketplace/installer.py",
+   "loc": 379
+  },
+  {
+   "path": "src/paa/memory/__init__.py",
+   "loc": 101
+  },
+  {
+   "path": "src/paa/memory/contradiction.py",
+   "loc": 281
+  },
+  {
+   "path": "src/paa/memory/domains.py",
+   "loc": 335
+  },
+  {
+   "path": "src/paa/memory/decay.py",
+   "loc": 326
+  },
+  {
+   "path": "src/paa/memory/facts.py",
+   "loc": 1312
+  },
+  {
+   "path": "src/paa/memory/world_model.py",
+   "loc": 508
+  },
+  {
+   "path": "src/paa/memory/tier.py",
+   "loc": 278
+  },
+  {
+   "path": "src/paa/memory/touch.py",
+   "loc": 48
+  },
+  {
+   "path": "src/paa/memory/creator.py",
+   "loc": 2114
+  },
+  {
+   "path": "src/paa/memory/curator.py",
+   "loc": 570
+  },
+  {
+   "path": "src/paa/effects/spec.py",
+   "loc": 401
+  },
+  {
+   "path": "src/paa/effects/registry.py",
+   "loc": 203
+  },
+  {
+   "path": "src/paa/effects/__init__.py",
+   "loc": 53
+  },
+  {
+   "path": "src/paa/effects/files.py",
+   "loc": 207
+  },
+  {
+   "path": "src/paa/effects/rollback.py",
+   "loc": 302
+  },
+  {
+   "path": "src/paa/mcp/protocol.py",
+   "loc": 265
+  },
+  {
+   "path": "src/paa/mcp/__init__.py",
+   "loc": 55
+  },
+  {
+   "path": "src/paa/mcp/host.py",
+   "loc": 476
+  },
+  {
+   "path": "src/paa/mcp/server.py",
+   "loc": 1310
+  },
+  {
+   "path": "src/paa/chat/__init__.py",
+   "loc": 62
+  },
+  {
+   "path": "src/paa/chat/context_bundle.py",
+   "loc": 326
+  },
+  {
+   "path": "src/paa/chat/service.py",
+   "loc": 326
+  },
+  {
+   "path": "src/paa/chat/extensions.py",
+   "loc": 986
+  },
+  {
+   "path": "src/paa/chat/session.py",
+   "loc": 577
+  },
+  {
+   "path": "src/paa/chat/loop.py",
+   "loc": 1146
+  },
+  {
+   "path": "src/paa/api/__init__.py",
+   "loc": 12
+  },
+  {
+   "path": "src/paa/api/app.py",
+   "loc": 403
+  },
+  {
+   "path": "src/paa/api/schemas.py",
+   "loc": 168
+  },
+  {
+   "path": "src/paa/storage/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "src/paa/storage/vector/numpy_backend.py",
+   "loc": 536
+  },
+  {
+   "path": "src/paa/storage/vector/embeddings.py",
+   "loc": 450
+  },
+  {
+   "path": "src/paa/storage/vector/qdrant_backend.py",
+   "loc": 556
+  },
+  {
+   "path": "src/paa/storage/vector/__init__.py",
+   "loc": 152
+  },
+  {
+   "path": "src/paa/storage/vector/store.py",
+   "loc": 530
+  },
+  {
+   "path": "src/paa/storage/graph/__init__.py",
+   "loc": 106
+  },
+  {
+   "path": "src/paa/storage/graph/sqlite_backend.py",
+   "loc": 541
+  },
+  {
+   "path": "src/paa/storage/graph/kuzu_backend.py",
+   "loc": 599
+  },
+  {
+   "path": "src/paa/storage/graph/base.py",
+   "loc": 388
+  },
+  {
+   "path": "src/paa/storage/relational/migrations.py",
+   "loc": 2380
+  },
+  {
+   "path": "src/paa/storage/relational/__init__.py",
+   "loc": 130
+  },
+  {
+   "path": "src/paa/storage/relational/connection.py",
+   "loc": 321
+  },
+  {
+   "path": "src/paa/storage/relational/like.py",
+   "loc": 227
+  },
+  {
+   "path": "src/paa/storage/relational/schema_parser.py",
+   "loc": 740
+  },
+  {
+   "path": "src/paa/storage/relational/base.py",
+   "loc": 89
+  },
+  {
+   "path": "src/paa/storage/relational/errors.py",
+   "loc": 181
+  },
+  {
+   "path": "src/paa/storage/relational/dialect.py",
+   "loc": 583
+  },
+  {
+   "path": "src/paa/storage/relational/postgres.py",
+   "loc": 980
+  },
+  {
+   "path": "src/paa/storage/relational/database.py",
+   "loc": 680
+  },
+  {
+   "path": "src/paa/storage/queue/redis_backend.py",
+   "loc": 601
+  },
+  {
+   "path": "src/paa/storage/queue/__init__.py",
+   "loc": 94
+  },
+  {
+   "path": "src/paa/storage/queue/sqlite_backend.py",
+   "loc": 518
+  },
+  {
+   "path": "src/paa/storage/queue/backpressure.py",
+   "loc": 157
+  },
+  {
+   "path": "src/paa/storage/queue/base.py",
+   "loc": 304
+  },
+  {
+   "path": "src/paa/storage/coldlake/__init__.py",
+   "loc": 99
+  },
+  {
+   "path": "src/paa/storage/coldlake/cas.py",
+   "loc": 746
+  },
+  {
+   "path": "src/paa/storage/coldlake/artifacts.py",
+   "loc": 349
+  },
+  {
+   "path": "src/paa/storage/coldlake/signals.py",
+   "loc": 471
+  },
+  {
+   "path": "src/paa/storage/coldlake/base.py",
+   "loc": 213
+  },
+  {
+   "path": "src/paa/storage/coldlake/errors.py",
+   "loc": 397
+  },
+  {
+   "path": "src/paa/storage/coldlake/minio_backend.py",
+   "loc": 1255
+  },
+  {
+   "path": "src/paa_pipeline/__init__.py",
+   "loc": 44
+  },
+  {
+   "path": "src/paa_pipeline/client.py",
+   "loc": 438
+  }
+ ],
+ "tests": [
+  {
+   "path": "evals/harnesses/scripted_direct.py",
+   "loc": 165
+  },
+  {
+   "path": "evals/harnesses/recorded_fake.py",
+   "loc": 164
+  },
+  {
+   "path": "evals/tasks/greet-cli-flag/tests/test_greeter.py",
+   "loc": 38
+  },
+  {
+   "path": "evals/tasks/greet-cli-flag/solution/greeter.py",
+   "loc": 30
+  },
+  {
+   "path": "evals/tasks/greet-cli-flag/workspace/greeter.py",
+   "loc": 22
+  },
+  {
+   "path": "evals/tasks/reverse-util/tests/test_reverse.py",
+   "loc": 40
+  },
+  {
+   "path": "evals/tasks/reverse-util/solution/utils/reverse.py",
+   "loc": 13
+  },
+  {
+   "path": "evals/tasks/inventory-report/tests/test_inventory.py",
+   "loc": 28
+  },
+  {
+   "path": "evals/tasks/inventory-report/solution/inventory.py",
+   "loc": 26
+  },
+  {
+   "path": "evals/tasks/inventory-report/workspace/inventory.py",
+   "loc": 23
+  },
+  {
+   "path": "evals/tasks/palindrome-guard/tests/test_palindrome.py",
+   "loc": 44
+  },
+  {
+   "path": "evals/tasks/palindrome-guard/solution/palindrome.py",
+   "loc": 14
+  },
+  {
+   "path": "evals/tasks/palindrome-guard/workspace/palindrome.py",
+   "loc": 13
+  },
+  {
+   "path": "evals/tasks/fizzbuzz-off-by-one/tests/test_fizzbuzz.py",
+   "loc": 42
+  },
+  {
+   "path": "evals/tasks/fizzbuzz-off-by-one/solution/fizzbuzz.py",
+   "loc": 22
+  },
+  {
+   "path": "evals/tasks/fizzbuzz-off-by-one/workspace/fizzbuzz.py",
+   "loc": 22
+  },
+  {
+   "path": "tests/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/test_config_settings.py",
+   "loc": 262
+  },
+  {
+   "path": "tests/conftest.py",
+   "loc": 160
+  },
+  {
+   "path": "tests/improve/test_cycle.py",
+   "loc": 415
+  },
+  {
+   "path": "tests/improve/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/improve/conftest.py",
+   "loc": 188
+  },
+  {
+   "path": "tests/improve/test_gitcommit.py",
+   "loc": 165
+  },
+  {
+   "path": "tests/improve/test_proposal.py",
+   "loc": 296
+  },
+  {
+   "path": "tests/improve/test_validation.py",
+   "loc": 263
+  },
+  {
+   "path": "tests/improve/test_gate.py",
+   "loc": 165
+  },
+  {
+   "path": "tests/improvement/test_improvement.py",
+   "loc": 232
+  },
+  {
+   "path": "tests/improvement/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/improvement/test_reflection_wiring_p013.py",
+   "loc": 501
+  },
+  {
+   "path": "tests/context/test_gatherer.py",
+   "loc": 703
+  },
+  {
+   "path": "tests/context/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/context/test_llm_compaction.py",
+   "loc": 371
+  },
+  {
+   "path": "tests/context/test_allocator_scheduling_p007b.py",
+   "loc": 700
+  },
+  {
+   "path": "tests/context/test_allocator.py",
+   "loc": 520
+  },
+  {
+   "path": "tests/context/test_budget.py",
+   "loc": 396
+  },
+  {
+   "path": "tests/context/test_metrics.py",
+   "loc": 811
+  },
+  {
+   "path": "tests/context/test_compaction.py",
+   "loc": 381
+  },
+  {
+   "path": "tests/acp/__init__.py",
+   "loc": 10
+  },
+  {
+   "path": "tests/acp/conftest.py",
+   "loc": 291
+  },
+  {
+   "path": "tests/acp/test_client_mediation.py",
+   "loc": 421
+  },
+  {
+   "path": "tests/acp/test_server_dispatch.py",
+   "loc": 253
+  },
+  {
+   "path": "tests/acp/test_server_stdio.py",
+   "loc": 202
+  },
+  {
+   "path": "tests/acp/test_fs.py",
+   "loc": 172
+  },
+  {
+   "path": "tests/acp/serve_child.py",
+   "loc": 140
+  },
+  {
+   "path": "tests/acp/test_extensions_transport.py",
+   "loc": 216
+  },
+  {
+   "path": "tests/acp/fake_agent.py",
+   "loc": 301
+  },
+  {
+   "path": "tests/acp/test_protocol.py",
+   "loc": 168
+  },
+  {
+   "path": "tests/conventions/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/conventions/test_docs_references.py",
+   "loc": 375
+  },
+  {
+   "path": "tests/conventions/test_markdown_links.py",
+   "loc": 713
+  },
+  {
+   "path": "tests/conventions/test_import_conventions.py",
+   "loc": 1710
+  },
+  {
+   "path": "tests/ledger/test_recovery_tier_phantom_p009.py",
+   "loc": 171
+  },
+  {
+   "path": "tests/ledger/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/ledger/test_coder_events.py",
+   "loc": 427
+  },
+  {
+   "path": "tests/ledger/test_pipeline_package_events.py",
+   "loc": 433
+  },
+  {
+   "path": "tests/ledger/test_tier_replay_p009.py",
+   "loc": 122
+  },
+  {
+   "path": "tests/ledger/test_extension_events.py",
+   "loc": 349
+  },
+  {
+   "path": "tests/ledger/test_replay.py",
+   "loc": 314
+  },
+  {
+   "path": "tests/ledger/test_mandate.py",
+   "loc": 509
+  },
+  {
+   "path": "tests/ledger/test_store.py",
+   "loc": 713
+  },
+  {
+   "path": "tests/ledger/test_recovery.py",
+   "loc": 622
+  },
+  {
+   "path": "tests/mcp_server/test_tools.py",
+   "loc": 439
+  },
+  {
+   "path": "tests/mcp_server/__init__.py",
+   "loc": 13
+  },
+  {
+   "path": "tests/mcp_server/conftest.py",
+   "loc": 171
+  },
+  {
+   "path": "tests/mcp_server/test_protocol.py",
+   "loc": 373
+  },
+  {
+   "path": "tests/runtime/test_memory_creator.py",
+   "loc": 384
+  },
+  {
+   "path": "tests/runtime/test_pipeline_selection.py",
+   "loc": 191
+  },
+  {
+   "path": "tests/runtime/test_redaction_p001.py",
+   "loc": 164
+  },
+  {
+   "path": "tests/coder/test_permissions.py",
+   "loc": 81
+  },
+  {
+   "path": "tests/coder/test_shell_tools.py",
+   "loc": 506
+  },
+  {
+   "path": "tests/coder/test_model_adapter.py",
+   "loc": 257
+  },
+  {
+   "path": "tests/coder/test_fs_write_tools.py",
+   "loc": 635
+  },
+  {
+   "path": "tests/coder/test_agent.py",
+   "loc": 369
+  },
+  {
+   "path": "tests/coder/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/coder/test_secret_hygiene.py",
+   "loc": 667
+  },
+  {
+   "path": "tests/coder/test_new_integration.py",
+   "loc": 306
+  },
+  {
+   "path": "tests/coder/test_cancellation.py",
+   "loc": 291
+  },
+  {
+   "path": "tests/coder/test_loop.py",
+   "loc": 220
+  },
+  {
+   "path": "tests/coder/test_runtime_tools.py",
+   "loc": 1457
+  },
+  {
+   "path": "tests/coder/test_journal.py",
+   "loc": 602
+  },
+  {
+   "path": "tests/coder/test_fs_read_tools.py",
+   "loc": 842
+  },
+  {
+   "path": "tests/coder/test_session_and_commands.py",
+   "loc": 124
+  },
+  {
+   "path": "tests/coder/test_blobbing.py",
+   "loc": 544
+  },
+  {
+   "path": "tests/coder/test_git_tools.py",
+   "loc": 743
+  },
+  {
+   "path": "tests/coder/test_git_host_exec_gate.py",
+   "loc": 124
+  },
+  {
+   "path": "tests/coder/test_git_integrity.py",
+   "loc": 282
+  },
+  {
+   "path": "tests/coder/test_recovery_chaos.py",
+   "loc": 851
+  },
+  {
+   "path": "tests/docssite/test_links.py",
+   "loc": 375
+  },
+  {
+   "path": "tests/docssite/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/docssite/test_render.py",
+   "loc": 297
+  },
+  {
+   "path": "tests/docssite/test_gate.py",
+   "loc": 71
+  },
+  {
+   "path": "tests/docssite/test_crosslinks.py",
+   "loc": 179
+  },
+  {
+   "path": "tests/core/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/core/test_types.py",
+   "loc": 88
+  },
+  {
+   "path": "tests/observe/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/observe/test_observer.py",
+   "loc": 425
+  },
+  {
+   "path": "tests/observe/test_bundle.py",
+   "loc": 233
+  },
+  {
+   "path": "tests/observe/test_cli.py",
+   "loc": 179
+  },
+  {
+   "path": "tests/observe/test_pipeline.py",
+   "loc": 304
+  },
+  {
+   "path": "tests/models/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/models/conftest.py",
+   "loc": 96
+  },
+  {
+   "path": "tests/models/test_streaming.py",
+   "loc": 37
+  },
+  {
+   "path": "tests/models/test_key_secrecy.py",
+   "loc": 376
+  },
+  {
+   "path": "tests/models/test_settings_resolution.py",
+   "loc": 249
+  },
+  {
+   "path": "tests/models/test_backward_compat.py",
+   "loc": 142
+  },
+  {
+   "path": "tests/models/test_openai_platforms.py",
+   "loc": 164
+  },
+  {
+   "path": "tests/models/test_http_retry.py",
+   "loc": 622
+  },
+  {
+   "path": "tests/models/test_model_errors.py",
+   "loc": 1170
+  },
+  {
+   "path": "tests/models/test_registry.py",
+   "loc": 169
+  },
+  {
+   "path": "tests/models/test_gemini.py",
+   "loc": 153
+  },
+  {
+   "path": "tests/models/test_router_lockdown.py",
+   "loc": 336
+  },
+  {
+   "path": "tests/models/test_router_concurrency.py",
+   "loc": 300
+  },
+  {
+   "path": "tests/models/test_embeddings.py",
+   "loc": 92
+  },
+  {
+   "path": "tests/models/test_escalation_audit.py",
+   "loc": 414
+  },
+  {
+   "path": "tests/models/test_router_policy.py",
+   "loc": 364
+  },
+  {
+   "path": "tests/adversarial/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/adversarial/test_adversarial_probes.py",
+   "loc": 499
+  },
+  {
+   "path": "tests/recorder/test_proxy.py",
+   "loc": 371
+  },
+  {
+   "path": "tests/recorder/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/recorder/test_cli.py",
+   "loc": 190
+  },
+  {
+   "path": "tests/recorder/test_record.py",
+   "loc": 267
+  },
+  {
+   "path": "tests/recorder/test_core.py",
+   "loc": 339
+  },
+  {
+   "path": "tests/sandbox/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/sandbox/conftest.py",
+   "loc": 77
+  },
+  {
+   "path": "tests/sandbox/test_base.py",
+   "loc": 219
+  },
+  {
+   "path": "tests/sandbox/test_cancellation.py",
+   "loc": 221
+  },
+  {
+   "path": "tests/sandbox/test_recursion.py",
+   "loc": 223
+  },
+  {
+   "path": "tests/sandbox/test_wsl_backend.py",
+   "loc": 33
+  },
+  {
+   "path": "tests/sandbox/test_win32.py",
+   "loc": 375
+  },
+  {
+   "path": "tests/sandbox/test_docker_backend.py",
+   "loc": 1919
+  },
+  {
+   "path": "tests/sandbox/test_subprocess_backend.py",
+   "loc": 424
+  },
+  {
+   "path": "tests/sandbox/test_auto_selection.py",
+   "loc": 163
+  },
+  {
+   "path": "tests/sandbox/test_session.py",
+   "loc": 747
+  },
+  {
+   "path": "tests/attest/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/attest/conftest.py",
+   "loc": 14
+  },
+  {
+   "path": "tests/attest/test_bundle.py",
+   "loc": 461
+  },
+  {
+   "path": "tests/attest/test_cli.py",
+   "loc": 567
+  },
+  {
+   "path": "tests/attest/test_verify.py",
+   "loc": 733
+  },
+  {
+   "path": "tests/cli/test_skills_cli.py",
+   "loc": 257
+  },
+  {
+   "path": "tests/cli/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/cli/test_cli.py",
+   "loc": 769
+  },
+  {
+   "path": "tests/cli/test_doctor.py",
+   "loc": 204
+  },
+  {
+   "path": "tests/cli/test_chat_console_cli.py",
+   "loc": 86
+  },
+  {
+   "path": "tests/cli/test_pipeline.py",
+   "loc": 558
+  },
+  {
+   "path": "tests/cli/test_pipeline_install_cli.py",
+   "loc": 267
+  },
+  {
+   "path": "tests/cli/test_pipeline_new_cli.py",
+   "loc": 165
+  },
+  {
+   "path": "tests/cli/test_theme_door.py",
+   "loc": 260
+  },
+  {
+   "path": "tests/cli/test_pipeline_test_cli.py",
+   "loc": 120
+  },
+  {
+   "path": "tests/cli/test_improve_cli.py",
+   "loc": 341
+  },
+  {
+   "path": "tests/cli/test_init.py",
+   "loc": 457
+  },
+  {
+   "path": "tests/cli/test_memory.py",
+   "loc": 515
+  },
+  {
+   "path": "tests/cli/test_pipeline_publish_cli.py",
+   "loc": 331
+  },
+  {
+   "path": "tests/cli/test_redaction_p001.py",
+   "loc": 183
+  },
+  {
+   "path": "tests/cli/test_rollback_cli.py",
+   "loc": 307
+  },
+  {
+   "path": "tests/skills/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/skills/test_mcp.py",
+   "loc": 952
+  },
+  {
+   "path": "tests/skills/test_contracts.py",
+   "loc": 783
+  },
+  {
+   "path": "tests/skills/test_registry.py",
+   "loc": 323
+  },
+  {
+   "path": "tests/skills/test_claw_hub.py",
+   "loc": 164
+  },
+  {
+   "path": "tests/skills/test_adapter_registry.py",
+   "loc": 336
+  },
+  {
+   "path": "tests/skills/test_usa.py",
+   "loc": 252
+  },
+  {
+   "path": "tests/tui/test_console_app.py",
+   "loc": 573
+  },
+  {
+   "path": "tests/tui/test_theme_loader.py",
+   "loc": 277
+  },
+  {
+   "path": "tests/tui/test_chat_resilience.py",
+   "loc": 118
+  },
+  {
+   "path": "tests/tui/__init__.py",
+   "loc": 1
+  },
+  {
+   "path": "tests/tui/test_chat_app.py",
+   "loc": 83
+  },
+  {
+   "path": "tests/tui/conftest.py",
+   "loc": 18
+  },
+  {
+   "path": "tests/tui/test_dispatcher.py",
+   "loc": 151
+  },
+  {
+   "path": "tests/tui/test_theme_seam.py",
+   "loc": 304
+  },
+  {
+   "path": "tests/tui/test_runner_panels.py",
+   "loc": 152
+  },
+  {
+   "path": "tests/tui/test_chat_startup.py",
+   "loc": 74
+  },
+  {
+   "path": "tests/tui/test_console_service.py",
+   "loc": 483
+  },
+  {
+   "path": "tests/tui/test_theme.py",
+   "loc": 239
+  },
+  {
+   "path": "tests/tui/test_runner_smoke.py",
+   "loc": 192
+  },
+  {
+   "path": "tests/tui/test_dashboard.py",
+   "loc": 683
+  },
+  {
+   "path": "tests/thread/test_engine.py",
+   "loc": 388
+  },
+  {
+   "path": "tests/thread/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/thread/conftest.py",
+   "loc": 137
+  },
+  {
+   "path": "tests/thread/test_cli.py",
+   "loc": 175
+  },
+  {
+   "path": "tests/thread/test_handoff.py",
+   "loc": 310
+  },
+  {
+   "path": "tests/thread/test_record.py",
+   "loc": 231
+  },
+  {
+   "path": "tests/thread/test_journal.py",
+   "loc": 332
+  },
+  {
+   "path": "tests/thread/test_harness.py",
+   "loc": 99
+  },
+  {
+   "path": "tests/validation/test_ast_scanner.py",
+   "loc": 620
+  },
+  {
+   "path": "tests/validation/test_engine.py",
+   "loc": 429
+  },
+  {
+   "path": "tests/validation/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/validation/test_patch.py",
+   "loc": 557
+  },
+  {
+   "path": "tests/validation/test_test_runner.py",
+   "loc": 352
+  },
+  {
+   "path": "tests/validation/test_workspace.py",
+   "loc": 378
+  },
+  {
+   "path": "tests/validation/test_schema_validator.py",
+   "loc": 617
+  },
+  {
+   "path": "tests/daemon/test_maintenance_loop.py",
+   "loc": 545
+  },
+  {
+   "path": "tests/daemon/test_drain_e2e.py",
+   "loc": 281
+  },
+  {
+   "path": "tests/agents/test_policy.py",
+   "loc": 1078
+  },
+  {
+   "path": "tests/agents/test_orchestrator.py",
+   "loc": 1172
+  },
+  {
+   "path": "tests/agents/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/agents/test_base.py",
+   "loc": 256
+  },
+  {
+   "path": "tests/agents/test_coding_specialist_p011.py",
+   "loc": 435
+  },
+  {
+   "path": "tests/agents/test_reasoning.py",
+   "loc": 284
+  },
+  {
+   "path": "tests/agents/test_semantic_derivation_p002.py",
+   "loc": 752
+  },
+  {
+   "path": "tests/agents/test_delegation.py",
+   "loc": 277
+  },
+  {
+   "path": "tests/agents/test_allocation_callsite_p007.py",
+   "loc": 264
+  },
+  {
+   "path": "tests/agents/test_context_agents.py",
+   "loc": 660
+  },
+  {
+   "path": "tests/integration/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/integration/conftest.py",
+   "loc": 146
+  },
+  {
+   "path": "tests/integration/test_end_to_end.py",
+   "loc": 452
+  },
+  {
+   "path": "tests/evals/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/evals/test_scoring.py",
+   "loc": 310
+  },
+  {
+   "path": "tests/evals/conftest.py",
+   "loc": 52
+  },
+  {
+   "path": "tests/evals/test_cli.py",
+   "loc": 57
+  },
+  {
+   "path": "tests/evals/test_tasks.py",
+   "loc": 201
+  },
+  {
+   "path": "tests/evals/test_eval_runner.py",
+   "loc": 218
+  },
+  {
+   "path": "tests/evals/test_matrix.py",
+   "loc": 155
+  },
+  {
+   "path": "tests/evals/test_harnesses.py",
+   "loc": 92
+  },
+  {
+   "path": "tests/pipelines/test_coder_pipeline.py",
+   "loc": 709
+  },
+  {
+   "path": "tests/pipelines/test_examples.py",
+   "loc": 190
+  },
+  {
+   "path": "tests/pipelines/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/pipelines/test_base.py",
+   "loc": 334
+  },
+  {
+   "path": "tests/pipelines/test_overlay.py",
+   "loc": 333
+  },
+  {
+   "path": "tests/pipelines/test_conformance.py",
+   "loc": 243
+  },
+  {
+   "path": "tests/pipelines/test_replay.py",
+   "loc": 608
+  },
+  {
+   "path": "tests/pipelines/test_mcp_host.py",
+   "loc": 401
+  },
+  {
+   "path": "tests/pipelines/test_registry.py",
+   "loc": 656
+  },
+  {
+   "path": "tests/pipelines/test_publish.py",
+   "loc": 460
+  },
+  {
+   "path": "tests/pipelines/test_scaffold.py",
+   "loc": 301
+  },
+  {
+   "path": "tests/pipelines/test_journal.py",
+   "loc": 537
+  },
+  {
+   "path": "tests/pipelines/test_compose.py",
+   "loc": 801
+  },
+  {
+   "path": "tests/pipelines/test_replay_chaos.py",
+   "loc": 277
+  },
+  {
+   "path": "tests/pipelines/test_rpc_host.py",
+   "loc": 541
+  },
+  {
+   "path": "tests/pipelines/test_sandboxed.py",
+   "loc": 477
+  },
+  {
+   "path": "tests/pipelines/test_builtin.py",
+   "loc": 250
+  },
+  {
+   "path": "tests/pipelines/test_packages.py",
+   "loc": 1332
+  },
+  {
+   "path": "tests/observability/test_runs.py",
+   "loc": 1502
+  },
+  {
+   "path": "tests/observability/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/observability/test_metrics.py",
+   "loc": 1140
+  },
+  {
+   "path": "tests/observability/test_otlp_wire.py",
+   "loc": 308
+  },
+  {
+   "path": "tests/observability/test_logging.py",
+   "loc": 554
+  },
+  {
+   "path": "tests/observability/test_tracing.py",
+   "loc": 661
+  },
+  {
+   "path": "tests/observability/test_correspondence.py",
+   "loc": 279
+  },
+  {
+   "path": "tests/marketplace/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/marketplace/test_registry_client.py",
+   "loc": 813
+  },
+  {
+   "path": "tests/marketplace/test_marketplace.py",
+   "loc": 372
+  },
+  {
+   "path": "tests/memory/test_e2e_remember_recall.py",
+   "loc": 866
+  },
+  {
+   "path": "tests/memory/test_dual_vault_p010.py",
+   "loc": 520
+  },
+  {
+   "path": "tests/memory/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/memory/test_tier_sweeper_p009.py",
+   "loc": 510
+  },
+  {
+   "path": "tests/memory/test_creator.py",
+   "loc": 976
+  },
+  {
+   "path": "tests/memory/test_counts_p006.py",
+   "loc": 46
+  },
+  {
+   "path": "tests/memory/test_facts.py",
+   "loc": 639
+  },
+  {
+   "path": "tests/memory/test_tier_vocab_p009.py",
+   "loc": 219
+  },
+  {
+   "path": "tests/memory/test_cost_gate_p008.py",
+   "loc": 393
+  },
+  {
+   "path": "tests/memory/test_curator.py",
+   "loc": 231
+  },
+  {
+   "path": "tests/memory/test_world_model.py",
+   "loc": 135
+  },
+  {
+   "path": "tests/memory/test_decay.py",
+   "loc": 529
+  },
+  {
+   "path": "tests/memory/test_touch_unification.py",
+   "loc": 167
+  },
+  {
+   "path": "tests/memory/test_llm_extractor.py",
+   "loc": 741
+  },
+  {
+   "path": "tests/memory/test_entity_resolution.py",
+   "loc": 1182
+  },
+  {
+   "path": "tests/effects/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/effects/conftest.py",
+   "loc": 180
+  },
+  {
+   "path": "tests/effects/test_spec.py",
+   "loc": 266
+  },
+  {
+   "path": "tests/effects/test_rollback.py",
+   "loc": 304
+  },
+  {
+   "path": "tests/effects/test_journal_door.py",
+   "loc": 126
+  },
+  {
+   "path": "tests/effects/test_rollback_chaos.py",
+   "loc": 208
+  },
+  {
+   "path": "tests/chat/test_chat_events.py",
+   "loc": 612
+  },
+  {
+   "path": "tests/chat/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/chat/conftest.py",
+   "loc": 127
+  },
+  {
+   "path": "tests/chat/test_context_bundle.py",
+   "loc": 257
+  },
+  {
+   "path": "tests/chat/test_extensions.py",
+   "loc": 407
+  },
+  {
+   "path": "tests/chat/test_sessions.py",
+   "loc": 484
+  },
+  {
+   "path": "tests/chat/test_loop.py",
+   "loc": 419
+  },
+  {
+   "path": "tests/chat/test_replay_chaos.py",
+   "loc": 229
+  },
+  {
+   "path": "tests/chat/test_overlay_slot.py",
+   "loc": 104
+  },
+  {
+   "path": "tests/api/test_health_p006.py",
+   "loc": 65
+  },
+  {
+   "path": "tests/api/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/api/conftest.py",
+   "loc": 145
+  },
+  {
+   "path": "tests/api/test_daemon.py",
+   "loc": 113
+  },
+  {
+   "path": "tests/api/test_api.py",
+   "loc": 108
+  },
+  {
+   "path": "tests/api/test_memory.py",
+   "loc": 576
+  },
+  {
+   "path": "tests/api/test_mandate_api.py",
+   "loc": 230
+  },
+  {
+   "path": "tests/storage/test_entity_parity.py",
+   "loc": 1347
+  },
+  {
+   "path": "tests/storage/test_vector.py",
+   "loc": 1065
+  },
+  {
+   "path": "tests/storage/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/storage/test_schema_parser.py",
+   "loc": 394
+  },
+  {
+   "path": "tests/storage/conftest.py",
+   "loc": 377
+  },
+  {
+   "path": "tests/storage/test_like.py",
+   "loc": 396
+  },
+  {
+   "path": "tests/storage/test_postgres_contract.py",
+   "loc": 291
+  },
+  {
+   "path": "tests/storage/test_minio_backend.py",
+   "loc": 1069
+  },
+  {
+   "path": "tests/storage/test_schema_parity.py",
+   "loc": 154
+  },
+  {
+   "path": "tests/storage/test_s3_live.py",
+   "loc": 1078
+  },
+  {
+   "path": "tests/storage/test_migrations.py",
+   "loc": 1591
+  },
+  {
+   "path": "tests/storage/test_marketplace_kind_migration.py",
+   "loc": 369
+  },
+  {
+   "path": "tests/storage/test_queue.py",
+   "loc": 804
+  },
+  {
+   "path": "tests/storage/test_blob_errors.py",
+   "loc": 797
+  },
+  {
+   "path": "tests/storage/test_graph.py",
+   "loc": 640
+  },
+  {
+   "path": "tests/storage/test_tier_migration_p009.py",
+   "loc": 912
+  },
+  {
+   "path": "tests/storage/test_blobstore_contract.py",
+   "loc": 529
+  },
+  {
+   "path": "tests/storage/test_entity_normalisation_p003.py",
+   "loc": 922
+  },
+  {
+   "path": "tests/storage/test_dialect.py",
+   "loc": 494
+  },
+  {
+   "path": "tests/storage/test_factory.py",
+   "loc": 145
+  },
+  {
+   "path": "tests/storage/test_postgres_migrations.py",
+   "loc": 860
+  },
+  {
+   "path": "tests/storage/test_runtime_sql_matches_schema.py",
+   "loc": 830
+  },
+  {
+   "path": "tests/storage/test_coldlake.py",
+   "loc": 731
+  },
+  {
+   "path": "tests/storage/test_errors.py",
+   "loc": 1297
+  },
+  {
+   "path": "tests/deployment/__init__.py",
+   "loc": 0
+  },
+  {
+   "path": "tests/deployment/test_compose_env.py",
+   "loc": 478
+  },
+  {
+   "path": "tests/deployment/test_fetch_images.py",
+   "loc": 2541
+  },
+  {
+   "path": "tests/deployment/test_daemon_config.py",
+   "loc": 143
+  },
+  {
+   "path": "tests/deployment/test_live_server_pass.py",
+   "loc": 407
+  },
+  {
+   "path": "tests/deployment/test_dockerfile_embed.py",
+   "loc": 80
+  },
+  {
+   "path": "tests/deployment/test_compose_config.py",
+   "loc": 433
+  }
+ ],
+ "docs": [
+  {
+   "path": "AGENTS.md",
+   "loc": 919
+  },
+  {
+   "path": "README.md",
+   "loc": 367
+  },
+  {
+   "path": "deploy/docker/README.md",
+   "loc": 80
+  },
+  {
+   "path": "docs/MCP_AND_PLUGINS.md",
+   "loc": 1785
+  },
+  {
+   "path": "docs/Core Architecture Specification and Production Runtime RFC.md",
+   "loc": 2750
+  },
+  {
+   "path": "docs/VISION.md",
+   "loc": 968
+  },
+  {
+   "path": "docs/coder-agent.md",
+   "loc": 223
+  },
+  {
+   "path": "docs/README.md",
+   "loc": 192
+  },
+  {
+   "path": "docs/2026-11-09-next-spec.md",
+   "loc": 282
+  },
+  {
+   "path": "docs/ROADMAP.md",
+   "loc": 244
+  },
+  {
+   "path": "docs/glossary.md",
+   "loc": 167
+  },
+  {
+   "path": "docs/A Disciplined System for Computational Attention Allocation.md",
+   "loc": 1784
+  },
+  {
+   "path": "docs/EXTENSIBILITY_PIPELINES.md",
+   "loc": 330
+  },
+  {
+   "path": "docs/research/2026-11-deepseek-super-agent.md",
+   "loc": 207
+  },
+  {
+   "path": "docs/modules/marketplace.md",
+   "loc": 107
+  },
+  {
+   "path": "docs/modules/sandbox.md",
+   "loc": 287
+  },
+  {
+   "path": "docs/modules/console.md",
+   "loc": 87
+  },
+  {
+   "path": "docs/modules/skills.md",
+   "loc": 128
+  },
+  {
+   "path": "docs/modules/agents.md",
+   "loc": 161
+  },
+  {
+   "path": "docs/modules/memory.md",
+   "loc": 217
+  },
+  {
+   "path": "docs/modules/cli.md",
+   "loc": 114
+  },
+  {
+   "path": "docs/modules/models.md",
+   "loc": 167
+  },
+  {
+   "path": "docs/modules/daemon.md",
+   "loc": 104
+  },
+  {
+   "path": "docs/modules/effects.md",
+   "loc": 84
+  },
+  {
+   "path": "docs/modules/coder.md",
+   "loc": 155
+  },
+  {
+   "path": "docs/modules/authoring.md",
+   "loc": 213
+  },
+  {
+   "path": "docs/modules/observability.md",
+   "loc": 64
+  },
+  {
+   "path": "docs/modules/improve.md",
+   "loc": 178
+  },
+  {
+   "path": "docs/modules/storage.md",
+   "loc": 119
+  },
+  {
+   "path": "docs/modules/ledger.md",
+   "loc": 177
+  },
+  {
+   "path": "docs/modules/pipelines.md",
+   "loc": 419
+  },
+  {
+   "path": "docs/modules/context.md",
+   "loc": 104
+  },
+  {
+   "path": "docs/modules/validation.md",
+   "loc": 117
+  },
+  {
+   "path": "docs/runtime/background-jobs-and-events.md",
+   "loc": 146
+  },
+  {
+   "path": "docs/backend/overview.md",
+   "loc": 83
+  },
+  {
+   "path": "docs/backend/modules-and-services.md",
+   "loc": 489
+  },
+  {
+   "path": "docs/backend/request-lifecycle.md",
+   "loc": 189
+  },
+  {
+   "path": "docs/reviews/2026-11-09-composability-review.md",
+   "loc": 70
+  },
+  {
+   "path": "docs/reviews/documentation-audit.md",
+   "loc": 133
+  },
+  {
+   "path": "docs/interfaces/observe-bundle.md",
+   "loc": 148
+  },
+  {
+   "path": "docs/interfaces/api-reference.md",
+   "loc": 188
+  },
+  {
+   "path": "docs/interfaces/integrations-and-communication.md",
+   "loc": 156
+  },
+  {
+   "path": "docs/interfaces/mcp-server.md",
+   "loc": 222
+  },
+  {
+   "path": "docs/interfaces/attested-bundle-spec.md",
+   "loc": 238
+  },
+  {
+   "path": "docs/interfaces/record-format.md",
+   "loc": 166
+  },
+  {
+   "path": "docs/operations/deployment-and-runtime.md",
+   "loc": 202
+  },
+  {
+   "path": "docs/operations/configuration-and-environment.md",
+   "loc": 310
+  },
+  {
+   "path": "docs/operations/2026-11-09-next-spec/g1-decision.md",
+   "loc": 101
+  },
+  {
+   "path": "docs/operations/2026-11-09-next-spec/s1-report.md",
+   "loc": 262
+  },
+  {
+   "path": "docs/flows/workflow-03-crash-recovery.md",
+   "loc": 169
+  },
+  {
+   "path": "docs/flows/workflow-01-submit-and-run.md",
+   "loc": 209
+  },
+  {
+   "path": "docs/flows/workflow-02-human-gate.md",
+   "loc": 132
+  },
+  {
+   "path": "docs/development/developer-workflow.md",
+   "loc": 126
+  },
+  {
+   "path": "docs/development/testing-and-quality.md",
+   "loc": 129
+  },
+  {
+   "path": "docs/memory-polish/plans/Plan1.md",
+   "loc": 274
+  },
+  {
+   "path": "docs/plans and audits/MCP_AND_PLUGINS.md",
+   "loc": 1768
+  },
+  {
+   "path": "docs/plans and audits/flexability-audit.md",
+   "loc": 475
+  },
+  {
+   "path": "docs/plans and audits/w3-w5.md",
+   "loc": 901
+  },
+  {
+   "path": "docs/plans and audits/w6-w7-w9.md",
+   "loc": 378
+  },
+  {
+   "path": "docs/adr/0033-s3-live-server-suite.md",
+   "loc": 331
+  },
+  {
+   "path": "docs/adr/0023-like-pattern-escaping.md",
+   "loc": 141
+  },
+  {
+   "path": "docs/adr/0020-provider-keys-from-dotenv.md",
+   "loc": 78
+  },
+  {
+   "path": "docs/adr/0019-docker-server-deployment.md",
+   "loc": 96
+  },
+  {
+   "path": "docs/adr/0051-facade-and-capability-tokens.md",
+   "loc": 172
+  },
+  {
+   "path": "docs/adr/0025-postgres-dialect-seam.md",
+   "loc": 314
+  },
+  {
+   "path": "docs/adr/0031-container-start-and-work-budgets.md",
+   "loc": 226
+  },
+  {
+   "path": "docs/adr/0036-allocator-and-attention-loop.md",
+   "loc": 156
+  },
+  {
+   "path": "docs/adr/0032-blob-error-vocabulary.md",
+   "loc": 632
+  },
+  {
+   "path": "docs/adr/0043-graph-edge-count-reconciliation.md",
+   "loc": 72
+  },
+  {
+   "path": "docs/adr/0029-entity-resolution-parity.md",
+   "loc": 556
+  },
+  {
+   "path": "docs/adr/0044-stored-normalisation-closes-adr-0029.md",
+   "loc": 72
+  },
+  {
+   "path": "docs/adr/0015-capability-ceiling.md",
+   "loc": 85
+  },
+  {
+   "path": "docs/adr/0008-idempotency-key-with-attempt.md",
+   "loc": 81
+  },
+  {
+   "path": "docs/adr/0050-pipeline-host-and-call-journal.md",
+   "loc": 175
+  },
+  {
+   "path": "docs/adr/0030-deployment-image-contract.md",
+   "loc": 662
+  },
+  {
+   "path": "docs/adr/0022-coder-memory-writes.md",
+   "loc": 144
+  },
+  {
+   "path": "docs/adr/0035-unqualified-delete-rule-and-the-plan-s-position.md",
+   "loc": 163
+  },
+  {
+   "path": "docs/adr/0040-cost-gate-advisory-only.md",
+   "loc": 84
+  },
+  {
+   "path": "docs/adr/0039-coder-semantic-fallback.md",
+   "loc": 97
+  },
+  {
+   "path": "docs/adr/0052-manifest-slots-overlays-tighten-only.md",
+   "loc": 172
+  },
+  {
+   "path": "docs/adr/0037-tier-layer-and-replay.md",
+   "loc": 114
+  },
+  {
+   "path": "docs/adr/0026-s3-cold-lake-substrate.md",
+   "loc": 80
+  },
+  {
+   "path": "docs/adr/0041-coding-specialist-pilot.md",
+   "loc": 100
+  },
+  {
+   "path": "docs/adr/0055-paa-pipeline-1-frozen.md",
+   "loc": 144
+  },
+  {
+   "path": "docs/adr/0010-head-projection-not-partial-index.md",
+   "loc": 78
+  },
+  {
+   "path": "docs/adr/0021-transport-retry.md",
+   "loc": 107
+  },
+  {
+   "path": "docs/adr/0024-docker-socket-and-gvisor-containment.md",
+   "loc": 274
+  },
+  {
+   "path": "docs/adr/README.md",
+   "loc": 107
+  },
+  {
+   "path": "docs/adr/0045-coder-work-tools.md",
+   "loc": 302
+  },
+  {
+   "path": "docs/adr/0046-coder-event-forward-compatibility.md",
+   "loc": 296
+  },
+  {
+   "path": "docs/adr/0028-pure-python-json-schema-subset.md",
+   "loc": 134
+  },
+  {
+   "path": "docs/adr/0034-hard-stop-escalation-parks-the-task.md",
+   "loc": 412
+  },
+  {
+   "path": "docs/adr/0054-effect-registry-v1.md",
+   "loc": 184
+  },
+  {
+   "path": "docs/adr/0042-embeddings-derived-image.md",
+   "loc": 95
+  },
+  {
+   "path": "docs/adr/0047-host-git-integrity-gate.md",
+   "loc": 116
+  },
+  {
+   "path": "docs/adr/0053-acp-v1-minimal.md",
+   "loc": 161
+  },
+  {
+   "path": "docs/adr/0038-dual-vault-and-fence-precedence.md",
+   "loc": 104
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/COMMS.md",
+   "loc": 67
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/00-mission.md",
+   "loc": 35
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/01-work-ledger.md",
+   "loc": 44
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/SUMMARY.md",
+   "loc": 143
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w3-1.md",
+   "loc": 15
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w1-1.md",
+   "loc": 16
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w4-2.md",
+   "loc": 13
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w4-1.md",
+   "loc": 15
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w2-1.md",
+   "loc": 17
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w1-2.md",
+   "loc": 13
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w2-2.md",
+   "loc": 13
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w3-2.md",
+   "loc": 13
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-improve/IMPR-DOCS.md",
+   "loc": 58
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-improve/IMPR-01.md",
+   "loc": 82
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-impl/W1-IMPL-01-T-001.md",
+   "loc": 151
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-review/TREV-tests.md",
+   "loc": 300
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-review/REV-code.md",
+   "loc": 288
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-review/DELTA-review.md",
+   "loc": 105
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-impl/W3-IMPL-06-T-006.md",
+   "loc": 123
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-impl/W3-IMPL-05-T-005.md",
+   "loc": 142
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/FINAL-01-correctness.md",
+   "loc": 108
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/DOCS-AUDIT-01.md",
+   "loc": 141
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/FINAL-02-operability.md",
+   "loc": 111
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/INSTALL-01.md",
+   "loc": 106
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/DOCS-README-01.md",
+   "loc": 83
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/IMPR-01.md",
+   "loc": 73
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/DELTA-review.md",
+   "loc": 37
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-improve/IMPR-DOCS.md",
+   "loc": 81
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-improve/IMPR-01.md",
+   "loc": 82
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-impl/W2-IMPL-04-T-004.md",
+   "loc": 585
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-impl/W2-IMPL-03-T-003.md",
+   "loc": 287
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-improve/IMPR-01.md",
+   "loc": 86
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w0-investigation/INV-decay-curator-config.md",
+   "loc": 143
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w0-investigation/INV-recall-extractor-tests.md",
+   "loc": 131
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w0-investigation/INV-creator-runtime.md",
+   "loc": 108
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-review/TREV-tests.md",
+   "loc": 103
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-review/REV-code.md",
+   "loc": 110
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-review/DELTA-review.md",
+   "loc": 82
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-improve/IMPR-02.md",
+   "loc": 78
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-improve/IMPR-01.md",
+   "loc": 105
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-impl/W4-IMPL-07-T-007.md",
+   "loc": 141
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-review/TREV-tests.md",
+   "loc": 166
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-review/REV-code.md",
+   "loc": 153
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-review/DELTA-review.md",
+   "loc": 97
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-review/TREV-tests.md",
+   "loc": 85
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-review/REV-code.md",
+   "loc": 146
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-review/DELTA-review.md",
+   "loc": 106
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-IMPR-DOCS.md",
+   "loc": 28
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-REV-01.md",
+   "loc": 29
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-TREV-01.md",
+   "loc": 27
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-IMPR-01.md",
+   "loc": 57
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W0-INV-02.md",
+   "loc": 28
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-IMPR-01.md",
+   "loc": 52
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-IMPL-06.md",
+   "loc": 59
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-REV-01.md",
+   "loc": 29
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-IMPL-04.md",
+   "loc": 57
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-IMPL-03.md",
+   "loc": 66
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-REV-01.md",
+   "loc": 28
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W0-INV-03.md",
+   "loc": 28
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-DELTA-REV.md",
+   "loc": 24
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-IMPR-02.md",
+   "loc": 44
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-DELTA-REV.md",
+   "loc": 24
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-IMPR-01.md",
+   "loc": 53
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-IMPL-07.md",
+   "loc": 57
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W0-INV-01.md",
+   "loc": 28
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-DELTA-REV.md",
+   "loc": 24
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-REV-02.md",
+   "loc": 26
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-IMPL-08.md",
+   "loc": 45
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-TREV-01.md",
+   "loc": 28
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-IMPR-01.md",
+   "loc": 56
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/DOCS-AUDIT-01.md",
+   "loc": 43
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-IMPR-01.md",
+   "loc": 71
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-REV-01.md",
+   "loc": 27
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-TREV-01.md",
+   "loc": 25
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-IMPL-05.md",
+   "loc": 57
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-IMPL-01.md",
+   "loc": 71
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-IMPR-DOCS.md",
+   "loc": 46
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-IMPR-02.md",
+   "loc": 64
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-REV-01.md",
+   "loc": 25
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/DOCS-README-01.md",
+   "loc": 34
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-DELTA-REV.md",
+   "loc": 23
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-DELTA-REV.md",
+   "loc": 26
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-TREV-01.md",
+   "loc": 27
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-INSTALL-01.md",
+   "loc": 37
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/review-tests.md",
+   "loc": 21
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/review-code.md",
+   "loc": 27
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/report-implementation.md",
+   "loc": 39
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/report-investigation.md",
+   "loc": 34
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/report-improvement.md",
+   "loc": 19
+  },
+  {
+   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/STANDING-ORDERS.md",
+   "loc": 45
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/COMMS.md",
+   "loc": 70
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/00-mission.md",
+   "loc": 48
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/01-work-ledger.md",
+   "loc": 55
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/SUMMARY.md",
+   "loc": 127
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/w1-impl/W1-IMPL-02-T-002.md",
+   "loc": 152
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/w1-impl/W1-IMPL-01-T-001.md",
+   "loc": 183
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/w3-impl/W3-IMPL-01-T-006.md",
+   "loc": 226
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/w3-impl/W3-IMPL-02-T-007.md",
+   "loc": 202
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/final/FINAL-correctness.md",
+   "loc": 114
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/final/FINAL-operability.md",
+   "loc": 181
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/w2-impl/W2-IMPL-02-T-005-T-010.md",
+   "loc": 157
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/w2-impl/W2-IMPL-01-T-004.md",
+   "loc": 121
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/w2-impl/W2-IMPL-02-T-005-repair.md",
+   "loc": 117
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/w2-impl/W2-IMPL-03-T-003.md",
+   "loc": 99
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/w3-improve/W3-IMPR-01-BLOCKER-MAJOR.md",
+   "loc": 68
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/reports/w3-improve/W3-IMPR-02-DEAD-WIRING.md",
+   "loc": 146
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/briefs/W2-IMPL-03.md",
+   "loc": 69
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/briefs/W3-IMPL-01.md",
+   "loc": 67
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/briefs/W2-IMPL-01.md",
+   "loc": 72
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/briefs/W3-IMPR-02.md",
+   "loc": 70
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/briefs/W3-IMPR-01.md",
+   "loc": 76
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/briefs/W1-IMPL-02.md",
+   "loc": 63
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/briefs/W3-IMPL-02.md",
+   "loc": 68
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/briefs/W1-IMPL-01.md",
+   "loc": 63
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/briefs/W2-IMPL-02.md",
+   "loc": 73
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/templates/review-tests.md",
+   "loc": 27
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/templates/review-code.md",
+   "loc": 33
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/templates/report-implementation.md",
+   "loc": 48
+  },
+  {
+   "path": "docs/agent-ops/20261024-memory-polish/templates/STANDING-ORDERS.md",
+   "loc": 45
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/COMMS.md",
+   "loc": 157
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/00-mission.md",
+   "loc": 68
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/01-work-ledger.md",
+   "loc": 118
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/SUMMARY.md",
+   "loc": 43
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-implementation/W5-IMPL-02.md",
+   "loc": 230
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-implementation/W5-IMPL-01.md",
+   "loc": 75
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-implementation/W5-DOCS.md",
+   "loc": 246
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-implementation/W5-IMPL-03.md",
+   "loc": 68
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/W5-FIX-01.md",
+   "loc": 288
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/W5-FIX-DOCS2.md",
+   "loc": 188
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/REV-W5b.md",
+   "loc": 153
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/TREV-W5b.md",
+   "loc": 380
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/REV-W5.md",
+   "loc": 132
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/TREV-W5.md",
+   "loc": 466
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/REV-W1.md",
+   "loc": 151
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/TREV-W1.md",
+   "loc": 184
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/W1-FIX-CODE.md",
+   "loc": 161
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/W1-FIX-DOCS.md",
+   "loc": 85
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/TREV-W1b.md",
+   "loc": 133
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/REV-W1b.md",
+   "loc": 133
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-implementation/W1-IMPL-03.md",
+   "loc": 99
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-implementation/W1-IMPL-02.md",
+   "loc": 141
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-implementation/W1-IMPL-01.md",
+   "loc": 166
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-implementation/W2-IMPL-04.md",
+   "loc": 314
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-implementation/W2-IMPL-03.md",
+   "loc": 109
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-implementation/W2-IMPL-01.md",
+   "loc": 57
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-implementation/W2-GEN-01.md",
+   "loc": 223
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-implementation/W2-IMPL-02.md",
+   "loc": 104
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w0-investigation/W0-INV-02.md",
+   "loc": 114
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w0-investigation/W0-INV-03.md",
+   "loc": 120
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w0-investigation/W0-INV-01.md",
+   "loc": 131
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w0-investigation/W0-INV-05.md",
+   "loc": 140
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w0-investigation/W0-INV-04.md",
+   "loc": 347
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/W4-FIX-01.md",
+   "loc": 345
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/REV-W4b.md",
+   "loc": 319
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/W4-FIX-DOCS2.md",
+   "loc": 200
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/REV-W4.md",
+   "loc": 167
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/TREV-W4b.md",
+   "loc": 260
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/TREV-W4.md",
+   "loc": 261
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/W4-FIX-02.md",
+   "loc": 102
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/W4-FIX-DOCS.md",
+   "loc": 102
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/REV-W2b.md",
+   "loc": 128
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/W2-FIX-DOCS.md",
+   "loc": 108
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/TREV-W2b.md",
+   "loc": 380
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/W2-FIX-01.md",
+   "loc": 86
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/TREV-W2.md",
+   "loc": 291
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/REV-W2.md",
+   "loc": 138
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-implementation/W4-IMPL-03.md",
+   "loc": 127
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-implementation/W4-IMPL-02.md",
+   "loc": 204
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-implementation/W4-IMPL-01.md",
+   "loc": 141
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-implementation/W3-IMPL-04.md",
+   "loc": 97
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-implementation/W3-IMPL-01.md",
+   "loc": 83
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-implementation/W3-IMPL-03.md",
+   "loc": 292
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-implementation/W3-IMPL-02.md",
+   "loc": 235
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/W3-FIX-01.md",
+   "loc": 131
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/REV-W3.md",
+   "loc": 323
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/TREV-W3.md",
+   "loc": 135
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/W3-FIX-DOCS2.md",
+   "loc": 46
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/TREV-W3b.md",
+   "loc": 111
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/W3-FIX-DOCS.md",
+   "loc": 81
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/REV-W3b.md",
+   "loc": 394
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-FIX-01.md",
+   "loc": 50
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-IMPL-03.md",
+   "loc": 49
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-IMPL-02.md",
+   "loc": 49
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-IMPL-01.md",
+   "loc": 45
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-DOCS.md",
+   "loc": 40
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W0-INV-02.md",
+   "loc": 41
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-FIX-01.md",
+   "loc": 51
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-FIX-DOCS2.md",
+   "loc": 31
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-FIX-DOCS2.md",
+   "loc": 34
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-FIX-01.md",
+   "loc": 47
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-IMPL-04.md",
+   "loc": 45
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-IMPL-03.md",
+   "loc": 45
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-FIX-DOCS.md",
+   "loc": 41
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W0-INV-03.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/FINAL-REV.md",
+   "loc": 32
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-IMPL-04.md",
+   "loc": 46
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-IMPL-01.md",
+   "loc": 46
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-IMPL-03.md",
+   "loc": 46
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W1-FIX-CODE.md",
+   "loc": 43
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W0-INV-01.md",
+   "loc": 48
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-IMPL-02.md",
+   "loc": 46
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-IMPL-01.md",
+   "loc": 48
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W1-IMPL-03.md",
+   "loc": 47
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-IMPL-01.md",
+   "loc": 43
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W0-INV-05.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W1-FIX-DOCS.md",
+   "loc": 42
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-FIX-DOCS2.md",
+   "loc": 35
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W1-IMPL-02.md",
+   "loc": 47
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W0-INV-04.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-IMPL-02.md",
+   "loc": 50
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W1-IMPL-01.md",
+   "loc": 44
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-FIX-02.md",
+   "loc": 35
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-FIX-DOCS.md",
+   "loc": 37
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-FIX-01.md",
+   "loc": 51
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-GEN-01.md",
+   "loc": 37
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-IMPL-03.md",
+   "loc": 47
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-IMPL-02.md",
+   "loc": 47
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-FIX-DOCS.md",
+   "loc": 36
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/templates/gate-report.md",
+   "loc": 15
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/templates/review-tests.md",
+   "loc": 27
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/templates/review-code.md",
+   "loc": 33
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/templates/report-investigation.md",
+   "loc": 34
+  },
+  {
+   "path": "docs/agent-ops/20261107-integration-fix/templates/STANDING-ORDERS.md",
+   "loc": 45
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/COMMS.md",
+   "loc": 150
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/00-mission.md",
+   "loc": 121
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/01-work-ledger.md",
+   "loc": 118
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/SUMMARY.md",
+   "loc": 57
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/gates/gate-w1-1.md",
+   "loc": 63
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/gates/gate-w2-1.md",
+   "loc": 59
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/gates/gate-w1-2.md",
+   "loc": 91
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/gates/gate-w2-2.md",
+   "loc": 52
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/gates/gate-w2-3.md",
+   "loc": 55
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/final-review.md",
+   "loc": 90
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/pre-push-review.md",
+   "loc": 55
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-impl/W1-IMPL-02-T-003.md",
+   "loc": 534
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-impl/W1-IMPL-03-T-004.md",
+   "loc": 847
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-impl/W1-IMPL-01-T-001.md",
+   "loc": 785
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-review/W1-TREV-03-tests.md",
+   "loc": 583
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-review/W1-DREV-04-delta.md",
+   "loc": 446
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-review/W1-REV-02-code.md",
+   "loc": 839
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-review/W1-REV-01-code.md",
+   "loc": 691
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-01-T-009.md",
+   "loc": 79
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-03-T-011.md",
+   "loc": 570
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-02-T-010.md",
+   "loc": 246
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-04-T-012.md",
+   "loc": 406
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-01-F-1.md",
+   "loc": 427
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-05-R-W2-202-F-5-F-6.md",
+   "loc": 827
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-FIX-02-closeout.md",
+   "loc": 914
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-02-F-2-F-3.md",
+   "loc": 733
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-FIX-03-last-round.md",
+   "loc": 690
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-03-R-W2-203-F-4-F-7.md",
+   "loc": 627
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-04-R-W2-201.md",
+   "loc": 599
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-03-T-006.md",
+   "loc": 717
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-FIX-01-lock.md",
+   "loc": 731
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-05-T-008.md",
+   "loc": 631
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-01-T-002.md",
+   "loc": 814
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-04-T-007.md",
+   "loc": 779
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-02-T-005.md",
+   "loc": 786
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-05-lock.md",
+   "loc": 499
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-02-T-003.md",
+   "loc": 303
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-04-delta.md",
+   "loc": 410
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-01-T-001.md",
+   "loc": 380
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-03-T-004.md",
+   "loc": 536
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-06-repair.md",
+   "loc": 409
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-review/W2-REV-03-delta.md",
+   "loc": 646
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-review/W2-REV-01-code.md",
+   "loc": 639
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-review/W2-REV-02-tests.md",
+   "loc": 726
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w3-review/W3-REV-01.md",
+   "loc": 278
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-REV-01.md",
+   "loc": 181
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPR-01.md",
+   "loc": 89
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-REV-02.md",
+   "loc": 158
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPR-01.md",
+   "loc": 170
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W3-REV-01.md",
+   "loc": 80
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPL-05.md",
+   "loc": 152
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPL-04.md",
+   "loc": 153
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPL-03.md",
+   "loc": 161
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPR-03.md",
+   "loc": 155
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPR-02.md",
+   "loc": 150
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W3-IMPL-04.md",
+   "loc": 89
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W3-IMPL-01.md",
+   "loc": 111
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPR-04.md",
+   "loc": 72
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W3-IMPL-03.md",
+   "loc": 110
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-FIX-03.md",
+   "loc": 134
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-REVIEW-CONTEXT.md",
+   "loc": 122
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPL-03.md",
+   "loc": 254
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPR-06.md",
+   "loc": 161
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPL-01.md",
+   "loc": 173
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPR-02.md",
+   "loc": 109
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-TREV-03.md",
+   "loc": 122
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-FIX-02.md",
+   "loc": 158
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-REV-01.md",
+   "loc": 107
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPL-02.md",
+   "loc": 245
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W3-IMPL-02.md",
+   "loc": 117
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPL-01.md",
+   "loc": 267
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W4-REV-FINAL.md",
+   "loc": 70
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPR-05.md",
+   "loc": 115
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPR-03.md",
+   "loc": 121
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-REV-03.md",
+   "loc": 156
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-REV-02.md",
+   "loc": 113
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPL-02.md",
+   "loc": 180
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/NOTE-dispatched-without-a-file.md",
+   "loc": 26
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-CONTEXT.md",
+   "loc": 107
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/COMMS.md",
+   "loc": 33
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/gate-report.md",
+   "loc": 15
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/review-tests.md",
+   "loc": 27
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/brief-template.md",
+   "loc": 51
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/review-code.md",
+   "loc": 33
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/report-deepdive-addendum.md",
+   "loc": 14
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/01-work-ledger.md",
+   "loc": 28
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/summary.md",
+   "loc": 22
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/report-implementation.md",
+   "loc": 48
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/report-investigation.md",
+   "loc": 34
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/report-improvement.md",
+   "loc": 20
+  },
+  {
+   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/STANDING-ORDERS.md",
+   "loc": 45
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/COMMS.md",
+   "loc": 91
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/00-mission.md",
+   "loc": 12
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/01-work-ledger.md",
+   "loc": 95
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w3-1.md",
+   "loc": 14
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w2-4.md",
+   "loc": 11
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w1-1.md",
+   "loc": 11
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w0-4.md",
+   "loc": 13
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w3-5.md",
+   "loc": 25
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w1-4.md",
+   "loc": 13
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w3-3.md",
+   "loc": 10
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w2-1.md",
+   "loc": 12
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w3-4.md",
+   "loc": 11
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w0-3.md",
+   "loc": 17
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w1-2.md",
+   "loc": 13
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w0-2.md",
+   "loc": 17
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w0-1.md",
+   "loc": 19
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w2-2.md",
+   "loc": 17
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w2-3.md",
+   "loc": 9
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w1-3.md",
+   "loc": 5
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w3-2.md",
+   "loc": 16
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-06-thread.md",
+   "loc": 60
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-07-acp.md",
+   "loc": 64
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-03-record.md",
+   "loc": 177
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-02-attest.md",
+   "loc": 178
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-01-observe.md",
+   "loc": 122
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-05-evals.md",
+   "loc": 62
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-04-skip-sweep.md",
+   "loc": 122
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-03-N1-1.md",
+   "loc": 115
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-02-N1-0a.md",
+   "loc": 277
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-07-N1-5.md",
+   "loc": 490
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-06-N1-4.md",
+   "loc": 372
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-04-N1-2.md",
+   "loc": 453
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-05-N1-3.md",
+   "loc": 96
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-01-N1-0.md",
+   "loc": 125
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-IMPR-04-improve.md",
+   "loc": 391
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-REV-05-review.md",
+   "loc": 114
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-REV-01-review.md",
+   "loc": 156
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-REV-02-review.md",
+   "loc": 289
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-REV-03-review.md",
+   "loc": 426
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-REV-04-delta.md",
+   "loc": 80
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-IMPR-03-improve.md",
+   "loc": 155
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w3-impl/W3-IMPL-03-N3-3.md",
+   "loc": 254
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w3-impl/W3-IMPR-01-improve.md",
+   "loc": 277
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w3-impl/W3-IMPL-01-N3-1.md",
+   "loc": 101
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w3-impl/W3-IMPL-02-N3-2.md",
+   "loc": 441
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w6-impl/W6-IMPL-02-coder-pipeline.md",
+   "loc": 107
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w6-impl/W6-IMPL-01-call-journal.md",
+   "loc": 82
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w6-impl/W6-IMPL-03-replay-registry-conformance.md",
+   "loc": 151
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/final/FINAL-REV-01-review.md",
+   "loc": 92
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-04-review.md",
+   "loc": 217
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-02-review.md",
+   "loc": 151
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-IMPR-02-improve.md",
+   "loc": 293
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-03-delta.md",
+   "loc": 177
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-06-delta.md",
+   "loc": 104
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-IMPR-01-improve.md",
+   "loc": 314
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-05-review.md",
+   "loc": 90
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-01-review.md",
+   "loc": 189
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-05-N2-3.md",
+   "loc": 115
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-01-N2-1.md",
+   "loc": 533
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-06-N2-6.md",
+   "loc": 96
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-03-N2-4.md",
+   "loc": 405
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-04-N2-5.md",
+   "loc": 400
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-02-N2-2.md",
+   "loc": 122
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-investigation/W0-IMPL-04-N0-4.md",
+   "loc": 127
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-investigation/W0-IMPL-03-N0-3.md",
+   "loc": 88
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-investigation/W0-IMPL-02-N0-2.md",
+   "loc": 99
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-investigation/W0-IMPL-01-N0-1.md",
+   "loc": 99
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w0-investigation/N0-5-triage.md",
+   "loc": 475
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-03-review.md",
+   "loc": 254
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-IMPR-05-improve.md",
+   "loc": 114
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-05-review.md",
+   "loc": 66
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-IMPR-06-improve.md",
+   "loc": 204
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-04-review.md",
+   "loc": 85
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-01-review.md",
+   "loc": 366
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-02-review.md",
+   "loc": 434
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-06-delta.md",
+   "loc": 163
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w5-impl/W5-IMPL-05-docs-truth.md",
+   "loc": 324
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w5-impl/W5-IMPL-01-hygiene.md",
+   "loc": 379
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w5-impl/W5-IMPL-03-sandboxed-mcp.md",
+   "loc": 410
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w5-impl/W5-IMPL-04-observability.md",
+   "loc": 338
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w5-impl/W5-IMPL-02-session.md",
+   "loc": 191
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w3-review/W3-REV-02-review.md",
+   "loc": 283
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w3-review/W3-REV-03-review.md",
+   "loc": 315
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/reports/w3-review/W3-REV-01-review.md",
+   "loc": 253
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPL-05.md",
+   "loc": 39
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-05.md",
+   "loc": 6
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPL-01.md",
+   "loc": 44
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPR-02.md",
+   "loc": 39
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-04.md",
+   "loc": 37
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-03.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPR-03.md",
+   "loc": 39
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-05.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-REV-03.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W3-IMPL-01.md",
+   "loc": 7
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W3-IMPL-03.md",
+   "loc": 6
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-03.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPR-01.md",
+   "loc": 41
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-01.md",
+   "loc": 37
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-REV-05.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-06.md",
+   "loc": 6
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-REV-01.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W3-IMPR-01.md",
+   "loc": 7
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-02.md",
+   "loc": 39
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPR-04.md",
+   "loc": 43
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W3-IMPL-02.md",
+   "loc": 7
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPL-02.md",
+   "loc": 41
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-01.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPL-03.md",
+   "loc": 37
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-04.md",
+   "loc": 39
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-REV-02.md",
+   "loc": 37
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPL-04.md",
+   "loc": 37
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-REV-04.md",
+   "loc": 37
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-07.md",
+   "loc": 39
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-02.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-06.md",
+   "loc": 38
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/templates/gate-report.md",
+   "loc": 14
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/templates/review-tests.md",
+   "loc": 19
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/templates/review-code.md",
+   "loc": 21
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/templates/report-implementation.md",
+   "loc": 33
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/templates/report-investigation.md",
+   "loc": 17
+  },
+  {
+   "path": "docs/agent-ops/20261109-next-spec/templates/STANDING-ORDERS.md",
+   "loc": 45
+  },
+  {
+   "path": "docs/data/persistence-and-storage.md",
+   "loc": 186
+  },
+  {
+   "path": "docs/data/data-lifecycle.md",
+   "loc": 264
+  },
+  {
+   "path": "docs/data/data-models-and-relationships.md",
+   "loc": 246
+  },
+  {
+   "path": "docs/architecture/component-interactions.md",
+   "loc": 254
+  },
+  {
+   "path": "docs/architecture/repository-map.md",
+   "loc": 182
+  },
+  {
+   "path": "docs/architecture/overview.md",
+   "loc": 258
+  },
+  {
+   "path": "docs/security/security-model-and-trust-boundaries.md",
+   "loc": 206
+  },
+  {
+   "path": "docs/plans/2026-11-08-user-guide.md",
+   "loc": 72
+  },
+  {
+   "path": "docs/plans/2026-11-27-multi-user-design.md",
+   "loc": 72
+  },
+  {
+   "path": "docs/plans/2026-11-09-next-spec-revised.md",
+   "loc": 248
+  },
+  {
+   "path": "docs/plans/2026-11-21-pipeline-platform-spec.md",
+   "loc": 493
+  },
+  {
+   "path": "docs/plans/w3-w5.md",
+   "loc": 901
+  },
+  {
+   "path": "docs/plans/2026-11-08-agents-update.md",
+   "loc": 84
+  },
+  {
+   "path": "docs/plans/2026-11-08-memory-residuals-fix.md",
+   "loc": 103
+  },
+  {
+   "path": "docs/plans/2026-11-12-ci-python-interpreter.md",
+   "loc": 76
+  },
+  {
+   "path": "docs/plans/2026-11-27-polish-roadmap.md",
+   "loc": 93
+  },
+  {
+   "path": "docs/plans/2026-11-21-next-spec-2.md",
+   "loc": 342
+  },
+  {
+   "path": "docs/plans/w6-w7-w9.md",
+   "loc": 378
+  },
+  {
+   "path": "docs/deployment/docker.md",
+   "loc": 1002
+  },
+  {
+   "path": "evals/tasks/greet-cli-flag/workspace/TASK.md",
+   "loc": 8
+  },
+  {
+   "path": "evals/tasks/reverse-util/workspace/TASK.md",
+   "loc": 13
+  },
+  {
+   "path": "evals/tasks/inventory-report/workspace/TASK.md",
+   "loc": 9
+  },
+  {
+   "path": "evals/tasks/palindrome-guard/workspace/TASK.md",
+   "loc": 9
+  },
+  {
+   "path": "evals/tasks/fizzbuzz-off-by-one/workspace/TASK.md",
+   "loc": 7
+  },
+  {
+   "path": "examples/tree-of-thought/README.md",
+   "loc": 100
+  },
+  {
+   "path": "examples/fixtures/buggy_calc/README.md",
+   "loc": 63
+  },
+  {
+   "path": "examples/tdd-loop/README.md",
+   "loc": 94
+  }
+ ],
+ "config_infra": [
+  {
+   "path": "pyproject.toml",
+   "loc": 203
+  },
+  {
+   "path": "docker-compose.gvisor.yml",
+   "loc": 77
+  },
+  {
+   "path": "Dockerfile",
+   "loc": 266
+  },
+  {
+   "path": "docker-compose.yml",
+   "loc": 393
+  },
+  {
+   "path": "deploy/fetch-images.sh",
+   "loc": 1363
+  },
+  {
+   "path": "deploy/toolbox/Dockerfile",
+   "loc": 121
+  },
+  {
+   "path": "deploy/worker/Dockerfile",
+   "loc": 67
+  },
+  {
+   "path": "deploy/docker/daemon.json",
+   "loc": 10
+  },
+  {
+   "path": "deploy/postgres/initdb/01-extensions.sql",
+   "loc": 8
+  },
+  {
+   "path": ".github/workflows/ci.yml",
+   "loc": 660
+  },
+  {
+   "path": "src/paa/storage/relational/schema_postgres.sql",
+   "loc": 610
+  },
+  {
+   "path": "src/paa/storage/relational/schema_sqlite.sql",
+   "loc": 683
+  },
+  {
+   "path": "examples/tree-of-thought/pipeline.toml",
+   "loc": 72
+  },
+  {
+   "path": "examples/shell-pipeline/pipeline.sh",
+   "loc": 115
+  },
+  {
+   "path": "examples/tdd-loop/pipeline.toml",
+   "loc": 68
+  },
+  {
+   "path": "scripts/test-env.sh",
+   "loc": 175
+  }
+ ],
+ "loc_by_lang": {
+  "Other": 608,
+  "TOML": 343,
+  "JSON": 158,
+  "Markdown": 98113,
+  "YAML": 1130,
+  "Dockerfile": 454,
+  "Shell": 1653,
+  "SQL": 1301,
+  "Python": 227270
+ },
+ "mod_loc": {
+  "src/paa/docsgraph.py": 633,
+  "src/paa/__init__.py": 12,
+  "src/paa/runtime.py": 977,
+  "src/paa/daemon.py": 483,
+  "src/paa/config.py": 1029,
+  "src/paa/improve": 2161,
+  "src/paa/improvement": 969,
+  "src/paa/context": 2590,
+  "src/paa/acp": 1596,
+  "src/paa/ledger": 3515,
+  "src/paa/coder": 7865,
+  "src/paa/docssite": 1729,
+  "src/paa/core": 1437,
+  "src/paa/observe": 1356,
+  "src/paa/models": 4297,
+  "src/paa/recorder": 2035,
+  "src/paa/sandbox": 5540,
+  "src/paa/attest": 1821,
+  "src/paa/cli": 6206,
+  "src/paa/skills": 4098,
+  "src/paa/tui": 7016,
+  "src/paa/thread": 1745,
+  "src/paa/validation": 3541,
+  "src/paa/agents": 3009,
+  "src/paa/evals": 1457,
+  "src/paa/pipelines": 11578,
+  "src/paa/observability": 1875,
+  "src/paa/marketplace": 1762,
+  "src/paa/memory": 5873,
+  "src/paa/effects": 1166,
+  "src/paa/mcp": 2106,
+  "src/paa/chat": 3423,
+  "src/paa/api": 583,
+  "src/paa/storage": 15373,
+  "src/paa_pipeline/__init__.py": 44,
+  "src/paa_pipeline/client.py": 438
+ }
+}

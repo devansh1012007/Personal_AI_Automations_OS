@@ -1,0 +1,1 @@
+{"basis":"explicit","goal":"g","identity_assurance":"asserted","policy_label":"ASK","policy_version":"0089f75097a3b6952af21df6f26339aae431eb64c5bb5baba804db96818b2cb6","requester_asserted":{"id":"operator","kind":"cli"},"scope":{"budget":null,"permission_mode":"ASK","workspace":"/tmp/tmpk2d_xi8g/hostile"},"session_id":null,"v":1}

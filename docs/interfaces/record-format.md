@@ -60,13 +60,13 @@ at the first divergence.
 | Kind | Data (essentials) |
 |---|---|
 | `run_started` | run id, harness argv, workspace, recorder version, pid |
-| `policy_config` | mode, allow/deny/ask rules, the ask resolution |
+| `policy_config` | mode, allow/deny/ask rules, the ask resolution, `policy_digest` |
 | `snapshot_before` | file count, manifest digest, git head |
 | `child_spawned` | pid, backend, isolation level, budgets |
 | `proxy_started` | proxy name, protocol version, client version, policy mode |
-| `tool_call` | tool name, journalled arguments (capped), `via: "proxy"` |
-| `tool_result` | tool, normalised argv, policy reason, execution facts |
-| `policy_denied` | tool, raw decision (`deny`/`ask`), resolution, reason, rule |
+| `tool_call` | tool name, journalled arguments (capped), `via: "proxy"`, `call_id` |
+| `tool_result` | tool, normalised argv, policy reason, execution facts, `call_id` |
+| `policy_denied` | tool, raw decision (`deny`/`ask`), resolution, reason, rule, `call_id` |
 | `proxy_closed` | reason (`eof`), tool call and denial counts |
 | `child_exit` | exit code, killed reason, duration, peak RSS, backend facts |
 | `snapshot_after` | file counts, manifest diff, git head/dirty/commits, state |
@@ -80,16 +80,34 @@ is the unattended ask: the policy wanted a human, the stdio proxy has no
 interactive door, and the refusal is recorded with the raw decision kept
 beside it — never hidden, never upgraded to a quiet allow.
 
+Two additive facts ride inside `/1` (no schema bump, no new event kind, old
+records simply lack the keys and readers treat them as optional):
+
+* **`call_id`** — the JSON-RPC `id` of the request, stamped on the
+  `tool_call` event and on its outcome event (`tool_result` or
+  `policy_denied`), and echoed in the JSON-RPC reply. It is the stable
+  causal link: a reader joins a call to its result by equality of
+  `call_id`, never by adjacency, so interleaved calls from concurrent
+  writers never mis-pair. `call_id` is journalled before any decision —
+  the attempt is a fact even when the call is refused.
+* **`policy_digest`** — `sha256(canonical_json(policy))` (canonical JSON =
+  sorted keys, no whitespace, the chain's own construction), carried on the
+  summary and on the `policy_config` event data. The policy is
+  tamper-evident transitively via the chain root; the digest makes "what
+  policy was in force" a standalone recorded fact a reviewer recomputes
+  (`sha256(canonical_json(summary.policy)) == summary.policy_digest`)
+  without walking the chain.
+
 ## The summary (`record.json`)
 
 Written twice, atomically: `phase: "started"` before the harness spawns (the
 crash marker — a record still saying `started` is a run that never came
 back), `phase: "final"` after the last event. Carries the run identity, the
 **policy that was in force** (the single source the proxy rebuilds its
-engine from — two proxies serving one run cannot disagree), the `honesty`
-block (mediated vs observed, stated once), the `containment` block (what was
-actually in force, and its limits), event counts, the chain root and the
-artifact paths.
+engine from — two proxies serving one run cannot disagree) and its
+`policy_digest`, the `honesty` block (mediated vs observed, stated once), the
+`containment` block (what was actually in force, and its limits), event
+counts, the chain root and the artifact paths.
 
 ## Properties the format holds by construction
 

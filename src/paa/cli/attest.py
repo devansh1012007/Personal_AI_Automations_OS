@@ -42,6 +42,22 @@ if TYPE_CHECKING:
 
 console = Console(emoji=False)  # no :shortcode: substitution in hostile details
 
+# The stable exit-code contract (P0.3): a CI consumer reads the process exit
+# code, not the prose. The numbers are distinct and never reused, and they are
+# documented in docs/interfaces/attested-bundle-spec.md. ``1`` stays INVALID
+# (and the hostile-input refusal), so a caller that only distinguishes
+# zero/non-zero keeps its old meaning; the non-zero codes are the refinement
+# §6.3 requires. VERIFIED_WITH_WARNINGS is non-zero on purpose: a T1-only or
+# all-asserted bundle must not read as a plain green success to CI.
+EXIT_BY_STATE = {
+    "VERIFIED": 0,
+    "VERIFIED_WITH_WARNINGS": 3,
+    "POLICY_REJECTED": 4,
+    "INVALID": 1,
+    "INCOMPLETE": 5,
+    "UNKNOWN_OUTCOME": 6,
+}
+
 # No paa.attest module is imported at module scope: ``paa.attest.__init__``
 # eagerly re-exports bundle and verify, so importing it here would make
 # every command pay for the whole attestation machinery. Imports stay in
@@ -316,6 +332,7 @@ def verify(
             json.dumps(
                 {
                     "ok": result.ok,
+                    "state": result.state,
                     "bundle_id": result.bundle_id,
                     "chain_root": result.chain_root,
                     "key_id": result.key_id,
@@ -342,14 +359,20 @@ def verify(
                 markup=False,
                 highlight=False,
             )
-        verdict = "verified" if result.ok else "FAILED"
+        # The §6.3 state is the headline, never a bare green "verified":
+        # a T1-only / all-asserted / unresolved run reads
+        # VERIFIED_WITH_WARNINGS, so a single green badge can no longer hide
+        # a T1-only capture or an unresolved external action.
+        state_style = "green" if result.state == "VERIFIED" else (
+            "yellow" if result.state == "VERIFIED_WITH_WARNINGS" else "red"
+        )
         console.print(
             _console_text(
-                f"{verdict} bundle {result.bundle_id} "
+                f"{result.state} bundle {result.bundle_id} "
                 f"chain {result.chain_root[:12]}… "
                 f"key {result.key_id[:12]}… ({result.algorithm})"
             ),
-            style="green" if result.ok else "red",
+            style=state_style,
             markup=False,
             highlight=False,
         )
@@ -368,8 +391,9 @@ def verify(
                 highlight=False,
             )
 
-    if not result.ok:
-        raise typer.Exit(1)
+    exit_code = EXIT_BY_STATE.get(result.state, 1)
+    if exit_code:
+        raise typer.Exit(exit_code)
 
 
 def _console_text(value: object) -> str:

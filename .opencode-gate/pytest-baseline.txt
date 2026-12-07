@@ -1,0 +1,9 @@
+FAILED tests/docssite/test_crosslinks.py::test_external_links_point_at_the_cited_lines_exactly
+FAILED tests/docssite/test_render.py::test_the_whole_corpus_renders_without_defects
+FAILED tests/pipelines/test_examples.py::TestTheAuthorsOwnDoor::test_the_examples_own_checks_pass_where_it_lands[tdd-loop]
+FAILED tests/pipelines/test_examples.py::TestTheAuthorsOwnDoor::test_the_examples_own_checks_pass_where_it_lands[tree-of-thought]
+FAILED tests/pipelines/test_scaffold.py::TestTheAuthoringDoors::test_the_generated_test_skeleton_passes_where_it_lands
+FAILED tests/recorder/test_core.py::TestTheDoneWhen::test_a_cooperating_harness_session_produces_a_verifying_bundle
+FAILED tests/recorder/test_core.py::TestTheChaosMatrix::test_a_self_sigkill_harness_is_classified_and_the_record_survives
+10 failed, 5626 passed, 240 skipped, 1 xfailed, 1 warning in 453.82s (0:07:33)
+exit=0

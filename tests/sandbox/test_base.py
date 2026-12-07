@@ -14,6 +14,17 @@ from __future__ import annotations
 from paa.sandbox.base import collect_sandbox_facts, sandbox_report_rows
 
 
+def test_a_dryrun_backend_reports_an_unknown_network_posture() -> None:
+    """Nothing executes, so there is no network posture to assert — the row
+    renders as unknown rather than a fabricated "blocked" (SPEC §8.2.6)."""
+    from paa.sandbox.dryrun_backend import DryRunSandbox
+
+    facts = DryRunSandbox().describe()
+    assert facts["allow_network"] is None
+    rows = sandbox_report_rows(facts)
+    assert dict(rows)["network"].startswith("unknown")
+
+
 def test_a_backend_with_no_facts_contributes_no_rows() -> None:
     """A dry-run backend has nothing to say, and says it by saying nothing."""
     assert sandbox_report_rows({}) == []
@@ -199,7 +210,10 @@ async def test_a_missing_identity_is_filled_in() -> None:
 
 def test_the_rows_are_in_a_stable_order() -> None:
     """The order is part of the output: the level sits above the facts it
-    is derived from, so a reader cannot see them out of step."""
+    is derived from, so a reader cannot see them out of step. The network row
+    sits directly under the isolation row — a network control is its own fact,
+    separate from the level, and adjacent to it so the two are read together
+    (SPEC §8.2.6)."""
     rows = sandbox_report_rows(
         {
             "backend": "docker",
@@ -213,7 +227,79 @@ def test_the_rows_are_in_a_stable_order() -> None:
     )
     assert [label for label, _ in rows] == [
         "sandbox",
+        "network",
         "docker daemon",
         "oci runtime",
         "sandbox image",
     ]
+
+
+def test_the_network_row_is_a_separate_row_from_the_isolation_level() -> None:
+    """The whole point of P0.6: network posture is shown *separately* from the
+    filesystem/process isolation level, so a process-level sandbox is never
+    read as network isolation."""
+    rows = sandbox_report_rows({"backend": "subprocess", "isolation_level": "PROCESS"})
+    labels = [label for label, _ in rows]
+    assert "network" in labels
+    assert "sandbox" in labels
+    # A distinct row, not folded into the sandbox cell.
+    assert dict(rows)["sandbox"] == "subprocess (PROCESS)"
+    assert dict(rows)["network"].split(" ")[0] in {"allowed", "blocked", "unknown"}
+
+
+def test_a_subprocess_network_row_says_allowed_not_blocked() -> None:
+    """A process-level backend runs on the host network stack: egress is
+    allowed, and the row must say so — never imply confinement it does not
+    have."""
+    rows = sandbox_report_rows(
+        {"backend": "subprocess", "isolation_level": "PROCESS", "network_severed": False}
+    )
+    value = dict(rows)["network"]
+    assert value.startswith("allowed")
+    assert "not isolated" in value
+
+
+def test_a_blocked_network_row_says_blocked() -> None:
+    rows = sandbox_report_rows(
+        {"backend": "docker", "isolation_level": "NAMESPACE", "network_severed": True}
+    )
+    assert dict(rows)["network"].startswith("blocked")
+
+
+def test_an_unprobed_network_row_says_unknown() -> None:
+    """A backend that cannot assert its network posture says unknown, which is
+    the safe reading — never a fabricated "blocked"."""
+    rows = sandbox_report_rows(
+        {"backend": "wsl", "isolation_level": "NAMESPACE", "network_severed": None}
+    )
+    assert dict(rows)["network"].startswith("unknown")
+
+
+def test_a_docker_default_network_row_says_blocked() -> None:
+    """Docker's default posture denies the network (``allow_network`` defaults
+    False -> ``--network none``), so the row says blocked."""
+    rows = sandbox_report_rows(
+        {"backend": "docker", "isolation_level": "NAMESPACE", "allow_network": False}
+    )
+    assert dict(rows)["network"].startswith("blocked")
+
+
+def test_a_docker_allowed_network_row_names_the_network() -> None:
+    rows = sandbox_report_rows(
+        {
+            "backend": "docker",
+            "isolation_level": "NAMESPACE",
+            "allow_network": True,
+            "network": "paa_tools_egress",
+        }
+    )
+    value = dict(rows)["network"]
+    assert value.startswith("allowed")
+    assert "paa_tools_egress" in value
+
+
+def test_a_backend_reporting_no_network_fact_says_unknown() -> None:
+    """A backend that says nothing about the network is not a backend that
+    blocks it: the row still renders, as unknown."""
+    rows = sandbox_report_rows({"backend": "docker", "isolation_level": "VM"})
+    assert dict(rows)["network"].startswith("unknown")

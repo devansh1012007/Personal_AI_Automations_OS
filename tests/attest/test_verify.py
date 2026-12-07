@@ -150,7 +150,7 @@ class TestRoundTrip:
         result = verify_bundle(built)
         assert result.ok, [c.detail for c in result.checks]
         assert [c.name for c in result.checks] == [
-            "manifest", "blobs", "chain", "signature", "key",
+            "manifest", "blobs", "chain", "signature", "key", "consistency",
         ]
         assert result.algorithm == "ed25519"
         assert result.observed_tests == 1

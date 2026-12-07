@@ -11,18 +11,21 @@ another's chain.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
 
+from paa.ledger.events import canonical_json
 from paa.recorder.record import (
     EVENT_KINDS,
     GENESIS,
     RECORD_SCHEMA,
     RecordError,
     RunRecord,
+    policy_digest,
     verify_record,
 )
 
@@ -98,6 +101,64 @@ class TestTheChain:
         assert not verdict.ok
         assert not verdict.summary_ok
         assert any("chain_root" in p for p in verdict.problems)
+
+
+class TestThePolicyDigest:
+    """P0.1's standalone recorded fact: what policy was in force, by digest.
+
+    The summary carries ``policy_digest`` and the ``policy_config`` event
+    data carries the same digest; both equal
+    ``sha256(canonical_json(policy))`` — a reviewer recomputes and
+    compares, never trusts. Fails before the fix: no such field exists.
+    """
+
+    def test_the_summary_and_the_event_carry_the_recomputable_digest(
+        self, tmp_path: Path
+    ) -> None:
+        record = _create(tmp_path)
+        record.append("policy_config", {"mode": "ask", "allow": [], "deny": [], "ask": []})
+        record.finalise()
+        summary = record.summary()
+        expected = hashlib.sha256(
+            canonical_json(summary["policy"]).encode("utf-8")
+        ).hexdigest()
+        assert summary["policy_digest"] == expected
+        assert policy_digest(summary["policy"]) == expected
+        config = next(e for e in record.events() if e["kind"] == "policy_config")
+        assert config["data"]["policy_digest"] == expected
+        # The final summary preserves the started summary's digest.
+        assert summary["phase"] == "final"
+
+    def test_the_digest_is_stamped_at_the_append_choke_point(
+        self, tmp_path: Path
+    ) -> None:
+        """A writer that appends the policy verbatim (the recorder core's
+        shape) still gets the digest — append stamps it, additively."""
+        record = _create(tmp_path)
+        policy = {"mode": "bypass", "allow": ["bash(*)"], "deny": [], "ask": []}
+        record.append("policy_config", policy)
+        event = next(e for e in record.events() if e["kind"] == "policy_config")
+        assert event["data"]["policy_digest"] == policy_digest(policy)
+        # The caller's payload is preserved — the stamp is additive only.
+        for key, value in policy.items():
+            assert event["data"][key] == value
+
+    def test_a_caller_supplied_digest_is_left_untouched(self, tmp_path: Path) -> None:
+        record = _create(tmp_path)
+        record.append("policy_config", {"mode": "ask", "policy_digest": "caller-owned"})
+        event = next(e for e in record.events() if e["kind"] == "policy_config")
+        assert event["data"]["policy_digest"] == "caller-owned"
+
+    def test_a_tampered_policy_breaks_the_recompute(self, tmp_path: Path) -> None:
+        record = _create(tmp_path)
+        record.append("policy_config", {"mode": "ask"})
+        record.finalise()
+        summary = record.summary()
+        summary["policy"]["mode"] = "bypass"
+        recomputed = hashlib.sha256(
+            canonical_json(summary["policy"]).encode("utf-8")
+        ).hexdigest()
+        assert recomputed != summary["policy_digest"]
 
 
 class TestTamperDetection:

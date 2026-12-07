@@ -251,6 +251,11 @@ def test_describe_reports_the_container_facts() -> None:
     # Not probed yet is a third state, distinct from "absent".
     assert described["runtime_available"] is None
     assert sb.runtime_available is None
+    # The network posture the doctor renders as its own row: the default is
+    # deny (``allow_network`` False -> ``--network none``), and the configured
+    # network name is reported for the allowed case.
+    assert described["allow_network"] is False
+    assert described["network"] == SandboxSettings().default_container_network
 
 
 def test_describe_reports_runtime_absent_after_a_probe() -> None:

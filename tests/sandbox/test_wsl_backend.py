@@ -31,3 +31,6 @@ def test_the_wsl_backend_says_it_has_no_start_phase() -> None:
     # And the backend still says what it is.
     assert described["backend"] == "wsl"
     assert described["isolation_level"] == IsolationLevel.NAMESPACE.name
+    # Network posture is conditional (unshare probed at run time, spec-dependent),
+    # so describe() reports it as unknown (None) — never a fabricated blocked.
+    assert described["network_severed"] is None

@@ -422,3 +422,7 @@ class TestStartBudget:
         described = sandbox.describe()
         assert described["container_start_grace_seconds"] == 0
         assert "no start phase" in described["container_start_budget"]
+        # The network fact the doctor renders as its own row: this backend
+        # cannot sever egress, so it is always False (allowed) — the same
+        # vocabulary preflight() reports.
+        assert described["network_severed"] is False

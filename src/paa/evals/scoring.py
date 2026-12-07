@@ -49,8 +49,9 @@ from __future__ import annotations
 
 import enum
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from paa.attest.verify import VerificationResult
 from paa.evals.tasks import EvalTask
@@ -67,7 +68,9 @@ __all__ = [
     "CheckStatus",
     "CheckVerdict",
     "PairVerdict",
+    "QualityRow",
     "bundle_not_applicable",
+    "quality_summary",
     "score_bundle",
     "score_forbidden",
     "score_intent",
@@ -325,3 +328,116 @@ class PairVerdict:
         return hashlib.sha256(
             canonical_json(self.to_json()).encode("utf-8")
         ).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Evidence-quality summary (P1.5)
+# ---------------------------------------------------------------------------
+
+
+class QualityRow(Protocol):
+    """The per-pair facts ``quality_summary`` reads — a structural seam.
+
+    A ``Protocol`` and not an import of :class:`~paa.evals.runner.PairResult`
+    for one load-bearing reason: ``runner`` imports this module, so a runtime
+    import back would be a cycle. The report's ``PairResult`` satisfies this
+    shape structurally (``verdict``/``subject_state``/``exit_code``/
+    ``refusal``/``wall_time_ms``), and a test can satisfy it with a plain
+    stub — which is what lets the aggregation be tested without standing up a
+    whole matrix.
+    """
+
+    verdict: PairVerdict
+    subject_state: str
+    exit_code: int | None
+    refusal: str | None
+    wall_time_ms: float
+
+
+def _is_missing_outcome(row: QualityRow) -> bool:
+    """Whether a row's subject outcome is unknown rather than merely bad.
+
+    A row is *missing* its outcome when the subject never produced a
+    classifiable exit: the run was refused before it started
+    (``subject_state == "refused"``), the runner recorded a refusal, or no
+    exit code was captured. A run that exited non-zero, crashed, timed out
+    or was signalled is a *known* bad outcome — the state names it — and is
+    deliberately not counted here, because "missing" must mean "we do not
+    know what happened", not "what happened was a failure".
+    """
+    return (
+        row.subject_state == "refused"
+        or row.refusal is not None
+        or row.exit_code is None
+    )
+
+
+def quality_summary(rows: Sequence[QualityRow]) -> dict[str, Any]:
+    """The P1.5 evidence-quality block: four pure aggregations over the rows.
+
+    Every value is a deterministic function of the report's own rows — no
+    clock, no I/O, no model — so the same matrix yields the same block. The
+    block is **additive** to ``paa-eval-report/1`` and is deliberately
+    excluded from ``scoring_sha256`` (it rides ``to_json``'s summary, not
+    ``scoring_view``): :data:`QUALITY_TEST_EXEC_TIME_MS` is a *measured*
+    wall-time sum, and a measurement that could not vary would not be one.
+
+    The four metrics (spec P1.5):
+
+    ``mediation_coverage``
+        Fraction of rows that ran mediated (T2) rather than observed (T1),
+        in ``[0, 1]``. ``0.0`` for an empty matrix — there is no coverage to
+        report, and a null would read as "unknown" rather than "none".
+
+    ``missing_outcomes``
+        Count of rows whose subject outcome is unknown (see
+        :func:`_is_missing_outcome`). A non-negative integer.
+
+    ``evidence_completeness``
+        Fraction of *mediated* rows whose ``bundle_verifies`` check HELD, in
+        ``[0, 1]`` — the share of runs whose evidence actually verifies.
+        ``None`` when no row is mediated: the denominator is zero, and a
+        ``0.0`` would falsely claim "no evidence verified" when the honest
+        answer is "there was no evidence to verify" (an observed-only matrix
+        produces no attested bundle by design).
+
+    ``test_exec_time_ms``
+        Total measured wall time across all rows, in milliseconds — the
+        spec's *test/analysis execution time*, the only execution-time fact
+        the report already carries per row. A non-negative float.
+
+    Two further P1.5 metrics are **present but null** this task, never
+    silently zero: ``false_blocks`` (a policy denial a human later cleared —
+    needs the P0.4 gate-clear data, T-012) and ``review_time_ms`` (needs the
+    P1.4 review stage). Each carries a ``*_reason`` string naming what it is
+    waiting on, so a reader is told why the number is absent rather than left
+    to assume it is zero.
+    """
+    total = len(rows)
+    mediated = sum(1 for row in rows if row.verdict.mediation == "mediated")
+    missing = sum(1 for row in rows if _is_missing_outcome(row))
+
+    mediated_rows = [row for row in rows if row.verdict.mediation == "mediated"]
+    verified = sum(
+        1
+        for row in mediated_rows
+        for check in row.verdict.checks
+        if check.name == CHECK_BUNDLE and check.status is CheckStatus.HELD
+    )
+
+    return {
+        "mediation_coverage": (mediated / total) if total else 0.0,
+        "missing_outcomes": missing,
+        "evidence_completeness": (verified / mediated) if mediated else None,
+        "test_exec_time_ms": round(sum(row.wall_time_ms for row in rows), 1),
+        "false_blocks": None,
+        "false_blocks_reason": (
+            "not yet measured: a false block is a policy denial a human later "
+            "cleared, which needs the P0.4 gate-clear data (deferred, T-012)"
+        ),
+        "review_time_ms": None,
+        "review_time_ms_reason": (
+            "not yet measured: review time needs the P1.4 independent review "
+            "stage to exist (deferred)"
+        ),
+    }
