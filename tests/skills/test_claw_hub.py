@@ -92,6 +92,16 @@ class TestDiscover:
         # The good skill still surfaces; the broken one is dropped.
         assert [c.skill_name for c in contracts] == ["greeter"]
 
+    async def test_non_utf8_skill_md_is_skipped_not_fatal(self, tmp_path: Path) -> None:
+        _make_skill(tmp_path)  # a good one
+        bad = tmp_path / "corrupt"
+        bad.mkdir()
+        (bad / "SKILL.md").write_bytes(b"\xff\xfe---\nname: corrupt\n---\n")
+        (bad / "main.py").write_text("print('{}')", encoding="utf-8")
+        contracts = await ClawHubAdapter(tmp_path).discover()
+        # The good skill still surfaces; the undecodable one is dropped.
+        assert [c.skill_name for c in contracts] == ["greeter"]
+
     async def test_missing_description_raises_on_build(self, tmp_path: Path) -> None:
         skill_dir = tmp_path / "terse"
         skill_dir.mkdir()

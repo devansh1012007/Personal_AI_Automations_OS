@@ -324,7 +324,7 @@ class ClawHubAdapter(SkillAdapter):
             )
         try:
             text = skill_file.read_text(encoding="utf-8")
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             raise SkillContractError("SKILL.md is unreadable", detail=str(exc)) from exc
 
         frontmatter, body = parse_skill_md(text)
