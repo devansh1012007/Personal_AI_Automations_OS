@@ -17,8 +17,12 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from paa.config import SandboxSettings
+from paa.sandbox import wsl_backend
 from paa.sandbox.base import IsolationLevel, SandboxSpec
 from paa.sandbox.wsl_backend import WslSandbox
 
@@ -94,7 +98,7 @@ class TestTheWorkspaceGateFailsClosed:
         """
         sb = WslSandbox()
         inner = sb._build_inner_command(
-            _spec(tmp_path), "/mnt/c/workspaces/definitely-not-here", have_unshare=False
+            _spec(tmp_path), "/mnt/c/workspaces/definitely-not-here"
         )
 
         exit_code, stdout, _stderr = await _run_as_the_distro_would(inner)
@@ -110,9 +114,281 @@ class TestTheWorkspaceGateFailsClosed:
         execs under the full limit chain and succeeds.
         """
         sb = WslSandbox()
-        inner = sb._build_inner_command(_spec(tmp_path), str(tmp_path), have_unshare=False)
+        inner = sb._build_inner_command(_spec(tmp_path), str(tmp_path))
 
         exit_code, stdout, stderr = await _run_as_the_distro_would(inner)
 
         assert exit_code == 0, stderr.decode("utf-8", errors="replace")
         assert b"WORKLOAD-RAN" in stdout
+
+
+# ---------------------------------------------------------------------------
+# Fakes — the run path, answered by a scripted distro
+# ---------------------------------------------------------------------------
+
+
+class _FakeWslProcess:
+    """A scripted ``wsl.exe`` child.
+
+    Just enough of ``asyncio.subprocess.Process`` for the backend's probes
+    and run path: a pid, an exit code, canned pipes, a kill that records
+    itself. The ``events`` list is shared with the runner so ordering
+    assertions ("the distro-side kill was issued *before* the client kill")
+    can be made against one timeline.
+    """
+
+    def __init__(
+        self,
+        *args: str,
+        pid: int = 4242,
+        returncode: int = 0,
+        stdout: bytes = b"",
+        stderr: bytes = b"",
+        communicate_hangs: bool = False,
+        events: list[str] | None = None,
+    ) -> None:
+        self.pid = pid
+        self.returncode = returncode
+        self._stdout = stdout
+        self._stderr = stderr
+        self._communicate_hangs = communicate_hangs
+        self._events = events if events is not None else []
+        self.killed = False
+
+    async def communicate(self) -> tuple[bytes, bytes]:
+        if self._communicate_hangs:
+            await asyncio.sleep(120.0)
+        return self._stdout, self._stderr
+
+    async def wait(self) -> int:
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed = True
+        self._events.append("client_kill")
+
+
+class _FakeWslRunner:
+    """Answers every ``asyncio.create_subprocess_exec`` the backend makes.
+
+    The backend's only window into the distro is
+    ``wsl.exe -d <distro> -- <argv...>``; answering those argvs with
+    scripted processes fakes the distro faithfully enough to test the probe
+    logic, the command assembly and the timeout ordering — on any host. The
+    recognisable shapes are matched explicitly (the ``id -u`` probe, the
+    ``unshare`` verification, the ``command -v`` tool probes, the
+    ``kill -KILL`` teardown); everything else ``sh``/``setsid``-shaped is the
+    run itself.
+    """
+
+    def __init__(self, distro: str = "Ubuntu-24.04") -> None:
+        self.distro = distro
+        #: Every argv the backend spawned, in order.
+        self.calls: list[tuple[str, ...]] = []
+        #: The spawn argvs that were the workload run itself, in order.
+        self.run_calls: list[tuple[str, ...]] = []
+        #: One shared, ordered timeline of labelled events.
+        self.events: list[str] = []
+        #: Scripted distro facts.
+        self.tools: set[str] = {"sh", "unshare", "setsid"}
+        self.distro_uid: int | None = 1000
+        self.unshare_works: bool = True
+        self.distro_kill_returncode: int = 0
+        self.run_process: _FakeWslProcess | None = None
+
+    # -- scripted answers ---------------------------------------------------
+
+    def _new_process(self, **kwargs: object) -> _FakeWslProcess:
+        return _FakeWslProcess(events=self.events, **kwargs)  # type: ignore[arg-type]
+
+    async def create_subprocess_exec(self, *argv: str, **_kwargs: object) -> _FakeWslProcess:
+        self.calls.append(argv)
+        assert argv[:4] == ("wsl.exe", "-d", self.distro, "--"), f"unexpected spawn {argv!r}"
+        tail = argv[4:]
+
+        if tail == ("id", "-u"):  # the uid probe
+            if self.distro_uid is None:
+                return self._new_process(returncode=1)
+            return self._new_process(stdout=f"{self.distro_uid}\n".encode())
+
+        if tail[0] == "unshare":  # the capability verification
+            return self._new_process(returncode=0 if self.unshare_works else 1)
+
+        if (
+            len(tail) == 3
+            and tail[:2] == ("sh", "-c")
+            and tail[2].startswith("command -v ")
+        ):  # a tool probe
+            tool = tail[2][len("command -v ") :].split()[0]
+            return self._new_process(returncode=0 if tool in self.tools else 127)
+
+        if (
+            len(tail) == 3
+            and tail[:2] == ("sh", "-c")
+            and tail[2].startswith("kill -KILL")
+        ):  # the distro-side teardown (the timeout path)
+            self.events.append(f"distro_kill:{tail[2]}")
+            return self._new_process(returncode=self.distro_kill_returncode)
+
+        # Anything else the backend runs through a shell is the run itself,
+        # optionally setsid-wrapped: ("setsid", "sh", "-c", wrapped) or
+        # ("sh", "-c", wrapped).
+        if tail[0] == "setsid" or tail[:2] == ("sh", "-c"):
+            self.run_calls.append(argv)
+            if self.run_process is not None:
+                return self.run_process
+            return self._new_process(stdout=b"ok\n")
+
+        raise AssertionError(f"unrecognised spawn {argv!r}")
+
+    # -- helpers for the assertions ------------------------------------------
+
+    def run_wrapped_command(self) -> str:
+        """The shell string of the (last) run spawn."""
+        argv = self.run_calls[-1]
+        return argv[argv.index("-c", 4) + 1]
+
+
+class _AsyncioOverFakeWsl:
+    """``wsl_backend.asyncio`` with one faked member: the spawn.
+
+    Patching the module attribute — not the global ``asyncio`` — follows the
+    conftest's ``WaitForRecorder`` precedent: a test that fakes the distro
+    must not silently fake every other coroutine in the process, so
+    ``wait_for`` and the ``subprocess`` constants stay real.
+    """
+
+    def __init__(self, real: Any, spawn: Any) -> None:
+        self._real = real
+        self._spawn = spawn
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+    async def create_subprocess_exec(self, *argv: str, **kwargs: Any) -> Any:
+        return await self._spawn(*argv, **kwargs)
+
+
+@pytest.fixture
+def fake_wsl(monkeypatch: pytest.MonkeyPatch) -> _FakeWslRunner:
+    """A scripted distro behind the backend's only window into it.
+
+    ``to_wsl_path`` needs a Windows drive letter, which a POSIX test host's
+    tmp_path does not have — the fake keeps the *translation* honest for the
+    assertions that need one ("/mnt/c/ws") while the workspace itself stays
+    a real host directory. The health check is bypassed by setting the
+    cached answer directly: these tests are about the run path, and the
+    cache is the documented seam for it.
+    """
+    runner = _FakeWslRunner()
+    monkeypatch.setattr(
+        wsl_backend,
+        "asyncio",
+        _AsyncioOverFakeWsl(asyncio, runner.create_subprocess_exec),
+    )
+    monkeypatch.setattr(wsl_backend, "to_wsl_path", lambda _p: "/mnt/c/ws")
+    return runner
+
+
+def _ready_backend() -> WslSandbox:
+    """A backend whose health check already answered yes."""
+    sb = WslSandbox()
+    sb._healthy = True
+    return sb
+
+
+def _run_spec(workspace: Path) -> SandboxSpec:
+    """A one-shot run spec that finishes quickly when the distro lets it."""
+    return SandboxSpec(
+        command=("python", "-c", "print('ok')"),
+        workspace_path=workspace,
+        memory_mb=256,
+        timeout_seconds=5.0,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The unshare capability probe — non-root distros must run, not EPERM
+# ---------------------------------------------------------------------------
+
+
+class TestTheUnshareCapabilityProbe:
+    async def test_a_non_root_distro_gets_the_user_namespace_escape_hatch(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        """``unshare --pid`` as a non-root user needs ``--user --map-root-user``.
+
+        On a stock Ubuntu-24.04 distro the runtime's user is not root, and a
+        bare ``unshare --pid --fork --mount-proc`` answers EPERM — every run
+        would fail instead of degrading. The probed command shape must carry
+        the user-namespace flags whenever the distro's uid is not 0.
+        """
+        fake_wsl.distro_uid = 1000
+        result = await _ready_backend().run(_run_spec(tmp_path))
+
+        wrapped = fake_wsl.run_wrapped_command()
+        assert (
+            "unshare --user --map-root-user --pid --fork --mount-proc" in wrapped
+        ), f"user-namespace flags missing from the probed shape: {wrapped!r}"
+        assert result.exit_code == 0
+        assert result.memory_enforcement == "ulimit"
+
+    async def test_a_root_distro_does_not_get_the_user_flags(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        """Root already holds CAP_SYS_ADMIN; the escape hatch is not for it.
+
+        The guard against over-application: a root distro must keep the bare
+        flag set, because ``--map-root-user`` there would needlessly map the
+        real root onto a namespace-local one.
+        """
+        fake_wsl.distro_uid = 0
+        await _ready_backend().run(_run_spec(tmp_path))
+
+        wrapped = fake_wsl.run_wrapped_command()
+        assert "unshare --pid --fork --mount-proc" in wrapped
+        assert "--user" not in wrapped
+
+    async def test_a_probe_that_fails_degrades_with_an_honest_result(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        """When the distro refuses the namespaces, the run degrades and says so.
+
+        A distro can have the binary and still refuse the namespaces (user
+        namespaces disabled, a seccomp policy). The run must not fail —
+        degrading to the plain ``sh -c`` form is the documented trade — and
+        the result must record the degradation instead of silently carrying
+        the probed path's claim.
+        """
+        fake_wsl.distro_uid = 1000
+        fake_wsl.unshare_works = False
+        result = await _ready_backend().run(_run_spec(tmp_path))
+
+        wrapped = fake_wsl.run_wrapped_command()
+        assert "unshare" not in wrapped, "must degrade to the plain sh -c form"
+        assert result.exit_code == 0, "the degraded run still runs the workload"
+        assert result.memory_enforcement == "none", "the degradation is recorded"
+
+    async def test_the_capability_is_probed_once_not_per_run(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        """The probe is a backend-level fact, cached like the health check.
+
+        Each probe is a ``wsl.exe`` roundtrip — the health check's own
+        caching rationale — and the answer cannot change between runs of the
+        same backend instance, so two runs must ask the distro once.
+        """
+        sb = _ready_backend()
+        await sb.run(_run_spec(tmp_path))
+        await sb.run(_run_spec(tmp_path))
+
+        uid_probes = [c for c in fake_wsl.calls if c[4:] == ("id", "-u")]
+        verifications = [c for c in fake_wsl.calls if c[4:5] == ("unshare",)]
+        tool_probes = [
+            c
+            for c in fake_wsl.calls
+            if len(c) == 7 and c[4:6] == ("sh", "-c") and "command -v unshare" in c[6]
+        ]
+        assert len(uid_probes) == 1
+        assert len(verifications) == 1
+        assert len(tool_probes) == 1

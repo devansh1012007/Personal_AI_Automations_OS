@@ -61,6 +61,14 @@ _DRAIN_TIMEOUT_SECONDS = 5.0
 #: otherwise break out of the quoting — so paths are validated, not trusted.
 _UNSAFE_PATH_CHARS = re.compile(r"""['"$`\\\n\r]""")
 
+#: The unshare flags that make namespace creation work for an unprivileged
+#: user: a user namespace with the caller mapped to uid 0 *inside* it, which
+#: is the only way ``--pid``/``--mount-proc``/``--net`` succeed without root
+#: on a stock distro. Harmless for root, so the uid probe may default to
+#: adding them when it cannot read the answer — the capability verification
+#: decides what actually runs.
+_UNSHARE_USER_FLAGS: tuple[str, ...] = ("--user", "--map-root-user")
+
 
 def to_wsl_path(windows_path: Path | str) -> str:
     """Translate a Windows path to its ``/mnt/<drive>/...`` form.
@@ -119,6 +127,13 @@ class WslSandbox(Sandbox):
         self._settings = settings or SandboxSettings()
         self._distro = distro
         self._healthy: bool | None = None
+        #: The cached unshare capability probe. ``_unshare_extra`` is the
+        #: probed flag prefix (``()`` for a root distro), and ``None`` means
+        #: namespaces are unavailable — a probe *answer*, which is why the
+        #: ``_unshare_probed`` flag exists separately: "not asked yet" must
+        #: not be readable as "cannot".
+        self._unshare_probed = False
+        self._unshare_extra: tuple[str, ...] | None = None
 
     @property
     def name(self) -> str:
@@ -227,12 +242,94 @@ class WslSandbox(Sandbox):
         except (OSError, TimeoutError):
             return False
 
+    async def _distro_uid(self) -> int | None:
+        """The uid the distro runs commands as, or ``None`` when unreadable.
+
+        ``wsl.exe`` runs the distro's default user unless ``-u`` says
+        otherwise; that uid decides whether ``unshare`` needs the
+        user-namespace escape hatch. ``None`` is treated as non-root by the
+        caller — the conservative spelling, verified by the capability probe
+        that follows it.
+        """
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "wsl.exe",
+                "-d",
+                self._distro,
+                "--",
+                "id",
+                "-u",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await asyncio.wait_for(
+                proc.communicate(), timeout=_HEALTHCHECK_TIMEOUT_SECONDS
+            )
+        except (OSError, TimeoutError):
+            return None
+        if proc.returncode != 0:
+            return None
+        try:
+            return int(_decode_wsl(stdout).strip())
+        except ValueError:
+            return None
+
+    async def _unshare_capability(self) -> tuple[str, ...] | None:
+        """The unshare flag prefix the distro can actually run, probed once.
+
+        ``None`` means namespaces are unavailable and the run must degrade
+        to the plain ``sh -c`` form — an answer the result then records
+        honestly instead of silently degrading. Probing once per backend
+        instance follows the health check's own caching rationale: each
+        probe is a ``wsl.exe`` roundtrip, and the answer cannot change
+        between runs of the same instance. Two concurrent first runs may
+        race the probe; it is idempotent, and both callers get the same
+        answer.
+        """
+        if not self._unshare_probed:
+            self._unshare_extra = await self._probe_unshare_capability()
+            self._unshare_probed = True
+        return self._unshare_extra
+
+    async def _probe_unshare_capability(self) -> tuple[str, ...] | None:
+        """Determine which unshare shape the distro will run — and verify it.
+
+        ``unshare --pid --fork --mount-proc`` needs CAP_SYS_ADMIN when run
+        as-is; on a stock distro an unprivileged user gets EPERM and *every*
+        run fails — the failure this probe exists to prevent. The
+        user-namespace escape hatch (:data:`_UNSHARE_USER_FLAGS`) makes the
+        same flags work unprivileged, so it is prepended whenever the
+        distro's uid is not 0. The chosen shape is then verified once by
+        running it, because having the binary is not the same as being
+        allowed the namespaces (``kernel.unprivileged_userns_clone=0``, a
+        seccomp policy, ...): a flag set that was never tested would put an
+        EPERM into every run, which is exactly what the probe prevents.
+        """
+        if not await self._has_tool("unshare"):
+            return None
+        extra = _UNSHARE_USER_FLAGS if await self._distro_uid() != 0 else ()
+        verify = ("unshare", *extra, "--pid", "--fork", "--mount-proc", "true")
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "wsl.exe",
+                "-d",
+                self._distro,
+                "--",
+                *verify,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(proc.wait(), timeout=_HEALTHCHECK_TIMEOUT_SECONDS)
+        except (OSError, TimeoutError):
+            return None
+        return extra if proc.returncode == 0 else None
+
     def _build_inner_command(
         self,
         spec: SandboxSpec,
         wsl_workspace: str,
         *,
-        have_unshare: bool,
+        unshare_extra: tuple[str, ...] | None = None,
     ) -> str:
         """Compose the shell string executed inside the distro.
 
@@ -266,10 +363,18 @@ class WslSandbox(Sandbox):
             Real network severance when ``allow_network`` is false. This is
             the guarantee the subprocess backend cannot make.
 
-        ``unshare --pid --fork --mount-proc``
+        ``unshare [--user --map-root-user] --pid --fork --mount-proc``
             A private PID namespace, so the workload cannot see or signal host
             processes, and every descendant dies with the namespace — closing
-            the orphan-survivor hole by construction.
+            the orphan-survivor hole by construction. The bracketed flags are
+            the probed prefix for a non-root distro
+            (:meth:`_unshare_capability`); without them a stock distro answers
+            EPERM and *every* run fails instead of degrading.
+
+        ``unshare_extra`` is that probed prefix. ``None`` means the distro
+        cannot run the namespaces at all, and the plain ``sh -c`` form this
+        method then returns is the degradation the *result* must record —
+        never a silent one.
         """
         limits = [f"ulimit -v {spec.memory_mb * 1024}"]
         if spec.timeout_seconds is not None:
@@ -286,8 +391,8 @@ class WslSandbox(Sandbox):
             f"{'; '.join(limits)}; exec {quoted_cmd}"
         )
 
-        if have_unshare:
-            unshare_flags = ["--pid", "--fork", "--mount-proc"]
+        if unshare_extra is not None:
+            unshare_flags = [*unshare_extra, "--pid", "--fork", "--mount-proc"]
             if not spec.allow_network:
                 unshare_flags.append("--net")
             flags = " ".join(unshare_flags)
@@ -332,20 +437,23 @@ class WslSandbox(Sandbox):
             )
         wsl_workspace = to_wsl_path(workspace)
 
-        have_unshare = await self._has_tool("unshare")
-        if not have_unshare:
+        unshare_extra = await self._unshare_capability()
+        if unshare_extra is None:
             log.warning(
                 "sandbox.wsl.unshare_missing",
-                detail="namespace isolation unavailable; falling back to ulimit only",
+                detail=(
+                    "namespace isolation unavailable (unshare missing, or the "
+                    "distro refused its flags); falling back to ulimit only"
+                ),
                 distro=self._distro,
             )
-        if not spec.allow_network and not have_unshare:
+        if not spec.allow_network and unshare_extra is None:
             log.warning(
                 "sandbox.wsl.network_not_severed",
-                detail="unshare absent, so --net could not be applied",
+                detail="unshare unusable, so --net could not be applied",
             )
 
-        inner = self._build_inner_command(spec, wsl_workspace, have_unshare=have_unshare)
+        inner = self._build_inner_command(spec, wsl_workspace, unshare_extra=unshare_extra)
 
         # The child env is passed through WSLENV-free explicit assignment via
         # `env -i`, so the distro's own environment is not inherited either.
@@ -417,7 +525,13 @@ class WslSandbox(Sandbox):
             truncated_output=truncated,
             backend=self.name,
             isolation_level=self.isolation_level,
-            memory_enforcement="ulimit",
+            # The enforcement claim follows the *probed* containment: "ulimit"
+            # is the label for the namespace-wrapped limit chain the probe
+            # verified would run. When the probe failed, the run degraded to
+            # a bare ``sh -c`` and the result must not carry the probed-path
+            # claim — "none" is the honest recording of the degradation, in
+            # the field the ledger reads for exactly this question.
+            memory_enforcement="ulimit" if unshare_extra is not None else "none",
         )
 
 
