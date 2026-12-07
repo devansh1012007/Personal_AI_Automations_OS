@@ -29,6 +29,7 @@ __all__ = [
     "GENESIS_HASH",
     "LedgerEvent",
     "canonical_json",
+    "canonical_payload",
     "compute_event_digest",
     "compute_idempotency_key",
 ]
@@ -63,6 +64,29 @@ def _json_fallback(obj: Any) -> Any:
     if isinstance(obj, BaseModel):
         return obj.model_dump(mode="json")
     raise TypeError(f"{type(obj).__name__} is not JSON-serialisable in a ledger payload")
+
+
+def canonical_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The JSON-safe form of ``payload`` — the one form everything commits to.
+
+    The digest hashes :func:`canonical_json` of the payload, whose fallbacks
+    serialise a datetime to its UTC ISO form (``T`` separator), a set to a
+    sorted list and a pydantic model to its JSON dump. The persisted row,
+    however, is serialised by the storage layer's JSON writer, whose
+    ``default=str`` writes ``str(datetime)`` (a space, not ``T``) and a set's
+    repr — so a payload carrying any of those shapes hashed one form while
+    the row stored another, and every read-back verification reported
+    tampering on an intact row, forever.
+
+    Canonicalising once, here, and using the result for *both* the digest
+    and the row closes the gap: the store persists the sealed copy this
+    module hands it, and a plain JSON round-trip of the payload leaves
+    nothing for the storage writer's ``default`` to mangle. The round-trip
+    through :func:`canonical_json` is deliberate — its output is a fixed
+    point, so the canonical form re-serialises to exactly the bytes the
+    digest committed to.
+    """
+    return json.loads(canonical_json(payload))
 
 
 def compute_idempotency_key(
@@ -200,16 +224,21 @@ class LedgerEvent(BaseModel):
 
     def sealed(self, *, sequence_id: int, state_version: int, prev_hash: str) -> LedgerEvent:
         """Return the persisted form, with chain fields computed.
-
         Called by the store inside the append transaction once the sequence and
         version are known.
+
+        The payload is canonicalised here — once — so the digest and the row
+        the store writes from this copy commit to the same form (see
+        :func:`canonical_payload`); the returned copy carries the canonical
+        payload, and the original event is left untouched.
         """
+        canonical = canonical_payload(self.payload)
         digest = compute_event_digest(
             prev_hash=prev_hash,
             correlation_id=self.correlation_id,
             event_type=self.event_type,
             state_version=state_version,
-            payload=self.payload,
+            payload=canonical,
             recorded_at=self.recorded_at,
         )
         return self.model_copy(
@@ -218,6 +247,7 @@ class LedgerEvent(BaseModel):
                 "state_version": state_version,
                 "prev_hash": prev_hash,
                 "event_hash": digest,
+                "payload": canonical,
             }
         )
 
