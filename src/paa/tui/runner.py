@@ -67,7 +67,11 @@ _PANEL_SCAN_LIMIT = 50
 async def _gather_rows(rt: Any) -> list[CorrelationRow]:
     rows: list[CorrelationRow] = []
     try:
-        for cid in await rt.ledger.open_correlations():
+        for head in await rt.ledger.open_correlations():
+            # The real LedgerStore returns CorrelationHead rows; the store's
+            # reads below are keyed by the correlation id the head carries,
+            # so hand them the id, never the head object itself.
+            cid = _correlation_id_of(head)
             try:
                 proj = await project_lineage(rt.ledger, cid)
             except Exception as exc:  # pragma: cover - surface in .errors
