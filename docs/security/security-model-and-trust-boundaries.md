@@ -108,9 +108,9 @@ short-circuits on CRITICAL or structural failure; never acts on "mostly valid"
 - LOCKDOWN: network patterns and `NET_EGRESS`/`EXTERNAL_WRITE` declarations
   blocked regardless of what the plan declares (`policy.py:194`).
 - SAFE: irreversible operations (`rm -rf`, `DROP TABLE`, `git push --force`,
-  …) hard-blocked (`policy.py:213`, `_IRREVERSIBLE_PATTERNS`).
+  …) hard-blocked (`policy.py:220`, `_IRREVERSIBLE_PATTERNS`).
 - Paths: forbidden write roots (`/etc`, `/usr`, `C:\Windows`, …) and `..`
-  traversal blocked (`policy.py:222`).
+  traversal blocked (`policy.py:229`).
 - Operator rules (regex) from `hot_serving_policy_rules`; malformed rules
   logged and skipped (fail open on a *single* rule, not the whole gate)
   (`policy.py:243`).

@@ -84,7 +84,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: correctness / reliability
 - Component: cli/acp.py + acp/client.py
-- Location: src/paa/cli/acp.py:184-205 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:354-360 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:861,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
+- Location: src/paa/cli/acp.py:184-205 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:354-360 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:870,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
 - Root cause: the CLI's `_run()` has `finally: await runtime.close()` but the `AcpClient` (owning the SandboxSession) is not closed in that finally; `close()` is reached only when `initialize`/`new_session`/`prompt` all return.
 - Trigger: `paa acp client -- <agent> --prompt "…" --timeout 5` against any agent that takes longer than the budget (or whose pipe breaks mid-handshake).
 - Expected: the CLI tears the session down (whole-tree kill, the C5.2 contract ADR-0053 §5 relies on) before exiting nonzero.

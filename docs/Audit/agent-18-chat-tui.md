@@ -192,7 +192,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: threading
 - Component: paa.tui.runner
-- Location: src/paa/tui/runner.py:384-412 (`_read_line`: `asyncio.wait_for(..., timeout=REFRESH_SECONDS * 10)` over `run_in_executor`/`to_thread`), src/paa/tui/runner.py:581-599 (loop calls `_read_line` every iteration)
+- Location: src/paa/tui/runner.py:384-412 (`_read_line`: `asyncio.wait_for(..., timeout=REFRESH_SECONDS * 10)` over `run_in_executor`/`to_thread`), src/paa/tui/runner.py:618-636 (loop calls `_read_line` every iteration)
 - Root cause: Cancelling `wait_for` does not stop the executor thread inside `input()`; the abandoned thread keeps holding the terminal. After the timeout the loop redraws and spawns a fresh reader; the old one still competes for stdin.
 - Trigger: Operator idle for ~20 s (2.0 s x 10) at the dashboard, repeatedly.
 - Expected: One persistent reader thread with a queue, or no timeout on the real-terminal path.

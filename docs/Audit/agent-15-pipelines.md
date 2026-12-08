@@ -127,7 +127,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: reliability
 - Component: pipelines.packages + registry
-- Location: src/paa/pipelines/packages.py:1308-1327 (`_stage`: `shutil.rmtree(target)` → `mkdir` → per-file writes); src/paa/pipelines/registry.py:485-488 (`if not manifest.is_file(): continue` — a partial dir is skipped with **no** `local_errors` entry)
+- Location: src/paa/pipelines/packages.py:1308-1327 (`_stage`: `shutil.rmtree(target)` → `mkdir` → per-file writes); src/paa/pipelines/registry.py:495-498 (`if not manifest.is_file(): continue` — a partial dir is skipped with **no** `local_errors` entry)
 - Root cause: re-installing the same `(name, version)` destroys the previous staging before writing the new one, with no temp-dir swap. Between `rmtree` and completion of `_write_files` the staged directory is partial; the registry scan silently skips version dirs without a `pipeline.toml`, so the row vanishes and nothing names the broken state.
 - Trigger: process crash/power loss during a same-version re-install.
 - Expected: upgrade atomicity (stage into a temp dir, atomic rename), and/or record the partial staging in `local_errors` like every other off-contract state ("named, not silently dropped", src/paa/pipelines/registry.py:457-462's own rule).

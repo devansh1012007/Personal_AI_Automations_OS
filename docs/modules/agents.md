@@ -76,7 +76,7 @@ recovery.
 ### `policy.py` — PolicyRiskAgent
 Deterministic risk gate, **no model consulted** (`policy.py:7`). Checks:
 permissions (`:174`), LOCKDOWN network (`:194`), irreversible ops under SAFE
-(`:214`, `_IRREVERSIBLE_PATTERNS` at `:37`), paths (`:222`), operator rules
+(`:214`, `_IRREVERSIBLE_PATTERNS` at `:37`), paths (`:229`), operator rules
 from DB (`:234`), anti-goals (cosine ≥0.82 or phrase match, `:262`). Risk score
 [0,1]; `_needs_gate()` (`:318`) decides human-gate need by mode.
 

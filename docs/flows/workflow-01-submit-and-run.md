@@ -77,7 +77,7 @@ is durable before any work (`orchestrator.py` docstring).
 1. Skip if `policy_decision` already present (resume).
 2. `PolicyRiskAgent.run(message, ctx)` (`policy.py:139`):
    - Permissions check (`:174`), LOCKDOWN network (`:194`), irreversible ops
-     under SAFE (`:214`), paths (`:222`), operator rules from DB (`:234`),
+     under SAFE (`:214`), paths (`:229`), operator rules from DB (`:234`),
      anti-goals (cosine ≥ 0.82 or phrase match, `:262`).
    - Risk score [0,1]; `_needs_gate()` decides human-gate need by mode (`:318`).
 3. Blocked → `POLICY_BLOCKED` (or `SECURITY_VIOLATION` on anti-goal) → phase

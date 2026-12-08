@@ -143,7 +143,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
       dedupe never order by it (state_version does), `events_since` filters
       with it; skew can only mis-order time scans, not the chain or the fold.
     - *Same event via two interfaces*: same key → one row, second caller gets
-      the incumbent (tested at test_store.py:99-116; allocator even detects
+      the incumbent (tested at test_store.py:101-118; allocator even detects
       suppression by comparing `event_id`, allocator.py:334).
     - *Schema evolution vs old digests*: `canonical_json` frozen per
       ADR-0046; `_row_to_event` raises on unknown stored type strings
@@ -177,7 +177,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Actual: tamper detection covers the payload only; eight metadata columns verify clean after any edit.
 - Impact: the audit chain's guarantee is narrower than its docstring claims; lineage/authority history (`causation_id`, `agent_role`) is modifiable without detection.
 - Recommended fix: extend `compute_event_digest` material with the remaining envelope fields (a data migration — the ADR-0046 "changing serialization invalidates every stored digest" rule applies, so version it), or add a second metadata digest column verified alongside.
-- Missing test: a metadata-tamper test analogous to `test_payload_tampering_is_detected` (test_store.py:188-201) — e.g. UPDATE `causation_id`, expect `verify_chain` to fail. Today it would pass.
+- Missing test: a metadata-tamper test analogous to `test_payload_tampering_is_detected` (test_store.py:190-203) — e.g. UPDATE `causation_id`, expect `verify_chain` to fail. Today it would pass.
 
 ### [F-03-03] The replay fold raises on malformed payloads, contradicting its totality contract
 - Severity: Medium
@@ -266,7 +266,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: confirmed
 - Category: security / docs
 - Component: storage schema, paa.ledger.store
-- Location: src/paa/storage/relational/schema_sqlite.sql:36-74 and src/paa/storage/relational/schema_postgres.sql:47-84 (no `BEFORE UPDATE`/`BEFORE DELETE` trigger), contrast the guards that do exist at schema_sqlite.sql:181/247/253/259/588 and migrations.py:702/1239/1263/1288 (triggers elsewhere in the schema); the sole UPDATE/DELETE statements on the ledger in the tree are test tampering (tests/ledger/test_store.py:196, 213, 226; tests/ledger/test_recovery.py:184)
+- Location: src/paa/storage/relational/schema_sqlite.sql:36-74 and src/paa/storage/relational/schema_postgres.sql:47-84 (no `BEFORE UPDATE`/`BEFORE DELETE` trigger), contrast the guards that do exist at schema_sqlite.sql:181/247/253/259/588 and migrations.py:702/1239/1263/1288 (triggers elsewhere in the schema); the sole UPDATE/DELETE statements on the ledger in the tree are test tampering (tests/ledger/test_store.py:198, 213, 226; tests/ledger/test_recovery.py:184)
 - Root cause: the schema header calls the table "the append-only source of truth" (schema_sqlite.sql:33) but append-only rests on the fact that `store.py` issues no UPDATE/DELETE (verified: none exists in `src/`). Any code path with DB access — present or future — can rewrite history, and only F-03-02's narrow digest coverage would notice.
 - Expected: defense in depth proportionate to "the highest-priority invariant in the system".
 - Actual: nothing at the engine refuses `UPDATE system_state_ledger SET payload = …`.

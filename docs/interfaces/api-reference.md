@@ -58,7 +58,7 @@ minimal install.
    (`api/app.py:354`).
 2. `runtime.submit(goal, modality, required_slots, workspace_path,
    target_agent)` → writes `TASK_REQUESTED` + `TASK_QUEUED`, enqueues to the
-   queue, returns `correlation_id` (`src/paa/runtime.py:268`, `src/paa/agents/orchestrator.py:300`).
+   queue, returns `correlation_id` (`src/paa/runtime.py:325`, `src/paa/agents/orchestrator.py:300`).
 3. If `body.run` is true: `runtime.run(cid)` drives to terminal; returns
    `queued=False` and the final phase. Otherwise returns `queued=True`,
    `phase="QUEUED"`.

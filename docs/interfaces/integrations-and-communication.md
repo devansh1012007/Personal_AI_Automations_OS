@@ -57,7 +57,7 @@ Default routing: `ModelSettings.local_provider="ollama"`, `local_model=
 ### Structured output
 Every structured call is validated via `validate_against_schema` (pure-Python
 JSON Schema subset) before the caller sees it; up to `max_retries` repair
-attempts, then `StructuredOutputError` (`src/paa/models/base.py:1052`). `ModelTurn.tokens` is
+attempts, then `StructuredOutputError` (`src/paa/models/base.py:1060`). `ModelTurn.tokens` is
 always 0 on the `complete_structured` path (`AGENTS.md:160`).
 
 ### Providers not used at module scope

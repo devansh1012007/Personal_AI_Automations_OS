@@ -29,15 +29,15 @@ the provider classes are, and they need only httpx (`AGENTS.md:85`).
   defaults 0.0 for replay determinism (`models/base.py:463`).
 - `ModelProvider` ABC: `complete()`, `healthcheck()` (must never raise,
   `models/base.py:897`), `complete_structured()` with validate-and-repair up to `max_retries`
-  then `StructuredOutputError` (`src/paa/models/base.py:1052`).
+  then `StructuredOutputError` (`src/paa/models/base.py:1060`).
 - `validate_against_schema()` — pure-Python JSON Schema subset; unsupported
   keywords ignored, never guessed (`models/base.py:567`).
 - `redact()` — scrubs `sk-`, Bearer, `api_key=` patterns from errors/logs
   (`models/base.py:256`).
 - `extract_json_object()` — pulls JSON from fenced/markdown-wrapped responses
-  (`models/base.py:811`).
+  (`models/base.py:819`).
 - `minimal_instance_for_schema()` — EchoProvider's offline schema honouring
-  (`models/base.py:720`).
+  (`models/base.py:728`).
 
 ### `registry.py` — provider registry
 `KNOWN_PROVIDERS`: 29 `ProviderSpec` rows (OpenAI family + ollama/anthropic/

@@ -30,7 +30,7 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 `.env` file > defaults (`config.py:7`).
 
 **Consumers:** `Runtime.build()` (`runtime.py:575`), `PolicyRiskAgent`
-(`policy.py:132`), `BackpressureController` (`backpressure.py:86`), model router
+(`policy.py:139`), `BackpressureController` (`backpressure.py:86`), model router
 (`router.py:143`), and essentially every subsystem.
 
 **Failure behavior:** Settings validation errors (`ValueError` from pydantic)
@@ -152,7 +152,7 @@ SAFE, path traversal/forbidden roots, operator rules (regex), anti-goals
 
 **Failure behavior:** Malformed operator rules are logged and skipped, not
 fatal (`policy.py:243`). Anti-goal embedding failure → blocked rather than
-proceeding unchecked (`policy.py:286`).
+proceeding unchecked (`policy.py:294`).
 
 ### `delegation.py` — Delegation graph
 **Responsibility:** `DelegationGraph` per correlation enforces depth, cycle,
@@ -342,7 +342,7 @@ subset); `redact` (secret scrubbing); `extract_json_object`; `minimal_instance_f
 
 **Failure behavior:** `healthcheck()` must never raise (`models/base.py:897`).
 `complete_structured` retries up to `max_retries`, then raises
-`StructuredOutputError` with schema errors (`src/paa/models/base.py:1052`).
+`StructuredOutputError` with schema errors (`src/paa/models/base.py:1060`).
 
 ### `models/registry.py` — Provider registry
 **Responsibility:** `ProviderSpec` rows for ~20 providers (OpenAI family +

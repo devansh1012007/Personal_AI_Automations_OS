@@ -184,7 +184,7 @@ Effort: 1 day.
 |---|---|---|
 | `scripts/test-env.sh:32` | redislite server is shut down when the heredoc python exits; "redis: up" is false | - |
 | `src/paa/acp/server.py:258` | session/cancel racing the prompt task's first step leaves the session/prompt request unanswered forever | - |
-| `src/paa/docssite/links.py:601` | markdown link to an absolute or root-escaping destination crashes the render with unhandled ValueError (and diverges from the markdown-li... | - |
+| `src/paa/docssite/links.py:298` | markdown link to an absolute or root-escaping destination crashes the render with unhandled ValueError (and diverges from the markdown-li... | - |
 | `src/paa/improvement/meta.py:66` | incremental prototype update is not a running mean; diverges from `fit()` on identical data | - |
 | `src/paa/pipelines/registry.py:497` | `_scan_installed` silently collapses multiple installed versions; lexicographic sort can register the OLDER one | - |
 | `src/paa/runtime.py:255` | `Runtime.close()` never releases the model layer's HTTP sessions: `EscalatingModelRouter` has no `aclose`, so the teardown entry is a per... | - |
@@ -193,7 +193,7 @@ Effort: 1 day.
    (highest semver). Test: two installed versions.
 2. `acp/server.py:258` - answer the session/prompt request when cancel races the first
    step. Test: cancel before first step.
-3. `docssite/links.py:601` - absolute/root-escaping destinations become broken-link
+3. `docssite/links.py:604` - absolute/root-escaping destinations become broken-link
    warnings, not unhandled ValueError. Test: root-escaping destination.
 4. `improvement/meta.py:66` - true running mean, equivalent to `fit()` on identical data.
    Equivalence test.
