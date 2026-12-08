@@ -31,6 +31,16 @@ only would move the failure to the other: fixing the validator alone makes
 the builder emit ``{"a": {}}`` for ``properties: {"a": false}``, and fixing
 the builder alone would leave the validator accepting what the schema
 forbids. The round-trip test holds the two together.
+
+FX-14 re-verification adds two pins of its own. The first is **verdict
+agreement with the runtime gate**: the same ``(instance, schema)`` pair run
+through this module's :func:`validate_against_schema` *and* through
+:mod:`paa.validation.schema_validator` (the runtime's output gate) must get
+the same accept/reject answer — the gate used to reject the boolean schemas
+the model layer accepted, which is how the silent drop was found. The second
+is the **empty branch list**: ``anyOf: []`` permits nothing, exactly like
+``anyOf: [false]``, and the validator used to read it as the one schema that
+permitted everything.
 """
 
 from __future__ import annotations
@@ -384,3 +394,136 @@ async def test_a_violating_payload_does_not_smuggle_through_a_dropped_constraint
         await provider.complete_structured(_REQUEST, schema)
 
     assert any("forbids" in error for error in caught.value.schema_errors)
+
+
+# ---------------------------------------------------------------------------
+# FX-14: an empty branch list permits nothing, and one verdict with the gate
+# ---------------------------------------------------------------------------
+
+
+def test_an_empty_anyof_is_a_schema_that_permits_nothing() -> None:
+    """``anyOf: []`` can never be satisfied, so nothing passes it.
+
+    Short-circuiting the empty list to "no errors" read a schema that permits
+    nothing as one that permits everything — the same drop the boolean
+    branches suffered, one level up: the *list* was treated like the branches
+    were, "not a constraint worth checking". The runtime gate answers the
+    same schema with "value matched none of the anyOf alternatives"; the two
+    verdicts must not drift.
+    """
+    assert validate_against_schema("x", {"anyOf": []}) == [
+        "$: matched none of the 0 anyOf branches"
+    ]
+
+
+def test_an_empty_oneof_has_zero_matches() -> None:
+    """``oneOf: []`` matches zero branches, and exactly one is required.
+
+    The empty list must reach the same counting logic a non-empty one does:
+    "matched 0" is not "vacuously satisfied".
+    """
+    assert validate_against_schema(1, {"oneOf": []}) == [
+        "$: matched 0 oneOf branches, expected exactly 1"
+    ]
+
+
+def test_an_empty_allof_still_constrains_nothing() -> None:
+    """``allOf: []`` accepts — all zero of its branches hold.
+
+    The gate agrees: an empty ``allOf`` imposes no constraint, so the fix
+    must not over-correct into rejecting every empty list. Only the
+    "at least one" combinators change meaning when the list is empty.
+    """
+    assert validate_against_schema("x", {"allOf": []}) == []
+
+
+async def test_an_empty_anyof_cannot_be_answered_end_to_end() -> None:
+    """``anyOf: []`` through the whole loop: refused, like ``anyOf: [false]``.
+
+    The echo provider falls back to a string for a schema it cannot build,
+    and the validator must refuse that string — a schema that permits nothing
+    ends in :class:`StructuredOutputError`, never in a value.
+    """
+    provider = EchoProvider()
+
+    with pytest.raises(StructuredOutputError) as caught:
+        await provider.complete_structured(_REQUEST, {"anyOf": []})
+
+    assert caught.value.attempts == 1
+    assert caught.value.schema_errors == ["$: matched none of the 0 anyOf branches"]
+
+
+#: The finding's constructs — and the ``true`` half, so the fix cannot
+#: over-tighten — as ``(name, instance, schema)`` triples. Each pair is fed
+#: to *both* validators unchanged: the model layer's
+#: :func:`validate_against_schema` and the runtime gate's
+#: :func:`paa.validation.schema_validator.validate_instance`. Each message
+#: convention stays its own; the pinned property is the **verdict**: whatever
+#: one rejects, the other rejects, and whatever one accepts, the other
+#: accepts. A schema the gate refuses is a schema the model layer refuses.
+AGREEMENT_CASES: tuple[tuple[str, Any, Any], ...] = (
+    ("root-false-forbids", {}, False),
+    ("root-true-accepts", [1], True),
+    ("root-empty-schema-accepts", [1], {}),
+    ("items-false-rejects-items", [1, 2], {"type": "array", "items": False}),
+    ("items-false-allows-empty-array", [], {"type": "array", "items": False}),
+    ("items-true-accepts-items", [1, "x"], {"type": "array", "items": True}),
+    ("false-property-rejects-value", {"a": 1}, {"type": "object", "properties": {"a": False}}),
+    ("false-property-allows-absence", {}, {"type": "object", "properties": {"a": False}}),
+    ("true-property-accepts-value", {"a": 1}, {"type": "object", "properties": {"a": True}}),
+    (
+        "additional-properties-false-no-properties-rejects",
+        {"a": 1},
+        {"type": "object", "additionalProperties": False},
+    ),
+    (
+        "additional-properties-false-no-properties-allows-empty",
+        {},
+        {"type": "object", "additionalProperties": False},
+    ),
+    (
+        "additional-properties-false-with-properties-rejects-extra",
+        {"a": 1, "b": 2},
+        {"type": "object", "properties": {"a": True}, "additionalProperties": False},
+    ),
+    ("anyof-false-branch-rejects", "x", {"anyOf": [False]}),
+    (
+        "anyof-false-then-true-branch-accepts",
+        "x",
+        {"anyOf": [False, {"type": "string"}]},
+    ),
+    ("allof-false-branch-rejects", "x", {"allOf": [False]}),
+    ("oneof-false-branches-reject", 1, {"oneOf": [{"type": "string"}, False]}),
+    ("anyof-empty-list-rejects", "x", {"anyOf": []}),
+    ("oneof-empty-list-rejects", 1, {"oneOf": []}),
+    ("allof-empty-list-accepts", "x", {"allOf": []}),
+    ("prefix-items-true-accepts", [{"b": "c"}], {"type": "array", "prefixItems": [True]}),
+)
+
+
+@pytest.mark.parametrize(
+    ("instance", "schema"),
+    [(instance, schema) for _, instance, schema in AGREEMENT_CASES],
+    ids=[name for name, _, _ in AGREEMENT_CASES],
+)
+def test_the_model_validator_and_the_runtime_gate_return_the_same_verdict(
+    instance: Any, schema: Any
+) -> None:
+    """The same schema through both paths gets the same accept/reject answer.
+
+    The finding was a *disagreement*: the runtime gate rejected
+    ``items: false`` / ``anyOf: [false]`` / ``additionalProperties: false``
+    while the model layer accepted them. Feeding the identical pair to both
+    validators pins the agreement, so a keyword that regresses in only one of
+    the two fails here instead of resurfacing as a payload the gate rejects
+    after the model layer already accepted it.
+    """
+    from paa.validation.schema_validator import validate_instance
+
+    model_errors = validate_against_schema(instance, schema)
+    gate_errors = validate_instance(instance, schema)
+
+    assert bool(model_errors) == bool(gate_errors), (
+        f"model said {model_errors or 'valid'}, "
+        f"gate said {[str(e) for e in gate_errors] or 'valid'}"
+    )

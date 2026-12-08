@@ -670,11 +670,19 @@ def _validate_combinator(
     # nothing — validate everything, because the branch was dropped rather
     # than checked.
     results = [_validate_against_schema(instance, b, path=path) for b in branches]
-    if not results:
-        return []
+    # An empty branch list runs the same verdict logic rather than
+    # short-circuiting to "no errors": ``anyOf: []`` names no alternative any
+    # value could match and ``oneOf: []`` has zero matches, so both reject
+    # every value — the verdict the runtime gate returns for the same schema.
+    # Short-circuiting read an empty list as "nothing constrains this value"
+    # and made one more schema that permits nothing validate everything, the
+    # same drop the boolean branches above suffered, one level up.
+    # ``allOf: []`` still accepts: all zero of its branches pass.
     passing = sum(1 for r in results if not r)
-    if keyword == "allOf" and passing != len(results):
-        return [e for r in results for e in r]
+    if keyword == "allOf":
+        if passing != len(results):
+            return [e for r in results for e in r]
+        return []
     if keyword == "anyOf" and passing == 0:
         return [f"{path}: matched none of the {len(results)} anyOf branches"]
     if keyword == "oneOf" and passing != 1:
