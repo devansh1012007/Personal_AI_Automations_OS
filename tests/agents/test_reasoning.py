@@ -441,3 +441,17 @@ class TestWorkerWorkspaceMetadataKey:
 
         assert result.ok, result
         assert dry.last_invocation["workspace_path"] == str(tmp_path)
+
+    def test_the_key_is_on_the_module_s_public_surface(self) -> None:
+        """A producer can only honour the contract through a public door.
+
+        The constant's docstring makes producers import it — the orchestrator
+        run context and the pipeline facade are named as the setters — so a
+        private name would push the next producer back towards a second,
+        drifting literal: the exact regression this module exists to prevent.
+        ``__all__`` is that door; the key must be on it.
+        """
+        import paa.agents.reasoning as reasoning_module
+
+        assert "WORKSPACE_METADATA_KEY" in reasoning_module.__all__
+        assert reasoning_module.WORKSPACE_METADATA_KEY == "workspace_path"

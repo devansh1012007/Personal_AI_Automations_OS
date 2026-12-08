@@ -755,6 +755,54 @@ class TestTheTraversalScanSeesEveryRenderedShape:
 
         assert verdict["decision"] == "STATUS_APPROVED", verdict
 
+    @pytest.mark.parametrize(
+        ("command", "spelling"),
+        [
+            (["mv", "out.txt", ".."], "argv list"),
+            ("mv out.txt ..", "string"),
+            ("cd ..", "string, climb only"),
+        ],
+        ids=["argv-list", "string", "climb-only-string"],
+    )
+    async def test_a_bare_parent_reference_is_scanned(
+        self, command: list[str] | str, spelling: str
+    ) -> None:
+        """``..`` with no separator at all is still a climb.
+
+        ``mv out.txt ..`` names the workspace's parent without spelling a
+        single path component, so no separator-bearing candidate can match
+        it — the one climb shape the quoted/bare scan still could not see,
+        even though the gate's own docstring refuses any candidate that
+        climbs "wherever it sits". The verdict must not depend on whether
+        the planner happened to spell the rest of the path.
+        """
+        agent = self._gated()
+        steps = [{"action": "archive", "command": command}]
+
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", (spelling, verdict)
+        assert "traversal" in verdict["reason"], (spelling, verdict)
+
+    async def test_a_dot_dot_glued_to_other_characters_is_not_a_climb(self) -> None:
+        """``..`` inside a larger token is punctuation, not a parent reference.
+
+        ``1..10`` is a range and ``done...`` is an ellipsis; neither is an
+        argument that climbs. The token-bounded match must refuse to see
+        them, exactly as the separator scan refuses to see an ordinary
+        relative path — the widened rule may catch more climbs, never more
+        prose.
+        """
+        agent = self._gated()
+        steps = [
+            {"action": "count", "command": ["seq", "1..10"]},
+            {"action": "log", "command": "echo done..."},
+        ]
+
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_APPROVED", verdict
+
 
 class TestAntiGoals:
     async def test_keyword_anti_goal_match_blocks(self) -> None:
