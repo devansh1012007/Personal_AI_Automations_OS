@@ -120,22 +120,32 @@ def _parse_runtime_range(text: str) -> tuple[tuple[str, tuple[int, ...]], ...]:
     return tuple(clauses)
 
 
-def _version_scan_key(dirname: str) -> tuple[bool, tuple[int, ...], str]:
-    """Order version directory names numerically: ``0.10.0`` after ``0.9.0``.
+def _version_scan_key(dirname: str) -> tuple[int, tuple[int, ...], str]:
+    """Order version directory names so the newest real version is last.
 
     The installed scan keeps the highest version of a name (the newest
     package the installer staged), and "highest" must be a numeric
     judgement: as text, ``"0.10.0"`` sorts *before* ``"0.9.0"``, so a
     lexicographic scan order would have last-wins register the older
-    package. A dotted-numeric version orders by its integer parts; a
-    name that is not one (a pre-release tag) cannot be ordered
-    numerically and sorts after every numeric version by its raw name —
-    deterministic, and never ahead of a real version.
+    package. Two rules make the order a newest-wins one:
+
+    * A dotted-numeric version — every dot-part a decimal digit, exactly
+      the set :class:`int` accepts (``str.isdigit`` also true-answers
+      superscripts like ``"⁰"``, which ``int()`` then refuses — and one
+      staged directory must not be able to crash every registry
+      construction) — sorts **last**, ordered by its integer parts with
+      the raw name as a tiebreak, so ``"7"`` and ``"007"`` cannot make
+      the winner depend on filesystem enumeration order.
+    * Anything else (a pre-release tag like ``"1.0.0-rc1"``) cannot be
+      ordered numerically and sorts **before** every real version. Such
+      names order among themselves by raw name — deterministic — but a
+      numeric version always out-ranks them, so a pre-release directory
+      can never displace the final it preceded.
     """
     parts = dirname.split(".")
-    if parts and all(part.isdigit() for part in parts):
-        return (False, tuple(int(part) for part in parts), "")
-    return (True, (), dirname)
+    if parts and all(part.isdecimal() for part in parts):
+        return (1, tuple(int(part) for part in parts), dirname)
+    return (0, (), dirname)
 
 
 class LocalManifestError(PipelineError):
@@ -492,7 +502,11 @@ class PipelineRegistry:
         Several versions of one name may be staged side by side; the
         row is the **highest** version, ordered numerically
         (:func:`_version_scan_key`) — not whichever directory a
-        lexicographic scan happened to visit last.
+        lexicographic scan happened to visit last. Every version the
+        winning row displaces is named in ``local_errors``
+        (``"<name>/<version>: shadowed by …"``) — a staged, gated
+        package must not silently vanish from the registry any more
+        than an off-contract manifest does.
         """
         self._installed = {}
         if self._local_dir is None:
@@ -529,6 +543,20 @@ class PipelineRegistry:
                         f"its directory {version_dir.name!r}"
                     )
                     continue
+                row = self._installed.get(declaration.name)
+                if row is not None:
+                    # Coexisting versions of one name are the normal
+                    # post-upgrade state (the installer never removes the
+                    # versions it supersedes); the row keeps the highest
+                    # version, and the version it displaces is named
+                    # here, not silently dropped — the scan's own rule
+                    # for off-contract manifests, applied to superseded
+                    # ones.
+                    self._local_errors[f"{name_dir.name}/{row.version}"] = (
+                        f"shadowed by installed/{name_dir.name}/"
+                        f"{version_dir.name}: the scan keeps the highest "
+                        "staged version of a name"
+                    )
                 self._installed[declaration.name] = RegisteredPipeline(
                     declaration=declaration,
                     source=str(manifest),

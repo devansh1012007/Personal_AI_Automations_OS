@@ -344,12 +344,14 @@ class TestTheInstalledLayout:
     def test_the_highest_installed_version_is_the_row(self, tmp_path: Path) -> None:
         """Two staged versions of one name: the higher version wins.
 
-        The version directories are read as *text* by the scan order, and
-        ``"0.10.0"`` sorts before ``"0.9.0"`` lexicographically — a scan
-        that simply kept the last directory it visited would register the
-        older package. Selection between staged versions is explicit and
-        numeric: the newest installed version is the row, and it is the
-        only row for the name (the registry's one-row-per-name shape).
+        The version directories are read *numerically* by the scan order,
+        and ``"0.10.0"`` sorts before ``"0.9.0"`` lexicographically — a
+        scan that simply kept the last directory it visited would register
+        the older package. Selection between staged versions is explicit
+        and numeric: the newest installed version is the row, and it is the
+        only row for the name (the registry's one-row-per-name shape) —
+        with the version it displaces named in ``local_errors``, never
+        silently dropped.
         """
         home = tmp_path / "home"
         for version in ("0.9.0", "0.10.0"):
@@ -369,7 +371,105 @@ class TestTheInstalledLayout:
         assert [r.version for r in registry.list() if r.name == "tdd-loop"] == [
             "0.10.0"
         ]
-        assert registry.local_errors == {}
+        assert "tdd-loop/0.9.0" in registry.local_errors
+        assert "shadowed by installed/tdd-loop/0.10.0" in registry.local_errors[
+            "tdd-loop/0.9.0"
+        ]
+
+    def _stage_version(self, home: Path, version: str) -> Path:
+        """Stage ``tdd-loop`` under ``version`` with an agreeing manifest."""
+        staged = self._stage(home, version=version)
+        (staged / "pipeline.toml").write_text(
+            _VALID_MANIFEST.replace('version = "0.1.0"', f'version = "{version}"'),
+            encoding="utf-8",
+        )
+        return staged
+
+    def test_shadowed_versions_are_named_not_silently_dropped(
+        self, tmp_path: Path
+    ) -> None:
+        """Three staged versions: one row (the highest), the rest named.
+
+        The installer stages side by side and never removes the versions
+        it supersedes, so coexistence is the normal post-upgrade state.
+        The scan keeps the highest version and every version it displaces
+        is recorded in ``local_errors`` keyed by its directory — the same
+        not-silently-dropped rule the off-contract manifests get.
+        """
+        home = tmp_path / "home"
+        for version in ("0.9.0", "0.10.0", "0.11.0"):
+            self._stage_version(home, version)
+        registry = PipelineRegistry(local_dir=home / "pipelines")
+        row = registry.get("tdd-loop")
+        assert row is not None
+        assert row.version == "0.11.0"
+        # Every displaced version is named, with the version that displaced it.
+        assert set(registry.local_errors) == {"tdd-loop/0.9.0", "tdd-loop/0.10.0"}
+        assert "shadowed by installed/tdd-loop/0.10.0" in registry.local_errors[
+            "tdd-loop/0.9.0"
+        ]
+        assert "shadowed by installed/tdd-loop/0.11.0" in registry.local_errors[
+            "tdd-loop/0.10.0"
+        ]
+
+    def test_a_pre_release_directory_never_beats_a_real_version(
+        self, tmp_path: Path
+    ) -> None:
+        """A non-numeric version directory (``1.0.0-rc1``) cannot win.
+
+        A name that is not dotted-numeric cannot be ordered as a version,
+        so it never out-ranks one: with ``1.0.0-rc1`` and ``1.0.0`` both
+        staged, the row is the final, not the pre-release — the exact
+        older-version-wins failure the numeric scan order exists to
+        prevent. The pre-release is still named, not silently dropped.
+        """
+        home = tmp_path / "home"
+        for version in ("0.9.0", "1.0.0", "1.0.0-rc1"):
+            self._stage_version(home, version)
+        registry = PipelineRegistry(local_dir=home / "pipelines")
+        row = registry.get("tdd-loop")
+        assert row is not None
+        assert row.version == "1.0.0"
+        assert "tdd-loop/1.0.0-rc1" in registry.local_errors
+        assert "shadowed" in registry.local_errors["tdd-loop/1.0.0-rc1"]
+
+    def test_a_non_decimal_digit_directory_neither_crashes_nor_wins(
+        self, tmp_path: Path
+    ) -> None:
+        """``2.⁰`` (superscript zero) must not crash the whole registry.
+
+        ``str.isdigit`` true-answers superscripts that ``int()`` refuses,
+        and the scan key converts inside a ``sorted`` — so one staged
+        directory used to be able to raise ``ValueError`` out of every
+        ``PipelineRegistry`` construction for the entire home. A name the
+        digits cannot order is treated as unorderable: it never wins
+        against a real version, and the scan keeps answering.
+        """
+        home = tmp_path / "home"
+        self._stage_version(home, "2.⁰")
+        self._stage_version(home, "2.0.0")
+        registry = PipelineRegistry(local_dir=home / "pipelines")
+        row = registry.get("tdd-loop")
+        assert row is not None
+        assert row.version == "2.0.0"
+        assert "tdd-loop/2.⁰" in registry.local_errors
+
+    def test_the_version_tiebreak_is_deterministic(self, tmp_path: Path) -> None:
+        """``7`` and ``007`` order equal numerically; the row is fixed.
+
+        Leading zeros erase under numeric comparison, so without a
+        tiebreak the winner would depend on filesystem enumeration order.
+        The raw directory name breaks the tie, making the scan's answer
+        the same on every filesystem.
+        """
+        home = tmp_path / "home"
+        self._stage_version(home, "7")
+        self._stage_version(home, "007")
+        registry = PipelineRegistry(local_dir=home / "pipelines")
+        row = registry.get("tdd-loop")
+        assert row is not None
+        assert row.version == "7"
+        assert "tdd-loop/007" in registry.local_errors
 
     def test_an_off_contract_staged_manifest_is_named(self, tmp_path: Path) -> None:
         home = tmp_path / "home"
