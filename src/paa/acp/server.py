@@ -439,11 +439,30 @@ class ACPServer:
     async def _answer(
         self, session: _AcpSession, request_id: Any, response: dict[str, Any]
     ) -> None:
-        """Write one prompt request's reply, unless the connection is closing."""
+        """Write one prompt request's reply — exactly once, cancellation-proof.
+
+        A cancel delivered while this write is in flight must not destroy
+        the answer: the send runs as its own task, shielded from the
+        awaiting task's cancellation, so the frame is written and drained
+        even when a cancellation lands mid-drain (the real sink buffers in
+        ``write`` and flushes only in ``drain`` — a reply cancelled there is
+        a request answered never). Any cancellations caught while waiting
+        are re-raised once the answer is on the wire: the reply is
+        guaranteed, and the task's cancellation is still honored.
+        """
         if self._closing:
             return  # the client hung up; writing to a dead pipe helps nobody
         session.prompt_replied = True
-        await self._send(response)
+        send = asyncio.ensure_future(self._send(response))
+        interrupted: asyncio.CancelledError | None = None
+        while True:
+            try:
+                await asyncio.shield(send)
+                break
+            except asyncio.CancelledError as exc:
+                interrupted = exc  # one cancellation consumed; the send continues
+        if interrupted is not None:
+            raise interrupted
 
     # -- shared helpers -----------------------------------------------------------
 

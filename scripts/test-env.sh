@@ -24,6 +24,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUN=/tmp/paa-test-env
 mkdir -p "$RUN"
 
+# One interpreter, resolved once: `python`, falling back to `python3`.
+# redis_ping and the keeper must agree on it — a host that ships only
+# python3 must not break the ping check, because a broken check lies
+# about status, and status is the thing this script exists to state.
+PYBIN="$(command -v python 2>/dev/null || command -v python3)"
+[ -x "$PYBIN" ] || { echo "test-env: no python interpreter on PATH" >&2; exit 1; }
+
 # ---- Redis (redislite ships a real redis-server) --------------------
 # redislite tears the server it spawned down when the owning python exits
 # (its atexit shutdown), so the old shape here — a heredoc python that
@@ -40,7 +47,7 @@ redis_ping() {
     if command -v redis-cli >/dev/null 2>&1; then
         redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG
     else
-        "$(command -v python)" -c 'import socket
+        "$PYBIN" -c 'import socket
 s = socket.create_connection(("127.0.0.1", 6379), 1.0)
 s.sendall(b"*1\r\n$4\r\nPING\r\n")
 raise SystemExit(0 if b"+PONG" in s.recv(64) else 1)' 2>/dev/null
@@ -78,8 +85,23 @@ signal.signal(signal.SIGINT, _stop)
 print("keeper: pid=%d owning the redislite server" % os.getpid(), flush=True)
 signal.pause()
 PY
-    PYBIN="$(command -v python)"; [ -x "$PYBIN" ] || PYBIN="$(command -v python3)"
-    nohup "$PYBIN" "$RUN/redis-keeper.py" >"$RUN/redis.log" 2>&1 &
+    # The keeper needs an interpreter that can import redislite (the ping
+    # check above only needs stdlib). Probe the resolved interpreter and
+    # the obvious names, and refuse to pretend the server came up when
+    # none qualifies — a wrong interpreter made the old heredoc shape die
+    # silently in its log while the ping loop counted to twenty.
+    KEEPER_PY=""
+    for cand in "$PYBIN" python python3; do
+        bin="$(command -v "$cand" 2>/dev/null)" || continue
+        "$bin" -c 'import redislite' >/dev/null 2>&1 || continue
+        KEEPER_PY="$bin"
+        break
+    done
+    [ -n "$KEEPER_PY" ] || {
+        echo "redis: no interpreter has redislite importable (pip install redislite)" >&2
+        return 1
+    }
+    nohup "$KEEPER_PY" "$RUN/redis-keeper.py" >"$RUN/redis.log" 2>&1 &
     echo $! >"$RUN/redis.pid"
     for _ in $(seq 20); do
         redis_ping && break
