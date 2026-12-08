@@ -32,9 +32,11 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shlex
 import signal
 import socket
 import subprocess
+import sys
 import textwrap
 import time
 from pathlib import Path
@@ -136,11 +138,12 @@ class TestTheLiveRoundTrip:
         harness = textwrap.dedent(
             """
             set -euo pipefail
+            export PAA_TEST_ENV_PYBIN={pybin}
             RUN="{run}"
             source "{section}"
             up_redis
             """
-        ).format(run=run, section=section)
+        ).format(pybin=shlex.quote(sys.executable), run=run, section=section)
         result = subprocess.run(
             ["bash", "-c", harness],
             capture_output=True,

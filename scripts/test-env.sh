@@ -24,13 +24,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUN=/tmp/paa-test-env
 mkdir -p "$RUN"
 
-# One interpreter, resolved once: `python`, falling back to `python3`.
-# redis_ping and the keeper must agree on it — a host that ships only
-# python3 must not break the ping check, because a broken check lies
-# about status, and status is the thing this script exists to state.
-PYBIN="$(command -v python 2>/dev/null || command -v python3)"
-[ -x "$PYBIN" ] || { echo "test-env: no python interpreter on PATH" >&2; exit 1; }
-
 # ---- Redis (redislite ships a real redis-server) --------------------
 # redislite tears the server it spawned down when the owning python exits
 # (its atexit shutdown), so the old shape here — a heredoc python that
@@ -40,6 +33,20 @@ PYBIN="$(command -v python 2>/dev/null || command -v python3)"
 # client and parks in signal.pause(); the server lives as long as the
 # keeper, and `down` TERMs the keeper, whose handler shuts the server
 # down explicitly.
+#
+# One interpreter, resolved once: `python`, falling back to `python3`.
+# redis_ping and the keeper must agree on it — a host that ships only
+# python3 must not break the ping check, because a broken check lies
+# about status, and status is the thing this script exists to state.
+# It lives INSIDE this section so the section stays self-contained: the
+# deployment tests drive the real `up_redis` extracted between the
+# banners, and a helper defined above the seam would be an unbound
+# variable in that harness. PAA_TEST_ENV_PYBIN pins the interpreter
+# explicitly (the deployment tests pass the pytest interpreter, the one
+# importorskip proved can import redislite — PATH's `python` may be a
+# different, redislite-less environment).
+PYBIN="${PAA_TEST_ENV_PYBIN:-$(command -v python 2>/dev/null || command -v python3)}"
+[ -x "$PYBIN" ] || { echo "test-env: no python interpreter on PATH" >&2; exit 1; }
 redis_ping() {
     # A real PING. With redis-cli when it is installed, a raw socket
     # otherwise — the check must not silently pass because a tool is
