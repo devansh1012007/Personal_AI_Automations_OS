@@ -28,6 +28,19 @@ from paa.sandbox.subprocess_backend import SubprocessSandbox
 CANARY_VAR = "PAA_TEST_HOST_SECRET"
 CANARY_VALUE = "super-secret-api-key-do-not-leak"
 
+#: A one-shot whose grandchild outlives it *holding both pipes*: the root
+#: spawns the grandchild, announces it, and exits immediately — the sleeping
+#: grandchild keeps the stdout/stderr write ends open. ``Process.wait()``
+#: completes when every pipe disconnects, not when the root exits, so this is
+#: exactly the shape that used to stall ``run_within`` until the holder died
+#: (and hangs it forever when the holder never dies and no budget is armed).
+_PIPE_HOLDER_ONESHOT = (
+    "import subprocess, sys\n"
+    "grandchild = subprocess.Popen(\n"
+    "    [sys.executable, '-c', 'import time; time.sleep(1.5)'])\n"
+    "print('grandchild', grandchild.pid, flush=True)\n"
+)
+
 
 def python_spec(workspace: Path, code: str, **overrides: object) -> SandboxSpec:
     """A spec that runs ``code`` with the current interpreter."""
@@ -426,3 +439,177 @@ class TestStartBudget:
         # cannot sever egress, so it is always False (allowed) — the same
         # vocabulary preflight() reports.
         assert described["network_severed"] is False
+
+
+class TestRunWithinExitObservation:
+    """``run_within`` must observe the child's death, not the pipes' EOF.
+
+    The one-shot child is spawned with stdout/stderr pipes, and
+    ``Process.wait()`` completes only when *every pipe to it* is
+    disconnected (``BaseSubprocessTransport._try_finish`` →
+    ``_call_connection_lost``) — so a grandchild that inherited the write
+    ends keeps a dead child's wait pending forever. The one-shot ``run()``
+    path polls the transport's returncode for exactly this reason
+    (``SubprocessSandboxSession._watch_exit``); these tests pin the same
+    discipline onto ``run_within``, whose ``timeout_seconds=None`` path
+    previously had no bound on that hang at all.
+    """
+
+    @pytest.mark.slow
+    async def test_exit_observation_resolves_at_process_exit_not_pipe_eof(
+        self, tmp_path: Path
+    ) -> None:
+        """The poller returns while a grandchild still holds the write ends.
+
+        The grandchild sleeps 1.5 s on inherited pipes; the child exits in
+        well under a second. A cold ``await proc.wait()`` — the pre-fix
+        ``run_within`` wait — is parked on pipe EOF until the grandchild
+        dies, so a 0.8 s bound on it fails; the poller, like ``_watch_exit``
+        for the session root, must see the returncode the child watcher set
+        and return the same exit code without waiting for that death.
+        """
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            _PIPE_HOLDER_ONESHOT,
+            cwd=str(tmp_path),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.DEVNULL,
+        )
+
+        exit_code = await asyncio.wait_for(SubprocessSandbox._await_exit_by_poll(proc), timeout=0.8)
+
+        assert exit_code == 0
+        assert proc.returncode == 0
+        # The grandchild is still asleep on the write ends at this point —
+        # the drain below can only complete at its death, so this bound
+        # proves the wait above was resolved by the exit, not by pipe EOF.
+        announcement = await asyncio.wait_for(proc.stdout.read(), timeout=2.0)
+        assert b"grandchild" in announcement
+
+    @pytest.mark.slow
+    async def test_run_within_without_a_budget_returns_at_the_childs_death(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``timeout_seconds=None`` + a pipe-holding grandchild must not hang.
+
+        Pre-fix this run returned only when the grandchild died — with a
+        daemonising workload (this backend's own recurring example: an MCP
+        server spawning helpers) it would never return at all, because no
+        bound exists anywhere on the wait before the drain. The exit must be
+        observed at the child's death; the surviving write end costs only
+        the *drain*, which ``_collect`` bounds separately.
+        """
+        sandbox = SubprocessSandbox()
+        session = await sandbox.open(
+            python_spec(tmp_path, "import time; time.sleep(30)", timeout_seconds=60.0)
+        )
+
+        real_collect = SubprocessSandbox._collect
+        first_drain: list[float] = []
+
+        async def stamped_collect(reader: Any) -> tuple[bytes, bool]:
+            first_drain.append(time.monotonic())
+            return await real_collect(reader)
+
+        monkeypatch.setattr(SubprocessSandbox, "_collect", staticmethod(stamped_collect))
+
+        started = time.monotonic()
+        result = await sandbox.run_within(
+            session,
+            SandboxSpec(
+                command=(sys.executable, "-c", _PIPE_HOLDER_ONESHOT),
+                workspace_path=tmp_path,
+                timeout_seconds=None,
+                memory_mb=256,
+            ),
+        )
+
+        assert result.exit_code == 0
+        assert not result.timed_out
+        assert "grandchild" in result.stdout
+        # The drain — reached only once the exit wait is done — started well
+        # before the 1.5 s holder dies. On the pre-fix code the first drain
+        # could only start after ``proc.wait()`` resolved on the holder's
+        # EOF, i.e. after its full sleep.
+        assert first_drain, "the output drain never ran"
+        assert first_drain[0] - started < 1.0, (
+            "run_within reached the drain only after the pipe holder died — "
+            "the exit is still observed via pipe EOF, not process exit"
+        )
+        await session.close()
+
+    @pytest.mark.slow
+    async def test_run_within_honours_a_timely_exit_despite_a_surviving_grandchild(
+        self, tmp_path: Path
+    ) -> None:
+        """A root that exits inside its budget is a success, not a timeout.
+
+        Pre-fix, the expired budget fired on pipes a grandchild held: the
+        run was labelled ``timeout`` and the whole tree killed even though
+        the root had finished its work in time. With the exit observed by
+        poll, the root's death ends the wait and the result reports the
+        child's own exit code; the lingering write end costs only the
+        bounded drain, and the grandchild dies its own natural death.
+        """
+        sandbox = SubprocessSandbox()
+        session = await sandbox.open(
+            python_spec(tmp_path, "import time; time.sleep(30)", timeout_seconds=60.0)
+        )
+
+        result = await sandbox.run_within(
+            session,
+            SandboxSpec(
+                command=(sys.executable, "-c", _PIPE_HOLDER_ONESHOT),
+                workspace_path=tmp_path,
+                timeout_seconds=1.0,
+                memory_mb=256,
+            ),
+        )
+
+        assert result.exit_code == 0
+        assert result.timed_out is False
+        assert result.killed_reason is None
+        assert "grandchild" in result.stdout
+        # The holder's death is the drain's EOF, not a kill: every captured
+        # byte arrived, so nothing is flagged truncated.
+        assert result.truncated_output is False
+        await session.close()
+
+    @pytest.mark.slow
+    async def test_run_within_still_times_out_a_root_that_overshoots_the_budget(
+        self, tmp_path: Path
+    ) -> None:
+        """The poll under ``wait_for`` must still fire the timeout path.
+
+        The budget now binds the *exit observation* rather than the pipes:
+        a root genuinely still running when the budget expires is killed,
+        the result reports the timeout, and the run returns promptly — the
+        historical one-shot contract, kept by the new observer.
+        """
+        sandbox = SubprocessSandbox()
+        session = await sandbox.open(
+            python_spec(tmp_path, "import time; time.sleep(30)", timeout_seconds=60.0)
+        )
+
+        started = time.monotonic()
+        result = await sandbox.run_within(
+            session,
+            SandboxSpec(
+                command=(sys.executable, "-c", "import time; time.sleep(60)"),
+                workspace_path=tmp_path,
+                timeout_seconds=1.0,
+                memory_mb=256,
+            ),
+        )
+        elapsed = time.monotonic() - started
+
+        assert result.exit_code is not None
+        assert result.exit_code < 0  # SIGKILLed, not a clean exit
+        assert result.timed_out is True
+        assert result.killed_reason == "timeout"
+        # Prompt return is the whole point of a budget: the 60 s sleeper
+        # must not appear in the elapsed time.
+        assert elapsed < 3.0, f"timeout took {elapsed:.1f}s — the kill path is broken"
+        await session.close()

@@ -1121,6 +1121,46 @@ def test_a_caller_allowlisted_linux_path_survives_the_remap(
     assert "PATH=/opt/tools:/usr/bin:/bin" in _env_assignments(args)
 
 
+def test_windows_bootstrap_keys_never_reach_the_container_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The Windows-only bootstrap keys are stripped — including the CPU count.
+
+    ``build_child_env``'s Windows branch copies ``NUMBER_OF_PROCESSORS`` from
+    ``os.environ`` (``base._WINDOWS_BOOTSTRAP_KEYS``) alongside SYSTEMROOT,
+    WINDIR and PATHEXT. Its value is a bare integer — no backslash, no drive
+    letter — so the shape-based leak test above cannot see it: only the strip
+    set can. A Windows host CPU count has no meaning inside a Linux container
+    and misleads anything that sizes its own parallelism from it.
+    """
+    # The real Windows branch, not a hand-built fake env: flip the flag
+    # build_child_env reads and put the bootstrap keys where it looks.
+    monkeypatch.setattr(sandbox_base, "IS_WINDOWS", True)
+    for key, value in (
+        ("SYSTEMROOT", r"C:\Windows"),
+        ("WINDIR", r"C:\Windows"),
+        ("PATHEXT", ".COM;.EXE;.BAT;.VBS"),
+        ("NUMBER_OF_PROCESSORS", "16"),
+    ):
+        monkeypatch.setenv(key, value)
+    sb = DockerSandbox(SandboxSettings())
+    spec = SandboxSpec(command=("sh", "-c", "true"), workspace_path=tmp_path)
+    args = sb._build_args(spec, tmp_path, "paa-test")
+
+    envs = _env_assignments(args)
+    assert envs, "the argv must pass an environment at all"
+    # Enumerated here rather than read from the backend's constant: the test
+    # must fail if a key is ever dropped from the strip set.
+    stripped = {"SYSTEMROOT", "WINDIR", "PATHEXT", "NUMBER_OF_PROCESSORS", "TEMP", "TMP"}
+    passed_keys = {assignment.partition("=")[0] for assignment in envs}
+    leaked = stripped & passed_keys
+    assert not leaked, f"Windows-only keys leaked into the container env: {sorted(leaked)}"
+    # The strip is targeted, not a wipe: the deterministic Python keys and the
+    # remapped PATH still travel.
+    assert "PYTHONUNBUFFERED=1" in envs
+    assert f"PATH={docker_backend._CONTAINER_DEFAULT_PATH}" in envs
+
+
 # ---------------------------------------------------------------------------
 # the memory ceiling, reported honestly
 # ---------------------------------------------------------------------------

@@ -824,6 +824,15 @@ class SubprocessSandboxSession(SandboxSession):
         lands mid-run surfaces in that result as the session's
         ``killed_reason`` — the envelope died, and the result says which
         death it was.
+
+        The child's death is observed the way ``_watch_exit`` observes the
+        session root's — by polling the transport's returncode — because a
+        cold ``await proc.wait()`` completes on pipe EOF, not process exit,
+        and a grandchild that inherited stdout/stderr would hold a dead
+        child's wait open forever when ``timeout_seconds`` is ``None``. The
+        pipe drain stays bounded separately (``_collect``), so the result
+        returns at the child's death, with ``truncated_output`` saying
+        what the surviving write end cost the capture.
         """
         if self._closed:
             raise SandboxError(
@@ -910,12 +919,17 @@ class SubprocessSandboxSession(SandboxSession):
 
         exit_code: int | None
         try:
+            # The exit is observed by poll, never by a cold ``proc.wait()``
+            # — same discipline as ``_watch_exit`` (see the helper for why
+            # the cold wait resolves on pipe EOF and would hang on a
+            # grandchild that inherited the write ends).
             if spec.timeout_seconds is None:
-                exit_code = await proc.wait()
+                exit_code = await self._sandbox._await_exit_by_poll(proc)
             else:
                 try:
                     exit_code = await asyncio.wait_for(
-                        proc.wait(), timeout=spec.timeout_seconds
+                        self._sandbox._await_exit_by_poll(proc),
+                        timeout=spec.timeout_seconds,
                     )
                 except TimeoutError:
                     timed_out = True
@@ -926,16 +940,17 @@ class SubprocessSandboxSession(SandboxSession):
                         timeout_seconds=spec.timeout_seconds,
                         command=list(spec.command)[:3],
                     )
-                    # The recorded group dies FIRST, unconditionally.
-                    # ``proc.wait()`` returns on pipe EOF, not process exit,
-                    # so a root that already exited while a grandchild held
-                    # stdout/stderr still looks "running" to the expired
-                    # wait — and ``_kill_tree`` would then early-return on
-                    # the dead root's returncode and leave the grandchild
-                    # (and the pipes, and therefore the reap and the capture
-                    # below) alive past the budget. SIGKILLing the group
-                    # closes every write end the tree owns, so what follows
-                    # completes without waiting on the drain bounds.
+                    # The recorded group dies FIRST, unconditionally. The
+                    # budget expired against the poll, which observes the
+                    # *root* — but the root can also die inside the race
+                    # window between the last poll and this kill, and
+                    # ``_kill_tree`` then early-returns on the dead root's
+                    # returncode, leaving the grandchild (and the pipes it
+                    # holds, and therefore the reap and the capture below)
+                    # alive past the budget. The child led its own group, so
+                    # SIGKILLing it reaches every grandchild and closes
+                    # every write end the tree owns — what follows completes
+                    # without waiting on the drain bounds.
                     if pgid is not None:
                         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
                             os.killpg(pgid, signal.SIGKILL)
@@ -1249,6 +1264,36 @@ class SubprocessSandbox(Sandbox):
             # every step here is idempotent, so either winner is correct.
             session._note_timeout(spec.timeout_seconds)
             await session._terminate(grace=0.0)
+
+    # -- exit observation ----------------------------------------------------
+
+    @staticmethod
+    async def _await_exit_by_poll(proc: asyncio.subprocess.Process) -> int:
+        """Observe a child's death by polling the transport's returncode.
+
+        ``Process.wait()`` completes on **pipe EOF**, not on process exit:
+        the transport appends a waiter to ``_exit_waiters``, and only
+        ``_call_connection_lost`` — fired by ``_try_finish()`` once every
+        pipe reports disconnected — resolves it (``asyncio/base_subprocess.py``).
+        A grandchild that inherited the stdout/stderr write ends therefore
+        keeps a *dead* child's ``wait()`` pending forever, even though the
+        child watcher set the transport's ``_returncode`` the moment the
+        process died: the early return in ``_wait()`` is reached only by a
+        caller that starts waiting *after* the death. That cold wait is
+        precisely what one-shot ``run_within`` used to do, which made a
+        grandchild-holding-the-pipes workload hang it without bound on the
+        ``timeout_seconds=None`` path.
+
+        The poll is the same observation discipline
+        :meth:`SubprocessSandboxSession._watch_exit` applies to the session
+        root — 50 ms granularity (``_EXIT_POLL_SECONDS``), nothing
+        measurable on an idle loop — and once the returncode is observed,
+        the ``wait()`` below returns immediately, because the transport
+        already knows it is dead.
+        """
+        while proc.returncode is None:  # noqa: ASYNC110
+            await asyncio.sleep(_EXIT_POLL_SECONDS)
+        return await proc.wait()
 
     # -- output capture ----------------------------------------------------
 
