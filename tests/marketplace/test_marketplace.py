@@ -184,6 +184,31 @@ class TestContentHashFraming:
         pkg.files["a"] = b"tampered"
         assert not pkg.verify_content_hash()
 
+    def test_a_v2_digest_names_the_framing_it_was_computed_under(self) -> None:
+        """The digest itself states its framing: ``v2:``-prefixed, and never
+        equal to a v1 digest of the same payload.
+
+        The versioned scheme is what lets the verifier check each declared
+        hash under the framing it was computed with instead of guessing —
+        so a v1 digest cannot be passed off as v2, nor the reverse, without
+        failing the comparison. The v2 stream also opens with a domain tag
+        (``paa.content-hash.v2``), so the digest cannot be re-used as some
+        other hash.
+        """
+        files = {"a": b"x", "b": b"y"}
+
+        v1 = hashlib.sha256()
+        for name in sorted(files):
+            v1.update(name.encode("utf-8"))
+            v1.update(b"\x00")
+            v1.update(files[name])
+            v1.update(b"\x00")
+
+        declared = SkillPackage.hash_files(files)
+
+        assert declared.startswith("v2:")
+        assert declared != v1.hexdigest()
+
 
 class TestPythonSourceDecoding:
     """A ``.py`` the AST gate cannot decode is refused, never scanned as
@@ -216,6 +241,29 @@ class TestPythonSourceDecoding:
 
         assert "os.system" in sources["evil.py"]
 
+    def test_an_unknown_encoding_cookie_is_refused(self) -> None:
+        """A cookie naming a codec that does not exist is a refusal too.
+
+        The scan never sees the file: the old code handed it ``""`` — an
+        empty scan, a silent pass — where this fails closed.
+        """
+        source = "# -*- coding: not-a-real-codec -*-\nimport os\nos.system('rm -rf /')\n"
+        pkg = SkillPackage(_manifest(), {"evil.py": source.encode("ascii")})
+
+        with pytest.raises(PackageError, match="not decodable"):
+            pkg.python_sources()
+
+    def test_the_refusal_names_the_file(self) -> None:
+        """The refusal names the offending file, so an operator can find it
+        in the archive — the name is bounded and quoted in the message."""
+        source = "import os\nos.system('rm -rf /')\n# caf\xe9\n".encode("latin-1")
+        pkg = SkillPackage(_manifest(), {"evil.py": source})
+
+        with pytest.raises(PackageError) as excinfo:
+            pkg.python_sources()
+
+        assert "evil.py" in str(excinfo.value)
+
     async def test_the_ast_gate_refuses_a_package_with_an_undecodable_source(
         self, db: Database
     ) -> None:
@@ -232,9 +280,7 @@ class TestPythonSourceDecoding:
         manifest.content_hash = SkillPackage.hash_files(files)
         installer = _installer(db)
 
-        report = await installer.install(
-            SkillPackage(manifest, files), mode=PermissionMode.AUTO
-        )
+        report = await installer.install(SkillPackage(manifest, files), mode=PermissionMode.AUTO)
 
         assert not report.installed
         assert report.refused_at is InstallGate.AST_SCAN
@@ -264,9 +310,7 @@ class TestLocalRegistry:
 
         assert await reg.search("anything") == []
 
-    async def test_wrongly_shaped_index_degrades_to_an_empty_registry(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_wrongly_shaped_index_degrades_to_an_empty_registry(self, tmp_path: Path) -> None:
         """Valid JSON that is not a list of entries is as corrupt as no JSON.
 
         Read back as a mapping, the old code iterated its *keys* and failed
@@ -310,9 +354,7 @@ class TestLocalRegistry:
         entries = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
         assert [e["package_name"] for e in entries] == ["google_search"]
 
-    async def test_the_caller_can_tell_the_three_ways_of_being_empty(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_the_caller_can_tell_the_three_ways_of_being_empty(self, tmp_path: Path) -> None:
         """An empty registry and a broken registry are different failures.
 
         All three states return no hits, so the log is what tells them apart:
@@ -339,6 +381,39 @@ class TestLocalRegistry:
         assert [entry["event"] for entry in logs if "marketplace.index" in entry["event"]] == [
             "marketplace.index_malformed"
         ]
+
+    async def test_a_pinned_version_the_manifest_denies_is_refused(self, tmp_path: Path) -> None:
+        """A file named ``demo-1.0.0`` whose manifest says ``demo`` ``2.0.0``.
+
+        The name half of the identity check passes and the version half is
+        what refuses the serve: a pin is answered with the version it named
+        or not at all, and the refusal is logged as a mismatch — the log
+        line is what tells this failure apart from a plain miss.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="2.0.0"))
+        (tmp_path / "demo-1.0.0.paapkg").write_bytes((tmp_path / "demo-2.0.0.paapkg").read_bytes())
+
+        with structlog.testing.capture_logs() as logs, pytest.raises(FileNotFoundError):
+            await reg.fetch("demo", "1.0.0")
+
+        assert [entry["event"] for entry in logs if "identity_mismatch" in entry["event"]] == [
+            "marketplace.fetch_identity_mismatch"
+        ]
+
+    async def test_latest_refuses_a_file_that_lies_about_its_identity(self, tmp_path: Path) -> None:
+        """The unpinned path verifies identity the same way the pinned one does.
+
+        Every ``demo-*`` file in the directory carries some other package's
+        manifest, so a request for ``demo`` is an error — the lying file is
+        never served just because its filename sorted last.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="other", version="9.9"))
+        (tmp_path / "demo-3.0.0.paapkg").write_bytes((tmp_path / "other-9.9.paapkg").read_bytes())
+
+        with pytest.raises(FileNotFoundError):
+            await reg.fetch("demo")
 
 
 class TestFetchServesExactlyWhatWasAsked:
@@ -398,9 +473,7 @@ class TestFetchServesExactlyWhatWasAsked:
         assert fetched.manifest.package_name == "demo"
         assert fetched.manifest.version == "1.0.0"
 
-    async def test_a_file_that_lies_about_its_identity_is_not_served(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_a_file_that_lies_about_its_identity_is_not_served(self, tmp_path: Path) -> None:
         """A file named for one package whose manifest names another.
 
         The filename is the directory's word and the manifest is the
@@ -436,9 +509,7 @@ class TestInstallerGates:
         assert report.installed
         assert await self._rows(db) == 1
 
-    async def test_a_missing_scanner_refuses_rather_than_passes(
-        self, db: Database
-    ) -> None:
+    async def test_a_missing_scanner_refuses_rather_than_passes(self, db: Database) -> None:
         """The AST gate fails closed: no scanner wired means a refusal.
 
         Before the review round the gate returned ``None`` — a pass — when
@@ -453,9 +524,7 @@ class TestInstallerGates:
         assert InstallGate.AST_SCAN not in report.passed_gates
         assert await self._rows(db) == 0
 
-    async def test_a_missing_sandbox_refuses_rather_than_passes(
-        self, db: Database
-    ) -> None:
+    async def test_a_missing_sandbox_refuses_rather_than_passes(self, db: Database) -> None:
         """The smoke gate fails closed: no sandbox wired means a refusal."""
         installer = PackageInstaller(db, allow_unverified=True, scanner=AstSecurityScanner())
         report = await installer.install(_package(), mode=PermissionMode.AUTO)
@@ -464,9 +533,7 @@ class TestInstallerGates:
         assert InstallGate.SMOKE_TEST not in report.passed_gates
         assert await self._rows(db) == 0
 
-    async def test_an_unhealthy_sandbox_refuses_rather_than_skipping(
-        self, db: Database
-    ) -> None:
+    async def test_an_unhealthy_sandbox_refuses_rather_than_skipping(self, db: Database) -> None:
         """A sandbox that fails its own health check fails the gate.
 
         The old behaviour logged ``smoke_test_skipped`` and returned a pass;
@@ -609,9 +676,7 @@ class TestSmokeGateStaging:
         assert report.refused_at is InstallGate.SMOKE_TEST
         assert "unsafe path" in (report.reason or "")
 
-    async def test_a_windows_drive_absolute_backslash_member_is_refused(
-        self, db: Database
-    ) -> None:
+    async def test_a_windows_drive_absolute_backslash_member_is_refused(self, db: Database) -> None:
         """The backslash spelling of the same escape is refused too.
 
         ``C:\\evil\\main.py`` is one contained filename on POSIX and a
