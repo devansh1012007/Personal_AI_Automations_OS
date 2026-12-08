@@ -224,6 +224,54 @@ class TestPrototypicalClassifier:
                 inc.mean, batched.mean, rtol=1e-5, atol=1e-6
             )
 
+    def test_streamed_updates_stay_equal_to_fit_over_long_history(self) -> None:
+        """The streaming path is the batch path, even with repeats and drift.
+
+        The historical bug multiplied the *normalised* prototype by ``n`` as
+        if it were the raw sum, over-weighting the past by ``1/‖mean‖``:
+        max component error 0.058 after three exemplars and still 0.128
+        after thirteen. A true running mean — kept un-normalised beside the
+        unit vector and weighted by the exemplar count — cannot drift: any
+        history, streamed in any order with any repeats, lands on the
+        prototype ``fit`` computes for the same multiset.
+        """
+        rng = np.random.default_rng(21)
+        raw = rng.standard_normal((13, 8)).astype(np.float32)
+        history = [("a", raw[i]) for i in range(13)] + [("b", raw[3]), ("b", raw[4])]
+        # Same multiset, different arrival order (interleaved, repeats early).
+        order = [history[i] for i in (0, 13, 1, 14, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)]
+
+        batch = PrototypicalClassifier()
+        batch.fit(history)
+        streamed = PrototypicalClassifier()
+        for label, emb in order:
+            streamed.add_exemplar(label, emb)
+
+        assert streamed.labels == batch.labels == ["a", "b"]
+        for label in streamed.labels:
+            np.testing.assert_allclose(
+                streamed._prototypes[label].vector,
+                batch._prototypes[label].vector,
+                rtol=1e-5,
+                atol=1e-6,
+            )
+
+        # The finding's own repro: orthogonal unit vectors with a repeat.
+        # The old update returned [0.8629, 0.5054] here against fit's
+        # [0.8944, 0.4472] — a 0.058 component error on identical data.
+        u1 = np.array([1.0, 0.0], dtype=np.float32)
+        u2 = np.array([0.0, 1.0], dtype=np.float32)
+        batch.fit([("a", u1), ("a", u2), ("a", u1)])
+        repeated = PrototypicalClassifier()
+        for emb in (u1, u2, u1):
+            repeated.add_exemplar("a", emb)
+        np.testing.assert_allclose(
+            repeated._prototypes["a"].vector,
+            batch._prototypes["a"].vector,
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
     def test_empty_classifier_returns_unknown(self) -> None:
         result = PrototypicalClassifier().classify(np.array([1.0], dtype=np.float32))
         assert result.label == "unknown"

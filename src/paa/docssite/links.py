@@ -11,10 +11,11 @@ Two kinds of link live in the rendered pages, and each has one owner:
   nothing is a defect the render gate fails on — except the ADR index's own
   index-only rows, the one category the markdown-link lock sanctions
   (:data:`paa.docsgraph.INDEX_ONLY_ADR_FILES`, shared data), which are left
-  exactly as written. A target that resolves *outside the repository* — an
-  absolute destination, or one with enough ``..`` to climb out — is a defect
-  too (``out-of-tree``), reported rather than crashed on, and also left as
-  written.
+  exactly as written. A leading ``/`` is repository-root absolute — the
+  markdown-link lock's rule, not the raw filesystem's — and a target whose
+  resolution lands *outside the repository* (enough ``..`` to climb out, or
+  a symlink that points out) is a defect too (``out-of-tree``), reported
+  rather than crashed on, and also left as written.
 * **citations** (``path:line``, extracted by :mod:`paa.docsgraph`) — rendered
   as cross-links by :class:`InlineLinker`, which defers to the same scanner
   the conventions lock asserts over: the linker locates occurrences in the
@@ -581,20 +582,22 @@ class InlineLinker:
     def _retarget(self, token: Token, line: int) -> None:
         """Point one markdown link or image at the right place.
 
-        A relative target that resolves (against the document's directory,
-        then the repository root — the markdown-link lock's resolution) to a
-        corpus page becomes a link to that page, fragment preserved; any
-        other in-tree target becomes an external link to it on GitHub.
+        A relative target that resolves (the markdown-link lock's
+        resolution: a leading ``/`` is repository-root absolute, anything
+        else is tried against the document's directory, then the repository
+        root) to a corpus page becomes a link to that page, fragment
+        preserved; any other in-tree target becomes an external link to it
+        on GitHub.
         External and pure-fragment destinations are left alone. A target
         that resolves to nothing is a defect — except the ADR index's
         index-only rows, the one category the markdown-link lock sanctions
         from the same shared data, which are left exactly as written: the
         document's own prose says the body is still to be written, and the
         site neither adds nor removes the promise. A target that resolves
-        *outside the repository* — an absolute destination, or one with
-        enough ``..`` to climb out — is a defect too, named
-        ``out-of-tree`` rather than crashed on: the site has no page for it
-        and GitHub no URL, so the destination is left exactly as written.
+        *outside the repository* — enough ``..`` to climb out, or a symlink
+        that points out — is a defect too, named ``out-of-tree`` rather
+        than crashed on: the site has no page for it and GitHub no URL, so
+        the destination is left exactly as written.
 
         :param token: a ``link_open`` or ``image`` token — mutated in place.
         :param line: the link's paragraph first line, 1-based.
@@ -661,6 +664,13 @@ class InlineLinker:
 def _resolve_target(doc_dir: Path, path_part: str, root: Path) -> Path | None:
     """Resolve a link's path part the way the markdown-link lock does.
 
+    A leading ``/`` is repository-root absolute — the lock's rule, so a
+    root-absolute destination can never escape the tree through the join.
+    Relative resolution follows symlinks and collapses ``..``, so the
+    result may still name a file outside the repository (a ``..`` chain
+    that climbs out, a symlink that points out); the caller reports that
+    as ``out-of-tree`` rather than crashing on it.
+
     :param doc_dir: the directory of the linking document.
     :param path_part: the destination's path part, fragment stripped.
     :param root: the repository root.
@@ -668,12 +678,20 @@ def _resolve_target(doc_dir: Path, path_part: str, root: Path) -> Path | None:
     """
     if not path_part:
         return None
-    candidate = (doc_dir / path_part).resolve()
-    if candidate.exists():
-        return candidate
-    candidate = (root / path_part).resolve()
-    if candidate.exists():
-        return candidate
+    if path_part.startswith("/"):
+        # The lock's rule: a leading "/" is repository-root absolute, so
+        # join it to the root instead of letting pathlib replace the base
+        # with the raw filesystem path (an absolute join would resolve
+        # against the machine — "/docs/x.md" would name the machine's own
+        # "/docs", never the repository's, and the lock blesses it as the
+        # repository's).
+        candidates = [root / path_part.lstrip("/")]
+    else:
+        candidates = [doc_dir / path_part, root / path_part]
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved.exists():
+            return resolved
     return None
 
 

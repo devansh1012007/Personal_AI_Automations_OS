@@ -286,18 +286,21 @@ def test_a_missing_target_is_a_defect(tmp_path: Path) -> None:
     assert "no-such-target" in linker.defects[0]
 
 
-def test_an_absolute_or_root_escaping_destination_is_a_named_broken_link(
-    tmp_path: Path,
-) -> None:
+def test_a_root_escaping_destination_is_a_named_broken_link(tmp_path: Path) -> None:
     """A destination that resolves outside the repository is broken, named.
 
-    An absolute destination, or one with enough ``..`` to climb out of the
-    repository root, can resolve to a file that really exists — but it is
-    not in the tree the site renders: there is no site page for it and no
-    GitHub URL to send the reader to. The render says so with the same
-    token-shaped diagnostic every other broken link gets — it does not
-    crash on the subpath computation — and the destination is left
-    exactly as written.
+    A relative destination with enough ``..`` to climb out of the repository
+    root can resolve to a file that really exists — but it is not in the
+    tree the site renders: there is no site page for it and no GitHub URL
+    to send the reader to. The render says so with the same token-shaped
+    diagnostic every other broken link gets — it does not crash on the
+    subpath computation — and the destination is left exactly as written.
+    A raw-filesystem-absolute destination, on the other hand, is resolved
+    the way the markdown-link lock resolves it — a leading ``/`` is
+    repository-root absolute, never the machine's own filesystem — so
+    ``/tmp/.../outside.md`` names ``<root>/tmp/.../outside.md``, which does
+    not exist here and is reported as the plain missing-target defect,
+    still without crashing.
     """
     root = _tree(tmp_path)
     outside = tmp_path / "outside.md"
@@ -307,13 +310,46 @@ def test_an_absolute_or_root_escaping_destination_is_a_named_broken_link(
         f"See [the escape](../../outside.md) and [the absolute]({absolute}).",
         root=root,
     )
-    assert len(linker.defects) == 2
-    for destination in ("../../outside.md", absolute):
-        assert f"docs/note.md:1 {destination} — out-of-tree" in linker.defects
+    # The ``..`` chain really resolves (to the file beside the repo):
+    # out-of-tree, named, left as written.
+    assert "docs/note.md:1 ../../outside.md — out-of-tree" in linker.defects
+    # The absolute path is read as root-absolute (the lock's rule): it
+    # names a path under the repo root that does not exist — a defect
+    # too, named, and never a crash on the machine's own filesystem.
+    assert f"docs/note.md:1 {absolute} — no-such-target" in linker.defects
     assert linker.link_skips == []
     # Nothing to retarget them to: both destinations render as written.
     assert '<a href="../../outside.md">' in html
     assert f'<a href="{absolute}">' in html
+
+
+def test_a_root_absolute_destination_resolves_like_the_lock(tmp_path: Path) -> None:
+    """A leading ``/`` names the repository root, as the lock reads it.
+
+    ``/docs/sibling.md`` must land on the repository's ``docs/sibling.md``
+    — the page the lock blesses and the site renders — not on the render
+    machine's own ``/docs``, which is what a raw filesystem join would
+    reach and why a lock-clean link used to die as a false
+    ``no-such-target`` on the gate.
+    """
+    root = _tree(tmp_path)
+    corpus = frozenset({"docs/note.md", "docs/sibling.md"})
+    linker, html = _link(
+        "See [the sibling](/docs/sibling.md), [the code](/src/paa/thing.py)"
+        " and [the ghost](/docs/missing.md).",
+        root=root,
+        corpus=corpus,
+    )
+    # The root-absolute corpus page links inside the site, like its
+    # relative spelling does; the root-absolute non-corpus file goes to
+    # GitHub; the root-absolute missing file is the named defect.
+    assert linker.defects == ["docs/note.md:1 /docs/missing.md — no-such-target"]
+    assert linker.link_skips == []
+    assert '<a href="sibling.html">' in html
+    assert (
+        '<a href="https://example.org/owner/repo/blob/main/src/paa/thing.py">'
+        in html
+    )
 
 
 def test_an_index_only_adr_row_is_left_as_written(tmp_path: Path) -> None:
