@@ -356,6 +356,18 @@ class _TouchFailsBroker:
         raise AssertionError("a denied call must never resolve a secret")
 
 
+class _RecordingBroker:
+    """A broker that remembers which names ``_invocation_env`` consulted."""
+
+    def __init__(self, values: Mapping[str, SecretValue]) -> None:
+        self._values = values
+        self.consulted: list[str] = []
+
+    def get_secret(self, name: str) -> SecretValue:
+        self.consulted.append(name)
+        return self._values[name]
+
+
 # ---------------------------------------------------------------------------
 # the transport, now over a sandbox session
 # ---------------------------------------------------------------------------
@@ -734,6 +746,30 @@ class TestSecretDelivery:
         adapter = McpServerAdapter(("python", "fake_mcp_server.py"))
         with pytest.raises(SkillContractError, match="secret broker"):
             await adapter.invoke(contract, {}, sandbox=SubprocessSandbox(), timeout=10.0)
+
+    def test_invocation_env_is_empty_even_when_secrets_resolve(self) -> None:
+        """White-box pin on the value-never-leaks invariant.
+
+        The black-box sibling above scans the live child's environ; this one
+        pins the source directly: ``_invocation_env`` consults the broker for
+        every allowlisted name — the permission gate, the audit record and
+        the fail-loud unknown-name refusal all fire host-side — but the env
+        it returns, the only thing that ever reaches the ``SandboxSpec``, is
+        empty: no value, revealed or not, no placeholder, no reference. The
+        server obtains credentials through the bound proxy at runtime, so a
+        regression that re-adds a ``reveal()`` (or ``${SECRET:name}``
+        expansion) here is caught without spawning a server.
+        """
+        broker = _RecordingBroker(
+            {"PAA_TEST_TOOL_TOKEN": SecretValue("PAA_TEST_TOOL_TOKEN", "tok-42")}
+        )
+        adapter = McpServerAdapter(("python", "fake_mcp_server.py"))
+        contract = _echo_contract(env_allowlist=["PAA_TEST_TOOL_TOKEN"])
+
+        env = adapter._invocation_env(contract, broker)
+
+        assert env == {}
+        assert broker.consulted == ["PAA_TEST_TOOL_TOKEN"]
 
     async def test_a_denied_call_never_resolves_a_secret(
         self, server_script: Path, ledger: LedgerStore

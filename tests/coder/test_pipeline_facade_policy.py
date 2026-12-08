@@ -155,6 +155,38 @@ class TestDefaultGate:
             assert decision.outcome is PermissionOutcome.ASK, name
 
 
+class TestClampEdges:
+    """The clamp restores the floor without reaching beyond PLAN mode."""
+
+    def test_clamp_restores_a_wiped_mutating_floor(self) -> None:
+        """A host policy whose mutating set was emptied (a caller that built
+        ``ToolPermissionPolicy(mutating_tools=())``) still gets the runtime
+        floor restored: the facade cannot mint a gate weaker than the
+        primary path's, whatever the host handed it."""
+        class Wiped(ToolPermissionPolicy):
+            def __init__(self) -> None:
+                super().__init__(mode=PermissionMode.PLAN, mutating_tools=())
+
+        gate = Wiped()
+        CoderLoopFacade(
+            model=_ScriptedModel([]), tools={}, session=Session(), permissions=gate
+        )
+        for name in MUTATING_RUNTIME_TOOLS:
+            assert gate.evaluate(name, {}).outcome is PermissionOutcome.DENY, name
+
+    async def test_clamp_is_inert_outside_plan_mode(self) -> None:
+        """Only PLAN consults the mutating set: outside it the clamp must
+        not turn the runtime triple into denies — ASK keeps asking, and no
+        read changes outcome. The clamp widens classification, not refusal."""
+        gate = ToolPermissionPolicy(mode=PermissionMode.ASK)
+        CoderLoopFacade(
+            model=_ScriptedModel([]), tools={}, session=Session(), permissions=gate
+        )
+        for name in MUTATING_RUNTIME_TOOLS:
+            assert gate.evaluate(name, {}).outcome is PermissionOutcome.ASK, name
+        assert gate.evaluate("task_status", {}).outcome is PermissionOutcome.ASK
+
+
 class TestSharedGateObject:
     """The gate is shared and clamped in place, not re-minted or re-checked."""
 

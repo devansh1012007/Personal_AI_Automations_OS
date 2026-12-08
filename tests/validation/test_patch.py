@@ -351,6 +351,33 @@ def test_a_removed_and_added_pair_that_spells_a_header_is_still_body(
     assert plan.entries[0].new_content == b"keep\n++ new banner\ntail\n"
 
 
+def test_removed_and_added_lines_spelling_exact_header_paths_are_body(
+    tmp_path: Path,
+) -> None:
+    """Body lines spelling the exact ``--- a/x`` / ``+++ b/x`` header bytes.
+
+    A removed line holding ``-- a/x`` and an added line holding ``++ b/x``
+    produce, byte for byte, the shape of a file-header pair inside the hunk.
+    Only the hunk's declared counts disambiguate them, so the pair must be
+    consumed as body and the patch applied, not torn apart at line 5.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "x").write_bytes(b"one\n-- a/x\ntwo\n")
+
+    body = "@@ -1,3 +1,3 @@\n one\n--- a/x\n+++ b/x\n two\n"
+    parsed = UnifiedDiffValidator().parse(_diff("x", "x", body))
+    assert len(parsed) == 1
+    assert parsed[0].hunks[0].source_lines == ["one", "-- a/x", "two"]
+    assert parsed[0].hunks[0].target_lines == ["one", "++ b/x", "two"]
+
+    plan = UnifiedDiffValidator().dry_run(_diff("x", "x", body), workspace)
+
+    assert not plan.rejected
+    assert plan.ok
+    assert plan.entries[0].new_content == b"one\n++ b/x\ntwo\n"
+
+
 def test_a_real_header_after_a_completed_hunk_still_starts_a_new_file(
     tmp_path: Path,
 ) -> None:

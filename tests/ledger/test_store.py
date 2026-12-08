@@ -23,6 +23,7 @@ import asyncio
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from pydantic import BaseModel
@@ -32,6 +33,7 @@ from paa.core.types import ComplexityModality, EventType, new_correlation_id, ne
 from paa.ledger.events import GENESIS_HASH, LedgerEvent, compute_idempotency_key
 from paa.ledger.store import LedgerStore
 from paa.storage.relational.connection import Result
+from paa.storage.relational.database import Database
 from paa.storage.relational.errors import UniqueViolation
 
 
@@ -306,6 +308,67 @@ class TestCanonicalPayloadRoundTrip:
 
         assert resealed.event_hash == sealed.event_hash
         assert resealed.payload == sealed.payload
+
+    async def test_exotic_payload_verifies_after_close_and_reopen(self, tmp_path: Path) -> None:
+        """The full restart cycle: append, close the database, reopen it, verify.
+
+        Reading a row back through the database that is still open cannot by
+        itself prove the *persisted* bytes agree with the digest; closing and
+        reopening forces every check to run against exactly what landed in the
+        payload column — the case the finding described (the storage writer's
+        ``default=str`` mangling datetime/set/model shapes). A payload mixing
+        every one of those shapes must survive the restart with its digest
+        intact, the chain link unbroken, and verification clean.
+        """
+        cid = new_correlation_id()
+        db_path = tmp_path / "reopen.db"
+        trace = [uuid.uuid4(), uuid.uuid4()]
+        payload = {
+            "finished_at": datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=UTC),
+            "tags": {"beta", "alpha"},
+            "cursor": _Point(x=1, y=2),
+            "trace": trace,
+        }
+        canonical = {
+            "finished_at": "2026-01-02T03:04:05.123456+00:00",
+            "tags": ["alpha", "beta"],
+            "cursor": {"x": 1, "y": 2},
+            "trace": [str(u) for u in trace],
+        }
+
+        async with Database(db_path) as db:
+            store = LedgerStore(db)
+            sealed_first = await _append(store, cid, EventType.TASK_REQUESTED, payload=payload)
+            sealed_second = await _append(
+                store,
+                cid,
+                EventType.PIPELINE_CALL_COMPLETED,
+                payload={
+                    "due": datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC),
+                    "seen": frozenset({"a", "b"}),
+                },
+            )
+
+        async with Database(db_path) as db:
+            reopened = LedgerStore(db)
+            rows = await reopened.read_correlation(cid)
+            ok, problems = await reopened.verify_chain(cid)
+
+        assert len(rows) == 2
+        first, second = rows
+        assert first.payload == canonical
+        assert second.payload == {
+            "due": "2026-02-03T04:05:06+00:00",
+            "seen": ["a", "b"],
+        }
+        assert first.verify_digest()
+        assert second.verify_digest()
+        assert second.prev_hash == first.event_hash
+        assert ok, problems
+        # The sealed copies handed back at append time are exactly what the
+        # reopened rows hold: one canonical form end to end.
+        assert sealed_first.payload == first.payload
+        assert sealed_second.payload == second.payload
 
 
 class TestAnEventThatWasNeverSealed:

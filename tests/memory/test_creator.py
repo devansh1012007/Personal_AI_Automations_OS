@@ -278,6 +278,39 @@ class TestStrandedClaimRecovery:
         assert await MemoryCreator(db).requeue_stranded() == 1
         assert await self._status(db, "sig-lost-stamp") == "unprocessed"
 
+    async def test_batch_error_path_finalizes_the_claim_not_strands_it(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A live failure — an unexpected exception mid-batch — must still
+        finalize the claim. The batch's catch-all quarantines the failed
+        signal out of ``processing``; stranding must only ever be the
+        *crash* artifact (recovered by the lease sweep), never something
+        the batch's own failure handling produces.
+        """
+        signal_id = str(uuid.uuid4())
+        await self._insert_unprocessed(db, signal_id)
+
+        creator = MemoryCreator(db)
+
+        class _ExplodingExtractor:
+            async def extract(self, envelope: SignalEnvelope) -> list[Any]:
+                raise RuntimeError("extraction blew up mid-batch")
+
+        monkeypatch.setattr(creator, "_extractor", _ExplodingExtractor())
+
+        report = await creator.run_batch(limit=10)
+
+        assert report.errors == 1
+        # Finalized: the failed claim left ``processing`` (quarantined with
+        # its raw payload archived), and it is not re-claimable either.
+        assert await self._status(db, signal_id) == "malformed"
+        assert (
+            await db.fetch_value(
+                "SELECT COUNT(*) FROM cold_lake_signals "
+                "WHERE sync_status IN ('unprocessed', 'processing')"
+            )
+            == 0
+        )
 
 
 class _RecordingSink:

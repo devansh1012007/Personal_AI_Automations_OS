@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from paa.core.types import EventType, new_correlation_id, new_session_id
-from paa.ledger.events import LedgerEvent, is_blobbed_payload
+from paa.ledger.events import LedgerEvent, is_blobbed_payload, maybe_blob_payload
 from paa.ledger.recovery import (
     RecoveryEngine,
     RecoveryOutcome,
@@ -554,6 +554,56 @@ class TestResumeCheckpointsTheWorkspace:
             == 0
         )
 
+    async def test_the_baseline_after_a_rollback_is_the_restored_tree(
+        self,
+        ledger: LedgerStore,
+        db: Database,
+        workspace: Path,
+        snapshotter: FakeSnapshotter,
+        requeuer: RecordingRequeuer,
+    ) -> None:
+        """Checkpoint-after-reconcile ordering, pinned end to end.
+
+        ``_checkpoint_for_resume`` must run *after*
+        ``_reconcile_workspace``: a mark taken first would overwrite the
+        baseline with the drifted tree it is about to fix, and every
+        later sweep would then call the drifted state "clean". The
+        sequence here is the full lifecycle — resume (first baseline),
+        drift and rollback, resume again — and the third sweep must see
+        the *restored* tree as clean, with the latest mark's manifest
+        hash equal to the restored tree's actual hash. If the ordering
+        ever flips, the third sweep either reports phantom drift (mark
+        taken pre-restore) or, worse, blesses the drifted tree.
+        """
+        original = (workspace / "src" / "auth.py").read_bytes()
+        snapshotter.remember_tree(workspace)
+        cid, _ = await start_task(ledger, workspace=workspace)
+        await ledger.append(
+            LedgerEvent.create(cid, EventType.EXECUTION_STARTED, payload={"step_index": 0})
+        )
+        eng = engine(ledger, db, snapshotter, requeuer)
+
+        first = await eng.boot_sweep()
+        assert first.count(RecoveryOutcome.RESUMED) == 1
+
+        # A crash left half-applied edits; the sweep rolls the tree back.
+        (workspace / "src" / "auth.py").write_bytes(b"def login(:\n  # truncated")
+        (workspace / "src" / ".tmp_partial").write_bytes(b"garbage")
+        second = await eng.boot_sweep()
+        assert second.count(RecoveryOutcome.ROLLED_BACK) == 1
+
+        # The next boot: the restored tree is the new baseline, not drift.
+        third = await eng.boot_sweep()
+        recovery = third.recoveries[0]
+        assert recovery.outcome is RecoveryOutcome.RESUMED
+        assert recovery.drifted_paths == []
+        assert recovery.restored_paths == []
+        assert (workspace / "src" / "auth.py").read_bytes() == original
+        assert not (workspace / "src" / ".tmp_partial").exists()
+
+        mark = await eng._latest_mark(cid)
+        assert mark["manifest_hash"] == snapshotter.manifest_hash(snapshotter.manifest(workspace))
+
 
 class TestHardCrashSimulation:
     """Kill the process, reopen the database, prove nothing was lost."""
@@ -738,6 +788,31 @@ class _MemoryBlobStore:
         return self._blobs[digest]
 
 
+class _TamperingBlobStore(_MemoryBlobStore):
+    """A store that serves bytes other than what each descriptor pins.
+
+    Seeded from a real store, then ``get`` hands back same-length,
+    different-content bytes: the size check passes, the sha256 check in
+    :func:`paa.ledger.events.read_blob_bytes` fails — the exact in-the-wild
+    shape of a corrupted cold-lake object. The attempt counter is what the
+    threading test asserts on: it is the only observable proof the engine
+    actually handed *its* store to the scan rather than running store-less.
+    """
+
+    def __init__(self, source: _MemoryBlobStore) -> None:
+        super().__init__()
+        self._blobs.update(source._blobs)
+        self.get_attempts = 0
+
+    def get(self, digest: str) -> bytes:
+        self.get_attempts += 1
+        data = self._blobs[digest]
+        # Same length, different first byte: every JSON payload starts
+        # with "{" (canonical_json sorts and emits an object here), so
+        # swapping it for "y" passes the size check and fails the digest.
+        return b"y" + data[1:]
+
+
 async def _run_with_blobbed_outcome(ledger: LedgerStore) -> tuple[uuid.UUID, _MemoryBlobStore]:
     """One journalled run whose only call completed with an oversized result.
 
@@ -804,3 +879,102 @@ class TestBlobbedCallRowsAreVisibleToTheSweep:
         events = await ledger.read_correlation(run_id)
         assert not any(e.event_type is EventType.PIPELINE_CALL_FAILED for e in events)
         assert find_interrupted_pipeline_calls(events) == []
+
+    async def test_blobbed_failed_outcome_also_resolves_its_proposal(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """A blobbed outcome of *either* kind resolves its proposal.
+
+        COMPLETED is the shape the audit caught (an oversized result_json).
+        The journal bounds a FAILED reason today, so a stub-shaped FAILED
+        row is defensive — but the scan's contract is per-kind, not
+        per-shape, and any future unbounded outcome field must not
+        resurrect the defect in the mirror direction: an outcome the scan
+        cannot see is a proposal it re-closes.
+        """
+        blobs = _MemoryBlobStore()
+        run_id = new_correlation_id()
+        journal = CallJournal(ledger, run_id, blob_store=blobs)
+        await journal.run_started("demo", "1.0.0")
+        await journal.call_proposed(7, "tool.render", {"a": 1})
+
+        oversized_failed = {
+            "v": 1,
+            "run_id": str(run_id),
+            "seq": 7,
+            "method": "tool.render",
+            "reason": "e" * 9_000,
+        }
+        stub = maybe_blob_payload(oversized_failed, blobs)
+        assert is_blobbed_payload(stub)  # the defect's precondition
+        failed = LedgerEvent.create(
+            run_id,
+            EventType.PIPELINE_CALL_FAILED,
+            attempt=0,
+            discriminator="call:7:FAILED",
+            payload=stub,
+        )
+        events = [*await ledger.read_correlation(run_id), failed]
+
+        # Without a store: the seq falls back to the sealed discriminator.
+        assert find_interrupted_pipeline_calls(events) == []
+        # With the store wired: the payload resolves, same answer.
+        assert find_interrupted_pipeline_calls(events, blob_store=blobs) == []
+        # A store that cannot serve the blob degrades, never raises.
+        assert find_interrupted_pipeline_calls(events, blob_store=_MemoryBlobStore()) == []
+
+    async def test_a_blobbed_completed_does_not_hide_a_genuinely_open_call(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """The fallback resolves identities, it does not blanket-resolve.
+
+        One run, two proposals: seq 1 never gets an outcome, seq 2
+        completes with an oversized result. The sweep must close exactly
+        seq 1 — a discriminator fallback that resolved every proposal
+        (or skipped every stub) would either strand the open call or
+        close a finished one.
+        """
+        blobs = _MemoryBlobStore()
+        run_id = new_correlation_id()
+        journal = CallJournal(ledger, run_id, blob_store=blobs)
+        await journal.run_started("demo", "1.0.0")
+        await journal.call_proposed(1, "tool.render", {"a": 1})
+        await journal.call_proposed(2, "tool.render", {"a": 2})
+        await journal.call_completed(2, "tool.render", {"report": "x" * 9_000})
+
+        report = await engine(ledger, db).boot_sweep()
+
+        assert report.count(RecoveryOutcome.SKIPPED_PIPELINE_LINEAGE) == 1
+        failed = [
+            e
+            for e in await ledger.read_correlation(run_id)
+            if e.event_type is EventType.PIPELINE_CALL_FAILED
+        ]
+        assert len(failed) == 1
+        assert failed[0].payload["seq"] == 1
+        assert failed[0].discriminator == "call:1:FAILED"
+
+    async def test_sweep_threads_its_blob_store_into_the_scan(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """The engine's ``blob_store`` reaches the scan through the sweep.
+
+        ``RecoveryEngine(blob_store=...)`` is the production fidelity
+        plumbing (with it the scan reads the payload itself; without it
+        it still reads the discriminator). The constructor argument had
+        no coverage: a regression that stopped ``recover_correlation``
+        from passing ``self._blob_store`` down would have been invisible.
+        The tampered store fails resolution by design — the attempt
+        counter proves the store was actually consulted, and the sweep
+        still writes no false FAILED because the discriminator catches
+        what resolution misses.
+        """
+        run_id, blobs = await _run_with_blobbed_outcome(ledger)
+        tampered = _TamperingBlobStore(blobs)
+
+        report = await engine(ledger, db, blob_store=tampered).boot_sweep()
+
+        assert report.count(RecoveryOutcome.SKIPPED_PIPELINE_LINEAGE) == 1
+        events = await ledger.read_correlation(run_id)
+        assert not any(e.event_type is EventType.PIPELINE_CALL_FAILED for e in events)
+        assert tampered.get_attempts >= 1  # resolution really was attempted

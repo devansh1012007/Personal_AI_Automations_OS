@@ -490,6 +490,62 @@ class TestTheFramingLoop:
         assert kinds[-1] == "proxy_closed"  # EOF ended it, not a crash
         assert proxy._record.events()[-1]["data"]["reason"] == "eof"
 
+    def test_the_frame_limit_holds_even_when_the_reader_is_wired_wider(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        """The proxy's frame limit is the proxy's, not asyncio's.
+
+        The oversized-frame answer must hold even when the reader behind
+        the guard is wired with a *larger* line limit (the CLI happens to
+        wire the 64 KiB default, but nothing forces that): the guard
+        refuses any line over :data:`PROXY_FRAME_LIMIT` itself, answers
+        ``FRAME_TOO_LARGE``, and the next frame is served normally.
+        """
+        run_dir = _record(
+            tmp_path,
+            policy={"mode": "ask", "allow": ["bash(echo *)"], "deny": [], "ask": []},
+        )
+        proxy = _make_proxy(run_dir, sandbox)
+        oversized = json.dumps(
+            {"jsonrpc": "2.0", "id": 9, "method": "ping",
+             "params": {"pad": "x" * (100 * 1024)}}
+        )
+        init = json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2024-11-05"}}
+        )
+        ping = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+
+        async def scenario() -> list[dict]:
+            # A 1 MiB line limit: the oversized line comes back WHOLE
+            # from the reader — no limit overrun — so only the guard's
+            # own size check can catch it.
+            reader = asyncio.StreamReader(limit=1024 * 1024)
+            sink = _capture_sink()
+            server = asyncio.create_task(proxy.serve(reader, sink))
+            reader.feed_data((oversized + "\n").encode("utf-8"))
+            await asyncio.sleep(0.01)
+            reader.feed_data((init + "\n").encode("utf-8"))
+            reader.feed_data((ping + "\n").encode("utf-8"))
+            reader.feed_eof()
+            await asyncio.wait_for(server, timeout=10)
+            return sink.frames
+
+        frames = asyncio.run(scenario())
+        # Exactly three replies: the refused oversized frame, then the
+        # handshake and the ping, served normally after it.
+        assert len(frames) == 3
+        assert frames[0]["id"] is None
+        assert frames[0]["error"]["code"] == FRAME_TOO_LARGE
+        assert not any(f.get("id") == 9 for f in frames)
+        assert frames[1]["result"]["protocolVersion"] == "2024-11-05"
+        assert frames[2]["id"] == 2
+        assert frames[2]["result"] == {}
+        # EOF ended the session, not a crash.
+        kinds = [e["kind"] for e in proxy._record.events()]
+        assert kinds[-1] == "proxy_closed"
+        assert proxy._record.events()[-1]["data"]["reason"] == "eof"
+
 
 # -- tiny stream doubles ------------------------------------------------------
 
