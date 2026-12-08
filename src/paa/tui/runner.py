@@ -4,8 +4,8 @@ What the runner owns:
 
 * the :class:`Runtime` (built once at start, closed once at exit)
 * a :class:`rich.console.Console` (to stdout)
-* one command line at a time read from stdin via a worker thread so the asyncio
-  loop is never blocked on terminal input
+* one command line at a time read from stdin via a daemon worker thread so the
+  asyncio loop is never blocked on terminal input
 
 Every iteration:
 
@@ -30,7 +30,10 @@ they type a command.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import threading
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import structlog
@@ -132,7 +135,12 @@ async def _build_info(settings: Any, rt: Any) -> dict[str, Any]:
             log.warning(
                 "tui.sandbox_diagnostics_failed", error=sandbox_facts["diagnostic_error"]
             )
-    open_tasks = [str(cid) for cid in await rt.ledger.open_correlations()]
+    # WS-H11 (FX-19): the same head-vs-id contract as _gather_rows — the real
+    # LedgerStore returns CorrelationHead rows whose repr would leak into this
+    # list verbatim; hand the store's consumers the uuid string they expect.
+    open_tasks = [
+        str(_correlation_id_of(head)) for head in await rt.ledger.open_correlations()
+    ]
     # REV-W4 R-W4-003: the doctor mirror's three reflection keys. The CLI
     # doctor renders reflection_health(settings.home, enabled=...), and the
     # TUI renders the same helper's output through the shared formatter, so
@@ -403,7 +411,8 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
 
     ``stdin`` is either a callable returning one line (tests inject a reader;
     production uses :func:`input`) or ``None`` to read from the real terminal.
-    The blocking read runs on a worker thread so the asyncio loop is not held.
+    The blocking read runs on a dedicated daemon thread so the asyncio loop is
+    not held.
 
     This function never times out — a read, once started, stays in flight
     until it yields a line or EOF. Distinguishing the two is the caller's
@@ -413,8 +422,7 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
     blocked one.
     """
     if callable(stdin):
-        return await asyncio.to_thread(stdin)
-    loop = asyncio.get_running_loop()
+        return await _read_on_daemon_thread(stdin)
 
     def _real_read() -> str | None:
         try:
@@ -422,7 +430,36 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
         except EOFError:
             return None
 
-    return await loop.run_in_executor(None, _real_read)
+    return await _read_on_daemon_thread(_real_read)
+
+
+def _read_on_daemon_thread(fn: Callable[[], str | None]) -> asyncio.Future[str | None]:
+    """Run one blocking read on its own daemon thread; await it as a future.
+
+    Deliberately not ``asyncio.to_thread`` / ``run_in_executor``: the default
+    executor's workers are non-daemon and are joined twice at teardown — by
+    ``loop.shutdown_default_executor()`` inside ``asyncio.run`` and again by
+    ``concurrent.futures``' interpreter-exit hook — so a read still blocked in
+    ``input()`` when the dashboard quits would hang process exit forever.
+    A daemon thread is never joined: when :func:`run_tui` tears the read task
+    down (``read_task.cancel()`` in its finally), a read that has not started
+    yet never starts (the ``set_running_or_notify_cancel`` gate below), and
+    one already blocked in ``input()`` dies with the process instead of
+    pinning it.
+    """
+    loop = asyncio.get_running_loop()
+    fut: concurrent.futures.Future[str | None] = concurrent.futures.Future()
+
+    def _worker() -> None:
+        if not fut.set_running_or_notify_cancel():
+            return  # cancelled before the read started: run nothing
+        try:
+            fut.set_result(fn())
+        except Exception as exc:  # propagated to the awaiting caller
+            fut.set_exception(exc)
+
+    threading.Thread(target=_worker, name="paa-tui-stdin-read", daemon=True).start()
+    return asyncio.wrap_future(fut, loop=loop)
 
 
 async def _execute(

@@ -128,3 +128,88 @@ async def test_read_line_maps_real_stdin_eof_to_none(
 
     monkeypatch.setattr("builtins.input", _eof)
     assert await runner._read_line(None, "dim") is None
+
+
+async def _wait_until(predicate, budget: float = 5.0) -> None:
+    """Bounded poll for a condition set from another thread."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget
+    while not predicate():
+        if loop.time() > deadline:
+            raise AssertionError("condition not met in time")
+        await asyncio.sleep(0.01)
+
+
+async def test_a_blocked_read_runs_on_a_daemon_thread() -> None:
+    """The blocking read never runs on a joined-at-exit executor thread.
+
+    The read used to be dispatched to the default executor, whose workers are
+    non-daemon and are joined at interpreter shutdown — so a read still
+    blocked in ``input()`` pinned process exit forever after the dashboard
+    quit. The reader must therefore be a daemon thread: it can never be
+    joined against a dead loop.
+    """
+    entered = threading.Event()
+    release = threading.Event()
+    seen: dict[str, threading.Thread] = {}
+
+    def blocked_reader() -> str | None:
+        seen["thread"] = threading.current_thread()
+        entered.set()
+        release.wait(timeout=10.0)
+        return None
+
+    read_task = asyncio.create_task(runner._read_line(blocked_reader, "dim"))
+    try:
+        await _wait_until(entered.is_set)
+        assert seen["thread"].daemon is True
+        # Cancelling the read (what run_tui's finally does) completes the
+        # await promptly — the blocked thread stays behind unjoined, so it
+        # must be a daemon or process exit would hang on it.
+        read_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(read_task, timeout=5.0)
+    finally:
+        release.set()
+    seen["thread"].join(timeout=5.0)
+    assert not seen["thread"].is_alive()
+
+
+async def test_run_tui_tears_down_while_a_read_is_still_blocked(
+    paa_home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tearing the dashboard down with a read in flight must never hang.
+
+    The outer cancel stands in for any shutdown (upstream KeyboardInterrupt
+    handling, loop teardown) that fires while the operator is being thought
+    at by ``input()``: run_tui's finally cancels the read task and closes the
+    runtime, and the loop must come back — leaving the still-blocked reader
+    as a daemon thread that dies with the process.
+    """
+    monkeypatch.setattr(runner, "REFRESH_SECONDS", 0.05)
+    entered = threading.Event()
+    release = threading.Event()
+    seen: dict[str, threading.Thread] = {}
+
+    def blocked_reader() -> str | None:
+        seen["thread"] = threading.current_thread()
+        entered.set()
+        release.wait(timeout=10.0)
+        return None
+
+    renders: list[Any] = []
+    monkeypatch.setattr(runner, "render_dashboard", _counting_renders(renders))
+
+    tui_task = asyncio.create_task(run_tui(stdin=blocked_reader, rt=_FakeRuntime()))
+    try:
+        await _wait_until(lambda: bool(renders) and entered.is_set)
+        tui_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(tui_task, timeout=5.0)
+    finally:
+        release.set()
+    # The read was still in flight when the loop ended; it must never be a
+    # thread anyone joins at exit.
+    assert seen["thread"].daemon is True
+    seen["thread"].join(timeout=5.0)
+    assert not seen["thread"].is_alive()

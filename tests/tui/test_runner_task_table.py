@@ -19,7 +19,7 @@ from paa.ledger.events import LedgerEvent
 from paa.ledger.replay import TaskPhase
 from paa.ledger.store import LedgerStore
 from paa.storage.relational.database import Database
-from paa.tui.runner import _gather_rows
+from paa.tui.runner import _build_info, _gather_rows
 
 
 async def test_the_task_table_is_populated_from_a_real_ledger(
@@ -53,3 +53,40 @@ async def test_the_task_table_is_populated_from_a_real_ledger(
     assert [str(row.correlation_id) for row in rows] == [str(cid)]
     assert rows[0].phase == TaskPhase.CREATED
     assert rows[0].goal_preview == "ship the widget"
+
+
+async def test_open_tasks_info_lists_uuid_strings_from_a_real_ledger(
+    db: Database, ledger: LedgerStore, settings: object
+) -> None:
+    """``_build_info`` must translate heads to ids exactly like ``_gather_rows``.
+
+    The runtime-info dict feeds the dashboard's "open tasks" row and the
+    ``/health`` mirror, and both consume the entries as correlation-id
+    strings. ``str(CorrelationHead)`` is the head's repr
+    (``CorrelationHead(<uuid> v<n> <event>)``), not the id — a runner that
+    stringifies the head object verbatim publishes garbage ids there while
+    the count silently stays right, so this pins the entry shape.
+    """
+    cid = new_correlation_id()
+    await ledger.append(
+        LedgerEvent.create(cid, EventType.TASK_REQUESTED, payload={"request": {}})
+    )
+
+    # The real-shaped surface: open_correlations returns CorrelationHead rows.
+    heads = await ledger.open_correlations()
+    assert heads and heads[0].correlation_id == uuid.UUID(str(cid))
+
+    info = await _build_info(
+        settings,
+        SimpleNamespace(
+            ledger=ledger,
+            db=SimpleNamespace(),
+            sandbox=None,
+            vector_store=None,
+            graph_store=None,
+            queue=None,
+            model_router=None,
+        ),
+    )
+
+    assert info["open_tasks"] == [str(cid)]
