@@ -24,6 +24,18 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUN=/tmp/paa-test-env
 mkdir -p "$RUN"
 
+# One interpreter, resolved once: the ping check and the keeper must use
+# the same python. `redis_ping`'s raw-socket check used `$(command -v
+# python)` while the keeper had its own python-or-python3 fallback — on a
+# host that ships only python3, every ping failed, so `status` reported
+# "redis: down" and `up_redis` said FAILED while the server was up: a
+# false status, which is exactly what the finding is about.
+PYBIN="$(command -v python || command -v python3 || true)"
+if [ -z "$PYBIN" ]; then
+    echo "test-env: no python interpreter found (need python or python3)" >&2
+    exit 1
+fi
+
 # ---- Redis (redislite ships a real redis-server) --------------------
 # redislite tears the server it spawned down when the owning python exits
 # (its atexit shutdown), so the old shape here — a heredoc python that
@@ -40,7 +52,7 @@ redis_ping() {
     if command -v redis-cli >/dev/null 2>&1; then
         redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG
     else
-        "$(command -v python)" -c 'import socket
+        "$PYBIN" -c 'import socket
 s = socket.create_connection(("127.0.0.1", 6379), 1.0)
 s.sendall(b"*1\r\n$4\r\nPING\r\n")
 raise SystemExit(0 if b"+PONG" in s.recv(64) else 1)' 2>/dev/null
@@ -78,8 +90,24 @@ signal.signal(signal.SIGINT, _stop)
 print("keeper: pid=%d owning the redislite server" % os.getpid(), flush=True)
 signal.pause()
 PY
-    PYBIN="$(command -v python)"; [ -x "$PYBIN" ] || PYBIN="$(command -v python3)"
-    nohup "$PYBIN" "$RUN/redis-keeper.py" >"$RUN/redis.log" 2>&1 &
+    # Probe for one interpreter that can actually import redislite. The
+    # sandbox's default `python` is a venv without it while the project
+    # venv has it; a wrong interpreter made the old heredoc shape die
+    # silently in its log. Nothing importable: fail fast and honest here —
+    # no nohup, no 20x0.5s ping loop against a keeper that died on
+    # ImportError.
+    local cand keeper_bin=""
+    for cand in "$PYBIN" python python3; do
+        if "$cand" -c 'import redislite' >/dev/null 2>&1; then
+            keeper_bin="$cand"
+            break
+        fi
+    done
+    if [ -z "$keeper_bin" ]; then
+        echo "redis: no interpreter has redislite importable (pip install redislite)" >&2
+        return 1
+    fi
+    nohup "$keeper_bin" "$RUN/redis-keeper.py" >"$RUN/redis.log" 2>&1 &
     echo $! >"$RUN/redis.pid"
     for _ in $(seq 20); do
         redis_ping && break

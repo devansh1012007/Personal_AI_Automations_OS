@@ -443,7 +443,27 @@ class ACPServer:
         if self._closing:
             return  # the client hung up; writing to a dead pipe helps nobody
         session.prompt_replied = True
-        await self._send(response)
+        # The write runs as its own task, awaited through asyncio.shield: a
+        # cancel delivered while the frame is in flight must not eat the
+        # reply. The real ``_StdoutSink`` buffers in ``write()`` and flushes
+        # only in ``drain()``, and the final ``end_turn`` answer sits outside
+        # ``_run_prompt``'s try/except — a cancellation raised inside the
+        # drain killed the task with the reply buffered but unflushed, and
+        # the request was answered never. The cancellation is consumed here
+        # and re-raised only after the frame is written and drained: the
+        # turn still ends cancelled (``quiesce`` absorbs it), and the
+        # request is answered either way — the contract the first-step race
+        # fix already upholds, now true across the whole cancel x write
+        # race family.
+        send_task = asyncio.create_task(self._send(response))
+        try:
+            await asyncio.shield(send_task)
+        except asyncio.CancelledError:
+            # The shielded task owns the write and nobody cancels it: hold
+            # it to completion — the reply must land — then honour the
+            # cancellation.
+            await send_task
+            raise
 
     # -- shared helpers -----------------------------------------------------------
 

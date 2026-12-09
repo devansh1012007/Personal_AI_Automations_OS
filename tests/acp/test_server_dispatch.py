@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from paa.acp import protocol as wire
@@ -32,6 +34,80 @@ class _MemSink:
 
     async def drain(self) -> None:
         return None
+
+
+class _GatedSink:
+    """A frame sink shaped like the real ``_StdoutSink`` — ``write`` buffers,
+    ``drain`` flushes — with a gate across the flush: a committed reply can
+    be parked between its write and its bytes on the wire, which is the
+    exact window a racing cancel strikes."""
+
+    def __init__(self) -> None:
+        self.frames: list[dict[str, Any]] = []
+        self._buffer: list[bytes] = []
+        self.gate_open = asyncio.Event()
+        self.gate_open.set()
+        #: A drain is waiting on a closed gate right now — the stable state
+        #: a cancel under test is delivered against.
+        self.parked = False
+
+    def write(self, data: bytes) -> None:
+        self._buffer.append(data)  # the real sink buffers here too
+
+    async def drain(self) -> None:
+        if not self.gate_open.is_set():
+            self.parked = True
+            try:
+                await self.gate_open.wait()
+            finally:
+                self.parked = False
+        while self._buffer:
+            self.frames.append(json.loads(self._buffer.pop(0).decode("utf-8")))
+
+    def close_gate(self) -> None:
+        self.gate_open.clear()
+
+    def open_gate(self) -> None:
+        self.gate_open.set()
+
+
+class _Held:
+    """A chat model that announces when it began (``entered``), streams one
+    delta when ``stream_first`` is set, and only turns when ``release``d —
+    so a test can park a turn in a known state and deliver a cancel exactly
+    there."""
+
+    def __init__(self, *, stream_first: bool = False) -> None:
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self._stream_first = stream_first
+
+    async def reply(self, prompt: str, *, on_delta: Any) -> ChatReply:
+        self.entered.set()
+        if self._stream_first and on_delta is not None:
+            await on_delta("one streamed delta, on the wire while the gate is open")
+        await self.release.wait()
+        return ChatReply(text="done", tokens_used=1)
+
+
+async def _pump_until(
+    predicate: Callable[[], bool], *, timeout_seconds: float = 5.0
+) -> None:
+    """Spin the loop until ``predicate`` holds, within a time budget.
+
+    A pure ``sleep(0)`` spin cannot drive the turn pipeline — it crosses an
+    aiosqlite worker thread, whose completions re-enter the loop only as
+    scheduled callbacks — so the wait steps real time, and the budget turns
+    a wedged interleaving into a named failure instead of a hung suite. The
+    interleavings under test stay deterministic: every cancel below is
+    delivered while the predicate's state (a reply parked in the gated
+    drain) is stable.
+    """
+    deadline = time.monotonic() + timeout_seconds
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError("the waited-for state never arrived within 5s")
+        await asyncio.sleep(0.01)
 
 
 class TestHandshake:
@@ -106,6 +182,163 @@ class TestPromptCancellation:
 
         replies = [f for f in sink.frames if f.get("id") == 42 and "method" not in f]
         assert len(replies) == 1, f"the prompt request was never answered: {sink.frames}"
+        assert replies[0]["result"]["stopReason"] == wire.STOP_CANCELLED
+
+    async def test_two_cancels_before_the_first_step_answer_exactly_once(
+        self, acp
+    ) -> None:
+        """Two cancels fed back-to-back before the prompt task's first step
+        answer exactly once.
+
+        The first cancel owes the wire the acknowledgement (the task never
+        began, so its handler can never write it); the second must be
+        answered by silence, not by a second reply — the ``prompt_replied``
+        guard, pinned by feeding the cancel twice.
+        """
+        h = acp()
+        await h.initialize()
+        session_id = await h.new_session()
+
+        prompt = {
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": "hi"}],
+            },
+        }
+        cancel = {
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {"sessionId": session_id},
+        }
+        reader = asyncio.StreamReader()
+        reader.feed_data(wire.encode_frame(prompt))
+        reader.feed_data(wire.encode_frame(cancel))
+        reader.feed_data(wire.encode_frame(cancel))
+        reader.feed_eof()
+
+        sink = _MemSink()
+        await h.server.serve(reader, sink)
+
+        replies = [f for f in sink.frames if f.get("id") == 42 and "method" not in f]
+        assert len(replies) == 1, f"expected exactly one answer, got: {replies}"
+        assert replies[0]["result"]["stopReason"] == wire.STOP_CANCELLED
+
+    async def test_a_cancel_racing_the_final_answer_write_still_answers(
+        self, acp
+    ) -> None:
+        """A cancel delivered while the turn's ``end_turn`` answer is in
+        flight must not eat the reply.
+
+        The turn completes; its final answer is committed (``prompt_replied``
+        is set) and parked in the gated drain — written to the real sink's
+        buffer but not yet flushed to the wire, the exact window a racing
+        cancel strikes. A cancellation raised inside the drain used to kill
+        the turn task with the reply buffered but unflushed: the request was
+        answered never. The reply lands first; the cancellation is honoured
+        after.
+        """
+        model = _Held()
+        h = acp(model=model)
+        await h.initialize()
+        session_id = await h.new_session()
+
+        prompt = {
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": "hi"}],
+            },
+        }
+        cancel = {
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {"sessionId": session_id},
+        }
+        reader = asyncio.StreamReader()
+        reader.feed_data(wire.encode_frame(prompt))
+        sink = _GatedSink()
+        sink.close_gate()  # the final answer is the only frame; park it in the drain
+        serve_task = asyncio.create_task(h.server.serve(reader, sink))
+
+        await _pump_until(model.entered.is_set)
+        model.release.set()  # the turn completes; its answer parks in the drain
+        await _pump_until(lambda: sink.parked)
+
+        session = h.server._sessions[session_id]
+        assert session.prompt_task is not None
+        reader.feed_data(wire.encode_frame(cancel))  # delivered mid-write
+        await _pump_until(lambda: session.prompt_task.cancelling() >= 1)
+        sink.open_gate()  # the write completes; the cancellation is honoured after
+        await _pump_until(session.prompt_task.done)
+
+        reader.feed_eof()
+        await serve_task
+
+        replies = [f for f in sink.frames if f.get("id") == 42 and "method" not in f]
+        assert len(replies) == 1, f"expected exactly one answer, got: {replies}"
+        assert replies[0]["result"]["stopReason"] == wire.STOP_END_TURN
+
+    async def test_a_second_cancel_racing_the_ack_write_still_answers_once(
+        self, acp
+    ) -> None:
+        """The ack write itself is the race window.
+
+        The first cancel lands mid-stream: the turn's ``except
+        CancelledError`` owes the wire the ``cancelled`` acknowledgement.
+        That ack parks in the gated drain; a second cancel delivered inside
+        that write used to destroy the answer the first cancel was owed.
+        Exactly one ``cancelled`` answer still reaches the wire.
+        """
+        model = _Held(stream_first=True)
+        h = acp(model=model)
+        await h.initialize()
+        session_id = await h.new_session()
+
+        prompt = {
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": "hi"}],
+            },
+        }
+        cancel = {
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {"sessionId": session_id},
+        }
+        reader = asyncio.StreamReader()
+        reader.feed_data(wire.encode_frame(prompt))
+        sink = _GatedSink()  # the gate starts open: the streamed delta must land
+        serve_task = asyncio.create_task(h.server.serve(reader, sink))
+
+        await _pump_until(model.entered.is_set)
+        await _pump_until(
+            lambda: any(f.get("method") == wire.NOTIFY_SESSION_UPDATE for f in sink.frames)
+        )
+        sink.close_gate()  # park the ack the turn is about to owe
+
+        session = h.server._sessions[session_id]
+        assert session.prompt_task is not None
+        reader.feed_data(wire.encode_frame(cancel))  # the first cancel: mid-stream
+        await _pump_until(lambda: sink.parked)  # the ack, committed and parked
+
+        reader.feed_data(wire.encode_frame(cancel))  # the second cancel: inside the write
+        await _pump_until(lambda: session.prompt_task.cancelling() >= 2)
+        sink.open_gate()
+        await _pump_until(session.prompt_task.done)
+
+        reader.feed_eof()
+        await serve_task
+
+        replies = [f for f in sink.frames if f.get("id") == 42 and "method" not in f]
+        assert len(replies) == 1, f"expected exactly one answer, got: {replies}"
         assert replies[0]["result"]["stopReason"] == wire.STOP_CANCELLED
 
 
