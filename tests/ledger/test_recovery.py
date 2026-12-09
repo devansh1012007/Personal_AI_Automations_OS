@@ -29,6 +29,7 @@ from paa.ledger.replay import TaskPhase, TaskProjection, project
 from paa.ledger.store import LedgerStore
 from paa.pipelines.journal import CallJournal
 from paa.storage.relational.database import Database
+from paa.validation.workspace import WorkspaceSnapshotterAdapter
 from tests.conftest import FakeSnapshotter, RecordingRequeuer
 
 
@@ -1003,3 +1004,75 @@ class TestBlobbedCallRowsAreVisibleToTheSweep:
         # when its bytes failed verification — threaded, not dropped.
         assert tampered.get_attempts >= 1
         assert find_interrupted_pipeline_calls(events) == []
+
+
+class TestTheProductionSnapshotterReconcilesDrift:
+    """FX-12's remaining gap, closed: the real adapter wired into the sweep.
+
+    Every reconciliation test above uses the conftest double, because ledger
+    tests should not depend on the validation package — but the production
+    gap FX-12 named was precisely that *no* real snapshotter existed, so the
+    drift machinery was only ever proven against a stand-in. These tests run
+    the sweep against
+    :class:`~paa.validation.workspace.WorkspaceSnapshotterAdapter` end to
+    end: capture, content-addressed mirror, checkpoint, drift detection,
+    verified restore — the chain production now actually has.
+    """
+
+    @pytest.fixture
+    def snapshotter(self, tmp_path: Path) -> WorkspaceSnapshotterAdapter:
+        """The real adapter, over the backup root runtime.py derives.
+
+        ``<home>/state/workspace_restore_backups`` — the runtime state area,
+        never inside a workspace, so the restore's extraneous sweep can never
+        reach the backups it restores from.
+        """
+        return WorkspaceSnapshotterAdapter(
+            backup_root=tmp_path / "paa_home" / "state" / "workspace_restore_backups"
+        )
+
+    async def test_a_drifted_tree_is_rolled_back_and_the_next_sweep_is_clean(
+        self,
+        ledger: LedgerStore,
+        db: Database,
+        workspace: Path,
+        snapshotter: WorkspaceSnapshotterAdapter,
+        requeuer: RecordingRequeuer,
+    ) -> None:
+        """The FX-12 demonstration, now on the production snapshotter.
+
+        A crash left a half-written file and an orphaned temp file; the sweep
+        must detect both as drift, restore the checkpointed bytes exactly,
+        and leave behind (via ``_checkpoint_for_resume``) a baseline whose
+        next measurement is clean — the mark a resumed lineage leaves is the
+        restored tree, re-mirrored on demand because the clean restore
+        retired the previous mirror.
+        """
+        cid, _ = await start_task(ledger, workspace=workspace)
+        original_auth = (workspace / "src" / "auth.py").read_bytes()
+        original_readme = (workspace / "README.md").read_bytes()
+
+        eng = engine(ledger, db, snapshotter, requeuer)
+        await eng.checkpoint(cid, 4, workspace)
+        await ledger.append(
+            LedgerEvent.create(cid, EventType.EXECUTION_STARTED, payload={"step_index": 0})
+        )
+
+        # Simulate the crash: a partial write plus an orphaned temp file.
+        (workspace / "src" / "auth.py").write_bytes(b"def login(:\n  # truncated")
+        (workspace / "src" / ".tmp_partial").write_bytes(b"garbage")
+
+        first = await eng.boot_sweep()
+        recovery = first.recoveries[0]
+
+        assert recovery.outcome is RecoveryOutcome.ROLLED_BACK
+        assert "src/auth.py" in recovery.drifted_paths
+        assert "src/.tmp_partial" in recovery.drifted_paths
+        assert "src/auth.py" in recovery.restored_paths
+        assert (workspace / "src" / "auth.py").read_bytes() == original_auth
+        assert (workspace / "README.md").read_bytes() == original_readme
+        assert not (workspace / "src" / ".tmp_partial").exists()
+
+        second = await eng.boot_sweep()
+        assert second.recoveries[0].outcome is RecoveryOutcome.RESUMED
+        assert second.recoveries[0].drifted_paths == []

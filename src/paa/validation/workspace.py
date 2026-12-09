@@ -45,6 +45,7 @@ __all__ = [
     "ManifestDiff",
     "RestoreReport",
     "WorkspaceSnapshot",
+    "WorkspaceSnapshotterAdapter",
     "hash_file",
 ]
 
@@ -81,6 +82,10 @@ DEFAULT_EXCLUDES: frozenset[str] = frozenset(
 DEFAULT_EXCLUDE_SUFFIXES: frozenset[str] = frozenset({".pyc", ".pyo", ".pyd", ".so.tmp"})
 
 _CHUNK = 1024 * 1024
+
+#: Marker file ``WorkspaceSnapshot.backup`` drops into every backup directory,
+#: naming the manifest hash the mirrored tree was taken from.
+MANIFEST_HASH_MARKER = ".paa_manifest_hash"
 
 
 def hash_file(path: Path) -> str:
@@ -321,7 +326,7 @@ class WorkspaceSnapshot:
                 log.warning(
                     "validation.workspace.backup_failed", path=relative, error=str(exc)
                 )
-        (target / ".paa_manifest_hash").write_text(self.manifest_hash, encoding="utf-8")
+        (target / MANIFEST_HASH_MARKER).write_text(self.manifest_hash, encoding="utf-8")
         log.info(
             "validation.workspace.backed_up",
             files=len(self.entries),
@@ -401,3 +406,177 @@ class WorkspaceSnapshot:
             ok=report.ok,
         )
         return report
+
+
+class WorkspaceSnapshotterAdapter:
+    """The production :class:`~paa.ledger.recovery.WorkspaceSnapshotter`.
+
+    FX-12's finding was that recovery's drift detection was dead wiring in
+    production: ``RecoveryEngine`` was constructed without a snapshotter, no
+    class in ``src/`` implemented the protocol, and ``checkpoint()`` was
+    therefore never called outside tests — every boot sweep reported
+    ``RESUMED`` having compared the filesystem against nothing. This adapter
+    closes that gap by **delegating** to :class:`WorkspaceSnapshot`: the
+    manifest, its order-independent hash and the verified restore are all the
+    existing machinery above, re-presented through the three-method protocol.
+    No hashing logic is duplicated — a second implementation of "what is a
+    file's identity" is precisely the kind of divergence drift detection
+    cannot survive.
+
+    Backup convention
+    -----------------
+    ``checkpoint()`` hands the engine only a ``{path: hash}`` manifest; the
+    bytes a later ``restore()`` needs are captured here, at ``manifest()``
+    time, into a mirrored tree under ``backup_root``::
+
+        <backup_root>/<manifest_hash>/<relative path ...>
+
+    Content-addressing by manifest hash is the whole design:
+
+    * ``restore(root, manifest)`` derives the backup directory from the
+      manifest's own hash, so it can only ever read a mirror that matches the
+      manifest it is restoring — and ``WorkspaceSnapshot.restore`` still
+      re-verifies every file's hash against the manifest, so a corrupted or
+      truncated mirror is reported rather than silently restored.
+    * Multiple checkpoints (per lineage, per ``state_version``) coexist
+      without eviction logic, and identical manifests are identical trees, so
+      two workspaces that hash the same can safely share one mirror.
+    * ``backup_root`` lives in the runtime state area — ``runtime.py`` derives
+      it as ``<home>/state/workspace_restore_backups``, beside the SQLite
+      database and created by ``Settings.ensure_directories`` — and **never
+      inside a workspace**, because ``restore(remove_extraneous=True)`` deletes
+      anything under the target root the manifest does not list.
+
+    Retention: a **clean** restore (every file verified) removes the mirror —
+    its bytes are live in the workspace again. An unverified one keeps the
+    mirror on disk for forensics and says so loudly.
+
+    Degradation
+    -----------
+    ``manifest()`` propagates ``OSError`` rather than degrading to an empty
+    manifest: the manifest it returns becomes the *baseline of record*, and an
+    empty lie recorded as truth would later authorise
+    ``restore(remove_extraneous=True)`` to delete every file in the tree.
+    Callers contain the failure instead — ``runtime.py`` warns and continues
+    (a checkpoint must never fail a run), and the boot sweep already confines
+    a failed lineage to ``UNRECOVERABLE`` without aborting the sweep.
+    ``restore()``, by contrast, never raises and never destroys: with no
+    mirror for the manifest it restores nothing rather than letting
+    ``remove_extraneous`` delete files it could not put back; with a corrupt
+    mirror it returns the paths it *did* verify and restore, warns about the
+    rest, and leaves the tree drifted for the next sweep to retry.
+    """
+
+    def __init__(self, backup_root: Path | str) -> None:
+        self._backup_root = Path(backup_root).expanduser().resolve()
+
+    # -- the WorkspaceSnapshotter protocol ---------------------------------
+
+    def manifest(self, root: Path) -> dict[str, str]:
+        """Capture ``root`` and mirror it for a later restore.
+
+        The mirror is written only the first time a given tree state is seen
+        (the marker file the backup leaves behind is the cache key), so the
+        reconciliation read — ``_reconcile_workspace`` captures the live tree
+        purely to compare it — costs one walk and, when the state is new, one
+        copy that conveniently preserves the *drifted* bytes for forensics.
+        An unreadable file is not fatal — capture skips it — but it is a gap
+        in the integrity guarantee, so it is surfaced here rather than
+        silently shrinking the manifest.
+        """
+        snapshot = WorkspaceSnapshot.capture(root)
+        if snapshot.skipped:
+            log.warning(
+                "validation.workspace.manifest_partial",
+                root=str(root),
+                skipped=len(snapshot.skipped),
+                sample=list(snapshot.skipped)[:5],
+            )
+        self._ensure_backup(snapshot)
+        return dict(snapshot.entries)
+
+    def manifest_hash(self, manifest: dict[str, str]) -> str:
+        """Delegates to :meth:`WorkspaceSnapshot.hash_manifest` — sorted, so order-independent."""
+        return WorkspaceSnapshot.hash_manifest(manifest)
+
+    def restore(self, root: Path, manifest: dict[str, str]) -> list[str]:
+        """Force ``root`` back to ``manifest``; returns the paths changed.
+
+        "Changed" is both directions: files copied back from the mirror *and*
+        extraneous files deleted, which is what makes this a true restore
+        rather than an overlay. Only paths whose live bytes actually
+        disagreed with the manifest are reported — a restore that rewrote a
+        file with the bytes it already had changed nothing, and the rollback
+        audit row should not claim otherwise.
+        """
+        backup_dir = self._backup_dir_for(manifest)
+        if not backup_dir.is_dir():
+            # No mirror for this manifest — the one state a restore cannot
+            # survive honestly. Degrade instead of letting the extraneous
+            # sweep delete files it has no replacement for: the tree stays
+            # drifted, which the next sweep will re-detect and re-report.
+            log.warning(
+                "validation.workspace.restore_no_backup",
+                manifest_hash=self.manifest_hash(manifest)[:12],
+                backup_dir=str(backup_dir),
+            )
+            return []
+
+        # The before-state, so the report can distinguish "rewrote with new
+        # bytes" from "rewrote with the bytes it already had". A vanished
+        # root skips straight to the underlying restore, which re-creates it.
+        drifted: set[str] | None = None
+        if Path(root).exists():
+            live = WorkspaceSnapshot.capture(root).entries
+            drifted = {
+                path for path in set(live) | set(manifest) if live.get(path) != manifest.get(path)
+            }
+            if not drifted:
+                return []
+
+        try:
+            report = WorkspaceSnapshot.restore(manifest, backup_dir, root)
+        except OSError as exc:
+            log.warning("validation.workspace.restore_failed", error=str(exc))
+            return []
+
+        if drifted is None:
+            actually_changed = set(report.restored)
+        else:
+            actually_changed = set(report.restored) & drifted
+        changed = sorted(actually_changed | set(report.deleted))
+        if not report.ok:
+            log.warning(
+                "validation.workspace.restore_unverified",
+                missing=list(report.missing_from_backup)[:5],
+                mismatched=list(report.hash_mismatches)[:5],
+            )
+            return changed
+
+        # Every file came back byte-identical: the mirror's bytes are live in
+        # the workspace again, so the mirror itself is redundant now.
+        try:
+            shutil.rmtree(backup_dir)
+        except OSError as exc:
+            log.warning("validation.workspace.backup_cleanup_failed", error=str(exc))
+        return changed
+
+    # -- internals ---------------------------------------------------------
+
+    def _backup_dir_for(self, manifest: dict[str, str]) -> Path:
+        """The mirror directory that holds exactly this manifest's bytes."""
+        return self._backup_root / self.manifest_hash(manifest)
+
+    def _ensure_backup(self, snapshot: WorkspaceSnapshot) -> None:
+        """Mirror ``snapshot`` unless a mirror for its hash already exists."""
+        backup_dir = self._backup_root / snapshot.manifest_hash
+        try:
+            if (backup_dir / MANIFEST_HASH_MARKER).is_file():
+                return
+            snapshot.backup(backup_dir)
+        except OSError as exc:
+            log.warning(
+                "validation.workspace.backup_unavailable",
+                manifest_hash=snapshot.manifest_hash[:12],
+                error=str(exc),
+            )
