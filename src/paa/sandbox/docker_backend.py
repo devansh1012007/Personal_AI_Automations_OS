@@ -101,6 +101,19 @@ _CONTAINER_WORKSPACE = Path("/workspace")
 #: Windows host sees the same command search path as one launched from Linux.
 _CONTAINER_DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
 
+#: Bootstrap keys a Windows host can contribute that a Linux container must
+#: never see. ``SYSTEMROOT``/``WINDIR`` name Windows directories that do not
+#: exist in the container, ``PATHEXT`` drives Windows-only executable
+#: resolution, ``NUMBER_OF_PROCESSORS`` is a meaningless host fact that
+#: misleads anything inside the container that sizes parallelism from it, and
+#: ``TEMP``/``TMP`` duplicate the workspace-pointed ``TMPDIR``. ``PATH`` is
+#: deliberately *not* in this set — a Linux container needs one — so its
+#: Windows-shaped value is remapped (see ``_CONTAINER_DEFAULT_PATH``) instead
+#: of being stripped.
+_WINDOWS_ONLY_ENV_KEYS = frozenset(
+    {"SYSTEMROOT", "WINDIR", "PATHEXT", "NUMBER_OF_PROCESSORS", "TEMP", "TMP"}
+)
+
 #: The uid:gid a container runs as when nothing better is known.
 #:
 #: It matches every image this repository ships (all of them declare
@@ -900,7 +913,7 @@ class DockerSandbox(Sandbox):
         for key, value in sorted(
             build_child_env(spec, workspace=_CONTAINER_WORKSPACE).items()
         ):
-            if key in {"SYSTEMROOT", "WINDIR", "PATHEXT", "TEMP", "TMP"}:
+            if key in _WINDOWS_ONLY_ENV_KEYS:
                 continue  # Windows-only bootstrap keys are meaningless in Linux
             if key == "PATH" and _is_windows_path_value(value):
                 # The Windows bootstrap env's PATH names Windows directories
