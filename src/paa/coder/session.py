@@ -153,9 +153,21 @@ class Session:
 
         Only the in-memory window is affected; the on-disk transcript keeps
         every original turn, so compaction frees context without losing history.
+
+        The kept tail is recorded in the summary turn's ``metadata``
+        (``kept_turn_ids``) as well: the file's append order puts those
+        turns *before* the summary line, so a plain replay would restore
+        a window of just the summary and silently shrink the compacted
+        context. :meth:`resume` reads the ids and restores the tail
+        behind the summary, making the resumed state the state the
+        compacted session actually had.
         """
         tail = self._turns[-keep_last:] if keep_last else []
-        summary_turn = Turn(TurnRole.SUMMARY, summary)
+        summary_turn = Turn(
+            TurnRole.SUMMARY,
+            summary,
+            metadata={"kept_turn_ids": [t.turn_id for t in tail]},
+        )
         # Rebuild the in-memory list: summary then the preserved tail. The file
         # is untouched except for appending the summary as a new line.
         self._turns = [summary_turn, *tail]
@@ -210,16 +222,75 @@ class Session:
 
     @classmethod
     def resume(cls, session_id: str, transcript_dir: Path | str) -> Session:
-        """Rebuild a session by replaying its transcript file."""
+        """Rebuild a session by replaying its transcript file.
+
+        Replay is defensive, mirroring :func:`_last_turn_created_at`'s
+        posture: a crash can leave a torn final line (the write was
+        interrupted mid-JSON) or a line that is valid JSON but not a
+        full turn, and a line that does not parse is skipped rather than
+        raised — resuming after exactly the mid-write crash this exists
+        to survive must not die on the residue. Every other line replays
+        in append order, and a summary's recorded tail (see
+        :meth:`compact`) is restored behind it so the resumed window is
+        the window the session had.
+        """
         session = cls(session_id, transcript_dir=transcript_dir)
         if session._path and session._path.exists():
             with session._path.open(encoding="utf-8") as fh:
                 for line in fh:
                     line = line.strip()
-                    if line:
-                        session._turns.append(Turn.from_json(line))
+                    if not line:
+                        continue
+                    try:
+                        turn = Turn.from_json(line)
+                    except (ValueError, KeyError, TypeError) as exc:
+                        # A torn final line (ValueError from json.loads),
+                        # a JSON line without "role"/"content" (KeyError)
+                        # or a non-object line (TypeError). Skipped, not
+                        # raised: the turn before it is still a true
+                        # statement about the conversation.
+                        log.warning(
+                            "session.resume_skipped_line",
+                            session_id=session_id,
+                            error=str(exc),
+                        )
+                        continue
+                    session._turns.append(turn)
+            session._restore_compacted_tail()
             log.info("session.resumed", session_id=session_id, turns=len(session._turns))
         return session
+
+    def _restore_compacted_tail(self) -> None:
+        """Move the turns the last summary kept back behind the summary.
+
+        ``compact`` appends only the summary line, but records the ids of
+        the tail turns it kept in the summary's metadata. In the file the
+        tail turns sit *before* the summary, so a raw replay would leave
+        ``window()`` == ``[summary]`` — the preserved turns silently
+        dropped from the model's context. This restores the pre-crash
+        order (summary, then the kept tail) without touching the file.
+        A summary without recorded ids (written before this field, or a
+        hand-built transcript) replays exactly as before.
+        """
+        last_summary = max(
+            (i for i, t in enumerate(self._turns) if t.role is TurnRole.SUMMARY),
+            default=-1,
+        )
+        if last_summary < 0:
+            return
+        kept_ids = self._turns[last_summary].metadata.get("kept_turn_ids")
+        if not isinstance(kept_ids, list):
+            return
+        kept = {tid for tid in kept_ids if isinstance(tid, str)}
+        if not kept:
+            return
+        tail = [t for t in self._turns if t.turn_id in kept]
+        if not tail:
+            return
+        summary_turn = self._turns[last_summary]
+        others = [t for t in self._turns if t.turn_id not in kept]
+        idx = others.index(summary_turn)
+        self._turns = others[: idx + 1] + tail + others[idx + 1 :]
 
     @staticmethod
     def list_sessions(transcript_dir: Path | str) -> list[str]:

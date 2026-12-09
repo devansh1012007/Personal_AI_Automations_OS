@@ -14,8 +14,11 @@ What is pinned here
 * Small payloads are unchanged: no blob is stored and the golden v1
   shapes are preserved.
 * The journal applies the check to every payload it appends: an oversized
-  PROPOSED/DENIED row is blobbed when a store is configured and raises
-  (appending nothing) when none is.
+  PROPOSED row is blobbed when a store is configured and raises
+  (appending nothing) when none is. A DENIED row can no longer become
+  oversized at all: the journal bounds the free-text ``reason`` itself,
+  so the row stays inline and keyed by ``session_id``/``call_id`` — the
+  recovery sweep always reads a denial as a denial (WS-M4).
 * The production path is wired: ``CoderAgent.build``'s default journal
   carries the configured cold-lake store, so an oversized row through the
   built agent's own journal is blobbed into ``PAA_HOME`` and reads back
@@ -373,18 +376,44 @@ class TestJournalBlobbing:
         ok, problems = await ledger.verify_chain(cid)
         assert ok, problems
 
-    async def test_oversized_denied_reason_is_blobbed(
+    async def test_oversized_denied_reason_is_bounded_not_blobbed(
         self, tmp_path: Path, ledger: LedgerStore
     ) -> None:
+        # WS-M4 fix: ``reason`` is free text from a hook author, so the
+        # journal bounds it before building the payload. One long hook
+        # reason must neither blob the DENIED row into a stub whose
+        # ``session_id``/``call_id`` the recovery sweep cannot read, nor
+        # raise with no store wired. The identifying fields stay inline.
         store = _store(tmp_path)
         cid = new_correlation_id()
         journal = LedgerToolJournal(ledger, cid, blob_store=store)
         huge_reason = "denied: " + "r" * (BLOB_THRESHOLD_BYTES + 5000)
         await journal.denied(_ctx(), huge_reason)
         rows = await ledger.read_correlation(cid)
-        assert is_blobbed_payload(rows[0].payload)
-        back = resolve_blobbed_payload(rows[0].payload, store)
-        assert back["reason"] == huge_reason
+        assert len(rows) == 1
+        assert not is_blobbed_payload(rows[0].payload)
+        assert payload_size_bytes(rows[0].payload) <= BLOB_THRESHOLD_BYTES
+        payload = rows[0].payload
+        assert payload["session_id"] == "sess-1"
+        assert payload["call_id"] == "call-1"
+        assert payload["tool"] == "read_file"
+        assert len(payload["reason"]) < len(huge_reason)
+        assert payload["reason"].startswith("denied: ")
+        assert payload["reason"].endswith("…")
+
+    async def test_oversized_denied_reason_stays_inline_without_a_store(
+        self, ledger: LedgerStore
+    ) -> None:
+        cid = new_correlation_id()
+        journal = LedgerToolJournal(ledger, cid)
+        huge_reason = "denied: " + "r" * (BLOB_THRESHOLD_BYTES + 5000)
+        # Before the reason was bounded this raised ValueError and appended
+        # nothing — an already-blocked call aborting the run.
+        await journal.denied(_ctx(), huge_reason)
+        rows = await ledger.read_correlation(cid)
+        assert len(rows) == 1
+        assert rows[0].payload["session_id"] == "sess-1"
+        assert len(rows[0].payload["reason"]) < len(huge_reason)
 
     async def test_oversized_without_store_raises_and_appends_nothing(
         self, ledger: LedgerStore

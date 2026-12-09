@@ -45,6 +45,7 @@ handed to the filesystem.
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import fnmatch
 import json
@@ -85,6 +86,13 @@ _MAX_GREP_MATCHES = 50
 _MAX_GREP_MATCHES_LIMIT = 200
 _MAX_WALK_ENTRIES = 10_000
 _MAX_LINE_CHARS = 500
+
+#: Wall-clock budget for one grep call. The pattern is model-supplied and
+#: Python ``re`` has exponential backtracking for nested quantifiers, so
+#: matching is bounded by a deadline (run off the event loop — see
+#: ``_Grep.run``) rather than trusted: a catastrophic pattern must cost
+#: the caller an error value, not the loop.
+_GREP_TIMEOUT_SECONDS = 10.0
 
 _ESCAPES_REASON = "path escapes the workspace jail"
 _BINARY_REFUSAL = "binary content refused: file contains NUL bytes"
@@ -134,6 +142,20 @@ class _FsReadTool:
 
     def __init__(self, ws: Workspace) -> None:
         self._ws = ws
+        # The canonical root spelling, resolved once at bind time. The jail
+        # canonicalises ``ws.root`` per call, but grep computes
+        # workspace-relative paths by ``relative_to`` against this root, and
+        # a root whose stored spelling is not fully canonical (e.g. reached
+        # through a symlink) would make every walked path fail that
+        # containment against the *resolved* entries — silently scanning
+        # nothing or falsely reporting "path not found". Resolving here
+        # mirrors what ``assert_inside_workspace`` compares against; a root
+        # that cannot be resolved falls back to the constructed spelling
+        # (the per-call jail still governs every path that touches disk).
+        try:
+            self._root = ws.root.expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            self._root = ws.root
 
     def schema(self) -> dict[str, Any]:  # pragma: no cover - overridden
         raise NotImplementedError
@@ -541,6 +563,51 @@ class _Grep(_FsReadTool):
             return self._error(raw_path, denied)
         if not root.exists():
             return _emit({"error": "path not found", "path": str(raw_path)})
+        # The scan runs off the event loop under a hard deadline: the pattern
+        # is model-supplied, Python ``re`` has exponential backtracking for
+        # nested quantifiers, and grep is standing-allowed in ASK and
+        # permitted in PLAN — so one catastrophic match against a 64 KB line
+        # would otherwise wedge the single-threaded loop forever, with no
+        # timeout, no cancellation seam and no result. The deadline returns
+        # the error value instead. The abandoned worker thread cannot be
+        # killed (threads are cooperative), but its remaining work is the
+        # same bounded walk/read an in-loop scan would do, and the loop
+        # stays responsive with a result in hand.
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(
+                    self._scan, root, expr, pattern, glob_filter, limit, raw_path
+                ),
+                timeout=_GREP_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            return _emit(
+                {
+                    "error": (
+                        "grep aborted: matching exceeded the "
+                        f"{_GREP_TIMEOUT_SECONDS:g}s per-call budget "
+                        "(likely catastrophic regex backtracking)"
+                    ),
+                    "pattern": pattern,
+                    "path": str(raw_path),
+                }
+            )
+
+    def _scan(
+        self,
+        root: Path,
+        expr: re.Pattern[str],
+        pattern: str,
+        glob_filter: str | None,
+        limit: int,
+        raw_path: Any,
+    ) -> str:
+        """One grep scan, synchronous: build candidates, read capped, match.
+
+        Runs in a worker thread (see ``run`` for the deadline that bounds
+        it). Path computation and the walk use the canonical root spelling
+        (``self._root``), matching what the jail resolved ``root`` to.
+        """
         matches: list[dict[str, Any]] = []
         files_scanned = 0
         files_truncated = 0
@@ -552,7 +619,7 @@ class _Grep(_FsReadTool):
             # silently search zero files. Search the one jailed file so
             # `files_scanned` reports 1.
             try:
-                single_rel = f"{root.relative_to(self._ws.root)}".replace(
+                single_rel = f"{root.relative_to(self._root)}".replace(
                     "\\", "/"
                 )
             except ValueError:
@@ -560,7 +627,7 @@ class _Grep(_FsReadTool):
             candidates: Iterator[tuple[str, Path]] = iter([(single_rel, root)])
         else:
             candidates = _walk(
-                root, root_is_workspace=self._ws.root, cap_hit=walk_capped
+                root, root_is_workspace=self._root, cap_hit=walk_capped
             )
         for rel, entry in candidates:
             if not entry.is_file():

@@ -158,8 +158,16 @@ def attributes_refusal(ws_root: Path) -> str | None:
             # cannot read, so this is not evidence of a driver.
             continue
         for lineno, line in enumerate(text.splitlines(), start=1):
-            body = line.split("#", 1)[0].strip()
-            if not body:
+            # Git's rule: a line is a comment only when its FIRST
+            # non-whitespace character is '#'. A mid-line '#' is a literal
+            # (verified: `f#x.c filter=testdrv` honours the attribute), so
+            # stripping at the first '#' would blind this scan to any
+            # pattern token containing it. The whole line is therefore
+            # tokenised as-is; a trailing comment git discards ("a.c
+            # filter=drv # note" -> unspecified) is still scanned here —
+            # over-refusal, never a hole.
+            body = line.strip()
+            if not body or body.startswith("#"):
                 continue
             for attr in body.split()[1:]:  # [0] is the pattern or [attr]macro
                 if attr == "filter" or attr.startswith("filter="):

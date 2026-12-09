@@ -756,6 +756,57 @@ class TestGrep:
         assert result["files_scanned"] == 1
         assert result["files_skipped"] == 2
 
+    async def test_catastrophic_pattern_times_out_instead_of_wedging(
+        self, tools: dict[str, Any], ws: Workspace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A model-supplied regex with exponential backtracking must cost the
+        caller an error value under a hard deadline — never an indefinitely
+        wedged event loop (grep is standing-allowed in ASK and permitted in
+        PLAN, so no human gate precedes it). The deadline is patched small;
+        the pattern is catastrophic enough to exceed it deterministically."""
+        monkeypatch.setattr(fs_read_tools, "_GREP_TIMEOUT_SECONDS", 0.05)
+        _write(ws.root / "bad.txt", "a" * 26 + "b\n")
+
+        result = json.loads(await tools["grep"].run({"pattern": r"(a|aa)+$"}))
+
+        assert "error" in result
+        assert "budget" in result["error"]
+        assert result["pattern"] == r"(a|aa)+$"
+        assert result["path"] == "."
+
+    async def test_symlinked_root_spelling_still_reports_paths(
+        self, tmp_path: Path, paa_home: Path
+    ) -> None:
+        """A non-canonical root spelling (the tree reached through a symlink)
+        must not silently scan nothing or falsely report "path not found":
+        workspace-relative paths are computed against the resolved root,
+        the spelling the jail itself canonicalises to."""
+        real = tmp_path / "real"
+        real.mkdir()
+        _write(real / "a.txt", "needle\n")
+        link = tmp_path / "link"
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks unavailable on this host")
+        # Constructed directly, exactly as a caller may hand one in — the
+        # factory only *assumes* a resolved root, nothing enforces it.
+        tools = build_fs_read_tools(Workspace(root=link))
+
+        result = json.loads(await tools["grep"].run({"pattern": "needle"}))
+
+        assert result["count"] == 1
+        assert result["matches"][0]["path"] == "a.txt"
+        assert result["files_scanned"] == 1
+
+        result = json.loads(
+            await tools["grep"].run({"pattern": "needle", "path": "a.txt"})
+        )
+
+        assert result["count"] == 1
+        assert result["files_scanned"] == 1
+        assert result["matches"][0]["path"] == "a.txt"
+
 
 class TestPermissionPosture:
     """Read tools must be allowed in PLAN, allowed without a prompt in ASK

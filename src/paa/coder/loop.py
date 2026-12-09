@@ -40,7 +40,7 @@ import structlog
 
 from paa.coder.hooks import HookContext, HookEvent, HookRegistry
 from paa.coder.permissions import PermissionOutcome, ToolPermissionPolicy
-from paa.coder.session import Session, TurnRole
+from paa.coder.session import Session, Turn, TurnRole
 from paa.coder.workspace import Workspace
 from paa.sandbox.base import IsolationLevel
 
@@ -160,13 +160,43 @@ class AgentLoop:
     async def run(self, user_message: str) -> LoopResult:
         """Drive the loop for one user turn."""
         self._session.user(user_message)
-        await self._hooks.fire(
+        # USER_PROMPT_SUBMIT is an enforcement point, not an observer: a
+        # hook that returns block=True must keep the prompt from reaching
+        # the model (a discarded result would fail the turn open), and
+        # injected context is surfaced into the window as a SYSTEM turn.
+        prompt_result = await self._hooks.fire(
             HookContext(
                 event=HookEvent.USER_PROMPT_SUBMIT,
                 session_id=self._session.session_id,
                 prompt=user_message,
             )
         )
+        if prompt_result.injected_context:
+            self._session.append(
+                Turn(
+                    TurnRole.SYSTEM,
+                    prompt_result.injected_context,
+                    metadata={"injected_by": "user_prompt_submit_hook"},
+                )
+            )
+        if prompt_result.block:
+            reason = prompt_result.reason or "blocked by hook"
+            refusal = f"prompt blocked by hook: {reason}"
+            self._session.append(
+                Turn(
+                    TurnRole.SYSTEM,
+                    refusal,
+                    metadata={"prompt_blocked_by_hook": True},
+                )
+            )
+            return LoopResult(
+                final_text=refusal,
+                steps=0,
+                tool_calls=0,
+                denied_calls=0,
+                stopped_reason="prompt_blocked_by_hook",
+                tokens=self._session.total_tokens(),
+            )
 
         tool_schemas = [
             {"name": t.name, "description": t.description, "input_schema": t.schema()}
@@ -217,10 +247,12 @@ class AgentLoop:
 
     async def _handle_call(self, call: ToolCall) -> bool:
         """Run one tool call through the full gate. Returns whether it executed."""
-        self._session.tool_call(call.name, call.arguments)
-
         tool = self._tools.get(call.name)
         if tool is None:
+            # No hook ever sees an unknown tool, so the raw args carry no
+            # redaction risk the hook chain was there to scrub; the turn
+            # pair is recorded exactly as before the record moved below.
+            self._session.tool_call(call.name, call.arguments)
             self._session.tool_result(call.name, f"error: no such tool '{call.name}'")
             return False
 
@@ -234,6 +266,17 @@ class AgentLoop:
         )
         hook_result = await self._hooks.fire(ctx)
         arguments = ctx.mutable_arguments
+
+        # The transcript records the call only now, with the post-hook args:
+        # the PRE hook runs first precisely so a hook can redact a secret
+        # out of the args *before* anything else sees them, and the session
+        # turn is persisted to the append-only transcript immediately and
+        # replayed into the model window on every later step — recording
+        # the raw args would write the secret to disk forever and re-send
+        # it to the model each step. The ledger attests these same post-hook
+        # args (``args_sha256``), so recovery matching joins the ledger row
+        # to the transcript on the args the tool actually executed with.
+        self._session.tool_call(call.name, arguments)
         journal_ctx: ToolCtx | None = None
         if self._journal is not None:
             # The journal context is built from the post-hook args in

@@ -183,6 +183,26 @@ class TestPayloadContracts:
             "reason": "protected path: env",
         }
 
+    async def test_denied_reason_is_bounded_and_row_stays_keyed(
+        self, ledger: LedgerStore
+    ) -> None:
+        """A hook author controls ``reason``'s length, and it is free text —
+        the journal bounds it: an oversized reason must not abort the run
+        (no blob store) nor blob the row into a stub the recovery sweep
+        cannot read. The identifying fields always survive."""
+        journal, cid = _journal(ledger)
+        huge = "policy: " + "x" * 20000
+        await journal.denied(_ctx(), huge)  # no raise
+        rows = await ledger.read_correlation(cid)
+        assert len(rows) == 1
+        payload = rows[0].payload
+        assert payload["session_id"] == "sess-1"
+        assert payload["call_id"] == "call-1"
+        assert payload["tool"] == "read_file"
+        assert len(payload["reason"]) < len(huge)
+        assert payload["reason"].startswith("policy: ")
+        assert payload["reason"].endswith("…")
+
     def test_discriminator_is_session_call_kind(self) -> None:
         assert discriminator_for("sess-1", "call-1", "PROPOSED") == "sess-1:call-1:PROPOSED"
         kinds = {
@@ -450,6 +470,23 @@ class TestPersistedIntent:
         )
         assert pre is None
         assert post == _sha_text("hello")
+        assert patch is None
+
+    def test_write_file_intent_hashes_lf_normalised_content(self, tmp_path: Any) -> None:
+        """The write tool LF-normalises content before writing (CRLF and
+        lone CR become LF), so the prediction is made under the tools' own
+        text model — the same model the edit_file prediction uses. A raw
+        CRLF hash could never match the bytes actually written, and the
+        resume sweep would classify an applied write UNKNOWN."""
+        pre, post, patch = compute_persisted_intent(
+            Workspace(root=tmp_path),
+            "write_file",
+            {"path": "win.txt", "content": "first\r\nsecond\r\n"},
+        )
+        assert pre is None
+        assert post == _sha_text("first\nsecond\n")
+        assert post == hashlib.sha256(b"first\nsecond\n").hexdigest()
+        assert post != _sha_text("first\r\nsecond\r\n")
         assert patch is None
 
     def test_edit_file_intent_predicts_the_replacement(self, tmp_path: Any) -> None:

@@ -168,10 +168,15 @@ class PermissionRule:
 
 #: Tools that mutate state — refused outright in PLAN mode. Matched by glob.
 #: These name the filesystem/shell-shaped capabilities a conventional coding
-#: agent has; a caller with a different tool set overrides them via
-#: ``ToolPermissionPolicy(mutating_tools=...)`` rather than editing this list,
-#: so a tool whose name happens to contain "write" cannot quietly become
-#: mutating and one that does not cannot quietly escape being so.
+#: agent has, plus the runtime tools that mutate *other* state (``submit_task``
+#: records task lineage, ``run_task`` executes a task, ``remember_fact`` writes
+#: memory) — none of those three matches the filesystem/shell globs, and the
+#: PLAN contract ("Every mutating tool is refused") must hold from this one
+#: default set for every host, not only for hosts that remember to extend it
+#: with ``MUTATING_RUNTIME_TOOLS``. A caller with a different tool set still
+#: overrides them via ``ToolPermissionPolicy(mutating_tools=...)`` rather than
+#: editing this list, so a tool whose name happens to contain "write" cannot
+#: quietly become mutating and one that does not cannot quietly escape being so.
 _MUTATING_TOOLS: tuple[str, ...] = (
     "write*",
     "edit*",
@@ -183,6 +188,9 @@ _MUTATING_TOOLS: tuple[str, ...] = (
     "send_*",
     "*_commit*",
     "git_stage*",
+    "submit_task",
+    "run_task",
+    "remember_fact",
 )
 
 #: Public alias — the default set, for callers that extend rather than replace.

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from paa.coder.permissions import (
+    DEFAULT_MUTATING_TOOLS,
     PermissionMode,
     PermissionOutcome,
     PermissionRule,
@@ -30,6 +33,37 @@ class TestModes:
         assert p.evaluate("read_file", {"path": "a"}).allowed
         assert p.evaluate("write_file", {"path": "a"}).outcome is PermissionOutcome.DENY
         assert p.evaluate("bash", {"command": "rm x"}).outcome is PermissionOutcome.DENY
+
+    @pytest.mark.parametrize(
+        "tool",
+        ["submit_task", "run_task", "remember_fact"],
+    )
+    def test_plan_mode_refuses_the_runtime_mutators(self, tool: str) -> None:
+        """The plan-mode contract ("Every mutating tool is refused") holds
+        from the one default set for every host: ``submit_task`` records
+        task lineage, ``run_task`` executes a task and ``remember_fact``
+        writes memory, and none of them matches the filesystem/shell globs —
+        a bare-default policy must deny them in PLAN exactly as the
+        classic agent path (which extends the set) does."""
+        p = ToolPermissionPolicy(mode=PermissionMode.PLAN)
+        decision = p.evaluate(tool, {})
+        assert decision.outcome is PermissionOutcome.DENY
+        assert decision.rule == "plan_mode"
+
+    @pytest.mark.parametrize(
+        "tool",
+        ["submit_task", "run_task", "remember_fact"],
+    )
+    def test_plan_mode_refusal_of_runtime_mutators_beats_an_allow(
+        self, tool: str
+    ) -> None:
+        # Precedence step 2 (plan refusal) sits above explicit allow.
+        p = ToolPermissionPolicy(mode=PermissionMode.PLAN, allow=[f"{tool}(*)"])
+        assert p.evaluate(tool, {}).outcome is PermissionOutcome.DENY
+
+    def test_default_mutating_set_names_the_runtime_mutators(self) -> None:
+        for name in ("submit_task", "run_task", "remember_fact"):
+            assert name in DEFAULT_MUTATING_TOOLS
 
 
 class TestPrecedence:

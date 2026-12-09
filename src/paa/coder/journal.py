@@ -299,7 +299,15 @@ def compute_persisted_intent(
         content = arguments.get("content")
         if not isinstance(content, str):
             return (pre, None, None)
-        return (pre, _sha256_text(content), None)
+        # Hash the tool's own output, not the raw argument: the write
+        # tool LF-normalises content before writing (CRLF and lone CR
+        # become LF), so the prediction must be made under the same
+        # text model the sibling edit_file prediction uses — otherwise
+        # any CRLF content records a post hash that can never match
+        # the bytes actually written and the resume sweep classifies
+        # the call UNKNOWN instead of APPLIED.
+        normalised = content.replace("\r\n", "\n").replace("\r", "\n")
+        return (pre, _sha256_text(normalised), None)
 
     # edit_file
     old_str = arguments.get("old_str")
@@ -371,6 +379,29 @@ def _assert_no_fact_id(payload: dict[str, Any], event_type: EventType) -> None:
             f"coder payload for {event_type.value} must not carry 'fact_id' "
             "— it would be folded into tier state by apply_tier_event"
         )
+
+
+#: Budget for the free-text ``reason`` on a DENIED row (see
+#: :meth:`LedgerToolJournal.denied`). Like ``_PREVIEW_MAX_CHARS`` this
+#: keeps one field from blobbing the row; a denial reason is a policy
+#: statement, not a payload, so 512 characters is a generous ceiling.
+_DENIED_REASON_MAX_CHARS = 512
+
+
+def _bounded_denial_reason(reason: str) -> str:
+    """Truncate a denial reason to the ledger-friendly budget.
+
+    ``reason`` arrives verbatim from a hook author (``HookResult.reason``
+    is uncapped) or a permission refusal. Unbounded, one long reason
+    either aborts the run (an oversized payload without a blob store
+    raises) or blobs the DENIED row into a stub whose ``session_id``/
+    ``call_id`` the recovery sweep cannot read — a policy denial then
+    permanently reads as a crash. The row's identifying fields are
+    never sacrificed to a field the journal can bound itself.
+    """
+    if len(reason) <= _DENIED_REASON_MAX_CHARS:
+        return reason
+    return reason[: _DENIED_REASON_MAX_CHARS - 1] + "…"
 
 
 class LedgerToolJournal:
@@ -468,14 +499,19 @@ class LedgerToolJournal:
         )
 
     async def denied(self, ctx: ToolCtx, reason: str) -> None:
-        """Append TOOL_CALL_DENIED — proof the tool never executed."""
+        """Append TOOL_CALL_DENIED — proof the tool never executed.
+
+        ``reason`` is bounded before the payload is built: the row must
+        stay readable and stay keyed by ``session_id``/``call_id`` so
+        the recovery sweep sees a denial, not an unreadable stub.
+        """
         _validate_ids(ctx.session_id, ctx.call_id)
         payload: dict[str, Any] = {
             "v": 1,
             "session_id": ctx.session_id,
             "call_id": ctx.call_id,
             "tool": ctx.tool,
-            "reason": reason,
+            "reason": _bounded_denial_reason(reason),
         }
         _assert_no_fact_id(payload, EventType.TOOL_CALL_DENIED)
         blobbed = self._blobbed(payload)

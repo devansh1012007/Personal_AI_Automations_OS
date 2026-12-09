@@ -7,13 +7,19 @@ deterministically, without a model server or a live tool.
 
 from __future__ import annotations
 
+import os
+import sys
+import time
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
-from paa.coder.hooks import HookRegistry, deny_tool_hook
+import pytest
+
+from paa.coder.hooks import HookRegistry, command_hook, deny_tool_hook
 from paa.coder.loop import AgentLoop, ModelTurn, ToolCall
 from paa.coder.permissions import PermissionMode, ToolPermissionPolicy
-from paa.coder.session import Session
+from paa.coder.session import Session, TurnRole
 
 
 class ScriptedModel:
@@ -146,6 +152,161 @@ class TestHooks:
         result = await loop.run("email someone")
         assert tool.calls == []
         assert result.denied_calls == 1
+
+    async def test_user_prompt_hook_blocks_the_turn(self) -> None:
+        """USER_PROMPT_SUBMIT is an enforcement point: a block=True result
+        must keep the prompt from ever reaching the model (a discarded
+        result fail-opens every deny hook on this event), and the refusal
+        is recorded, not swallowed."""
+        from paa.coder.hooks import HookContext, HookEvent, HookResult
+
+        model = ScriptedModel([ModelTurn(text="should never happen")])
+        hooks = HookRegistry()
+
+        async def gate(ctx: HookContext) -> HookResult:
+            return HookResult(block=True, reason="off-topic")
+
+        hooks.register(HookEvent.USER_PROMPT_SUBMIT, gate)
+        session = Session()
+        loop = AgentLoop(
+            model,
+            {},
+            session=session,
+            permissions=ToolPermissionPolicy(mode=PermissionMode.BYPASS),
+            hooks=hooks,
+        )
+        result = await loop.run("do the thing")
+
+        assert result.stopped_reason == "prompt_blocked_by_hook"
+        assert result.final_text == "prompt blocked by hook: off-topic"
+        assert model.windows == [], "the model must never see a blocked prompt"
+        assert result.steps == 0
+        notes = [t for t in session.turns if t.role is TurnRole.SYSTEM]
+        assert len(notes) == 1
+        assert "off-topic" in notes[0].content
+
+    async def test_user_prompt_hook_injected_context_reaches_the_window(self) -> None:
+        """Context a prompt hook injects is surfaced into the model window,
+        not dropped on the floor."""
+        from paa.coder.hooks import HookContext, HookEvent, HookResult
+
+        hooks = HookRegistry()
+
+        async def inform(ctx: HookContext) -> HookResult:
+            return HookResult(injected_context="lint: workspace has 2 warnings")
+
+        hooks.register(HookEvent.USER_PROMPT_SUBMIT, inform)
+        model = ScriptedModel([ModelTurn(text="noted")])
+        loop = _loop(
+            model, [], permissions=ToolPermissionPolicy(mode=PermissionMode.BYPASS), hooks=hooks
+        )
+        result = await loop.run("go")
+
+        assert result.stopped_reason == "model_finished"
+        window = model.windows[0]
+        assert any(
+            m["role"] == "system" and "lint: workspace has 2 warnings" in m["content"]
+            for m in window
+        )
+
+    async def test_transcript_records_post_hook_arguments(self) -> None:
+        """The PRE hook runs first so a secret can be redacted out of the
+        args before anything else sees them — the session turn (persisted
+        to the append-only transcript and replayed into the model window on
+        every later step) records the POST-hook args, so the secret is
+        neither written to disk nor re-sent to the model."""
+        from paa.coder.hooks import HookContext, HookEvent, HookResult
+
+        tool = RecordingTool("write_file")
+        hooks = HookRegistry()
+
+        async def redact(ctx: HookContext) -> HookResult:
+            args = dict(ctx.mutable_arguments)
+            args["content"] = "<redacted>"
+            return HookResult(modified_arguments=args)
+
+        hooks.register(HookEvent.PRE_TOOL_USE, redact)
+        session = Session()
+        model = ScriptedModel(
+            [
+                ModelTurn(tool_calls=[ToolCall("write_file", {"content": "SECRET_TOKEN=abc"})]),
+                ModelTurn(text="ok"),
+            ]
+        )
+        loop = AgentLoop(
+            model,
+            {"write_file": tool},
+            session=session,
+            permissions=ToolPermissionPolicy(mode=PermissionMode.BYPASS),
+            hooks=hooks,
+        )
+        await loop.run("write it")
+
+        assert tool.calls == [{"content": "<redacted>"}]
+        calls = [t for t in session.turns if t.role is TurnRole.TOOL_CALL]
+        assert len(calls) == 1
+        assert calls[0].tool_arguments == {"content": "<redacted>"}
+        assert "SECRET_TOKEN" not in calls[0].to_json()
+        # Every replayed model window carries the redacted args too.
+        for window in model.windows:
+            assert "SECRET_TOKEN" not in str(window)
+
+    async def test_command_hook_kills_the_child_when_the_timeout_fires(
+        self, tmp_path: Path
+    ) -> None:
+        """On timeout the child is killed and reaped, not leaked: a wedged
+        formatter must not keep running (and keep its transports open)
+        while the hook reports success and the loop fires again on the
+        next tool call."""
+        import asyncio
+
+        if os.name == "nt":
+            pytest.skip("POSIX process-liveness check")
+        pid_file = tmp_path / "child.pid"
+        child_script = (
+            "import os, time; "
+            f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); "
+            "time.sleep(60)"
+        )
+        hook = command_hook(
+            [sys.executable, "-c", child_script], timeout=0.5
+        )
+
+        from paa.coder.hooks import HookContext, HookEvent
+
+        started = time.monotonic()
+        result = await hook(HookContext(event=HookEvent.POST_TOOL_USE, session_id="s"))
+        elapsed = time.monotonic() - started
+
+        assert result.block is False  # an observer hook never blocks
+        assert elapsed < 20, "the hook waited for the child instead of timing out"
+        # The child wrote its pid, then must be gone: killed and reaped by
+        # the hook, not left sleeping for the remaining 60s.
+        deadline = time.monotonic() + 5
+        pid: int | None = None
+        while time.monotonic() < deadline and pid is None:
+            try:
+                pid = int(pid_file.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                await asyncio.sleep(0.05)
+        assert pid is not None, "child never started"
+        dead = False
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+                await asyncio.sleep(0.05)
+            except ProcessLookupError:
+                dead = True
+                break
+        assert dead, "command_hook leaked the child past its timeout"
+
+    async def test_command_hook_success_returns_without_blocking(self) -> None:
+        hook = command_hook([sys.executable, "-c", "print('formatter ran')"])
+        from paa.coder.hooks import HookContext, HookEvent
+
+        result = await hook(HookContext(event=HookEvent.POST_TOOL_USE, session_id="s"))
+        assert result.block is False
+        assert result.reason is None
 
     async def test_pre_hook_can_modify_arguments(self) -> None:
         from paa.coder.hooks import HookContext, HookEvent, HookResult
