@@ -326,7 +326,16 @@ def render_review(review: CapabilityReview) -> str:
         lines.append("capabilities asked: none (an adapter-shaped pipeline)")
     if review.required_permissions:
         lines.append(f"permissions required: {', '.join(sorted(review.required_permissions))}")
-    verdict = "GREEN" if all(v == "pass" for v in review.conformance.values()) else "RED"
+    # The verdict is the flow's own predicate: a check that legitimately
+    # answers "n/a" (a closed-contract package whose declaration says
+    # ``resume = "none"`` has no divergence-halt to run) is a pass, the
+    # same reading ConformanceReport.passed gives the install flow — the
+    # review a human rules on must never call a passing package RED.
+    verdict = (
+        "GREEN"
+        if all(v != "fail" for v in review.conformance.values())
+        else "RED"
+    )
     lines.append(f"conformance: {verdict} ({len(review.conformance)} checks)")
     return "\n".join(lines)
 
@@ -603,7 +612,12 @@ async def _resolve_git(url: str, ref: str | None, scratch: Path) -> tuple[Path, 
     # The moving-ref check: a ref that names a branch (local or remote)
     # moves when its source moves, and an install pinned to it is not
     # pinned. Tags and raw SHAs pass — a tag is the operator's named
-    # snapshot, the same pinning git itself gives a release.
+    # snapshot, the same pinning git itself gives a release. A revision
+    # expression (``HEAD^``, ``HEAD~1``, ``ref@{n}``) is refused too: it
+    # is not a ref git can name, so ``--symbolic-full-name`` answers
+    # nothing for it, yet it resolves to whatever the named history holds
+    # *now* and moves when the source moves — a moving install wearing an
+    # expression instead of a branch name.
     code, out = await _run_git(
         ["rev-parse", "--symbolic-full-name", ref], cwd=clone
     )
@@ -614,6 +628,21 @@ async def _resolve_git(url: str, ref: str | None, scratch: Path) -> tuple[Path, 
         raise PipelinePackageError(
             "the named ref is a moving branch; a pipeline package installs "
             "from a pinned commit SHA or tag only",
+            stage=STAGE_SOURCE,
+        )
+    # Pinned means exactly two shapes: a resolved tag, or the commit's own
+    # (possibly abbreviated) hex name — the only spellings whose object
+    # cannot move. Everything else (``HEAD``, ``HEAD^``, ``HEAD~1``, a
+    # reflog selector, a path-shaped ref) is refused.
+    pinned = symbolic.startswith("refs/tags/") or re.fullmatch(
+        r"[0-9a-f]{4,40}", ref
+    )
+    if not pinned:
+        raise PipelinePackageError(
+            "the named ref is not a pinned commit SHA or tag; a revision "
+            "expression (HEAD^, HEAD~1, ref@{n}) tracks a moving history, "
+            "and a pipeline package installs from a pinned commit SHA or "
+            "tag only",
             stage=STAGE_SOURCE,
         )
 
@@ -706,19 +735,23 @@ def _sole_entry(matching: list[RegistryEntry], name: str) -> RegistryEntry:
 async def _resolve_hub_source(
     source: str, hub: str, scratch: Path, *, allow_unverified: bool
 ) -> _ResolvedSource:
-    """The hub source: resolve the version, fetch, and check the entry's
-    vouch — all before any gate is asked to trust a byte.
+    """The hub source: resolve the version, fetch, check the served
+    identity and the entry's vouch — all before any gate is asked to
+    trust a byte.
 
     The registry is untrusted, so this resolver does for the hub what
     the git one does for a clone: turns a remote's answer into local
     bytes plus a named refusal. Version resolution happens FIRST
     (newest satisfiable; ambiguity refuses and names the candidates),
-    then the fetch, then the pre-gates signature check — the served
-    manifest must be signed by the key the index entry names, with the
-    signature the index entry carries, or the install refuses unless
-    the operator opted into unverified bytes. A hub that carries no
-    vouch at all is the same refusal: the entry did not promise
-    anything, and nothing here will pretend it did.
+    then the fetch, then the identity check — the served manifest must
+    carry the exact name and version the index entry resolved, or the
+    install refuses (a registry that matches loosely can serve another
+    archive under the requested name) — then the pre-gates signature
+    check: the served manifest must be signed by the key the index
+    entry names, with the signature the index entry carries, or the
+    install refuses unless the operator opted into unverified bytes. A
+    hub that carries no vouch at all is the same refusal: the entry did
+    not promise anything, and nothing here will pretend it did.
     """
     spec = source[len(_HUB_PREFIX) :]
     name, sep, version_text = spec.partition("@")
@@ -808,6 +841,25 @@ async def _resolve_hub_source(
             "the hub could not serve the package it had just listed",
             stage=STAGE_SOURCE,
         ) from exc
+
+    # The served archive must be the name/version the entry resolved,
+    # BEFORE anything else is judged (vouch included): a registry that
+    # matches loosely can serve a different package — or another version
+    # of this one — under the requested name, and with the unsigned opt-in
+    # nothing downstream would ever catch the swap. The record must never
+    # disagree with the bytes it names.
+    if (
+        package.manifest.package_name != name
+        or package.manifest.version != entry.version
+    ):
+        raise PipelinePackageError(
+            "the hub served a package other than the entry it listed "
+            f"(asked for {name[:_MAX_REMOTE_CHARS]!r} "
+            f"{entry.version[:_MAX_REMOTE_CHARS]!r}; the archive holds "
+            f"{str(package.manifest.package_name)[:_MAX_REMOTE_CHARS]!r} "
+            f"{str(package.manifest.version)[:_MAX_REMOTE_CHARS]!r})",
+            stage=STAGE_SOURCE,
+        )
 
     # The pre-gates vouch check: the hub's entry is a claim about the
     # bytes, and the claim is tested before any gate is asked to trust

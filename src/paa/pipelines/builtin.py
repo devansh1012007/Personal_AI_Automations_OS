@@ -376,6 +376,11 @@ class BuiltinPipelineFacade:
         The body is the old ``ChiefOrchestrator._check_policy`` moved here
         with its reach swapped for facade calls, gate consults included.
         """
+        # The grant check is the first statement, exactly like every other
+        # capability method on this facade: a grant set that omits
+        # POLICY_CHECK refuses here instead of running the whole policy
+        # stage (gates, POLICY_CLEARED, blocked verdicts) unasked.
+        self._grants.require(Capability.POLICY_CHECK)
         if state.policy_decision is not None or self._stages.policy is None:
             return state
 

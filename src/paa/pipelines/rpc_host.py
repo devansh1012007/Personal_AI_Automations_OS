@@ -157,6 +157,22 @@ HANDSHAKE_TIMEOUT_SECONDS = 30.0
 #: grace rule: a well-behaved child flushes and exits; the rest is SIGKILL.
 CANCEL_GRACE_SECONDS = 5.0
 
+#: The single-frame ceiling the reassembly buffer enforces. A frame is one
+#: NDJSON line (the child SDK's ``json.dumps(...) + "\n"`` reply shape,
+#: unbounded on the writing side), and a legitimate payload — a large
+#: recall batch, a metrics blob — stays far under this. A frame past it is
+#: the child breaking the wire contract, and it is named as such (see the
+#: read loop) instead of being folded into "the child exited".
+_MAX_FRAME_BYTES = 1024 * 1024
+
+#: The named reason the read loop records when a frame blows the ceiling:
+#: the run's verdict, not a generic dead-stream fold.
+_FRAME_OVERFLOW_REASON = (
+    "the child wrote a frame larger than the "
+    f"{_MAX_FRAME_BYTES}-byte frame ceiling; the run stops at the "
+    "transport, not the pipeline"
+)
+
 #: The environment variable the tokens ride — the child SDK's own constant
 #: (``paa_pipeline.TOKENS_ENV``), restated by name because the host must
 #: not import the child SDK: the no-``paa`` boundary runs both directions.
@@ -177,16 +193,53 @@ class RpcPipelineError(PipelineError):
     wire_code = _RPC_TRANSPORT_WIRE_CODE
 
 
+class _FrameOverflowError(Exception):
+    """One frame past the host's ceiling, upgraded from the kit's skip.
+
+    The shared framing kit answers an oversized line by skipping it and
+    resyncing — the right resilience rule for an MCP session's chatty
+    stream, wrong for a run's one reply per request: a dropped frame here
+    is the answer, silently lost, and the run would stall to the wall
+    clock instead. The host's reader re-raises the overflow as this fault
+    so the run's verdict names the frame that broke the wire.
+    """
+
+
+class _CeilingReader:
+    """The readline surface the framing kit reads, with the ceiling armed.
+
+    Wraps the reassembly buffer so the kit's own overflow-skip never
+    engages on this transport: a ``readline`` past :data:`_MAX_FRAME_BYTES`
+    re-raises as :class:`_FrameOverflowError` (not a ``ValueError``, which
+    the kit is contractually allowed to swallow) and the read loop turns
+    it into the run's named verdict. Every other read — EOF, blank lines,
+    header framing — passes through untouched.
+    """
+
+    def __init__(self, reader: asyncio.StreamReader) -> None:
+        self._reader = reader
+
+    async def readline(self) -> bytes:
+        try:
+            return await self._reader.readline()
+        except ValueError as exc:
+            raise _FrameOverflowError(str(exc)) from exc
+
+
 def _range_satisfied(range_text: str, version: str) -> bool:
     """Whether ``version`` satisfies a ``>=4.1,<5``-shaped range.
 
     The clause parser is the registry's own (imported, not restated, so
     the two cannot disagree about what a range *is*); the comparison is
-    the tuple comparison every :data:`FACADE_RUNTIME_VERSION` check in
-    this tree does. The spec's rule: the host refuses a pipeline whose
-    declared range excludes the facade version — at run time, before any
-    child is launched, because launching a child the host must immediately
-    refuse is a waste of the launch and a lie about the handshake.
+    the padded tuple comparison the install/publish doors give the same
+    declared bounds (a bound of ``4.1`` means ``4.1.*`` — both sides are
+    padded to the longer shape before comparing, so a 2-part
+    :data:`FACADE_RUNTIME_VERSION` satisfies a 3-part bound instead of
+    losing to tuple shape alone). The spec's rule: the host refuses a
+    pipeline whose declared range excludes the facade version — at run
+    time, before any child is launched, because launching a child the
+    host must immediately refuse is a waste of the launch and a lie about
+    the handshake.
     """
     try:
         clauses = _parse_runtime_range(range_text)
@@ -194,7 +247,10 @@ def _range_satisfied(range_text: str, version: str) -> bool:
     except ValueError:
         return False
     for op, bound in clauses:
-        cmp = (have > bound) - (have < bound)
+        size = max(len(have), len(bound))
+        have_p = have + (0,) * (size - len(have))
+        bound_p = bound + (0,) * (size - len(bound))
+        cmp = (have_p > bound_p) - (have_p < bound_p)
         if op == ">=" and cmp < 0:
             return False
         if op == "<=" and cmp > 0:
@@ -445,6 +501,8 @@ class RpcPipelineHost:
         self._serve_tasks: set[asyncio.Task[None]] = set()
         self._pending: dict[Any, asyncio.Future[dict[str, Any]]] = {}
         self._run_future: asyncio.Future[dict[str, Any]] | None = None
+        self._stream_fault: str | None = None
+        self._cancelled = False
         self._call_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self._close_lock = asyncio.Lock()
@@ -531,6 +589,16 @@ class RpcPipelineHost:
             raise RpcPipelineError(
                 "the handshake did not complete", reason=str(exc)
             ) from exc
+        except ConnectionError as exc:
+            # A dead stream during the handshake or the run send. When
+            # cancel() landed first, its verdict is the run's — the
+            # documented cancelled refusal — never a raw transport error.
+            await self._close()
+            if self._cancelled:
+                raise PipelineCancelledError(
+                    "the run was cancelled before the child answered"
+                ) from exc
+            raise
         except BaseException:
             await self._close()
             raise
@@ -561,10 +629,11 @@ class RpcPipelineHost:
             memory_mb=self._memory_mb,
         )
         self._session = await self._sandbox.open(spec)
-        # A bare StreamReader as the reassembly buffer: the pump feeds the
-        # session's raw chunks in, the framing kit's read_frame drains
-        # lines out — the kit owns the framing, this host owns nothing.
-        self._reader = asyncio.StreamReader()
+        # The reassembly buffer: the pump feeds the session's raw chunks
+        # in, the framing kit's read_frame drains lines out — the kit owns
+        # the framing, this host owns only the frame ceiling (a line past
+        # it is named by the read loop, never folded into "child exited").
+        self._reader = asyncio.StreamReader(limit=_MAX_FRAME_BYTES)
         self._pump_task = asyncio.create_task(self._pump())
         self._read_task = asyncio.create_task(self._read_loop())
 
@@ -580,6 +649,12 @@ class RpcPipelineHost:
                 chunk = await session.read()
                 if not chunk:
                     break  # EOF: the child closed stdout (crash or exit)
+                read_task = self._read_task
+                if read_task is not None and read_task.done():
+                    # The consumer is gone (a stream fault or an early
+                    # exit of the read loop): stop feeding rather than
+                    # buffer the child's remaining output without bound.
+                    break
                 reader.feed_data(chunk)
         except asyncio.CancelledError:
             raise
@@ -592,15 +667,22 @@ class RpcPipelineHost:
         """The framing kit's reader over the session, dispatching frames."""
         reader = self._reader
         assert reader is not None
+        framing = _CeilingReader(reader)
         try:
             while True:
-                text = await read_frame(reader)
+                text = await read_frame(framing)
                 if text is None:
                     break
                 if text:
                     self._dispatch(text)
         except asyncio.CancelledError:
             raise
+        except _FrameOverflowError:
+            # One frame past the ceiling: the child wrote a reply the
+            # wire refuses to carry. Name the fault — the run's verdict
+            # is the oversized frame, not a misleading "child exited".
+            self._stream_fault = _FRAME_OVERFLOW_REASON
+            log.warning("pipeline.rpc.frame_limit")
         except Exception as exc:  # a dead stream must not orphan callers
             log.warning("pipeline.rpc.read_loop_error", error=str(exc))
         finally:
@@ -637,17 +719,37 @@ class RpcPipelineHost:
             task.add_done_callback(self._serve_tasks.discard)
 
     def _fail_pending(self) -> None:
-        """Resolve every outstanding host request as a dead stream."""
+        """Resolve every outstanding host request as a dead stream.
+
+        A named stream fault (the read loop's frame-ceiling verdict)
+        becomes the run's own refusal instead of the generic death — the
+        child answered nothing, but the reason is the frame it wrote. The
+        run future carries the fault as the transport error itself: a
+        ``ConnectionError`` would be folded into "child exited" by the
+        run reply's own dead-stream handling, and the point of the fault
+        is that the child did not exit — it broke the frame ceiling.
+        """
+        fault = self._stream_fault
         for future in self._pending.values():
-            if not future.done():
-                future.set_exception(
-                    ConnectionError("the pipeline child's stream closed")
-                )
+            if future.done():
+                continue
+            if fault is not None and future is self._run_future:
+                continue  # handled below, with the fault as the verdict
+            future.set_exception(
+                ConnectionError(fault)
+                if fault is not None
+                else ConnectionError("the pipeline child's stream closed")
+            )
         self._pending.clear()
         if self._run_future is not None and not self._run_future.done():
-            self._run_future.set_exception(
-                ConnectionError("the pipeline child exited before answering")
-            )
+            if fault is not None:
+                self._run_future.set_exception(
+                    RpcPipelineError(fault, frame_limit_bytes=_MAX_FRAME_BYTES)
+                )
+            else:
+                self._run_future.set_exception(
+                    ConnectionError("the pipeline child exited before answering")
+                )
 
     async def _send(self, message: Mapping[str, Any]) -> None:
         """Write one frame under the write lock (the ACP client's rule)."""
@@ -1135,13 +1237,20 @@ class RpcPipelineHost:
         sandbox session's own SIGTERM-grace-then-SIGKILL — and the run
         resolves as cancelled with the kill named. Safe to call before,
         during or after :meth:`run`; a run that already resolved is a
-        no-op.
+        no-op, and this method never raises in place of cancelling: a run
+        future that resolves during the grace window (a dead stream, a
+        divergence that raced the cancel) keeps its own verdict, and the
+        close below still happens.
         """
         if self._session is None or self._closed:
             return
         run_future = self._run_future
         if run_future is not None and run_future.done():
             return
+        # The cancel landed: from here the run's exception path converts a
+        # handshake-era dead stream into the cancelled verdict instead of
+        # surfacing a raw ConnectionError.
+        self._cancelled = True
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._cancel_grace_s
         # The grace is spent or the child is gone; the kill decides.
@@ -1159,7 +1268,15 @@ class RpcPipelineHost:
                         asyncio.shield(run_future), timeout=remaining
                     )
                     return  # the child answered within the grace period
-                except TimeoutError:
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    # The grace expired (TimeoutError), or the run future
+                    # resolved with an exception while the grace was
+                    # running — a dead stream (ConnectionError) or a
+                    # divergence stop that raced this cancel. Either way
+                    # the tail owns the close, and the resolved future's
+                    # own verdict stands: a cancel unwinds with neither.
                     pass
         # The grace is spent: resolve the run as cancelled *before* the
         # kill, so the read loop's EOF handling cannot race this verdict.

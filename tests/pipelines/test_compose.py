@@ -29,6 +29,7 @@ What these tests pin, in the house style of ``tests/pipelines/test_journal.py``:
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import Mapping
 from typing import Any
@@ -187,11 +188,68 @@ class TestHalving:
     def test_sub_run_count_halves_with_no_floor(self) -> None:
         child, rest = halve_budget(RunLimits(max_sub_runs=2))
         assert child.max_sub_runs == 1
-        assert rest.max_sub_runs == 2  # the count is spent, not halved away
-        child1, _ = halve_budget(RunLimits(max_sub_runs=1))
+        assert rest.max_sub_runs == 1  # the delegation itself is spent
+        child1, rest1 = halve_budget(RunLimits(max_sub_runs=1))
         assert child1.max_sub_runs == 0  # zero is "may not compose"
+        assert rest1.max_sub_runs == 0  # and the parent has none left
         child0, _ = halve_budget(RunLimits(max_sub_runs=0))
         assert child0.max_sub_runs == 0
+
+    async def test_max_sub_run_grants_track_the_remaining_count(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The grant halves the parent's *remaining* count, not its limit.
+
+        The call-path invariant the module docstring claims: a parent
+        given 2 delegates to a child that may compose (1), then to a leaf
+        (0); a parent given 4 grants 2+1+1+0 across four delegations —
+        never 2 to each child, the static-limit reading an undebited
+        wallet produced. The wallet spends itself with the run, so the
+        delegation after the last is refused before the ledger sees it.
+        """
+        from paa.pipelines.compose import _CompositionState
+
+        seen: list[ChildRun] = []
+
+        async def recording(run: ChildRun) -> PipelineResult:
+            seen.append(run)
+            return PipelineResult(
+                status=PipelineStatus.COMPLETED, summary="child done"
+            )
+
+        def _state() -> _CompositionState:
+            return _CompositionState(
+                journal=CallJournal(ledger, uuid.uuid4()),
+                registry=PipelineRegistry(local_dir=None),
+                runners={"builtin.chat": recording},
+            )
+
+        composer = SubRunComposer(
+            _state(),
+            name="builtin.manager",
+            stack=("builtin.manager",),
+            limits=RunLimits(max_sub_runs=2),
+            sub_runs_left=2,
+        )
+        await composer.run_child("builtin.chat", {"goal": "first"})
+        await composer.run_child("builtin.chat", {"goal": "second"})
+        assert [run.limits.max_sub_runs for run in seen] == [1, 0]
+        with pytest.raises(BudgetExceededError):
+            await composer.run_child("builtin.chat", {"goal": "third"})
+
+        # Four delegations against a budget of 4 grant 2, 1, 1 and 0:
+        # the sum granted down the branch never exceeds the root's count.
+        seen.clear()
+        composer = SubRunComposer(
+            _state(),
+            name="builtin.manager",
+            stack=("builtin.manager",),
+            limits=RunLimits(max_sub_runs=4),
+            sub_runs_left=4,
+        )
+        for index in range(4):
+            await composer.run_child("builtin.chat", {"goal": str(index)})
+        assert [run.limits.max_sub_runs for run in seen] == [2, 1, 1, 0]
 
     def test_unbounded_keys_stay_unbounded(self) -> None:
         child, rest = halve_budget(RunLimits())
@@ -629,6 +687,52 @@ class TestTheManagerDemo:
         assert result.status is PipelineStatus.FAILED
         assert "delegations" in result.summary
         assert all(w.executions == 0 for w in runner.workers.values())
+
+
+# ---------------------------------------------------------------------------
+# 5b. The shared stub runner table: marked, never mistaken for work
+# ---------------------------------------------------------------------------
+
+
+class TestDefaultHostRunners:
+    async def test_the_stub_marks_itself_so_a_delegation_is_never_mistaken_for_work(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The v1 runner records the delegation — and says so, plainly.
+
+        The stub executes nothing: its result carries ``metrics["stub"]``
+        and a summary that says "recorded, not executed", so the
+        aggregate, the per-child lines and the journalled row are never
+        indistinguishable from real child work.
+        """
+        from paa.pipelines.compose import default_host_runners
+
+        registry = PipelineRegistry(local_dir=None)
+        run_id, result = await run_composition(
+            ledger,
+            _task(
+                {"delegations": [{"pipeline": "builtin.chat", "goal": "greet"}]}
+            ),
+            runners=default_host_runners(registry),
+            registry=registry,
+        )
+        child = result.metrics["children"][0]
+        assert child["status"] == "completed"
+        assert child["summary"].startswith(
+            "delegation recorded, not executed (stub runner)"
+        )
+        # The journalled row records the same marked result, so a trace
+        # reader sees the stub for what it is.
+        rows = await ledger.read_correlation(run_id)
+        completed = [
+            e
+            for e in rows
+            if e.event_type.value == "PIPELINE_CALL_COMPLETED"
+        ]
+        served = json.loads(completed[0].payload["result_json"])
+        assert served["metrics"]["stub"] is True
+        assert served["metrics"]["worker"] == "builtin.chat"
+        assert "not executed" in served["summary"]
 
 
 # ---------------------------------------------------------------------------

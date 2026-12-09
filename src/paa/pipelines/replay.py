@@ -266,16 +266,38 @@ class ServedToolResults:
 
     @classmethod
     def from_transcript(cls, path: Any) -> ServedToolResults:
-        """Read a session transcript (JSONL) and collect its tool results."""
+        """Read a session transcript (JSONL) and collect its tool results.
+
+        Total over what a crash leaves behind: the documented input is the
+        *durable* tail of a run that may have died mid-write (the session
+        writer's own rule — a crash loses at most the turn in flight), so
+        a torn final line and any non-object JSON row are skipped, never
+        a crash wearing a recovery costume — the same total-over-malformed-
+        rows fold the journal implements. A path that cannot be read at
+        all is a named :class:`PipelineError`, not a bare ``OSError``.
+        """
         import json as _json
         from pathlib import Path as _Path
 
-        text = _Path(path).read_text(encoding="utf-8")
+        try:
+            text = _Path(path).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise PipelineError(
+                f"the session transcript could not be read: {exc}",
+                path=str(path),
+            ) from exc
         entries: list[tuple[str, str]] = []
         for line in text.splitlines():
             if not line.strip():
                 continue
-            row = _json.loads(line)
+            try:
+                row = _json.loads(line)
+            except _json.JSONDecodeError:
+                # A torn (crash-truncated) line — often the final one, the
+                # turn that was in flight. Skip it and keep the record.
+                continue
+            if not isinstance(row, dict):
+                continue
             if row.get("role") == "tool_result":
                 entries.append((str(row.get("tool_name") or ""), str(row.get("content") or "")))
         return cls(entries)
