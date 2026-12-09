@@ -351,6 +351,35 @@ def test_a_removed_and_added_pair_that_spells_a_header_is_still_body(
     assert plan.entries[0].new_content == b"keep\n++ new banner\ntail\n"
 
 
+def test_removed_and_added_lines_spelling_exact_header_paths_are_body(
+    tmp_path: Path,
+) -> None:
+    """Hunk body bytes identical to a real ``--- a/x`` / ``+++ b/x`` pair stay body.
+
+    The worst case of the ambiguity: the removed line's *content* is
+    ``-- a/x`` and the added line's is ``++ b/x`` — spelled in the diff as
+    ``--- a/x`` and ``+++ b/x``, byte-identical to a real file-header pair,
+    disambiguated only by the declared hunk counts (WS-H9), exactly as GNU
+    patch and ``git apply`` disambiguate.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "x.txt").write_bytes(b"one\n-- a/x\ntwo\n")
+
+    body = "@@ -1,3 +1,3 @@\n one\n--- a/x\n+++ b/x\n two\n"
+    patch = _diff("x.txt", "x.txt", body)
+    parsed = UnifiedDiffValidator().parse(patch)
+    assert len(parsed) == 1
+    assert parsed[0].hunks[0].source_lines == ["one", "-- a/x", "two"]
+    assert parsed[0].hunks[0].target_lines == ["one", "++ b/x", "two"]
+
+    plan = UnifiedDiffValidator().dry_run(patch, workspace)
+
+    assert not plan.rejected
+    assert plan.ok
+    assert plan.entries[0].new_content == b"one\n++ b/x\ntwo\n"
+
+
 def test_a_real_header_after_a_completed_hunk_still_starts_a_new_file(
     tmp_path: Path,
 ) -> None:
