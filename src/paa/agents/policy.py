@@ -101,9 +101,17 @@ _NET_PATTERNS = re.compile(
 #: spelled. Both spellings of both separators are normalised into one
 #: candidate shape here, so the traversal verdict never depends on how the
 #: planner happened to spell an argument.
+#:
+#: One argument needs no separator at all: a bare ``..`` — ``mv out.txt ..``,
+#: ``cd ..`` — names the workspace's parent on its own, so it is a third
+#: candidate in its own right. The lookarounds bound the climb to a
+#: standalone token: ``1..10``, ``done...`` and ``a..b`` carry word
+#: characters or dots against it, and prose is not path-shaped, so they
+#: stay non-candidates; the verdict still turns on the climb itself.
 _TRAVERSAL_CANDIDATES = re.compile(
     r"[\"']([^\"']*[\\/][^\"']*)[\"']"  # a quoted argument, either quote style
     r"|(\S*[\\/]\S*)"  # a bare token, as an argv list renders
+    r"|((?<![\w.])\.\.(?![\w.]))"  # a bare `..`, a climb with no separator
 )
 
 
@@ -270,7 +278,9 @@ class PolicyRiskAgent(Agent):
         plan carries, in either spelling the renderer emits: quoted or bare,
         slash- or backslash-separated (see :data:`_TRAVERSAL_CANDIDATES`,
         which is where those shapes are normalised). A candidate that climbs
-        (``..``) is refused wherever it sits.
+        (``..``) is refused wherever it sits — including a bare ``..`` that
+        carries no separator at all, which names the workspace's parent by
+        itself.
         """
         for root in _FORBIDDEN_WRITE_ROOTS:
             if root.lower() in blob.lower():
@@ -278,7 +288,7 @@ class PolicyRiskAgent(Agent):
 
         if self._workspace_root is not None:
             for match in _TRAVERSAL_CANDIDATES.finditer(blob):
-                candidate = match.group(1) or match.group(2)
+                candidate = match.group(1) or match.group(2) or match.group(3)
                 if ".." in candidate:
                     return PolicyVerdict.blocked(f"path traversal in argument: {candidate!r}")
         return None
