@@ -670,7 +670,9 @@ class RpcPipelineHost:
         framing = _CeilingReader(reader)
         try:
             while True:
-                text = await read_frame(framing)
+                # _CeilingReader implements the readline surface read_frame
+                # needs (its docstring); the kit only ever calls readline.
+                text = await read_frame(framing)  # type: ignore[arg-type]
                 if text is None:
                     break
                 if text:

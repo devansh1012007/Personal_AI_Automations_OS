@@ -109,7 +109,7 @@ class CorrelationHead:
         self.latest_sequence_id: int = row["latest_sequence_id"]
         self.latest_state_version: int = row["latest_state_version"]
         try:
-            self.latest_event_type: EventType | str = EventType(row["latest_event_type"])
+            self.latest_event_type: EventType | _UnknownEventType = EventType(row["latest_event_type"])
         except ValueError:
             # Unknown to this build (newer vocabulary) or corrupt. Tolerated,
             # not fatal: a strict parse here would raise out of

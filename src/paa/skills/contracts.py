@@ -310,7 +310,7 @@ def _json_equal(a: Any, b: Any) -> bool:
         if not isinstance(b, (list, tuple)) or len(a) != len(b):
             return False
         return all(_json_equal(x, y) for x, y in zip(a, b, strict=False))
-    return a == b
+    return bool(a == b)
 
 
 def _type_matches(instance: Any, expected: Any) -> bool:
