@@ -271,12 +271,31 @@ class MemorySettings(BaseModel):
     relationship_prune_floor: Probability = 0.10
 
     #: Reinforcement multiplier δ in the importance index (RFC §15.12).
+    #:
+    #: .. deprecated::
+    #:    Read nowhere: the importance index's δ is fixed at the call layer
+    #:    (``paa.memory.decay``). Kept only so existing ``PAA_MEMORY__*`` /
+    #:    ``.env`` entries keep parsing; setting it explicitly emits a
+    #:    :class:`DeprecationWarning` at load time.
     use_count_reinforcement: float = Field(default=0.01, ge=0.0)
 
     #: How often the decay sweep runs.
+    #:
+    #: .. deprecated::
+    #:    Read nowhere: the decay/curation cadence is the daemon maintenance
+    #:    loop's own ``maintenance_interval`` (6h default). Kept only so
+    #:    existing entries keep parsing; setting it explicitly emits a
+    #:    :class:`DeprecationWarning` at load time.
     decay_sweep_interval_hours: int = Field(default=6, ge=1)
 
     #: Nightly curation window (local time), and its hard wall-clock cap.
+    #:
+    #: .. deprecated::
+    #:    ``curation_window_start_hour`` is read nowhere: curation runs on the
+    #:    daemon's maintenance cadence, not a local-time window. Kept only so
+    #:    existing entries keep parsing; setting it explicitly emits a
+    #:    :class:`DeprecationWarning` at load time. (``curation_max_runtime_hours``
+    #:    below is still live.)
     curation_window_start_hour: int = Field(default=2, ge=0, le=23)
     curation_max_runtime_hours: float = Field(default=2.0, gt=0)
 
@@ -353,6 +372,46 @@ class MemorySettings(BaseModel):
                 stacklevel=1,  # same attribution fix as above (R-W3-001)
             )
             self.decay_lambda = {k: v for k, v in self.decay_lambda.items() if k in known}
+        return self
+
+    @model_validator(mode="after")
+    def _warn_unwired_memory_knobs(self) -> MemorySettings:
+        """Mark the dead maintenance/reinforcement knobs deprecated-and-ignored.
+
+        Three fields here are read by nothing: the daemon's maintenance loop
+        owns the decay/curation cadence itself (a hardcoded 6h
+        ``maintenance_interval``), and the importance index's reinforcement
+        δ is fixed at the call layer. Setting any of them therefore has zero
+        effect — an operator who set ``PAA_MEMORY__DECAY_SWEEP_INTERVAL_HOURS``
+        believed the daemon's interval was configured while it was not. The
+        ``decay_lambda`` validator above handles the same situation with the
+        honest treatment, and this is that treatment applied to these: the
+        fields keep parsing so existing ``PAA_MEMORY__*`` / ``.env`` entries
+        keep loading, but an explicit set now says out loud that the value is
+        ignored and where the behaviour actually lives. Unset (the default)
+        stays silent.
+        """
+        unwired = sorted(
+            name
+            for name in (
+                "use_count_reinforcement",
+                "decay_sweep_interval_hours",
+                "curation_window_start_hour",
+            )
+            if name in self.model_fields_set
+        )
+        if not unwired:
+            return self
+        warnings.warn(
+            f"MemorySettings field(s) {unwired} are deprecated and ignored: "
+            "nothing reads them. The decay/curation cadence is the daemon "
+            "maintenance loop's own interval (6h default), the curation "
+            "window hour is not wired, and the importance index's "
+            "reinforcement delta is fixed at the call layer. The fields are "
+            "kept only so existing PAA_MEMORY__* / .env entries keep parsing.",
+            DeprecationWarning,
+            stacklevel=1,  # level 2 lands in pydantic internals (R-W3-001)
+        )
         return self
 
 
@@ -930,6 +989,41 @@ class Settings(BaseSettings):
     #: compose file's variable list can be checked against the schema, which
     #: is exactly the check that caught it being invisible.
     allow_non_loopback: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_home(cls, data: Any) -> Any:
+        """Normalise ``home`` the way :func:`_default_home` does.
+
+        pydantic-settings hands a ``PAA_HOME`` value from the environment or
+        the CWD ``.env`` straight to the ``home`` field: no ``expanduser``, no
+        ``resolve``, and an empty value is a *value* rather than an absent
+        one. The default factory normalises; the env path did not — so
+        ``PAA_HOME=~/paa`` (the ``.env`` file and systemd ``Environment=``,
+        neither of which expands a tilde) re-rooted every storage path onto a
+        literal ``~`` directory under the CWD, and an empty ``PAA_HOME=`` put
+        the ledger in the CWD itself. ``_propagate_home`` then compounded it:
+        comparing the raw value against the normalised default, it saw a
+        mismatch and rewrote the *correct* storage defaults onto the raw
+        path.
+
+        The rule is one line: **whatever reaches the ``home`` field is
+        already the path it will be used as.** An empty value means unset —
+        the same contract :func:`dotenv_value` states, that ``KEY=`` is an
+        absent key — and anything else is expanded and resolved exactly the
+        way :func:`_default_home` resolves it, so the field and the defaults
+        it is compared against are the same path by construction.
+        """
+        if not isinstance(data, dict) or "home" not in data:
+            return data
+        raw = data["home"]
+        if not isinstance(raw, (str, Path)):
+            return data  # let pydantic reject the wrong type, not this validator
+        if isinstance(raw, str) and not raw.strip():
+            data.pop("home")  # empty == unset: fall back to _default_home()
+            return data
+        data["home"] = Path(raw).expanduser().resolve()
+        return data
 
     @model_validator(mode="after")
     def _enforce_loopback(self) -> Settings:

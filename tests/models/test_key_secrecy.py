@@ -65,6 +65,7 @@ from paa.models.base import (
     ModelTier,
     ModelUnavailableError,
     StructuredOutputError,
+    redact,
 )
 from paa.models.echo_provider import EchoProvider
 from paa.models.router import EscalatingModelRouter
@@ -374,3 +375,108 @@ async def test_the_no_frontier_path_carries_no_key_either() -> None:
     assert_no_key_leak("".join(traceback.format_exception(error)))
     # The diagnosis survives the scrub, as data rather than as a chain.
     assert error.details["underlying_body_excerpt"] == "invalid api key: ***REDACTED***"
+
+
+# -- the generic redactor's key-named shapes ---------------------------------
+
+
+#: A credential that does not also match the ``sk-``/``Bearer`` shapes. The
+#: generic patterns are the only defence against it — the caller's own
+#: ``secrets=`` pass cannot catch a key it was never handed, which is exactly
+#: what a provider echoing request material back produces.
+_BARE_SECRET = "a1b2c3d4e5f6g7h8"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The kwarg and header forms — the shapes the pattern always caught,
+        # pinned so the JSON tolerance below cannot cost them.
+        f"api_key: {_BARE_SECRET}",
+        f"x-api-key: {_BARE_SECRET}",
+        f"x_api_key={_BARE_SECRET}",
+        f"authorization: {_BARE_SECRET}",
+        # The JSON form — the canonical shape of a provider error body. The
+        # closing quote sits between the key word and the separator, and the
+        # old ``\b...\b\s*[:=]`` shape required the separator directly after
+        # the word: the secret landed verbatim in ``str(error)`` and the
+        # ledger payload.
+        f'"api_key": "{_BARE_SECRET}"',
+        f'"x-api-key": "{_BARE_SECRET}"',
+        f'"authorization": "{_BARE_SECRET}"',
+        f'"api_key" : "{_BARE_SECRET}"',
+        # The prose form upstream services phrase it in — a space inside the
+        # key name, which ``api[_-]?key`` could not cross.
+        f"Invalid API key: {_BARE_SECRET}",
+        f"invalid api key: {_BARE_SECRET}",
+    ],
+)
+def test_key_named_credentials_are_redacted_in_every_shape(text: str) -> None:
+    """``api_key``/``x-api-key``/``authorization`` values never survive ``redact``.
+
+    ``redact`` is the load-bearing boundary applied unconditionally by
+    ``ModelUnavailableError`` and ``StructuredOutputError`` to material built
+    out of the provider's own output — and provider error bodies are
+    routinely JSON, so the quoted form is not an exotic spelling, it is the
+    common one.
+    """
+    redacted = redact(text)
+    assert _BARE_SECRET not in redacted
+    assert "***REDACTED***" in redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A setting's *name* names where a secret lives; it is not one.
+        "PAA_MODELS__ESCALATION_API_KEY_ENV=ANTHROPIC_API_KEY",
+        "s3_secret_key_env=PAA_S3_SECRET_KEY",
+        # The word without a separator is prose, not an assignment.
+        "the api keys are listed below",
+        "rotate your api key tonight",
+    ],
+)
+def test_the_redactor_does_not_eat_names_or_prose(text: str) -> None:
+    """Over-reach would corrupt the very diagnosis the redactor exists to keep.
+
+    A redactor that replaced a configuration *name* (or an arbitrary sentence
+    containing the words) would make the scrubbed error unreadable, and an
+    unreadable error is a diagnosis lost — the same failure as leaking, seen
+    from the operator's side.
+    """
+    assert redact(text) == text
+
+
+async def test_a_provider_error_echoing_a_json_key_is_scrubbed() -> None:
+    """End to end: the canonical leak shape through the exception boundary.
+
+    A provider answers with a JSON error body quoting ``"api_key": "…"``.
+    The body excerpt lands in the raised error's details — and the quoted
+    form is what the old pattern walked past.
+    """
+
+    class _JsonEchoProvider(ModelProvider):
+        name = "json-echo"
+        tier = ModelTier.FRONTIER
+        model = "json-echo-1"
+
+        async def complete(self, request: CompletionRequest) -> CompletionResponse:
+            raise ModelUnavailableError(
+                'denied: {"api_key": "' + _BARE_SECRET + '" is invalid}',
+                provider=self.name,
+            )
+
+        async def healthcheck(self) -> bool:
+            return False
+
+    local = _JsonEchoProvider()
+    router = _router(local)  # no frontier: the local failure is raised as-is
+
+    with pytest.raises(ModelUnavailableError) as excinfo:
+        await router.complete(
+            _request(),
+            modality=ComplexityModality.COMPLEX,
+            permission_mode=PermissionMode.ASK,
+        )
+
+    assert_no_key_leak(str(excinfo.value), excinfo.value.details)

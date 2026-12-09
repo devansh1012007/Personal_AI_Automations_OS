@@ -236,6 +236,12 @@ class MalformedSchemaError(PaaError):
 # Secret hygiene
 # ---------------------------------------------------------------------------
 
+_REDACTED: Final[str] = "***REDACTED***"
+
+#: The marker, regex-escaped — the value part of the key-named pattern below
+#: must not re-match a replacement an earlier pattern already made.
+_REDACTED_RX: Final[str] = _REDACTED.replace("*", r"\*")
+
 #: Token shapes that must never survive into a log line or an exception.
 #: Deliberately generic: this has to catch a credential we were never handed —
 #: one echoed back inside a provider's own error body, for instance — not only
@@ -243,10 +249,34 @@ class MalformedSchemaError(PaaError):
 _SECRET_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"sk-[A-Za-z0-9_\-]{12,}"),
     re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{12,}", re.IGNORECASE),
-    re.compile(r"\b(?:api[_-]?key|x-api-key|authorization)\b\s*[:=]\s*\S+", re.IGNORECASE),
+    # Key-named credentials, in every shape a provider error body or an
+    # upstream error message writes them:
+    #
+    # * ``api_key: value`` / ``x-api-key: value`` — the header and kwarg form;
+    # * ``"api_key": "value"`` — the JSON form, which is the canonical shape
+    #   of a provider error body. The closing quote intervenes between the
+    #   key word and the separator, so the old ``\b...\b\s*[:=]`` shape —
+    #   which required the separator to sit directly after the word — walked
+    #   straight past it, and the secret reached ``str(error)`` verbatim;
+    # * ``Invalid API key: value`` — the prose form upstream services use,
+    #   where a space separates the words of the key name itself.
+    #
+    # The value is any non-whitespace run, quoted or bare; redaction
+    # over-reach on an error line is the safe direction. One guard is not
+    # optional: the patterns run in sequence over the whole text, and an
+    # earlier pattern may already have replaced the value — without the
+    # lookahead the key-named pattern consumed ``api key: ***REDACTED***``
+    # whole, replacing the label *and* the marker with one blob and turning
+    # ``invalid api key: ***REDACTED***`` into the unreadable ``invalid
+    # ***REDACTED***``. A value an earlier pattern has scrubbed is left
+    # exactly where it was put.
+    re.compile(
+        r"\b(?:api[_\s-]?key|x[_\s-]?api[_\s-]?key|authorization)\b"
+        r"\s*[\"']?\s*[:=]\s*"
+        rf"(?![\"']?{_REDACTED_RX})[\"']?\S+",
+        re.IGNORECASE,
+    ),
 )
-
-_REDACTED: Final[str] = "***REDACTED***"
 
 #: Below this length a "secret" is more likely to be a common substring than a
 #: credential, and blind replacement would corrupt unrelated text.

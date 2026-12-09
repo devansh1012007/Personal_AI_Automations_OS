@@ -232,8 +232,8 @@ async def test_lockdown_does_not_probe_the_frontier() -> None:
     report = await router.healthcheck(permission_mode=PermissionMode.LOCKDOWN)
 
     assert frontier.healthcheck_count == 0
-    assert "frontier-echo" not in report
-    assert report["echo"] is True
+    assert "frontier:frontier-echo" not in report
+    assert report["local:echo"] is True
 
 
 async def test_the_frontier_is_probed_when_escalation_is_permitted() -> None:
@@ -250,7 +250,7 @@ async def test_the_frontier_is_probed_when_escalation_is_permitted() -> None:
     report = await router.healthcheck(permission_mode=PermissionMode.ASK)
 
     assert frontier.healthcheck_count == 1
-    assert report["frontier-echo"] is True
+    assert report["frontier:frontier-echo"] is True
 
 
 # -- the mode the router was built with ---------------------------------------
@@ -292,8 +292,8 @@ async def test_a_router_built_with_lockdown_does_not_probe_the_frontier(
     report = await router.healthcheck()
 
     assert frontier.healthcheck_count == 0
-    assert "frontier-echo" not in report
-    assert report["echo"] is True
+    assert "frontier:frontier-echo" not in report
+    assert report["local:echo"] is True
 
 
 async def test_a_router_built_with_ask_does_probe_the_frontier(tmp_path: Path) -> None:
@@ -312,7 +312,7 @@ async def test_a_router_built_with_ask_does_probe_the_frontier(tmp_path: Path) -
     report = await router.healthcheck()
 
     assert frontier.healthcheck_count == 1
-    assert report["frontier-echo"] is True
+    assert report["frontier:frontier-echo"] is True
 
 
 async def test_a_router_without_a_known_mode_fails_closed() -> None:
@@ -332,5 +332,119 @@ async def test_a_router_without_a_known_mode_fails_closed() -> None:
     report = await router.healthcheck()
 
     assert frontier.healthcheck_count == 0
-    assert "frontier-echo" not in report
-    assert report["echo"] is True
+    assert "frontier:frontier-echo" not in report
+    assert report["local:echo"] is True
+
+
+# -- the entry points default to the constructed mode ------------------------
+
+
+async def test_complete_without_a_mode_uses_the_mode_the_router_was_built_with(
+    tmp_path: Path,
+) -> None:
+    """``complete`` defaults to the constructed mode, not to ``ASK``.
+
+    The constructor's fail-closed rule — "unknown → ``LOCKDOWN``,
+    known → the deployment's mode" — governed only ``healthcheck`` while the
+    two entry points that actually escalate carried
+    ``permission_mode=PermissionMode.ASK``, the *permissive* mode: a router
+    built by a LOCKDOWN deployment escalated on a local failure whenever the
+    caller omitted the mode, and the audit payload recorded ``ASK``. In-tree
+    callers pass the mode explicitly, but the router is the public entry
+    point, and its own documented posture ("the mode the router acts on, not
+    the mode it guesses") was false for the methods that matter most.
+    """
+    local = EchoProvider(fail_times=1)
+    frontier = _HealthcheckSpy()
+    router = EscalatingModelRouter(
+        local, frontier, settings=_settings(tmp_path, PermissionMode.LOCKDOWN)
+    )
+
+    with pytest.raises(ModelUnavailableError) as excinfo:
+        await router.complete(_request(), modality=ComplexityModality.COMPLEX)
+
+    assert frontier.call_count == 0
+    assert excinfo.value.details["escalation_block_reason"] == (
+        "permission_mode_forbids_escalation"
+    )
+    # The refusal names the mode it was refused under — the constructed one.
+    assert excinfo.value.details["permission_mode"] == PermissionMode.LOCKDOWN.value
+
+
+async def test_complete_structured_without_a_mode_also_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """The structured entry point is the one most likely to escalate.
+
+    A schema failure is itself an escalation trigger, so a permissive default
+    here would be the last place one could hide. The mode omitted is the mode
+    the router was built with — ``LOCKDOWN`` for a router that does not know
+    better — and the frontier is not reached.
+    """
+    local = EchoProvider(fail_times=1)
+    frontier = _HealthcheckSpy()
+    router = EscalatingModelRouter(
+        local, frontier, settings=_settings(tmp_path, PermissionMode.LOCKDOWN)
+    )
+
+    with pytest.raises(ModelUnavailableError) as excinfo:
+        await router.complete_structured(
+            _request(),
+            {"type": "object"},
+            modality=ComplexityModality.COMPLEX,
+        )
+
+    assert frontier.call_count == 0
+    assert excinfo.value.details["escalation_block_reason"] == (
+        "permission_mode_forbids_escalation"
+    )
+
+
+async def test_complete_without_a_mode_fails_closed_when_the_router_has_no_mode() -> None:
+    """A router built from ``ModelSettings`` knows no mode and does not guess one.
+
+    The same construction the healthcheck test pins above, held for the entry
+    point that actually sends work out: no mode in, ``LOCKDOWN`` out, frontier
+    untouched.
+    """
+    local = EchoProvider(fail_times=1)
+    frontier = _HealthcheckSpy()
+    router = _router(local, frontier)  # settings=ModelSettings(): no mode in it
+
+    with pytest.raises(ModelUnavailableError):
+        await router.complete(_request(), modality=ComplexityModality.COMPLEX)
+
+    assert frontier.call_count == 0
+
+
+async def test_the_omitted_mode_reaches_the_audit_payload(
+    tmp_path: Path, ledger: LedgerStore
+) -> None:
+    """The escalation record says which mode actually governed the call.
+
+    The finding's sharpest edge: the audit payload recorded ``ASK`` for a
+    router that reported itself ``LOCKDOWN`` — two components disagreeing
+    about the same host. With the constructed mode as the default, the record
+    and the property answer the same question.
+    """
+    local = EchoProvider(fail_times=1)
+    frontier = _HealthcheckSpy()
+    router = EscalatingModelRouter(
+        local,
+        frontier,
+        settings=_settings(tmp_path, PermissionMode.ASK),
+        ledger_store=ledger,
+    )
+    correlation_id = uuid.uuid4()
+
+    await router.complete(
+        _request(),
+        modality=ComplexityModality.COMPLEX,
+        correlation_id=correlation_id,
+    )
+
+    assert router.permission_mode is PermissionMode.ASK
+    assert frontier.call_count == 1
+    escalations = await _escalations(ledger, correlation_id)
+    assert len(escalations) == 1
+    assert escalations[0].payload["permission_mode"] == PermissionMode.ASK.value

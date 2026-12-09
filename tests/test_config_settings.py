@@ -260,3 +260,140 @@ class TestT13EdgeTypes:
             "TRIGGERED_BY",
             "SIMILAR_TO",
         }
+
+
+class TestPaaHomeNormalisation:
+    """``PAA_HOME`` reaches the ``home`` field the way ``_default_home`` reads it.
+
+    The default factory expands ``~`` and resolves the path; pydantic-settings
+    handed the env/`.env` string straight to the field instead — no
+    expansion, no resolution, and an empty value treated as a value. Two
+    consequences, both silent:
+
+    * ``PAA_HOME=~/paa`` written in `.env` (or set by systemd, neither of
+      which expands a tilde) re-rooted every storage path onto a literal
+      ``~`` directory under the CWD;
+    * an empty ``PAA_HOME=`` put the ledger in the CWD itself, and
+      ``_propagate_home`` — comparing the raw value against the normalised
+      default — then rewrote the *correct* storage defaults onto the raw
+      path.
+
+    The contract pinned here: whatever reaches ``home`` is already the path
+    it will be used as, and ``KEY=`` means the same as an absent key.
+    """
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("~/paa-from-env", None),  # resolved against Path.home() below
+            ("", (Path.home() / ".paa").resolve()),
+        ],
+        ids=["tilde-is-expanded", "empty-means-unset"],
+    )
+    def test_env_values_are_normalised(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        raw: str,
+        expected: Path | None,
+    ) -> None:
+        monkeypatch.setenv("PAA_HOME", raw)
+        reset_settings_cache()
+        try:
+            s = Settings(_env_file=None)
+        finally:
+            reset_settings_cache()
+        want = expected if expected is not None else (Path.home() / "paa-from-env").resolve()
+        assert s.home == want
+        # The storage defaults must agree with the home the field carries —
+        # the propagate step must never re-root them onto anything else.
+        assert s.storage.sqlite_path == s.home / "state" / "paa.db"
+        assert s.storage.cold_lake_path == s.home / "cold_lake"
+
+    def test_a_relative_env_value_is_resolved(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("PAA_HOME", "relative-home")
+        monkeypatch.chdir(tmp_path)
+        reset_settings_cache()
+        try:
+            s = Settings(_env_file=None)
+        finally:
+            reset_settings_cache()
+        assert s.home == (tmp_path / "relative-home").resolve()
+        assert s.storage.sqlite_path == s.home / "state" / "paa.db"
+
+    def test_dotenv_home_is_normalised_too(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The `.env` file is the documented source; it must not bypass the rule.
+
+        python-dotenv does no tilde expansion, so this is the exact source
+        the bug shipped through: the value arrived raw, and the storage paths
+        followed the raw string while ``_default_home()`` — consulted for the
+        comparison — saw the expanded one.
+        """
+        monkeypatch.delenv("PAA_HOME", raising=False)
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".env").write_text("PAA_HOME=~/paa-from-dotenv\n", encoding="utf-8")
+        reset_settings_cache()
+        try:
+            s = Settings()
+        finally:
+            reset_settings_cache()
+        assert s.home == (Path.home() / "paa-from-dotenv").resolve()
+        assert s.storage.sqlite_path == s.home / "state" / "paa.db"
+
+    def test_programmatic_tilde_home_is_expanded(self) -> None:
+        s = Settings(_env_file=None, home="~/paa-kwarg")
+        assert s.home == (Path.home() / "paa-kwarg").resolve()
+
+    def test_an_absolute_env_value_is_kept(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        absolute = str(tmp_path / "paa-abs")
+        monkeypatch.setenv("PAA_HOME", absolute)
+        reset_settings_cache()
+        try:
+            s = Settings(_env_file=None)
+        finally:
+            reset_settings_cache()
+        assert s.home == (tmp_path / "paa-abs").resolve()
+        assert s.storage.sqlite_path == s.home / "state" / "paa.db"
+
+
+class TestDeadMemoryKnobs:
+    """The maintenance/reinforcement knobs are dead, and they say so.
+
+    ``use_count_reinforcement``, ``decay_sweep_interval_hours`` and
+    ``curation_window_start_hour`` are read nowhere: the daemon's maintenance
+    loop owns the cadence, and the importance index's δ is fixed at the call
+    layer. An operator who set ``PAA_MEMORY__DECAY_SWEEP_INTERVAL_HOURS``
+    believed the daemon's interval was configured while nothing read it. The
+    honest treatment is the one ``decay_lambda`` already gets — the field
+    keeps parsing, an explicit set warns at load, and the warning names where
+    the behaviour actually lives.
+    """
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("use_count_reinforcement", 0.5),
+            ("decay_sweep_interval_hours", 24),
+            ("curation_window_start_hour", 5),
+        ],
+    )
+    def test_an_explicit_set_warns_and_is_ignored(
+        self, paa_home: Path, field: str, value: float
+    ) -> None:
+        with pytest.warns(DeprecationWarning, match="deprecated and ignored"):
+            Settings(_env_file=None, memory={field: value})
+
+    def test_the_default_deployment_stays_silent(self, paa_home: Path) -> None:
+        import warnings as _warnings
+
+        with _warnings.catch_warnings(record=True) as seen:
+            _warnings.simplefilter("always")
+            Settings(_env_file=None)
+        deprecations = [w for w in seen if issubclass(w.category, DeprecationWarning)]
+        assert deprecations == [], [str(w.message) for w in deprecations]
+

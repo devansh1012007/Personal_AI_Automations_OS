@@ -229,12 +229,51 @@ async def test_the_usage_counters_account_for_every_concurrent_call() -> None:
     await asyncio.gather(*tasks)
 
     usage = router.token_usage()
-    assert usage["echo"]["calls"] == calls
-    assert usage["echo"]["failures"] == 0
-    assert usage["echo"]["prompt_tokens"] > 0
+    assert usage["local:echo"]["calls"] == calls
+    assert usage["local:echo"]["failures"] == 0
+    assert usage["local:echo"]["prompt_tokens"] > 0
 
     router.reset_usage()
     assert router.token_usage() == {}
+
+
+async def test_two_tiers_sharing_one_provider_name_keep_two_buckets() -> None:
+    """Counters are per tier, even when both tiers carry the same name.
+
+    The local registry row ``openai_compatible`` and the supported frontier
+    configuration ``escalation_provider = "openai_compatible"`` both build a
+    provider named ``openai_compatible``. Keyed by name alone, one
+    ``ProviderUsage`` bucket merged the two tiers: local calls and frontier
+    calls summed into one ``calls`` count, and ``escalations_into`` — the
+    number that answers "how often did work leave the machine?" — counted
+    local traffic as crossings. The key is the slot plus the name, so the two
+    tiers stay two answers. The healthcheck report is keyed the same way: a
+    name collision used to overwrite the local entry with whichever tier was
+    probed last, hiding the local health answer behind the frontier's.
+    """
+    local = EchoProvider(name="twin", fail_times=1)
+    frontier = EchoProvider(name="twin", tier=ModelTier.FRONTIER)
+    router = EscalatingModelRouter(local, frontier, settings=ModelSettings())
+
+    await router.complete(
+        _request(),
+        modality=ComplexityModality.COMPLEX,
+        permission_mode=PermissionMode.ASK,
+    )
+
+    usage = router.token_usage()
+    assert set(usage) == {"local:twin", "frontier:twin"}
+    assert usage["local:twin"]["calls"] == 1
+    assert usage["local:twin"]["failures"] == 1
+    assert usage["local:twin"]["escalations_into"] == 0
+    assert usage["frontier:twin"]["calls"] == 1
+    assert usage["frontier:twin"]["failures"] == 0
+    assert usage["frontier:twin"]["escalations_into"] == 1
+
+    report = await router.healthcheck(permission_mode=PermissionMode.ASK)
+    assert set(report) == {"local:twin", "frontier:twin"}
+    assert report["local:twin"] is True
+    assert report["frontier:twin"] is True
 
 
 async def test_two_concurrent_escalations_are_two_records(ledger: LedgerStore) -> None:

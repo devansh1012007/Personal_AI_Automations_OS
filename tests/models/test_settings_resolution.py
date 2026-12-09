@@ -229,8 +229,8 @@ async def test_the_factory_s_router_probes_the_frontier_when_it_may(tmp_path: Pa
 
     report = await router.healthcheck()
 
-    assert "anthropic" in report
-    assert report["echo"] is True
+    assert "frontier:anthropic" in report
+    assert report["local:echo"] is True
 
 
 async def test_the_factory_s_router_does_not_probe_it_under_lockdown(
@@ -245,5 +245,5 @@ async def test_the_factory_s_router_does_not_probe_it_under_lockdown(
 
     report = await router.healthcheck()
 
-    assert "anthropic" not in report
-    assert report["echo"] is True
+    assert "frontier:anthropic" not in report
+    assert report["local:echo"] is True
