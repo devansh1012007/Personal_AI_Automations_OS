@@ -19,6 +19,7 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -616,3 +617,240 @@ class TestTheTimeoutKillsTheDistroSide:
         ], "a failed distro kill must be reported, not swallowed"
         # ...and the pgid file does not linger after the run.
         assert not list(tmp_path.glob(".paa-wsl-pgid-*"))
+
+
+# ---------------------------------------------------------------------------
+# The healthcheck cache — a transient negative must not outlive the moment
+# ---------------------------------------------------------------------------
+
+
+class TestTheHealthcheckCache:
+    """Only a *positive* probe is cached; a negative one is re-probed.
+
+    The probe's 15 s budget sits exactly on top of the cold-start cost the
+    project itself documents ("a cold WSL VM can take 10-15s to answer its
+    healthcheck"). One slow start caching ``False`` for the backend
+    instance's lifetime would downgrade ``auto`` mode to the process-level
+    sandbox forever and make explicit ``backend="wsl"`` answer "not
+    available" until restart — a transient availability failure read as a
+    permanent one. The positive answer *is* cached: the factory probes every
+    backend on every ``auto`` selection, and a distro that answered once
+    need not be asked again per run.
+    """
+
+    async def test_a_negative_answer_is_reprobed_and_a_positive_one_is_cached(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sb = WslSandbox()
+        probes: list[bool] = []
+
+        async def scripted_probe() -> bool:
+            # One wedged cold start, then the VM is up.
+            answer = [False, True, True][len(probes)]
+            probes.append(answer)
+            return answer
+
+        monkeypatch.setattr(sb, "_probe", scripted_probe)
+
+        # The wedged start answers False — and is NOT remembered...
+        assert await sb.healthcheck() is False
+        # ...the next call probes again and finds the distro up...
+        assert await sb.healthcheck() is True
+        assert len(probes) == 2
+        # ...and the positive answer now holds without another roundtrip.
+        assert await sb.healthcheck() is True
+        assert await sb.healthcheck() is True
+        assert len(probes) == 2
+
+
+# ---------------------------------------------------------------------------
+# The probe clients — a wedged wsl.exe must not leak
+# ---------------------------------------------------------------------------
+
+
+class _HungWslClient:
+    """A ``wsl.exe`` that never answers until it is killed.
+
+    ``kill()`` is what flips ``wait()`` from spinning to answering — the real
+    child dies on the signal, and the fake models exactly that coupling so
+    the test stays fast without pretending the kill did not happen.
+    """
+
+    def __init__(self) -> None:
+        self.pid = 9999
+        self.returncode: int | None = None
+        self.killed = False
+
+    async def communicate(self) -> tuple[bytes, bytes]:
+        await asyncio.sleep(120.0)
+        return b"", b""
+
+    async def wait(self) -> int:
+        # ASYNC110: the fake has no event to await — ``killed`` is a plain
+        # attribute the backend's kill sets, and the spin answers only
+        # after it, mirroring the real child's death-on-signal coupling.
+        while not self.killed:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        self.returncode = -9
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+class _ProbeSpawnProxy:
+    """``wsl_backend.asyncio`` with the spawn answered by one scripted child.
+
+    The ``fake_wsl`` fixture asserts the ``-d <distro> --`` argv shape, which
+    the host-side probes (``wsl.exe --status``-shaped invocations) do not
+    carry; the probe tests need a proxy of their own. Everything but the
+    spawn stays the real module ``asyncio``, per the conftest precedent.
+    """
+
+    def __init__(self, real: Any, proc: _HungWslClient) -> None:
+        self._real = real
+        self._proc = proc
+        self.spawned: list[tuple[str, ...]] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+    async def create_subprocess_exec(self, *argv: str, **_kwargs: Any) -> _HungWslClient:
+        self.spawned.append(argv)
+        return self._proc
+
+
+@pytest.fixture
+def wedged_probe(monkeypatch: pytest.MonkeyPatch) -> _ProbeSpawnProxy:
+    """A probe environment where ``wsl.exe`` exists but never answers.
+
+    ``IS_WINDOWS`` and the ``wsl.exe`` lookup are faked at the module seam —
+    the probe's own first gate — so the spawn path is exercised on this POSIX
+    host, and the healthcheck budget is shrunk to keep the test fast without
+    a fake clock.
+    """
+    proc = _HungWslClient()
+    proxy = _ProbeSpawnProxy(asyncio, proc)
+    monkeypatch.setattr(wsl_backend, "asyncio", proxy)
+    monkeypatch.setattr(wsl_backend, "IS_WINDOWS", True)
+    monkeypatch.setattr(wsl_backend, "shutil", SimpleNamespace(which=lambda _name: "/fake/wsl.exe"))
+    monkeypatch.setattr(wsl_backend, "_HEALTHCHECK_TIMEOUT_SECONDS", 0.05)
+    return proxy
+
+
+class TestAWedgedProbeDoesNotLeakItsClient:
+    """A probe that gives up on its ``wsl.exe`` must kill and reap it.
+
+    On the timeout and cancellation paths the child is *still running* when
+    the await gives up — nothing else reaps it. A leaked ``wsl.exe`` per
+    wedged probe holds the event loop's transport table (and, on the
+    PIPE-bearing probes, an unread pipe) open; a healthcheck that fires per
+    backend per ``auto`` selection can accumulate them for the life of the
+    process.
+    """
+
+    async def test_a_timed_out_probe_kills_its_client(self, wedged_probe: _ProbeSpawnProxy) -> None:
+        proc = wedged_probe._proc
+        sb = WslSandbox()
+
+        assert await sb._probe() is False
+        assert proc.killed is True, "the hung client must be killed, not leaked"
+        # And the reaping wait answered: the client is not left to the watcher.
+        assert proc.returncode == -9
+
+    async def test_a_timed_out_tool_probe_kills_its_client(
+        self, wedged_probe: _ProbeSpawnProxy
+    ) -> None:
+        proc = wedged_probe._proc
+        sb = WslSandbox()
+
+        assert await sb._has_tool("unshare") is False
+        assert proc.killed is True
+
+    async def test_a_cancelled_probe_kills_its_client_and_reraises(
+        self, wedged_probe: _ProbeSpawnProxy
+    ) -> None:
+        proc = wedged_probe._proc
+        sb = WslSandbox()
+
+        task = asyncio.create_task(sb._probe())
+        await asyncio.sleep(0.02)
+        assert not task.done()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert proc.killed is True, "the caller's cancel still owns the child"
+
+
+# ---------------------------------------------------------------------------
+# The `env -i` assembly — env *keys* are unquoted interpolation
+# ---------------------------------------------------------------------------
+
+
+class TestTheEnvAssignmentsAreIdentifierChecked:
+    """``spec.env`` keys must be POSIX names before they reach the shell string.
+
+    The assignments are assembled as ``env -i NAME=value ...`` — the *values*
+    go through ``_shell_quote``, but the keys are interpolated raw, and
+    ``SandboxSpec.env`` has no key-name validator while its keys come from
+    caller code (skill manifests included). A key with a space, ``;``,
+    ``$(`` — or even a harmless ``=`` — breaks out of the assignment and
+    injects into the command line. Quoting the key is not an answer either:
+    ``env`` cannot parse ``'A B'=x`` as an assignment. So non-identifier keys
+    are **dropped loudly** — the identifier keys the workload was actually
+    promised still travel.
+    """
+
+    async def test_non_identifier_keys_are_dropped_and_identifier_keys_travel(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        spec = SandboxSpec(
+            command=("python", "-c", "print('ok')"),
+            workspace_path=tmp_path,
+            memory_mb=256,
+            timeout_seconds=5.0,
+            env={
+                "GOOD_KEY": "value",
+                "OK_2": "fine",
+                "A B": "injected",
+                "A=B": "corrupt",
+                "$(evil)": "boom",
+                "9KEY": "digit-led",
+            },
+        )
+
+        with structlog.testing.capture_logs() as captured:
+            result = await _ready_backend().run(spec)
+
+        wrapped = fake_wsl.run_wrapped_command()
+        assert result.ok
+        # The names a shell accepts as an assignment travel, values quoted.
+        assert "GOOD_KEY='value'" in wrapped
+        assert "OK_2='fine'" in wrapped
+        # Every key outside ^[A-Za-z_][A-Za-z0-9_]*$ is gone — payload and all.
+        assert "injected" not in wrapped
+        assert "corrupt" not in wrapped
+        assert "boom" not in wrapped
+        assert "digit-led" not in wrapped
+        # The loss is a warning that names what was dropped, not silence.
+        dropped = [e for e in captured if e.get("event") == "sandbox.wsl.env_keys_dropped"]
+        assert dropped, "dropping env keys must be visible, not silent"
+        assert dropped[0]["keys"] == sorted(["9KEY", "A B", "A=B", "$(evil)"])
+
+    async def test_a_spec_with_clean_env_keys_drops_nothing(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        spec = SandboxSpec(
+            command=("python", "-c", "print('ok')"),
+            workspace_path=tmp_path,
+            memory_mb=256,
+            timeout_seconds=5.0,
+            env={"GOOD_KEY": "value"},
+        )
+
+        with structlog.testing.capture_logs() as captured:
+            await _ready_backend().run(spec)
+
+        assert fake_wsl.run_wrapped_command().find("GOOD_KEY='value'") != -1
+        assert not [e for e in captured if e.get("event") == "sandbox.wsl.env_keys_dropped"]

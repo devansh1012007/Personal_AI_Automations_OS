@@ -9,6 +9,7 @@ docstring cannot drift away from the behaviour without a test going red.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import sys
 import time
@@ -21,7 +22,7 @@ from paa.config import SandboxSettings
 from paa.core.errors import SandboxError
 from paa.sandbox import subprocess_backend
 from paa.sandbox.base import IsolationLevel, SandboxSpec, assert_inside_workspace
-from paa.sandbox.subprocess_backend import SubprocessSandbox
+from paa.sandbox.subprocess_backend import SubprocessSandbox, _WindowsJobObject
 
 #: Set in the *host* environment by the isolation test. The child must never
 #: see this name.
@@ -480,9 +481,9 @@ class TestRunWithinExitObservation:
         original = SubprocessSandbox._collect
         stamps: list[float] = []
 
-        async def stamped(reader: Any) -> tuple[bytes, bool]:
+        async def stamped(reader: Any, *args: Any) -> tuple[bytes, bool]:
             stamps.append(time.monotonic())
-            return await original(reader)
+            return await original(reader, *args)
 
         monkeypatch.setattr(SubprocessSandbox, "_collect", staticmethod(stamped))
         return stamps
@@ -623,3 +624,222 @@ class TestRunWithinExitObservation:
         assert elapsed < 10.0, (
             f"timeout took {elapsed:.1f}s — the kill path is not working"
         )
+
+
+class TestKillTreeReachesOrphansPastTheRootsExit:
+    """``_kill_tree`` must not treat a dead root as a dead tree.
+
+    A root that has exited leaves its process group alive behind it — a
+    grandchild that inherited the pipes is the concrete case — and skipping
+    the group kill because ``proc.returncode`` is already set is exactly how
+    the orphan holding the workspace open survives every kill that follows.
+    The spawn used ``start_new_session``, so the remembered pgid is simply
+    the root's pid, and ``killpg`` on it reaches the survivors whether the
+    root is alive, dead-but-unreaped, or already reaped.
+    """
+
+    async def test_kill_tree_kills_the_group_even_when_the_root_has_exited(
+        self, tmp_path: Path
+    ) -> None:
+        """The grandchild dies even though the root's returncode is set."""
+        pid_file = tmp_path / "grandchild.pid"
+        holder = tmp_path / "holder.py"
+        holder.write_text(
+            "import os, sys, time\n"
+            "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+            "time.sleep(60)\n",
+            encoding="utf-8",
+        )
+        root = (
+            "import subprocess, sys\nsubprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])\n"
+        )
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            root,
+            str(holder),
+            str(pid_file),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        # The root exits right after spawning; wait for the observation the
+        # fix is about — returncode set, group still alive.
+        deadline = time.monotonic() + 10.0
+        # ASYNC110: there is no event to await — the returncode is a plain
+        # attribute the child watcher sets, exactly the situation the
+        # source's own poller documents (see ``_await_exit_by_poll``).
+        while proc.returncode is None and time.monotonic() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(0.02)
+        assert proc.returncode == 0, "the root never exited — the fixture is broken"
+        deadline = time.monotonic() + 10.0
+        # ASYNC110: same poll shape — the file appears when the grandchild
+        # gets to it, and no event exists to wait on.
+        while not pid_file.exists() and time.monotonic() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(0.02)
+        pid = int(pid_file.read_text())
+        os.kill(pid, 0)  # sanity: the grandchild really is alive
+
+        await SubprocessSandbox()._kill_tree(proc, _WindowsJobObject(256))
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            await asyncio.sleep(0.05)
+        else:  # pragma: no cover - only reached when the kill failed
+            pytest.fail("the grandchild survived _kill_tree on an exited root")
+
+
+class TestCollectKeepsTheCapturedPrefix:
+    """``_collect`` reports the prefix the reader already captured.
+
+    A grandchild that inherited the pipe write end can hold a stream open
+    past ``_DRAIN_TIMEOUT_SECONDS``. Cancelling the reader must not throw
+    away what ``_read_capped`` already stored: the capture contract says
+    stdout/stderr are *prefixes* — some prefix exists — and a one-shot's
+    whole captured diagnostic silently becoming ``b""`` is data loss on the
+    exact path where the data matters most. The reader hands its stored
+    chunks to a caller-owned accumulator, and the timeout path returns them.
+    """
+
+    async def test_collect_returns_the_captured_prefix_on_drain_timeout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(subprocess_backend, "_DRAIN_TIMEOUT_SECONDS", 0.5)
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            _PIPE_HOLDING_ONESHOT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.DEVNULL,
+        )
+        cap = SandboxSettings().max_capture_bytes
+        accumulator: list[bytes] = []
+        reader = asyncio.create_task(
+            SubprocessSandbox._read_capped(proc.stdout, cap, accumulator=accumulator)
+        )
+        # Wait until the reader has actually stored the root's line.
+        deadline = time.monotonic() + 5.0
+        # ASYNC110: same poll shape — the reader stores asynchronously and
+        # exposes no completion event.
+        while not accumulator and time.monotonic() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(0.02)
+        assert accumulator, "the reader never stored the root's line"
+
+        collected, truncated = await SubprocessSandbox._collect(reader, accumulator)
+
+        assert b"root-exit-ok" in collected
+        # The drain timed out on the pipe the grandchild still holds.
+        assert truncated is True
+
+        proc.kill()
+        await proc.wait()
+        # The cancelled reader no longer consumes the pipe, and the surviving
+        # holder owns the write end: drain to EOF (the holder dies at ~1.5 s)
+        # so the transport finishes closing before this loop does.
+        assert proc.stdout is not None
+        await asyncio.wait_for(proc.stdout.read(), timeout=10.0)
+
+    async def test_run_within_reports_the_captured_stdout_when_the_drain_times_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The headline loss: the one-shot's stdout survives the drain bound.
+
+        The root prints and exits long before the holder dies; the drain
+        bound expires on the holder's pipe. Pre-fix the result reported
+        ``stdout='' truncated=True`` for a run whose every byte had already
+        been captured — a self-contradictory report the accumulator removes.
+        """
+        monkeypatch.setattr(subprocess_backend, "_DRAIN_TIMEOUT_SECONDS", 0.2)
+        sandbox = SubprocessSandbox()
+        session = await sandbox.open(python_spec(tmp_path, _SESSION_SLEEPER, timeout_seconds=60.0))
+        try:
+            result = await sandbox.run_within(
+                session,
+                python_spec(tmp_path, _PIPE_HOLDING_ONESHOT, timeout_seconds=None),
+            )
+        finally:
+            await session.close()
+
+        assert result.exit_code == 0
+        assert "root-exit-ok" in result.stdout
+        assert result.truncated_output is True
+
+    async def test_the_one_shot_keeps_its_stderr_when_the_drain_times_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A grandchild holding stderr must not delete the one-shot's stderr.
+
+        The session's stderr reader is the capture the final result reports;
+        a grandchild that inherited the write end holds it open past the
+        drain bound, and pre-fix ``_collect_and_build`` then reported an
+        empty stderr — silently dropping the diagnostic that would have
+        explained the failure.
+        """
+        monkeypatch.setattr(subprocess_backend, "_DRAIN_TIMEOUT_SECONDS", 0.5)
+        # The grandchild must *escape* the root's process group — a plain
+        # Popen grandchild dies with the group the session's dead-root reaper
+        # already SIGKILLs, and the pipes close with it. Only a grandchild in
+        # its own session keeps the stderr write end open past the drain
+        # bound, which is the case the accumulator exists for.
+        code = (
+            "import subprocess, sys\n"
+            "subprocess.Popen(\n"
+            "    [sys.executable, '-c', 'import time; time.sleep(1.0)'],\n"
+            "    start_new_session=True)\n"
+            "sys.stderr.write('diagnostic-before-exit\\n')\n"
+        )
+        sandbox = SubprocessSandbox()
+
+        result = await sandbox.run(python_spec(tmp_path, code))
+
+        assert result.exit_code == 0
+        assert "diagnostic-before-exit" in result.stderr
+        assert result.truncated_output is True
+        # The escaped grandchild still owns the pipe write ends the abandoned
+        # readers stopped consuming; wait it out (it sleeps ~1 s) so the
+        # transports see EOF before this loop closes.
+        await asyncio.sleep(1.5)
+
+
+class TestCollectLetsExternalCancellationThrough:
+    """``_collect`` must not swallow the caller's cancellation.
+
+    A task cancelled while parked in ``_collect`` must surface the
+    ``CancelledError`` — converting it into a normal return would let a
+    cancelled ``run_within`` complete successfully and hide the cancel from
+    the journal, the exact outcome the one-shot wrapper's own
+    ``CancelledError`` handler refuses in as many words.
+    """
+
+    async def test_collect_reraises_an_external_cancel(self, tmp_path: Path) -> None:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import time; time.sleep(60)",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL,
+        )
+        reader = asyncio.create_task(
+            SubprocessSandbox._read_capped(proc.stdout, SandboxSettings().max_capture_bytes)
+        )
+        collect_task = asyncio.create_task(SubprocessSandbox._collect(reader))
+        await asyncio.sleep(0.1)
+        assert not collect_task.done()
+
+        collect_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await collect_task
+
+        # Cleanup: the shielded reader survives the cancel, so end it the
+        # way the run path does — by ending the process that feeds it.
+        proc.kill()
+        await proc.wait()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reader

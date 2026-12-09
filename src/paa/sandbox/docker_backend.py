@@ -81,6 +81,11 @@ _KILL_SETTLE_TIMEOUT_SECONDS = 5.0
 #: that has already finished.
 _DAEMON_QUERY_TIMEOUT_SECONDS = 15.0
 
+#: The size of one ``docker logs`` read — the same 64 KiB the subprocess
+#: backend's capture reads, so both backends drain a chatty stream at the
+#: same cadence and neither invents its own coalescing behaviour.
+_LOG_READ_CHUNK_BYTES = 65536
+
 #: How long the "is our image on the daemon?" answer is reused before it is
 #: asked again. Short enough that an image built after the first probe shows
 #: up without a restart, long enough that a dashboard redraw is free.
@@ -236,6 +241,10 @@ class _ContainerRun:
     timed_out: bool = False
     killed_reason: str | None = None
     start_duration_ms: float = 0.0
+    #: Whether the log collection itself reported the capture cap was hit —
+    #: a fact only the streaming reader can know, and one the ``run`` layer
+    #: cannot reconstruct from lengths once the bytes are already capped.
+    truncated_output: bool = False
 
 
 class DockerSandbox(Sandbox):
@@ -1195,7 +1204,11 @@ class DockerSandbox(Sandbox):
         duration_ms = (time.perf_counter() - started) * 1000.0
 
         cap = self._settings.max_capture_bytes
-        truncated = len(outcome.stdout) > cap or len(outcome.stderr) > cap
+        truncated = (
+            outcome.truncated_output
+            or len(outcome.stdout) > cap
+            or len(outcome.stderr) > cap
+        )
 
         return SandboxResult(
             exit_code=outcome.exit_code,
@@ -1379,8 +1392,10 @@ class DockerSandbox(Sandbox):
             # -- the collection --------------------------------------------------
             # The logs are read after the container has stopped, because the
             # removal that follows destroys the container's filesystem layer
-            # and the logs are the only record of what it did.
-            stdout, stderr = await self._collect_logs(container_name)
+            # and the logs are the only record of what it did. They are read
+            # under the capture cap (see ``_collect_logs``), so the flag
+            # travels with the bytes.
+            stdout, stderr, logs_truncated = await self._collect_logs(container_name)
             final_state = await self._inspect_state(
                 container_name, _DAEMON_QUERY_TIMEOUT_SECONDS
             )
@@ -1415,6 +1430,7 @@ class DockerSandbox(Sandbox):
                 timed_out=timed_out,
                 killed_reason=killed_reason,
                 start_duration_ms=start_duration_ms,
+                truncated_output=logs_truncated,
             )
         finally:
             await self._remove_container(container_name)
@@ -1579,8 +1595,54 @@ class DockerSandbox(Sandbox):
             deadline = started_at + spec.timeout_seconds
         return max(0.0, min(spec.timeout_seconds, deadline - time.time()))
 
-    async def _collect_logs(self, container_name: str) -> tuple[bytes, bytes]:
-        """The container's output, with the two streams kept apart.
+    @staticmethod
+    async def _read_capped(
+        stream: asyncio.StreamReader | None,
+        max_bytes: int,
+        accumulator: list[bytes] | None = None,
+    ) -> tuple[bytes, bool]:
+        """Read one log pipe, keeping at most ``max_bytes``.
+
+        The twin of
+        :meth:`paa.sandbox.subprocess_backend.SubprocessSandbox._read_capped`
+        — same discipline, different pipe. Past the cap keep *draining* but
+        stop *storing*, and report the loss through the ``truncated`` flag:
+        draining without storing keeps the ``docker logs`` client moving
+        until it exits naturally, while not draining would fill the OS pipe
+        buffer and wedge the client until the query budget killed it.
+
+        ``accumulator`` is the caller-owned list each stored chunk is also
+        appended to, so the bytes read so far survive the reader's own
+        cancellation — the timeout path below reads them back out.
+        """
+        if stream is None:
+            return b"", False
+        chunks: list[bytes] = []
+        total = 0
+        truncated = False
+        while True:
+            try:
+                chunk = await stream.read(_LOG_READ_CHUNK_BYTES)
+            except (ValueError, asyncio.LimitOverrunError):  # pragma: no cover - defensive
+                truncated = True
+                break
+            if not chunk:
+                break
+            if total < max_bytes:
+                room = max_bytes - total
+                stored = chunk[:room]
+                chunks.append(stored)
+                if accumulator is not None:
+                    accumulator.append(stored)
+                if len(chunk) > room:
+                    truncated = True
+                total += len(chunk)
+            else:
+                truncated = True
+        return b"".join(chunks), truncated
+
+    async def _collect_logs(self, container_name: str) -> tuple[bytes, bytes, bool]:
+        """The container's output, capped, with the two streams kept apart.
 
         ``docker logs`` **demultiplexes**: the container's stdout comes back
         on the client's stdout and its stderr on the client's stderr, exactly
@@ -1588,23 +1650,71 @@ class DockerSandbox(Sandbox):
         both streams comes back with ``MARKER_OUT`` on stdout and
         ``MARKER_ERR`` on stderr).
 
+        The logs are read **streamingly, under the capture cap** —
+        :meth:`_read_capped`, the subprocess backend's discipline applied to
+        these pipes: chunks are read incrementally, at most
+        ``max_capture_bytes`` are *stored* per stream, everything past the
+        cap is drained but discarded, and the third return value reports the
+        loss. ``communicate()`` is deliberately not used here: it buffers the
+        *whole* log volume in RAM before any slice could apply the cap, so a
+        workload that wrote gigabytes to stdout would exhaust the runtime
+        process's memory — the exact failure the setting exists to prevent.
+        The two reads run **concurrently**: a sequential stdout-then-stderr
+        drain can deadlock in the pipe buffer (the client blocks on a full
+        stderr pipe while the stdout reader waits for an EOF the blocked
+        client will never reach).
+
         The logs are read *after* the container has stopped, because the
         removal that follows destroys the container's filesystem layer and
         the logs are the only record of what it did.
 
         A daemon that cannot be reached yields no output rather than an
         exception: the work has already happened, and losing the *report* of
-        it is not a reason to lose the run.
+        it is not a reason to lose the run. A client that overruns the query
+        budget is killed — and the prefix it did deliver is kept and flagged,
+        not discarded.
         """
+        cap = self._settings.max_capture_bytes
         try:
-            _, stdout, stderr = await self._docker_call(
-                ["docker", "logs", container_name], _DAEMON_QUERY_TIMEOUT_SECONDS
+            proc = await self._exec(
+                "docker",
+                "logs",
+                container_name,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                stdin=asyncio.subprocess.DEVNULL,
+            )
+        except (OSError, SandboxError):
+            return b"", b"", False
+        stdout_acc: list[bytes] = []
+        stderr_acc: list[bytes] = []
+        try:
+            (stdout, out_truncated), (stderr, err_truncated) = await asyncio.wait_for(
+                asyncio.gather(
+                    self._read_capped(proc.stdout, cap, stdout_acc),
+                    self._read_capped(proc.stderr, cap, stderr_acc),
+                ),
+                timeout=_DAEMON_QUERY_TIMEOUT_SECONDS,
             )
         except TimeoutError:
-            return b"", b""
-        except SandboxError:
-            return b"", b""
-        return stdout, stderr
+            # The client overran the query budget. Kill it and keep the
+            # prefix it did deliver: the container's output already exists,
+            # and a report that arrived slowly is still a report.
+            await self._reap(proc)
+            return b"".join(stdout_acc), b"".join(stderr_acc), True
+        except asyncio.CancelledError:
+            # The wait was cancelled from the outside — the child is still
+            # running and the cancellation is the one path that arrives with
+            # no timeout of its own to reap it.
+            await self._reap(proc)
+            raise
+        # Both streams reached EOF — the client has said everything it will
+        # say, so it is reaped here rather than left to the child watcher:
+        # the same "never leave the child running" discipline ``_capture``
+        # states, applied to the one spawn in this backend that used to end
+        # in ``communicate()`` and now ends in a hand-rolled drain.
+        await self._reap(proc)
+        return stdout, stderr, out_truncated or err_truncated
 
     async def _wait_for_exit(self, container_name: str) -> int | None:
         """The container's exit code, once it has stopped.

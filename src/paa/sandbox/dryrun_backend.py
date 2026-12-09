@@ -44,9 +44,15 @@ class DryRunSandbox(Sandbox):
     """Records invocations and returns a canned success.
 
     The recorded environment is the *real* one
-    :func:`~paa.sandbox.base.build_child_env` would construct, so a test can
-    assert on env-isolation behaviour without spawning anything — the property
-    under test is the env construction, not the process.
+    :func:`~paa.sandbox.base.build_child_env` would construct — pointed at
+    the workspace **as the execution backends resolve it** (expanduser plus
+    resolve, what :func:`~paa.sandbox.base.resolve_workspace` yields), so a
+    test can assert on env-isolation behaviour without spawning anything —
+    the property under test is the env construction, not the process. The
+    workspace itself is still neither validated nor required to exist: only
+    the env's ``HOME``/``TEMP``/``TMPDIR`` values mirror the resolved form a
+    run would actually deliver, because those values are exactly what such a
+    test asserts against.
     """
 
     def __init__(
@@ -91,20 +97,33 @@ class DryRunSandbox(Sandbox):
     async def run(self, spec: SandboxSpec) -> SandboxResult:
         """Record the invocation and return the canned result.
 
-        The workspace is deliberately **not** resolved or required to exist:
-        planning happens before a workspace is provisioned, and refusing to
-        plan against a not-yet-created directory would defeat the purpose.
+        The workspace is deliberately **not** resolved-validated or required
+        to exist: planning happens before a workspace is provisioned, and
+        refusing to plan against a not-yet-created directory would defeat the
+        purpose. The recorded ``workspace_path`` is the raw spec value for the
+        same reason — but the recorded *environment* is built the way a real
+        backend builds it, with the workspace **resolved** (expanduser plus
+        resolve) handed to :func:`~paa.sandbox.base.build_child_env`, because
+        every execution backend passes a resolved workspace there and the
+        recorded env is supposed to be the one a run would actually deliver.
         """
         # The command is held in a local so the log line below can slice it
         # without reaching back into the recorded mapping, whose values are
         # heterogeneous by construction and therefore untyped.
         command = list(spec.command)
+        # The env a real backend would construct: same allowlist rules, with
+        # the workspace in the resolved form ``resolve_workspace`` yields on
+        # the execution paths. ``resolve()`` needs no existence check, so the
+        # planning-before-provisioning use above is untouched.
+        child_env = build_child_env(
+            spec, workspace=spec.workspace_path.expanduser().resolve()
+        )
         record = {
             "command": command,
             "workspace_path": str(spec.workspace_path),
             "read_only_mounts": [str(p) for p in spec.read_only_mounts],
-            "env": build_child_env(spec),
-            "env_keys": sorted(build_child_env(spec)),
+            "env": child_env,
+            "env_keys": sorted(child_env),
             "memory_mb": spec.memory_mb,
             "cpu_cores": spec.cpu_cores,
             "timeout_seconds": spec.timeout_seconds,

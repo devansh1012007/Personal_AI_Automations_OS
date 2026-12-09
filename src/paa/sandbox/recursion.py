@@ -23,6 +23,22 @@ legitimately appear twice in a plan on *sibling* branches — ``A`` delegating t
 that returns to an *ancestor* is a cycle. A visited-set would reject the first
 case and a naive parent-only check would miss the three-node version of the
 second.
+
+**Wiring status — read before relying on this module.** As of this writing
+**no production path** constructs :class:`RecursionGuard`: the only importer
+is the re-export in ``paa.sandbox.__init__``, plus tests. The *live* RFC §11
+enforcement is the independent implementation in
+:mod:`paa.agents.delegation` — its own ``DelegationGraph``/``DelegationRegistry``
+(defaults ``max_depth=2``, ``max_nodes=32``, not the profile-derived ceilings
+below) — and ``paa.pipelines.compose`` raises its own ``RecursionGuardError``
+checks rather than calling this guard. Consequently ``paa.sandbox.base``'s
+claim that ``SandboxSpec.recursion_depth`` is "Enforced by
+:class:`~paa.sandbox.recursion.RecursionGuard`" is **not true of the running
+system**. Routing the live call sites through this module — or retiring this
+module in favour of the live one — is a cross-module change that cannot be
+made from this file; until one of those happens, treat this module as the
+reference statement of the RFC §11 semantics and :mod:`paa.agents.delegation`
+as the enforced one, and never assume a change here alters shipped behaviour.
 """
 
 from __future__ import annotations

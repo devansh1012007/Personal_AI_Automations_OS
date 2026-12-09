@@ -221,3 +221,37 @@ class TestDelegationGraph:
         assert snapshot["depth_ceiling"] == 2
         assert snapshot["nodes_expanded"] == 1
         assert snapshot["active_edges"] == 1
+
+
+class TestWiringDisclosure:
+    """The module docstring must not overclaim what runs in production.
+
+    No production path constructs :class:`RecursionGuard`: the live RFC §11
+    enforcement is the independent implementation in ``paa.agents.delegation``
+    (its own ``DelegationGraph``/``DelegationRegistry``, different defaults)
+    plus ``paa.pipelines.compose``'s own checks, and
+    ``paa.sandbox.base``'s "Enforced by RecursionGuard" pointer at
+    ``SandboxSpec.recursion_depth`` is stale. A reader told otherwise would
+    harden this class and change nothing shipped, so the module must say
+    plainly where it is and is not wired — and this test fails if the
+    disclosure is removed or the drift it documents is silently unified
+    without updating the statement.
+    """
+
+    def test_the_module_discloses_its_wiring_status(self) -> None:
+        import paa.sandbox.recursion as recursion_module
+
+        doc = recursion_module.__doc__ or ""
+        assert "no production path" in doc.lower()
+        # The live implementation is named, so a reader of either file finds
+        # the other.
+        assert "paa.agents.delegation" in doc
+
+    def test_the_two_delegation_graphs_are_still_distinct_implementations(self) -> None:
+        """The documented drift is real: the live registry does not use this
+        module's graph. If the two are ever unified, this assertion — and the
+        module docstring's wiring disclosure it guards — must be updated
+        together."""
+        from paa.agents.delegation import DelegationGraph as LiveDelegationGraph
+
+        assert LiveDelegationGraph is not DelegationGraph
