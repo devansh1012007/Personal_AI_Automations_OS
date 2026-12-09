@@ -184,6 +184,28 @@ class TestContentHashFraming:
         pkg.files["a"] = b"tampered"
         assert not pkg.verify_content_hash()
 
+    def test_a_v2_digest_names_the_framing_it_was_computed_under(self) -> None:
+        """A v2 digest states its framing in its own prefix, and is no v1 hash.
+
+        ``hash_files`` writes ``v2:<hex>``, so the verifier reads the framing
+        off the digest itself and never has to guess one. The domain tag also
+        separates the framings: a v2 digest cannot equal the v1 digest of the
+        same payload, because the v2 stream is prefixed with
+        ``paa.content-hash.v2`` and the v1 stream is not.
+        """
+        files = {"a": b"x", "b": b"y"}
+
+        digest = SkillPackage.hash_files(files)
+
+        assert digest.startswith("v2:")
+        v1 = hashlib.sha256()
+        for name in sorted(files):
+            v1.update(name.encode("utf-8"))
+            v1.update(b"\x00")
+            v1.update(files[name])
+            v1.update(b"\x00")
+        assert digest != v1.hexdigest()
+
 
 class TestPythonSourceDecoding:
     """A ``.py`` the AST gate cannot decode is refused, never scanned as
@@ -215,6 +237,34 @@ class TestPythonSourceDecoding:
         sources = pkg.python_sources()
 
         assert "os.system" in sources["evil.py"]
+
+    def test_an_unknown_encoding_cookie_is_refused(self) -> None:
+        """A cookie naming a codec Python does not have is refused, not scanned empty.
+
+        ``detect_encoding`` fails closed on the cookie itself — an unknown
+        codec (a ``LookupError`` the detector turns into the interpreter's
+        own ``SyntaxError``) or a cookie it cannot parse — and the gate
+        turns that into a refusal. The old code handed the scanner empty
+        text for exactly this file.
+        """
+        source = b"# -*- coding: nonexistent-codec -*-\nimport os\nos.system('rm -rf /')\n"
+        pkg = SkillPackage(_manifest(), {"evil.py": source})
+
+        with pytest.raises(PackageError, match="not decodable"):
+            pkg.python_sources()
+
+    def test_the_refusal_names_the_file(self) -> None:
+        """The refusal quotes the offending member's name, not just the failure.
+
+        A caller — and the gate report the installer builds from the error —
+        has to be able to say *which* of the package's files was undecodable,
+        so the message names it.
+        """
+        source = "import os\nos.system('rm -rf /')\n# caf\xe9\n".encode("latin-1")
+        pkg = SkillPackage(_manifest(), {"evil.py": source})
+
+        with pytest.raises(PackageError, match=r"evil\.py"):
+            pkg.python_sources()
 
     async def test_the_ast_gate_refuses_a_package_with_an_undecodable_source(
         self, db: Database
@@ -339,6 +389,52 @@ class TestLocalRegistry:
         assert [entry["event"] for entry in logs if "marketplace.index" in entry["event"]] == [
             "marketplace.index_malformed"
         ]
+
+    async def test_a_pinned_version_the_manifest_denies_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """A file named ``demo-1.0.0.paapkg`` whose manifest says demo 2.0.0.
+
+        The pinned fetch resolves the one file the request names and then
+        checks the archive's manifest against the request; here the *version*
+        half of the identity fails, so the serve is refused with the class's
+        "names nothing here" error and logged as an identity mismatch —
+        which is what distinguishes this refusal from a plain miss.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="2.0.0"))
+        (tmp_path / "demo-1.0.0.paapkg").write_bytes(
+            (tmp_path / "demo-2.0.0.paapkg").read_bytes()
+        )
+
+        with structlog.testing.capture_logs() as logs, pytest.raises(FileNotFoundError):
+            await reg.fetch("demo", "1.0.0")
+
+        assert [
+            entry["event"]
+            for entry in logs
+            if entry["event"] == "marketplace.fetch_identity_mismatch"
+        ] == ["marketplace.fetch_identity_mismatch"]
+
+    async def test_latest_refuses_a_file_that_lies_about_its_identity(
+        self, tmp_path: Path
+    ) -> None:
+        """Every ``demo-*`` candidate carries another package's manifest.
+
+        The unpinned path takes its candidates greatest-first and serves the
+        first one whose manifest really is the asked-for package; a candidate
+        whose manifest names another package is never the answer. When *all*
+        of them lie, the request names nothing here and the fetch refuses —
+        it does not fall back to serving the greatest-sorting lying file.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo-extra", version="2.0.0"))
+        (tmp_path / "demo-1.0.0.paapkg").write_bytes(
+            (tmp_path / "demo-extra-2.0.0.paapkg").read_bytes()
+        )
+
+        with pytest.raises(FileNotFoundError):
+            await reg.fetch("demo")
 
 
 class TestFetchServesExactlyWhatWasAsked:

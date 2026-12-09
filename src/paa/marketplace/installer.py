@@ -64,6 +64,19 @@ _SMOKE_TIMEOUT_SECONDS = 20.0
 #: in a refusal reason only as a bounded, quoted fragment, never whole.
 _MAX_MEMBER_FRAGMENT_CHARS = 64
 
+#: A Windows drive component in one ``/``-separated member segment. Checked
+#: per segment, not only at the name's start, because the escape it names is
+#: one level deeper than a leading drive: on a Windows host
+#: ``Path(stage) / "sub/C:/evil/main.py"`` *resets the join* to
+#: ``C:/evil/main.py`` — drive-absolute, outside the staging root the gate
+#: just built — and ``sub/C:main.py`` is drive-relative there. Either
+#: spelling escapes the sandbox directory before the entrypoint ever runs,
+#: so a drive component anywhere in a member name refuses the package (a
+#: colon after a segment's first letter that is not a drive, ``a:b/x.py``,
+#: is refused by the same rule — fail-closed over-rejection, since such a
+#: name could never stage on the Windows host the escape targets anyway).
+_DRIVE_COMPONENT_RE = re.compile(r"^[A-Za-z]:")
+
 
 class InstallGate(str, enum.Enum):
     SIGNATURE = "signature"
@@ -291,8 +304,22 @@ class PackageInstaller:
             stage.mkdir()
             for name, data in package.files.items():
                 target = stage / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                except OSError as exc:
+                    # Fail closed: a member the string rules passed but the
+                    # host cannot write — a NAME_MAX overflow, a Windows
+                    # reserved device name — is a refusal naming the member,
+                    # not a raw OSError escaping install() with the archive
+                    # choosing the exception type. The exception's message
+                    # quotes publisher bytes, so only its type is reported;
+                    # the offending member is bounded before it reaches the
+                    # reason, the same rule as the string-validator refusals.
+                    return (
+                        f"package member {name[:_MAX_MEMBER_FRAGMENT_CHARS]!r} "
+                        f"cannot be staged ({type(exc).__name__})"
+                    )
             args_file = Path(scratch) / "arguments.json"
             args_file.write_text(json.dumps({}), encoding="utf-8")
             from paa.sandbox.base import SandboxSpec
@@ -394,22 +421,56 @@ def _unsafe_member_reason(name: str) -> str | None:
     where they are used, and not only by the archive loader. The check is on
     the *string*, before any ``Path`` arithmetic, because ``Path`` is
     platform-dependent and the danger is exactly the path another operating
-    system would see in the same name:
+    system would see in the same name. The rules, and what each closes:
 
-    * a Windows drive prefix (``C:`` …, either separator) is drive-absolute
-      there — ``stage / "C:/evil"`` is ``C:/evil``, not a subdirectory;
-    * a leading ``/`` or ``\\`` is rooted on POSIX and Windows respectively;
-    * a ``..`` segment under either separator climbs out of the staging
-      root on every platform.
+    * an empty name is nothing the loop could write;
+    * a NUL byte truncates a name at ``open`` — the host would stage a
+      different file than the one this check validated, and ``open`` itself
+      would raise out of ``install()``;
+    * any backslash: ``\\`` is a separator on Windows, so ``dir\\main.py`` is
+      two directories there, ``\\\\srv\\share\\x`` is a UNC path to another
+      host, ``dir\\..\\..\\x`` climbs without any ``/``-separated ``..``, and
+      ``C:\\evil`` is drive-absolute. One rule closes the whole class — a
+      backslash in a cross-platform package member is never legitimate — and
+      it subsumes the older leading-backslash-only check;
+    * a leading ``/`` is rooted on POSIX;
+    * a ``..`` segment climbs out of the staging root on every platform;
+    * a Windows drive component in *any* ``/``-separated segment — see
+      :data:`_DRIVE_COMPONENT_RE` for why the check is per segment, not only
+      at the name's start;
+    * a last segment of ``""`` or ``"."`` is a zip **directory entry** (``sub/``
+      is common in third-party archives, ``.`` names a directory itself): it
+      cannot be written as a file, and staging it would raise
+      ``IsADirectoryError``/``FileExistsError`` out of ``install()`` — the
+      archive choosing the exception type rather than the gate.
+
+    Symlink escapes need no rule: they are structurally impossible in this
+    loop, which stages plain bytes into a fresh ``TemporaryDirectory`` and
+    never recreates archive links or modes, so no code path exists that could
+    create a symlink for the entrypoint's writes to follow. Everything that
+    passes these string rules but still cannot be written by the host (a
+    ``NAME_MAX`` overflow, a Windows reserved device name) is caught by the
+    staging loop's fail-closed ``except OSError``, which refuses with the
+    same bounded-member shape instead of letting the raw exception escape.
     """
     if not name:
         return "the member name is empty"
-    if re.match(r"^[A-Za-z]:", name):
-        return "the member name is drive-absolute"
-    if name.startswith(("/", "\\")):
+    if "\x00" in name:
+        return "the member name contains a NUL byte"
+    if "\\" in name:
+        # A separator on Windows and UNC's root marker: interior climbs,
+        # ``C:\evil`` and ``\\srv\share`` are all this one failure. Refused
+        # before the ``..``/drive checks so the rule boundary stays whole.
+        return "the member name contains a backslash separator"
+    if name.startswith("/"):
         return "the member name is absolute"
-    if any(part == ".." for part in re.split(r"[/\\]", name)):
+    segments = name.split("/")
+    if any(part == ".." for part in segments):
         return "the member name climbs out of the staging root"
+    if any(_DRIVE_COMPONENT_RE.match(part) for part in segments):
+        return "the member name contains a Windows drive component"
+    if segments[-1] in ("", "."):
+        return "the member name is a directory entry"
     return None
 
 
