@@ -139,7 +139,7 @@ def _decode_capped_slice(raw: bytes, *, truncated: bool) -> str:
     content = decoder.decode(raw, False)
     try:
         decoder.decode(b"", True)
-    except UnicodeDecodeError as exc:
+    except UnicodeDecodeError:
         if not truncated:
             raise
         # Incomplete tail char at the cap boundary: the content decoded so

@@ -104,7 +104,7 @@ class _ServedAt:
     the epoch: the least recently served there is.
     """
 
-    __slots__ = ("moment", "label")
+    __slots__ = ("label", "moment")
 
     def __init__(self, moment: datetime | None) -> None:
         self.moment = moment

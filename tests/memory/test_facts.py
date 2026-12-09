@@ -512,7 +512,7 @@ class TestFacts:
         same refusal covers every alias bound into the stored JSON."""
         with pytest.raises(ValueError, match="canonical_name must not contain a NUL"):
             await repo.upsert_entity("project", "Pro\x00ject")
-        eid = await repo.upsert_entity("project", "Alpha")
+        await repo.upsert_entity("project", "Alpha")
         with pytest.raises(ValueError, match="alias must not contain a NUL"):
             await repo.upsert_entity("project", "Alpha", aliases=["Al\x00pha"])
         assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_entity_index") == 1

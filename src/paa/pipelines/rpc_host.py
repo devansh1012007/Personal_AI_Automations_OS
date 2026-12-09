@@ -1277,7 +1277,10 @@ class RpcPipelineHost:
                     # divergence stop that raced this cancel. Either way
                     # the tail owns the close, and the resolved future's
                     # own verdict stands: a cancel unwinds with neither.
-                    pass
+                    log.debug(
+                        "pipeline.rpc.cancel_grace_suppressed",
+                        grace_seconds=remaining,
+                    )
         # The grace is spent: resolve the run as cancelled *before* the
         # kill, so the read loop's EOF handling cannot race this verdict.
         if run_future is not None and not run_future.done():

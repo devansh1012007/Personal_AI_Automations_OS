@@ -655,7 +655,7 @@ class McpServerAdapter(SkillAdapter):
         backend: Sandbox,
         *,
         env: Mapping[str, str] | None = None,
-        timeout: float | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - session clock deliberately not armed; docstring
     ) -> AsyncIterator[MCPClient]:
         """One contained server session: start, initialize, yield, close.
 

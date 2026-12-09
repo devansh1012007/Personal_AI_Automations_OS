@@ -1059,7 +1059,7 @@ class _FakeMigrationCursor:
     def __init__(self, error: Exception | None) -> None:
         self._error = error
 
-    async def __aenter__(self) -> "_FakeMigrationCursor":
+    async def __aenter__(self) -> _FakeMigrationCursor:
         return self
 
     async def __aexit__(self, *exc: object) -> None:

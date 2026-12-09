@@ -271,9 +271,11 @@ def _schema_errors(instance: Any, schema: JsonSchema, *, path: str = "$") -> lis
         )
         if matched != 1:
             errors.append(f"{path}: expected exactly one oneOf match, got {matched}")
-    if (negated := schema.get("not")) is not None:
-        if not _schema_errors(instance, negated, path=path):
-            errors.append(f"{path}: value matched a schema it must not match")
+    if (
+        (negated := schema.get("not")) is not None
+        and not _schema_errors(instance, negated, path=path)
+    ):
+        errors.append(f"{path}: value matched a schema it must not match")
 
     if isinstance(instance, dict):
         errors.extend(_object_errors(instance, schema, path))

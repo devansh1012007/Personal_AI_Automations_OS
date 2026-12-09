@@ -708,7 +708,7 @@ def verify_record(run_dir: Path) -> RecordVerdict:
         # substring matcher missed, a missing envelope field, a foreign
         # schema tag and an unknown event kind, all genuine chain breaks
         # the reviewer's "chain ok" verdict used to paper over.
-        for problem, code in zip(scan.problems, scan.problem_codes):
+        for code in scan.problem_codes:
             if code == "seq":
                 seq_ok = False
             elif code != "torn":

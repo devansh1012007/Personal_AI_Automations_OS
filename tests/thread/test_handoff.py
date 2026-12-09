@@ -287,9 +287,8 @@ class TestGitWitnessFailures:
         """git answers the first probe and the sandbox dies before the
         second: a ``SandboxError`` from any later call must neither abort
         the segment nor read as a clean tree."""
-        from paa.core.errors import SandboxError
-
         import paa.observe.observer as observer_module
+        from paa.core.errors import SandboxError
 
         real_query = observer_module.git_query
         calls = {"n": 0}
@@ -318,9 +317,8 @@ class TestGitWitnessFailures:
     ) -> None:
         """The last of the four probes is guarded like the rest: a witness
         that dies while reading the log is unavailable, not a clean tree."""
-        from paa.core.errors import SandboxError
-
         import paa.observe.observer as observer_module
+        from paa.core.errors import SandboxError
 
         real_query = observer_module.git_query
 

@@ -172,6 +172,7 @@ def command_hook(
     child that blocks on input cannot wait forever for nothing.
     """
     import asyncio
+    import contextlib
 
     async def _hook(ctx: HookContext) -> HookResult:
         proc: asyncio.subprocess.Process | None = None
@@ -187,10 +188,8 @@ def command_hook(
             log.warning("hook.command_failed", command=command, error=str(exc))
         finally:
             if proc is not None and proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass  # exited between the check and the kill
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()  # exits between the check and the kill
                 await proc.wait()
         return HookResult()
 

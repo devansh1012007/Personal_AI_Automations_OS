@@ -57,17 +57,15 @@ from pydantic import ValidationError as PydanticValidationError
 
 from paa.core.errors import SchemaValidationError
 from paa.core.json_schema import (
+    _KIND_SCHEMA,
+    _KIND_SCHEMA_ARRAY,
+    _KIND_SCHEMA_MAP,
     KEYWORD_SPECS,
     JsonSchema,
     SchemaError,
     json_type_name,
     schema_shape_errors,
     value_defects,
-)
-from paa.core.json_schema import (
-    _KIND_SCHEMA,
-    _KIND_SCHEMA_ARRAY,
-    _KIND_SCHEMA_MAP,
 )
 
 __all__ = ["JsonSchema", "SchemaError", "SchemaValidator", "validate_instance"]
@@ -196,7 +194,7 @@ def json_equal(a: Any, b: Any) -> bool:
     if isinstance(a, (list, tuple)):
         if not isinstance(b, (list, tuple)) or len(a) != len(b):
             return False
-        return all(json_equal(x, y) for x, y in zip(a, b))
+        return all(json_equal(x, y) for x, y in zip(a, b, strict=False))
     return a == b
 
 
@@ -507,16 +505,14 @@ class SchemaValidator:
                         continue
                     if spec.kind == _KIND_SCHEMA:
                         walk(value)
-                    elif spec.kind == _KIND_SCHEMA_ARRAY:
-                        if isinstance(value, list):
-                            for sub in value:
-                                walk(sub)
-                    elif spec.kind == _KIND_SCHEMA_MAP:
-                        if isinstance(value, dict):
-                            # The keys of a schema map (property names, ``$defs``
-                            # names) are names, not keywords.
-                            for sub in value.values():
-                                walk(sub)
+                    elif spec.kind == _KIND_SCHEMA_ARRAY and isinstance(value, list):
+                        for sub in value:
+                            walk(sub)
+                    elif spec.kind == _KIND_SCHEMA_MAP and isinstance(value, dict):
+                        # The keys of a schema map (property names, ``$defs``
+                        # names) are names, not keywords.
+                        for sub in value.values():
+                            walk(sub)
 
         walk(schema)
         return found

@@ -506,7 +506,7 @@ class _ServerShapedLockBackend:
 
     def transaction(self) -> Any:
         @asynccontextmanager
-        async def _tx() -> AsyncIterator["_ServerShapedLockBackend"]:
+        async def _tx() -> AsyncIterator[_ServerShapedLockBackend]:
             yield self
 
         return _tx()
@@ -944,7 +944,7 @@ class _RecordingRedisClient:
         return list(self.pending.get(key, []))
 
     async def xrange(
-        self, key: str, min: str = "-", max: str = "+"  # noqa: A002
+        self, key: str, min: str = "-", max: str = "+"
     ) -> list[tuple[str, dict[str, str]]]:
         self.calls.append("xrange")
         return list(self.stream_rows.get(max, []))

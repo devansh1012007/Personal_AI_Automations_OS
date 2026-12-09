@@ -211,7 +211,7 @@ class TestCappedSliceDecode:
         self, tmp_path: Path
     ) -> None:
         # Not truncated, flush fails: the file itself is not valid UTF-8.
-        (tmp_path / "tail.txt").write_bytes("ok".encode("utf-8") + b"\xc3")
+        (tmp_path / "tail.txt").write_bytes(b"ok" + b"\xc3")
         with pytest.raises(wire.AcpError) as raised:
             read_scoped_text_file(tmp_path, str(tmp_path / "tail.txt"))
         assert raised.value.code == wire.INVALID_PARAMS

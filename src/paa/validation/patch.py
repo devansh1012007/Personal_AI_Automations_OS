@@ -548,7 +548,9 @@ class UnifiedDiffValidator:
                     relative_path=posix,
                     action=action,
                     applies_cleanly=False,
-                    reason=f"target is not valid UTF-8 and cannot be patched as text ({exc.reason})",
+                    reason=(
+                        f"target is not valid UTF-8 and cannot be patched as text ({exc.reason})"
+                    ),
                 )
             # A DELETE is the most destructive action in the plan, so its
             # hunks are matched against the file exactly like a MODIFY's: the

@@ -104,8 +104,18 @@ class TestMemoryTableSort:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         facts = [
-            _fact("nine", confidence=0.5, use_count=9, served=datetime(2024, 1, 2, 3, 4, tzinfo=UTC)),
-            _fact("twelve", confidence=0.6, use_count=12, served=datetime(2023, 1, 2, 3, 4, tzinfo=UTC)),
+            _fact(
+                "nine",
+                confidence=0.5,
+                use_count=9,
+                served=datetime(2024, 1, 2, 3, 4, tzinfo=UTC),
+            ),
+            _fact(
+                "twelve",
+                confidence=0.6,
+                use_count=12,
+                served=datetime(2023, 1, 2, 3, 4, tzinfo=UTC),
+            ),
             _fact("never-served", confidence=0.4, use_count=1, served=None),
         ]
         monkeypatch.setattr(ChatApp, "memory_snapshot", _snapshot_facts(facts))

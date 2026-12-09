@@ -134,7 +134,7 @@ class TestQuarantineKpi:
         self, db: Database, ledger: LedgerStore
     ) -> None:
         """110 open conflicts report 110 — never the LIMIT-100 page length."""
-        for index in range(110):
+        for _ in range(110):
             await db.execute(
                 "INSERT INTO hot_serving_unresolved_buffer "
                 "(id, entity_id, predicate, incumbent_fact, challenger_fact, "

@@ -1689,7 +1689,7 @@ def _json_valid_pre_repair_step(
     table: str,
     column: str,
     *,
-    repair: "Callable[[TransactionConnection], Awaitable[None]]",
+    repair: Callable[[TransactionConnection], Awaitable[None]],
 ) -> MigrationStep:
     """The guarded pre-repair step one corrupt-JSON column needs.
 
@@ -1713,7 +1713,7 @@ def _json_valid_pre_repair_step(
                 GuardedStatement(
                     guard=(
                         f"SELECT 1 FROM {table} "  # noqa: S608
-                        f"WHERE json_valid({column}) = 0 LIMIT 1"  # noqa: S608
+                        f"WHERE json_valid({column}) = 0 LIMIT 1"
                     ),
                     guard_params=(),
                     statements=(),

@@ -29,7 +29,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from paa.sandbox.base import IsolationLevel
 from paa.thread.errors import ThreadError
 
 if TYPE_CHECKING:

@@ -400,7 +400,6 @@ class TestDispatchGuards:
         cannot be dispatched by name either: the same ``manifest ∩ mandate
         ∩ policy`` legs the MCP adapter enforces at invoke bind the
         claw_hub door, the refusal is journalled ``TOOL_CALL_DENIED``."""
-        import uuid as uuid_mod
 
         from paa.core.errors import PermissionDeniedError
 

@@ -311,7 +311,17 @@ class TestLLMFactExtractor:
         # triple path strips the article and folds the predicate.
         rule_creator = MemoryCreator(db)
         rule_result = await rule_creator.process_signal(
-            _row({"facts": [{"subject": "The Eiffel Tower", "predicate": "Colour", "object": "red"}]})
+            _row(
+                {
+                    "facts": [
+                        {
+                            "subject": "The Eiffel Tower",
+                            "predicate": "Colour",
+                            "object": "red",
+                        }
+                    ]
+                }
+            )
         )
 
         assert rule_result.outcome is ProcessingOutcome.QUARANTINED
