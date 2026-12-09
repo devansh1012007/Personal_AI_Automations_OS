@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 import pytest
+from structlog.testing import capture_logs
 
 from paa.agents import policy as policy_module
 from paa.agents.base import AgentContext, AgentMessage, MessageType
@@ -651,6 +652,34 @@ class TestPathGuards:
         verdict = await _decide(agent, steps, PermissionMode.AUTO)
         assert verdict["decision"] == "STATUS_BLOCKED"
 
+    async def test_a_component_under_a_system_root_is_still_blocked(self) -> None:
+        """The boundary fix narrows the match, never the guard: a path whose
+        prefix *is* a protected root is still a protected write."""
+        agent = PolicyRiskAgent()
+        steps = [{"action": "install", "command": ["cp", "x", "/usr/lib/x.so"]}]
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+        assert verdict["decision"] == "STATUS_BLOCKED"
+        assert "protected system path" in verdict["reason"], verdict
+
+    async def test_a_root_spelled_inside_a_longer_token_is_not_a_system_write(
+        self,
+    ) -> None:
+        """The forbidden-root check used to be a bare substring match with no
+        boundary, so ordinary plans were hard-blocked in every mode whenever
+        the root's spelling appeared inside a longer, harmless token —
+        ``C:\\WindowsUpdate``'s installer arguments, ``/usrp``-style ids, or
+        ``/usr/bin``'s ``/bin`` component. A root counts only as a path
+        prefix now."""
+        agent = PolicyRiskAgent()
+        steps = [
+            {
+                "action": "configure the vendor updater",
+                "command": ["setup.exe", "/usrp-config=C:\\WindowsUpdate\\settings.ini"],
+            }
+        ]
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+        assert verdict["decision"] == "STATUS_APPROVED", verdict
+
     async def test_a_path_that_climbs_out_of_the_workspace_is_blocked(self) -> None:
         """The other half of the path guard: traversal, not a system root.
 
@@ -1071,6 +1100,43 @@ class TestOperatorRules:
         verdict = await _decide(agent, steps, PermissionMode.AUTO)
         assert verdict["decision"] == "STATUS_BLOCKED"
         assert "no-docs" in str(verdict["reason"])
+
+    async def test_a_block_rule_wins_over_a_gate_rule(self) -> None:
+        """Both severities match; the refusal is the stronger decision."""
+        agent = PolicyRiskAgent(
+            db=_FakeRuleDB([_rule(rule_name="warn-me", severity="gate"), _rule()])
+        )
+        steps = [{"action": "write documentation"}]
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+        assert verdict["decision"] == "STATUS_BLOCKED"
+
+    async def test_matching_gate_rule_requires_a_human_gate(self) -> None:
+        """``gate`` severity is explicit operator policy: "when this pattern
+        appears, a human must approve". Silently ignoring it made operator
+        intent a no-op — the plan was approved with no gate, no warning,
+        and no error."""
+        agent = PolicyRiskAgent(db=_FakeRuleDB([_rule(severity="gate")]))
+        steps = [{"action": "write documentation"}]
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_APPROVED", verdict
+        assert verdict["requires_human_gate"] is True, verdict
+        assert "no-docs" in str(verdict["reason"]), verdict
+
+    async def test_a_warn_rule_is_logged_not_swallowed(self) -> None:
+        """A ``warn`` match decides nothing, but it is audible: the operator's
+        rule at least reaches the log instead of vanishing."""
+        agent = PolicyRiskAgent(db=_FakeRuleDB([_rule(severity="warn")]))
+        steps = [{"action": "write documentation"}]
+
+        with capture_logs() as logs:
+            verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_APPROVED"
+        assert any(
+            entry.get("event") == "policy.warn_rule_matched" and entry.get("rule") == "no-docs"
+            for entry in logs
+        ), logs
 
     async def test_non_blocking_severity_does_not_block(self) -> None:
         """The pattern matched; the severity says warn. Nothing is blocked."""

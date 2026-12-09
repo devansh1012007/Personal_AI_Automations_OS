@@ -22,7 +22,6 @@ miss:
 from __future__ import annotations
 
 import uuid
-from collections import defaultdict
 from dataclasses import dataclass, field
 
 import structlog
@@ -51,13 +50,18 @@ class DelegationGraph:
     Nodes are agent *instance* keys, not class names: two concurrent workers
     are distinct nodes, so `worker#1 → critic` and `worker#2 → critic` do not
     look like a cycle through a shared `critic` node.
+
+    Edges are **refcounted** per ``(sender, target)`` pair. The orchestrator
+    passes agent *names*, so two concurrent delegations across the same pair
+    share one edge entry — and ``release`` must remove only the delegation
+    that finished. Dropping the shared edge while its twin is still live
+    would lift the cycle guard for a wait-chain that still exists.
     """
 
     correlation_id: uuid.UUID
     max_depth: int
     max_nodes: int
-    _edges: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    _node_count: int = 0
+    _edges: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def would_cycle(self, sender: str, target: str) -> list[str] | None:
         """Return the cycle path if adding ``sender → target`` closes one.
@@ -101,7 +105,16 @@ class DelegationGraph:
                 cycle=cycle,
             )
 
-        projected = self._node_count + 1
+        # The ceiling bounds the **live** graph — the tree of delegations
+        # that still exist — not the number of proposals ever accepted. The
+        # orchestrator takes ``max_nodes`` from ``ModalityProfile.max_plan_nodes()``,
+        # the closed form of a tree-node count: a bound on live nodes.
+        # Counting accepted proposals instead ratcheted monotonically and
+        # refused legitimate sequential delegations (a→b, released, a→c, …)
+        # once the cumulative count crossed the ceiling. An identical pair
+        # already live adds *delegations*, not nodes: both endpoints are
+        # already in the graph.
+        projected = len(self._live_nodes() | {edge.sender, edge.target})
         if projected > self.max_nodes:
             raise RecursionGuardError(
                 "delegation would exceed the expanded-node ceiling",
@@ -109,31 +122,58 @@ class DelegationGraph:
                 ceiling=self.max_nodes,
             )
 
-        self._edges[edge.sender].add(edge.target)
-        self._node_count = projected
+        targets = self._edges.setdefault(edge.sender, {})
+        targets[edge.target] = targets.get(edge.target, 0) + 1
         log.debug(
             "delegation.accepted",
             correlation_id=str(self.correlation_id),
             sender=edge.sender,
             target=edge.target,
             depth=edge.depth,
-            nodes=self._node_count,
+            nodes=self.node_count,
         )
 
     def release(self, edge: DelegationEdge) -> None:
         """Remove a completed delegation.
 
         Without this a sequential fan-out (a→b, b finishes, a→c, c→a) would
-        keep stale edges and report false cycles.
+        keep stale edges and report false cycles. The removal is per
+        **delegation**, not per pair: two concurrent delegations across the
+        same sender/target share one edge entry, so the first to finish only
+        decrements the refcount and the last removes the edge. Deleting
+        unconditionally lifted the cycle guard while an identical delegation
+        was still live, letting a wait cycle form — exactly the deadlock this
+        module exists to make impossible. Releasing shrinks the live node
+        set too, so sequential re-delegations never ratchet against the
+        expanded-node ceiling.
         """
-        self._edges.get(edge.sender, set()).discard(edge.target)
+        targets = self._edges.get(edge.sender)
+        if targets is None:
+            return
+        remaining = targets.get(edge.target, 0) - 1
+        if remaining > 0:
+            targets[edge.target] = remaining
+        else:
+            targets.pop(edge.target, None)
+            if not targets:
+                self._edges.pop(edge.sender, None)
+
+    def _live_nodes(self) -> set[str]:
+        """Every agent name that is an endpoint of a live delegation."""
+        nodes: set[str] = set()
+        for sender, targets in self._edges.items():
+            nodes.add(sender)
+            nodes.update(targets)
+        return nodes
 
     @property
     def node_count(self) -> int:
-        return self._node_count
+        """Distinct nodes in the live delegation graph (not proposal count)."""
+        return len(self._live_nodes())
 
     @property
     def edge_count(self) -> int:
+        """Distinct live sender→target pairs (delegation occurrences aside)."""
         return sum(len(targets) for targets in self._edges.values())
 
 

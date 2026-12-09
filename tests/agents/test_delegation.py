@@ -68,11 +68,23 @@ class TestBounds:
             g.propose(edge("b", "c", depth=3))
 
     def test_node_ceiling_is_enforced(self) -> None:
-        g = DelegationGraph(correlation_id=uuid.uuid4(), max_depth=10, max_nodes=2)
+        """The ceiling bounds the **live** node set — sender plus targets.
+
+        ``max_nodes`` arrives from ``ModalityProfile.max_plan_nodes()``, the
+        closed form of a tree-node count, so it counts distinct live nodes:
+        a→b and a→c fill a three-node graph and a→d would need a fourth.
+        (Counting accepted *proposals* instead ratcheted monotonically and
+        refused legitimate sequential delegations on an empty graph — see
+        ``TestReleaseFreesCapacity``.)
+        """
+        g = DelegationGraph(correlation_id=uuid.uuid4(), max_depth=10, max_nodes=3)
         g.propose(edge("a", "b"))
+        assert g.node_count == 2
         g.propose(edge("a", "c"))
+        assert g.node_count == 3
         with pytest.raises(RecursionGuardError, match="expanded-node ceiling"):
             g.propose(edge("a", "d"))
+        assert g.node_count == 3, "a refused proposal must not grow the graph"
 
 
 class TestRelease:
@@ -93,6 +105,85 @@ class TestRelease:
     def test_release_of_a_missing_edge_is_harmless(self) -> None:
         g = DelegationGraph(correlation_id=uuid.uuid4(), max_depth=10, max_nodes=100)
         g.release(edge("x", "y"))  # never proposed; must not raise
+
+
+class TestReleaseFreesCapacity:
+    """A release must shrink the live graph, not only forget an edge.
+
+    The old ``release`` discarded the edge and never touched the node
+    counter, so the "expanded-node ceiling" counted every proposal ever
+    accepted in the correlation and ratcheted monotonically: a COMPLEX
+    correlation that delegated eight times one-at-a-time — each fully
+    completed and released — was refused on the eighth despite an empty
+    live graph, with the ledger recording the refusal as a recursion-guard
+    breach against a ceiling that was never approached.
+    """
+
+    def test_release_decrements_the_node_count(self) -> None:
+        g = DelegationGraph(correlation_id=uuid.uuid4(), max_depth=10, max_nodes=2)
+        e1 = edge("a", "b")
+        g.propose(e1)
+        assert g.node_count == 2
+
+        g.release(e1)
+
+        assert g.node_count == 0, "a release must shrink the live node set"
+
+    def test_long_sequential_fanout_never_ratchets_into_a_refusal(self) -> None:
+        """The documented sequential pattern — a→b, b finishes, a→c, … — must
+        run forever: the ceiling is on live nodes, not cumulative proposals."""
+        g = DelegationGraph(correlation_id=uuid.uuid4(), max_depth=10, max_nodes=2)
+        for i in range(8):
+            e = edge("a", f"target-{i}")
+            g.propose(e)  # would raise past the ceiling if releases did not free it
+            g.release(e)
+        assert g.node_count == 0
+
+
+class TestConcurrentIdenticalEdges:
+    """Two concurrent delegations across the same *named* pair share the edge
+    entry (the orchestrator passes agent names, not instance keys), so a
+    release must remove only the delegation that finished.
+
+    Deleting the shared edge unconditionally lifted the cycle guard while the
+    twin delegation was still live: a later propose could then close a real
+    wait cycle — the exact deadlock this module exists to make impossible.
+    """
+
+    def test_the_first_release_keeps_the_live_twin_s_cycle_guard(self) -> None:
+        g = DelegationGraph(correlation_id=uuid.uuid4(), max_depth=10, max_nodes=100)
+        first, second = edge("worker", "critic"), edge("worker", "critic")
+        g.propose(first)
+        g.propose(second)
+
+        g.release(first)  # one delegation finished; the other is still running
+
+        # The live twin still holds worker→critic, so critic→worker closes a
+        # cycle and must be refused.
+        with pytest.raises(RecursionGuardError, match="cycle"):
+            g.propose(edge("critic", "worker"))
+
+    def test_the_last_release_removes_the_pair_entirely(self) -> None:
+        g = DelegationGraph(correlation_id=uuid.uuid4(), max_depth=10, max_nodes=100)
+        first, second = edge("worker", "critic"), edge("worker", "critic")
+        g.propose(first)
+        g.propose(second)
+
+        g.release(first)
+        g.release(second)
+
+        # With both delegations done the pair is gone; the reverse edge is a
+        # fresh delegation, not a cycle.
+        g.propose(edge("critic", "worker"))
+        assert g.edge_count == 1
+
+    def test_identical_concurrent_edges_do_not_double_count_nodes(self) -> None:
+        """Two delegations across one pair occupy the same two nodes."""
+        g = DelegationGraph(correlation_id=uuid.uuid4(), max_depth=10, max_nodes=100)
+        g.propose(edge("worker", "critic"))
+        g.propose(edge("worker", "critic"))
+        assert g.node_count == 2  # worker and critic, each counted once
+        assert g.edge_count == 1  # one distinct live pair
 
 
 class TestRegistry:

@@ -136,6 +136,31 @@ class TestPlannerBounds:
         assert result.confidence < 0.5  # low confidence flags the weak fallback
 
 
+class TestPlannerAsksForCommands:
+    """The worker executes only ``step["command"]``, so a planner that never
+    asks the model for an argv list plans work that can never happen: every
+    step ran the worker's ``python3 -c pass`` no-op, the validator refused
+    the empty artifact, and the task died burning its retry budget.
+
+    The schema and the prompt are the two halves of the ask; the normaliser's
+    command preservation is pinned separately (``TestPlannerNormalisation``).
+    """
+
+    def test_the_plan_schema_declares_the_command_field(self) -> None:
+        from paa.agents.reasoning import _PLAN_SCHEMA
+
+        step_schema = _PLAN_SCHEMA["properties"]["execution_steps"]["items"]
+        assert step_schema["properties"].get("command") == {
+            "type": "array",
+            "items": {"type": "string"},
+        }
+
+    def test_the_prompt_asks_the_model_for_an_argv_per_step(self) -> None:
+        planner = StrategicPlanner(model=None)
+        prompt = planner._prompt("fix the login bug", {}, 7)
+        assert "command" in prompt, "the prompt never asks for an argv list"
+
+
 class TestCriticOverride:
     """The deterministic verdict is authoritative and can only downgrade."""
 
@@ -270,6 +295,51 @@ class TestRouterOptionality:
     def test_decompose_splits_a_compound_goal(self) -> None:
         parts = TaskRouter.decompose_deterministic("first do X then do Y and then Z")
         assert len(parts) == 3
+
+
+class TestWorkerTimeoutPassesThrough:
+    """The profile's timeout is the sandbox's timeout — verbatim.
+
+    ``ModalityProfile.timeout_seconds`` documents ``None`` as "block until a
+    human decides — used only by MAX", and ``SandboxSpec.timeout_seconds``
+    documents ``None`` as "no wall-clock kill". The ``or 30.0`` that used to
+    sit between them silently armed a 30-second kill on every MAX worker
+    step: the one modality the contract says must not be wall-clock-killed
+    was silently killed. The ``or`` idiom would also have remapped any
+    future ``0.0`` profile value to 30.0.
+    """
+
+    async def test_max_profile_s_unbounded_timeout_reaches_the_spec_unchanged(self) -> None:
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {"step": {"action": "run", "command": ["python3", "-c", "pass"]}, "index": 0},
+            ),
+            _ctx(ComplexityModality.MAX),
+        )
+
+        assert result.ok, result
+        assert dry.last_invocation["timeout_seconds"] is None, (
+            "MAX must not be wall-clock-killed: the profile's None was overridden"
+        )
+
+    async def test_a_bounded_profile_timeout_reaches_the_spec_unchanged(self) -> None:
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {"step": {"action": "run", "command": ["python3", "-c", "pass"]}, "index": 0},
+            ),
+            _ctx(ComplexityModality.COMPLEX),
+        )
+
+        assert result.ok, result
+        assert dry.last_invocation["timeout_seconds"] == 30.0
 
 
 class TestWorkerPermissions:

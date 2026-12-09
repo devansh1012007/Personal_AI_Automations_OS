@@ -151,6 +151,28 @@ class TestRunHardening:
         await agent.run(_msg(), ctx)
         assert ctx.tokens_spent == 500
 
+    async def test_budget_exhaustion_becomes_a_failure_result_not_a_raise(self) -> None:
+        """An over-budget charge must not break run()'s own guarantee.
+
+        ``handle`` had already succeeded when the charge was applied, and
+        ``spend`` raises after applying it — so a bare raise here escapes the
+        method whose contract is "every error becomes a structured result".
+        The pipeline's per-step retry loop cannot ledger a bare exception,
+        and in the delegation path the child's budget error used to
+        propagate into the *parent's* failure instead of the child's.
+        """
+        agent = _RecordingAgent(tokens=500)
+        ctx = _ctx(tokens_budget=100)
+
+        result = await agent.run(_msg(), ctx)
+
+        assert not result.ok
+        assert (result.error or {}).get("error_type") == "BudgetExceededError"
+        # The charge landed even though the spend raised: accounting stays
+        # correct; only the failure's *shape* changed.
+        assert ctx.tokens_spent == 500
+        assert result.latency_ms >= 0.0
+
     async def test_latency_is_recorded(self) -> None:
         agent = _RecordingAgent()
         result = await agent.run(_msg(), _ctx())

@@ -25,7 +25,7 @@ import pytest
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult
 from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
 from paa.core.types import AgentRole, ComplexityModality, EventType, PermissionMode
-from paa.ledger.events import compute_idempotency_key
+from paa.ledger.events import LedgerEvent, compute_idempotency_key
 from paa.ledger.replay import TaskPhase, project
 from paa.ledger.store import LedgerStore
 
@@ -1023,30 +1023,63 @@ class TestHumanGate:
 
 class TestResume:
     async def test_resumed_task_skips_completed_steps(self, ledger: LedgerStore) -> None:
-        """A two-step plan with step 0 already done must only run step 1."""
+        """A two-step plan with step 0 already done must only run step 1.
+
+        The resume is **simulated**, not named: the lineage is seeded up to
+        the crash point — PLAN_COMPILED with both steps, then
+        EXECUTION_STARTED/EXECUTION_COMPLETED for step 0 — and only then is
+        ``run`` called. That is the branch this test exists for: on a fresh
+        run ``completed_steps`` is empty and the skip in ``_execute_steps``
+        ("resumed task: this step already landed") is evaluated but never
+        taken, so a fresh-run smoke test cannot catch a regression that
+        re-runs completed steps on resume.
+        """
         worker = _FakeAgent(AgentRole.WORKER, {"patch": ""})
-        orch = _orchestrator(
-            ledger,
-            planner=_FakeAgent(
-                AgentRole.STRATEGIC_PLANNER,
-                {
-                    "execution_steps": [
-                        {"index": 0, "action": "a"},
-                        {"index": 1, "action": "b"},
-                    ],
-                },
-            ),
-            worker=worker,
-        )
+        orch = _orchestrator(ledger, worker=worker)
         cid = await orch.submit(TaskRequest(goal="two steps"))
-        # Drive to a point where step 0 is recorded complete, then run.
+
+        steps = [{"index": 0, "action": "a"}, {"index": 1, "action": "b"}]
+        for event in (
+            LedgerEvent.create(cid, EventType.CONTEXT_HYDRATION_REQUESTED),
+            LedgerEvent.create(
+                cid,
+                EventType.CONTEXT_HYDRATED,
+                payload={"context_packet": {"routing_directive": "PROCEED_TO_PLANNER"}},
+            ),
+            LedgerEvent.create(cid, EventType.PLAN_COMPILED, payload={"execution_steps": steps}),
+            LedgerEvent.create(
+                cid, EventType.POLICY_CLEARED, payload={"decision": "STATUS_APPROVED"}
+            ),
+            LedgerEvent.create(
+                cid,
+                EventType.EXECUTION_STARTED,
+                payload={"step_index": 0, "step": steps[0]},
+                discriminator="step-0",
+            ),
+            LedgerEvent.create(
+                cid,
+                EventType.EXECUTION_COMPLETED,
+                payload={"step_index": 0, "tokens_consumed": 0},
+                discriminator="step-0",
+            ),
+        ):
+            await ledger.append(event)
+
         outcome = await orch.run(cid)
 
         assert outcome.phase is TaskPhase.COMMITTED
         proj = await project(ledger, cid)
         assert proj.completed_steps == [0, 1]
-        # Worker ran exactly twice — once per step, no redundant re-run.
-        assert worker.call_count == 2
+        # The worker ran exactly once: step 0 was recorded done before the
+        # crash and must be skipped on resume, not re-run.
+        assert worker.call_count == 1
+        started = [
+            e for e in await ledger.read_correlation(cid)
+            if e.event_type is EventType.EXECUTION_STARTED
+        ]
+        assert [e.discriminator for e in started] == ["step-0", "step-1"], (
+            "the resume must start only the step that never landed"
+        )
 
 
 class TestClassification:
