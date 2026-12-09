@@ -312,7 +312,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Observability (metrics, tracing, runs, logging) | Tested — golden + behavioural + the ledger-anchored correspondence and the OTLP wire proof (tests/observability) | 190; the wire proof runs where `paa[otel]` is installed (CI gate (all)) |
 
 <!-- STATUS:BEGIN -->
-**Generated status** (`scripts/status.py`): 255 `src/**/*.py` files, 114,407 physical lines; 6,139 tests collected.
+**Generated status** (`scripts/status.py`): 255 `src/**/*.py` files, 118,881 physical lines; 6,652 tests collected.
 Method: physical lines count blank and comment lines (`Path.read_text` + `splitlines` over `src/**/*.py`); collected = `pytest --collect-only -q -o addopts=""`. Outcome counts are not measured here (host-dependent); run `python -m pytest tests/ -q`.
 <!-- STATUS:END -->
 
