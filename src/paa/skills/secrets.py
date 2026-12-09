@@ -297,8 +297,44 @@ class _XorDevCipher(_Cipher):
         return raw.decode("utf-8")
 
 
-def _build_cipher(passphrase: bytes, salt: bytes) -> _Cipher:
-    """Prefer real crypto; degrade loudly and honestly when it is unavailable."""
+def _build_cipher(passphrase: bytes, salt: bytes, magic: str = "pending") -> _Cipher:
+    """Select the sealing backend from the store's own ``magic``.
+
+    The magic field records which cipher sealed the entries, and it is the
+    read path's source of truth: picking the backend by probing
+    ``cryptography``'s importability instead used to brick a whole store the
+    moment that availability changed. A store sealed while the package was
+    absent holds XOR blobs — reopening it with Fernet fails every unseal, and
+    the reverse move fails the XOR integrity tag, either way as one opaque
+    "stored secret could not be unsealed" error per record. So: open with the
+    cipher the store says it was written with, keep it for new entries too
+    (never mix ciphers in one store), and refuse loudly when the recorded
+    backend cannot be constructed at all.
+
+    A fresh store (``magic == "pending"``) has no history and prefers real
+    crypto, degrading to the XOR dev fallback only when ``cryptography`` is
+    absent — the constructor-time choice this module has always made.
+    """
+    if magic == _MAGIC_FERNET:
+        # The store is Fernet-sealed and only Fernet can open it. Degrading to
+        # XOR here would not be a graceful fallback — it would be a silent
+        # guarantee that every read fails — so the missing package is the
+        # operator's problem, stated as one.
+        try:
+            return _FernetCipher(passphrase, salt)
+        except ImportError as exc:
+            raise PaaError(
+                "secret store is sealed with fernet but 'cryptography' is not installed",
+                detail="install 'cryptography' to open this store",
+            ) from exc
+    if magic == _MAGIC_XOR:
+        # Sealed by the dev fallback: keep it, even if ``cryptography`` is now
+        # importable. Switching backends here would strand every existing
+        # entry behind an unsealable blob; the XOR cipher's own warning logs
+        # on construction, and new entries seal with the same cipher.
+        return _XorDevCipher(passphrase, salt)
+    # No recorded backend (a fresh store) — prefer real crypto; degrade loudly
+    # and honestly when it is unavailable.
     try:
         return _FernetCipher(passphrase, salt)
     except ImportError:
@@ -351,7 +387,9 @@ class SecretBroker:
         self._passphrase = material.encode("utf-8") if isinstance(material, str) else material
 
         self._store = self._load_or_init()
-        self._cipher = _build_cipher(self._passphrase, base64.b64decode(self._store.salt))
+        self._cipher = _build_cipher(
+            self._passphrase, base64.b64decode(self._store.salt), self._store.magic
+        )
 
     # -- properties --------------------------------------------------------
 

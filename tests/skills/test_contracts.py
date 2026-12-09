@@ -161,10 +161,14 @@ def test_shape_check_accepts_an_object_schema() -> None:
 #: Every keyword :func:`schema_errors` reads, with a value the keyword cannot
 #: use.
 #:
-#: Enumerated from the module's own source: ``type``, ``enum``,
-#: ``properties``, ``required``, ``additionalProperties``, ``items``,
-#: ``minItems``/``maxItems``, ``minLength``/``maxLength``, ``pattern``,
-#: ``minimum``/``maximum``.
+#: Enumerated from the shared keyword table (:mod:`paa.core.json_schema`), so
+#: the set is exactly what registration shape-checks and what dispatch
+#: enforces — ``type``, ``enum``, ``properties``, ``required``,
+#: ``additionalProperties``, ``items``, ``prefixItems``, ``minItems``/
+#: ``maxItems``, ``uniqueItems``, ``minLength``/``maxLength``, ``pattern``,
+#: ``minimum``/``maximum``/``exclusiveMinimum``/``exclusiveMaximum``,
+#: ``multipleOf``, ``minProperties``/``maxProperties``, the
+#: ``anyOf``/``oneOf``/``allOf``/``not`` combinators, and ``nullable``.
 MALFORMED_KEYWORDS: tuple[tuple[str, Any], ...] = (
     ("type", 5),
     ("enum", "abc"),
@@ -172,13 +176,25 @@ MALFORMED_KEYWORDS: tuple[tuple[str, Any], ...] = (
     ("required", "a"),
     ("additionalProperties", 5),
     ("items", "not-a-schema"),
+    ("prefixItems", 5),
     ("minItems", "2"),
     ("maxItems", "2"),
+    ("uniqueItems", "yes"),
     ("minLength", "2"),
     ("maxLength", "2"),
     ("pattern", "["),
     ("minimum", "2"),
     ("maximum", "2"),
+    ("exclusiveMinimum", "x"),
+    ("exclusiveMaximum", "x"),
+    ("multipleOf", "2"),
+    ("minProperties", "2"),
+    ("maxProperties", "2"),
+    ("anyOf", "not-a-list"),
+    ("oneOf", "not-a-list"),
+    ("allOf", 5),
+    ("not", 5),
+    ("nullable", "yes"),
 )
 
 
@@ -209,14 +225,25 @@ REACHING_PAYLOADS: dict[str, Any] = {
     "required": {"a": 1},
     "additionalProperties": {"a": 1},
     "items": [1],
+    "prefixItems": [1],
     "minItems": [1],
     "maxItems": [1],
+    "uniqueItems": [1, 1],
     "minLength": "abc",
     "maxLength": "abc",
     "pattern": "abc",
     "minimum": 5,
     "maximum": 5,
+    "exclusiveMinimum": 5,
+    "exclusiveMaximum": 5,
+    "multipleOf": 5,
+    "minProperties": {"a": 1},
+    "maxProperties": {"a": 1},
     "anyOf": "a string",
+    "oneOf": "a string",
+    "allOf": "a string",
+    "not": "a string",
+    "nullable": None,
 }
 
 #: Every malformed keyword, against a payload that does **not** reach it and
@@ -242,18 +269,6 @@ def test_a_malformed_keyword_is_reported_and_not_ignored(
     """
     with pytest.raises(ValueError, match="keyword whose value cannot be used"):
         schema_errors(payload, _schema_with(keyword, value))
-
-
-def test_a_malformed_keyword_the_module_does_not_read_is_still_refused() -> None:
-    """The shared table constrains the combinators too.
-
-    This module does not implement ``anyOf``, so it never applied it — but a
-    value the keyword cannot use is a broken contract whether or not *this*
-    validator would have applied it, and the rule is the same in all three
-    validators.
-    """
-    with pytest.raises(ValueError, match="keyword whose value cannot be used"):
-        schema_errors({"a": "x"}, {"type": "object", "anyOf": "not-a-list"})
 
 
 def test_the_malformed_keyword_is_named_in_the_error() -> None:
@@ -339,12 +354,19 @@ def test_a_contract_turns_a_malformed_keyword_into_a_contract_error() -> None:
     assert "input_schema" in str(caught.value)
 
 
-# -- a valid schema answers exactly as it did before -------------------------
+# -- a valid schema answers exactly as the shared table blesses --------------
 
-#: What :func:`schema_errors` answered **before** the change, for a corpus of
-#: valid schemas. The rows were captured from ``4c9300d``'s source: a valid
-#: schema must behave exactly as before, and these are the answers that must
-#: not move.
+#: What :func:`schema_errors` answers, for a corpus of valid schemas.
+#:
+#: Two kinds of row. The rows for keywords the walk has always implemented
+#: (``type``, bounds, ``required``, ``items``, …) are the answers captured
+#: from ``4c9300d``'s source and they must never move. The ``const``/
+#: combinator/``uniqueItems``/``prefixItems``/``nullable`` rows are pinned at
+#: the *enforced* semantics — the shared keyword table blesses those keywords
+#: at registration, and dispatch now honours them exactly as the output gate
+#: (:func:`paa.validation.schema_validator.validate_instance`) does; on the
+#: pre-fix source those rows silently answered ``[]`` because the walk skipped
+#: the keywords, which was precisely the gap being closed.
 VALID_SCHEMA_ANSWERS: tuple[tuple[dict[str, Any], Any, list[str]], ...] = (
     (
         {},
@@ -595,7 +617,7 @@ VALID_SCHEMA_ANSWERS: tuple[tuple[dict[str, Any], Any, list[str]], ...] = (
     (
         {'type': 'string', 'const': 'x'},
         '',
-        [],
+        ["$: expected constant 'x'"],
     ),
     (
         {'type': 'integer'},
@@ -720,7 +742,7 @@ VALID_SCHEMA_ANSWERS: tuple[tuple[dict[str, Any], Any, list[str]], ...] = (
     (
         {'anyOf': [{'type': 'string'}, {'type': 'integer'}]},
         {},
-        [],
+        ["$: value matched none of the anyOf alternatives"],
     ),
     (
         {'anyOf': [{'type': 'string'}, {'type': 'integer'}]},
@@ -730,7 +752,7 @@ VALID_SCHEMA_ANSWERS: tuple[tuple[dict[str, Any], Any, list[str]], ...] = (
     (
         {'oneOf': [{'type': 'string'}, {'type': 'integer'}]},
         {},
-        [],
+        ["$: expected exactly one oneOf match, got 0"],
     ),
     (
         {'oneOf': [{'type': 'string'}, {'type': 'integer'}]},
@@ -740,12 +762,12 @@ VALID_SCHEMA_ANSWERS: tuple[tuple[dict[str, Any], Any, list[str]], ...] = (
     (
         {'allOf': [{'type': 'string'}, {'minLength': 2}]},
         {},
-        [],
+        ["$/allOf[0]: expected type 'string', got dict"],
     ),
     (
         {'allOf': [{'type': 'string'}, {'minLength': 2}]},
         '',
-        [],
+        ["$/allOf[1]: shorter than minLength 2"],
     ),
     (
         {'enum': [1, 2, 3]},
@@ -760,24 +782,161 @@ VALID_SCHEMA_ANSWERS: tuple[tuple[dict[str, Any], Any, list[str]], ...] = (
     (
         {'const': 'only'},
         {},
-        [],
+        ["$: expected constant 'only'"],
     ),
     (
         {'const': 'only'},
         '',
-        [],
+        ["$: expected constant 'only'"],
     ),
 )
 
 
 def test_a_valid_schema_answers_exactly_as_it_did_before() -> None:
-    """The rule is about *malformed* schemas. A valid one must not move.
+    """Rows for the walk's long-implemented keywords must not move.
 
     Every row is a keyword the validator understands, carrying a value the
     keyword can use — so the shape check has nothing to report and the
-    validator's own answers must be untouched.
+    validator's answers are pinned (see the table's note for which rows were
+    deliberately re-pinned at the enforced semantics).
     """
     for index, (schema, payload, expected) in enumerate(VALID_SCHEMA_ANSWERS):
         assert schema_errors(payload, schema) == expected, (
             f"row {index}: {schema!r} against {payload!r} answered differently"
         )
+
+
+# -- the keywords registration blesses are the keywords dispatch enforces ----
+
+
+def test_const_is_enforced() -> None:
+    assert schema_errors("only", {"const": "only"}) == []
+    assert schema_errors("other", {"const": "only"}) == ["$: expected constant 'only'"]
+
+
+def test_unique_items_is_enforced() -> None:
+    """The audit's live repro: ``[1, 1]`` used to come back "valid"."""
+    assert schema_errors([1, 2], {"type": "array", "uniqueItems": True}) == []
+    assert schema_errors([1, 1], {"type": "array", "uniqueItems": True}) == [
+        "$: array items must be unique"
+    ]
+
+
+def test_multiple_of_is_enforced() -> None:
+    """The audit's live repro: ``5`` against ``multipleOf: 2`` used to pass."""
+    assert schema_errors(8, {"type": "number", "multipleOf": 2}) == []
+    assert schema_errors(7, {"type": "number", "multipleOf": 2}) == [
+        "$: 7 is not a multiple of 2"
+    ]
+
+
+def test_exclusive_bounds_are_enforced() -> None:
+    assert schema_errors(1, {"type": "number", "exclusiveMinimum": 0}) == []
+    assert schema_errors(0, {"type": "number", "exclusiveMinimum": 0}) == [
+        "$: must be greater than 0"
+    ]
+    assert schema_errors(9, {"type": "number", "exclusiveMaximum": 10}) == []
+    assert schema_errors(10, {"type": "number", "exclusiveMaximum": 10}) == [
+        "$: must be less than 10"
+    ]
+
+
+def test_property_count_bounds_are_enforced() -> None:
+    assert schema_errors({"a": 1}, {"type": "object", "minProperties": 1}) == []
+    assert schema_errors({}, {"type": "object", "minProperties": 1}) == [
+        "$: expected at least 1 properties"
+    ]
+    assert schema_errors({"a": 1}, {"type": "object", "maxProperties": 1}) == []
+    assert schema_errors({"a": 1, "b": 2}, {"type": "object", "maxProperties": 1}) == [
+        "$: expected at most 1 properties"
+    ]
+
+
+def test_combinators_are_enforced() -> None:
+    any_of = {"anyOf": [{"type": "string"}, {"type": "integer"}]}
+    assert schema_errors("x", any_of) == []
+    assert schema_errors(1.5, any_of) == ["$: value matched none of the anyOf alternatives"]
+
+    one_of = {"oneOf": [{"type": "integer"}, {"type": "number"}]}
+    assert schema_errors(1.5, one_of) == []
+    assert schema_errors(1, one_of) == ["$: expected exactly one oneOf match, got 2"]
+
+    all_of = {"allOf": [{"type": "string"}, {"minLength": 2}]}
+    assert schema_errors("ab", all_of) == []
+    assert schema_errors("a", all_of) == ["$/allOf[1]: shorter than minLength 2"]
+
+    assert schema_errors(1, {"not": {"type": "string"}}) == []
+    assert schema_errors("x", {"not": {"type": "string"}}) == [
+        "$: value matched a schema it must not match"
+    ]
+
+
+def test_boolean_subschemas_inside_combinators_are_honoured() -> None:
+    """``anyOf: [False]`` forbids; ``allOf: [True]`` accepts anything."""
+    assert schema_errors("x", {"anyOf": [False]}) == [
+        "$: value matched none of the anyOf alternatives"
+    ]
+    assert schema_errors("x", {"allOf": [True]}) == []
+
+
+def test_nullable_rescues_null() -> None:
+    assert schema_errors(None, {"type": "string", "nullable": True}) == []
+    assert schema_errors(None, {"type": "string"}) == [
+        "$: expected type 'string', got null"
+    ]
+
+
+def test_prefix_items_are_enforced() -> None:
+    schema = {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer"}]}
+    assert schema_errors(["a", 1], schema) == []
+    assert schema_errors([1, "a"], schema) == [
+        "$[0]: expected type 'string', got int",
+        "$[1]: expected type 'integer', got str",
+    ]
+
+
+def test_additional_properties_schema_form_is_applied() -> None:
+    """The dict form types the unnamed properties; the old walk dropped it."""
+    schema = {
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "additionalProperties": {"type": "integer"},
+    }
+    assert schema_errors({"a": "x", "b": 1}, schema) == []
+    assert schema_errors({"a": "x", "b": "nope"}, schema) == [
+        "$.b: expected type 'integer', got str"
+    ]
+
+
+def test_the_audit_repros_are_now_refused() -> None:
+    """Every live repro the audit ran on the unfixed source now errors."""
+    assert schema_errors([1, 1], {"type": "array", "uniqueItems": True}) != []
+    assert schema_errors(5, {"multipleOf": 2}) == ["$: 5 is not a multiple of 2"]
+    assert schema_errors(5, {"oneOf": [{"type": "string"}, {"type": "boolean"}]}) == [
+        "$: expected exactly one oneOf match, got 0"
+    ]
+
+
+def test_input_and_output_are_judged_by_one_keyword_set() -> None:
+    """The output gate and the contract walk answer the same on one payload.
+
+    The USA judges output with ``validate_instance``; the contract walk judged
+    input with a narrower keyword subset, so the same schema meant different
+    things on the two sides. On every keyword both implement, they must agree.
+    """
+    from paa.validation.schema_validator import validate_instance
+
+    schemas = (
+        {"type": "array", "uniqueItems": True},
+        {"type": "number", "multipleOf": 2},
+        {"const": "fixed"},
+        {"anyOf": [{"type": "string"}, {"type": "boolean"}]},
+        {"type": "object", "minProperties": 1},
+        {"type": "string", "pattern": "^a", "maxLength": 3},
+    )
+    payloads = ("fixed", 5, [1, 1], {"a": 1, "b": 2}, "abc", "bcd", 7, 1.5)
+    for schema in schemas:
+        for payload in payloads:
+            gate = [str(e) for e in validate_instance(payload, schema)]
+            walk = schema_errors(payload, schema)
+            assert bool(gate) == bool(walk), (schema, payload, gate, walk)

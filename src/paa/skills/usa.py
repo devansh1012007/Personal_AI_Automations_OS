@@ -14,10 +14,13 @@ which walks the RFC §8.2 pipeline in a fixed order:
 4. **sandbox mount + invoke** — hand off to the adapter for the contract's
    provider;
 5. **secret proxy** — the skill reaches credentials only through a host-bound
-   :class:`~paa.skills.adapters.base.SecretProvider`; the host resolves each via
-   the :class:`~paa.skills.secrets.SecretBroker` after checking
-   ``Permission.SECRET_READ``, and the value is never written to the child's
-   environment or to any log;
+   :class:`~paa.skills.adapters.base.SecretProvider`; the proxy carries the
+   contract's own declared permissions (secret access requires an explicit
+   ``SECRET_READ`` in ``required_permissions``, not merely a mode that grants
+   it) and, when the contract declares an ``env_allowlist``, resolves only
+   those names — each via the :class:`~paa.skills.secrets.SecretBroker`, which
+   re-checks ``Permission.SECRET_READ``. The value is never written to the
+   child's environment or to any log;
 6. **output validation** — the return value is checked against ``output_schema``;
 7. **reliability adjustment** — the skill's weight rises on a clean, schema-valid
    success and falls on a crash or malformed output, so the planner's future
@@ -75,16 +78,18 @@ class _BoundSecretProxy:
     """A :class:`~paa.skills.adapters.base.SecretProvider` with the authorization
     context baked in.
 
-    The USA constructs this once per dispatch, binding the active mode's grants
-    and a requester identity, and hands it to the adapter. The adapter — and the
-    skill behind it — can therefore *ask* for a secret but cannot *decide* whether
-    it is allowed one: that decision lives in :meth:`SecretBroker.get_secret`,
-    which this proxy always calls with the bound grants. The returned
-    :class:`~paa.skills.secrets.SecretValue` redacts itself everywhere but an
-    explicit ``.reveal()``.
+    The USA constructs this once per dispatch, binding the *skill's* grant set —
+    the active mode's grants narrowed to what the contract itself declared —
+    plus, when the contract declares an ``env_allowlist``, the exact secret
+    names it may resolve, and a requester identity. It hands it to the adapter.
+    The adapter — and the skill behind it — can therefore *ask* for a secret but
+    cannot *decide* whether it is allowed one: that decision lives in
+    :meth:`SecretBroker.get_secret`, which this proxy always calls with the
+    bound grants. The returned :class:`~paa.skills.secrets.SecretValue`
+    redacts itself everywhere but an explicit ``.reveal()``.
     """
 
-    __slots__ = ("_broker", "_correlation_id", "_granted", "_requester")
+    __slots__ = ("_allowed_names", "_broker", "_correlation_id", "_granted", "_requester")
 
     def __init__(
         self,
@@ -92,13 +97,34 @@ class _BoundSecretProxy:
         granted: frozenset[Permission],
         requester: str,
         correlation_id: str | None,
+        allowed_names: frozenset[str] | None = None,
     ) -> None:
         self._broker = broker
         self._granted = granted
         self._requester = requester
         self._correlation_id = correlation_id
+        # ``None`` means the contract declared no env_allowlist and so names no
+        # restriction (the SECRET_READ declaration gate still applies);
+        # a non-empty set is the exact name list the contract may resolve.
+        self._allowed_names = allowed_names or None
 
     def get_secret(self, name: str) -> SecretValue:
+        if self._allowed_names is not None and name not in self._allowed_names:
+            # The contract's env_allowlist is the per-skill name scope; a name
+            # outside it is refused before the broker is ever consulted, so a
+            # skill cannot use its one declared grant as a proxy for the whole
+            # store. The refusal is an authorization decision like the broker's
+            # own — no hint whether the name even exists is needed here, and
+            # none is given.
+            log.warning(
+                "skills.usa.secret_not_in_allowlist",
+                secret_name=name,
+                requester=self._requester,
+            )
+            raise PermissionDeniedError(
+                missing=[f"secret {name!r} is not in the contract's env_allowlist"],
+                mode="skill_grant",
+            )
         return self._broker.get_secret(
             name,
             granted=self._granted,
@@ -204,13 +230,24 @@ class UnifiedSkillAdapter:
         # -- step 5 (prepared): the bound secret proxy ----------------------
         # Built before invoke so the adapter can pass it to the skill. The
         # permission gate lives inside the broker, invoked with these grants —
-        # the proxy cannot widen them.
+        # the proxy cannot widen them. The grants are the mode's *narrowed by
+        # the contract*: secret access requires an explicit SECRET_READ
+        # declaration (``required_permissions``), not merely a mode that
+        # happens to grant it. Step 3 already refused contracts whose declared
+        # permissions exceed the mode, so this intersection can only narrow —
+        # and a skill that omits SECRET_READ from its manifest gets a proxy
+        # that cannot resolve anything, which is the point: declaring the
+        # permission is load-bearing instead of a liability, and the broker's
+        # "per-skill grant narrower than the mode's" parameter is finally
+        # narrowed by its only in-repo caller. The env_allowlist, when the
+        # contract declares one, scopes the *names* the proxy will resolve.
         proxy = (
             _BoundSecretProxy(
                 secret_broker,
-                granted,
+                granted & frozenset(contract.required_permissions),
                 requester=f"skill:{skill_name}",
                 correlation_id=correlation_id,
+                allowed_names=frozenset(contract.invocation.env_allowlist),
             )
             if secret_broker is not None
             else None
