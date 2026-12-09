@@ -31,6 +31,22 @@ only would move the failure to the other: fixing the validator alone makes
 the builder emit ``{"a": {}}`` for ``properties: {"a": false}``, and fixing
 the builder alone would leave the validator accepting what the schema
 forbids. The round-trip test holds the two together.
+
+Two further pins hold the model layer to the runtime gate
+(:func:`paa.validation.schema_validator.validate_instance`), the arbiter of
+what an answer may be judged against:
+
+* **the verdicts agree.** The same ``(instance, schema)`` pair fed to
+  :func:`validate_against_schema` and to the gate must pass or fail
+  together — each keeps its own message convention, but a schema one of
+  them accepts and the other refuses means "is this answer usable?" has
+  two answers, and only one of them reaches the caller.
+* **an empty combinator branch list permits nothing.** ``anyOf: []`` and
+  ``oneOf: []`` were short-circuited to "no errors" — the degenerate case
+  of ``anyOf: [false]``, a schema that permits nothing read as one that
+  permits everything. Both now reject every instance, while ``allOf: []``
+  — all zero branches pass — still constrains nothing, exactly the gate's
+  verdicts.
 """
 
 from __future__ import annotations
@@ -48,6 +64,7 @@ from paa.models.base import (
 )
 from paa.models.echo_provider import EchoProvider
 from paa.models.openai_compatible_provider import OpenAICompatibleProvider
+from paa.validation.schema_validator import validate_instance
 
 from .conftest import FAKE_KEY, RequestRecorder, mock_client, openai_chat_response
 
@@ -252,6 +269,129 @@ def test_additional_items_with_an_unusable_value_is_ignored_not_guessed() -> Non
 
 
 # ---------------------------------------------------------------------------
+# Agreement: the model layer's verdict is the runtime gate's verdict
+# ---------------------------------------------------------------------------
+
+#: Every ``(instance, schema)`` pair the finding is about, plus its ``true``
+#: counterparts and the three empty combinator branch lists. Each side keeps
+#: its own message convention — what must agree is the *verdict*, refuse or
+#: accept, because "may this answer reach the caller?" may not have two
+#: answers.
+AGREEMENT_CASES: tuple[pytest.param, ...] = (
+    pytest.param("x", False, id="root-false"),
+    pytest.param("x", True, id="root-true"),
+    pytest.param("x", {}, id="root-empty-schema"),
+    pytest.param([1], {"type": "array", "items": False}, id="items-false-non-empty-array"),
+    pytest.param([], {"type": "array", "items": False}, id="items-false-empty-array"),
+    pytest.param(
+        {"a": 1},
+        {"type": "object", "properties": {"a": False}},
+        id="property-false-present",
+    ),
+    pytest.param(
+        {},
+        {"type": "object", "properties": {"a": False}},
+        id="property-false-absent",
+    ),
+    pytest.param(
+        {"a": 1},
+        {"type": "object", "additionalProperties": False},
+        id="additional-properties-false-without-properties-violator",
+    ),
+    pytest.param(
+        {},
+        {"type": "object", "additionalProperties": False},
+        id="additional-properties-false-without-properties-clean",
+    ),
+    pytest.param(
+        {"b": 1},
+        {
+            "type": "object",
+            "properties": {"a": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        id="additional-properties-false-with-properties-violator",
+    ),
+    pytest.param(
+        {"a": "x"},
+        {
+            "type": "object",
+            "properties": {"a": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        id="additional-properties-false-with-properties-clean",
+    ),
+    pytest.param("x", {"anyOf": [False]}, id="anyof-false"),
+    pytest.param("x", {"anyOf": [False, {"type": "string"}]}, id="anyof-false-then-string"),
+    pytest.param("x", {"anyOf": [True]}, id="anyof-true"),
+    pytest.param("x", {"allOf": [False]}, id="allof-false"),
+    pytest.param(1, {"oneOf": [{"type": "string"}, False]}, id="oneof-dict-then-false"),
+    pytest.param("x", {"anyOf": []}, id="anyof-empty"),
+    pytest.param("x", {"oneOf": []}, id="oneof-empty"),
+    pytest.param("x", {"allOf": []}, id="allof-empty"),
+    pytest.param([{"b": "c"}], {"type": "array", "prefixItems": [True]}, id="prefix-items-true"),
+)
+
+
+@pytest.mark.parametrize(("instance", "schema"), AGREEMENT_CASES)
+def test_the_model_validator_and_the_runtime_gate_return_the_same_verdict(
+    instance: Any, schema: Any
+) -> None:
+    """The model layer and the runtime gate give the same verdict, case for case.
+
+    Both validators see the *identical* pair, so a divergence cannot be
+    blamed on the input. The wording of the errors stays each module's own;
+    what is pinned is that both refuse, or both accept — the runtime gate is
+    the output's single judge (RFC §13), and a schema on which the two
+    disagree is one where a value the gate would refuse can still reach the
+    caller.
+    """
+    model_errors = validate_against_schema(instance, schema)
+    gate_errors = validate_instance(instance, schema)
+
+    assert bool(model_errors) == bool(gate_errors), (model_errors, gate_errors)
+
+
+# ---------------------------------------------------------------------------
+# An empty combinator branch list permits nothing
+# ---------------------------------------------------------------------------
+
+
+def test_an_empty_anyof_is_a_schema_that_permits_nothing() -> None:
+    """``anyOf: []`` is the degenerate case of ``anyOf: [false]``.
+
+    No branch can match, so the schema permits nothing — but the old
+    short-circuit read an empty result list as "no errors" and validated
+    everything. The verdict now matches the gate's ("matched none of the
+    anyOf alternatives") and counts the branches it examined: zero.
+    """
+    assert validate_against_schema("x", {"anyOf": []}) == [
+        "$: matched none of the 0 anyOf branches"
+    ]
+
+
+def test_an_empty_oneof_has_zero_matches() -> None:
+    """``oneOf: []`` has zero matches, and ``oneOf`` demands exactly one.
+
+    The short-circuit returned before the count could be wrong, so a schema
+    under which nothing is valid validated everything. Zero is not one.
+    """
+    assert validate_against_schema("x", {"oneOf": []}) == [
+        "$: matched 0 oneOf branches, expected exactly 1"
+    ]
+
+
+def test_an_empty_allof_still_constrains_nothing() -> None:
+    """``allOf: []`` is vacuously satisfied — all zero branches pass.
+
+    The one empty list that must keep accepting: the gate reads it the same
+    way, and pinning it here keeps the fix from overcorrecting into a fresh
+    disagreement on the other side.
+    """
+    assert validate_against_schema("x", {"allOf": []}) == []
+
+
+# ---------------------------------------------------------------------------
 # The round trip: builder and validator move together
 # ---------------------------------------------------------------------------
 
@@ -341,6 +481,23 @@ async def test_an_unsatisfiable_boolean_schema_cannot_be_answered() -> None:
 
     assert caught.value.attempts == 1
     assert caught.value.schema_errors == ["$: matched none of the 1 anyOf branches"]
+
+
+async def test_an_empty_anyof_cannot_be_answered_end_to_end() -> None:
+    """``{"anyOf": []}`` through the whole loop: refused, not "answered".
+
+    Mirrors the ``anyOf: [false]`` end-to-end test above: the echo provider
+    answers with the builder's default string, an empty branch list permits
+    nothing, so the answer must end in :class:`StructuredOutputError` — not
+    be returned to the caller as though the schema had accepted it.
+    """
+    provider = EchoProvider()
+
+    with pytest.raises(StructuredOutputError) as caught:
+        await provider.complete_structured(_REQUEST, {"anyOf": []})
+
+    assert caught.value.attempts == 1
+    assert caught.value.schema_errors == ["$: matched none of the 0 anyOf branches"]
 
 
 async def test_the_echo_provider_does_not_emit_a_property_the_schema_forbids() -> None:
