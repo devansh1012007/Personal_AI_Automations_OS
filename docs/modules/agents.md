@@ -71,7 +71,7 @@ recovery.
 - `TaskRouter` (`:323`) — optional; `should_route()` bypasses when a target
   agent is named or <3 eligible agents (`:331`, ADR-0011).
 - `WorkerCell` (`:413`) — runs one step in a sandbox; `required_permissions =
-  (SANDBOX_RUN,)` (`:429`); returns patch/stdout, never applies its own patch.
+  (SANDBOX_RUN,)` (`:437`); returns patch/stdout, never applies its own patch.
 
 ### `policy.py` — PolicyRiskAgent
 Deterministic risk gate, **no model consulted** (`policy.py:7`). Checks:
@@ -108,7 +108,7 @@ from DB (`:242`), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk scor
 |---|---|---|---|
 | `ChiefOrchestrator` → all agents | calls `agent.run(message, ctx)` | Drive lifecycle phases | `src/paa/pipelines/builtin.py:701`, `:757`, `:444`, `:792`, `:849` |
 | `Agent` → `DelegationRegistry` | `delegate()` | Orchestrator owns delegation graph | `agents/base.py:373`, `src/paa/agents/orchestrator.py:577` |
-| `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:95`, `:246`, `:353` |
+| `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:101`, `:246`, `:353` |
 | `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:100` |
 | `PolicyRiskAgent` → `Database` | `fetch_all(hot_serving_policy_rules)` | Operator rules | `policy.py:255` |
 | `Context builders` → `Database`/vector/graph | fetch facts/semantic/graph | Build context packet | `context_agents.py:144`, `:244`, `:341` |

@@ -18,7 +18,7 @@ where a meaning is inferred rather than verified, it is labelled.
   `src/paa/ledger/events.py:159`.
 - **Idempotency key** — `SHA-256(correlation_id|event_type|attempt|discriminator)`;
   deduplicates at-least-once redelivery while permitting genuine retries via the
-  `attempt` counter. `src/paa/ledger/events.py:92`.
+  `attempt` counter. `src/paa/ledger/events.py:104`.
 
 ## Ledger concepts
 
@@ -31,7 +31,7 @@ where a meaning is inferred rather than verified, it is labelled.
 - **Hash chain / tamper evidence** — Each event commits to its predecessor's digest
   (`prev_hash` → `event_hash`); altering any historical row invalidates every
   digest after it. Verified by `LedgerStore.verify_chain`.
-  `src/paa/ledger/events.py:105`, `src/paa/ledger/store.py:315`.
+  `src/paa/ledger/events.py:117`, `src/paa/ledger/store.py:315`.
 - **GENESIS_HASH** — `"0" * 64`, the `prev_hash` of a lineage's first event.
   `src/paa/ledger/events.py:37`.
 - **canonical_json** — Sorted-key, whitespace-free JSON used for payload hashing;
@@ -139,7 +139,7 @@ Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
   output validation → reliability adjustment. `src/paa/skills/usa.py:106`.
 - **Skill contract** — The only thing trusted about a skill before execution;
   input/output schemas, required permissions, risk profile, signature.
-  `src/paa/skills/contracts.py:343`.
+  `src/paa/skills/contracts.py:465`.
 - **Five-gate installer** — Runs gates in order; a failing package leaves zero
   trace. `src/paa/marketplace/installer.py`.
 - **SignatureState** — `unverified`, `valid`, `invalid`, `untrusted_key`.

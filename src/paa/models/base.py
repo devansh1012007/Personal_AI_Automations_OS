@@ -594,6 +594,30 @@ _TYPE_CHECKS: Final[dict[str, Any]] = {
 }
 
 
+def _json_equal(a: Any, b: Any) -> bool:
+    """JSON Schema equality: type-strict at the bool boundary, recursive.
+
+    ``1`` and ``true`` are different JSON values, but Python's ``==`` calls
+    them equal — so without this comparator ``{"const": 1}`` is satisfied by
+    ``true`` (and vice versa), and ``1 in [True]`` slips past ``enum`` too.
+    Numbers are one JSON type, so ``1`` and ``1.0`` stay equal; containers
+    recurse so ``[1]`` cannot equal ``[True]``. Same semantics as
+    ``paa.validation.schema_validator.json_equal`` (kept local so the models
+    layer stays import-light).
+    """
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, dict):
+        if not isinstance(b, dict) or a.keys() != b.keys():
+            return False
+        return all(_json_equal(a[key], b[key]) for key in a)
+    if isinstance(a, (list, tuple)):
+        if not isinstance(b, (list, tuple)) or len(a) != len(b):
+            return False
+        return all(_json_equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def validate_against_schema(
     instance: Any, schema: dict[str, Any], *, path: str = "$"
 ) -> list[str]:
@@ -667,10 +691,12 @@ def _validate_against_schema(
             # continuing would emit a cascade of derived noise.
             return errors
 
-    if "const" in schema and instance != schema["const"]:
+    if "const" in schema and not _json_equal(instance, schema["const"]):
         errors.append(f"{path}: expected the constant {schema['const']!r}, got {instance!r}")
 
-    if (allowed := schema.get("enum")) is not None and instance not in allowed:
+    if (allowed := schema.get("enum")) is not None and not any(
+        _json_equal(instance, item) for item in allowed
+    ):
         errors.append(f"{path}: {instance!r} is not one of {allowed!r}")
 
     for keyword in ("allOf", "anyOf", "oneOf"):

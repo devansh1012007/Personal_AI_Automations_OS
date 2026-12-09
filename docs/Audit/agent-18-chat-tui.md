@@ -66,7 +66,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness / security
 - Component: paa.tui (dashboard runner + dispatcher)
-- Location: src/paa/tui/runner.py:444 (`approved: bool | None = args.get("approved") == "y"`), src/paa/tui/dispatcher.py:116-123 (approved may be `""` when no flag given), src/paa/agents/orchestrator.py:845-852 (`approved=False` emits `HUMAN_GATE_REJECTED`)
+- Location: src/paa/tui/runner.py:454 (`approved: bool | None = args.get("approved") == "y"`), src/paa/tui/dispatcher.py:116-123 (approved may be `""` when no flag given), src/paa/agents/orchestrator.py:845-852 (`approved=False` emits `HUMAN_GATE_REJECTED`)
 - Root cause: The dispatcher intentionally permits `gate <id>` with neither `--approve` nor `--reject` (usage string at dispatcher.py:103 shows the flags as optional; `approved` stays `None` -> `args["approved"]=""`). The runner collapses that third state into `False` because it only tests `== "y"`.
 - Trigger: Operator types `gate <correlation-id>` to inspect/clear a parked task without remembering the flag.
 - Expected: Refuse with the usage message, or treat flag-less as a display command.
@@ -80,7 +80,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: consistency / broken core workflow
 - Component: paa.tui.chat.wiring / paa.chat.service
-- Location: src/paa/tui/chat/wiring.py:84-128 (`ChatWiring.from_runtime` has no `extensions`/`context_provider` parameter; ChatService built without them), src/paa/cli/chat.py:173-177 (the only production construction of the chat wiring), src/paa/tui/chat/app.py:337-353 (console builds its own ChatExtensionSurface for install only), src/paa/cli/acp.py:105-114 (ACP wires extensions and claims it matches "what a `paa chat` turn would" see)
+- Location: src/paa/tui/chat/wiring.py:84-128 (`ChatWiring.from_runtime` has no `extensions`/`context_provider` parameter; ChatService built without them), src/paa/cli/chat.py:173-177 (the only production construction of the chat wiring), src/paa/tui/chat/app.py:349-365 (console builds its own ChatExtensionSurface for install only), src/paa/cli/acp.py:105-114 (ACP wires extensions and claims it matches "what a `paa chat` turn would" see)
 - Root cause: C8.4 added `ChatService(extensions=...)` and C8.5 added the console, but `ChatWiring` never gained the parameter. Every chat service built from the chat product carries `extensions=None` -> `skill_dispatcher=None` -> `facade.skill_dispatch_granted` False (src/paa/chat/loop.py:527-534) -> no `[capabilities]` prompt section and `@use-skill` treated as plain text (src/paa/chat/loop.py:1041-1045 skips).
 - Trigger: Install/activate a skill from `paa chat`'s console (`d` -> Enter -> live row), then send a message asking for that capability.
 - Expected: The capability catalogue renders into the prompt and the directive dispatches (as tested in tests/chat/test_extensions.py with a hand-built service).
@@ -220,7 +220,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: likely
 - Category: robustness / ux
 - Component: paa.tui.chat.screens / app
-- Location: src/paa/tui/chat/screens.py:128 (`run_worker(setup_session())`, no error guard: `create_session` can raise on a ledger outage), screens.py:137 (`run_worker(self._submit(text))` — slash-command coroutines like `show_context`/`export_transcript`/`model_command` only partially catch), screens.py:334-359 (`MemoryScreen.refresh_memory` can raise from `memory_snapshot`), screens.py:253-259 (`SessionsScreen.refresh_sessions`), src/paa/tui/chat/app.py:784-838 (`show_context` catches per-fact errors but not bundle failures)
+- Location: src/paa/tui/chat/screens.py:177 (`run_worker(setup_session())`, no error guard: `create_session` can raise on a ledger outage), screens.py:137 (`run_worker(self._submit(text))` — slash-command coroutines like `show_context`/`export_transcript`/`model_command` only partially catch), screens.py:334-359 (`MemoryScreen.refresh_memory` can raise from `memory_snapshot`), screens.py:302-308 (`SessionsScreen.refresh_sessions`), src/paa/tui/chat/app.py:784-838 (`show_context` catches per-fact errors but not bundle failures)
 - Root cause: `run_worker` defaults to `exit_on_error=True` in Textual, and none of the call sites pass a guard; only the turn path (src/paa/tui/chat/app.py:560-610) and console flows wrap their errors. The deliberate design (errors.py microcopy, "raw traceback never reaches the screen", src/paa/tui/chat/app.py:20-21) is enforced on the turn loop but not on the mount/slash/screen-refresh paths.
 - Trigger: Ledger/DB hiccup while opening memory/sessions screens, or a raising `/context` re-computation.
 - Expected: The named-refusal microcopy treatment used everywhere else.
@@ -374,7 +374,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness
 - Component: paa.tui.dashboard
-- Location: src/paa/tui/dashboard.py:57 (`strftime("%H:%:%M:%S")` — stray colon), dashboard.py:374 (`strftime("%H:%:%S")` — missing `%M`)
+- Location: src/paa/tui/dashboard.py:57 (`strftime("%H:%:%M:%S")` — stray colon), dashboard.py:380 (`strftime("%H:%:%S")` — missing `%M`)
 - Root cause: Typo'd format strings.
 - Trigger: Any `status`/`ledger` panel with a datetime.
 - Expected: `HH:MM:SS`.
@@ -409,6 +409,6 @@ TUI widget internals are sound: the one-widget virtualized MessageStream is care
 
 1. **Textual worker crash semantics (F-18-12)**: I did not run the app (read-only mandate); `exit_on_error=True` default behavior is per Textual's documented API, not verified against the pinned version's actual crash path. An orchestrator-side run of one pilot test with a raising `memory_snapshot` would settle it.
 2. **Shielded CANCELLED write vs loop shutdown (F-18-14)**: whether `asyncio.run`'s shutdown actually destroys the detached shield task in the pinned Python/Textual combination needs an empirical quit-mid-write test; the code trace supports the race but not its probability.
-3. **`paa pipeline run` chat service (src/paa/cli/pipeline.py:512)** wires `ChatService.from_runtime` (apparently with extensions/context_provider — out of my assigned scope to fully judge); if it does, the F-18-02 asymmetry is even sharper: a one-shot runner gets the capability door the interactive chat lacks. Worth a cross-module check by the orchestrator.
+3. **`paa pipeline run` chat service (src/paa/cli/pipeline.py:513)** wires `ChatService.from_runtime` (apparently with extensions/context_provider — out of my assigned scope to fully judge); if it does, the F-18-02 asymmetry is even sharper: a one-shot runner gets the capability door the interactive chat lacks. Worth a cross-module check by the orchestrator.
 4. **Recovery-sweep UX for outcome-less chat turns**: the sweep deliberately skips chat lineages (tests/chat/test_loop.py:252-282), but I could not find any surface that tells the operator "your last turn before the crash never reached an outcome". Cross-module concern for the recovery/CLI owner.
 5. **`ChatTurnFacade.random()` seeding from `session_id.hex[:16]` (src/paa/chat/loop.py:473)** is replay-deterministic but low-entropy per session; no chat path consumes `random()` today, so I recorded no finding — flagging in case a future consumer assumes cryptographic quality.

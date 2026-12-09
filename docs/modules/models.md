@@ -37,7 +37,7 @@ the provider classes are, and they need only httpx (`AGENTS.md:85`).
 - `extract_json_object()` — pulls JSON from fenced/markdown-wrapped responses
   (`models/base.py:811`).
 - `minimal_instance_for_schema()` — EchoProvider's offline schema honouring
-  (`models/base.py:720`).
+  (`models/base.py:722`).
 
 ### `registry.py` — provider registry
 `KNOWN_PROVIDERS`: 29 `ProviderSpec` rows (OpenAI family + ollama/anthropic/

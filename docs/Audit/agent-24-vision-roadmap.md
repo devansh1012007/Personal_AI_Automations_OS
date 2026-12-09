@@ -383,7 +383,7 @@ beyond existence.
   acceptance): exercises the real runner, real ledger appends, real sandbox
   subprocesses, real PytestRunner, and (gated on `cryptography`) real Ed25519
   verification (`tests/evals/test_matrix.py:43-45`). Verdict determinism across
-  re-runs is pinned (`test_eval_runner.py:190-218`). Genuine: **yes** — the harness
+  re-runs is pinned (`test_eval_runner.py:229-257`). Genuine: **yes** — the harness
   measures real file states and real test outcomes; the *subjects* are fakes, and
   the fakes say so (`evals/harnesses/recorded_fake.py:1-32`).
 - `tests/coder/` (19 files; spot-inspected: `test_journal.py` 30 tests,
@@ -401,7 +401,7 @@ beyond existence.
   real-editor (Zed) run exists anywhere in the tree.
 - `tests/recorder/` (4 files, 50 tests incl. proxy policy denials and grandchild
   kill), `tests/observe/` (4 files, 59), `tests/thread/` (6 files, 99 incl. the
-  harness-swap line `tests/thread/test_engine.py:57`).
+  harness-swap line `tests/thread/test_engine.py:61`).
 - `tests/conventions/` (37 tests): markdown links + import conventions — checks
   links, not status claims (relevant to F-24-01/02/03).
 - Overall judgment: the W7/W9 evidence-surface tests are unusually honest (refusals
@@ -423,7 +423,7 @@ beyond existence.
 | H1.6 lifecycle fault tests | implemented+verified | `tests/coder/test_recovery_chaos.py`; SPEC 2 W5 close disposition | — | — |
 | H1.7 doc truth | partial | `scripts/status.py` + generated block `README.md:314-317`; conventions 37 tests | ROADMAP/VISION/README status sections still stale (F-24-01/02/03); CI-gate unverified | Medium |
 | H2.1 ACP hardening → ACP v1 | implemented+insufficiently verified | `src/paa/acp/` (1,596 LOC), 85 tests, ADR-0053 | A real editor client (Zed) has never driven it; protocol written without live spec access (ADR-0053 context) | Medium |
-| H2.2 event envelope v1 | partial | v-field discipline + goldens (`tests/ledger/test_coder_events.py`; ADR-0046) | Upcasters; ledger JSONL export (`paa ledger` has none, `cli/main.py:221-263`); replay across deliberate schema bump | Low |
+| H2.2 event envelope v1 | partial | v-field discipline + goldens (`tests/ledger/test_coder_events.py`; ADR-0046) | Upcasters; ledger JSONL export (`paa ledger` has none, `cli/main.py:228-270`); replay across deliberate schema bump | Low |
 | H2.3 out-of-process hooks | not started | `coder/hooks.py` in-process only; honestly marked "out-of-process planned" (VISION.md:192) | — | Low |
 | H2.4 per-task workspace isolation | not started | No worktree/prepare events; snapshotter unwired (F-24-09) | — | Medium |
 | H2.5 credential broker | not started | No broker module; prevention tests only (`tests/coder/test_secret_hygiene.py`) | — | Medium |

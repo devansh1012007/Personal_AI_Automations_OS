@@ -39,8 +39,8 @@ Effort: 5-6 days (highest risk; platform-dependent testing). Owns the Windows/WS
 |---|---|---|
 | `src/paa/agents/context_agents.py:384` | planner feeds FACT ids to graph traversal that requires ENTITY ids; graph tier silently always empty | - |
 | `src/paa/agents/policy.py:241` | traversal gate cannot see the plan shapes it is documented to scan (unquoted and single-backslash paths) | - |
-| `src/paa/agents/reasoning.py:451` | task workspace never reaches the worker sandbox; steps run in the server process's cwd | - |
-| `src/paa/agents/reasoning.py:451` | WorkerCell sandbox workspace reads a metadata key nobody ever sets; jail silently becomes the host process CWD | - |
+| `src/paa/agents/reasoning.py:459` | task workspace never reaches the worker sandbox; steps run in the server process's cwd | - |
+| `src/paa/agents/reasoning.py:459` | WorkerCell sandbox workspace reads a metadata key nobody ever sets; jail silently becomes the host process CWD | - |
 | `src/paa/agents/specialists/coding.py:121` | specialist's model call drops all routing context, breaking escalation policy and audit attribution | - |
 
 1. `context_agents.py:384` - translate FACT ids to ENTITY ids at the planner/graph
@@ -48,10 +48,10 @@ Effort: 5-6 days (highest risk; platform-dependent testing). Owns the Windows/WS
    traversal results.
 2. `policy.py:241` - normalise plan text (unquoted tokens, single-backslash paths) into
    the canonical shape the traversal gate scans. Tests: each documented bypass shape.
-3. `reasoning.py:451` (workspace) - thread the task workspace into WorkerCell sandbox
+3. `reasoning.py:459` (workspace) - thread the task workspace into WorkerCell sandbox
    construction; fail closed when absent (or allocate a per-task temp dir). Test: steps run
    with the workspace as cwd.
-4. `reasoning.py:451` (metadata key) - wire the producer that sets the documented key or
+4. `reasoning.py:459` (metadata key) - wire the producer that sets the documented key or
    read the single shared constant. One source of truth, one test.
 5. `src/paa/agents/specialists/coding.py:121` - propagate routing context into the specialist's model call
    and the audit attribution payload. Test: captured request carries the context.
@@ -187,7 +187,7 @@ Effort: 1 day.
 | `src/paa/docssite/links.py:601` | markdown link to an absolute or root-escaping destination crashes the render with unhandled ValueError (and diverges from the markdown-li... | - |
 | `src/paa/improvement/meta.py:66` | incremental prototype update is not a running mean; diverges from `fit()` on identical data | - |
 | `src/paa/pipelines/registry.py:497` | `_scan_installed` silently collapses multiple installed versions; lexicographic sort can register the OLDER one | - |
-| `src/paa/runtime.py:255` | `Runtime.close()` never releases the model layer's HTTP sessions: `EscalatingModelRouter` has no `aclose`, so the teardown entry is a per... | - |
+| `src/paa/runtime.py:260` | `Runtime.close()` never releases the model layer's HTTP sessions: `EscalatingModelRouter` has no `aclose`, so the teardown entry is a per... | - |
 
 1. `src/paa/pipelines/registry.py:497` - register all installed versions or select by explicit rule
    (highest semver). Test: two installed versions.
@@ -197,7 +197,7 @@ Effort: 1 day.
    warnings, not unhandled ValueError. Test: root-escaping destination.
 4. `improvement/meta.py:66` - true running mean, equivalent to `fit()` on identical data.
    Equivalence test.
-5. `runtime.py:255` - `EscalatingModelRouter.aclose()` called from `Runtime.close()`.
+5. `runtime.py:260` - `EscalatingModelRouter.aclose()` called from `Runtime.close()`.
    Leak test asserts sessions closed.
 6. `scripts/test-env.sh:32` - keep the redislite server alive beyond the heredoc
    (background process, trap-based cleanup) so "redis: up" is real. Script-level test.

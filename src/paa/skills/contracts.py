@@ -245,10 +245,12 @@ def _schema_errors(instance: Any, schema: JsonSchema, *, path: str = "$") -> lis
         return [f"{path}: expected type {expected!r}, got {actual}"]
 
     allowed = schema.get("enum")
-    if isinstance(allowed, list) and instance not in allowed:
+    if isinstance(allowed, list) and not any(
+        _json_equal(instance, item) for item in allowed
+    ):
         errors.append(f"{path}: value is not one of the {len(allowed)} permitted values")
 
-    if "const" in schema and instance != schema["const"]:
+    if "const" in schema and not _json_equal(instance, schema["const"]):
         errors.append(f"{path}: expected constant {schema['const']!r}")
 
     # -- combinators -------------------------------------------------------
@@ -283,6 +285,30 @@ def _schema_errors(instance: Any, schema: JsonSchema, *, path: str = "$") -> lis
         errors.extend(_number_errors(instance, schema, path))
 
     return errors
+
+
+def _json_equal(a: Any, b: Any) -> bool:
+    """JSON Schema equality: type-strict at the bool boundary, recursive.
+
+    ``1`` and ``true`` are different JSON values, but Python's ``==`` calls
+    them equal — so without this comparator ``{"const": 1}`` is satisfied by
+    ``true`` (and vice versa), and ``1 in [True]`` slips past ``enum`` too.
+    Numbers are one JSON type, so ``1`` and ``1.0`` stay equal; containers
+    recurse so ``[1]`` cannot equal ``[True]``. Same semantics as
+    ``paa.validation.schema_validator.json_equal`` (kept local — no
+    cross-package import).
+    """
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, dict):
+        if not isinstance(b, dict) or a.keys() != b.keys():
+            return False
+        return all(_json_equal(a[key], b[key]) for key in a)
+    if isinstance(a, (list, tuple)):
+        if not isinstance(b, (list, tuple)) or len(a) != len(b):
+            return False
+        return all(_json_equal(x, y) for x, y in zip(a, b))
+    return a == b
 
 
 def _type_matches(instance: Any, expected: Any) -> bool:

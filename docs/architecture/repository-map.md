@@ -115,13 +115,13 @@ responsibility and the files it contains. All paths are repository-relative.
 | Entry point | File | Function |
 |---|---|---|
 | `paa` CLI | `cli/main.py:53` | `app = typer.Typer(...)`; `__main__` at line 935 |
-| `paa submit` | `cli/main.py:134` | `submit` |
+| `paa submit` | `cli/main.py:135` | `submit` |
 | `paa serve` | `cli/main.py:477` | `serve` |
 | `paa doctor` | `cli/main.py:311` | `doctor` |
-| `paa recover` | `cli/main.py:293` | `recover` |
+| `paa recover` | `cli/main.py:300` | `recover` |
 | `paa ledger` | `cli/main.py:220` | `ledger` |
 | `paa gate` | `cli/main.py:266` | `gate` |
-| `paa agent` | `src/paa/cli/coder.py:54` | `register_agent` → `agent` |
+| `paa agent` | `src/paa/cli/coder.py:85` | `register_agent` → `agent` |
 | `paa tui` | `cli/main.py:540` | `tui` |
 | `paa memory` | `cli/main.py:809` | `memory_app`: facts/search/signals/drain/world-model |
 | `paa observe` | `src/paa/cli/observe.py:147` | `observe`: run a CLI under observation, leave a T1 bundle (SPEC 2 W7) |

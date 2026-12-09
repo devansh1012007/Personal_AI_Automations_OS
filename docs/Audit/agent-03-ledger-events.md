@@ -55,14 +55,14 @@ Emitter sites read (with 40–90 lines of context each):
   `_execute_steps`, critique)
 - src/paa/context/allocator.py:270-360 (ATTENTION_ALLOCATED → notify)
 - src/paa/models/router.py:778-889 (MODEL_ESCALATED)
-- src/paa/memory/creator.py:2040-2114 (DRAIN_THROTTLED)
+- src/paa/memory/creator.py:2155-2229 (DRAIN_THROTTLED)
 - src/paa/memory/tier.py:175-254 (TIER_* → row UPDATE)
 - src/paa/mcp/server.py:660-819 (auth refusal, `_handle_call_tool`)
 - src/paa/coder/journal.py:400-561 (before/denied/after + `_blobbed`)
 - src/paa/pipelines/journal.py:214-363 (CallJournal)
-- src/paa/pipelines/packages.py:345-414 (_PackageJournal)
+- src/paa/pipelines/packages.py:354-423 (_PackageJournal)
 - src/paa/pipelines/conformance.py:1115-1159 (seed lineage)
-- src/paa/chat/session.py:280-349; src/paa/chat/extensions.py:131-199
+- src/paa/chat/session.py:280-349; src/paa/chat/extensions.py:132-200
 - src/paa/thread/journal.py:60-139; src/paa/thread/engine.py:230-299
 - src/paa/evals/runner.py:255-314, 435–455; src/paa/cli/coder.py:200-249
 
@@ -75,7 +75,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 
 ## Execution paths traced
 
-1. **Append transaction** (src/paa/ledger/store.py:116-201): `lock_correlation` →
+1. **Append transaction** (src/paa/ledger/store.py:143-201): `lock_correlation` →
    `_find_by_key` (dedupe, original wins) → `_chain_tip` (max `state_version`,
    its `event_hash`) → `event.sealed()` (digest computed in-memory) →
    `SAVEPOINT` → INSERT … `RETURNING sequence_id` → `UniqueViolation` handler
@@ -88,7 +88,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
    no-op justified by `Database.transaction` taking `BEGIN IMMEDIATE` under a
    process-wide write lock (database.py:390-403) plus busy_timeout for other
    processes. Cross-process version collision resolves through the savepoint
-   path and is reported as `LedgerError`, not suppressed (src/paa/ledger/store.py:172-186).
+   path and is reported as `LedgerError`, not suppressed (src/paa/ledger/store.py:199-213).
 3. **Idempotency** (ADR-0008): key = SHA-256(`correlation|event_type|attempt|discriminator`)
    (events.py:99-102); payload excluded; pipe delimiters unambiguous (UUID
    hex/event type/int contain no `|`); `discriminator=None` and `""` collapse
@@ -134,7 +134,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
      (chat/extension/package/thread/pipeline/tier/allocator/drain/gate
      ADR-0034/sweep/escalation nonce/delegation block).
 9. **Blob path (N2.6)**: `maybe_blob_payload`/`resolve_blobbed_payload`
-   (events.py:440-496) — descriptor shape strict, digest over raw bytes
+   (events.py:463-519) — descriptor shape strict, digest over raw bytes
    (compression-independent), canonical-form re-encode check on read;
    enforced only by the two journals (see F-03-05); `effects/registry.py`
    refuses unresolvable stubs rather than reading effects as absent.
@@ -198,7 +198,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: likely (full mental trace of emitter + key + fold + sweep; not executed)
 - Category: consistency / reliability
 - Component: paa.pipelines.builtin ↔ paa.ledger.store / paa.ledger.replay / paa.ledger.recovery
-- Location: src/paa/pipelines/builtin.py:777-787 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt`, `discriminator=f"step-{index}"`), src/paa/ledger/events.py:99-102 (key), src/paa/ledger/store.py:136-144 (suppression), src/paa/ledger/replay.py:219-220 (`attempts` increments only on an emitted EXECUTION_STARTED), src/paa/ledger/recovery.py:1246-1254 (`projection.attempts >= self._max_attempts` → abandon)
+- Location: src/paa/pipelines/builtin.py:782-792 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt`, `discriminator=f"step-{index}"`), src/paa/ledger/events.py:99-102 (key), src/paa/ledger/store.py:136-144 (suppression), src/paa/ledger/replay.py:219-220 (`attempts` increments only on an emitted EXECUTION_STARTED), src/paa/ledger/recovery.py:1246-1254 (`projection.attempts >= self._max_attempts` → abandon)
 - Root cause: ADR-0008's contract is "attempt — incremented by the caller on each genuine retry", but `builtin._execute_steps` passes the *loop-local* retry index, not a lineage-global attempt. A crash mid-step ends the process; the resumed run re-enters the loop at `attempt=0` with the same `discriminator=f"step-{index}"` on the same correlation — identical idempotency key to the pre-crash `EXECUTION_STARTED` — so the store returns the incumbent and nothing is appended. `attempts` therefore never grows across crash-resume cycles of the same step, and the recovery ceiling that keys abandonment off `projection.attempts` can never fire.
 - Trigger: a task that deterministically crashes during step execution (OOM, sandbox kill). Each boot: sweep resumes → `EXECUTION_STARTED(attempt=0, step-N)` deduped → worker crashes again → requeue → repeat, indefinitely, with the ceiling never reached. The resumed run's `VALIDATION_FAILED(attempt=0, step-N)` is likewise suppressed, so a repeated critique failure also vanishes from the record.
 - Expected: each genuine re-execution is a distinct ledger event and the retry ceiling eventually abandons a poison task (recovery.py:1246).
@@ -212,7 +212,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: confirmed
 - Category: consistency
 - Component: paa.ledger.store, paa.ledger.events
-- Location: src/paa/ledger/events.py:258-263 (`BLOB_THRESHOLD_BYTES` stated as the payload rule: "A payload whose canonical form is larger than this is stored as a cold-lake blob"), src/paa/ledger/store.py:116-201 and :247–265 (no size check anywhere in `append`/`_insert_params`); enforced only at src/paa/coder/journal.py:413-432 and src/paa/pipelines/journal.py:233-242; chat journal opts out by construction (src/paa/chat/session.py:301-304)
+- Location: src/paa/ledger/events.py:258-263 (`BLOB_THRESHOLD_BYTES` stated as the payload rule: "A payload whose canonical form is larger than this is stored as a cold-lake blob"), src/paa/ledger/store.py:143-201 and :247–265 (no size check anywhere in `append`/`_insert_params`); enforced only at src/paa/coder/journal.py:413-432 and src/paa/pipelines/journal.py:233-242; chat journal opts out by construction (src/paa/chat/session.py:301-304)
 - Root cause: the blob threshold is applied by two callers, not by the choke point. Task-lineage emitters pass unbounded payloads directly to `store.append`: `CONTEXT_HYDRATED` carries the whole context packet (builtin.py:722-729), `PLAN_COMPILED` the whole step list, `TASK_REQUESTED` the goal text plus free-form metadata (orchestrator.py:338-352). An oversized payload is written inline with no blob and no refusal.
 - Trigger: a large context packet, plan or goal (or unbounded `request.metadata`).
 - Expected: per the N2.6 contract in events.py, >8 KB payloads blob; the ledger row keeps a descriptor.

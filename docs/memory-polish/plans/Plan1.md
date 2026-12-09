@@ -76,7 +76,7 @@
 - Contradictions never auto-resolved (creator.py, curator.py).
 
 **Conventions to follow:**
-- CLI: one `@app.command()` per verb, `_build_runtime()` + `try/finally rt.close()` pattern `[FACT cli/main.py:134-168]`.
+- CLI: one `@app.command()` per verb, `_build_runtime()` + `try/finally rt.close()` pattern `[FACT cli/main.py:135-169]`.
 - API: `_admit` backpressure gate, `_parse_uuid`, `response_model` schemas `[FACT api/app.py:92-171]`.
 - Tests: asyncio auto mode, tmp_path fixtures, no session-scoped state (AGENTS.md testing conventions).
 
@@ -236,7 +236,7 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 | ID | Type | Description | Likelihood x impact | Mitigation or how to verify | Owner | Status |
 |---|---|---|---|---|---|---|
 | R1 | risk | LLM extractor hallucinates a fact | medium x high | Containment rules apply (stop on suspicion, quarantine, one transaction); rule-based default unchanged | agent | open |
-| R2 | assumption | OpenRouter reachable when `extraction_model` set | medium x medium | Router already has transport retries + 429 handling `[config.py:520-528]`; failure degrades to error, not crash | agent | open |
+| R2 | assumption | OpenRouter reachable when `extraction_model` set | medium x medium | Router already has transport retries + 429 handling `[config.py:579-587]`; failure degrades to error, not crash | agent | open |
 | R3 | question | Should LLM extraction be per-signal opt-in or global config? | — | Global config field (simpler); per-signal can be added later | operator | open |
 
 **Pre-mortem top causes of failure:**

@@ -7,7 +7,7 @@
 - **Main responsibility:** The `paa` Typer command line — the primary human entry point; every command except `serve` is one-shot (build Runtime, do one thing, print, close).
 - **Architectural layer:** Edge
 - **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`)
-- **Public interfaces:** `app` (`cli/main.py:53`), `register_agent` (`cli/coder.py:54`), `observe` (`cli/observe.py:147`), `record_app` (`cli/record.py:36`)
+- **Public interfaces:** `app` (`cli/main.py:53`), `register_agent` (`cli/coder.py:85`), `observe` (`cli/observe.py:147`), `record_app` (`cli/record.py:36`)
 - **Other modules that depend on it:** `runtime.py` (all commands build `Runtime`), `coder/agent.py` (`paa agent`)
 
 ## Purpose and responsibilities
@@ -54,14 +54,14 @@ recovery is opt-in per command (an operator decision, `coder/agent.py:134`);
 `--mode ask|plan|accept_edits|bypass`, `--yes` (auto-approve), `--max-steps`,
 `--allow`/`--deny`, `--resume`, `--list-tools`. Confirm callback: `always_yes`
 under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
-(`cli/coder.py:54`–`:173`).
+(`cli/coder.py:85`–`:173`).
 
 ### `paa init` — the onboarding wizard (`init_wizard.py`)
 
 Walks the doctor's own checklist in order — home directory, storage backend,
 sandbox backend probe, model provider, permission mode — writing each unset
 key into the `.env` of the current directory with the why as a comment beside
-it (`cli/init_wizard.py:133`); the file teaches while it configures. A key
+it (`cli/init_wizard.py:134`); the file teaches while it configures. A key
 that is already set, in the environment or in `.env`, is reported with its
 value, source and why and left untouched — an operator's configured runtime
 is production, not a setup artifact. The sandbox step reuses the doctor's own
@@ -75,11 +75,11 @@ the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
 and writes nothing (`cli/init_wizard.py:424`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:1351` with a lazy import, so no cited line above it moves.
+`cli/main.py:1360` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 
-- `submit` default `run=True` (`cli/main.py:134`).
+- `submit` default `run=True` (`cli/main.py:135`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
   construction (`config.py:901`).
 - Every command closes the `Runtime` in `finally` (`cli/main.py:168`, `:182`, etc.).
@@ -103,7 +103,7 @@ and writes nothing (`cli/init_wizard.py:424`). Exit codes: 0 configured,
 - Batch commands (`paa submit`/`paa run`) print phase lines rather than
   streaming tokens; the chat surface streams reply deltas (`paa chat`).
 - `paa doctor` isolation level reflects the backend's own declaration
-  (`isolation_level`, never aspirational — `sandbox/base.py:405`).
+  (`isolation_level`, never aspirational — `sandbox/base.py:409`).
 
 ## Related documents
 

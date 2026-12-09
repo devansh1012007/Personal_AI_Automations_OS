@@ -39,7 +39,7 @@ Drafted blind, then cross-checked against implementer disclosures:
 8. **Docs lock red.** Citations past EOF (`dialect.py:588`, file 583 lines) + blank-line citations in facts/daemon. Standard wave process item; gate-blocking.
 9. Nits: `orchestrator.run_allocation -> Any`; `_correlation_for` silently falls back to uuid5 on a malformed payload `correlation_id` instead of poisoning; `inputs` dict shared mutable across event/notify/decision; reflection marker stamped with tick *start* time; future marker → sleep > 7d (delay formula); below-cut items acked with no ledger record anywhere (by design — top-N only — but then "decisions are ledger events" strictly covers only top-N).
 
-Break attempts that FAILED (code held): naive-datetime marker crash (from_iso attaches UTC — `database.py:71-73`); shadowed `run_weekly` crash (W3 guard intact, loop logs and continues); replay totality for new events (`replay.py:189-197` → `_NO_PHASE_CHANGE`, no match arm, falls through); store dedupe (`store.py:116-144` returns existing under per-lineage lock); score NaN/inf/out-of-range (metrics `_unit`/`_finite` raise ValueError → nack, `metrics.py:88-107`); FTS trigger crash-mid-migration (single transaction, `migrations.py:2000-2003`, re-runnable guards); shutdown while reflection waits on `_curation_lock` (cancellable, `daemon.py:91-100`).
+Break attempts that FAILED (code held): naive-datetime marker crash (from_iso attaches UTC — `database.py:71-73`); shadowed `run_weekly` crash (W3 guard intact, loop logs and continues); replay totality for new events (`replay.py:189-197` → `_NO_PHASE_CHANGE`, no match arm, falls through); store dedupe (`store.py:143-144` returns existing under per-lineage lock); score NaN/inf/out-of-range (metrics `_unit`/`_finite` raise ValueError → nack, `metrics.py:88-107`); FTS trigger crash-mid-migration (single transaction, `migrations.py:2000-2003`, re-runnable guards); shutdown while reflection waits on `_curation_lock` (cancellable, `daemon.py:91-100`).
 
 ## 2. Claims audit
 | Implementer claim | Verified? | Evidence / finding |
@@ -54,7 +54,7 @@ Break attempts that FAILED (code held): naive-datetime marker crash (from_iso at
 | test_entity_resolution 5 failures (IMPL-03 only; orchestrator gate omitted) | Yes | [RAN -> 5 FAILED; raw `_insert` helper at test_entity_resolution.py:358 writes no norm cols]. STALE fixtures. Implementer was right; gate list undercounted. |
 | Docs lock FAILS 2 tests (not_blank + within_file) | Yes | [RAN -> 2 FAILED; dialect.py:588 past EOF (583 lines)] |
 | DRAIN_THROTTLED deferred as vocab+totality (no creator ledger handle) | Yes, accurately disclosed | [VERIFIED grep DRAIN_THROTTLED src/ -> types.py:228 + replay.py:397 only]. Sound per ADR-0036 (see R-W4-006). |
-| Store dedupes by full key, returns existing event | Yes | [VERIFIED src/paa/ledger/store.py:116-144] |
+| Store dedupes by full key, returns existing event | Yes | [VERIFIED src/paa/ledger/store.py:143-144] |
 | Ledger-before-notify-before-ack; poison nack; idempotent reclaim | Yes | [VERIFIED allocator.py:308-342] + [RAN test_allocator.py green] |
 | Reflection: exactly one production caller of run_weekly | Yes | [VERIFIED grep run_weekly src/ -> daemon only] |
 | TUI mirror renders disabled default until runner wires keys (NEED posted) | Yes, accurate disclosure | [VERIFIED dashboard.py:416; grep runner.py -> no reflection keys]. Gap real (R-W4-003). |
@@ -118,7 +118,7 @@ None of C1–C5 is a production code defect; C3b/C5 are the observable symptoms 
 Concrete breaks attempted (reasoned + executed where noted):
 1. **Naive/corrupt/future reflection marker** → from_iso attaches UTC [VERIFIED database.py:71-73]; corrupt → None/due; future → treated fresh, sleep > 7d (nit R-W4-009). Held.
 2. **Poison allocator payloads** (bool item_id, string priority, NaN/Inf, F≤0, non-dict) → `_number`/`_unit`/`_positive` raise ValueError → nack [VERIFIED allocator.py:262-272, metrics.py:88-107]. Held.
-3. **Double allocator run / visibility-lapse reclaim** → store dedupe returns existing event; second run acks, notifies once [VERIFIED store.py:116-144 + test_derived_correlation_dedupes green]. Held (except notify-loss comment, R-W4-005).
+3. **Double allocator run / visibility-lapse reclaim** → store dedupe returns existing event; second run acks, notifies once [VERIFIED store.py:143-144 + test_derived_correlation_dedupes green]. Held (except notify-loss comment, R-W4-005).
 4. **Concurrent allocator runs** → per-lineage store lock serialises appends [VERIFIED store.py:126-134]. Held.
 5. **Crash mid-v6-backfill** → one migration transaction [VERIFIED migrations.py:2000-2003]; re-run via guards. Held. (Implementer's crash-mid test green [RAN].)
 6. **Graph→facts cross-writer** → BREAKS (R-W4-004): norm NULL → invisible; facts-after-graph → UniqueViolation. Confirmed by code read + failure class observed in [RAN test_entity_resolution.py output].

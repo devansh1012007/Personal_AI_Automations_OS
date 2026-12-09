@@ -8,7 +8,7 @@ outcome through the backend. It reflects the actual execution order in
 
 | Trigger | File | Function |
 |---|---|---|
-| `paa submit "goal"` | `cli/main.py:134` | `submit` → `Runtime.submit()` |
+| `paa submit "goal"` | `cli/main.py:135` | `submit` → `Runtime.submit()` |
 | `paa run <id>` | `cli/main.py:178` | `run` → `Runtime.run()` |
 | API `POST /tasks` (`?run=true`) | `api/app.py:107` | `submit_task` → `Runtime.submit()` then `Runtime.run()` |
 | API `POST /tasks` (`?run=false`) | `api/app.py:107` | Submit + queue only; daemon drains later |
@@ -57,7 +57,7 @@ Every emit re-projects (`project()`) so the next phase reads current state.
 
 `_check_policy()` (`src/paa/pipelines/builtin.py:371`):
 - If a policy decision already exists or no policy agent, skip.
-- Sends `POLICY_CHECK` to `PolicyRiskAgent` (`policy.py:147`).
+- Sends `POLICY_CHECK` to `PolicyRiskAgent` (`policy.py:161`).
 - On blocked verdict (`STATUS_BLOCKED`) or `result.ok == False`:
   - anti-goal match → `SECURITY_VIOLATION`; else `POLICY_BLOCKED`
     (`src/paa/pipelines/builtin.py:418`).

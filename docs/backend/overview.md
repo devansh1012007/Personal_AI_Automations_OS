@@ -10,12 +10,12 @@ the CLI and API are both thin edges over the same `Runtime` object
 
 | Entry point | File | What it does |
 |---|---|---|
-| `paa submit "goal"` | `cli/main.py:134` | Builds a `Runtime`, submits a task, optionally runs it to completion, then closes |
+| `paa submit "goal"` | `cli/main.py:135` | Builds a `Runtime`, submits a task, optionally runs it to completion, then closes |
 | `paa run <id>` | `cli/main.py:178` | Drives an already-submitted task to a terminal state |
 | `paa status <id>` | `cli/main.py:194` | Shows the replayed projection of a task |
 | `paa ledger <id>` | `cli/main.py:220` | Walks a task's event chain (explainability) |
 | `paa gate <id> --approve/--reject` | `cli/main.py:266` | Clears a task parked on a human gate |
-| `paa recover` | `cli/main.py:293` | Runs the post-crash boot sweep |
+| `paa recover` | `cli/main.py:300` | Runs the post-crash boot sweep |
 | `paa doctor` | `cli/main.py:311` | Reports which backends/sandbox are actually live, plus the chat model, MCP token env and TUI extra |
 | `paa serve [host] [port]` | `cli/main.py:477` | Starts FastAPI API + background daemon over one shared runtime |
 | `paa agent "prompt"` | `src/paa/cli/coder.py:44` | Tool-using coder loop over the runtime |
@@ -59,7 +59,7 @@ by:
    over it (`cli/main.py:477`). The API delegates to the same `Runtime`.
 3. **Programmatic `Runtime`** — `async with await Runtime.build() as rt:
    cid = await rt.submit(...); outcome = await rt.run(cid)`
-   (`runtime.py:151`).
+   (`runtime.py:156`).
 
 All three converge on `ChiefOrchestrator` (`src/paa/agents/orchestrator.py:172`).
 

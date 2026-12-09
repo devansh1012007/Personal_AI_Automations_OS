@@ -39,7 +39,7 @@ Reconcile VISION and ROADMAP against the actual implementation: per roadmap item
   acceptance): exercises the real runner, real ledger appends, real sandbox
   subprocesses, real PytestRunner, and (gated on `cryptography`) real Ed25519
   verification (`tests/evals/test_matrix.py:43-45`). Verdict determinism across
-  re-runs is pinned (`test_eval_runner.py:190-218`). Genuine: **yes** — the harness
+  re-runs is pinned (`test_eval_runner.py:229-257`). Genuine: **yes** — the harness
   measures real file states and real test outcomes; the *subjects* are fakes, and
   the fakes say so (`evals/harnesses/recorded_fake.py:1-32`).
 - `tests/coder/` (19 files; spot-inspected: `test_journal.py` 30 tests,

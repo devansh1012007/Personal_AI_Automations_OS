@@ -43,7 +43,7 @@ Jaccard re-rank; corrupt rows tolerated (logged, returned None) (`skills/registr
 ### `usa.py` — UnifiedSkillAdapter
 `dispatch(skill_name, arguments, mode, sandbox, secret_broker, ...)` →
 `SkillResult`. Raises `SkillContractError` (unknown/inactive skill, no adapter)
-or `PermissionDeniedError` (missing permissions) before execution (`:142`).
+or `PermissionDeniedError` (missing permissions) before execution (`:168`).
 `_BoundSecretProxy` delegates to broker with bound grants — adapter cannot
 widen permissions (`:70`). `_finalise()` validates output via `SchemaValidator`
 and nudges reliability (`:239`).
@@ -85,8 +85,8 @@ invalidates handle on exit (`skills/secrets.py:522`). Audit log of accesses/deni
 | Component | Relationship | Why | Source |
 |---|---|---|---|
 | `USA` → `SkillRegistry` | `discover()` | Find contract | `usa.py:132` |
-| `USA` → adapter | `invoke()` | Run skill | `usa.py:142` |
-| `USA` → `SecretBroker` | bound proxy | Skills never get secrets | `usa.py:142` |
+| `USA` → adapter | `invoke()` | Run skill | `usa.py:168` |
+| `USA` → `SecretBroker` | bound proxy | Skills never get secrets | `usa.py:168` |
 | `USA` → `SchemaValidator` | `validate_tool_output()` | Validate skill output | `src/paa/skills/usa.py:239` |
 | `ClawHubAdapter` → `Sandbox` | `run(spec)` | Contained skill entrypoint | `claw_hub.py:435` |
 | `MCPClient` → `SandboxSession` | stdio JSON-RPC over the duplex session | contained MCP server session | `mcp.py` |
@@ -100,8 +100,8 @@ invalidates handle on exit (`skills/secrets.py:522`). Audit log of accesses/deni
 
 ## Failure behavior
 
-- Unknown/inactive skill or no adapter → `SkillContractError` (`usa.py:142`).
-- Missing permissions → `PermissionDeniedError` (`usa.py:142`).
+- Unknown/inactive skill or no adapter → `SkillContractError` (`usa.py:168`).
+- Missing permissions → `PermissionDeniedError` (`usa.py:168`).
 - Corrupt registry row → logged, returned as None (`skills/registry.py:413`).
 - Adapter invoke exceptions → `ok=False` in `SkillResult` (samples for
   optimiser, `usa.py` docstring).

@@ -940,3 +940,21 @@ def test_input_and_output_are_judged_by_one_keyword_set() -> None:
             gate = [str(e) for e in validate_instance(payload, schema)]
             walk = schema_errors(payload, schema)
             assert bool(gate) == bool(walk), (schema, payload, gate, walk)
+
+
+def test_const_and_enum_are_bool_strict() -> None:
+    """1 and true are different JSON values: const/enum must not conflate them.
+
+    Python's == (and `in`) call 1 == True; the contract checker must not.
+    Mirrors the validation-layer json_equal semantics.
+    """
+    from paa.skills.contracts import _json_equal, schema_errors
+
+    assert _json_equal(1, True) is False
+    assert _json_equal(1.0, 1) is True
+    assert _json_equal([1], [True]) is False
+    assert schema_errors(True, {"const": 1}) != []
+    assert schema_errors(1, {"const": True}) != []
+    assert schema_errors(1, {"const": 1}) == []
+    assert schema_errors(True, {"enum": [0, 1]}) != []
+    assert schema_errors(1, {"enum": [True]}) != []

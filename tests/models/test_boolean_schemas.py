@@ -541,3 +541,22 @@ async def test_a_violating_payload_does_not_smuggle_through_a_dropped_constraint
         await provider.complete_structured(_REQUEST, schema)
 
     assert any("forbids" in error for error in caught.value.schema_errors)
+
+
+def test_const_and_enum_are_bool_strict() -> None:
+    """1 and true are different JSON values: const/enum must not conflate them.
+
+    Python's == (and `in`) call 1 == True; the comparator the validator uses
+    must not. Mirrors the validation-layer json_equal semantics.
+    """
+    from paa.models.base import validate_against_schema
+
+    assert validate_against_schema(True, {"const": 1}) != []
+    assert validate_against_schema(1, {"const": True}) != []
+    assert validate_against_schema(1, {"const": 1}) == []
+    assert validate_against_schema(True, {"const": True}) == []
+    assert validate_against_schema(True, {"enum": [0, 1]}) != []
+    assert validate_against_schema(1, {"enum": [True]}) != []
+    assert validate_against_schema(1, {"enum": [0, 1]}) == []
+    assert validate_against_schema([1], {"const": [True]}) != []
+    assert validate_against_schema(1.0, {"const": 1}) == []

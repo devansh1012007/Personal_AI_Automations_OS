@@ -34,7 +34,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 
 ## Execution paths traced
 
-1. **Escalated structured turn** (production coder): `AgentLoop` -> `RouterToolCallingModel.propose` (`coder/model_adapter.py:161-186`) -> `EscalatingModelRouter.complete_structured` (`router.py:436`) -> `_route` (`router.py:472`): `evaluate(modality, permission_mode)` -> local `_invoke` -> `OllamaProvider.complete_structured` (base loop, `src/paa/models/base.py:989-1058`, Ollama grammar-constrained `format` at `ollama_provider.py:151-154`) -> on `StructuredOutputError`/`ModelUnavailableError` -> `_record_escalation` (`router.py:727-888`, event written *before* frontier call) -> frontier `AnthropicProvider.complete_structured` (forced tool call, `src/paa/models/anthropic_provider.py:159-218`).
+1. **Escalated structured turn** (production coder): `AgentLoop` -> `RouterToolCallingModel.propose` (`coder/model_adapter.py:161-186`) -> `EscalatingModelRouter.complete_structured` (`router.py:436`) -> `_route` (`router.py:472`): `evaluate(modality, permission_mode)` -> local `_invoke` -> `OllamaProvider.complete_structured` (base loop, `src/paa/models/base.py:1019-1088`, Ollama grammar-constrained `format` at `ollama_provider.py:151-154`) -> on `StructuredOutputError`/`ModelUnavailableError` -> `_record_escalation` (`router.py:727-888`, event written *before* frontier call) -> frontier `AnthropicProvider.complete_structured` (forced tool call, `src/paa/models/anthropic_provider.py:159-218`).
 2. **Transport retry** (`_http.py:195-362`): retryable class {`httpx.TimeoutException`, `httpx.HTTPError`, 408, 429, >=500}; backoff `base*2^attempt` capped; `Retry-After` (both forms, clamped 10 s) on 429 only; wall-clock deadline `timeout * attempts`; per-attempt timeout clamped to remaining budget; `model.http_retry` log without body; `_safe_url` strips query strings; non-retryable raises first response.
 3. **Structured repair loop** (base, `src/paa/models/base.py:1023-1058`): parse -> validate -> `_repair_request` appends the failed output + all errors as a repair turn (`src/paa/models/base.py:1093-1114`). Contrast with Anthropic's override (see F-13-02).
 4. **Local-only path** (LOCKDOWN / below floor): `_route` -> `_local_only` (`router.py:517-589`) -> `_local_only_error` (no exception chaining, `underlying_*` scrubbed via `redact_detail`, `router.py:591-647`).
@@ -52,14 +52,14 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness
 - Component: models/anthropic_provider
-- Location: `src/paa/models/anthropic_provider.py:235-236` (`if request.temperature: body["temperature"] = request.temperature`); contract at `src/paa/models/base.py:449-463`
+- Location: `src/paa/models/anthropic_provider.py:251-252` (`if request.temperature: body["temperature"] = request.temperature`); contract at `src/paa/models/base.py:449-463`
 - Root cause: `CompletionRequest.temperature` defaults to `0.0` for replay determinism ("sampling variance would make a replay diverge from the run it is supposed to reproduce", `src/paa/models/base.py:452-456`). The Anthropic `_build_body` guards the field with a truthiness test, so the `0.0` default is *omitted* from the Messages API body. The Anthropic Messages API default temperature is 1.0.
 - Trigger: any escalated call — `complete()` or `complete_structured()` (which builds via `_build_body(request.with_schema(None))` at `anthropic_provider.py:183`) — with the default temperature.
 - Expected: the frontier provider receives `temperature: 0.0`, matching the determinism contract every other provider honours (OpenAI `openai_compatible_provider.py:185`, Ollama `ollama_provider.py:135`, Gemini `gemini_provider.py:187` all send it unconditionally).
 - Actual: the field is absent; Anthropic samples at ~1.0. An escalated planner/coder answer is not reproducible, two replays of the same lineage diverge at the first escalation, and the "repair" loop (F-13-02) becomes a re-roll rather than a deterministic non-convergence signal.
 - Impact: breaks the replay-determinism rationale on exactly the path (escalation) that ADR-0015 makes the audited, deliberate event; invalidates ledger-replay equality claims that include frontier turns; also quietly changes the meaning of `max_retries` structured repairs (resampling instead of repairing).
 - Recommended fix: send `temperature` unconditionally (`body["temperature"] = request.temperature`), or special-case `is not None`. Add a request-shaping test asserting the JSON body contains `"temperature": 0.0` for all four HTTP providers.
-- Missing test: `tests/models/` has request-shape tests for Gemini (`test_gemini.py:25`) and the OpenAI family (`test_openai_platforms.py:68`) but none asserts Anthropic's body temperature. A `test_anthropic_body_pins_temperature_zero` against `MockTransport` would have caught this.
+- Missing test: `tests/models/` has request-shape tests for Gemini (`test_gemini.py:27`) and the OpenAI family (`test_openai_platforms.py:68`) but none asserts Anthropic's body temperature. A `test_anthropic_body_pins_temperature_zero` against `MockTransport` would have caught this.
 
 ### [F-13-02] Anthropic `complete_structured` "repair" loop re-sends the byte-identical request — no error feedback, no repair turn
 - Severity: Medium
@@ -94,11 +94,11 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: security / consistency
 - Component: models/router
-- Location: `src/paa/models/router.py:437` and `:442` (`permission_mode: PermissionMode = PermissionMode.ASK` defaults); `:216-220` (constructor records `Settings.policy.mode` else `LOCKDOWN`); `:321` (healthcheck honours the recorded mode); `:484` (`_route` evaluates with the *argument*); used nowhere else
+- Location: `src/paa/models/router.py:437` and `:455` (`permission_mode: PermissionMode = PermissionMode.ASK` defaults); `:216-220` (constructor records `Settings.policy.mode` else `LOCKDOWN`); `:327` (healthcheck honours the recorded mode); `:484` (`_route` evaluates with the *argument*); used nowhere else
 - Root cause: the constructor's long comment (`router.py:198-220`) establishes that the deployment's mode is the one the router "acts on", and `healthcheck` was fixed to use it. `_route`, the method that decides whether reasoning material leaves the machine, still uses the caller-supplied argument whose default is the *permissive* `ASK` — the exact pre-fix default the healthcheck comment calls an accident.
 - Trigger: any call to `router.complete`/`router.complete_structured` that omits `permission_mode` on a LOCKDOWN deployment.
 - Expected: fail-closed — an unknown/unstated mode answers "no", per the constructor's own stated rule.
-- Actual: `ASK` wins; local failure escalates to the frontier. In-repo callers are currently safe (runtime threads `settings.policy.mode` at `runtime.py:736` and `:733`; `coder/agent.py:214`; agents pass `ctx.permission_mode`, `reasoning.py:103/251/358`; the memory creator and coding specialist go through `RouterModelAdapter`, which applies the default mode at `runtime.py:168`), so exposure is library-callers-only — but the guarantee lives in every call site's discipline rather than in the object that holds the mode.
+- Actual: `ASK` wins; local failure escalates to the frontier. In-repo callers are currently safe (runtime threads `settings.policy.mode` at `runtime.py:736` and `:733`; `coder/agent.py:214`; agents pass `ctx.permission_mode`, `reasoning.py:109/251/358`; the memory creator and coding specialist go through `RouterModelAdapter`, which applies the default mode at `runtime.py:168`), so exposure is library-callers-only — but the guarantee lives in every call site's discipline rather than in the object that holds the mode.
 - Impact: a single new call site that forgets the keyword silently defeats the air-gap promise; the mode the router advertises (`permission_mode` property, `router.py:256-276`) is not the mode `_route` acts on.
 - Recommended fix: make the parameter optional (`None`) and resolve `permission_mode if permission_mode is not None else self._permission_mode` in `_route`; or at minimum assert in `_route` that `permission_mode` is not more permissive than `self._permission_mode`.
 - Missing test: `tests/models/test_router_lockdown.py:273-296` pins the *healthcheck* to the constructed mode; no test pins a LOCKDOWN-constructed router declining to escalate on `complete_structured` called without the keyword. That test fails against the current code.
@@ -108,7 +108,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: observability / consistency
 - Component: models/router, models/base
-- Location: `src/paa/models/router.py:126-140` (`ProviderUsage`, "consumed by the observability layer"), `:278-280` (`token_usage`, "for the metrics registry"); `src/paa/models/base.py:530-539` (`to_payload`, "Ledger-safe summary"), `:542-546` (docstring: "the observability layer sums these into a budget")
+- Location: `src/paa/models/router.py:126-140` (`ProviderUsage`, "consumed by the observability layer"), `:278-280` (`token_usage`, "for the metrics registry"); `src/paa/models/base.py:560-569` (`to_payload`, "Ledger-safe summary"), `:542-546` (docstring: "the observability layer sums these into a budget")
 - Root cause: grep over `src/` shows zero references to `token_usage`, `ProviderUsage` (outside `models/`), or `CompletionResponse.to_payload()`. `paa/observability/metrics.py` defines no model/token/provider metric. The ledger records `MODEL_ESCALATED` (an *intent* payload listing the configured `to_model`/`to_provider`, `src/paa/models/router.py:824-836`) but no event ever records the `provider`/`model`/token counts of a *served* call; `CompletionResponse.provider` is dropped on every path except chat's own reply count (`chat/loop.py:365`).
 - Trigger: any successful or failed inference call.
 - Expected: per the module's own documentation, the observability layer sums token counts into a budget and the metrics registry consumes per-provider counters.
@@ -123,7 +123,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Category: security / privacy
 - Component: models/registry, models/__init__
 - Location: `src/paa/models/__init__.py:136-153` (fast paths pass `settings.local_base_url` with no locality check), `:154-159` (registry path with `local_api_base`); `src/paa/config.py:600-605` (both are free-form strings); tier honesty assumed at `src/paa/models/registry.py:23-28`
-- Root cause: `MODEL_ESCALATED`/`leaves_machine` are derived from the provider's *tier* (`router.py:804`, `src/paa/models/base.py:1080-1087`), and LOCAL-ness is whatever configuration declares. Nothing validates that a LOCAL provider's base URL is loopback, and no warning fires when it is not. `OllamaProvider`'s own comment (`ollama_provider.py:40-42`) says loopback is "deliberately never configurable to a non-loopback host without the caller saying so explicitly" — but `local_base_url` (or `local_api_base` for `lmstudio`/`vllm`/...) is exactly that knob, unguarded.
+- Root cause: `MODEL_ESCALATED`/`leaves_machine` are derived from the provider's *tier* (`router.py:804`, `src/paa/models/base.py:1110-1117`), and LOCAL-ness is whatever configuration declares. Nothing validates that a LOCAL provider's base URL is loopback, and no warning fires when it is not. `OllamaProvider`'s own comment (`ollama_provider.py:40-42`) says loopback is "deliberately never configurable to a non-loopback host without the caller saying so explicitly" — but `local_base_url` (or `local_api_base` for `lmstudio`/`vllm`/...) is exactly that knob, unguarded.
 - Trigger: `PAA_MODELS__LOCAL_BASE_URL=http://192.168.0.123:1234` (a plausible "LM Studio on the desktop box" configuration) or `LOCAL_API_BASE` pointed at a remote host.
 - Expected: either the locality change is disclosed (an escalation-grade audit event, or at minimum a loud startup warning), or non-loopback LOCAL endpoints are refused.
 - Actual: prompts, plans and coder context go to the remote host as plain HTTP while every audit record says `leaves_machine: false` and tier LOCAL.
@@ -136,7 +136,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: consistency
 - Component: models/router
-- Location: `src/paa/models/router.py:507-515` (record, then invoke); `src/paa/models/router.py:768-776` (write-before-call rationale); trigger condition at `anthropic_provider.py:120-130` (key check raises before any HTTP)
+- Location: `src/paa/models/router.py:507-515` (record, then invoke); `src/paa/models/router.py:814-822` (write-before-call rationale); trigger condition at `anthropic_provider.py:120-130` (key check raises before any HTTP)
 - Root cause: write-before-call is the right policy for egress *attempts* that time out or get 5xx (the docstring's case). But `_api_key()` for Anthropic/Gemini raises before any bytes are sent, and registry-level `ModelUnavailableError` (e.g. unreachable DNS on the first connect attempt) can also fail pre-egress; the event stands regardless, with `leaves_machine: true`.
 - Trigger: escalation permitted, frontier configured, key absent (including the `.env` case of F-13-03) -> the frontier provider raises immediately.
 - Expected: an audit record that says "egress was authorised and attempted" is fine; one that implies material left when it did not overstates the boundary crossing.
@@ -151,7 +151,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Category: performance / docs
 - Component: models/_http
 - Location: `src/paa/models/_http.py:277-282` (single float `timeout=min(effective_timeout, remaining)` — httpx applies it independently to connect/read/write/pool), `:248` (deadline `timeout * max_attempts`); `docs/adr/0021-transport-retry.md:59-68` ("the worst case is `request_timeout_seconds * (max_transport_retries + 1)`"); interaction with `router.py:708` (semaphore wraps the whole call incl. retries)
-- Root cause: httpx's single-value timeout bounds each phase separately, so one attempt can take up to ~4x the nominal per-attempt timeout (slow connect *and* slow read); the deadline is only checked between attempts, never within one. Connect and read timeouts are not distinguished (no separate connect budget), and there is no read-stall watchdog — none is needed today because no provider implements incremental streaming (the only `stream` is the base non-streaming default, `src/paa/models/base.py:1060-1078`), but nothing documents that reliance.
+- Root cause: httpx's single-value timeout bounds each phase separately, so one attempt can take up to ~4x the nominal per-attempt timeout (slow connect *and* slow read); the deadline is only checked between attempts, never within one. Connect and read timeouts are not distinguished (no separate connect budget), and there is no read-stall watchdog — none is needed today because no provider implements incremental streaming (the only `stream` is the base non-streaming default, `src/paa/models/base.py:1116-1134`), but nothing documents that reliance.
 - Trigger: a server that accepts connections slowly and then stalls.
 - Expected: ADR-0021's stated worst case (360 s with defaults).
 - Actual: worst case can exceed the stated bound within a single attempt; meanwhile with `max_concurrent_streams=2`, two stuck calls monopolise all model capacity for the full budget.
@@ -164,7 +164,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness
 - Component: models/base
-- Location: `src/paa/models/base.py:675-678` (`if schema.get("additionalProperties") is False and properties:`)
+- Location: `src/paa/models/base.py:761-764` (`if schema.get("additionalProperties") is False and properties:`)
 - Root cause: the guard on `properties` means `{"type": "object", "additionalProperties": false}` (no declared properties — "no properties allowed" in JSON Schema) validates as if unconstrained, since the per-name loop is what reports unexpected properties.
 - Trigger: a schema forbidding all extra properties without declaring any; e.g. an output contract "object with nothing but these fields" written the minimal way.
 - Expected: any property present is unexpected.
@@ -205,7 +205,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: docs
 - Component: models/router
-- Location: `src/paa/models/router.py:290-296` vs `src/paa/models/anthropic_provider.py:286-295` and `src/paa/models/gemini_provider.py:201-210`
+- Location: `src/paa/models/router.py:296-302` vs `src/paa/models/anthropic_provider.py:286-295` and `src/paa/models/gemini_provider.py:201-210`
 - Root cause: the docstring describes the OpenAI-compatible provider's probe; the two bespoke frontier providers deliberately do credential-presence-only checks (their own docstrings explain why). The lock-down probe guarantee still holds (no network either way), but the stated mechanism is wrong for the default escalation provider (`anthropic`).
 - Trigger: reading `EscalatingModelRouter.healthcheck`'s contract.
 - Expected/Actual: doc drift only; behaviour is safe (under LOCKDOWN nothing is probed).
@@ -230,7 +230,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: testing
 - Component: tests/models
-- Location: `tests/models/conftest.py:18-20` (`FAKE_KEY = "sk-test-..."` matches `_SECRET_PATTERNS[0]`, `src/paa/models/base.py:244`); assertions at `tests/models/conftest.py:87-96`
+- Location: `tests/models/conftest.py:18-20` (`FAKE_KEY = "sk-test-..."` matches `_SECRET_PATTERNS[0]`, `src/paa/models/base.py:250`); assertions at `tests/models/conftest.py:87-96`
 - Root cause: a Google-shaped key (`AIza...`, no `sk-`/`Bearer`/`api_key=` affix) survives `redact()`'s generic patterns only because each provider passes `secrets=(api_key,)` (`anthropic_provider.py:264`, `gemini_provider.py:148`, `openai_compatible_provider.py:122`). Every redaction test uses `FAKE_KEY`, so a regression that drops the literal pass would still pass the suite for Gemini/Anthropic-shaped keys.
 - Trigger: refactoring `_post_json`'s `secrets` plumbing.
 - Expected: the suite distinguishes pattern-based from literal-based scrubbing.
@@ -242,7 +242,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 
 All under `tests/models/` (14 files, 4,684 LOC). Read in part or full: `conftest.py` (96, full), `test_http_retry.py` (622, header + responders + test bodies at :146-200, :234-340, :425-500, :557-622), `test_key_secrecy.py` (376, full), `test_escalation_audit.py` (414, :120-363 + index), `test_router_lockdown.py` (336, :262-337 + index), `test_model_errors.py` (1170, :150-509 + index), `test_gemini.py` (153, :25-153), `test_openai_platforms.py` (164, index), `test_registry.py` (169, index incl. `TestApiKeyResolution`), `test_settings_resolution.py` (249, index), `test_router_policy.py` (364, index), `test_router_concurrency.py` (300, index), `test_backward_compat.py` (142, index), `test_streaming.py` (37, index).
 
-Strengths (verified, not assumed): retryable class, both `Retry-After` forms, and budget pinned individually against real request bytes (`test_http_retry.py`); key secrecy asserted against `str(error)`, details, **exception chain and rendered traceback** (`test_key_secrecy.py:306-345`); escalation audit pinned for write-before-call, restart, unattributed, no-ledger, and no-lineage-read (`test_escalation_audit.py`); `MalformedSchemaError` pinned as non-routable on *both* `complete_structured` implementations with a "no request was made" assertion (`test_model_errors.py:444-504`).
+Strengths (verified, not assumed): retryable class, both `Retry-After` forms, and budget pinned individually against real request bytes (`test_http_retry.py`); key secrecy asserted against `str(error)`, details, **exception chain and rendered traceback** (`test_key_secrecy.py:307-346`); escalation audit pinned for write-before-call, restart, unattributed, no-ledger, and no-lineage-read (`test_escalation_audit.py`); `MalformedSchemaError` pinned as non-routable on *both* `complete_structured` implementations with a "no request was made" assertion (`test_model_errors.py:444-504`).
 
 Gaps recorded as findings: no Anthropic body-temperature/repair-turn tests (F-13-01, F-13-02); no `.env`-only key test for non-openai kinds (F-13-03); no route-path test for the constructed permission mode (F-13-04); no consumer test for usage counters (F-13-05); no non-loopback-local test (F-13-06); no frontier-pre-egress-failure audit test (F-13-07); no `additionalProperties:false`-without-`properties` case (F-13-09); no non-`sk-`-shaped key redaction test (F-13-14). Provider-specific suites are asymmetric: Gemini and OpenAI-family have request-shape suites; Ollama and Anthropic do not (Ollama is covered only as the retry-loop carrier).
 
@@ -260,4 +260,4 @@ Gaps recorded as findings: no Anthropic body-temperature/repair-turn tests (F-13
 3. **200-with-error-body edge case**: providers treat a 200 lacking `choices`/`message`/`candidates` as `ModelUnavailableError` (verified per provider), which escalates; a *content-filter* block (Gemini `promptFeedback.blockReason`) is therefore indistinguishable from an outage in the audit trail. Judged acceptable; flagging for the ledger/events owner.
 4. **Gemini `responseSchema` projection drops `anyOf`/`const`/`minItems`/`minimum`/`maxLength` etc.** (`gemini_provider.py:62-64, 217-251`): correctness is preserved by client-side validation, but every schema using those keywords costs at least one guaranteed-failed frontier round-trip before the repair loop. Documented behaviour; a performance/UX note for the models owner.
 5. **Whether `_route` should hard-fail when `append()` raises** (ledger DB down aborts escalation before the frontier call, `router.py:863`): fail-closed is defensible for an audited boundary, but nothing documents the availability consequence.
-6. **Non-streaming everywhere**: `max_concurrent_streams` guards model calls, but no provider streams incrementally (`src/paa/models/base.py:1060-1078` is the only `stream`); the semaphore's name and RFC 6.2 rationale promise streaming that does not exist. Roadmap-level; no defect today.
+6. **Non-streaming everywhere**: `max_concurrent_streams` guards model calls, but no provider streams incrementally (`src/paa/models/base.py:1116-1134` is the only `stream`); the semaphore's name and RFC 6.2 rationale promise streaming that does not exist. Roadmap-level; no defect today.

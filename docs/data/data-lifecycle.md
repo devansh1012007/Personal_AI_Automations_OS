@@ -48,12 +48,12 @@ append-only. The only "mutation" of the head row is the upsert in
 
 ### Invalidation / deletion
 - Terminal events close a lineage (`TERMINAL_EVENTS`, `types.py:242`); recovery
-  skips `is_terminal = 1` rows (`ledger/store.py:357`).
+  skips `is_terminal = 1` rows (`ledger/store.py:353`).
 - `STATE_ROLLBACK_TRIGGERED` restores a workspace to a checkpoint manifest and
   resets `completed_steps` to steps before `restored_step_index`
   (`ledger/replay.py:267`).
 - `TASK_ABANDONED` closes a lineage that exceeded `max_delivery_attempts`
-  (`recovery.py:1162`).
+  (`recovery.py:1169`).
 - There is no explicit "delete a task" operation; ledger rows are append-only.
 
 ### Failure halfway through
@@ -69,7 +69,7 @@ append-only. The only "mutation" of the head row is the upsert in
 ### Can a retry cause duplication?
 Idempotency keys (`SHA-256(correlation_id|event_type|attempt|discriminator)`)
 make redelivery of the same attempt a no-op (`ledger/store.py:144`), while a genuine
-retry bumps `attempt` (`src/paa/ledger/events.py:92`). ADR-0008 fixed the RFC's original
+retry bumps `attempt` (`src/paa/ledger/events.py:104`). ADR-0008 fixed the RFC's original
 scheme (which made retries impossible under a UNIQUE constraint).
 
 ## 2. Memory / fact lifecycle
@@ -165,7 +165,7 @@ Orchestrator `_hydrate()` reads `routing_directive`; on HARD_STOP it parks the
 task on `AWAITING_HUMAN_ATTESTATION` (`src/paa/agents/orchestrator.py:633`).
 
 ### Worker packet
-`WorkerContextBuilder.handle()` (`context_agents.py:428`) drops all narrative
+`WorkerContextBuilder.handle()` (`context_agents.py:436`) drops all narrative
 domains (`narrative_domains()` = `{narrative, reflection, strategic, identity}`)
 and fails with `hydration_required` if any required slot is vacant
 (`context_agents.py:446`). This is a security boundary: strategy/identity never
@@ -211,7 +211,7 @@ Daemon ingestion loop (`daemon.py:160`) → `MemoryCreator.run_batch()` claims
 ### Retention
 No explicit TTL or archival policy for signals found in code. `sync_status`
 tracks `unprocessed`/`processing`/`processed`/`malformed`/`quarantined`
-(`storage/coldlake/signals.py:62`).
+(`storage/coldlake/signals.py:63`).
 
 ## 6. Queue message lifecycle
 
