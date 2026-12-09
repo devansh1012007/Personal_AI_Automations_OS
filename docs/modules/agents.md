@@ -75,9 +75,9 @@ recovery.
 
 ### `policy.py` — PolicyRiskAgent
 Deterministic risk gate, **no model consulted** (`policy.py:7`). Checks:
-permissions (`:174`), LOCKDOWN network (`:194`), irreversible ops under SAFE
-(`:214`, `_IRREVERSIBLE_PATTERNS` at `:37`), paths (`:222`), operator rules
-from DB (`:234`), anti-goals (cosine ≥0.82 or phrase match, `:262`). Risk score
+permissions (`:182`), LOCKDOWN network (`:202`), irreversible ops under SAFE
+(`:230`, `_IRREVERSIBLE_PATTERNS` at `:37`), paths (`:230`), operator rules
+from DB (`:242`), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 [0,1]; `_needs_gate()` (`:318`) decides human-gate need by mode.
 
 ### `delegation.py` — Delegation graph
@@ -112,11 +112,11 @@ from DB (`:234`), anti-goals (cosine ≥0.82 or phrase match, `:262`). Risk scor
 | `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:100` |
 | `PolicyRiskAgent` → `Database` | `fetch_all(hot_serving_policy_rules)` | Operator rules | `policy.py:255` |
 | `Context builders` → `Database`/vector/graph | fetch facts/semantic/graph | Build context packet | `context_agents.py:144`, `:244`, `:341` |
-| `Runtime.build` | constructs all agents | Composition root | `runtime.py:901` |
+| `Runtime.build` | constructs all agents | Composition root | `runtime.py:1043` |
 
 ## Runtime behavior
 
-- Initialized by `Runtime.build()` → `_build_agents()` (`runtime.py:901`).
+- Initialized by `Runtime.build()` → `_build_agents()` (`runtime.py:1043`).
 - Each `Agent.run()` is async, applies cross-cutting guarantees, returns
   `AgentResult`.
 - Delegation is mediated, non-blocking at topology level (DAG wait graph).

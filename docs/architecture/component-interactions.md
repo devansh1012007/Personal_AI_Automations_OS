@@ -88,7 +88,7 @@ flowchart TD
 | `LedgerStore` (`ledger/store.py:108`) | Append-only event log; idempotency, state_version, hash chain, head projection | `LedgerStore.append()` (`ledger/store.py:116`) | `Database` | Orchestrator, recovery, replay, API (`/ledger/{id}`), CLI (`paa ledger`) | Appends rows to `system_state_ledger`; updates `system_state_correlation_head` |
 | `Database` (`storage/relational/database.py:110`) | Async SQLite access layer; single writer + read pool; WAL | `Database.connect()` (`storage/relational/database.py:168`) | `aiosqlite`, `sqlite3` | Nearly every storage-writing/reading module | Creates/mutates `paa.db`; applies schema on connect |
 | `StrategicPlanner` (`agents/reasoning.py:62`) | Compiles a goal + context into ordered execution steps | `StrategicPlanner.handle()` (`reasoning.py:78`) | `ModelLike` (model adapter); `MODALITY_PROFILES` | Orchestrator (`_plan`) | Emits no events directly; returns plan dict |
-| `PolicyRiskAgent` (`agents/policy.py:132`) | Deterministic risk gate; no model consulted | `PolicyRiskAgent.handle()` (`policy.py:158`) | `Database` (policy rules), vector store + embedder (anti-goals), `PolicySettings` | Orchestrator (`_check_policy`) | Reads `hot_serving_policy_rules`; returns verdict dict |
+| `PolicyRiskAgent` (`agents/policy.py:140`) | Deterministic risk gate; no model consulted | `PolicyRiskAgent.handle()` (`policy.py:166`) | `Database` (policy rules), vector store + embedder (anti-goals), `PolicySettings` | Orchestrator (`_check_policy`) | Reads `hot_serving_policy_rules`; returns verdict dict |
 | `CriticReviewer` (`agents/reasoning.py:194`) | Reviews worker output; deterministic validation first, model second | `CriticReviewer.handle()` (`reasoning.py:221`) | `ModelLike`, `DeterministicValidationEngine` | Orchestrator (`_critique`) | Returns verdict (`PASS`/`FAIL_REJECT_RETRY`/`FAIL_ESCALATE`) |
 | `WorkerCell` (`agents/reasoning.py:413`) | Executes one plan step inside a sandbox | `WorkerCell.handle()` (`src/paa/agents/reasoning.py:449`) | `Sandbox` backend, `SandboxSpec` | Orchestrator (`_execute_steps`) | Runs sandboxed process; returns patch/stdout |
 | `PlannerContextBuilder` / `WorkerContextBuilder` (`agents/context_agents.py:296`) | Build context packets (planner: all domains; worker: narrative blocked) | `.handle()` | `Database`, vector, graph, embedder, `BoundedContextGatherer` | Orchestrator (`_hydrate`) | Read-only fetches; no writes |
@@ -111,18 +111,18 @@ flowchart TD
 
 ```
 CLI `paa submit` (cli/main.py:135)
-  → Runtime.submit() (runtime.py:268)
+  → Runtime.submit() (runtime.py:319)
     → ChiefOrchestrator.submit() (src/paa/agents/orchestrator.py:309)
       → LedgerStore.append(TASK_REQUESTED) (ledger/store.py:116)
       → LedgerStore.append(TASK_QUEUED)
       → queue.enqueue(StreamName.ORCHESTRATOR_CORE) (src/paa/agents/orchestrator.py:377)
 CLI `paa run <id>` / daemon dispatch / API `?run=true`
-  → Runtime.run() (runtime.py:378)
+  → Runtime.run() (runtime.py:429)
     → ChiefOrchestrator.run() (src/paa/agents/orchestrator.py:451)
       → project(ledger, cid) (ledger/replay.py:546)
       → _hydrate → context builder (context_agents.py:400)
       → _plan → planner (reasoning.py:82)
-      → _check_policy → policy agent (policy.py:183)
+      → _check_policy → policy agent (policy.py:191)
       → _execute_steps: per step
         → EXECUTION_STARTED (ledger)
         → WorkerCell.handle → sandbox.run (reasoning.py:431)
@@ -186,8 +186,8 @@ paa agent "prompt" (cli/coder.py:44)
         → ToolPermissionPolicy.evaluate() (permissions.py:220)
         → confirm callback on ASK (loop.py:231)
         → tool.run() → build_runtime_tools tool (runtime_tools.py)
-          → e.g. submit_task → Runtime.submit() (runtime.py:268)
-          → e.g. run_task → Runtime.run() (runtime.py:378)
+          → e.g. submit_task → Runtime.submit() (runtime.py:319)
+          → e.g. run_task → Runtime.run() (runtime.py:429)
         → HookRegistry.fire(POST_TOOL_USE)
 ```
 
