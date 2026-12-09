@@ -17,6 +17,7 @@ whether ``cryptography`` happens to be installed in the running environment.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,12 @@ class TestCipherSelectionFollowsMagic:
             "dev-only-value"
         )
 
+    @pytest.mark.skipif(
+        importlib.util.find_spec("cryptography") is None,
+        reason="these two tests pin the Fernet-preference path, which only "
+        "exists when the optional 'cryptography' extra is installed; the "
+        "XOR-only environments are covered by the other tests in this class",
+    )
     def test_fernet_store_without_cryptography_refuses_loudly(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -9,7 +9,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-25-01 | Critical | security | coder/git_integrity + coder/git_tools | src/paa/coder/git_integrity.py:182-204 (probe scope: `git config --local --list` | confirmed | CONFIRMED Critical (orchestrator: --local probe vs config.worktree; docstring admits filter exposure) | OPEN |
 | F-02-01 | High | correctness | agents/pipelines (orchestrator → WorkerC | src/paa/agents/reasoning.py:459; src/paa/agents/orchestrator.py:538-546; src/paa | confirmed | CONFIRMED (agent-27; second site agent-16 F-16-09) | OPEN |
 | F-03-01 | High | correctness / consistency | paa.ledger.events ↔ paa.storage.relation | src/paa/ledger/events.py:41-66 (`canonical_json` + `_json_fallback`), src/paa/le | confirmed | CONFIRMED, latent (agent-27; downgrade proposed to Medium) | OPEN |
-| F-04-01 | High | correctness / performance | ledger.recovery, ledger.store | `src/paa/ledger/store.py:348-360` (`open_correlations`: `WHERE is_terminal = 0 O | confirmed | CONFIRMED (agent-27) | OPEN |
+| F-04-01 | High | correctness / performance | ledger.recovery, ledger.store | `src/paa/ledger/store.py:379-391` (`open_correlations`: `WHERE is_terminal = 0 O | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-04-02 (merged alias — see canonical) | High | consistency / docs | ledger.recovery, runtime wiring | `src/paa/runtime.py:685-690` (`RecoveryEngine(ledger, db, requeuer=queue, ...)`  | confirmed | CONFIRMED (agent-27; 4 discoverers) | OPEN |
 | F-05-01 | High | security | agents/policy.py (gate) + agents/reasoni | src/paa/agents/policy.py:351-354 (`if any(s.get("mutates", True) for s in steps) | confirmed | CONFIRMED (agent-27; structural bypass) | OPEN |
 | F-05-02 (merged alias — see canonical) | High | security | coder/permissions.py consumers (cli/pipe | src/paa/cli/pipeline.py:581-588 (`ToolPermissionPolicy(mode=resolved_mode)` — no | confirmed | CONFIRMED (agent-27; production call site agent-16 F-16-02) | OPEN |
@@ -327,7 +327,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-26-17 | Low | correctness / robustness | ledger/events + ledger/store | src/paa/ledger/events.py:172 (`recorded_at` caller-supplied, only tz-checked), s | confirmed | not individually verified | OPEN |
 | F-26-18 | Low | correctness | ledger/replay | src/paa/ledger/replay.py:262-265 (`TaskPhase(payload.get("resume_phase", ...))`  | confirmed | not individually verified | OPEN |
 | F-26-19 | Low | roadmap gap / security | ledger/mandate | src/paa/ledger/mandate.py:124-158 (`Scope`: workspace/permission_mode/budget/pip | confirmed | not individually verified | OPEN |
-| F-26-20 | Low | correctness | ledger/store + ledger/recovery | src/paa/ledger/store.py:348-360 (`open_correlations(limit=1000)` default), src/p | confirmed | not individually verified | OPEN |
+| F-26-20 | Low | correctness | ledger/store + ledger/recovery | src/paa/ledger/store.py:379-391 (`open_correlations(limit=1000)` default), src/p | confirmed | not individually verified | OPEN |
 | F-27-03 | Low | audit-process | agent reports | F-04-03 (Medium) vs F-20-03 (High) — same boot-sweep root cause; F-13-05 (Medium | confirmed | not individually verified | OPEN |
 | F-01-10 | Nit | ux | src/paa/cli | src/paa/cli/main.py:580 (`import uvicorn` inside `_do()`, unguarded) | confirmed | not individually verified | OPEN |
 | F-03-10 | Nit | correctness | paa.ledger.store | src/paa/ledger/store.py:292-307 (`now = to_iso(event.recorded_at)` used for both | confirmed | not individually verified | OPEN |

@@ -759,15 +759,43 @@ class TestGrep:
     async def test_catastrophic_pattern_times_out_instead_of_wedging(
         self, tools: dict[str, Any], ws: Workspace, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A model-supplied regex with exponential backtracking must cost the
-        caller an error value under a hard deadline — never an indefinitely
-        wedged event loop (grep is standing-allowed in ASK and permitted in
-        PLAN, so no human gate precedes it). The deadline is patched small;
-        the pattern is catastrophic enough to exceed it deterministically."""
+        """A scan that outlives the per-call deadline must cost the caller an
+        error value — never an indefinitely wedged event loop (grep is
+        standing-allowed in ASK and permitted in PLAN, so no human gate
+        precedes it).
+
+        The overrun is simulated with a ``_scan`` replacement that blocks on
+        an event instead of relying on a catastrophic regex to burn real CPU:
+        ``(a|aa)+$`` over 26 a's takes ~2s on a slow core but completed in
+        under the patched 50 ms deadline on a fast CI runner, making the
+        trigger machine-speed-dependent. The deadline mechanism under test is
+        identical — ``wait_for`` over ``to_thread`` — and the blocked worker
+        is released before the test ends so the executor thread never leaks
+        past the suite."""
+        import json as _json
+        import threading
+
         monkeypatch.setattr(fs_read_tools, "_GREP_TIMEOUT_SECONDS", 0.05)
         _write(ws.root / "bad.txt", "a" * 26 + "b\n")
 
-        result = json.loads(await tools["grep"].run({"pattern": r"(a|aa)+$"}))
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocking_scan(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            started.set()
+            release.wait(timeout=10)  # bounded: never leaks past the suite
+            return {"count": 0, "files_scanned": 1, "files_skipped": 0,
+                    "files_truncated": 0, "matches": []}
+
+        monkeypatch.setattr(tools["grep"], "_scan", blocking_scan)
+        pending = asyncio.ensure_future(tools["grep"].run({"pattern": r"(a|aa)+$"}))
+        for _ in range(100):  # async wait: blocking the loop here would
+            if started.is_set():  # starve the very coroutine that must run
+                break
+            await asyncio.sleep(0.05)
+        assert started.is_set(), "the scan never started"
+        result = _json.loads(await asyncio.wait_for(pending, timeout=10))
+        release.set()
 
         assert "error" in result
         assert "budget" in result["error"]

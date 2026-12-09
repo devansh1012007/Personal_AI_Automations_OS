@@ -75,7 +75,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 
 ## Execution paths traced
 
-1. **Append transaction** (src/paa/ledger/store.py:143-201): `lock_correlation` →
+1. **Append transaction** (src/paa/ledger/store.py:145-203): `lock_correlation` →
    `_find_by_key` (dedupe, original wins) → `_chain_tip` (max `state_version`,
    its `event_hash`) → `event.sealed()` (digest computed in-memory) →
    `SAVEPOINT` → INSERT … `RETURNING sequence_id` → `UniqueViolation` handler
@@ -93,11 +93,11 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
    (events.py:99-102); payload excluded; pipe delimiters unambiguous (UUID
    hex/event type/int contain no `|`); `discriminator=None` and `""` collapse
    to the same key (cosmetic, same logical event). Original row wins on
-   suppression (src/paa/ledger/store.py:136-144; pinned by test_store.py:108-116).
+   suppression (src/paa/ledger/store.py:165-173; pinned by test_store.py:108-116).
 4. **Sequence assignment**: `sequence_id` is the DB rowid (SQLite
    AUTOINCREMENT / Postgres IDENTITY) read back via `RETURNING` — never
    assigned by Python; replay orders by the dense per-correlation
-   `state_version` (src/paa/ledger/store.py:312-329), so global gaps are harmless.
+   `state_version` (src/paa/ledger/store.py:341-358), so global gaps are harmless.
 5. **Chain verification**: `verify_chain` (src/paa/ledger/store.py:397-445) checks digest
    recompute, `prev_hash` linkage (genesis = 64 zeroes), and version density
    with resynchronisation guards for unsealed rows; `verify_all_chains`
@@ -198,7 +198,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: likely (full mental trace of emitter + key + fold + sweep; not executed)
 - Category: consistency / reliability
 - Component: paa.pipelines.builtin ↔ paa.ledger.store / paa.ledger.replay / paa.ledger.recovery
-- Location: src/paa/pipelines/builtin.py:782-792 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt`, `discriminator=f"step-{index}"`), src/paa/ledger/events.py:99-102 (key), src/paa/ledger/store.py:136-144 (suppression), src/paa/ledger/replay.py:219-220 (`attempts` increments only on an emitted EXECUTION_STARTED), src/paa/ledger/recovery.py:1246-1254 (`projection.attempts >= self._max_attempts` → abandon)
+- Location: src/paa/pipelines/builtin.py:782-792 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt`, `discriminator=f"step-{index}"`), src/paa/ledger/events.py:99-102 (key), src/paa/ledger/store.py:165-173 (suppression), src/paa/ledger/replay.py:219-220 (`attempts` increments only on an emitted EXECUTION_STARTED), src/paa/ledger/recovery.py:1246-1254 (`projection.attempts >= self._max_attempts` → abandon)
 - Root cause: ADR-0008's contract is "attempt — incremented by the caller on each genuine retry", but `builtin._execute_steps` passes the *loop-local* retry index, not a lineage-global attempt. A crash mid-step ends the process; the resumed run re-enters the loop at `attempt=0` with the same `discriminator=f"step-{index}"` on the same correlation — identical idempotency key to the pre-crash `EXECUTION_STARTED` — so the store returns the incumbent and nothing is appended. `attempts` therefore never grows across crash-resume cycles of the same step, and the recovery ceiling that keys abandonment off `projection.attempts` can never fire.
 - Trigger: a task that deterministically crashes during step execution (OOM, sandbox kill). Each boot: sweep resumes → `EXECUTION_STARTED(attempt=0, step-N)` deduped → worker crashes again → requeue → repeat, indefinitely, with the ceiling never reached. The resumed run's `VALIDATION_FAILED(attempt=0, step-N)` is likewise suppressed, so a repeated critique failure also vanishes from the record.
 - Expected: each genuine re-execution is a distinct ledger event and the retry ceiling eventually abandons a poison task (recovery.py:1246).
@@ -212,7 +212,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: confirmed
 - Category: consistency
 - Component: paa.ledger.store, paa.ledger.events
-- Location: src/paa/ledger/events.py:258-263 (`BLOB_THRESHOLD_BYTES` stated as the payload rule: "A payload whose canonical form is larger than this is stored as a cold-lake blob"), src/paa/ledger/store.py:143-201 and :247–265 (no size check anywhere in `append`/`_insert_params`); enforced only at src/paa/coder/journal.py:413-432 and src/paa/pipelines/journal.py:233-242; chat journal opts out by construction (src/paa/chat/session.py:301-304)
+- Location: src/paa/ledger/events.py:258-263 (`BLOB_THRESHOLD_BYTES` stated as the payload rule: "A payload whose canonical form is larger than this is stored as a cold-lake blob"), src/paa/ledger/store.py:145-203 and :247–265 (no size check anywhere in `append`/`_insert_params`); enforced only at src/paa/coder/journal.py:413-432 and src/paa/pipelines/journal.py:233-242; chat journal opts out by construction (src/paa/chat/session.py:301-304)
 - Root cause: the blob threshold is applied by two callers, not by the choke point. Task-lineage emitters pass unbounded payloads directly to `store.append`: `CONTEXT_HYDRATED` carries the whole context packet (builtin.py:722-729), `PLAN_COMPILED` the whole step list, `TASK_REQUESTED` the goal text plus free-form metadata (orchestrator.py:338-352). An oversized payload is written inline with no blob and no refusal.
 - Trigger: a large context packet, plan or goal (or unbounded `request.metadata`).
 - Expected: per the N2.6 contract in events.py, >8 KB payloads blob; the ledger row keeps a descriptor.
@@ -252,7 +252,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: confirmed
 - Category: reliability
 - Component: paa.ledger.recovery, paa.ledger.store
-- Location: src/paa/ledger/recovery.py:1043 (`boot_sweep(*, limit: int = 1000)`), :1060–1061 (`heads = await self._store.open_correlations(limit=limit)`; `report.scanned = len(heads)`), src/paa/ledger/store.py:348-360 (`ORDER BY updated_at ASC LIMIT ?`)
+- Location: src/paa/ledger/recovery.py:1043 (`boot_sweep(*, limit: int = 1000)`), :1060–1061 (`heads = await self._store.open_correlations(limit=limit)`; `report.scanned = len(heads)`), src/paa/ledger/store.py:379-391 (`ORDER BY updated_at ASC LIMIT ?`)
 - Root cause: the sweep's input is bounded without a saturation signal; `scanned` reports the truncated count as if it were the truth. The codebase's own precedent for exactly this hazard refuses instead (`EffectRegistry.compensated_effect_ids`, effects/registry.py:180-189: "refusing to read a prefix of the ledger").
 - Trigger: >1,000 open (non-terminal) head rows at boot.
 - Expected: either process all open lineages or say so loudly.

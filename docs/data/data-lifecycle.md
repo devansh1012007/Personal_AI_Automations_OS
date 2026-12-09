@@ -68,7 +68,7 @@ append-only. The only "mutation" of the head row is the upsert in
 
 ### Can a retry cause duplication?
 Idempotency keys (`SHA-256(correlation_id|event_type|attempt|discriminator)`)
-make redelivery of the same attempt a no-op (`ledger/store.py:144`), while a genuine
+make redelivery of the same attempt a no-op (`ledger/store.py:173`), while a genuine
 retry bumps `attempt` (`src/paa/ledger/events.py:104`). ADR-0008 fixed the RFC's original
 scheme (which made retries impossible under a UNIQUE constraint).
 

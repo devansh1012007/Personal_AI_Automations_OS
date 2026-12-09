@@ -53,19 +53,19 @@ made retries impossible under a UNIQUE constraint.
 
 ### `store.py` — append-only store
 `LedgerStore.append()` (`ledger/store.py:143`) inside one transaction:
-1. Suppress duplicates by idempotency key → return existing event (`ledger/store.py:144`).
+1. Suppress duplicates by idempotency key → return existing event (`ledger/store.py:173`).
 2. Read chain tip (highest `state_version` + its `event_hash`) → `state_version
    + 1`, `prev_hash` (`ledger/store.py:146`).
-3. `event.sealed()` then `INSERT` (`ledger/store.py:147`).
+3. `event.sealed()` then `INSERT` (`ledger/store.py:176`).
 4. On `sqlite3.IntegrityError` (concurrent writer in another process), re-read
-   by key and return whatever landed (`ledger/store.py:174`).
+   by key and return whatever landed (`ledger/store.py:203`).
 5. `sequence_id = cursor.lastrowid`; `_update_head()` upserts
    `system_state_correlation_head` (`ledger/store.py:192`).
 
 `read_correlation()` orders by `state_version` (dense), not `sequence_id`
 (which can gap on rollback) (`ledger/store.py:326`).
 
-`open_correlations()` (`ledger/store.py:348`) reads `WHERE is_terminal = 0` from the
+`open_correlations()` (`ledger/store.py:379`) reads `WHERE is_terminal = 0` from the
 head projection — the recovery sweep's entry point; replaces the RFC's partial
 index (ADR-0010).
 
@@ -142,9 +142,9 @@ from that version.
 ## Failure behavior
 
 - Duplicate idempotency key → returns existing event (not an error)
-  (`ledger/store.py:144`).
+  (`ledger/store.py:173`).
 - Concurrent writer race → re-read by key, return what landed
-  (`ledger/store.py:174`).
+  (`ledger/store.py:203`).
 - Chain verification failure → reported, not repaired (`recovery.py:1000`).
 - One bad lineage in recovery → logged as `UNRECOVERABLE`, sweep continues
   (`recovery.py:1015`).

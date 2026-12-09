@@ -234,7 +234,7 @@ The systemic failure is *wiring, not craft*: **nothing in production feeds the m
 | Operator question | Answered by | Verdict |
 |---|---|---|
 | What is running? | `paa doctor` open_tasks (main.py:453), `/health` open_tasks, TUI dashboard rows | OK |
-| What is stuck? | `open_correlations` (ledger/store.py:348), `paa status` awaiting_reason | OK |
+| What is stuck? | `open_correlations` (ledger/store.py:379), `paa status` awaiting_reason | OK |
 | What failed? | `paa ledger <id>` chain (main.py:220+), run-row `error_detail` — but no CLI reads run rows | Partial (F-19-02) |
 | Why? | `paa pipeline trace`, span tree with error.type, observe bundle `classification.notes` | OK |
 | What did it cost? | Task lineages: ledger EXECUTION_COMPLETED → projection (`paa status` tokens). Run rows: **never populated**; `ProviderUsage` unconsumed | Gap (F-19-02, corroborates F-13-05) |

@@ -27,7 +27,7 @@ fixing tampered history defeats auditability.
 
 ### 2. Enumerate open lineages
 
-`open_correlations()` (`ledger/store.py:348`) reads `WHERE is_terminal = 0
+`open_correlations()` (`ledger/store.py:379`) reads `WHERE is_terminal = 0
 ORDER BY updated_at ASC` from the **head projection** — deliberately **not**
 the queue (`recovery.py:11`), because the queue is volatile and may have lost
 messages; the ledger is not.

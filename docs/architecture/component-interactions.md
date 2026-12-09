@@ -85,7 +85,7 @@ flowchart TD
 |---|---|---|---|---|---|
 | `Runtime` (`runtime.py:175`) | Composition root; builds and closes the whole runtime; drives tasks | `Runtime.build()` (`runtime.py:583`) | `Database`, `LedgerStore`, agents, model router, storage substrates, recovery engine | CLI, API, daemon, coder agent | Opens DB; creates directories; runs boot recovery |
 | `ChiefOrchestrator` (`src/paa/agents/orchestrator.py:172`) | Host of the task lifecycle: submission, backpressure, recovery, gates, delegation; the strategy is the built-in pipeline (`src/paa/pipelines/builtin.py:593`) | `ChiefOrchestrator.run()` (`src/paa/agents/orchestrator.py:427`) | `LedgerStore`, all agents, queue, backpressure, recovery | `Runtime`, API (`/tasks`), daemon dispatch loop | Writes ledger events; enqueues tasks |
-| `LedgerStore` (`ledger/store.py:108`) | Append-only event log; idempotency, state_version, hash chain, head projection | `LedgerStore.append()` (`ledger/store.py:143`) | `Database` | Orchestrator, recovery, replay, API (`/ledger/{id}`), CLI (`paa ledger`) | Appends rows to `system_state_ledger`; updates `system_state_correlation_head` |
+| `LedgerStore` (`ledger/store.py:108`) | Append-only event log; idempotency, state_version, hash chain, head projection | `LedgerStore.append()` (`ledger/store.py:145`) | `Database` | Orchestrator, recovery, replay, API (`/ledger/{id}`), CLI (`paa ledger`) | Appends rows to `system_state_ledger`; updates `system_state_correlation_head` |
 | `Database` (`storage/relational/database.py:110`) | Async SQLite access layer; single writer + read pool; WAL | `Database.connect()` (`storage/relational/database.py:168`) | `aiosqlite`, `sqlite3` | Nearly every storage-writing/reading module | Creates/mutates `paa.db`; applies schema on connect |
 | `StrategicPlanner` (`agents/reasoning.py:62`) | Compiles a goal + context into ordered execution steps | `StrategicPlanner.handle()` (`reasoning.py:78`) | `ModelLike` (model adapter); `MODALITY_PROFILES` | Orchestrator (`_plan`) | Emits no events directly; returns plan dict |
 | `PolicyRiskAgent` (`agents/policy.py:140`) | Deterministic risk gate; no model consulted | `PolicyRiskAgent.handle()` (`policy.py:166`) | `Database` (policy rules), vector store + embedder (anti-goals), `PolicySettings` | Orchestrator (`_check_policy`) | Reads `hot_serving_policy_rules`; returns verdict dict |
@@ -113,7 +113,7 @@ flowchart TD
 CLI `paa submit` (cli/main.py:135)
   → Runtime.submit() (runtime.py:325)
     → ChiefOrchestrator.submit() (src/paa/agents/orchestrator.py:309)
-      → LedgerStore.append(TASK_REQUESTED) (ledger/store.py:143)
+      → LedgerStore.append(TASK_REQUESTED) (ledger/store.py:145)
       → LedgerStore.append(TASK_QUEUED)
       → queue.enqueue(StreamName.ORCHESTRATOR_CORE) (src/paa/agents/orchestrator.py:377)
 CLI `paa run <id>` / daemon dispatch / API `?run=true`
@@ -241,7 +241,7 @@ paa agent "prompt" (cli/coder.py:44)
 | Remove `Database` single write lock | Concurrent appends could collide on `uq_ledger_version` (`ledger/store.py:12`) |
 | Make policy model-driven | Violates the "no model in control path / security loop" guarantee (`policy.py:7`) |
 | Remove sandbox from WorkerCell | Worker would execute on host; loses containment (`reasoning.py:441`) |
-| Delete `system_state_correlation_head` | Recovery would have to scan the full ledger instead of open lineages (`ledger/store.py:348`) |
+| Delete `system_state_correlation_head` | Recovery would have to scan the full ledger instead of open lineages (`ledger/store.py:379`) |
 | Change `TERMINAL_EVENTS` | Recovery sweep would either re-process finished tasks or abandon in-flight ones (`core/types.py:273`) |
 
 ## 7. Related documents

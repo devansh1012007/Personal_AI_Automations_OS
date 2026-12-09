@@ -54,7 +54,7 @@ detectable; verified by `LedgerStore.verify_chain` (`ledger/store.py:397`).
 
 `LedgerStore.append` performs, inside one transaction (`ledger/store.py:143`):
 1. Idempotency suppression by `idempotency_key` — returns the existing event on
-   duplicate (`ledger/store.py:144`).
+   duplicate (`ledger/store.py:173`).
 2. Assign next per-correlation `state_version` and `prev_hash` from the chain
    tip (`ledger/store.py:146`).
 3. Insert the row (`ledger/store.py:158`).
