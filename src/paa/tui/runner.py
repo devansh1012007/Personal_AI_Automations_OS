@@ -4,8 +4,11 @@ What the runner owns:
 
 * the :class:`Runtime` (built once at start, closed once at exit)
 * a :class:`rich.console.Console` (to stdout)
-* one command line at a time read from stdin via a worker thread so the asyncio
-  loop is never blocked on terminal input
+* one command line at a time read from stdin via a *daemon* worker thread so
+  the asyncio loop is never blocked on terminal input — and deliberately never
+  an executor thread, whose non-daemon CPython >= 3.9 workers are joined at
+  teardown and would pin process exit on a read still blocked in ``input()``
+  (see :func:`_read_on_daemon_thread` for the full contract)
 
 Every iteration:
 
@@ -30,7 +33,10 @@ they type a command.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import threading
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import structlog
@@ -132,7 +138,14 @@ async def _build_info(settings: Any, rt: Any) -> dict[str, Any]:
             log.warning(
                 "tui.sandbox_diagnostics_failed", error=sandbox_facts["diagnostic_error"]
             )
-    open_tasks = [str(cid) for cid in await rt.ledger.open_correlations()]
+    # Same head-vs-id contract _gather_rows honours (WS-H11): the real
+    # LedgerStore returns CorrelationHead objects and ``str(head)`` is its
+    # ``__repr__`` (``CorrelationHead(<uuid> v<n> <event>)``), not the id. The
+    # info dict feeds the dashboard "open tasks" row and the ``/health``
+    # mirror, which consume id strings.
+    open_tasks = [
+        str(_correlation_id_of(head)) for head in await rt.ledger.open_correlations()
+    ]
     # REV-W4 R-W4-003: the doctor mirror's three reflection keys. The CLI
     # doctor renders reflection_health(settings.home, enabled=...), and the
     # TUI renders the same helper's output through the shared formatter, so
@@ -398,12 +411,53 @@ async def build_panel_fields(settings: Any, rt: Any) -> dict[str, Any]:
     return fields
 
 
+async def _read_on_daemon_thread(fn: Callable[[], str | None]) -> str | None:
+    """Run one blocking read on a dedicated daemon thread; await it back.
+
+    Why this must never be an executor thread (WS-H11): the default executor's
+    CPython >= 3.9 workers are *non-daemon* and joined twice at teardown —
+    ``loop.shutdown_default_executor()`` inside ``asyncio.run``, then
+    ``concurrent.futures.thread._python_exit`` at interpreter exit — so a read
+    still blocked in ``input()`` hung process exit forever, and
+    ``read_task.cancel()`` could not unblock it. A daemon thread is never
+    joined at shutdown: a read abandoned mid-``input()`` dies with the process
+    instead of pinning it.
+
+    Cancellation works in two layers: cancelling the awaited future (what
+    :func:`run_tui`'s ``finally: read_task.cancel()`` does through
+    :func:`asyncio.wrap_future`) marks a read that has not started yet as
+    cancelled — the ``set_running_or_notify_cancel`` gate below means it never
+    starts, so no orphan thread is left behind — while a read already blocked
+    simply dies with the process.
+    """
+    fut: concurrent.futures.Future[str | None] = concurrent.futures.Future()
+
+    def _worker() -> None:
+        if not fut.set_running_or_notify_cancel():
+            # Cancelled before the read started: no read, no orphan thread.
+            return
+        try:
+            result = fn()
+        except BaseException as exc:
+            # Re-raised in the awaiting caller through the chained future —
+            # the same propagation `asyncio.to_thread` gave this read.
+            fut.set_exception(exc)
+        else:
+            fut.set_result(result)
+
+    threading.Thread(name="paa-tui-stdin-read", daemon=True, target=_worker).start()
+    return await asyncio.wrap_future(fut)
+
+
 async def _read_line(stdin: Any, muted: str) -> str | None:
     """Read one line from stdin; return None on EOF (Ctrl-D) and on nothing else.
 
     ``stdin`` is either a callable returning one line (tests inject a reader;
     production uses :func:`input`) or ``None`` to read from the real terminal.
-    The blocking read runs on a worker thread so the asyncio loop is not held.
+    The blocking read runs on a *daemon* thread (see
+    :func:`_read_on_daemon_thread` for why it must never be an executor
+    thread) so the asyncio loop is not held — and so a read abandoned at
+    teardown can never pin process exit.
 
     This function never times out — a read, once started, stays in flight
     until it yields a line or EOF. Distinguishing the two is the caller's
@@ -413,8 +467,7 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
     blocked one.
     """
     if callable(stdin):
-        return await asyncio.to_thread(stdin)
-    loop = asyncio.get_running_loop()
+        return await _read_on_daemon_thread(stdin)
 
     def _real_read() -> str | None:
         try:
@@ -422,7 +475,7 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
         except EOFError:
             return None
 
-    return await loop.run_in_executor(None, _real_read)
+    return await _read_on_daemon_thread(_real_read)
 
 
 async def _execute(
