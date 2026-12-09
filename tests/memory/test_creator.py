@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from paa.memory.creator import (
+    MalformedSignalError,
     MemoryCreator,
     ProcessingOutcome,
     RuleBasedExtractor,
@@ -118,6 +119,52 @@ class TestContradictionQuarantine:
         )
         values = {r["object_value"] for r in live}
         assert "red" not in values
+
+    async def test_a_conflict_committed_between_detection_and_commit_is_caught_at_commit(
+        self, creator: MemoryCreator, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """WS-M10 (P2): the detection→commit TOCTOU race is closed at commit.
+
+        Detection used to run entirely outside any write transaction: a
+        concurrent creator could commit a conflicting incumbent after our
+        detection phase had passed and before our commit opened, and both
+        signals would write a live contradictory pair. The commit now
+        re-checks under its own write transaction; the raced conflict rolls
+        the whole signal back and quarantines it — nothing of ours landed.
+        """
+        repo = FactRepository(db)
+        eid = await repo.upsert_entity("concept", "Alpha")
+        await repo.add_fact(eid, "colour", "blue", confidence=0.95)
+
+        real_detect = creator._detect_conflicts
+
+        async def racing_detect(resolved, *, correlation_id):
+            # The pre-commit detection runs and passes: no (Alpha, owner)
+            # incumbent exists yet. Then a concurrent creator's signal
+            # commits its owner fact before our commit opens.
+            conflicts = await real_detect(resolved, correlation_id=correlation_id)
+            await repo.add_fact(eid, "owner", "Bob", confidence=0.95)
+            return conflicts
+
+        monkeypatch.setattr(creator, "_detect_conflicts", racing_detect)
+
+        signal = _row(
+            {"facts": [{"subject": "Alpha", "predicate": "owner", "object": "Ada"}]}
+        )
+        result = await creator.process_signal(signal)
+
+        assert result.outcome is ProcessingOutcome.QUARANTINED
+        assert len(result.conflicts) == 1
+        # The raced challenger ("Ada") was refused, not stored alongside
+        # "Bob"; only the pre-existing facts are live.
+        live = {
+            r["object_value"]
+            for r in await db.fetch_all(
+                "SELECT object_value FROM hot_serving_active_facts WHERE superseded_by IS NULL"
+            )
+        }
+        assert live == {"blue", "Bob"}
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_entity_index") == 1
 
 
 class TestBatchIsolation:
@@ -278,16 +325,18 @@ class TestStrandedClaimRecovery:
         assert await MemoryCreator(db).requeue_stranded() == 1
         assert await self._status(db, "sig-lost-stamp") == "unprocessed"
 
-    async def test_batch_error_path_finalizes_the_claim_not_strands_it(
+    async def test_transient_failure_requeues_the_claim_not_malforms_it(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """An unexpected failure *inside* the batch is finalized by the batch's
-        own catch-all, not left stranded: the caught exception routes through
-        :meth:`MemoryCreator._quarantine_malformed`, so the signal leaves
-        ``processing`` as ``malformed`` (payload archived atomically).
-        Stranding is only ever the *crash* artifact — a dead process cannot
-        run any handler — and that path is recovered by the lease sweep
-        (the three tests above).
+        """WS-M10 (P2): a transient/system failure is not malformed input.
+
+        An unexpected failure *inside* the batch used to route through
+        ``_quarantine_malformed``, permanently marking a perfectly valid
+        signal ``malformed`` — archived as hostile input, facts silently
+        lost, never retried. Now the claim is released back to
+        ``unprocessed`` and a later batch redoes it: the same recovery rule
+        2 grants a crashed process, and only the *crash* artifact (a dead
+        process cannot run any handler) is left for the lease sweep.
         """
         signal_id = str(uuid.uuid4())
         await self._insert_unprocessed(db, signal_id)
@@ -303,14 +352,48 @@ class TestStrandedClaimRecovery:
 
         assert report.claimed == 1
         assert report.errors == 1
-        # Finalized out of 'processing' — the claim did not strand.
+        # Not malformed and not stranded: back in the queue for a later batch.
+        assert await self._status(db, signal_id) == "unprocessed"
+        assert (
+            await db.fetch_value(
+                "SELECT COUNT(*) FROM cold_lake_artifacts_archive WHERE signal_id = ?",
+                (signal_id,),
+            )
+            == 0
+        )
+
+        # Recovery, not loss: a later batch re-claims the signal and tries
+        # again (still failing while the extractor is broken, which is what
+        # proves the signal was retried rather than written off).
+        second = await creator.run_batch(limit=10)
+        assert second.claimed == 1
+        assert second.errors == 1
+
+    async def test_malformed_escape_hatch_still_archives_hostile_input(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only *system* failures are requeued; a MalformedSignalError that
+        escapes :meth:`process_signal` keeps the malformed path — the row is
+        marked malformed and the raw payload archived for forensics."""
+        signal_id = str(uuid.uuid4())
+        await self._insert_unprocessed(db, signal_id)
+
+        async def _exploding_load(signal: Any) -> SignalEnvelope:
+            raise MalformedSignalError("load exploded", signal_id=signal_id)
+
+        creator = MemoryCreator(db)
+        monkeypatch.setattr(creator, "_load", _exploding_load)
+
+        report = await creator.run_batch(limit=10)
+
+        assert report.errors == 1
         assert await self._status(db, signal_id) == "malformed"
         assert (
             await db.fetch_value(
-                "SELECT COUNT(*) FROM cold_lake_signals "
-                "WHERE sync_status IN ('unprocessed', 'processing')"
+                "SELECT COUNT(*) FROM cold_lake_artifacts_archive WHERE signal_id = ?",
+                (signal_id,),
             )
-            == 0
+            == 1
         )
 
 

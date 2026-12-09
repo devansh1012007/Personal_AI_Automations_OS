@@ -127,21 +127,33 @@ class ContradictionDetector:
         self._use_divergence = use_value_divergence
 
     async def find_incumbents(
-        self, entity_id: str, predicate: str, value: str
+        self, entity_id: str, predicate: str, value: str, *, conn: Any = None
     ) -> list[dict[str, Any]]:
         """Live facts sharing the key but disagreeing on the value.
 
         RFC §4.2's "inverted predicate filter": same ``entity_id`` and
         ``predicate``, different ``object_value``.
+
+        ``conn`` enlists the read in a transaction the caller already owns
+        (same posture as ``FactRepository.add_fact``). The creator's
+        commit-time re-check needs it: a detection that runs on a separate
+        connection is exactly the check-then-write race it exists to
+        close, so the re-check must read the same snapshot the writes land
+        in.
         """
-        rows = await self._db.fetch_all(
+        sql = (
             "SELECT id, entity_id, predicate, object_value, initial_confidence, "
             "       memory_domain, last_queried_at "
             "FROM hot_serving_active_facts "
             "WHERE entity_id = ? AND predicate = ? AND object_value != ? "
-            "  AND superseded_by IS NULL",
-            (entity_id, predicate, value),
+            "  AND superseded_by IS NULL"
         )
+        params = (entity_id, predicate, value)
+        if conn is not None:
+            async with conn.execute(sql, params) as cur:
+                rows = list(await cur.fetchall())
+        else:
+            rows = await self._db.fetch_all(sql, params)
         return [dict(r) for r in rows]
 
     def assess(
@@ -231,10 +243,32 @@ class ContradictionDetector:
     async def resolve(
         self, buffer_id: str, resolution: str, *, restore_confidence: float = 0.9
     ) -> None:
-        """Record a human's tie-break.
+        """Record a human's tie-break — and *materialise* it.
 
         ``resolution`` is one of ``incumbent`` / ``challenger`` / ``both`` /
         ``neither``, matching the schema CHECK constraint.
+
+        Recording the decision without applying it would leave the arbitrated
+        memory state unchanged: the incumbent sits degraded at 0.2, and for
+        ``challenger`` the winning belief would not exist at all (the
+        challenger is never written until a human resolves the pair — see
+        :meth:`quarantine`). So every outcome writes memory in the same
+        transaction that stamps the buffer row resolved:
+
+        - ``incumbent``: restore the incumbent's confidence. Nothing else.
+        - ``challenger``: write the challenger snapshot into the hot table
+          (:meth:`_materialise_challenger`) and supersede the incumbent —
+          pointed at its replacement, never deleted, so the provenance
+          chain keeps the belief the human rejected (facts.py's hard rule:
+          a fact is never overwritten).
+        - ``both``: restore the incumbent *and* write the challenger — the
+          human attested that both statements are true.
+        - ``neither``: delete the incumbent. The challenger stays unwritten.
+
+        Everything here runs in one transaction: a crash between the buffer
+        stamp and the memory write would leave a resolved row behind an
+        unapplied decision, which is the same silent-loss shape this module
+        exists to refuse.
         """
         from paa.storage.relational.database import to_iso, utc_now
 
@@ -243,11 +277,15 @@ class ContradictionDetector:
             raise ValueError(f"resolution must be one of {sorted(valid)}, got {resolution!r}")
 
         row = await self._db.fetch_one(
-            "SELECT incumbent_fact FROM hot_serving_unresolved_buffer WHERE id = ?",
+            "SELECT incumbent_fact, challenger_fact "
+            "FROM hot_serving_unresolved_buffer WHERE id = ?",
             (buffer_id,),
         )
         if row is None:
             raise KeyError(f"no unresolved conflict with id {buffer_id}")
+
+        incumbent = _loads(row["incumbent_fact"])
+        challenger = _loads(row["challenger_fact"])
 
         async with self._db.transaction() as conn:
             await conn.execute(
@@ -255,7 +293,6 @@ class ContradictionDetector:
                 "WHERE id = ?",
                 (to_iso(utc_now()), resolution, buffer_id),
             )
-            incumbent = _loads(row["incumbent_fact"])
             if resolution in ("incumbent", "both") and incumbent.get("id"):
                 await conn.execute(
                     "UPDATE hot_serving_active_facts SET initial_confidence = ? WHERE id = ?",
@@ -266,7 +303,50 @@ class ContradictionDetector:
                     "DELETE FROM hot_serving_active_facts WHERE id = ?", (incumbent["id"],)
                 )
 
+            if resolution in ("challenger", "both"):
+                challenger_id = await self._materialise_challenger(challenger, conn)
+                if resolution == "challenger" and incumbent.get("id"):
+                    # The incumbent lost: point it at the fact that replaced
+                    # it so the evidence chain stays walkable. Deleting it
+                    # would answer "why did you think that?" with nothing.
+                    await conn.execute(
+                        "UPDATE hot_serving_active_facts SET superseded_by = ? WHERE id = ?",
+                        (challenger_id, incumbent["id"]),
+                    )
+
         log.info("memory.contradiction_resolved", buffer_id=buffer_id, resolution=resolution)
+
+    async def _materialise_challenger(self, challenger: dict[str, Any], conn: Any) -> str:
+        """Write the quarantined challenger snapshot into the hot fact table.
+
+        Inside the caller's transaction, via :class:`~paa.memory.facts.
+        FactRepository.add_fact` so the write clears the same validation
+        every other fact write clears. A snapshot missing its key fields is
+        refused loudly: silently recording an unapplied decision is the
+        defect this method exists to close.
+        """
+        from paa.memory.domains import MemoryDomain
+        from paa.memory.facts import FactRepository
+
+        entity_id = challenger.get("entity_id")
+        predicate = challenger.get("predicate")
+        object_value = challenger.get("object_value")
+        if not entity_id or not predicate or object_value is None:
+            raise ValueError(
+                "challenger snapshot is missing entity_id/predicate/object_value; "
+                "the human's resolution cannot be materialised"
+            )
+        return await FactRepository(self._db).add_fact(
+            str(entity_id),
+            str(predicate),
+            str(object_value),
+            challenger.get("memory_domain") or MemoryDomain.SEMANTIC.value,
+            float(challenger.get("confidence", challenger.get("initial_confidence", 1.0))),
+            float(challenger.get("importance", 0.5)),
+            challenger.get("source_signal_id"),
+            dict(challenger.get("provenance") or {}),
+            conn=conn,
+        )
 
 
 def _dumps(value: Any) -> str:

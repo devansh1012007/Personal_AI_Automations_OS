@@ -261,6 +261,65 @@ class ScriptedModel:
 
 
 class TestLLMFactExtractor:
+    async def test_triples_are_normalised_like_the_rule_path(self, db: Database) -> None:
+        """WS-M10 (P2): the LLM seam runs the rule paths' normalisations.
+
+        "The Eiffel Tower" and "Owns" from the model must produce the same
+        entity and predicate the rule path would ("Eiffel Tower", "owns");
+        otherwise the same assertion extracted on the two paths lands on
+        different rows — canonical_name uniqueness is case-fold-only, and
+        the contradiction detector filters on an exact predicate match, so
+        cross-path contradictions were never detected and entity rows
+        fragmented.
+        """
+        model = ScriptedModel(
+            {"facts": [{"subject": "The Eiffel Tower", "predicate": "Owns", "object": "guides"}]}
+        )
+        extractor = LLMFactExtractor(model=model)
+        envelope = SignalEnvelope(
+            id=str(uuid.uuid4()),
+            channel="test",
+            payload="text",
+            raw="The Eiffel Tower Owns guides",
+            external_id=None,
+            received_at=None,
+            persisted=False,
+        )
+        candidates = await extractor.extract(envelope)
+
+        assert len(candidates) == 1
+        assert candidates[0].entity_name == "Eiffel Tower"
+        assert candidates[0].predicate == "owns"
+
+    async def test_llm_and_rule_paths_meet_on_one_entity_and_predicate(self, db: Database) -> None:
+        """WS-M10 (P2): the same assertion on the two paths collides, so the
+        contradiction protocol sees it.
+
+        Before the normalisation parity, the rule-path signal created a
+        second "Eiffel Tower" entity and wrote its fact with no conflict;
+        now both paths land on the one entity/predicate and the RFC §4.2
+        quarantine fires.
+        """
+        model = ScriptedModel(
+            {"facts": [{"subject": "The Eiffel Tower", "predicate": "Colour", "object": "blue"}]}
+        )
+        llm_creator = MemoryCreator(db, extractor=LLMFactExtractor(model=model))
+        llm_result = await llm_creator.process_signal(_row({"fakes": []}))
+        assert llm_result.outcome is ProcessingOutcome.PROCESSED
+
+        # The rule path's spelling of the same entity/predicate — the rule
+        # triple path strips the article and folds the predicate.
+        rule_creator = MemoryCreator(db)
+        rule_result = await rule_creator.process_signal(
+            _row({"facts": [{"subject": "The Eiffel Tower", "predicate": "Colour", "object": "red"}]})
+        )
+
+        assert rule_result.outcome is ProcessingOutcome.QUARANTINED
+        # No entity fragmentation: one row serves both paths.
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_entity_index") == 1
+        # The challenger was quarantined, not written.
+        assert rule_result.facts_written == []
+
     async def test_structured_triples_become_facts(self, db: Database) -> None:
         model = ScriptedModel(
             {

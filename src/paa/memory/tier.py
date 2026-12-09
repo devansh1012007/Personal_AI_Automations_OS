@@ -210,7 +210,14 @@ class TierSweeper:
                 if move is None:
                     continue
 
-                fact_id = row["id"]
+                # Coerced to the canonical string form: on Postgres the id
+                # column is UUID and psycopg hands back uuid.UUID, so the
+                # old raw `fact_id + to_tier` discriminator raised TypeError
+                # on the first due move. str(uuid) is stable across
+                # substrates and matches the SQLite spelling, so the
+                # crash-recovery dedupe (event before row move) sees the
+                # same discriminator on both engines.
+                fact_id = str(row["id"])
                 from_tier, to_tier, event_type = move
                 if event_type is EventType.TIER_ARCHIVED:
                     report.archived += 1
@@ -242,6 +249,9 @@ class TierSweeper:
                         # attempt, discriminator). A redelivery of the same
                         # move carries the same discriminator, so the store
                         # returns the existing event instead of a duplicate.
+                        # ``fact_id`` is already the canonical str form (see
+                        # above), so the concatenation is str + str on every
+                        # substrate.
                         discriminator=fact_id + to_tier,
                         attempt=0,
                         recorded_at=reference,

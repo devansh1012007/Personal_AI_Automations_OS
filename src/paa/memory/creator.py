@@ -145,6 +145,25 @@ class MalformedSignalError(PaaError):
         self.signal_id = signal_id
 
 
+class _CommitConflict(Exception):
+    """A conflict re-detected inside the commit transaction.
+
+    The pre-commit detection (:meth:`MemoryCreator._detect_conflicts`) runs
+    outside any write transaction, so two concurrent creators can both see
+    "no incumbent" and both commit a contradictory pair — a TOCTOU race
+    that ``BEGIN IMMEDIATE`` cannot help because the detection happens
+    outside it. The commit therefore re-checks under its own write
+    transaction (:meth:`MemoryCreator._commit`) and raises this before any
+    fact of the racing signal is written; the transaction rolls back
+    (zero facts, zero entities) and :meth:`MemoryCreator.process_signal`
+    quarantines the pair exactly as the pre-commit path would have.
+    """
+
+    def __init__(self, assessment: Any) -> None:
+        super().__init__(assessment.reason)
+        self.assessment = assessment
+
+
 # ---------------------------------------------------------------------------
 # Wire types
 # ---------------------------------------------------------------------------
@@ -986,16 +1005,21 @@ class LLMFactExtractor:
             if value is None:
                 self._drops.malformed_skipped += 1
                 continue
-            # First-person parity with the rule extractor (R-W3-003):
-            # "_first_person_parts" maps "I"/"we" subjects to user @0.3
-            # and passes every other name through at the default 0.5,
-            # so an LLM triple about the operator lands on the same
-            # entity row as a rule-path one.
-            entity_name, importance = _first_person_parts(" ".join(subject.split()))
+            # Cross-path parity with the rule extractor. First-person parity
+            # is R-W3-003 ("_first_person_parts" maps "I"/"we" subjects to
+            # user @0.3); the other two normalisations the rule paths run on
+            # every candidate matter just as much for detection: without
+            # _strip_article the LLM's "The Eiffel Tower" fragments the entity
+            # the rule path stores as "Eiffel Tower" (canonical_name is
+            # case-fold-only), and without _normalise_predicate "Owns" and
+            # "owns" are two predicates — and the contradiction detector,
+            # which filters on an exact predicate match, never sees a
+            # cross-path pair as talking about the same thing.
+            entity_name, importance = _first_person_parts(_strip_article(subject))
             candidates.append(
                 CandidateFact(
                     entity_name=entity_name,
-                    predicate=" ".join(predicate.split()),
+                    predicate=_normalise_predicate(predicate),
                     object_value=value,
                     confidence=_LLM_CONFIDENCE,
                     importance=importance,
@@ -1280,7 +1304,33 @@ class MemoryCreator:
                 drop_counts=drop_counts,
             )
 
-        fact_ids, entity_ids = await self._commit_with_retry(envelope, resolved, now=now)
+        try:
+            fact_ids, entity_ids = await self._commit_with_retry(envelope, resolved, now=now)
+        except _CommitConflict as exc:
+            # The commit-transaction re-check caught a raced conflict (the
+            # TOCTOU guard in _commit): the transaction rolled back, so
+            # nothing of this signal was written. Quarantine the pair exactly
+            # as the pre-commit path does and mark the signal quarantined —
+            # the RFC §4.2 human protocol, not a silent overwrite of
+            # whichever fact lost the race.
+            buffer_ids = [
+                await self._detector.quarantine(exc.assessment, correlation_id=correlation_id)
+            ]
+            await self._set_status(envelope, "quarantined", now=now)
+            log.warning(
+                "memory.signal_quarantined",
+                signal_id=envelope.id,
+                conflicts=len(buffer_ids),
+                candidates=len(candidates),
+                phase="commit",
+            )
+            return ProcessingResult(
+                envelope.id,
+                ProcessingOutcome.QUARANTINED,
+                candidates=len(candidates),
+                conflicts=buffer_ids,
+                drop_counts=drop_counts,
+            )
         await self._enqueue_embeddings(fact_ids)
 
         log.info(
@@ -1328,9 +1378,24 @@ class MemoryCreator:
                 # ``_load`` accepts a SignalEnvelope directly and preserves its
                 # ``persisted`` flag, so status updates actually take effect.
                 result = await self.process_signal(envelope, now=now)
-            except Exception as exc:
+            except MalformedSignalError as exc:
+                # Genuinely unparseable or hostile input: mark malformed and
+                # archive the raw payload. (Extraction's own
+                # MalformedSignalError is already handled inside
+                # process_signal; this catch is the escape hatch so hostile
+                # input still lands in the archive.)
                 log.error("memory.signal_failed", signal_id=envelope.id, error=str(exc))
-                await self._quarantine_malformed(envelope, f"unhandled: {exc}")
+                await self._quarantine_malformed(envelope, str(exc))
+                result = ProcessingResult(envelope.id, ProcessingOutcome.ERROR, error=str(exc))
+            except Exception as exc:
+                # Transient/system failure (write-contention exhaustion, a
+                # DB outage mid-signal): the signal is *not* malformed input.
+                # Quarantining here would mislabel valid input as hostile,
+                # lose its facts silently, and make them unrecoverable.
+                # Return the claim to ``unprocessed`` instead so a later
+                # batch redoes it (the same recovery rule 2 grants a crash).
+                log.error("memory.signal_failed", signal_id=envelope.id, error=str(exc))
+                await self._release_claim(envelope)
                 result = ProcessingResult(envelope.id, ProcessingOutcome.ERROR, error=str(exc))
 
             report.results.append(result)
@@ -1365,6 +1430,34 @@ class MemoryCreator:
             drop_counts=report.drop_counts.as_dict(),
         )
         return report
+
+    async def _release_claim(self, envelope: SignalEnvelope) -> None:
+        """Return a failed claim to ``unprocessed`` for a later batch.
+
+        Conditional on the row still sitting at ``processing``: a signal
+        whose commit already succeeded is ``processed``, and resurrecting
+        it would write its facts a second time. (A failure *after* a
+        successful commit — an embedding hand-off hiccup — therefore
+        leaves the row alone, which is correct: the facts are durable and
+        the backlog drain retries the sink.) If the substrate is too
+        broken to run the requeue either, the row stays ``processing`` and
+        :meth:`requeue_stranded` recovers it after the claim lease — the
+        same path a crashed process takes; this handler must not abort the
+        batch on top of the failure it is containing.
+        """
+        if not envelope.persisted:
+            return
+        try:
+            requeued = await self._db.execute(
+                "UPDATE cold_lake_signals SET sync_status = 'unprocessed' "
+                "WHERE id = ? AND sync_status = 'processing'",
+                (envelope.id,),
+            )
+        except Exception as exc:
+            log.error("memory.signal_requeue_failed", signal_id=envelope.id, error=str(exc))
+            return
+        if requeued:
+            log.warning("memory.signal_requeued", signal_id=envelope.id)
 
     async def _claim(self, limit: int) -> list[SignalEnvelope]:
         """Move up to ``limit`` unprocessed signals to ``processing``.
@@ -1475,15 +1568,7 @@ class MemoryCreator:
                 entity_id, candidate.predicate, candidate.object_value
             )
             for incumbent in incumbents:
-                divergence = 1.0 - self._similarity(
-                    str(incumbent.get("object_value", "")), candidate.object_value
-                )
-                assessment = self._detector.assess(
-                    incumbent,
-                    _challenger_of(candidate, entity_id),
-                    similarity=1.0,
-                    value_divergence=divergence,
-                )
+                assessment = self._assessment_for(incumbent, candidate, entity_id)
                 if assessment.is_conflict:
                     buffer_ids.append(
                         await self._detector.quarantine(
@@ -1491,6 +1576,26 @@ class MemoryCreator:
                         )
                     )
         return buffer_ids
+
+    def _assessment_for(
+        self, incumbent: dict[str, Any], candidate: CandidateFact, entity_id: str
+    ) -> Any:
+        """The conflict assessment for one (incumbent, candidate) pair.
+
+        Shared by the pre-commit detection (:meth:`_detect_conflicts`) and
+        the commit-time re-check (:meth:`_commit`) so both paths score a
+        pair identically — a pair the pre-check passed but the re-check
+        flags must flag for the *same* reason, not a different formula.
+        """
+        divergence = 1.0 - self._similarity(
+            str(incumbent.get("object_value", "")), candidate.object_value
+        )
+        return self._detector.assess(
+            incumbent,
+            _challenger_of(candidate, entity_id),
+            similarity=1.0,
+            value_divergence=divergence,
+        )
 
     async def _commit_with_retry(
         self,
@@ -1557,6 +1662,25 @@ class MemoryCreator:
                     created[key] = entity_id
                 if entity_id not in entity_ids:
                     entity_ids.append(entity_id)
+
+                # TOCTOU re-check (WS-M10): the pre-commit detection ran
+                # outside any write transaction, so a concurrent creator's
+                # conflicting fact could land between the two phases and
+                # both writers would commit a contradictory pair. Re-checked
+                # here, under the commit's own write transaction (BEGIN
+                # IMMEDIATE serialises writers on the embedded substrate,
+                # so anything committed before us is visible to this read
+                # and nothing can commit between it and our facts), before
+                # this candidate's fact is bound. A raced conflict raises
+                # _CommitConflict: the transaction rolls back — zero facts,
+                # zero entities, no half-signal — and process_signal
+                # quarantines the pair exactly as the pre-commit path does.
+                for incumbent in await self._detector.find_incumbents(
+                    entity_id, candidate.predicate, candidate.object_value, conn=conn
+                ):
+                    assessment = self._assessment_for(incumbent, candidate, entity_id)
+                    if assessment.is_conflict:
+                        raise _CommitConflict(assessment)
 
                 fact_ids.append(
                     await self._facts.add_fact(
@@ -2045,6 +2169,11 @@ def _challenger_of(candidate: CandidateFact, entity_id: str) -> dict[str, Any]:
         "memory_domain": candidate.domain,
         "confidence": candidate.confidence,
         "initial_confidence": candidate.confidence,
+        # Carried so the human tie-break (ContradictionDetector.resolve)
+        # can materialise the challenger with the importance the extractor
+        # gave it, not the repository default; snapshots written before
+        # this field existed fall back to 0.5 at resolve time.
+        "importance": candidate.importance,
         "provenance": dict(candidate.provenance),
     }
 
