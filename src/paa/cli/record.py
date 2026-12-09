@@ -267,9 +267,39 @@ def record_verify(
 ) -> None:
     """Verify a flight record: schema, sequence, every chain link, the summary."""
 
+    from paa.core.errors import PaaError
     from paa.recorder.record import verify_record
 
-    verdict = verify_record(run_dir)
+    try:
+        verdict = verify_record(run_dir)
+    except (PaaError, OSError, UnicodeDecodeError, ValueError) as exc:
+        # The verifier's whole purpose is an honest verdict on a damaged or
+        # tampered record — and a summary whose bytes cannot even be decoded
+        # is damaged in exactly the class this door exists to judge.
+        # ``read_summary`` catches OSError/JSONDecodeError, but a non-UTF-8
+        # record.json raises UnicodeDecodeError (a ValueError) past both it
+        # and the command. A traceback is not a verdict: report the failure
+        # as this command's own output instead, and exit 2 — the "could not
+        # judge" code, distinct from a judged-and-failed record's exit 1.
+        detail = f"{type(exc).__name__}: {exc}"
+        if as_json:
+            console.print_json(
+                json.dumps(
+                    {
+                        "run_dir": str(run_dir),
+                        "ok": False,
+                        "phase": "unknown",
+                        "events": 0,
+                        "chain_root": None,
+                        "histogram": {},
+                        "problems": [f"record unreadable ({detail})"],
+                    }
+                )
+            )
+        else:
+            console.print("  [red]FAILED[/red]  summary (unreadable)")
+            console.print(f"[red]-[/red] record unreadable ({detail})")
+        raise typer.Exit(2) from exc
 
     if as_json:
         console.print_json(

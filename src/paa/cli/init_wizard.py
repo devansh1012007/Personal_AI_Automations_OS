@@ -38,6 +38,7 @@ byte-identical after the second run.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -160,20 +161,32 @@ def append_setting(
     return SettingOutcome(key=key, written=True, value=value)
 
 
-def replace_setting(path: Path, key: str, value: str, why: Sequence[str]) -> None:
+def replace_setting(
+    path: Path, key: str, value: str, why: Sequence[str]
+) -> SettingOutcome:
     """Replace one key's line — and its comment block — in place.
 
     Reached only from ``--interactive``, after the old value was named and
     the operator answered yes: the asking half of the boundary. The default
-    run never calls this — it reports and moves on. A key the caller
-    believed present but is not falls back to the append path rather than
-    silently doing nothing.
+    run never calls this — it reports and moves on.
+
+    The key is located the same way :func:`env_file_values` parses it —
+    ``export KEY=…``, an indented line and spaces around ``=`` all name the
+    key to dotenv — because a locator that only matched the canonical
+    ``KEY=`` spelling would fall back to the append path, be declined by
+    the append path's own already-set check, and report a replace that
+    never happened. The outcome says what actually happened, so the caller
+    never prints success on a silent no-op. A key the caller believed
+    present but is not falls back to the append path rather than silently
+    doing nothing.
     """
     lines = path.read_text(encoding="utf-8").splitlines()
-    at = next((i for i, line in enumerate(lines) if line.startswith(f"{key}=")), None)
+    # One key line, any spelling dotenv accepts: optional leading space,
+    # optional ``export `` prefix, the key, optional space, then ``=``.
+    pattern = re.compile(rf"^\s*(?:export\s+)?{re.escape(key)}\s*=")
+    at = next((i for i, line in enumerate(lines) if pattern.match(line)), None)
     if at is None:
-        append_setting(path, key, value, why)
-        return
+        return append_setting(path, key, value, why)
     start = at
     while start > 0 and lines[start - 1].startswith("#"):
         start -= 1
@@ -181,6 +194,7 @@ def replace_setting(path: Path, key: str, value: str, why: Sequence[str]) -> Non
     block.append(f"{key}={_format_value(value)}")
     lines[start : at + 1] = block
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return SettingOutcome(key=key, written=True, value=value)
 
 
 # ---------------------------------------------------------------------------
@@ -358,11 +372,23 @@ def _apply_entry(
             f"{entry.value!r}?",
             default=False,
         ):
-            replace_setting(env_path, entry.key, entry.value, entry.why)
-            console.print(
-                f"  [green]replaced[/green] {entry.key}={entry.value} "
-                f"(was {existing})"
-            )
+            outcome = replace_setting(env_path, entry.key, entry.value, entry.why)
+            if outcome.written:
+                console.print(
+                    f"  [green]replaced[/green] {entry.key}={entry.value} "
+                    f"(was {existing})"
+                )
+            else:
+                # The replace was confirmed but did not happen (the line
+                # could not be located and the append path declined): the
+                # boundary rule is that a setting never changes without
+                # saying so — a silent no-op reported as "replaced" would
+                # be a false success.
+                console.print(
+                    f"  [yellow]not replaced:[/yellow] {entry.key} stays "
+                    f"{outcome.value!r} — the line could not be located in "
+                    f"{env_path}"
+                )
             _print_why(console, entry)
             return
         console.print(

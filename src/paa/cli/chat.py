@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -81,8 +82,11 @@ def _parse_session_id(value: str | None) -> uuid.UUID | None:
     try:
         return uuid.UUID(value)
     except ValueError:
+        # The value is operator input, never markup: escaped so a bracketed
+        # token cannot crash the refusal it is being named in (the attest
+        # door's discipline: data text is printed literally or not at all).
         console.print(
-            f"[red]not a session id:[/red] {value!r} — expected a UUID "
+            f"[red]not a session id:[/red] {escape(repr(value))} — expected a UUID "
             "(see the ids /sessions prints)"
         )
         raise typer.Exit(1) from None
@@ -118,8 +122,10 @@ def _check_model(settings: Settings) -> None:
     try:
         build_chat_model(settings.chat)
     except (UnknownProviderError, ValueError) as exc:
+        # Both fragments are operator-derived (the --model value, and an
+        # error message that echoes it) and never markup.
         console.print(
-            f"[red]unknown model {settings.chat.model!r}[/red] — {exc}. "
+            f"[red]unknown model {escape(repr(settings.chat.model))}[/red] — {escape(str(exc))}. "
             "Names resolve through the model registry (PAA_MODELS__*); "
             "'echo' always works offline."
         )
@@ -151,7 +157,10 @@ def resolve_theme_option(name: str | None) -> Theme:
     try:
         return resolve_theme(name, home=get_settings().home)
     except ThemeError as exc:
-        console.print(f"[red]theme refused:[/red] {exc.message}")
+        # The loader's message embeds the raw --theme value; escaped so the
+        # refusal prints it literally instead of interpreting (or crashing
+        # on) a bracketed token as Rich markup.
+        console.print(f"[red]theme refused:[/red] {escape(exc.message)}")
         raise typer.Exit(1) from None
 
 

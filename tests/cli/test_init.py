@@ -38,6 +38,7 @@ from typer.testing import CliRunner
 from paa.cli.init_wizard import (
     append_setting,
     env_file_values,
+    replace_setting,
     run_wizard,
 )
 from paa.cli.main import app
@@ -178,6 +179,58 @@ class TestTheEnvWriter:
         assert text.startswith("# the operator's own file\n")
         assert "PAA_POLICY__MODE=ASK" in text
         assert "\n\n# why\n" in text
+
+
+class TestReplaceSetting:
+    """The interactive replace: located the way dotenv parses, reported honestly."""
+
+    def test_matches_the_spellings_dotenv_parses(self, tmp_path: Path) -> None:
+        """``export KEY = value`` and an indented line name the key to dotenv.
+
+        The locator must find the key the same way the module's own
+        ``env_file_values`` parses it. A canonical-spelling-only lookup fell
+        through to the append path, was declined by its already-set check,
+        and the caller reported a replace that never happened — the file
+        kept the old value under a green "replaced" line.
+        """
+        target = tmp_path / ".env"
+        target.write_text(
+            "export PAA_POLICY__MODE = ASK\n  OTHER_INDENTED=1\n",
+            encoding="utf-8",
+        )
+
+        outcome = replace_setting(target, "PAA_POLICY__MODE", "AUTO", ("why",))
+
+        assert outcome.written is True
+        assert outcome.key == "PAA_POLICY__MODE"
+        assert env_file_values(target)["PAA_POLICY__MODE"] == "AUTO"
+
+    def test_the_replaced_line_keeps_the_new_comment_block(
+        self, tmp_path: Path
+    ) -> None:
+        target = tmp_path / ".env"
+        target.write_text("# old why\nPAA_POLICY__MODE=ASK\n", encoding="utf-8")
+
+        replace_setting(target, "PAA_POLICY__MODE", "AUTO", ("new why",))
+
+        text = target.read_text(encoding="utf-8")
+        assert "# new why" in text
+        assert "# old why" not in text
+        assert "PAA_POLICY__MODE=AUTO" in text
+
+    def test_an_absent_key_reports_the_append_fallback(self, tmp_path: Path) -> None:
+        """A key the caller believed present but is not falls back to append.
+
+        The outcome says what actually happened, so a caller can never print
+        "replaced" over a silent no-op.
+        """
+        target = tmp_path / ".env"
+        target.write_text("# not the key\nOTHER=1\n", encoding="utf-8")
+
+        outcome = replace_setting(target, "PAA_POLICY__MODE", "ASK", ("why",))
+
+        assert outcome.written is True
+        assert env_file_values(target)["PAA_POLICY__MODE"] == "ASK"
 
 
 @pytest.mark.slow

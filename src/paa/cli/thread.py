@@ -178,9 +178,13 @@ def _print_outcome(outcome: SegmentOutcome, *, as_json: bool, verb: str) -> None
         )
         return
     if outcome.stdout:
-        console.print(_tail(outcome.stdout).rstrip())
+        # Captured harness output is untrusted child-process text, never
+        # console markup: markup disabled so a stream containing ``[/foo]``
+        # renders literally instead of crashing the human door (with a raw
+        # MarkupError, after the segment was already journalled and closed).
+        console.print(_tail(outcome.stdout).rstrip(), markup=False)
     if outcome.stderr:
-        console.print(f"[dim]{_tail(outcome.stderr).rstrip()}[/dim]")
+        console.print(_tail(outcome.stderr).rstrip(), style="dim", markup=False)
     colour = "green" if outcome.exit_code == 0 and not outcome.timed_out else "yellow"
     state = "timed_out" if outcome.timed_out else f"exit={outcome.exit_code}"
     if verb == "swap":
@@ -421,11 +425,20 @@ def thread_list(
 ) -> None:
     """List every thread, oldest first."""
     from paa.config import get_settings
+    from paa.core.errors import PaaError
     from paa.thread.record import list_threads
 
     # No runtime and no asyncio: listing reads the records' own directory,
     # and a command that only reads files should not pay for a ledger.
-    records = list_threads(get_settings().home)
+    try:
+        records = list_threads(get_settings().home)
+    except PaaError as exc:
+        # The same boundary every sibling verb holds: one unreadable,
+        # corrupt or foreign .json dropped into <home>/threads/ (by the
+        # operator or another tool) is a named refusal, not an unhandled
+        # traceback that makes every subsequent listing unusable.
+        console.print(f"[red]thread refused:[/red] {exc.message}")
+        raise typer.Exit(2) from exc
 
     if as_json:
         console.print_json(

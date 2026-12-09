@@ -202,3 +202,47 @@ class TestChatTuiRow:
         assert "not installed" in out
         assert "`paa chat --plain` works" in out
         assert 'uv tool install "paa[tui]"' in out
+
+
+@pytest.mark.slow
+class TestInvalidConfigurationRefusal:
+    """A configuration error is a named refusal, on every one-shot door.
+
+    The validator's own message is the thing the operator can act on; a raw
+    ``ValidationError`` traceback tells them less than the message it wrote.
+    ``serve`` already refused this way — the doctor (and every command that
+    builds a runtime) must hold the same line, precisely because the doctor
+    is the one run designed to meet a misconfigured host.
+    """
+
+    def test_doctor_refuses_non_loopback_settings_cleanly(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PAA_API_HOST", "0.0.0.0")
+        monkeypatch.delenv("PAA_ALLOW_NON_LOOPBACK", raising=False)
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        result = runner.invoke(app, ["doctor"])
+
+        assert result.exit_code == 1
+        assert "invalid configuration" in result.stdout
+        assert "not loopback" in result.stdout
+
+    def test_a_runtime_building_command_refuses_the_same_way(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Every door that builds a runtime shares the refusal boundary."""
+        import uuid as _uuid
+
+        monkeypatch.setenv("PAA_API_HOST", "0.0.0.0")
+        monkeypatch.delenv("PAA_ALLOW_NON_LOOPBACK", raising=False)
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        result = runner.invoke(app, ["status", str(_uuid.uuid4())])
+
+        assert result.exit_code == 1
+        assert "invalid configuration" in result.stdout

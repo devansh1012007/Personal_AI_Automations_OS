@@ -169,6 +169,19 @@ class TestTheNamedRefusal:
         assert "not a bare name" in out
         assert captured == {}
 
+    def test_a_refusal_echoing_bracket_tokens_stays_clean(self) -> None:
+        """The echoed --theme value is data, never Rich markup.
+
+        The loader's message embeds the raw name; a bracketed token read as
+        markup would replace the refusal with a ``MarkupError`` traceback —
+        or silently eat the value the message claims to name.
+        """
+        result = runner.invoke(app, ["chat", "--theme", "x[/red]y"])
+        assert result.exit_code == 1
+        out = _plain(result.stdout)
+        assert "theme refused" in out
+        assert "x[/red]y" in out
+
 
 class TestTheThemeFlows:
     def test_chat_default_is_the_default_palette(
