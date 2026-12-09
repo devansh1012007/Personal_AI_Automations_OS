@@ -527,12 +527,19 @@ class AcpClient:
         else:
             tool = "unnamed"
             named = False
-        call_id = str(tool_call.get("toolCallId") or uuid.uuid4().hex)
+        call_id = uuid.uuid4().hex
+        # The agent's ``toolCallId`` is an opaque, spec-legal string; the
+        # journal's discriminator is ``session:call_id:kind`` over ids *we*
+        # mint. Trusting the agent's id there meant a ``:`` in it aborted the
+        # journal (and the ask answered INTERNAL_ERROR instead of mediated),
+        # and a *reused* id deduped a second, different ask into the first
+        # call's rows — both ways to break or collapse the audit trail. The
+        # lineage is minted, like the MCP server's and this file's fs path.
 
         decision = self._policy.evaluate(tool, arguments) if named else _UNNAMED_DECISION
 
         ctx = ToolCtx(
-            session_id=str(params.get("sessionId") or "acp"),
+            session_id=_journal_session_id(params),
             call_id=call_id,
             tool=tool,
             args_sha256=args_sha256_of(arguments),
@@ -573,7 +580,7 @@ class AcpClient:
             key: params[key] for key in ("path", "line", "limit") if params.get(key) is not None
         }
         ctx = ToolCtx(
-            session_id=str(params.get("sessionId") or "acp"),
+            session_id=_journal_session_id(params),
             call_id=uuid.uuid4().hex,
             tool=METHOD_FS_READ_TEXT_FILE,
             args_sha256=args_sha256_of(arguments),
@@ -600,7 +607,15 @@ class AcpClient:
                 ok=True,
                 result_sha=hashlib.sha256(served.content.encode("utf-8")).hexdigest(),
             )
-        return result_response(request_id, {"content": served.content})
+        result: dict[str, Any] = {"content": served.content}
+        if served.truncated:
+            # The mirror of the server front's own marker (``_handle_fs_read``):
+            # ACP's result carries only ``content``, so a capped read is marked
+            # on ``_meta`` — the protocol's extensibility slot — never silent.
+            # An agent that believes a 64 KB prefix is the whole file is the
+            # exact cross-front drift fs.py's docstring warns about.
+            result["_meta"] = {"truncated": True}
+        return result_response(request_id, result)
 
     def _journal_for(self, ctx: ToolCtx) -> LedgerToolJournal | None:
         """The per-call journal, when a ledger was wired.
@@ -612,6 +627,21 @@ class AcpClient:
         if self._ledger is None:
             return None
         return LedgerToolJournal(self._ledger, uuid.uuid4())
+
+
+def _journal_session_id(params: dict[str, Any]) -> str:
+    """The journal-side session id for one agent request.
+
+    The agent's ``sessionId`` is an opaque, spec-legal string that would
+    flow into the ledger's ``session:call_id:kind`` discriminator — a ``:``
+    there makes the split ambiguous (the journal refuses it outright, and
+    the ask would die as an internal error instead of being mediated), and
+    two agents reusing one id would collapse their rows together. The id is
+    neutralised here so an agent string can never break or share the audit
+    namespace; the agent's own value stays visible on the wire, not in the
+    journal's key space.
+    """
+    return str(params.get("sessionId") or "acp").replace(":", "_")
 
 
 def _select_permission_option(options: list[Any], *, allow: bool) -> tuple[str, str | None]:

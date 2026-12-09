@@ -27,6 +27,7 @@ never decoded with replacement characters.
 
 from __future__ import annotations
 
+import codecs
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -110,13 +111,41 @@ def read_scoped_text_file(
     if b"\x00" in raw_bytes:
         raise AcpError(INVALID_PARAMS, "binary content refused: file contains NUL bytes")
     try:
-        content = raw_bytes.decode("utf-8-sig")
+        content = _decode_capped_slice(raw_bytes, truncated=truncated)
     except UnicodeDecodeError as exc:
         raise AcpError(INVALID_PARAMS, "binary content refused: file is not valid UTF-8") from exc
 
     if start_line is not None or max_lines is not None:
         content = _slice_lines(content, start_line, max_lines)
     return ScopedFileRead(content=content, truncated=truncated)
+
+
+def _decode_capped_slice(raw: bytes, *, truncated: bool) -> str:
+    """Decode a capped read slice as UTF-8, or mark it is not UTF-8.
+
+    The incremental decoder is the point — the same rule as the coder fs
+    tools' own (:func:`paa.coder.fs_read_tools._decode_utf8`, ADR-0045):
+    an incomplete multi-byte sequence at the very end of a *truncated*
+    slice is buffered during the feed and only rejected at the final
+    flush, while a genuinely invalid byte raises during the feed. A
+    whole-slice ``decode`` cannot make that distinction: a valid UTF-8
+    file whose cap boundary lands inside a multi-byte character would be
+    refused as binary. The flush failure is therefore a refusal only when
+    the slice is the whole file (``truncated=False``); on a capped slice
+    the content decoded so far is the complete, valid prefix — the
+    partial character sits past the cap, in the truncated-away remainder.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8-sig")()
+    content = decoder.decode(raw, False)
+    try:
+        decoder.decode(b"", True)
+    except UnicodeDecodeError as exc:
+        if not truncated:
+            raise
+        # Incomplete tail char at the cap boundary: the content decoded so
+        # far is the complete, valid prefix — the partial character sits
+        # past the cap, in the truncated-away remainder.
+    return content
 
 
 def _positive_int(value: Any, name: str, *, minimum: int) -> int:

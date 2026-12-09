@@ -98,6 +98,37 @@ class TestTheClassificationMatrix:
         )
         assert verdict.state is CrashClass.RESOURCE_KILLED
 
+    def test_a_start_timeout_is_never_started_not_signalled(self) -> None:
+        """The sandbox's *start* grace overran: the CLI never ran at all.
+
+        ``killed_reason="start_timeout"`` is a **host** problem the docker
+        backend reports as a normal result with ``exit_code=None`` — which
+        the exit-code walk classified as SIGNALLED, a false "the CLI died
+        to a signal or unaccounted kill" verdict for a run in which the
+        daemon never answered ``docker create``. It is its own named state,
+        with the host problem stated in the notes a human reads.
+        """
+        verdict = classify_outcome(
+            _result(exit_code=None, killed_reason="start_timeout", duration_ms=6000.0),
+            *_no_changes(),
+        )
+        assert verdict.state is CrashClass.NEVER_STARTED
+        assert verdict.signal is None
+        assert verdict.recoverable is False
+        assert "never started" in verdict.notes
+        assert "did not run" in verdict.notes
+        # The false cause-of-death must not appear anywhere in the verdict.
+        assert "died to" not in verdict.notes
+
+    def test_the_start_timeout_rides_the_json_as_its_own_state(self) -> None:
+        verdict = classify_outcome(
+            _result(exit_code=None, killed_reason="start_timeout", duration_ms=6000.0),
+            *_no_changes(),
+        )
+        assert verdict.to_json()["state"] == "never_started"
+        assert verdict.to_json()["resume"] == "none"
+        assert verdict.to_json()["recoverable"] is False
+
     def test_the_workspace_facts_ride_the_verdict(self) -> None:
         from paa.observe.bundle import FileFacts
 
@@ -163,6 +194,62 @@ class TestRealScriptedRuns:
         assert bundle.git is not None
         assert bundle.git.available is False
         assert "git unavailable" in (bundle.git.reason or "")
+
+    async def test_a_sandbox_start_failure_after_the_child_still_finalises_the_bundle(
+        self, core: ObserverCore, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """git_after is guarded like git_before: evidence survives the daemon.
+
+        A failure to *start* a sandbox raises ``SandboxError`` (the sandbox
+        contract) rather than returning a result. The before-probe caught
+        it; the after-probes did not — so a sandbox start failure after the
+        observed child completed (docker daemon died mid-observe) propagated
+        out of ``ObserverCore.observe``, the final bundle was never written,
+        and the artifact stayed at ``phase="started"``, falsely implying the
+        child never came back.
+        """
+
+        async def daemon_dies_after_the_before_probe(
+            sandbox: object, ws: Path, args: tuple[str, ...]
+        ) -> SandboxResult:
+            # git_before's two questions answer normally; everything after
+            # the child ran cannot start a sandbox at all.
+            if args[:2] == ("rev-parse", "--is-inside-work-tree"):
+                return SandboxResult(exit_code=0, stdout="true\n")
+            if args[:2] == ("rev-parse", "HEAD"):
+                return SandboxResult(exit_code=0, stdout="abc123\n")
+            raise SandboxError("cannot start sandbox: docker daemon unreachable")
+
+        monkeypatch.setattr(
+            "paa.observe.observer.git_query", daemon_dies_after_the_before_probe
+        )
+        out = await core.observe(
+            [sys.executable, "-c", "pass"], workspace=workspace, timeout_s=60
+        )
+        # The child ran and was classified; the observation came back final.
+        assert out.classification.state is CrashClass.CLEAN_EXIT
+        bundle = read_bundle(out.bundle_path)
+        assert bundle.phase == "final"
+        assert bundle.git is not None
+        assert bundle.git.available is False
+        assert "git query failed" in (bundle.git.reason or "")
+
+    async def test_git_after_reports_a_mid_probe_sandbox_failure_directly(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from paa.observe.observer import GitBefore, git_after
+
+        async def start_failure(
+            sandbox: object, ws: Path, args: tuple[str, ...]
+        ) -> SandboxResult:
+            raise SandboxError("sandbox never started")
+
+        monkeypatch.setattr("paa.observe.observer.git_query", start_failure)
+        changes = await git_after(
+            SubprocessSandbox(), workspace, GitBefore(available=True, head="abc123")
+        )
+        assert changes.available is False
+        assert changes.reason.startswith("git query failed")
 
     async def test_the_done_when_a_fake_harness_run_leaves_a_complete_t1_bundle(
         self, core: ObserverCore, workspace: Path

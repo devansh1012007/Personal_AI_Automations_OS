@@ -128,7 +128,16 @@ def configure_logging(
         # and cached bound loggers would silently keep the boot-time level.
         cache_logger_on_first_use=False,
     )
-    logging.basicConfig(level=level, format="%(message)s", stream=stream or sys.stderr)
+    # ``force=True`` so the stdlib half reconfigures too, on every call: a
+    # plain ``basicConfig`` is a no-op once the root logger has handlers, so
+    # a later reconfigure (the chat TUI redirecting stdlib-logging output to
+    # PAA_HOME/logs/runtime.log) left the boot-time stderr handler in force —
+    # raw, escape-less library lines painted into the full-screen TUI, at the
+    # boot-time level, ignoring the requested stream. The structlog half
+    # already re-resolves on every call; now both halves do.
+    logging.basicConfig(
+        level=level, format="%(message)s", stream=stream or sys.stderr, force=True
+    )
 
 
 def _supports_colour(stream: Any) -> bool:

@@ -9,7 +9,7 @@ whatever model happens to be installed.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -94,12 +94,20 @@ def scripted_model() -> ScriptedModel:
 
 
 @pytest.fixture
-def integration_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def integration_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     home = tmp_path / "paa_home"
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("PAA_HOME", str(home))
     reset_settings_cache()
-    return home
+    # R-W1-09 protocol, teardown half: the repo's isolation rule resets the
+    # get_settings() lru_cache on BOTH sides of the fixture (tests/conftest.py
+    # and tests/cli/test_memory.py do the same, with a comment to the same
+    # effect). monkeypatch restores PAA_HOME but cannot invalidate the cache:
+    # a get_settings() call seeded mid-test would keep a Settings whose home
+    # points inside tmp_path, which pytest deletes — a dangling home leaking
+    # into every later consumer without a cache-resetting fixture.
+    yield home
+    reset_settings_cache()
 
 
 @pytest.fixture

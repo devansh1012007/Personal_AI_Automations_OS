@@ -170,3 +170,48 @@ class TestReadCap:
         served = read_scoped_text_file(tmp_path, str(tmp_path / "edge.txt"))
         assert served.truncated is False
         assert len(served.content) == MAX_READ_BYTES
+
+
+class TestCappedSliceDecode:
+    """The cap boundary must not turn a valid UTF-8 file into "binary".
+
+    The coder fs tools decode their capped slice with an incremental
+    decoder exactly so that "the cap split a character" is distinguished
+    from "the file is not UTF-8" (ADR-0045; both ACP fronts share the
+    rule through this helper). A whole-slice ``decode`` cannot make that
+    distinction: a UTF-8 file whose 64 KB boundary lands inside a
+    multi-byte character was refused outright.
+    """
+
+    async def test_a_cap_that_splits_a_character_is_served_not_refused(
+        self, tmp_path: Path
+    ) -> None:
+        # Byte MAX_READ_BYTES - 1 is the lead byte of a two-byte é; the
+        # whole-slice decode used to raise on exactly that file.
+        text = "a" * (MAX_READ_BYTES - 1) + "é" * 64
+        (tmp_path / "cjk.txt").write_bytes(text.encode("utf-8"))
+        served = read_scoped_text_file(tmp_path, str(tmp_path / "cjk.txt"))
+        assert served.truncated is True
+        assert served.content == "a" * (MAX_READ_BYTES - 1)
+        assert served.content.encode("utf-8") == text.encode("utf-8")[:MAX_READ_BYTES - 1]
+
+    async def test_an_invalid_byte_near_the_cap_is_still_refused(
+        self, tmp_path: Path
+    ) -> None:
+        # A genuinely invalid byte two bytes from the boundary must keep
+        # refusing — tolerance is for the truncated tail, not for garbage.
+        raw = b"a" * (MAX_READ_BYTES - 2) + b"\xe9" + b"tail of valid ascii beyond the cap"
+        (tmp_path / "bad.txt").write_bytes(raw)
+        with pytest.raises(wire.AcpError) as raised:
+            read_scoped_text_file(tmp_path, str(tmp_path / "bad.txt"))
+        assert raised.value.code == wire.INVALID_PARAMS
+        assert "not valid UTF-8" in raised.value.message
+
+    async def test_a_whole_file_ending_mid_character_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        # Not truncated, flush fails: the file itself is not valid UTF-8.
+        (tmp_path / "tail.txt").write_bytes("ok".encode("utf-8") + b"\xc3")
+        with pytest.raises(wire.AcpError) as raised:
+            read_scoped_text_file(tmp_path, str(tmp_path / "tail.txt"))
+        assert raised.value.code == wire.INVALID_PARAMS

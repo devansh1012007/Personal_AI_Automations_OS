@@ -102,6 +102,53 @@ class TestSignalIngestion:
         assert second.json()["duplicate"] is True  # idempotent on (channel, external_id)
         assert first.json()["signal_id"] == second.json()["signal_id"]
 
+    def test_a_non_json_string_payload_is_a_400_not_a_500(self, client: TestClient) -> None:
+        """A client error stays a client error.
+
+        ``SignalRequest.payload`` admits a raw string; a string that does
+        not parse as JSON is refused by the repository with
+        ``StorageError`` — a 4xx-shaped client input failure, mapped here
+        like every other one in this file (redacted detail, 400), never an
+        unhandled 500.
+        """
+        resp = client.post("/signals", json={"channel": "email", "payload": "hello world"})
+        assert resp.status_code == 400
+        assert "not valid JSON" in resp.json()["detail"]
+
+    def test_a_valid_json_string_payload_is_still_accepted(self, client: TestClient) -> None:
+        resp = client.post("/signals", json={"channel": "email", "payload": '{"a": 1}'})
+        assert resp.status_code == 201
+
+    def test_the_signal_repository_is_built_once_per_app(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The blob store (and an S3 client with it) is not rebuilt per request.
+
+        ``get_blob_store`` for an S3 cold lake opens a boto3 client and
+        performs a synchronous ``_ensure_bucket()`` round trip; doing that
+        per request was a blocking network call on the event loop and an
+        unclosed heavyweight client, once per ingest and once per list.
+        The app builds the repository once at ``create_app`` and reuses it.
+        """
+        from fastapi.testclient import TestClient
+
+        from paa.api import app as app_module
+
+        builds: list[int] = []
+        real = app_module._signal_repo
+
+        def counting(rt: Any) -> Any:
+            builds.append(1)
+            return real(rt)
+
+        monkeypatch.setattr(app_module, "_signal_repo", counting)
+        with TestClient(app_module.create_app(runtime)) as client:
+            assert builds == [1]  # built at create_app, before any request
+            client.post("/signals", json={"channel": "x", "payload": {"a": 1}})
+            client.get("/memory/signals")
+            client.post("/signals", json={"channel": "x", "payload": {"a": 2}})
+        assert builds == [1]  # no rebuild across three requests
+
     def test_correction_recorded(self, client: TestClient) -> None:
         cid = client.post("/tasks", json={"goal": "x", "run": True}).json()["correlation_id"]
         resp = client.post(f"/tasks/{cid}/correction", json={"correction": "wrong output"})

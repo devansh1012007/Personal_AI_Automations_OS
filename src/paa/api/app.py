@@ -200,12 +200,22 @@ def create_app(runtime: Runtime) -> FastAPI:
         ]
 
     # -- raw signal ingestion -----------------------------------------
+    # Built once per app, not once per request: with an S3 cold lake the
+    # store construction opens a boto3 client and performs a synchronous
+    # ``_ensure_bucket()`` round trip — per request that was an unclosed
+    # heavyweight client plus a blocking network call on the event loop,
+    # for every ingest and every list. The runtime builds its stores once
+    # in ``Runtime.build``; the edge reuses this one.
+    signal_repo = _signal_repo(runtime)
+
     @app.post("/signals", response_model=SignalResponse, status_code=201)
     async def ingest_signal(body: SignalRequest) -> SignalResponse:
+        from paa.core.errors import StorageError
+
         # Signal ingestion is essential-ish but still shed under hard overload.
         if not await _admit(runtime, essential=False):
             raise HTTPException(status_code=429, detail="ingestion under backpressure")
-        repo = _signal_repo(runtime)
+        repo = signal_repo
         if repo is None:
             raise HTTPException(status_code=503, detail="cold lake not configured")
         # record() is idempotent on (channel, external_id); a pre-existing row
@@ -219,7 +229,15 @@ def create_app(runtime: Runtime) -> FastAPI:
             if body.external_id
             else None
         )
-        signal = await repo.record(body.channel, body.payload, body.external_id)
+        try:
+            signal = await repo.record(body.channel, body.payload, body.external_id)
+        except StorageError as exc:
+            # A payload that is not valid JSON is the client's error, not the
+            # server's: ``SignalRequest.payload`` admits a raw string, and the
+            # repository refuses one that does not parse. Mapped like every
+            # other client-input failure in this file — 4xx with the redacted
+            # reason, never an unhandled 500.
+            raise HTTPException(status_code=400, detail=redact(str(exc))) from exc
         return SignalResponse(
             signal_id=signal.id,
             channel=signal.channel,
@@ -279,7 +297,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         """Cold-lake signals, optionally filtered by sync_status."""
         if not await _admit(runtime, essential=False):
             raise HTTPException(status_code=429, detail="memory under backpressure")
-        repo = _signal_repo(runtime)
+        repo = signal_repo
         if repo is None:
             raise HTTPException(status_code=503, detail="cold lake not configured")
         try:
@@ -373,15 +391,18 @@ async def _admit(runtime: Runtime, *, essential: bool) -> bool:
 
 
 def _signal_repo(runtime: Runtime) -> Any:
-    """Build a SignalRepository over the runtime's db + cold-lake store.
+    """Build the one ``SignalRepository`` the app reuses across requests.
 
-    The store comes from the *factory*, not from a direct construction: the
-    factory reads ``storage.backend_coldlake`` and builds the local
+    Called once per :func:`create_app`, not once per request: the store
+    comes from the *factory*, not from a direct construction — the factory
+    reads ``storage.backend_coldlake`` and builds the local
     content-addressed store or the S3 client accordingly. Constructing the
     filesystem store here directly — which is what this used to do — meant
     that a deployment configured for S3 silently kept its payloads on the
     container's own disk, and the object store it had been given went
-    unused.
+    unused. (And constructing it *per request* meant a fresh S3 client and
+    a blocking bucket round trip on the event loop for every call, which
+    is why the app now builds it once and closes over it.)
     """
     try:
         from paa.storage.coldlake import get_blob_store

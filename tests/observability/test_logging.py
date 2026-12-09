@@ -35,6 +35,7 @@ child, where a broken import costs nothing.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging as stdlib_logging
@@ -429,6 +430,68 @@ class TestTheDefaultLevel:
         assert "the signal" in output
         assert "the noise" not in output
         assert len(output.splitlines()) == 1
+
+
+class TestTheStdlibHalfReconfigures:
+    """The stdlib logging half of ``configure_logging`` follows the redirect.
+
+    ``configure_logging`` is designed and documented for repeated calls
+    with different surfaces (the chat TUI redirects to
+    ``PAA_HOME/logs/runtime.log``). The structlog half always re-resolved;
+    a plain ``logging.basicConfig`` did not — it is a no-op once the root
+    logger has handlers — so stdlib output (asyncio internals, library
+    warnings) kept flowing to the boot-time stderr at the boot-time level,
+    raw and escape-less, straight into the painted TUI the redirect exists
+    to protect.
+    """
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _stdlib_logging_enabled() -> Iterator[None]:
+        """Undo the root suite's ``logging.disable(WARNING)`` for the probe.
+
+        The probes log through the stdlib machinery on purpose — that IS
+        the subject — so the suite-wide suppressor is lifted for exactly
+        the duration of each probe and put back after it.
+        """
+        saved = stdlib_logging.root.manager.disable
+        stdlib_logging.disable(stdlib_logging.NOTSET)
+        try:
+            yield
+        finally:
+            stdlib_logging.disable(saved)
+
+    def test_a_second_call_moves_the_root_handler_to_the_new_stream(self) -> None:
+        boot = io.StringIO()
+        redirected = io.StringIO()
+        configure_logging(ObservabilitySettings(log_level="INFO"), stream=boot)
+        configure_logging(ObservabilitySettings(log_level="INFO"), stream=redirected)
+
+        with self._stdlib_logging_enabled():
+            stdlib_logging.getLogger("paa_test.stdlib_probe").info("stdlib line")
+
+        assert "stdlib line" in redirected.getvalue()
+        assert "stdlib line" not in boot.getvalue()
+
+    def test_a_second_call_also_takes_the_new_level(self) -> None:
+        boot = io.StringIO()
+        redirected = io.StringIO()
+        probe = stdlib_logging.getLogger("paa_test.stdlib_probe")
+
+        configure_logging(ObservabilitySettings(log_level="INFO"), stream=boot)
+        with self._stdlib_logging_enabled():
+            probe.info("the boot level admits info")
+        assert "the boot level admits info" in boot.getvalue()
+
+        configure_logging(ObservabilitySettings(log_level="WARNING"), stream=redirected)
+        with self._stdlib_logging_enabled():
+            probe.info("below the new level")
+
+        # Nowhere — which is the whole point: the old root handler (boot
+        # stream, INFO) would have printed it; the reconfigured root (new
+        # stream, WARNING) filters it instead.
+        assert "below the new level" not in boot.getvalue()
+        assert "below the new level" not in redirected.getvalue()
 
 
 class TestTheJsonLineShape:

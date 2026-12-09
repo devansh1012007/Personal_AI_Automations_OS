@@ -1444,6 +1444,47 @@ class TestTheCorrectionRate:
         assert stats.sample_count == 1
         assert stats.correction_rate == 0.0
 
+    async def test_the_rate_cannot_exceed_one_at_the_cap(
+        self, runs: ExecutionRunRepository, ledger: LedgerStore
+    ) -> None:
+        """Every finished lineage corrected: 2 corrected / 2 correlations = 1.0.
+
+        The denominator is recomputed by the *same statement* that counts
+        the corrections — one read snapshot — so the corrected count can
+        never outrun it. The two counts used to be read on separate
+        connections (the aggregate at T1, the corrections at T2), and a
+        corrected run finishing between them put its correlation in the
+        numerator's finished-set but not the stale denominator — a rate
+        above 1.0 in the number the optimiser trusts most. Seeded here at
+        the cap, with the two ways the numerator could over-count pinned
+        shut: a correction of another skill's lineage, and a second
+        correction of an already-counted lineage, both change nothing.
+        """
+        first, second = new_correlation_id(), new_correlation_id()
+        for correlation in (first, second):
+            trace_id = await runs.start_run(
+                correlation_id=correlation, agent_role="worker", skill_name="deploy"
+            )
+            await runs.finish_run(trace_id, exit_code=0)
+            await ledger.append(LedgerEvent.create(correlation, EventType.USER_CORRECTION))
+
+        # A correction of a lineage that finished a *different* skill is not
+        # evidence about deploy.
+        other = new_correlation_id()
+        other_trace = await runs.start_run(
+            correlation_id=other, agent_role="worker", skill_name="other-skill"
+        )
+        await runs.finish_run(other_trace, exit_code=0)
+        await ledger.append(LedgerEvent.create(other, EventType.USER_CORRECTION))
+        # A second correction of an already-counted lineage is still one
+        # corrected lineage.
+        await ledger.append(LedgerEvent.create(first, EventType.USER_CORRECTION))
+
+        stats = await runs.skill_stats("deploy")
+
+        assert stats.sample_count == 2
+        assert stats.correction_rate == 1.0
+
 
 # ---------------------------------------------------------------------------
 # The payload the optimiser consumes

@@ -37,8 +37,10 @@ here and pinned by the suite rather than left implicit in a helper's
 
 from __future__ import annotations
 
+import atexit
 import time
 import uuid
+import weakref
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -202,6 +204,8 @@ class Tracer:
         self._finished: list[Span] = []
         self._otel_bridge: Callable[[Span], None] | None = None
         self._otel_attempted = False
+        self._otel_provider: Any = None
+        self._otel_atexit_registered = False
 
     # -- introspection ------------------------------------------------------
 
@@ -442,6 +446,8 @@ class Tracer:
                 BatchSpanProcessor(OTLPSpanExporter(endpoint=self._otlp_endpoint))
             )
             otel_tracer = provider.get_tracer(self._service_name)
+            self._otel_provider = provider
+            self._register_otel_atexit()
         except Exception as exc:  # pragma: no cover - requires the extra
             log.warning("tracing.otel_setup_failed", error=str(exc))
             return None
@@ -505,3 +511,48 @@ class Tracer:
         self._otel_bridge = bridge
         log.info("tracing.otel_bridged", endpoint=self._otlp_endpoint)
         return bridge
+
+    # -- OTLP teardown -------------------------------------------------------
+
+    def _register_otel_atexit(self) -> None:
+        """A best-effort tail flush at process exit, for a Tracer nobody
+        shuts down.
+
+        The runtime holds the one production Tracer, but nothing in its
+        close path releases the tracer today — and even without it, a
+        batch processor exports on a schedule (5 s by default), so a
+        process that exits loses every span finished within its last few
+        seconds: precisely the terminal/failure spans an operator joins
+        against ``hot_serving_execution_runs.trace_id``. The hook holds a
+        *weak* reference, so a Tracer that is garbage-collected costs
+        nothing at exit; one that is still alive flushes and shuts down.
+        """
+        if self._otel_atexit_registered:
+            return
+        self._otel_atexit_registered = True
+        ref = weakref.ref(self)
+
+        def _flush_at_exit() -> None:
+            tracer = ref()
+            if tracer is not None:
+                tracer.shutdown()
+
+        atexit.register(_flush_at_exit)
+
+    def shutdown(self) -> None:
+        """Flush and stop the OTLP bridge, if one was built.
+
+        ``force_flush`` exports what the batch processor still holds;
+        ``shutdown`` stops its worker. Both wrapped in :meth:`_safely` —
+        the module's rule does not expire at exit: a collector outage at
+        shutdown must not turn a clean stop into a crash. Idempotent, and
+        a no-op when no bridge was ever built (or it already shut down).
+        """
+        provider = self._otel_provider
+        if provider is None:
+            return
+        self._otel_provider = None
+        self._safely(lambda: provider.force_flush(), "otel_force_flush")
+        self._safely(lambda: provider.shutdown(), "otel_shutdown")
+        self._otel_bridge = None
+        log.info("tracing.otel_bridge_shutdown")
