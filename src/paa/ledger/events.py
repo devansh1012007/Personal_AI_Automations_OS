@@ -58,6 +58,18 @@ def _json_fallback(obj: Any) -> Any:
     if isinstance(obj, uuid.UUID):
         return str(obj)
     if isinstance(obj, datetime):
+        if obj.tzinfo is None:
+            # A naive datetime is ambiguous: ``astimezone(UTC)`` would read it
+            # in the *host's* local time, so the same payload would hash to
+            # different bytes under different TZ/DST rules and the digest —
+            # supposed to be a reproducible commitment to the logical payload
+            # — would depend on the machine that wrote it. Loud failure,
+            # matching ``LedgerEvent._require_tz_aware`` and the storage
+            # layer's own "refusing to store a naive datetime".
+            raise TypeError(
+                "a naive datetime is not JSON-serialisable in a ledger payload; "
+                "attach a timezone so the digest is host-independent"
+            )
         return obj.astimezone(UTC).isoformat()
     if isinstance(obj, (set, frozenset)):
         return sorted(obj, key=str)
@@ -142,7 +154,18 @@ def compute_event_digest(
 
     Includes ``prev_hash``, so altering any historical row invalidates every
     digest after it. Verified by :func:`paa.ledger.store.LedgerStore.verify_chain`.
+
+    ``recorded_at`` must be timezone-aware. The model's own validator
+    (:meth:`LedgerEvent._require_tz_aware`) enforces this for every event the
+    store persists, and the guard here closes the direct-call path: a naive
+    timestamp would be read as *local* time by ``astimezone``, making the
+    digest — and with it the hash chain — depend on the host's TZ/DST rules.
     """
+    if recorded_at.tzinfo is None:
+        raise TypeError(
+            "recorded_at must be timezone-aware: a naive timestamp would make "
+            "the digest depend on the host's local-time rules"
+        )
     material = canonical_json(
         {
             "prev": prev_hash,

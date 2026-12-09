@@ -189,3 +189,66 @@ def test_default_host_runners_covers_every_runnable_builtin_but_the_manager() ->
     )
     assert sorted(runners) == expected
     assert ManagerPipeline.name not in runners
+
+
+async def test_the_composition_inherits_the_mandates_pipeline_scope(
+    runtime: Runtime,
+) -> None:
+    """The manager door runs children under the lineage's mandate scope.
+
+    ``Runtime.submit`` validates the top-level selection against the
+    mandate's pipeline scope; the composition it dispatches must not be
+    the place the scope is dropped: a manager submitted under a mandate
+    that bounds it to ``builtin.manager`` + ``builtin.chat`` can delegate
+    to ``builtin.chat``, and a delegation to any other registered pipeline
+    is refused — the same refusal the top-level door would give.
+    """
+    from paa.ledger.mandate import explicit_mandate
+
+    mandate = explicit_mandate(
+        kind="test",
+        requester_id="operator",
+        policy=runtime.settings.policy,
+        pipelines=["builtin.manager", "builtin.chat"],
+    )
+    decomposition = json.dumps(
+        {"delegations": [{"pipeline": "builtin.chat", "goal": "say hi"}]}
+    )
+    cid = await runtime.submit(decomposition, mandate=mandate, pipeline="builtin.manager")
+    result = await runtime.run(cid)
+    assert result.status is PipelineStatus.COMPLETED
+    assert [child["pipeline"] for child in result.metrics.get("children", [])] == [
+        "builtin.chat"
+    ]
+
+
+async def test_the_composition_cannot_widen_the_mandates_pipeline_scope(
+    runtime: Runtime,
+) -> None:
+    """A delegation outside the mandate's scope is refused by the composition.
+
+    The scope drop made a manager under a bounded mandate able to delegate
+    to **any** registered pipeline — the selection boundary compose
+    documents (``allowed`` enforced on every child selection) silently not
+    enforced on this door.
+    """
+    from paa.ledger.mandate import explicit_mandate
+    from paa.pipelines.registry import PipelineSelectionError
+
+    mandate = explicit_mandate(
+        kind="test",
+        requester_id="operator",
+        policy=runtime.settings.policy,
+        pipelines=["builtin.manager", "builtin.chat"],
+    )
+    decomposition = json.dumps(
+        {"delegations": [{"pipeline": "builtin.observe", "goal": "look around"}]}
+    )
+    cid = await runtime.submit(decomposition, mandate=mandate, pipeline="builtin.manager")
+    with pytest.raises(PipelineSelectionError) as excinfo:
+        await runtime.run(cid)
+    assert "builtin.observe" in excinfo.value.message
+    # The refusal is loud on the lineage too: the composition journaled a
+    # failed run, and the run row closed as a failure.
+    types = {e.event_type for e in await runtime.ledger.read_correlation(cid)}
+    assert EventType.PIPELINE_RUN_FAILED in types

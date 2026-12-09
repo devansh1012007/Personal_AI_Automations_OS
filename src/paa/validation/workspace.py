@@ -103,6 +103,27 @@ def hash_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _resolve_contained(base: Path, relative: str) -> Path | None:
+    """``relative`` joined under ``base`` — or ``None`` if it would escape.
+
+    Manifest keys are data read back from the ledger, not paths this module
+    wrote, so each one is checked before it becomes a filesystem operation.
+    An absolute key replaces ``base`` outright when joined, and a ``..``
+    segment — or a symlink already on disk — escapes only after resolution,
+    so the containment decision is made on the *resolved* path: the same
+    rule ``patch.safe_relative_path`` applies to agent-authored patch paths.
+    The returned path is the unresolved join, so a contained key behaves
+    exactly as it did before the check existed.
+    """
+    if not relative or "\x00" in relative:
+        return None
+    candidate = base / relative
+    resolved = Path(os.path.realpath(candidate))
+    if resolved != base and not resolved.is_relative_to(base):
+        return None
+    return candidate
+
+
 @dataclass(frozen=True, slots=True)
 class ManifestDiff:
     """What changed between two manifests."""
@@ -367,10 +388,31 @@ class WorkspaceSnapshot:
         deleted: list[str] = []
 
         for relative, expected_hash in sorted(entries.items()):
-            source = backup / relative
-            destination = root / relative
+            # An escaped key is recorded and skipped, never turned into a
+            # write: a manifest that names somewhere outside the tree being
+            # restored is not a manifest this restore will obey.
+            source = _resolve_contained(backup, relative)
+            destination = _resolve_contained(root, relative)
+            if source is None or destination is None:
+                log.warning(
+                    "validation.workspace.restore_escaped_path",
+                    path=relative,
+                    backup=str(backup),
+                    target_root=str(root),
+                )
+                missing.append(relative)
+                continue
             if not source.is_file():
                 missing.append(relative)
+                continue
+            # Verify the backup *before* touching the target. The live file
+            # may be the only good copy left, and overwriting it with bytes
+            # this tool already knows are corrupt converts a detected,
+            # recoverable problem into committed data loss. A mismatched file
+            # is skipped and reported; the post-copy re-verification below
+            # stays as the check on what actually landed.
+            if hash_file(source) != expected_hash:
+                mismatched.append(relative)
                 continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)

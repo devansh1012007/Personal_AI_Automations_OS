@@ -12,6 +12,9 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -27,7 +30,8 @@ from paa.storage.queue import (
     get_queue,
 )
 from paa.storage.queue.base import CONTROL_PLANE_STREAMS, LockUnavailableError
-from paa.storage.relational.database import Database
+from paa.storage.relational.connection import Result
+from paa.storage.relational.database import Database, dumps, to_iso, utc_now
 
 WORKERS = StreamName.WORKERS_ALLOC
 
@@ -464,6 +468,73 @@ async def test_lock_rejects_a_non_positive_ttl(lock: SqliteDistributedLock) -> N
         await lock.acquire("entity:42", "holder-a", 0)
 
 
+class _ServerShapedLockRowCursor:
+    """The cursor half of the fake server-shaped backend."""
+
+    def __init__(self, row: dict[str, Any] | None) -> None:
+        self.rowcount = 0
+        self._row = row
+
+    async def fetchone(self) -> dict[str, Any] | None:
+        return self._row
+
+    async def close(self) -> None:
+        return None
+
+
+class _ServerShapedLockBackend:
+    """A lock database that answers the way the server substrate does.
+
+    ``queue_locks.expires_at`` is ``TIMESTAMPTZ`` on PostgreSQL, so the row
+    comes back with a native ``datetime`` — the shape ``SqliteDistributedLock``
+    used to compare against an ISO string, which raised ``TypeError`` on the
+    engine ``schema_postgres.sql`` exists to support. Only the two reads the
+    lock makes are modelled: the upsert (whose result is discarded) and the
+    re-read of the row.
+    """
+
+    def __init__(self, row: dict[str, Any] | None) -> None:
+        self._row = row
+
+    def execute(self, sql: str, params: Any = ()) -> Result:
+        row = self._row if sql.lstrip().upper().startswith("SELECT") else None
+
+        async def _run() -> Any:
+            return _ServerShapedLockRowCursor(row)
+
+        return Result(_run())
+
+    def transaction(self) -> Any:
+        @asynccontextmanager
+        async def _tx() -> AsyncIterator[_ServerShapedLockBackend]:
+            yield self
+
+        return _tx()
+
+    async def fetch_one(self, sql: str, params: Any = ()) -> dict[str, Any] | None:
+        return self._row
+
+
+async def test_lock_reads_the_server_shaped_timestamp(settings: QueueSettings) -> None:
+    """``expires_at`` is a datetime on the server substrate; comparing it to a string raised."""
+    fresh = {
+        "holder": "holder-a",
+        "expires_at": datetime.now(UTC) + timedelta(seconds=60),
+    }
+    lock = SqliteDistributedLock(_ServerShapedLockBackend(fresh), settings)  # type: ignore[arg-type]
+
+    assert await lock.acquire("key", "holder-a", 60) is True
+    assert await lock.acquire("key", "holder-b", 60) is False
+    assert await lock.current_holder("key") == "holder-a"
+
+    expired = {
+        "holder": "holder-a",
+        "expires_at": datetime.now(UTC) - timedelta(seconds=1),
+    }
+    expired_lock = SqliteDistributedLock(_ServerShapedLockBackend(expired), settings)  # type: ignore[arg-type]
+    assert await expired_lock.current_holder("key") is None
+
+
 # ---------------------------------------------------------------------------
 # Backpressure — RFC §6.2
 # ---------------------------------------------------------------------------
@@ -802,3 +873,225 @@ async def test_redis_lock_release_verifies_the_holder(settings: QueueSettings) -
     finally:
         await lock.release(key, "holder-b")
         await queue.close()
+
+
+# ---------------------------------------------------------------------------
+# Redis command-order invariants — driver-free regression guards
+#
+# The message-loss windows the promotion, cancel and ack paths used to carry
+# are decided by the *order* the backend issues its commands in, and the order
+# only decides anything under a crash between two commands — which a live
+# server cannot be made to produce on demand. These tests drive the backend
+# against a fake client that answers each command the way the server would and
+# records the sequence, so the ordering contract holds without a server in the
+# loop (and without the redis extra installed).
+# ---------------------------------------------------------------------------
+
+
+class _RecordingRedisClient:
+    """A stand-in for ``redis.asyncio`` that records the commands it is given.
+
+    Only the commands the promotion, cancel, ack and reclaim paths use are
+    modelled, each answered the way a real server answers it. ``calls``
+    preserves the issue order, which is the thing under test.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        #: The body the delayed-side-table hash answers ``hget`` with.
+        self.delayed_body: str | None = None
+        #: What ``zrem`` returns — the promotion/cancel arbiter's verdict.
+        self.zrem_result: int = 1
+        #: The PEL rows ``xpending_range`` reports, per stream key.
+        self.pending: dict[str, list[dict[str, Any]]] = {}
+        #: The stream rows ``xrange`` answers with, keyed by the range's max.
+        self.stream_rows: dict[str, list[tuple[str, dict[str, str]]]] = {}
+
+    async def zrangebyscore(
+        self, key: str, lo: str, hi: Any, **kwargs: Any
+    ) -> list[str]:
+        self.calls.append("zrangebyscore")
+        return ["nonce-1"] if self.delayed_body is not None else []
+
+    async def zrem(self, key: str, nonce: str) -> int:
+        self.calls.append("zrem")
+        return self.zrem_result
+
+    async def hget(self, key: str, nonce: str) -> str | None:
+        self.calls.append("hget")
+        return self.delayed_body
+
+    async def hdel(self, key: str, nonce: str) -> int:
+        self.calls.append("hdel")
+        return 1
+
+    async def xadd(self, key: str, fields: dict[str, str]) -> str:
+        self.calls.append("xadd:dead" if key.endswith(":dead") else "xadd")
+        return "9-1"
+
+    async def xdel(self, key: str, entry_id: str) -> int:
+        self.calls.append("xdel")
+        return 1
+
+    async def xack(self, key: str, group: str, entry_id: str) -> int:
+        self.calls.append("xack")
+        return 1
+
+    async def xpending_range(
+        self, key: str, group: str, **kwargs: Any
+    ) -> list[dict[str, Any]]:
+        self.calls.append("xpending_range")
+        return list(self.pending.get(key, []))
+
+    async def xrange(
+        self, key: str, min: str = "-", max: str = "+"
+    ) -> list[tuple[str, dict[str, str]]]:
+        self.calls.append("xrange")
+        return list(self.stream_rows.get(max, []))
+
+
+def _redis_queue_with_client(client: _RecordingRedisClient) -> Any:
+    from paa.storage.queue.redis_backend import RedisMessageQueue
+
+    return RedisMessageQueue(settings=QueueSettings(), client=client, namespace="paa:test")
+
+
+async def test_promotion_republishes_before_it_deletes_the_body() -> None:
+    """A crash after the ``zrem`` costs an orphaned body, never the message.
+
+    The promoter used to ``hdel`` the delayed body *before* the ``xadd``, so a
+    crash in that window — or a failed ``xadd`` — left the nonce gone from the
+    delay zset and the body gone from the hash: the due message lost with no
+    redelivery, on the hot path every ``claim`` runs. Republish first, clean
+    up second.
+    """
+    client = _RecordingRedisClient()
+    client.delayed_body = dumps({"payload": {"task": "compile"}})
+    queue = _redis_queue_with_client(client)
+
+    promoted = await queue._promote_delayed(WORKERS)
+
+    assert promoted == 1
+    assert "xadd" in client.calls and "hdel" in client.calls
+    assert client.calls.index("xadd") < client.calls.index("hdel"), client.calls
+
+
+async def test_promotion_of_a_body_nobody_has_republishes_nothing() -> None:
+    """A ``zrem`` won for a nonce whose body is already gone publishes nothing.
+
+    The other half of the same window — the body the cancelled-on-the-way-out
+    ack deleted — must not crash the promoter or invent an empty message.
+    """
+    client = _RecordingRedisClient()
+    client.delayed_body = None
+    queue = _redis_queue_with_client(client)
+
+    promoted = await queue._promote_delayed(WORKERS)
+
+    assert promoted == 0
+    assert "xadd" not in client.calls
+
+
+async def test_acking_a_delayed_message_it_loses_is_a_no_op() -> None:
+    """The canceller that loses the ``zrem`` race must not delete the body.
+
+    The promoting consumer wins its own ``zrem`` an instant before the
+    canceller's; an unconditional ``hdel`` deleted the body out from under
+    the promoter's ``hget``, which skipped the ``xadd`` — the message
+    silently lost with no redelivery, violating at-least-once. Losing the
+    race must be a no-op, not damage.
+    """
+    client = _RecordingRedisClient()
+    client.zrem_result = 0
+    queue = _redis_queue_with_client(client)
+
+    cancelled = await queue.ack(f"{WORKERS.value}#delayed:nonce-1")
+
+    assert cancelled is False
+    assert "hdel" not in client.calls
+
+
+async def test_acking_a_delayed_message_it_wins_removes_the_body() -> None:
+    """The winning canceller still cleans the body up — the guard is not a ban."""
+    client = _RecordingRedisClient()
+    client.zrem_result = 1
+    queue = _redis_queue_with_client(client)
+
+    cancelled = await queue.ack(f"{WORKERS.value}#delayed:nonce-1")
+
+    assert cancelled is True
+    assert client.calls[-1] == "hdel"
+
+
+async def test_ack_retires_the_stream_entry_before_clearing_the_pend() -> None:
+    """``XDEL`` before ``XACK``: the crash window leaves a tombstone, not a leak.
+
+    The pair is not atomic, so the order decides what a crash between them
+    costs. ``XACK`` first stranded the entry in the stream itself — out of the
+    PEL, so neither ``XREADGROUP`` nor ``XAUTOCLAIM`` ever reached it again,
+    while ``depth()`` kept counting it until enough leaked entries shed the
+    runtime's load for work that would never happen.
+    """
+    client = _RecordingRedisClient()
+    queue = _redis_queue_with_client(client)
+
+    assert await queue.ack(f"{WORKERS.value}#1-1") is True
+
+    assert client.calls == ["xdel", "xack"], client.calls
+
+
+async def test_nack_dead_letter_retires_the_entry_before_clearing_the_pend(
+) -> None:
+    """The dead-letter path retires the failed entry the same way ``ack`` does."""
+    client = _RecordingRedisClient()
+    client.stream_rows["1-1"] = [
+        (
+            "1-1",
+            {
+                "d": dumps(
+                    {
+                        "payload": {"task": "compile"},
+                        "attempts": 3,
+                        "max_attempts": 3,
+                        "enqueued_at": to_iso(utc_now()),
+                        "visible_after": to_iso(utc_now()),
+                    }
+                )
+            },
+        )
+    ]
+    queue = _redis_queue_with_client(client)
+
+    message = await queue.nack(f"{WORKERS.value}#1-1", "boom")
+
+    assert message is not None
+    order = client.calls
+    assert order.index("xadd:dead") < order.index("xdel") < order.index("xack"), order
+
+
+async def test_reclaim_expired_counts_only_the_entries_it_moved() -> None:
+    """``reclaim_expired`` returns *how many moved*, not how many it looked at.
+
+    An entry below the attempt ceiling is left to ``XAUTOCLAIM`` with no state
+    change here; counting it reported work that never happened — a sweep over
+    ten stale-but-not-exhausted entries returned ten while moving zero. Only
+    the dead-lettered entry counts, the way the SQLite backend counts only the
+    rows it revived or buried.
+    """
+    client = _RecordingRedisClient()
+    stale_key = f"paa:test:{WORKERS.value}"
+    client.pending[stale_key] = [
+        {"message_id": "1-1", "times_delivered": 1},  # below the ceiling: untouched
+        {"message_id": "2-2", "times_delivered": 3},  # at the ceiling: dead-lettered
+    ]
+    client.stream_rows["2-2"] = [
+        ("2-2", {"d": dumps({"payload": {"task": "compile"}, "attempts": 2})})
+    ]
+    queue = _redis_queue_with_client(client)
+
+    moved = await queue.reclaim_expired()
+
+    assert moved == 1
+    assert client.calls.count("xdel") == 1
+    assert client.calls.count("xack") == 1
+    assert "xadd:dead" in client.calls

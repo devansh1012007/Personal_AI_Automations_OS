@@ -16,6 +16,19 @@ from paa.tui.snapshot import Snapshot, parse_correlation_id
 __all__ = ["CommandKind", "CommandResult", "dispatch"]
 
 
+def _unquote(value: str) -> str:
+    """Strip one symmetric pair of surrounding quotes, if present.
+
+    ``shlex.split(posix=False)`` keeps quotes inside the tokens, so
+    ``--note="why"`` parses to the note value ``"why"`` — quote marks and
+    all. The note is carried to the ledger verbatim, so the shell quoting
+    must not become part of the recorded rationale.
+    """
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        return value[1:-1]
+    return value
+
+
 class CommandKind(str, enum.Enum):
     NEW = "new"
     DRIVE = "drive"
@@ -98,27 +111,51 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
                 args={"correlation_id": str(cid)},
             )
         case "gate":
-            # gate <id> [--approve|--reject] [--note ...]
+            # gate <id> [--approve|--reject] [--note <text> | --note=<text>]
             if len(rest) < 1:
-                raise ValueError("usage: gate <correlation-id> [--approve|--reject]")
+                raise ValueError(
+                    "usage: gate <correlation-id> [--approve|--reject] [--note <text>]"
+                )
             cid = parse_correlation_id(rest[0])
             approved: bool | None = None
+            note_parts: list[str] = []
+            in_note = False
             for tok in rest[1:]:
-                # --note= and --note <val> are accepted so the flag parses; the
-                # note itself is carried through to the runner's clear_human_gate()
-                # call there, where it is displayed verbatim.
                 if tok in {"--approve", "--reject"}:
                     approved = tok == "--approve"
-                elif tok.startswith("--note=") or tok.startswith("--note "):
-                    pass  # validated below as recognised shape
+                    in_note = False
+                elif tok == "--note":
+                    # The space form: shlex.split yields the flag and its
+                    # value as separate tokens.
+                    in_note = True
+                elif tok.startswith("--note="):
+                    note_parts.append(_unquote(tok.split("=", 1)[1]))
+                    in_note = True
+                elif in_note:
+                    # Free text after --note: shlex.split(posix=False)
+                    # breaks quoted multi-word values into several tokens,
+                    # and the note is prose — carry the words through the
+                    # same way "new <goal>" carries its own free text.
+                    note_parts.append(tok)
                 else:
                     raise ValueError(f"unexpected flag {tok!r} after gate id")
+            if in_note and not any(part.strip() for part in note_parts):
+                raise ValueError(
+                    '--note requires a value (e.g. --note "checked and safe")'
+                )
+            note = _unquote(" ".join(note_parts)) if note_parts else None
+            # The note rides the runner's clear_human_gate() call — parsing
+            # it here is the point: a dropped note would be an accepted
+            # rationale that never reaches the ledger record.
+            args: dict[str, str] = {
+                "correlation_id": str(cid),
+                "approved": "y" if approved is True else ("n" if approved is False else ""),
+            }
+            if note is not None:
+                args["note"] = note
             return CommandResult(
                 kind=CommandKind.GATE,
-                args={
-                    "correlation_id": str(cid),
-                    "approved": "y" if approved is True else ("n" if approved is False else ""),
-                },
+                args=args,
                 note=f"approved={approved}" if approved is not None else None,
             )
         case _:

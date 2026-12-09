@@ -442,6 +442,13 @@ class ExecutionRunRepository:
         into the runs aggregate would multiply the run-side sums by the number
         of matching ledger events — the classic fan-out bug, which produces
         numbers that look plausible and are wrong by an integer factor.
+
+        The second statement computes the correction count *and* its own
+        denominator from the same runs subquery, in one statement — one
+        read snapshot. The two counts being read on separate connections
+        let a finished corrected run slip between them, putting the
+        correction count above the stale denominator and the documented
+        [0, 1] ratio above 1.0.
         """
         row = await self._db.fetch_one(
             """
@@ -450,8 +457,7 @@ class ExecutionRunRepository:
                 SUM(CASE WHEN exit_code = 0 THEN 1 ELSE 0 END)  AS successes,
                 SUM(CASE WHEN escalated = 1 THEN 1 ELSE 0 END)  AS escalations,
                 AVG(duration_ms)                                AS mean_ms,
-                AVG(tokens_consumed)                            AS mean_tokens,
-                COUNT(DISTINCT correlation_id)                  AS correlations
+                AVG(tokens_consumed)                            AS mean_tokens
             FROM hot_serving_execution_runs
             WHERE skill_name = ? AND ended_at IS NOT NULL
             """,
@@ -470,30 +476,38 @@ class ExecutionRunRepository:
         if finished == 0:
             return _no_sample_stats(skill_name)
 
-        correlations = int(row["correlations"] or 0)
-        corrected = int(
-            await self._db.fetch_value(
-                """
-                SELECT COUNT(DISTINCT l.correlation_id)
-                FROM system_state_ledger AS l
-                WHERE l.event_type = 'USER_CORRECTION'
-                  AND l.correlation_id IN (
-                      SELECT DISTINCT correlation_id
-                      FROM hot_serving_execution_runs
-                      WHERE skill_name = ? AND ended_at IS NOT NULL
-                  )
-                """,
-                (skill_name,),
-            )
-            or 0
+        corrected_row = await self._db.fetch_one(
+            """
+            SELECT
+                (SELECT COUNT(DISTINCT l.correlation_id)
+                 FROM system_state_ledger AS l
+                 WHERE l.event_type = 'USER_CORRECTION'
+                   AND l.correlation_id IN (
+                       SELECT DISTINCT correlation_id
+                       FROM hot_serving_execution_runs
+                       WHERE skill_name = ? AND ended_at IS NOT NULL
+                   ))                                            AS corrected,
+                (SELECT COUNT(DISTINCT correlation_id)
+                 FROM hot_serving_execution_runs
+                 WHERE skill_name = ? AND ended_at IS NOT NULL)  AS correlations
+            """,
+            (skill_name, skill_name),
         )
+        corrected = int(corrected_row["corrected"] or 0) if corrected_row else 0
+        # Same statement, same snapshot: the corrected set is a subset of the
+        # finished-run correlations by construction, so the ratio is a ratio.
+        # The min() is belt-and-braces against a backend that would evaluate
+        # the two scalar subqueries separately.
+        correlations = int(corrected_row["correlations"] or 0) if corrected_row else 0
 
         return SkillStats(
             skill_name=skill_name,
             sample_count=finished,
             success_rate=int(row["successes"] or 0) / finished,
             mean_latency_ms=float(row["mean_ms"] or 0.0),
-            correction_rate=(corrected / correlations) if correlations else 0.0,
+            correction_rate=(min(corrected, correlations) / correlations)
+            if correlations
+            else 0.0,
             escalation_rate=int(row["escalations"] or 0) / finished,
             mean_tokens=float(row["mean_tokens"] or 0.0),
         )

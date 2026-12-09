@@ -56,6 +56,7 @@ EXPECTED_RULES: frozenset[str] = frozenset(
         "absolute_path_literal",
         "ast_depth_exceeded",
         "denied_attribute_import",
+        "denied_builtin",
         "denied_call",
         "denied_import",
         "denied_module_use",
@@ -86,6 +87,7 @@ RULE_SOURCES: dict[str, str] = {
     "denied_import": "import subprocess\n",
     "wildcard_import": "from os import *\n",
     "denied_attribute_import": "from os import system\n",
+    "denied_builtin": "input('who are you? ')\n",
     "dynamic_execution": "eval('1')\n",
     "denied_call": "import os\nos.system('ls')\n",
     "denied_module_use": "import socket\nsocket.socket()\n",
@@ -246,10 +248,48 @@ def test_every_denied_attribute_is_refused(attribute: str) -> None:
 
 @pytest.mark.parametrize("builtin", sorted(DEFAULT_POLICY.denied_builtins))
 def test_every_denied_builtin_is_refused(builtin: str) -> None:
-    """Every builtin the policy denies is refused when called."""
-    findings = AstSecurityScanner().scan(f"{builtin}('x')\n")
+    """Every builtin the policy denies is refused when called.
 
-    assert "dynamic_execution" in {finding.rule for finding in findings}
+    The exec primitives are refused as ``dynamic_execution`` — the rule that
+    names what they do — while the rest are refused as ``denied_builtin``:
+    they are denied as policy, but they do not turn data into executing code
+    and must not carry (or contribute to) that accusation.
+    """
+    findings = AstSecurityScanner().scan(f"{builtin}('x')\n")
+    rules = {finding.rule for finding in findings}
+
+    if builtin in ast_scanner_module._DYNAMIC_EXEC_BUILTINS:
+        assert "dynamic_execution" in rules
+    else:
+        assert "denied_builtin" in rules
+
+
+def test_input_and_a_decoder_are_not_a_packer_signature() -> None:
+    """``input()`` + ``b64decode`` is a denied call and a decoder — not a packer.
+
+    ``input()`` returns a string and never executes what it reads, so the
+    benign pair must not fire the CRITICAL ``obfuscation_signal`` that brands
+    an artifact "the standard payload packer". The calls are still refused
+    individually; only the accusation was wrong.
+    """
+    source = "from base64 import b64decode\nname = input('who are you? ')\n"
+
+    findings = AstSecurityScanner().scan(source)
+    rules = {finding.rule for finding in findings}
+
+    assert "obfuscation_signal" not in rules
+    assert "dynamic_execution" not in rules
+    assert "denied_builtin" in rules
+    assert "sensitive_path_reference" not in rules
+
+
+def test_an_exec_primitive_with_a_decoder_is_still_a_packer() -> None:
+    """The genuine packer signature keeps firing after the fix."""
+    source = "blob = b64decode('QQ==')\n" + ("# filler\n" * 3) + "exec(blob)\n"
+
+    findings = AstSecurityScanner().scan(source)
+
+    assert "obfuscation_signal" in {finding.rule for finding in findings}
 
 
 def test_a_denied_submodule_is_caught_by_its_package() -> None:
@@ -261,6 +301,42 @@ def test_a_denied_submodule_is_caught_by_its_package() -> None:
     findings = AstSecurityScanner().scan("import urllib.request\n")
 
     assert "denied_import" in {finding.rule for finding in findings}
+
+
+# -- the sensitive-path patterns ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value", ["dropshadow", "eyeshadow", "flotsam", "jackson", "grand-sam"]
+)
+def test_ordinary_words_are_not_sensitive_path_references(value: str) -> None:
+    """``SAM$``/``shadow$`` were unanchored, so ordinary words were HIGH findings.
+
+    A literal ``theme = "dropshadow"`` produced ``sensitive_path_reference``
+    and was rejected at the security gate — ``blocking_severity`` is HIGH —
+    which is how a colour name or a UI string became a refusal. The patterns
+    are now path-anchored like their siblings (``.ssh/``, ``System32``).
+    """
+    findings = AstSecurityScanner().scan(f"value = {value!r}\n")
+
+    assert "sensitive_path_reference" not in {finding.rule for finding in findings}, value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "/etc/shadow",
+        "C:\\Windows\\System32\\config\\SAM",
+        "config/SAM",
+        "shadow",
+        "SAM",
+    ],
+)
+def test_the_sam_and_shadow_files_are_still_sensitive(value: str) -> None:
+    """Path-anchored, not gone: the SAM hive and ``/etc/shadow`` still match."""
+    findings = AstSecurityScanner().scan(f"path = {value!r}\n")
+
+    assert "sensitive_path_reference" in {finding.rule for finding in findings}, value
 
 
 # ---------------------------------------------------------------------------

@@ -339,7 +339,17 @@ class TestReflectionTick:
         await daemon._curation_lock.acquire()
         try:
             task = asyncio.create_task(_tick())
-            await asyncio.sleep(0)  # yield so the tick reaches the lock acquisition
+            # A *real* wait, not ``sleep(0)``: a single yield runs the tick
+            # only up to its first real suspension — on the real runtime
+            # (aiosqlite-backed ``events_since`` inside ``run_weekly``) that
+            # is the DB await, not the lock acquisition — so ``task.done()
+            # is False`` was satisfied by a mid-query tick and the probe
+            # could not detect a tick that never acquires the lock at all
+            # (replacing the lock with a nullcontext passed every assert).
+            # With a short real wait, a tick that is blocked on the held
+            # lock stays blocked (no flake), and a tick that never tried to
+            # acquire it completes within the window and trips the assert.
+            await asyncio.sleep(0.25)
             assert task.done() is False
             assert done.is_set() is False
         finally:

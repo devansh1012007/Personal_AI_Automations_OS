@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 import pytest
 from markdown_it import MarkdownIt
@@ -238,6 +239,33 @@ def test_a_scanner_reference_the_walk_cannot_reach_is_a_graph_gap(
     assert [skip.reason for skip in linker.skips] == ["graph-gap"]
 
 
+def test_a_carried_span_across_a_table_row_is_embedded_not_a_graph_gap(
+    tmp_path: Path,
+) -> None:
+    """A citation the scanner hosts in a carried span stays unlinked — quietly.
+
+    The scanner's spans run line to line (a backtick that opens in one
+    table row may close in the next); the parser's inline run ends at the
+    cell, so the span never pairs and the walk meets the citation as bare
+    text. The embedded classification — recorded once, from the scanner's
+    own positions — stands: the occurrence renders exactly as written, and
+    the meeting is not renderer drift. A genuine gap (nothing embedded
+    behind it) stays a ``graph-gap``.
+    """
+    root = _tree(tmp_path)
+    text = (
+        "| k | v |\n"
+        "|---|---|\n"
+        "| a | `unclosed |\n"
+        "| b | see src/paa/thing.py:2` tail |\n"
+    )
+    linker, html = _link(text, root=root)
+    assert linker.links == []
+    assert [skip.reason for skip in linker.skips] == ["embedded"]
+    assert "<a" not in html
+    assert "src/paa/thing.py:2" in html  # rendered as written
+
+
 def test_a_markdown_link_to_a_corpus_page_is_retargeted(tmp_path: Path) -> None:
     root = _tree(tmp_path)
     corpus = frozenset({"docs/note.md", "docs/sibling.md"})
@@ -254,6 +282,67 @@ def test_a_markdown_link_with_a_fragment_keeps_it(tmp_path: Path) -> None:
     (root / "docs" / "sibling.md").write_text("# Sibling\n\n## Detail\n", encoding="utf-8")
     _, html = _link("See [the detail](sibling.md#detail).", root=root, corpus=corpus)
     assert '<a href="sibling.html#detail">' in html
+
+
+def test_a_percent_23_in_a_destination_names_the_file_not_a_fragment(
+    tmp_path: Path,
+) -> None:
+    """``%23`` is a literal ``#`` in a file name, never a fragment split.
+
+    The lock partitions the raw destination on ``#`` first and decodes
+    once (``split_destination`` then ``resolve``); decoding first turned
+    ``C%23.md`` into path ``C`` + fragment ``.md`` — a false
+    ``no-such-target`` for a target that exists and that the lock
+    resolves. The same rule must hold on both sides.
+    """
+    root = _tree(tmp_path)
+    (root / "docs" / "C#.md").write_text("# C sharp\n", encoding="utf-8")
+    linker, html = _link("See [hash](C%23.md).", root=root)
+    assert linker.defects == [] and linker.link_skips == []
+    assert 'href="https://example.org/owner/repo/blob/main/docs/C%23.md"' in html
+
+
+def test_a_percent_23_destination_with_a_fragment_splits_on_the_real_hash(
+    tmp_path: Path,
+) -> None:
+    """The split lands on the literal ``#``, and the fragment rides along."""
+    root = _tree(tmp_path)
+    corpus = frozenset({"docs/note.md", "docs/C#.md"})
+    (root / "docs" / "C#.md").write_text("# C sharp\n\n## Detail\n", encoding="utf-8")
+    linker, html = _link("See [hash](C%23.md#detail).", root=root, corpus=corpus)
+    assert linker.defects == []
+    assert '<a href="C%23.html#detail">' in html
+
+
+def test_the_index_only_allowlist_compares_the_once_decoded_name(
+    tmp_path: Path,
+) -> None:
+    """A raw-encoded allowlisted ADR name is sanctioned like the lock's.
+
+    ``_is_index_only`` decodes the raw path part exactly once — the lock
+    decodes the raw path once in ``_is_allowlisted``; a double decode
+    compared the allowlist under a string the lock never compares.
+    """
+    root = _tree(tmp_path)
+    from paa import docsgraph as dg
+
+    allowed = sorted(dg.INDEX_ONLY_ADR_FILES)[0]
+    encoded = quote(allowed)
+    linker = InlineLinker(
+        "docs/adr/README.html",
+        "docs/adr/README.md",
+        "text",
+        frozenset({"docs/adr/README.md"}),
+        root,
+        "https://example.org/owner/repo",
+        "main",
+    )
+    assert allowed in dg.INDEX_ONLY_ADR_FILES
+    assert linker._is_index_only(allowed, "") is True
+    if encoded != allowed:  # an encoded spelling names the same file once decoded
+        assert linker._is_index_only(encoded, "") is True
+    assert linker._is_index_only(allowed, "frag") is False
+    assert linker._is_index_only(f"sub/{allowed}", "") is False
 
 
 def test_a_markdown_link_to_a_non_corpus_file_goes_to_github(tmp_path: Path) -> None:

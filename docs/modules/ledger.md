@@ -39,33 +39,33 @@ returned (`sealed()`, `events.py:201`).
 `canonical_json()` (`src/paa/ledger/events.py:41`): sorted keys, no whitespace, non-ASCII
 preserved — any serialization change breaks the hash chain (data migration).
 
-`compute_idempotency_key()` (`src/paa/ledger/events.py:92`):
+`compute_idempotency_key()` (`src/paa/ledger/events.py:104`):
 `SHA-256(correlation_id|event_type|attempt|discriminator)`. `attempt` permits
 genuine retries; `discriminator` distinguishes concurrent same-typed events
 (e.g. step index). This is ADR-0008 — the RFC's original key (without attempt)
 made retries impossible under a UNIQUE constraint.
 
-`compute_event_digest()` (`events.py:105`): binds `prev_hash`,
+`compute_event_digest()` (`events.py:117`): binds `prev_hash`,
 `correlation_id`, `event_type`, `state_version`, `payload`, `recorded_at`.
 
-`is_terminal` property (`events.py:196`): membership in `TERMINAL_EVENTS`
+`is_terminal` property (`events.py:219`): membership in `TERMINAL_EVENTS`
 (`core/types.py:273`).
 
 ### `store.py` — append-only store
-`LedgerStore.append()` (`ledger/store.py:116`) inside one transaction:
-1. Suppress duplicates by idempotency key → return existing event (`ledger/store.py:144`).
+`LedgerStore.append()` (`ledger/store.py:143`) inside one transaction:
+1. Suppress duplicates by idempotency key → return existing event (`ledger/store.py:173`).
 2. Read chain tip (highest `state_version` + its `event_hash`) → `state_version
    + 1`, `prev_hash` (`ledger/store.py:146`).
-3. `event.sealed()` then `INSERT` (`ledger/store.py:147`).
+3. `event.sealed()` then `INSERT` (`ledger/store.py:176`).
 4. On `sqlite3.IntegrityError` (concurrent writer in another process), re-read
-   by key and return whatever landed (`ledger/store.py:174`).
+   by key and return whatever landed (`ledger/store.py:203`).
 5. `sequence_id = cursor.lastrowid`; `_update_head()` upserts
    `system_state_correlation_head` (`ledger/store.py:192`).
 
 `read_correlation()` orders by `state_version` (dense), not `sequence_id`
 (which can gap on rollback) (`ledger/store.py:326`).
 
-`open_correlations()` (`ledger/store.py:348`) reads `WHERE is_terminal = 0` from the
+`open_correlations()` (`ledger/store.py:379`) reads `WHERE is_terminal = 0` from the
 head projection — the recovery sweep's entry point; replaces the RFC's partial
 index (ADR-0010).
 
@@ -125,7 +125,7 @@ from that version.
 | Component | Relationship | Why it connects | Source |
 |---|---|---|---|
 | `ChiefOrchestrator` | calls `LedgerStore.append` | Emits every state transition | `src/paa/agents/orchestrator.py:272` |
-| `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:702` |
+| `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:741` |
 | `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:905` |
 | `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:568` |
 | `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:156` |
@@ -135,16 +135,16 @@ from that version.
 ## Runtime behavior
 
 - Initialized by `Runtime.build()`; `boot_recovery()` runs at startup
-  (`runtime.py:694`).
+  (`runtime.py:733`).
 - All writes are async, inside `Database.transaction()` (`BEGIN IMMEDIATE`).
 - Termination: append returns the sealed event; no long-running loop.
 
 ## Failure behavior
 
 - Duplicate idempotency key → returns existing event (not an error)
-  (`ledger/store.py:144`).
+  (`ledger/store.py:173`).
 - Concurrent writer race → re-read by key, return what landed
-  (`ledger/store.py:174`).
+  (`ledger/store.py:203`).
 - Chain verification failure → reported, not repaired (`recovery.py:1000`).
 - One bad lineage in recovery → logged as `UNRECOVERABLE`, sweep continues
   (`recovery.py:1015`).

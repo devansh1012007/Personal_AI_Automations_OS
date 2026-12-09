@@ -69,6 +69,25 @@ _SELECT_COLUMNS = """
 """
 
 
+class _UnknownEventType(str):
+    """A head row's event-type value this build does not know.
+
+    The event-type vocabulary is additive: a database written by a newer
+    binary (or a row whose value is simply corrupt) can carry a string this
+    build has no :class:`EventType` for. The replay fold's rule for exactly
+    this situation is "record it, never raise" — the fold must be total —
+    and the head projection obeys the same rule: the raw value is kept as a
+    ``str`` that still answers ``.value`` (every consumer reads the head's
+    event type through ``.value``), so one unreadable head degrades itself
+    instead of aborting :meth:`LedgerStore.open_correlations` — and with it
+    the boot sweep that recovers *every* open lineage.
+    """
+
+    @property
+    def value(self) -> str:
+        return str(self)
+
+
 class CorrelationHead:
     """Current position of one task lineage. Row of the head projection."""
 
@@ -89,7 +108,17 @@ class CorrelationHead:
         self.session_id = as_uuid(row["session_id"]) if row["session_id"] else None
         self.latest_sequence_id: int = row["latest_sequence_id"]
         self.latest_state_version: int = row["latest_state_version"]
-        self.latest_event_type = EventType(row["latest_event_type"])
+        try:
+            self.latest_event_type: EventType | _UnknownEventType = EventType(
+                row["latest_event_type"]
+            )
+        except ValueError:
+            # Unknown to this build (newer vocabulary) or corrupt. Tolerated,
+            # not fatal: a strict parse here would raise out of
+            # ``open_correlations`` — which the boot sweep calls *outside*
+            # its per-lineage guard — and one such row would abort recovery
+            # for every healthy lineage too.
+            self.latest_event_type = _UnknownEventType(str(row["latest_event_type"]))
         self.execution_mode: str = row["execution_mode"]
         self.is_terminal: bool = bool(row["is_terminal"])
         self.opened_at: datetime = from_iso(row["opened_at"])
@@ -345,18 +374,52 @@ class LedgerStore:
         )
         return CorrelationHead(row) if row else None
 
-    async def open_correlations(self, *, limit: int = 1000) -> list[CorrelationHead]:
+    async def open_correlations(
+        self, *, limit: int = 1000, newest_first: bool = False
+    ) -> list[CorrelationHead]:
         """Lineages that have not reached a terminal event.
 
         This is the recovery sweep's entry point. It reads the small head
         projection rather than scanning the ledger — see the ADR-0010 note in
         the schema for why the RFC's partial index does not work.
+
+        The default order is ``updated_at`` ASC — oldest first — and callers
+        that take a bounded window over the result rely on that shape. The
+        sweep asks for the opposite (``newest_first=True``): none of the
+        audit vocabularies is terminal, so the set of forever-open lineages
+        grows with ordinary use, and once it exceeds ``limit`` an
+        oldest-first cut evicts exactly the *most recently touched*
+        lineages — the ones a crash just interrupted and the sweep exists to
+        rescue — while the budget is spent replaying the ancient ones.
+        Newest-first, the cut spends the budget on the freshest lineages.
+
+        A cut that engaged is logged either way: a lineage silently dropped
+        from the sweep is a recovery hole nobody can see. The count that
+        proves it is paid only on this rare path (the page came back full).
         """
-        rows = await self._db.fetch_all(
-            "SELECT * FROM system_state_correlation_head "
-            "WHERE is_terminal = 0 ORDER BY updated_at ASC LIMIT ?",
-            (limit,),
-        )
+        if newest_first:
+            rows = await self._db.fetch_all(
+                "SELECT * FROM system_state_correlation_head "
+                "WHERE is_terminal = 0 ORDER BY updated_at DESC LIMIT ?",
+                (limit,),
+            )
+        else:
+            rows = await self._db.fetch_all(
+                "SELECT * FROM system_state_correlation_head "
+                "WHERE is_terminal = 0 ORDER BY updated_at ASC LIMIT ?",
+                (limit,),
+            )
+        if len(rows) == limit:
+            total = await self._db.fetch_value(
+                "SELECT COUNT(*) FROM system_state_correlation_head WHERE is_terminal = 0"
+            )
+            if total is not None and int(total) > limit:
+                log.warning(
+                    "ledger.open_correlations_cut",
+                    open_heads=int(total),
+                    limit=limit,
+                    newest_first=newest_first,
+                )
         return [CorrelationHead(r) for r in rows]
 
     async def events_since(
@@ -451,7 +514,14 @@ class LedgerStore:
         )
         report: dict[str, list[str]] = {}
         for row in rows:
-            cid = row["correlation_id"]
+            # The report's key is the documented ``str`` form on *both*
+            # substrates. On PostgreSQL the column is a native UUID and the
+            # raw value is a ``uuid.UUID``; a UUID key would break the
+            # declared ``dict[str, list[str]]`` contract and the boot sweep's
+            # ``k[:8]`` detail slice with a ``TypeError`` — which fires
+            # outside its per-lineage guard and would abort the sweep while
+            # it reports the very problems this method found.
+            cid = str(row["correlation_id"])
             ok, problems = await self.verify_chain(as_uuid(cid))
             if not ok:
                 report[cid] = problems

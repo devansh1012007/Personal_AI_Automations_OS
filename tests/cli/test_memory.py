@@ -59,6 +59,15 @@ async def _seed_entity_fact(home: Path, name: str, predicate: str, obj: str) -> 
         await db.close()
 
 
+async def _seed_entity(home: Path, name: str) -> str:
+    """Create a real, resolvable entity with no facts of its own."""
+    db = await _connect_db(home)
+    try:
+        return await FactRepository(db).upsert_entity("concept", name)
+    finally:
+        await db.close()
+
+
 async def _seed_signal(home: Path, payload: object) -> str:
     signal_id = str(uuid.uuid4())
     db = await _connect_db(home)
@@ -120,12 +129,18 @@ class TestFacts:
 
     def test_prints_no_facts_when_entity_has_none(self, paa_home: Path) -> None:
         asyncio.run(_seed_entity_fact(paa_home, "Acme Corp", "status", "active"))
-        # A different, real entity with no facts of its own.
-        asyncio.run(_seed_entity_fact(paa_home, "Other Corp", "status", "active"))
+        # A different, REAL entity with no facts of its own — the resolved-
+        # entity-with-zero-facts branch ("no facts" after a successful
+        # resolve), which is a different door from the unknown-entity one.
+        asyncio.run(_seed_entity(paa_home, "Other Corp"))
         result = _invoke(["facts", "Other Corp"])
         assert result.exit_code == 0, result.output
-        assert "Other Corp" in result.stdout
-        assert "active" in result.stdout
+        assert "no facts" in result.stdout
+        # Entity-scoped: the zero-facts answer renders no fact table at all.
+        # A cross-entity leak (query_facts returning other entities' rows)
+        # would render a "facts for Other Corp" table with Acme's row in it —
+        # the regression this test's name promises to catch.
+        assert "facts for Other Corp" not in result.stdout
 
 
 class TestSearch:

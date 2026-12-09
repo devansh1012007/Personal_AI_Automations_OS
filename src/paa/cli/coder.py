@@ -35,10 +35,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from paa.coder.permissions import PermissionMode
@@ -49,6 +51,35 @@ from paa.core.types import ComplexityModality
 __all__ = ["register_agent"]
 
 console = Console()
+
+
+def _resume_session(session_id: str, transcript_dir: Path) -> Any:
+    """Resume one named transcript, refusing what ``Session.resume`` hides.
+
+    ``Session.resume`` on a missing transcript returns a fresh *empty*
+    session rather than raising: an unknown id would print "resumed session
+    <id>", hand the model zero prior turns (silent context loss) and create
+    a brand-new ``<typo-id>.jsonl`` on the first turn. The ``--continue``
+    branch asks the directory whether anything exists; the explicit
+    ``--resume`` branch must be held to the same standard, and refuses
+    naming the sessions that do exist. (A torn final line is tolerated by
+    the replay itself — skipped, not raised — so a crash residue never
+    blocks a resume here.)
+    """
+    from paa.coder.session import Session
+
+    known = Session.list_sessions(transcript_dir)
+    if session_id not in known:
+        # The id is operator input; escaped so the refusal cannot be crashed
+        # by the bracketed token it is naming.
+        console.print(
+            f"[red]no session {escape(repr(session_id))} under {transcript_dir}[/red] — "
+            "a resume of an unknown id would start an empty session"
+        )
+        if known:
+            console.print(f"[dim]known sessions: {', '.join(known)}[/dim]")
+        raise typer.Exit(1)
+    return Session.resume(session_id, transcript_dir)
 
 
 def register_agent(app: typer.Typer) -> None:
@@ -151,7 +182,7 @@ def register_agent(app: typer.Typer) -> None:
             transcript_dir = settings.home / "sessions"
             session = None
             if resume:
-                session = Session.resume(resume, transcript_dir)
+                session = _resume_session(resume, transcript_dir)
                 console.print(f"[dim]resumed session {session.session_id}[/dim]")
             elif continue_last:
                 # ``Session.resume`` on a missing file returns an *empty*
@@ -165,7 +196,7 @@ def register_agent(app: typer.Typer) -> None:
                         f"no transcripts under {transcript_dir}"
                     )
                     raise typer.Exit(1)
-                session = Session.resume(latest, transcript_dir)
+                session = _resume_session(latest, transcript_dir)
                 console.print(f"[dim]continued session {session.session_id}[/dim]")
 
             # The workspace string is resolved at this boundary (the

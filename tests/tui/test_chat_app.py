@@ -6,15 +6,26 @@ with the offline echo model, and a submitted prompt produces one real turn
 (user block, streamed assistant block, session lineage on the ledger). If
 either of those breaks, every deeper interaction test would fail for the same
 root cause, so one test says so cheaply.
+
+The later sections pin the MEDIUM fixes of the P2 wave: the cold-lake scan
+window (session matches, not channel rows), the screens' Escape binding
+target, and the pre-setup screens' honest empty state.
 """
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import time
+import uuid
 from pathlib import Path
+from typing import Any
+
+from rich.text import Text
+from textual.widgets import Static
 
 from paa.chat.loop import EchoChatModel
-from paa.chat.session import CHAT_EVENT_TYPES
+from paa.chat.session import CHAT_CHANNEL, CHAT_EVENT_TYPES
 from paa.config import ChatSettings
 from paa.core.types import PermissionMode
 from paa.ledger.store import LedgerStore
@@ -23,6 +34,7 @@ from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
 from paa.tui.chat.app import ChatApp
+from paa.tui.chat.screens import ChatScreen, LedgerScreen, MemoryScreen, PolicyScreen
 from paa.tui.chat.wiring import ChatWiring
 
 _TURN_TIMEOUT_SECONDS = 10.0
@@ -81,3 +93,153 @@ async def test_chat_app_mounts_and_processes_one_turn(
         # chat event rows (STARTED at least, PROPOSED/COMPLETED for the turn).
         events = await ledger.read_correlation(session_id)
         assert any(event.event_type in CHAT_EVENT_TYPES for event in events)
+
+
+# ---------------------------------------------------------------------------
+# Cold-lake scan window (MEDIUM cross-A12 / W3-A20): the resume transcript
+# and /context must be bounded by *session* matches like the facade's
+# episodic read — not by a newest-N window over the shared channel, which
+# other sessions' newer turns can empty out.
+# ---------------------------------------------------------------------------
+
+
+def _wiring(
+    ledger: LedgerStore, db: Database, paa_home: Path, tmp_path: Path
+) -> ChatWiring:
+    return ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=EchoChatModel(),
+    )
+
+
+async def _record_turn(
+    signals: SignalRepository, session_id: uuid.UUID, role: str, text: str
+) -> None:
+    await signals.record(
+        CHAT_CHANNEL,
+        {"session_id": str(session_id), "role": role, "text": text},
+    )
+
+
+async def test_transcript_scans_outside_any_row_window(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """This session's turns are found even when other sessions are newer.
+
+    With ``_RESUME_WINDOW`` pinned to 3, the old row-limited scan
+    (``limit=_RESUME_WINDOW * 2``) cut the channel at six rows and lost the
+    oldest turn of this session; the unbounded, match-bounded scan keeps it.
+    """
+    monkeypatch.setattr("paa.tui.chat.app._RESUME_WINDOW", 3)
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    signals = wiring.signals
+    assert signals is not None
+    old_session = uuid.uuid4()
+    noise_session = uuid.uuid4()
+    for index in range(4):
+        # This session's four turns are the OLDEST rows in the channel.
+        await _record_turn(signals, old_session, "user", f"old user {index}")
+    for index in range(6):
+        # Six newer rows from another session: with the row window at 6,
+        # the old scan saw only these and lost this session entirely.
+        await _record_turn(
+            signals, noise_session, "user", f"other session's noise {index}"
+        )
+
+    app = ChatApp(wiring)  # never mounted: the scan needs no screen
+    app._session_id = old_session
+
+    transcript = await app._load_transcript()
+    assert transcript == [("user", "old user 1"), ("user", "old user 2"), ("user", "old user 3")]
+
+    recent = await app._recent_turns(3)
+    assert [row["text"] for row in recent] == ["old user 1", "old user 2", "old user 3"]
+
+
+# ---------------------------------------------------------------------------
+# The screens' Escape binding (MEDIUM W3-A23): the binding targets
+# ``app.back_to_chat``, which resolves only through an ``action_`` method.
+# ---------------------------------------------------------------------------
+
+
+async def test_escape_on_a_utility_screen_pops_back_to_the_chat(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.action_show_memory()
+        await pilot.pause()
+        assert isinstance(app.screen, MemoryScreen)
+        # The binding's own action — a dead target logged "has no target"
+        # before the action method existed.
+        assert hasattr(type(app), "action_back_to_chat")
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ChatScreen)
+
+
+# ---------------------------------------------------------------------------
+# Pre-setup screens (MEDIUM W3-A23): Ledger / Policy are reachable while the
+# mount worker is still creating the session; a session read then raised
+# PaaError out of the screen and exited the app.
+# ---------------------------------------------------------------------------
+
+
+class _GatedService:
+    """A service proxy whose create_session blocks until released."""
+
+    def __init__(self, inner: Any, gate: asyncio.Event) -> None:
+        self._inner = inner
+        self._gate = gate
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def create_session(self) -> uuid.UUID:
+        await self._gate.wait()
+        return await self._inner.create_session()
+
+
+def _static_text(widget: Static) -> str:
+    content = widget.content
+    return content.plain if isinstance(content, Text) else str(content)
+
+
+async def test_utility_screens_render_honestly_before_setup_finishes(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    gate = asyncio.Event()
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    gated = dataclasses.replace(wiring, service=_GatedService(wiring.service, gate))
+    app = ChatApp(gated)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.session_id_or_none is None  # setup is parked mid-flight
+
+        app.action_show_ledger()
+        await pilot.pause()
+        assert isinstance(app.screen, LedgerScreen)
+        assert "no session yet" in _static_text(app.screen.query_one("#chain-badge", Static))
+
+        app.action_show_policy()
+        await pilot.pause()
+        assert isinstance(app.screen, PolicyScreen)
+        assert "no session yet" in _static_text(
+            app.screen.query_one("#policy-grants", Static)
+        )
+
+        gate.set()
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app.session_id_or_none is not None:
+                break
+        assert app.session_id_or_none is not None

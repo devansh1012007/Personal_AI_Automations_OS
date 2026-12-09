@@ -34,7 +34,6 @@ from paa.config import ChatSettings
 from paa.core.errors import PaaError
 from paa.core.types import PermissionMode
 from paa.ledger.store import LedgerStore
-from paa.memory.contradiction import ContradictionDetector
 from paa.memory.creator import MemoryCreator
 from paa.memory.facts import FactRepository
 from paa.storage.relational.base import RelationalBackend
@@ -46,6 +45,7 @@ from paa.tui.chat.resilience import (
 )
 
 if TYPE_CHECKING:
+    from paa.chat.extensions import ChatExtensionSurface
     from paa.memory.facts import Fact
     from paa.runtime import Runtime
     from paa.sandbox.base import Sandbox
@@ -79,6 +79,9 @@ class ChatWiring:
     #: (C8.5). ``None`` degrades exactly as a runtime without a sandbox
     #: does — nothing here builds one behind the wiring's back.
     sandbox: Sandbox | None = None
+    #: The extension surface the service's turns dispatch through (C8.4).
+    #: ``None`` is the no-catalogue degrade — see :func:`_extension_surface`.
+    extensions: ChatExtensionSurface | None = None
 
     @classmethod
     def from_runtime(
@@ -104,6 +107,7 @@ class ChatWiring:
         resilient = ResilientChatModel(
             build_chat_model(resolved), attempts=attempts, backoff=backoff
         )
+        extensions = _extension_surface(runtime)
         service = ChatService(
             ledger=runtime.ledger,
             db=runtime.db,
@@ -113,6 +117,7 @@ class ChatWiring:
             context_settings=runtime.settings.context,
             model=resilient,
             signals=signals,
+            extensions=extensions,
         )
         return cls(
             service=service,
@@ -125,6 +130,7 @@ class ChatWiring:
             permission_mode=runtime.settings.policy.mode,
             resilient=resilient,
             sandbox=runtime.sandbox,
+            extensions=extensions,
         )
 
     @classmethod
@@ -142,6 +148,7 @@ class ChatWiring:
         attempts: int = DEFAULT_ATTEMPTS,
         backoff: tuple[float, ...] = DEFAULT_BACKOFF,
         sandbox: Sandbox | None = None,
+        extensions: ChatExtensionSurface | None = None,
     ) -> ChatWiring:
         """Wire from explicit pieces (tests, or a hand-assembled host)."""
         inner = model if model is not None else build_chat_model(settings)
@@ -154,6 +161,7 @@ class ChatWiring:
             permission_mode=permission_mode,
             model=resilient,
             signals=signals,
+            extensions=extensions,
         )
         return cls(
             service=service,
@@ -166,6 +174,7 @@ class ChatWiring:
             permission_mode=permission_mode,
             resilient=resilient,
             sandbox=sandbox,
+            extensions=extensions,
         )
 
     def with_model(self, name: str) -> ChatWiring:
@@ -184,6 +193,7 @@ class ChatWiring:
             permission_mode=self.permission_mode,
             model=resilient,
             signals=self.signals,
+            extensions=self.extensions,
         )
         return ChatWiring(
             service=service,
@@ -196,6 +206,7 @@ class ChatWiring:
             permission_mode=self.permission_mode,
             resilient=resilient,
             sandbox=self.sandbox,
+            extensions=self.extensions,
         )
 
     # -- read-only substrate views --------------------------------------------
@@ -224,7 +235,13 @@ class ChatWiring:
             )
             or 0
         )
-        open_conflicts = len(await ContradictionDetector(self.db).open_conflicts())
+        open_conflicts = int(
+            await self.db.fetch_value(
+                "SELECT COUNT(*) FROM hot_serving_unresolved_buffer "
+                "WHERE resolved_at IS NULL"
+            )
+            or 0
+        )
         tier_text = " ".join(f"{tier}:{count}" for tier, count in sorted(tiers.items()))
         kpis = (
             f"facts {total} · hot {hot} / cold {cold} (tiers: {tier_text or '—'}) · "
@@ -260,4 +277,36 @@ def _build_signals(runtime: Runtime) -> SignalRepository | None:
         return SignalRepository(runtime.db, get_blob_store(runtime.settings.storage))
     except Exception as exc:
         log.warning("chat_tui.signal_repo_unavailable", error=str(exc))
+        return None
+
+
+def _extension_surface(runtime: Runtime) -> ChatExtensionSurface | None:
+    """The extension surface the chat surfaces carry (C8.4), degrade-never-raise.
+
+    The same surface ``paa acp`` serves over the same live runtime — the
+    installed skills and MCP-tool rows, policy-filtered, dispatchable
+    through the ``@use-skill`` convention — so a capability installed or
+    activated through this app's own Loop Console is dispatchable in the
+    chat that installed it, not only on the ACP door. The one operator
+    decision this front cannot make itself is settled conservatively:
+    ``allow_unverified=False`` — the chat front is a *consumer* of
+    installed capabilities, not an installer (the console's install flow
+    carries its own opt-in per action). A substrate without the extension
+    stack degrades to ``None``: the turn stays exactly what it always was.
+    """
+    try:
+        from paa.chat.extensions import ChatExtensionSurface
+        from paa.validation.ast_scanner import AstSecurityScanner
+
+        return ChatExtensionSurface(
+            ledger=runtime.ledger,
+            db=runtime.db,
+            home=runtime.settings.home,
+            sandbox=runtime.sandbox,
+            scanner=AstSecurityScanner(),
+            permission_mode=runtime.settings.policy.mode,
+            allow_unverified=False,
+        )
+    except Exception as exc:
+        log.warning("chat_tui.extension_surface_unavailable", error=str(exc))
         return None

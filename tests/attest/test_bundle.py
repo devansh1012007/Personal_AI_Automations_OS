@@ -411,6 +411,179 @@ class TestRefusals:
             _build(git_ws, tmp_path / "bundle", key, test_bundles=[path])
 
 
+class TestSecretDoors:
+    def test_diff_prefixed_secret_assignments_are_matched(self) -> None:
+        """The secret-assignment pattern sees unified-diff prefixes: a
+        ``+``/``-`` line is where a secret most often enters a bundle."""
+        from paa.attest.bundle import _secret_findings
+
+        assert "secret assignment" in _secret_findings(" MY_PASSWORD=hunter2\n")
+        assert "secret assignment" in _secret_findings("+MY_PASSWORD=hunter2\n")
+        assert "secret assignment" in _secret_findings("-MY_PASSWORD=hunter2\n")
+        assert "secret assignment" in _secret_findings("+export API_KEY=abcd1234\n")
+        assert "secret assignment" not in _secret_findings("+feature work\n")
+
+    def test_a_secret_added_in_the_diff_is_refused(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        # The change must be *tracked* for ``git diff HEAD`` to carry it:
+        # an untracked file never shows in a diff, so the fixture commits
+        # the feature file first, then adds the secret line to it — the
+        # added line arrives at the scan as ``+MY_PASSWORD=hunter2``.
+        _git(git_ws, "add", "-A")
+        _git(git_ws, "commit", "-qm", "the feature")
+        (git_ws / "feature.txt").write_text(
+            "the change\nMY_PASSWORD=hunter2\n", encoding="utf-8"
+        )
+        with pytest.raises(PaaError, match="secret assignment"):
+            _build(git_ws, tmp_path / "bundle", key)
+
+    def test_a_secret_in_extra_evidence_bytes_is_refused(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        blob = tmp_path / "env-dump.txt"
+        blob.write_text("MY_PASSWORD=hunter2\n", encoding="utf-8")
+        with pytest.raises(PaaError, match="secret assignment"):
+            build_bundle(
+                out_dir=tmp_path / "bundle",
+                workspace=git_ws,
+                goal="ship the feature",
+                extra_evidence=[
+                    ("record", blob, {"kind": "paa-record/1", "run_id": "run-1"})
+                ],
+                key=load_or_generate_key(key),
+            )
+
+    def test_a_secret_in_an_observed_command_row_is_refused(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        """A command a flight record witnessed is argv like any other:
+        the same door the asserted commands walk through."""
+        import hashlib
+
+        blob = tmp_path / "flight.jsonl"
+        blob.write_text(json.dumps({"schema": "paa-record/1"}) + "\n", encoding="utf-8")
+        digest = hashlib.sha256(blob.read_bytes()).hexdigest()
+        with pytest.raises(PaaError, match="secret assignment"):
+            build_bundle(
+                out_dir=tmp_path / "bundle",
+                workspace=git_ws,
+                goal="ship the feature",
+                extra_evidence=[
+                    ("record", blob, {"kind": "paa-record/1", "run_id": "run-1"})
+                ],
+                observed_command_rows=[
+                    {
+                        "command": ["export", "MY_PASSWORD=hunter2"],
+                        "evidence_sha256": digest,
+                        "exit_code": 0,
+                    }
+                ],
+                key=load_or_generate_key(key),
+            )
+
+
+class TestTheRecorderDoor:
+    def test_extra_evidence_without_a_run_id_is_refused(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        blob = tmp_path / "flight.jsonl"
+        blob.write_text(json.dumps({"schema": "paa-record/1"}) + "\n", encoding="utf-8")
+        with pytest.raises(PaaError, match="run_id"):
+            build_bundle(
+                out_dir=tmp_path / "bundle",
+                workspace=git_ws,
+                goal="ship the feature",
+                extra_evidence=[("record", blob, {"kind": "paa-record/1"})],
+                key=load_or_generate_key(key),
+            )
+
+    def test_extra_evidence_with_a_run_id_builds_a_self_verifying_bundle(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        """The producer's deliverable is a bundle its own verifier accepts:
+        the flight-record row carries its run id, so the verifier's
+        exact-set check registers the blob and the bundle verifies."""
+        blob = tmp_path / "flight.jsonl"
+        blob.write_text(json.dumps({"schema": "paa-record/1"}) + "\n", encoding="utf-8")
+        build_bundle(
+            out_dir=tmp_path / "bundle",
+            workspace=git_ws,
+            goal="ship the feature",
+            extra_evidence=[
+                ("record", blob, {"kind": "paa-record/1", "run_id": "run-1"})
+            ],
+            key=load_or_generate_key(key),
+        )
+        evidence = _read_evidence_rows(tmp_path / "bundle")
+        assert evidence and evidence[0]["run_id"] == "run-1"
+        assert evidence[0]["index_role"] == "evidence:record:run-1"
+        result = verify_bundle(tmp_path / "bundle")
+        assert result.ok, [c.detail for c in result.checks]
+
+    def test_an_observe_bundle_with_an_empty_run_id_is_refused(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        bundle = ObserveBundle(
+            run_id="",
+            command=("pytest", "-q"),
+            workspace=str(git_ws),
+        )
+        bundle.finalise()
+        path = tmp_path / "anonymous" / "bundle.json"
+        bundle.write(path)
+        with pytest.raises(PaaError, match="empty run_id"):
+            _build(git_ws, tmp_path / "bundle", key, test_bundles=[path])
+
+
+class TestRebuildGuard:
+    def test_a_rebuild_over_a_final_bundle_is_refused(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        out = tmp_path / "bundle"
+        _build(git_ws, out, key)
+        with pytest.raises(PaaError, match="already holds a final"):
+            _build(git_ws, out, key)
+        # The signed artifact survived the refused rebuild untouched.
+        manifest = read_manifest(out / "manifest.json")
+        assert manifest["phase"] == "final"
+        assert verify_bundle(out).ok, [c.detail for c in verify_bundle(out).checks]
+
+    def test_a_rebuild_over_a_started_skeleton_is_allowed(
+        self,
+        git_ws: Path,
+        tmp_path: Path,
+        key: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The crash marker is a retry path, not a wall: a build that died
+        leaves ``started``, and rebuilding over it is the recovery."""
+        from paa.attest import bundle as attest_bundle
+
+        def _explode(workspace: Path, since: str | None) -> dict[str, object]:
+            raise RuntimeError("the producer died")
+
+        out = tmp_path / "bundle"
+        monkeypatch.setattr(attest_bundle, "_git_facts", _explode)
+        with pytest.raises(RuntimeError):
+            _build(git_ws, out, key)
+        assert read_manifest(out / "manifest.json")["phase"] == "started"
+        monkeypatch.undo()
+        _build(git_ws, out, key)
+        assert read_manifest(out / "manifest.json")["phase"] == "final"
+
+
+def _read_evidence_rows(out: Path) -> list[dict[str, object]]:
+    """The evidence section's rows, read back through the signed section."""
+    manifest = read_manifest(out / "manifest.json")
+    digest = next(
+        str(s["sha256"]) for s in manifest["sections"] if s["name"] == "evidence"
+    )
+    section = read_section(out, digest)
+    assert section is not None
+    return list(section["bundles"])
+
+
 class TestTheKeyFile:
     def test_generated_once_then_reused(
         self, tmp_path: Path, key: Path

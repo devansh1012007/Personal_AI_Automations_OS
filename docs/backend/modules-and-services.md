@@ -61,8 +61,8 @@ head/open_correlations/events_since/count/verify_chain/verify_all_chains/
 save_snapshot/load_snapshot`; `CorrelationHead`.
 
 **Failure behavior:** Duplicate idempotency key returns the *existing* event
-rather than raising (`ledger/store.py:144`). Concurrent-writer race re-reads and
-returns whatever landed (`ledger/store.py:174`).
+rather than raising (`ledger/store.py:173`). Concurrent-writer race re-reads and
+returns whatever landed (`ledger/store.py:203`).
 
 ### `replay.py` — deterministic projection
 **Responsibility:** Folds events into a `TaskProjection`. Pure and total: never
@@ -470,7 +470,7 @@ passed>0).
 
 | Failure type | Where handled | Behavior |
 |---|---|---|
-| Duplicate ledger event | `ledger/store.py:144` | Return existing event (idempotent) |
+| Duplicate ledger event | `ledger/store.py:173` | Return existing event (idempotent) |
 | Model unavailability | `router.py:335` | Escalate if permitted; else `ModelUnavailableError` |
 | Structured output invalid | `src/paa/models/router.py:364` | Escalate trigger; `StructuredOutputError` after retries |
 | Policy violation | `policy.py:153` | `STATUS_BLOCKED` verdict → `POLICY_BLOCKED`/`SECURITY_VIOLATION` event |

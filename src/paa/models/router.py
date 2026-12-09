@@ -276,7 +276,13 @@ class EscalatingModelRouter:
         return self._permission_mode
 
     def token_usage(self) -> dict[str, dict[str, int]]:
-        """Per-provider counters as plain dicts, for the metrics registry."""
+        """Per-provider counters as plain dicts, for the metrics registry.
+
+        Keys are ``"<slot>:<provider name>"`` — ``"local:echo"``,
+        ``"frontier:anthropic"`` — because the same provider name can sit in
+        both slots, and a merged bucket would answer "how much did this cost?"
+        with a sum over two tiers.
+        """
         return {name: asdict(usage) for name, usage in sorted(self._usage.items())}
 
     def reset_usage(self) -> None:
@@ -350,10 +356,17 @@ class EscalatingModelRouter:
         about what happens when nobody passes one.
         """
         mode = self._permission_mode if permission_mode is None else permission_mode
-        report = {self._local.name: await self._local.healthcheck()}
+        # The report is keyed by SLOT plus provider name, not by name alone.
+        # The local registry row and a supported frontier configuration can
+        # both be named ``openai_compatible``, and a report keyed by the name
+        # alone collapsed to a single entry whose value was whichever tier was
+        # probed last — the local health answer read from the frontier's
+        # probe. The slot is the tier the answer is about; the name is what
+        # answers it.
+        report = {f"local:{self._local.name}": await self._local.healthcheck()}
         permitted = self.evaluate(ComplexityModality.MAX, mode).allowed
         if self._frontier is not None and permitted:
-            report[self._frontier.name] = await self._frontier.healthcheck()
+            report[f"frontier:{self._frontier.name}"] = await self._frontier.healthcheck()
         return report
 
     def describe(self) -> dict[str, Any]:
@@ -434,7 +447,7 @@ class EscalatingModelRouter:
         request: CompletionRequest,
         *,
         modality: ComplexityModality = ComplexityModality.STANDARD,
-        permission_mode: PermissionMode = PermissionMode.ASK,
+        permission_mode: PermissionMode | None = None,
         correlation_id: CorrelationId | uuid.UUID | None = None,
         reason: str | None = None,
         force_escalate: bool = False,
@@ -442,6 +455,15 @@ class EscalatingModelRouter:
     ) -> CompletionResponse:
         """Complete ``request``, escalating if policy and outcome allow it.
 
+        :param permission_mode: the mode this call is evaluated under. When
+            omitted it is the mode the router was **constructed** with — the
+            same rule :meth:`healthcheck` states: the deployment's own mode
+            when the whole ``Settings`` was handed over, and the most
+            restrictive one (``LOCKDOWN``) when the router does not know it,
+            because an entry point whose whole job is to decide whether work
+            leaves the machine must not guess a permissive default. A caller
+            that knows the mode passes it; a caller that omits it gets the
+            fail-closed answer, not ``ASK``.
         :param force_escalate: skip the local attempt entirely. Still subject to
             rules 1 and 2 — a caller cannot opt out of ``LOCKDOWN``, and a
             ``SIMPLE`` task cannot buy its way to a frontier model. The local
@@ -455,7 +477,7 @@ class EscalatingModelRouter:
             request,
             schema=None,
             modality=modality,
-            permission_mode=permission_mode,
+            permission_mode=self._mode_or_constructed(permission_mode),
             correlation_id=correlation_id,
             reason=reason,
             force_escalate=force_escalate,
@@ -470,7 +492,7 @@ class EscalatingModelRouter:
         schema: dict[str, Any],
         *,
         modality: ComplexityModality = ComplexityModality.STANDARD,
-        permission_mode: PermissionMode = PermissionMode.ASK,
+        permission_mode: PermissionMode | None = None,
         correlation_id: CorrelationId | uuid.UUID | None = None,
         reason: str | None = None,
         force_escalate: bool = False,
@@ -484,12 +506,17 @@ class EscalatingModelRouter:
         missing from small models, so "the local model cannot express this
         answer in the required shape" is the clearest possible signal that the
         task has outgrown its tier.
+
+        The ``permission_mode`` default is the constructed mode, exactly as in
+        :meth:`complete` — a structured request is the request most likely to
+        escalate (that is the method's whole design), so it is the last place
+        a permissive default could hide.
         """
         result = await self._route(
             request,
             schema=schema,
             modality=modality,
-            permission_mode=permission_mode,
+            permission_mode=self._mode_or_constructed(permission_mode),
             correlation_id=correlation_id,
             reason=reason,
             force_escalate=force_escalate,
@@ -497,6 +524,16 @@ class EscalatingModelRouter:
         )
         assert isinstance(result, dict)
         return result
+
+    def _mode_or_constructed(self, permission_mode: PermissionMode | None) -> PermissionMode:
+        """The mode a call acts on: the caller's, or the one the router was built with.
+
+        ``healthcheck`` answers "omitted → the mode the router was constructed
+        with"; the two entry points that actually escalate answer the same
+        question the same way, so the constructor's fail-closed choice governs
+        every method that can reach the frontier.
+        """
+        return self._permission_mode if permission_mode is None else permission_mode
 
     # -- routing ------------------------------------------------------------
 
@@ -522,7 +559,7 @@ class EscalatingModelRouter:
 
         if not force_escalate:
             try:
-                return await self._invoke(self._local, request, schema)
+                return await self._invoke(self._local, request, schema, slot="local")
             except StructuredOutputError as exc:
                 trigger, local_error = "local_structured_output_invalid", exc
             except ModelUnavailableError as exc:
@@ -543,7 +580,7 @@ class EscalatingModelRouter:
             session_id=session_id,
             local_error=local_error,
         )
-        return await self._invoke(self._frontier, request, schema, escalated=True)
+        return await self._invoke(self._frontier, request, schema, slot="frontier", escalated=True)
 
     async def _local_only(
         self,
@@ -605,7 +642,7 @@ class EscalatingModelRouter:
         """
         failure: ModelUnavailableError | StructuredOutputError | None = None
         try:
-            return await self._invoke(self._local, request, schema)
+            return await self._invoke(self._local, request, schema, slot="local")
         except (ModelUnavailableError, StructuredOutputError) as exc:
             failure = exc
         # The ``try`` above returns; the only way to reach this line is the
@@ -724,6 +761,7 @@ class EscalatingModelRouter:
         request: CompletionRequest,
         schema: dict[str, Any] | None,
         *,
+        slot: str,
         escalated: bool = False,
     ) -> CompletionResponse | dict[str, Any]:
         """Call a provider under the concurrency cap, accounting for tokens.
@@ -731,8 +769,16 @@ class EscalatingModelRouter:
         The semaphore wraps the *call*, not the routing decision: a request
         waiting on the cap holds no model memory, and blocking the policy
         evaluation behind it would serialise work that never touches a model.
+
+        Counters are keyed by **slot plus provider name**, not by name alone:
+        the local registry row and a supported frontier configuration can both
+        be named ``openai_compatible``, and one bucket would merge the local
+        and the frontier traffic — the ``calls``/``failures``/token counts
+        would sum two tiers into one answer, and ``escalations_into`` (the
+        number that says how often work left the machine) would count local
+        calls as crossings. Two tiers, two answers.
         """
-        usage = self._usage.setdefault(provider.name, ProviderUsage())
+        usage = self._usage.setdefault(f"{slot}:{provider.name}", ProviderUsage())
         if escalated:
             usage.escalations_into += 1
 

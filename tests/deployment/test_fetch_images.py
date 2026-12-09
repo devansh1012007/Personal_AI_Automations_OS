@@ -1766,6 +1766,64 @@ def test_an_empty_profile_list_does_not_gate_a_service(tmp_path: Path) -> None:
     )
 
 
+def test_a_bare_profiles_block_is_refused_even_when_a_second_file_follows(
+    tmp_path: Path,
+) -> None:
+    """Same input, same verdict — whether the file is alone or first of two.
+
+    The empty-block refusals lived in the line rule and in END, so a bare
+    ``profiles:`` block closed by the *file boundary* reached neither: alone,
+    the file was refused with exit 1; with a second ``--compose`` file after
+    it, the open service was flushed into the merged map and the state was
+    reset before either check could look at it — exit 0, no output, and the
+    service silently gone from the plan (or its image fetched for a stack
+    Compose itself refuses to run). One input with two verdicts depending on
+    what else was merged is a refusal with a hole in it.
+
+    The refusal also names the file the open service belongs to. At the
+    boundary the reader has already turned to the next file, so a message
+    built from the *current* file would point the operator at the one file
+    that is not broken.
+    """
+    broken = tmp_path / "broken.yml"
+    broken.write_text(
+        "services:\n"
+        "  gpu:\n"
+        "    image: alpine:3@sha256:" + _DIGEST + "\n"
+        "    profiles:\n",
+        encoding="utf-8",
+    )
+    good = tmp_path / "good.yml"
+    good.write_text(
+        "services:\n"
+        "  x:\n"
+        "    image: alpine:3@sha256:" + _DIGEST + "\n",
+        encoding="utf-8",
+    )
+
+    alone = _run(["--list", "--compose", str(broken)], path=_tool_path(tmp_path))
+    assert alone.returncode == 1, (alone.returncode, alone.stdout, alone.stderr)
+    assert "declares a profiles: with no list" in alone.stderr
+
+    merged = _run(
+        ["--list", "--compose", str(broken), "--compose", str(good)],
+        path=_tool_path(tmp_path),
+    )
+    assert merged.returncode == 1, (
+        merged.returncode,
+        merged.stdout,
+        merged.stderr,
+        "the file the reader refuses alone must not pass because a second "
+        "file followed it",
+    )
+    assert merged.stdout == "", "nothing may be planned out of a refused file"
+    assert "declares a profiles: with no list" in merged.stderr
+    assert broken.name in merged.stderr, (
+        "the refusal names the file the broken service belongs to, not the "
+        "file that merely followed it"
+    )
+
+
 def test_the_usage_errors_exit_two(tmp_path: Path) -> None:
     """A usage error is exit 2, and a refusal is exit 1.
 

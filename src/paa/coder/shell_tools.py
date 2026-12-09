@@ -103,8 +103,10 @@ MAX_TIMEOUT_SECONDS: float = 600.0
 
 #: Combined stdout+stderr cap (N1.3). The backend drains each stream while
 #: storing at most ``max_capture_bytes``; this tool then enforces the
-#: combined bound so no backend combination can return more than this many
-#: characters in the transcript payload.
+#: combined bound on the UTF-8 *encoded* payload so no backend combination
+#: can return more than this many bytes in the transcript payload — the
+#: measure the payload itself carries, not a character count a multi-byte
+#: stream can exceed (see ``_truncate_combined``).
 OUTPUT_CAP_BYTES: int = 64 * 1024
 
 #: Whether a shell script is prevented from reaching the workspace's
@@ -176,19 +178,29 @@ def _emit(payload: dict[str, Any]) -> str:
 def _truncate_combined(
     stdout: str, stderr: str, backend_truncated: bool
 ) -> tuple[str, str, bool]:
-    """Enforce the combined 64 KB cap, preserving stdout priority.
+    """Enforce the combined 64 KB cap on the UTF-8 encoded payload, stdout first.
 
     Returns the (possibly shortened) streams and whether anything was cut,
-    including cuts the backend already reported. Length is measured in
-    characters; for the ASCII output a shell produces this coincides with
-    bytes, and for UTF-8 text it stays within the byte cap's character
-    count, so the bound holds a fortiori for the payload that carries it.
+    including cuts the backend already reported. The cap is named
+    ``OUTPUT_CAP_BYTES`` and the payload's size is its UTF-8 byte length,
+    so the bound is measured on ``encode("utf-8")`` bytes: characters can
+    be multi-byte (the backend decodes with ``errors="replace"``), and a
+    character-space check would let a multi-byte payload double the byte
+    bound with no truncation mark at all. Slicing happens on the encoded
+    bytes and each cut stream is decoded back with ``errors="replace"``,
+    so a slice landing mid-character degrades to a replacement character
+    instead of raising.
     """
-    if len(stdout) + len(stderr) <= OUTPUT_CAP_BYTES:
+    stdout_bytes = stdout.encode("utf-8", "replace")
+    stderr_bytes = stderr.encode("utf-8", "replace")
+    if len(stdout_bytes) + len(stderr_bytes) <= OUTPUT_CAP_BYTES:
         return stdout, stderr, backend_truncated
-    kept_stdout = stdout[:OUTPUT_CAP_BYTES]
-    room = OUTPUT_CAP_BYTES - len(kept_stdout)
-    kept_stderr = stderr[:room] if room > 0 else ""
+    kept_stdout_bytes = stdout_bytes[:OUTPUT_CAP_BYTES]
+    room = OUTPUT_CAP_BYTES - len(kept_stdout_bytes)
+    kept_stdout = kept_stdout_bytes.decode("utf-8", "replace")
+    kept_stderr = (
+        stderr_bytes[:room].decode("utf-8", "replace") if room > 0 else ""
+    )
     return kept_stdout, kept_stderr, True
 
 

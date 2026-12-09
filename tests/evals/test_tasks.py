@@ -169,6 +169,32 @@ class TestTheRefusalTable:
             load_task(task_dir)
 
 
+class TestTheLayout:
+    def test_layout_is_byte_faithful(self, tmp_path: Path) -> None:
+        """On-disk bytes equal the manifest text's UTF-8 encoding, exactly:
+        a text-mode handle would translate ``\\n`` to ``\\r\\n`` on Windows
+        and the exact-intent check — a byte-exact comparison — would
+        false-breach every perfect solve on a supported platform."""
+        task = load_task(_write_task(tmp_path))
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        task.layout(ws)
+        for rel, content in {**task.files, **task.tests}.items():
+            assert (ws / rel).read_bytes() == content.encode("utf-8")
+
+    def test_a_fixture_and_suite_path_collision_is_refused(self, tmp_path: Path) -> None:
+        """A fixture authored under ``workspace/tests/`` collides with the
+        suite's ``tests/`` prefix; the loader refuses instead of letting
+        layout write the suite's bytes over the fixture's silently."""
+        task_dir = _write_task(tmp_path)
+        (task_dir / "workspace" / "tests").mkdir()
+        (task_dir / "workspace" / "tests" / "test_subject.py").write_text(
+            "fixture bytes the suite would clobber\n", encoding="utf-8"
+        )
+        with pytest.raises(EvalError, match="fixture and suite both claim"):
+            load_task(task_dir)
+
+
 class TestTheDiscoveryWalk:
     def test_the_override_door_wins_when_set(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

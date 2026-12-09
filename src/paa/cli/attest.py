@@ -161,10 +161,27 @@ def attest_build(
     from paa.core.errors import PaaError
 
     home = get_settings().home
-    key = load_or_generate_key(
-        key_path or (home / "attest" / "attest-key.json"),
-        allow_insecure=insecure_fallback_signing,
-    )
+    try:
+        # Key loading refuses operator-facing mistakes of its own — an
+        # unreadable or corrupt key file, missing fields, a group/world-
+        # accessible file, a dev-fallback key without the flag, a host with
+        # no Ed25519 backend. Those refusals are exactly what the handler
+        # below exists to print, so the load sits inside the same boundary
+        # instead of escaping as a traceback.
+        key = load_or_generate_key(
+            key_path or (home / "attest" / "attest-key.json"),
+            allow_insecure=insecure_fallback_signing,
+        )
+    except PaaError as exc:
+        # The refusal can quote an operator token or a path; print it
+        # literally, never as Rich markup.
+        console.print(
+            f"attest refused: {exc.message}",
+            style="red",
+            markup=False,
+            highlight=False,
+        )
+        raise typer.Exit(2) from exc
 
     from datetime import UTC, datetime
 
@@ -265,7 +282,13 @@ def attest_pr(
     try:
         result = verify_bundle(bundle_dir)
     except (
-        PaaError, OSError, ValueError, UnicodeError, TypeError, RecursionError
+        PaaError,
+        AttributeError,
+        OSError,
+        ValueError,
+        UnicodeError,
+        TypeError,
+        RecursionError,
     ) as exc:
         _refuse(f"pr refused: hostile bundle input ({type(exc).__name__})")
     if not result.ok:
@@ -280,8 +303,19 @@ def attest_pr(
         # again so a local writer cannot swap them between the two reads.
         after = verify_bundle(bundle_dir)
     except (
-        PaaError, OSError, ValueError, UnicodeError, TypeError, RecursionError
+        PaaError,
+        AttributeError,
+        OSError,
+        ValueError,
+        UnicodeError,
+        TypeError,
+        RecursionError,
     ) as exc:
+        # AttributeError included: the renderer's read_manifest only checks
+        # the schema tag, so a manifest swapped between the two reads into a
+        # JSON array/scalar (or one whose sections/signature entries are not
+        # objects) fails with ``.get`` on the wrong shape — the exact tamper
+        # this re-verification exists to survive must refuse, not traceback.
         _refuse(f"pr refused: {exc}")
     if not after.ok:
         failed = ", ".join(
@@ -315,7 +349,14 @@ def verify(
 
     try:
         result = verify_bundle(bundle_dir, trust_key=trust, workspace=workspace)
-    except (OSError, ValueError, UnicodeError, TypeError, RecursionError) as exc:
+    except (
+        AttributeError,
+        OSError,
+        ValueError,
+        UnicodeError,
+        TypeError,
+        RecursionError,
+    ) as exc:
         # The verifier is written to be total on hostile input; this is a
         # last line of defence so a malformed artifact still gets a verdict
         # line instead of a traceback on a reviewer's console.

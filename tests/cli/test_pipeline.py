@@ -152,6 +152,37 @@ class TestRun:
         assert result.exit_code == 1
         assert "above the declared maximum" in result.stdout
 
+    def test_the_observe_registry_door_refuses_an_unparseable_goal(self) -> None:
+        """A goal shlex cannot split is the observe door's refusal, not a crash.
+
+        The registry door shares the driver ``paa observe`` runs, and its
+        docstrings promise the doors behave identically — including the
+        refusal mapping. An unparseable goal used to surface as a raw
+        traceback on this door while the sibling refused cleanly.
+        """
+        run = runner.invoke(
+            app, ["pipeline", "run", "builtin.observe", "--goal", "foo '"]
+        )
+        assert run.exit_code == 2
+        assert "observe refused" in run.stdout
+
+    def test_the_observe_registry_door_maps_the_driver_paaerror(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The shared driver's documented ``PaaError`` refuses with exit 2."""
+        from paa.core.errors import PaaError
+
+        async def refuse(*args: object, **kwargs: object) -> object:
+            raise PaaError("the goal is not a runnable command")
+
+        monkeypatch.setattr("paa.cli.observe.run_observe_pipeline", refuse)
+        run = runner.invoke(
+            app, ["pipeline", "run", "builtin.observe", "--goal", "pytest -q"]
+        )
+        assert run.exit_code == 2
+        assert "observe refused" in run.stdout
+        assert "not a runnable command" in run.stdout
+
     def test_chat_runs_offline_and_is_traced(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -178,6 +209,27 @@ class TestRun:
         assert result.exit_code == 1
         assert "no lineage" in result.stdout
 
+    def test_a_reply_with_bracket_tokens_prints_literally(self) -> None:
+        """The reply is untrusted model output, never console markup.
+
+        The echo reply carries the goal verbatim, so a goal carrying a
+        bracket token is exactly what a model reply carrying one looks like.
+        Printed through rich's markup the CLI used to crash with a
+        ``MarkupError`` AFTER the turn was journalled as completed — the
+        ledger said the run completed while the process died.
+        """
+        run = runner.invoke(
+            app,
+            [
+                "pipeline", "run", "builtin.chat",
+                "--goal", "use [bold] and [/bold] carefully",
+            ],
+        )
+        assert run.exit_code == 0
+        # Both tokens reached the operator literally.
+        assert "[bold]" in run.stdout
+        assert "[/bold]" in run.stdout
+
     def test_coder_tool_loop_runs_offline(self) -> None:
         result = runner.invoke(
             app,
@@ -191,6 +243,97 @@ class TestRun:
         assert result.exit_code == 0
         assert "correlation:" in result.stdout
         assert "session:" in result.stdout
+
+    def test_a_bracket_bearing_coder_summary_prints_literally(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The tool loop's summary IS the model's final text — never markup."""
+        from paa.pipelines.base import PipelineResult, PipelineStatus
+
+        async def hostile_summary(
+            self: object, task: object, facade: object
+        ) -> PipelineResult:
+            return PipelineResult(
+                status=PipelineStatus.COMPLETED,
+                summary="use [bold] and [/bold] carefully",
+                metrics={"steps": 1},
+            )
+
+        monkeypatch.setattr(
+            "paa.coder.pipeline.CoderToolLoopPipeline.run", hostile_summary
+        )
+        result = runner.invoke(
+            app,
+            [
+                "pipeline", "run", "coder.tool-loop",
+                "--goal", "x", "--mode", "bypass",
+            ],
+        )
+        assert result.exit_code == 0
+        assert "[/bold]" in result.stdout
+
+    def test_a_failed_coder_run_journals_run_failed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A model/provider failure closes the run row it opened.
+
+        The coder one-shot used to leave a dangling ``PIPELINE_RUN_STARTED``
+        with no terminal row and dump a traceback; the chat door's pattern —
+        journal ``run_failed``, print the refusal, exit 1 — is the contract
+        here too.
+        """
+
+        async def explode(
+            self: object, task: object, facade: object
+        ) -> object:
+            raise RuntimeError("provider socket died")
+
+        monkeypatch.setattr("paa.coder.pipeline.CoderToolLoopPipeline.run", explode)
+        run = runner.invoke(
+            app,
+            [
+                "pipeline", "run", "coder.tool-loop",
+                "--goal", "x", "--mode", "bypass",
+            ],
+        )
+        assert run.exit_code == 1
+        assert "run failed" in run.stdout
+        assert "provider socket died" in run.stdout
+        # A failed run prints no correlation line — find the lineage the way
+        # the trace would: the run-started row names the pipeline.
+        from datetime import UTC, datetime
+
+        from paa.core.types import EventType
+
+        async def kinds() -> list[str]:
+            from paa.config import get_settings
+            from paa.ledger.store import LedgerStore
+            from paa.storage.relational.database import Database
+
+            db = Database(get_settings().storage.sqlite_path)
+            await db.connect()
+            try:
+                store = LedgerStore(db)
+                started = await store.events_since(
+                    datetime(1970, 1, 1, tzinfo=UTC),
+                    event_types=[EventType.PIPELINE_RUN_STARTED],
+                    limit=50,
+                )
+                mine = [
+                    e
+                    for e in started
+                    if e.payload.get("pipeline") == "coder.tool-loop"
+                ]
+                assert mine, "no coder.tool-loop run-started row was written"
+                events = await store.read_correlation(mine[0].correlation_id)
+            finally:
+                await db.close()
+            return [event.event_type.value for event in events]
+
+        got = asyncio.run(kinds())
+        assert "PIPELINE_RUN_STARTED" in got
+        assert "PIPELINE_RUN_FAILED" in got
+        assert "PIPELINE_RUN_COMPLETED" not in got
 
     def test_task_pipeline_runs_through_the_runtime(
         self, monkeypatch: pytest.MonkeyPatch

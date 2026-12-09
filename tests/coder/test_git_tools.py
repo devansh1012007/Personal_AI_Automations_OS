@@ -504,6 +504,15 @@ class TestHostileInput:
         hook.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\n", encoding="utf-8")
         failing = ws.root / ".git" / "hooks" / "pre-commit"
         failing.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        # Git executes only hooks with the executable bit and silently
+        # ignores the rest ("hook was ignored because it's not set as
+        # executable"). Without +x both assertions below hold even if the
+        # tool's core.hooksPath suppression regresses — the test could
+        # never fail when its guarantee broke. With +x they actually
+        # discriminate: the failing pre-commit would block the commit and
+        # the post-commit would leave its marker if hooks ran at all.
+        os.chmod(hook, 0o755)
+        os.chmod(failing, 0o755)
         tools = build_git_tools(ws)
         (ws.root / "x.txt").write_text("x\n", encoding="utf-8")
         await tools["git_stage"].run({"paths": ["x.txt"]})

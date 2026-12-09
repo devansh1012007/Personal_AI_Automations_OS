@@ -714,9 +714,16 @@ class TestResumeRecovery:
         return sid
 
     @pytest.mark.parametrize(
-        "live,expected", [("after", "applied"), ("prior", "not_applied"), ("other", "unknown")]
+        "live,expected,guidance",
+        [
+            ("after", "applied", "do not re-run"),
+            ("prior", "not_applied", "safe to retry"),
+            ("other", "unknown", "do not re-run; inspect the state first"),
+        ],
     )
-    async def test_resume_classifies_a_file_edit(self, tmp_path, live, expected) -> None:
+    async def test_resume_classifies_a_file_edit(
+        self, tmp_path, live, expected, guidance
+    ) -> None:
         home = tmp_path / "paa_home"
         home.mkdir(parents=True)
         settings = Settings(home=home)
@@ -733,7 +740,18 @@ class TestResumeRecovery:
         try:
             notes = [t for t in resumed.turns if t.role is TurnRole.SYSTEM]
             assert len(notes) == 1
-            assert "write_file" in notes[0].content and expected in notes[0].content
+            # The exact entry prefix — tool, call id, and the classified
+            # state — plus the outcome-specific guidance. A substring like
+            # the bare state name is vacuous here: the recovery note's
+            # boilerplate ("`applied` calls need no action;" / "`not_applied`
+            # calls never landed" / "Calls marked `unknown`") always
+            # contains all three words, so even a total misclassification
+            # would pass. The entry prefix pins what classify_interrupted
+            # actually decided; the guidance phrase pins what the model is
+            # told to do about it (the sibling absent-creation test uses
+            # the same discrimination pattern).
+            assert f"write_file (call call-1): {expected}" in notes[0].content
+            assert guidance in notes[0].content
             assert "call-1" in notes[0].content
             # The interrupted call is closed on its own lineage.
             events = await agent.runtime.ledger.events_since(

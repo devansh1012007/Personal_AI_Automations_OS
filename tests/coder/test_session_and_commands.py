@@ -44,6 +44,34 @@ class TestSessionPersistence:
         lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line]
         assert len(lines) == 2
 
+    def test_resume_skips_a_torn_final_line(self, tmp_path: Path) -> None:
+        """A crash can leave the final write mid-JSON: resume must skip it
+        and recover the session, not die on the residue it exists to survive."""
+        s = Session("s1", transcript_dir=tmp_path)
+        s.user("one")
+        s.user("two")
+        path = tmp_path / "s1.jsonl"
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write('{"turn_id":"x","role":"user","cont')  # torn mid-write
+
+        resumed = Session.resume("s1", tmp_path)
+
+        assert [t.content for t in resumed.turns] == ["one", "two"]
+
+    def test_resume_skips_lines_that_are_not_full_turns(self, tmp_path: Path) -> None:
+        """A JSON line without a role (or not an object at all) is skipped
+        the same way a torn line is — the readable history replays."""
+        s = Session("s2", transcript_dir=tmp_path)
+        s.user("keep me")
+        path = tmp_path / "s2.jsonl"
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write('{"v": 1}\n')  # valid JSON, no role/content
+            fh.write("[1, 2, 3]\n")  # valid JSON, not an object
+
+        resumed = Session.resume("s2", tmp_path)
+
+        assert [t.content for t in resumed.turns] == ["keep me"]
+
 
 class TestCompaction:
     def test_compaction_shrinks_window_but_keeps_disk(self, tmp_path: Path) -> None:
@@ -60,6 +88,42 @@ class TestCompaction:
         # On disk, every original turn plus the summary is preserved.
         resumed = Session.resume("s1", tmp_path)
         assert sum(1 for t in resumed.turns if t.role is TurnRole.USER) == 6
+
+    def test_resume_restores_the_compacted_tail_window(self, tmp_path: Path) -> None:
+        """The kept tail must survive a crash+resume: the file's append order
+        puts the tail turns *before* the summary, so a plain replay would
+        leave window() == [summary] and silently shrink the model's context.
+        compact records the kept turn ids in the summary's metadata and
+        resume restores them behind the summary."""
+        s = Session("s1", transcript_dir=tmp_path)
+        for i in range(6):
+            s.user(f"msg {i}")
+        s.compact("summary of the first messages", keep_last=2)
+        pre_window = s.window()
+        assert len(pre_window) == 3
+
+        resumed = Session.resume("s1", tmp_path)
+
+        assert resumed.window() == pre_window
+        roles = [t.role for t in resumed.window()]
+        assert roles == [TurnRole.SUMMARY, TurnRole.USER, TurnRole.USER]
+        assert resumed.window()[1].content == "msg 4"
+        assert resumed.window()[2].content == "msg 5"
+
+    def test_resume_of_a_summary_without_kept_ids_replays_as_before(
+        self, tmp_path: Path
+    ) -> None:
+        """A summary line with no recorded tail ids (hand-built transcript,
+        or written before the field existed) replays exactly as before."""
+        from paa.coder.session import Turn
+
+        s = Session("legacy", transcript_dir=tmp_path)
+        s.user("a")
+        s.append(Turn(TurnRole.SUMMARY, "old summary"))
+
+        resumed = Session.resume("legacy", tmp_path)
+
+        assert [t.role for t in resumed.window()] == [TurnRole.SUMMARY]
 
     def test_window_returns_all_turns_before_any_compaction(self) -> None:
         s = Session()
@@ -99,6 +163,20 @@ class TestCommandRegistry:
         reg = default_registry()
         result = await reg.dispatch("/mode plan")
         assert result.action.get("set_mode") == "plan"
+
+    async def test_mode_without_argument_shows_usage(self) -> None:
+        """'Show or set' must not swallow a bare /mode: the command is
+        advertised as showing the mode, so with no argument it answers with
+        a usage message (as /model does) instead of a silent, invisible
+        handled=True with no output and no action."""
+        reg = default_registry()
+        result = await reg.dispatch("/mode")
+        assert result.handled
+        assert result.output is not None and result.output.startswith("Usage: /mode")
+        assert result.action == {}
+        # A whitespace-only argument is still "no argument".
+        result = await reg.dispatch("/mode   ")
+        assert result.output is not None and result.output.startswith("Usage: /mode")
 
     async def test_markdown_commands_load_and_expand(self, tmp_path: Path) -> None:
         (tmp_path / "review.md").write_text(

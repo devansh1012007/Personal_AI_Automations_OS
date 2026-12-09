@@ -38,7 +38,7 @@ never decide whether an action is safe** — that decision is deterministic Pyth
 
 - Every event commits to its predecessor's digest (`prev_hash` → `event_hash`);
   altering any historical row invalidates every digest after it
-  (`ledger/events.py:105`). Verified by `LedgerStore.verify_chain`
+  (`ledger/events.py:117`). Verified by `LedgerStore.verify_chain`
   (`ledger/store.py:315`).
 - Ledger events are immutable (`LedgerEvent` is frozen pydantic, `events.py:
   132`).
@@ -130,13 +130,13 @@ correlations (`delegation.py:167`).
 
 - Model provider errors and exceptions redact secrets via `redact()`
   (`models/base.py:256`, patterns for `sk-`, Bearer, `api_key=`).
-- `CompletionResponse.to_payload()` excludes generated text (`models/base.py:530`).
+- `CompletionResponse.to_payload()` excludes generated text (`models/base.py:560`).
 - Skills never receive secrets; they emit a `get_secret` system call resolved by
   the host `SecretBroker` after checking `PERM_SECRET_READ`
   (`skills/secrets.py:304`). Plaintext exists only in the host process for one
   call; `SecretValue.__str__`/`__repr__` return `"***"` (`secrets.py:106`).
 - `SecretBroker.lease()` invalidates the handle on exit
-  (`secrets.py:503`).
+  (`secrets.py:541`).
 - Config stores secret *names*, never values (`config.py:115`).
 
 ### 13. Sandbox output capture cap

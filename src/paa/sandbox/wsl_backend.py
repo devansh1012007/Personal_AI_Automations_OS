@@ -83,6 +83,22 @@ _UNSHARE_USER_FLAGS: tuple[str, ...] = ("--user", "--map-root-user")
 #: see, so the distro writes and the host reads the same file.
 _PGID_FILE_PREFIX = ".paa-wsl-pgid-"
 
+#: The ``env -i`` assignments the run's ``HOME``-pointed shell string carries
+#: that are built here rather than passed through from the child env.
+_RESERVED_ENV_KEYS = frozenset({"PATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "PATHEXT"})
+
+#: A POSIX environment-variable NAME. ``spec.env`` is ``dict[str, str]`` with
+#: no key-name validator, and its keys come from caller code — skill
+#: manifests included. The assignments are assembled as a **shell string**
+#: (``env -i NAME=value ...``), so a key outside the identifier shape — a
+#: space, ``;``, ``$(``, even a harmless ``=`` — interpolated verbatim breaks
+#: out of the assignment and injects into the command line: the exact
+#: injection site :func:`_shell_quote` exists for, on the other side of the
+#: ``=``. Quoting the key is not an answer either — ``env`` cannot parse
+#: ``'A B'=x`` as an assignment, and the shell would treat it as the command —
+#: so such keys are **dropped**, with a warning naming what was lost.
+_ENV_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
 
 def to_wsl_path(windows_path: Path | str) -> str:
     """Translate a Windows path to its ``/mnt/<drive>/...`` form.
@@ -127,9 +143,12 @@ def _decode_wsl(raw: bytes) -> str:
 class WslSandbox(Sandbox):
     """Execute inside a WSL2 distribution with namespace isolation.
 
-    Availability is probed lazily and cached: ``wsl.exe --status`` takes a
-    noticeable moment (it may have to start the VM), and the factory calls
-    :meth:`healthcheck` on every backend during ``auto`` selection.
+    Availability is probed lazily: ``wsl.exe --status`` takes a noticeable
+    moment (it may have to start the VM), and the factory calls
+    :meth:`healthcheck` on every backend during ``auto`` selection. A
+    **positive** probe is cached for the backend's lifetime; a **negative**
+    one is not — see :meth:`healthcheck` for why a transient failure must not
+    read as a permanent one.
     """
 
     def __init__(
@@ -193,11 +212,45 @@ class WslSandbox(Sandbox):
         return described
 
     async def healthcheck(self) -> bool:
-        """Whether ``wsl.exe`` exists and the distro responds. Never raises."""
-        if self._healthy is not None:
-            return self._healthy
+        """Whether ``wsl.exe`` exists and the distro responds. Never raises.
+
+        A **positive** answer is cached for the backend instance's lifetime —
+        the ``auto`` factory calls this on every backend, and a distro that
+        answered once does not need to be asked again per run.
+
+        A **negative** answer is deliberately **not** cached. The probe's
+        budget sits exactly on top of the cold-start cost this project itself
+        documents ("a cold WSL VM can take 10-15s to answer its healthcheck"),
+        so one slow start — or one wedged moment — is a *transient* failure,
+        and caching it would downgrade containment for the rest of the
+        process: in ``auto`` mode silently to the process-level sandbox, with
+        an explicit ``backend="wsl"`` answering "not available" until
+        restart. Re-probing costs one ``wsl.exe`` roundtrip on the hosts where
+        it fires and nothing where ``wsl.exe`` is absent (the CLI check
+        answers before anything spawns).
+        """
+        if self._healthy:
+            return True
         self._healthy = await self._probe()
         return self._healthy
+
+    async def _stop_probe(self, proc: asyncio.subprocess.Process) -> None:
+        """Kill a probe client that outlived its await, then reap it, bounded.
+
+        The probes spawn ``wsl.exe`` — with PIPEs (``_probe``, ``_distro_uid``)
+        or a plain ``wait()`` (``_has_tool``, the unshare verification) — and
+        on the timeout and cancellation paths the child is *still running*
+        when the await gives up. Nothing else reaps it: a leaked ``wsl.exe``
+        holding the event loop's transport table open, once per wedged probe,
+        with an unread PIPE on top. The kill is the host-side answer — the
+        distro-side command behind it is trivial (``true``, ``command -v``,
+        ``id -u``, the unshare verification) and dies with the relay or exits
+        on its own moments later.
+        """
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.kill()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), timeout=_DRAIN_TIMEOUT_SECONDS)
 
     async def _probe(self) -> bool:
         if not IS_WINDOWS or shutil.which("wsl.exe") is None:
@@ -213,10 +266,26 @@ class WslSandbox(Sandbox):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
+        except OSError as exc:
+            log.debug("sandbox.wsl.unavailable", reason=str(exc))
+            return False
+        try:
             _, stderr = await asyncio.wait_for(
                 proc.communicate(), timeout=_HEALTHCHECK_TIMEOUT_SECONDS
             )
-        except (OSError, TimeoutError) as exc:
+        except TimeoutError:
+            # The client is still running: kill it, or it outlives the probe
+            # holding the event loop's transport table open.
+            await self._stop_probe(proc)
+            log.debug("sandbox.wsl.unavailable", reason="healthcheck timed out")
+            return False
+        except asyncio.CancelledError:
+            # The one path that arrives with no timeout of its own: the caller
+            # gave up on the probe and the child is still running.
+            await self._stop_probe(proc)
+            raise
+        except OSError as exc:
+            await self._stop_probe(proc)
             log.debug("sandbox.wsl.unavailable", reason=str(exc))
             return False
 
@@ -251,10 +320,20 @@ class WslSandbox(Sandbox):
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await asyncio.wait_for(proc.wait(), timeout=_HEALTHCHECK_TIMEOUT_SECONDS)
-            return proc.returncode == 0
-        except (OSError, TimeoutError):
+        except OSError:
             return False
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=_HEALTHCHECK_TIMEOUT_SECONDS)
+        except TimeoutError:
+            await self._stop_probe(proc)
+            return False
+        except asyncio.CancelledError:
+            await self._stop_probe(proc)
+            raise
+        except OSError:
+            await self._stop_probe(proc)
+            return False
+        return proc.returncode == 0
 
     async def _distro_uid(self) -> int | None:
         """The uid the distro runs commands as, or ``None`` when unreadable.
@@ -276,10 +355,20 @@ class WslSandbox(Sandbox):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             )
+        except OSError:
+            return None
+        try:
             stdout, _ = await asyncio.wait_for(
                 proc.communicate(), timeout=_HEALTHCHECK_TIMEOUT_SECONDS
             )
-        except (OSError, TimeoutError):
+        except TimeoutError:
+            await self._stop_probe(proc)
+            return None
+        except asyncio.CancelledError:
+            await self._stop_probe(proc)
+            raise
+        except OSError:
+            await self._stop_probe(proc)
             return None
         if proc.returncode != 0:
             return None
@@ -333,8 +422,18 @@ class WslSandbox(Sandbox):
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
+        except OSError:
+            return None
+        try:
             await asyncio.wait_for(proc.wait(), timeout=_HEALTHCHECK_TIMEOUT_SECONDS)
-        except (OSError, TimeoutError):
+        except TimeoutError:
+            await self._stop_probe(proc)
+            return None
+        except asyncio.CancelledError:
+            await self._stop_probe(proc)
+            raise
+        except OSError:
+            await self._stop_probe(proc)
             return None
         return extra if proc.returncode == 0 else None
 
@@ -534,10 +633,27 @@ class WslSandbox(Sandbox):
         # `env -i`, so the distro's own environment is not inherited either.
         # Same rule as the host backend: build from empty, never subtract.
         child_env = build_child_env(spec, workspace=workspace)
+        # A NAME that is not a POSIX identifier cannot be passed through the
+        # `env -i` command line safely (see _ENV_KEY_PATTERN): drop it loudly
+        # rather than interpolate it unquoted into the shell string.
+        dropped_env_keys = sorted(
+            k
+            for k in child_env
+            if k not in _RESERVED_ENV_KEYS and not _ENV_KEY_PATTERN.match(k)
+        )
+        if dropped_env_keys:
+            log.warning(
+                "sandbox.wsl.env_keys_dropped",
+                keys=dropped_env_keys,
+                detail=(
+                    "env names must match ^[A-Za-z_][A-Za-z0-9_]*$ to be passed "
+                    "through the `env -i` command line; these were dropped"
+                ),
+            )
         env_assignments = " ".join(
             f"{k}={_shell_quote(v)}"
             for k, v in sorted(child_env.items())
-            if k not in {"PATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "PATHEXT"}
+            if k not in _RESERVED_ENV_KEYS and _ENV_KEY_PATTERN.match(k)
         )
         wrapped = f"env -i PATH=/usr/local/bin:/usr/bin:/bin HOME={_shell_quote(wsl_workspace)} "
         wrapped += f"{env_assignments} {inner}" if env_assignments else inner

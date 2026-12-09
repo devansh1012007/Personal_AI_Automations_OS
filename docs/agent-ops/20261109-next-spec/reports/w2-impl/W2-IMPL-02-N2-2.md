@@ -24,7 +24,7 @@ Mission: journal the coder loop per spec — ledger-before-side-effect, post-hoo
 - [VERIFIED] `src/paa/coder/journal.py` did not exist pre-change (new file created by this task).
 - [VERIFIED src/paa/coder/loop.py:305-372 pre-change] `ToolCtx` frozen 9 fields, `ToolJournal` 3 async methods, `IsolationLevel` behind `if TYPE_CHECKING:` (lines 382-383), `__all__` lacked both names (lines 41-48).
 - [VERIFIED src/paa/ledger/events.py:68-102] `compute_idempotency_key(correlation, event_type, attempt=0, discriminator)` excludes payload — `session:call_id:kind` fits without change.
-- [VERIFIED src/paa/ledger/store.py:116-144] `append` is dedupe-then-seal in one transaction and returns the existing event on a duplicate key; `tests/ledger/test_coder_events.py:350-368` already proved it for a hand-built PROPOSED.
+- [VERIFIED src/paa/ledger/store.py:143-144] `append` is dedupe-then-seal in one transaction and returns the existing event on a duplicate key; `tests/ledger/test_coder_events.py:350-368` already proved it for a hand-built PROPOSED.
 - [VERIFIED docs/adr/0046:91-111] v1 payload field tables for PROPOSED/DENIED/COMPLETED/FAILED, including nullable persisted intent and `result_sha256: null` on FAILED.
 - [VERIFIED src/paa/coder/shell_tools.py:314-349] `BashTool.preflight()` returns `{"isolation_level": name, …}` with no required args — the actual level is knowable before execution.
 - [VERIFIED src/paa/coder/fs_write_tools.py:212-347] Write tools take `path`/`content`, `path`/`old_str`/`new_str`, `patch`; jail is `workspace.root / Path(raw)` then `assert_inside_workspace`.

@@ -386,7 +386,20 @@ def build_provider(
     # spec.kind == "openai"
     from paa.models.openai_compatible_provider import OpenAICompatibleProvider
 
-    api_key = os.environ.get(api_key_env) if api_key_env else spec.resolved_api_key()
+    # An explicit ``api_key_env`` override takes the SAME two-step lookup as
+    # the spec-default path: environment first, then the CWD ``.env``. The
+    # override used to consult ``os.environ`` only, so a caller that forwarded
+    # a non-default variable name (``escalation_api_key_env``, say) pointed at
+    # a credential placed in ``.env`` per the documented workflow — and got
+    # ``None``, sending the request unauthenticated to surface as a provider
+    # 401 instead of the configuration error ``dotenv_value`` exists to
+    # produce. ``dotenv_value`` reads the file only; it never writes
+    # ``os.environ``, so the environment-first order is preserved either way.
+    api_key = (
+        (os.environ.get(api_key_env) or dotenv_value(api_key_env))
+        if api_key_env
+        else spec.resolved_api_key()
+    )
     chat_path = (
         spec.chat_path_template.format(model=model)
         if spec.chat_path_template

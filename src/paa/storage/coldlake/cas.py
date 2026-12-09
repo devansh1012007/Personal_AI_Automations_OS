@@ -288,7 +288,7 @@ class ContentAddressedStore:
                 if compress:
                     compressor = zstandard.ZstdCompressor(level=self._zstd_level)
                     # closefd=False: the writer must flush its frame epilogue
-                    # without closing the file we still need to fsync-adjacent.
+                    # without closing the file we still need to fsync below.
                     try:
                         with compressor.stream_writer(
                             sink, size=declared_size, closefd=False
@@ -320,6 +320,14 @@ class ContentAddressedStore:
                         hasher.update(chunk)
                         raw_bytes += len(chunk)
                         sink.write(chunk)
+
+                # The data blocks must reach the disk before the rename below:
+                # without the fsync a crash can make the rename durable while
+                # the renamed file's contents are not yet flushed, leaving a
+                # truncated or empty file at a *valid* content address — the
+                # one state the staging discipline promises cannot happen.
+                sink.flush()
+                os.fsync(sink.fileno())
 
             # Still needed: an under-run (fewer bytes than declared) leaves zstd
             # content to flush and may not trip the frame check, and the
@@ -367,12 +375,19 @@ class ContentAddressedStore:
 
         ``os.replace`` is atomic on both POSIX and Windows for same-volume
         renames, and staging lives under the same root precisely so it is the
-        same volume.
+        same volume. The staging file is fsynced before the rename: without
+        that, a crash can make the rename durable while the file's data blocks
+        are not, leaving a zero-length or truncated file at a *valid* content
+        address — the one outcome the immutable archive must not be able to
+        produce. (The same discipline ``paa/validation/patch.py`` applies.)
         """
         target.parent.mkdir(parents=True, exist_ok=True)
         scratch = self._staging / f"{uuid.uuid4().hex}.part"
         try:
-            scratch.write_bytes(payload)
+            with scratch.open("wb") as sink:
+                sink.write(payload)
+                sink.flush()
+                os.fsync(sink.fileno())
             os.replace(scratch, target)
         except OSError as exc:
             raise_blob_error(exc, substrate=_SUBSTRATE, path=str(target), op="write")
@@ -564,10 +579,15 @@ class ContentAddressedStore:
                 continue
             try:
                 total += path.stat().st_size
-            except OSError as exc:
+            except FileNotFoundError:
                 # A file that vanished between the listing and the stat: the
                 # archive is being swept under us, and the number we report
-                # is then approximate rather than exact.
+                # is then approximate rather than exact. The sweep wins —
+                # the sibling enumerator ``iter_blobs`` tolerates the very
+                # same race, and a caller walking the archive for a report
+                # must not crash on a normal concurrent GC pass.
+                continue
+            except OSError as exc:
                 raise_blob_error(exc, substrate=_SUBSTRATE, path=str(path), op="stat")
         return total
 
@@ -722,17 +742,20 @@ def export_to_file(store: BlobStore, digest: str, destination: Path) -> Path:
     part-way through never leaves a plausible-looking truncated file at the
     destination path.
     """
-    destination.parent.mkdir(parents=True, exist_ok=True)
     scratch = destination.with_suffix(destination.suffix + f".{uuid.uuid4().hex[:8]}.part")
     try:
+        # Inside the boundary like every other filesystem operation here: a
+        # destination whose parent cannot be created is a substrate failure
+        # like any other, and a raw ``PermissionError`` from the mkdir would
+        # reach callers such as ``ArtifactArchive.restore`` outside the error
+        # vocabulary the rest of this layer guarantees.
+        destination.parent.mkdir(parents=True, exist_ok=True)
         with scratch.open("wb") as sink:
             for chunk in store.get_stream(digest):
                 sink.write(chunk)
         os.replace(scratch, destination)
         return destination
     except OSError as exc:
-        # Writing the blob back out to the host is a filesystem operation,
-        # and a raw ``OSError`` from it would reach the caller unchanged.
         raise_blob_error(
             exc, substrate=_SUBSTRATE, path=str(destination), op="write"
         )

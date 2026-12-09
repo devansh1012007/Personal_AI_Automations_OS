@@ -46,6 +46,16 @@ CANCELLED = -32005
 
 _RESULT_STATUSES = frozenset({"completed", "failed", "needs_human"})
 _SUMMARY_MAX_CHARS = 500
+#: The metrics a final result carries: the host's own fold
+#: (:func:`paa.pipelines.sandboxed._metrics_of`) tolerates only a bounded
+#: mapping of JSON scalars, so the child applies the same **type** bound
+#: before the result ever touches the wire — an SDK nowhere requires metrics
+#: to be JSON scalars, and a ``datetime`` or ``Decimal`` metric would raise
+#: inside ``json.dumps`` *after* the pipeline had already succeeded, killing
+#: the run task and leaving the host's request unanswered. String length and
+#: entry count are deliberately not re-capped here: an oversized frame is the
+#: transport ceiling's verdict to name (the host's own fold re-caps its side).
+_METRICS_MAX_ENTRIES = 32
 
 
 class RpcError(Exception):
@@ -208,18 +218,22 @@ def _final_result(raw: Any) -> dict[str, Any]:
     the pipeline meant. Artifacts pass through shape-checked — the wire
     carries ``[{"kind", "sha256"}]`` and nothing else — because an
     artifact the host cannot name is an artifact the run cannot attest.
+    The status check is shape-safe (a non-string status — a list, say — is
+    a failed result, not an ``unhashable type`` crash) and metrics are
+    bounded to the JSON scalars the host's own fold carries, so the folded
+    result always encodes.
     """
     if not isinstance(raw, Mapping):
         return {"status": "failed", "summary": "pipeline returned no result object"}
     status = raw.get("status")
-    if status not in _RESULT_STATUSES:
+    if not isinstance(status, str) or status not in _RESULT_STATUSES:
         return {"status": "failed", "summary": "pipeline result carries no valid status"}
     summary = raw.get("summary")
     text = summary if isinstance(summary, str) else ""
     out: dict[str, Any] = {"status": status, "summary": text[:_SUMMARY_MAX_CHARS]}
     metrics = raw.get("metrics")
     if isinstance(metrics, Mapping):
-        out["metrics"] = dict(metrics)
+        out["metrics"] = _metrics_of(metrics)
     artifacts = raw.get("artifacts")
     if isinstance(artifacts, list):
         kept: list[dict[str, str]] = []
@@ -236,6 +250,25 @@ def _final_result(raw: Any) -> dict[str, Any]:
             kept.append(entry)
         if kept:
             out["artifacts"] = kept
+    return out
+
+
+def _metrics_of(raw: Mapping[Any, Any]) -> dict[str, Any]:
+    """The metrics the wire carries: a mapping of JSON scalars, bounded.
+
+    The host's fold (``paa.pipelines.sandboxed._metrics_of``) keeps string
+    keys whose values are JSON scalars and drops everything else; mirroring
+    the **type** bound here keeps the child's reply encodable when a
+    pipeline's metrics carry a non-JSON value. Sizes are not re-capped: a
+    blob riding the wire is the transport ceiling's verdict to name, not a
+    silent drop.
+    """
+    out: dict[str, Any] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or len(out) >= _METRICS_MAX_ENTRIES:
+            continue
+        if isinstance(value, str | int | float | bool) or value is None:
+            out[key] = value
     return out
 
 
@@ -314,7 +347,24 @@ async def serve(
                 }
             )
             return
-        reply({"jsonrpc": "2.0", "id": request_id, "result": _final_result(raw)})
+        # The success reply sits inside the same total fold: the folded
+        # result above is built to always encode, and this guard keeps the
+        # contract absolute — a reply that cannot encode degrades to a named
+        # failure instead of unwinding the run task and leaving the host's
+        # request hanging with no answer.
+        try:
+            reply({"jsonrpc": "2.0", "id": request_id, "result": _final_result(raw)})
+        except Exception:
+            reply(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "status": "failed",
+                        "summary": "pipeline result not encodable on the wire",
+                    },
+                }
+            )
 
     run_task: asyncio.Task[None] | None = None
     ctx: PipelineCtx | None = None

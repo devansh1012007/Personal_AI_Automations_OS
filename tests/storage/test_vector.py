@@ -688,6 +688,66 @@ async def test_numpy_close_flushes_pending_writes(tmp_path: Path) -> None:
     assert await NumpyVectorStore(root).count(COLLECTION) == 1
 
 
+async def test_numpy_close_does_not_raise_when_the_flush_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shutdown is best-effort by design; a flush failure must not raise out of close().
+
+    The ABC's close contract says the runtime's shutdown path "must not raise
+    while unwinding" — a failure here would either raise fresh out of a clean
+    ``async with`` exit or replace the exception already in flight during
+    error unwinding, masking the real failure. The flush failure is logged
+    instead. Normal ``flush()`` and ``upsert`` still raise.
+    """
+    import structlog.testing
+
+    root = tmp_path / "np"
+    store = NumpyVectorStore(root, autoflush=False)
+    await store.ensure_collection(COLLECTION, DIM)
+    await store.upsert(COLLECTION, [VectorPoint(id="pending", vector=unit(1.0))])
+
+    def broken_flush_all(collections: object) -> None:
+        raise StorageError("disk gone", substrate="numpy")
+
+    monkeypatch.setattr(store, "_flush_all", broken_flush_all)
+
+    with structlog.testing.capture_logs() as captured:
+        await store.close()  # must not raise
+
+    assert [
+        e for e in captured if e.get("event") == "vector.numpy_close_flush_failed"
+    ], "the flush failure was swallowed silently instead of logged"
+    # Idempotent: a second close is a no-op, still without raising.
+    await store.close()
+
+
+def test_as_unit_vector_survives_a_float32_overflowing_norm() -> None:
+    """Components finite in float32 must not become an all-zero 'unit' vector.
+
+    ``[3e38, 3e38]`` is finite in float32, but its float32 norm accumulates to
+    ``inf`` and ``array / inf`` is ``[0, 0]`` — a 'unit' vector that scores
+    0.0 against everything, the exact silently-wrong answer the zero-norm
+    refusal exists to prevent. The norm is accumulated in float64, where the
+    squares of every finite float32 fit, so the vector normalises correctly.
+    """
+    from paa.storage.vector.store import as_unit_vector
+
+    overflowing = np.asarray([3e38, 3e38], dtype=np.float32)
+    unit = as_unit_vector(overflowing, 2, substrate="numpy", context="test")
+
+    assert np.isfinite(unit).all()
+    assert np.allclose(unit, [0.70710678, 0.70710678], rtol=1e-5)
+    assert abs(float(np.linalg.norm(unit.astype(np.float64))) - 1.0) < 1e-5
+
+
+def test_as_unit_vector_still_refuses_an_underflowing_zero_norm() -> None:
+    """The underflow twin keeps its refusal: the guard is not loosened."""
+    from paa.storage.vector.store import as_unit_vector
+
+    with pytest.raises(StorageError, match="zero vector"):
+        as_unit_vector([0.0, 0.0], 2, substrate="numpy", context="test")
+
+
 async def test_numpy_detects_a_corrupt_sidecar(tmp_path: Path) -> None:
     """A truncated write must surface as an error, not as silently missing rows."""
     import json

@@ -84,14 +84,14 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: correctness / reliability
 - Component: cli/acp.py + acp/client.py
-- Location: src/paa/cli/acp.py:184-205 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:354-360 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:861,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
+- Location: src/paa/cli/acp.py:184-205 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:354-360 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:871,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
 - Root cause: the CLI's `_run()` has `finally: await runtime.close()` but the `AcpClient` (owning the SandboxSession) is not closed in that finally; `close()` is reached only when `initialize`/`new_session`/`prompt` all return.
 - Trigger: `paa acp client -- <agent> --prompt "…" --timeout 5` against any agent that takes longer than the budget (or whose pipe breaks mid-handshake).
 - Expected: the CLI tears the session down (whole-tree kill, the C5.2 contract ADR-0053 §5 relies on) before exiting nonzero.
 - Actual: the error is caught at acp.py:209-211, printed, exit 1 — and the external agent keeps running as an orphan, still consuming tokens/working in the workspace, unreachable and unmediated.
 - Impact: a timed-out coding agent runs unattended with no supervision and no journal — precisely the scenario the mediation front exists to prevent; repeated attempts accumulate orphans.
 - Recommended fix: wrap `start…prompt` in try/except and `await acp.close()` in the `finally` before `runtime.close()`.
-- Missing test: a CLI-level test that a prompt timeout terminates the spawned fake agent process (tests/acp/test_client_mediation.py:161 covers `close()` kills the tree, but nothing covers the CLI error path that skips `close()`).
+- Missing test: a CLI-level test that a prompt timeout terminates the spawned fake agent process (tests/acp/test_client_mediation.py:162 covers `close()` kills the tree, but nothing covers the CLI error path that skips `close()`).
 
 ### [F-17-03] Invalid configuration crashes most commands with a traceback; the named refusal exists only on `serve` and `init`
 - Severity: Medium
@@ -182,7 +182,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: ux
 - Component: cli/main.py
-- Location: src/paa/cli/main.py:149 (`mod = ComplexityModality(modality.upper()) if modality else None` — unguarded inside `_do()`).
+- Location: src/paa/cli/main.py:156 (`mod = ComplexityModality(modality.upper()) if modality else None` — unguarded inside `_do()`).
 - Root cause: the enum coercion was never given the treatment `paa agent --modality` gets (coder.py:130-139 catches and names the valid values).
 - Trigger: `paa submit "x" --modality STANDRD`.
 - Expected: `unknown modality 'STANDRD' — expected one of SIMPLE, STANDARD, COMPLEX, MAX`, exit 1 (or 2).
@@ -196,7 +196,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: docs
 - Component: cli/pipeline.py
-- Location: src/paa/cli/pipeline.py:47 (`help="List, inspect, run and trace pipelines."`) vs the registered commands `new` (src/paa/cli/pipeline.py:873), `install`/`publish`/`test` (src/paa/cli/main.py:1044,1121,1230).
+- Location: src/paa/cli/pipeline.py:48 (`help="List, inspect, run and trace pipelines."`) vs the registered commands `new` (src/paa/cli/pipeline.py:873), `install`/`publish`/`test` (src/paa/cli/main.py:1044,1121,1230).
 - Trigger: `paa pipeline --help`.
 - Expected/Actual: the help names 4 of 7 verbs; a newcomer can miss the entire package platform (new/install/publish/test).
 - Recommended fix: "List, inspect, run, trace, author, install, publish and conformance-test pipelines."

@@ -1228,7 +1228,14 @@ def test_memory_enforcement_follows_the_effective_runtime(tmp_path: Path) -> Non
 
 
 class _FakeProc:
-    """A stand-in for ``asyncio.subprocess.Process``."""
+    """A stand-in for ``asyncio.subprocess.Process``.
+
+    The pipes are exposed as real :class:`asyncio.StreamReader` objects —
+    the log collection reads ``proc.stdout``/``proc.stderr`` chunk-wise
+    (streaming, under the capture cap), exactly as it reads a live child's
+    pipes, and a StreamReader fed with ``feed_data``/``feed_eof`` behaves
+    identically for that reader without a transport.
+    """
 
     def __init__(
         self,
@@ -1237,9 +1244,12 @@ class _FakeProc:
         returncode: int = 0,
         delay: float = 0.0,
         hang: bool = False,
+        stream_eof: bool = True,
     ) -> None:
         self._stdout = stdout
         self._stderr = stderr
+        self.stdout = _stream_with(stdout, eof=stream_eof)
+        self.stderr = _stream_with(stderr, eof=stream_eof)
         self.returncode: int | None = returncode
         self._delay = delay
         self._hang = hang
@@ -1261,6 +1271,16 @@ class _FakeProc:
 
     def kill(self) -> None:
         self.killed = True
+
+
+def _stream_with(data: bytes, *, eof: bool = True) -> asyncio.StreamReader:
+    """A StreamReader carrying ``data``, optionally never reaching EOF."""
+    reader = asyncio.StreamReader()
+    if data:
+        reader.feed_data(data)
+    if eof:
+        reader.feed_eof()
+    return reader
 
 
 def _iso(epoch: float) -> str:
@@ -1295,6 +1315,8 @@ class _FakeDaemon:
         report_started_at: bool = True,
         rm_hang: bool = False,
         wait_hang: bool = False,
+        logs: tuple[bytes, bytes] | None = None,
+        logs_hang: bool = False,
     ) -> None:
         #: How long ``docker create`` takes. A create that overruns its
         #: grace is a *host* problem, and this is how one is simulated.
@@ -1325,6 +1347,12 @@ class _FakeDaemon:
         #: Whether the wait *after* a kill never answers — the double fault
         #: where the kill did not land and the container is still running.
         self.wait_hang = wait_hang
+        #: The log volume the daemon answers ``docker logs`` with. ``None``
+        #: keeps the demultiplex marker payload the other tests assert on.
+        self.logs = logs
+        #: Whether the ``docker logs`` client's pipes never reach EOF — the
+        #: wedged client whose read overruns the daemon-query budget.
+        self.logs_hang = logs_hang
         self.commands: list[list[str]] = []
         #: Every client the daemon handed out, paired with the command it
         #: answered. A test that needs to look at a *client* — rather than
@@ -1377,7 +1405,8 @@ class _FakeDaemon:
         if subcommand == "inspect":
             return _FakeProc(self._state().encode(), delay=self.inspect_delay)
         if subcommand == "logs":
-            return _FakeProc(b"MARKER_OUT\n", b"MARKER_ERR\n")
+            payload = self.logs if self.logs is not None else (b"MARKER_OUT\n", b"MARKER_ERR\n")
+            return _FakeProc(*payload, stream_eof=not self.logs_hang)
         if subcommand == "rm":
             return _FakeProc(b"", hang=self.rm_hang)
         return _FakeProc(b"")
@@ -1969,6 +1998,79 @@ async def test_the_output_arrives_with_the_two_streams_kept_apart(
     assert "MARKER_ERR" in result.stderr
     assert result.exit_code == 0
     assert result.ok
+
+
+async def test_a_runaway_log_volume_is_capped_while_it_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_wait_for: Any
+) -> None:
+    """``max_capture_bytes`` bounds memory while the logs stream, not after.
+
+    ``communicate()`` buffers the *whole* log volume in RAM and only a later
+    slice applies the cap — a container that wrote gigabytes to stdout would
+    exhaust the runtime process's memory, the exact failure the setting
+    exists to prevent, while the subprocess backend's reader keeps the same
+    invariant on a live pipe. The logs are read chunk-wise instead: at most
+    ``max_capture_bytes`` are stored per stream, the rest is drained and
+    discarded, and the result says so.
+    """
+    daemon = _FakeDaemon(logs=(b"A" * 100_000, b"B" * 100_000))
+    record_wait_for(docker_backend, lambda: " ".join(daemon.current))
+    sb = _sandbox(monkeypatch, daemon, SandboxSettings(max_capture_bytes=4096))
+
+    result = await sb.run(_spec(tmp_path))
+
+    assert len(result.stdout) == 4096
+    assert len(result.stderr) == 4096
+    assert result.truncated_output is True
+    # The cap bounds the *capture*, not the run: the container finished.
+    assert result.exit_code == 0
+    assert result.ok
+
+
+async def test_a_wedged_log_client_is_killed_and_its_prefix_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_wait_for: Any
+) -> None:
+    """A logs client that overruns the query budget dies, and the prefix lives.
+
+    Killing the client must not throw away what the streaming reader already
+    stored — the prefix the cap promises the caller — and the client itself
+    must not be left behind holding the event loop's transport table open.
+    """
+    daemon = _FakeDaemon(logs_hang=True)
+    record_wait_for(docker_backend, lambda: " ".join(daemon.current))
+    sb = _sandbox(monkeypatch, daemon)
+    monkeypatch.setattr(docker_backend, "_DAEMON_QUERY_TIMEOUT_SECONDS", 0.1)
+
+    result = await sb.run(_spec(tmp_path))
+
+    # The prefix the client delivered before it wedged is in the result.
+    assert "MARKER_OUT" in result.stdout
+    assert result.truncated_output is True
+    # And the client was killed rather than left running.
+    assert daemon.proc_for("logs").killed is True
+
+
+async def test_the_logs_client_never_outlives_the_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_wait_for: Any
+) -> None:
+    """A logs client that delivered its streams is reaped, not abandoned.
+
+    The hand-rolled drain replaced ``communicate()``, which used to reap the
+    client as a side effect. Once both pipes reach EOF the client has said
+    everything it will say, so the collection ends the same way every other
+    spawn in this backend does — kill-if-still-running (a no-op on an
+    already-exited child) plus a bounded wait — and never leaves the child
+    to the watcher's mercy or the loop's exit.
+    """
+    daemon = _FakeDaemon(logs=(b"MARKER_OUT\n", b"MARKER_ERR\n"))
+    record_wait_for(docker_backend, lambda: " ".join(daemon.current))
+    sb = _sandbox(monkeypatch, daemon)
+
+    result = await sb.run(_spec(tmp_path))
+
+    assert result.ok
+    # The reap ran: the fake's kill records the ``_reap`` contract fired.
+    assert daemon.proc_for("logs").killed is True
 
 
 async def test_a_spec_with_no_timeout_waits_for_the_container(

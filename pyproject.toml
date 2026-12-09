@@ -65,7 +65,12 @@ dev = [
     "pytest-asyncio>=0.24",
     "pytest-cov>=6.0",
     "hypothesis>=6.115",
-    "ruff>=0.8",
+    # 0.14 is the earliest release with ASYNC240 (blocking-path-method-in-
+    # async-function), which the lint config below suppresses. The pin used
+    # to be 0.8, so an environment resolving ruff into [0.8, 0.14) failed to
+    # parse the config at all — "Unknown rule selector: 'ASYNC240'" — instead
+    # of producing a lint result.
+    "ruff>=0.14",
     "mypy>=1.13",
     # The API's own extra. Without it the whole tests/api/ directory skips
     # itself at import time ("needs the api extra"), so the suite that the

@@ -20,12 +20,24 @@ SPEC DEVIATION (docs/adr/0003) — live-edge projection
 ------------------------------------------------------
 ``hot_serving_relationships`` is bitemporal: an edge is retracted by stamping
 ``valid_to``, never by deleting the row. Kuzu holds only the *live* slice —
-upserting an edge that carries a ``valid_to`` removes it from the graph instead
-of storing it. This keeps the two backends answering identically without
+upserting an edge that carries a ``valid_to`` removes the matching live edge
+(same ``(from, to, rel_type, valid_from)`` identity) from the graph instead of
+storing it. This keeps the two backends answering identically without
 threading a temporal predicate through every recursive Cypher pattern (kuzu's
 filtered-recursive-join syntax would have to be correct in twelve places for
 that to hold, and a wrong filter there fails silently by returning fewer paths).
 History stays queryable in SQLite, which is where history belongs.
+
+Upsert identity
+---------------
+The ABC keys ``upsert_edge`` on ``(from, to, rel_type, valid_from)`` — the
+identity of the relational record. Kuzu honours the same key: the MERGE
+pattern carries ``valid_from`` in its property map, so re-upserting the same
+identity updates the incumbent in place (retaining its ``edge_id`` via
+``coalesce``), and a live upsert with a fresh ``valid_from`` files a *new*
+parallel edge rather than mutating the incumbent — exactly what the SQLite
+backend's ``ON CONFLICT(from_entity_id, to_entity_id, rel_type, valid_from)``
+does, so the two backends return identical results for identical histories.
 
 CONCURRENCY — read this before adding a call site
 --------------------------------------------------
@@ -285,17 +297,30 @@ class KuzuGraphStore(GraphStore):
         rel_type = _checked_rel_type(edge.rel_type)
 
         # A retracted edge leaves the live projection entirely. See the
-        # live-edge deviation in the module docstring.
+        # live-edge deviation in the module docstring. The delete is scoped
+        # to the retracted edge's own valid_from — the 4-tuple the ABC names
+        # as the identity — because parallel live edges are legal here, and
+        # a pair-wide delete would stamp out versions the relational record
+        # still keeps.
         if edge.valid_to is not None:
-            await self._delete_matching(edge.from_entity_id, edge.to_entity_id, rel_type)
+            await self._delete_matching_valid_from(
+                edge.from_entity_id, edge.to_entity_id, rel_type, to_iso(edge.valid_from)
+            )
             return edge
 
         endpoints_query = (
             f"MATCH (n:{_NODE_TABLE}) WHERE n.id = $from_id OR n.id = $to_id RETURN n.id"
         )
+        # ``valid_from`` sits in the MERGE's own property map: the merge is
+        # keyed on the contract's 4-tuple, not on the pair alone. A differing
+        # ``valid_from`` therefore matches nothing and the MERGE files a new
+        # parallel edge, while the same ``valid_from`` matches the incumbent
+        # and keeps its ``edge_id`` — the SQLite backend's
+        # ``ON CONFLICT(from_entity_id, to_entity_id, rel_type, valid_from)``
+        # in Cypher form.
         merge_query = f"""
             MATCH (a:{_NODE_TABLE} {{id: $from_id}}), (b:{_NODE_TABLE} {{id: $to_id}})
-            MERGE (a)-[e:{rel_type}]->(b)
+            MERGE (a)-[e:{rel_type} {{valid_from: $valid_from}}]->(b)
             SET e.edge_id = coalesce(e.edge_id, $edge_id),
                 e.weight = $weight,
                 e.confidence_decay = $confidence_decay,
@@ -309,14 +334,19 @@ class KuzuGraphStore(GraphStore):
         """
         readback_query = (
             f"MATCH (a:{_NODE_TABLE} {{id: $from_id}})-[e:{rel_type}]->"
-            f"(b:{_NODE_TABLE} {{id: $to_id}})"
-            f" RETURN {_EDGE_RETURN}"
+            f"(b:{_NODE_TABLE} {{id: $to_id}}) "
+            # Scoped to the identity, not the pair: with parallel live edges
+            # the pair can hold several rows and the readback must return the
+            # one this upsert addressed.
+            "WHERE e.valid_from = $valid_from "
+            f"RETURN {_EDGE_RETURN}"
         )
         # Kuzu rejects a parameter the query does not reference, so each
         # statement is handed exactly the bindings it names.
         endpoint_params = {"from_id": edge.from_entity_id, "to_id": edge.to_entity_id}
+        valid_from_params = {**endpoint_params, "valid_from": to_iso(edge.valid_from)}
         merge_params = {
-            **endpoint_params,
+            **valid_from_params,
             "edge_id": edge.id,
             "weight": edge.weight,
             "confidence_decay": edge.confidence_decay,
@@ -331,7 +361,7 @@ class KuzuGraphStore(GraphStore):
             [
                 (endpoints_query, endpoint_params),
                 (merge_query, merge_params),
-                (readback_query, endpoint_params),
+                (readback_query, valid_from_params),
             ]
         )
 
@@ -367,11 +397,14 @@ class KuzuGraphStore(GraphStore):
         return await self._delete_matching(from_id, to_id, rel_type)
 
     async def _delete_matching(self, from_id: str, to_id: str, rel_type: str) -> int:
-        """Shared by :meth:`delete_edge` and edge retraction in :meth:`upsert_edge`.
+        """Delete every live edge of one type between two entities, and count.
 
-        Private so that neither public method ever calls the other — the lock is
+        Private so that neither public method ever calls another — the lock is
         not reentrant, and one public method awaiting another is how that
-        invariant gets broken by accident later.
+        invariant gets broken by accident later. This is the *pair-wide*
+        delete ``delete_edge`` promises; retraction in :meth:`upsert_edge`
+        uses :meth:`_delete_matching_valid_from` instead, which is scoped to
+        one identity.
         """
         checked = _checked_rel_type(rel_type)
         pattern = (
@@ -379,6 +412,28 @@ class KuzuGraphStore(GraphStore):
             f"(b:{_NODE_TABLE} {{id: $to_id}})"
         )
         params = {"from_id": from_id, "to_id": to_id}
+        counted, _ = await self._batch(
+            [(f"{pattern} RETURN count(e)", params), (f"{pattern} DELETE e", params)]
+        )
+        return int(counted[0][0]) if counted else 0
+
+    async def _delete_matching_valid_from(
+        self, from_id: str, to_id: str, rel_type: str, valid_from: str
+    ) -> int:
+        """Delete the one live edge this identity names, and count it.
+
+        The retraction half of :meth:`upsert_edge`: the identity is the
+        contract's 4-tuple, so only the live edge whose ``valid_from`` matches
+        leaves the projection — the SQLite backend stamps ``valid_to`` on that
+        one row and leaves its parallel versions alone, and this must agree.
+        """
+        checked = _checked_rel_type(rel_type)
+        pattern = (
+            f"MATCH (a:{_NODE_TABLE} {{id: $from_id}})-[e:{checked}]->"
+            f"(b:{_NODE_TABLE} {{id: $to_id}}) "
+            "WHERE e.valid_from = $valid_from"
+        )
+        params = {"from_id": from_id, "to_id": to_id, "valid_from": valid_from}
         counted, _ = await self._batch(
             [(f"{pattern} RETURN count(e)", params), (f"{pattern} DELETE e", params)]
         )

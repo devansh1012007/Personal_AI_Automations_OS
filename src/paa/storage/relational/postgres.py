@@ -752,7 +752,12 @@ class _PostgresMigrationTransport:
 
         A failure to read is translated at the substrate boundary, so the
         runner sees the neutral vocabulary: a missing table is a
-        ``QueryRejected``, and every other failure is itself.
+        ``QueryRejected``, and every other failure is itself. "Every other
+        failure is itself" is honoured by translating *driver* errors only:
+        this boundary wraps no repository code, but the translation must not
+        flatten a non-driver error into a storage error either — the same
+        rule :meth:`transaction` follows, so a bug raised inside the runner's
+        own reads keeps its type and its traceback.
 
         The read runs outside a write transaction, on the migration's own
         connection. It is finished before any transaction is opened, so
@@ -769,7 +774,7 @@ class _PostgresMigrationTransport:
                 await cur.execute(_qmark_to_pyformat(sql), tuple(params))
                 return list(await cur.fetchall())
         except Exception as exc:
-            _raise_translated(exc)
+            _raise_driver_error(exc)
 
     def transaction(self) -> AbstractAsyncContextManager[TransactionConnection]:
         return self._transaction()
@@ -781,7 +786,18 @@ class _PostgresMigrationTransport:
             async with conn.transaction():
                 yield _Cursor(conn)
         except Exception as exc:
-            _raise_translated(exc)
+            # Driver errors are translated; nothing else is. The body of a
+            # migration transaction contains the runner's own code — the
+            # Python backfill hooks in particular — so the exception caught
+            # here may be a plain programming error, and reporting a ``TypeError``
+            # as an infrastructure fault (which ``_raise_translated`` does)
+            # would both mislabel it and strip the migration version the
+            # runner's own wrapper adds: on SQLite the same bug arrives as
+            # ``StorageError("schema migration to version {N} failed: ...")``,
+            # and the two engines must report one failure the same way.
+            # This is the boundary rule ``_raise_driver_error`` documents and
+            # the runtime ``PostgresDatabase.transaction`` already follows.
+            _raise_driver_error(exc)
 
     async def apply_ddl(self, ddl: str) -> None:
         """Apply the DDL script in one transaction.

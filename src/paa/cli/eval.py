@@ -159,14 +159,18 @@ def eval_run(
         raise typer.Exit(2) from exc
 
     # The reproduction line: the invocation, spelled out explicitly, so
-    # re-running it selects exactly what this report scored.
+    # re-running it selects exactly what this report scored. ``--all`` is
+    # spelled alone — appending the expanded selections beside it would
+    # produce a line this command itself refuses (--all refuses company),
+    # so the report's argv would mis-describe the invocation that scored it.
     argv = ["paa", "eval", "run"]
     if all_tasks:
         argv.append("--all")
-    for task_id in sorted(t.task_id for t in selected):
-        argv.extend(("--tasks", task_id))
-    for harness_id in wanted:
-        argv.extend(("--harnesses", harness_id))
+    else:
+        for task_id in sorted(t.task_id for t in selected):
+            argv.extend(("--tasks", task_id))
+        for harness_id in wanted:
+            argv.extend(("--harnesses", harness_id))
 
     async def _matrix() -> EvalReport:
         from paa.cli.main import _build_runtime

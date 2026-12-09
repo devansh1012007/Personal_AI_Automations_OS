@@ -34,6 +34,7 @@ JSON-serialisable finding list.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Literal
 
@@ -147,24 +148,32 @@ def validate_json_schema_shape(schema: Any, *, field_name: str) -> dict[str, Any
 
 
 def schema_errors(instance: Any, schema: JsonSchema, *, path: str = "$") -> list[str]:
-    """Validate ``instance`` against a **deliberate subset** of JSON Schema.
+    """Validate ``instance`` against the runtime's JSON Schema subset.
 
     SPEC DEVIATION (docs/adr/0028): the subset is implemented in pure Python
     rather than by depending on ``jsonschema``, so that this control is
     present in every install.
 
     Supported keywords: ``type``, ``properties``, ``required``,
-    ``additionalProperties`` (bool form), ``enum``, ``items``, ``pattern``,
-    ``minimum``, ``maximum``, ``minLength``, ``maxLength``, ``minItems``,
-    ``maxItems``.
+    ``additionalProperties`` (boolean and schema forms), ``enum``, ``const``,
+    ``nullable``, ``items``, ``prefixItems``, ``pattern``, ``minimum``,
+    ``maximum``, ``exclusiveMinimum``, ``exclusiveMaximum``, ``multipleOf``,
+    ``minLength``, ``maxLength``, ``minItems``, ``maxItems``, ``uniqueItems``,
+    ``minProperties``, ``maxProperties``, and the ``anyOf``/``oneOf``/
+    ``allOf``/``not`` combinators — the same instance-relevant set the shared
+    keyword table in :mod:`paa.core.json_schema` blesses and the runtime's
+    output gate (:func:`paa.validation.schema_validator.validate_instance`)
+    enforces. Registering a schema blesses its keywords; dispatch must then
+    honour them, not silently drop the ones this walk once skipped — a
+    constraint unenforced with zero signal is a constraint the author believed
+    was in force, in the security-relevant direction (bad arguments reach the
+    skill).
 
-    Why a subset rather than the ``jsonschema`` package: ``jsonschema`` is not
-    a declared dependency, and this validator sits on the *output* path of
-    every skill invocation, where it is a security control (RFC §8.2 step 6) —
+    Why pure Python rather than the ``jsonschema`` package: ``jsonschema`` is
+    not a declared dependency, and this validator sits on the *input* path of
+    every skill invocation, where it is a security control (RFC §8.2 step 2) —
     a hard dependency that might be absent would make that control optional,
-    and an optional security control is not one. Unknown keywords are ignored
-    rather than treated as failures, so a richer schema still validates on the
-    parts we do understand instead of rejecting everything.
+    and an optional security control is not one.
 
     The two boolean schemas are honoured in full: ``true`` accepts any value,
     ``false`` accepts none.
@@ -203,6 +212,12 @@ def _schema_errors(instance: Any, schema: JsonSchema, *, path: str = "$") -> lis
 
     It does not re-check the schema's shape: the shape is a property of the
     schema, and the entry point has already walked the whole tree once.
+
+    The keyword walk mirrors :func:`paa.validation.schema_validator
+    .validate_instance` — same keywords, same early exits (a type mismatch
+    makes every downstream keyword meaningless; ``nullable`` plus ``null``
+    short-circuits the rest) — so a contract's input and its output are judged
+    by one keyword set, not two.
     """
     errors: list[str] = []
     # A boolean schema is legal JSON Schema and it carries the half of the
@@ -218,14 +233,49 @@ def _schema_errors(instance: Any, schema: JsonSchema, *, path: str = "$") -> lis
         # neither a mapping nor a boolean is not ours to interpret.
         return errors
 
+    if schema.get("nullable") and instance is None:
+        # The one keyword that can rescue a payload: ``nullable: true`` accepts
+        # null regardless of what ``type`` says, and the remaining keywords
+        # have nothing further to say about a null the schema invited.
+        return errors
+
     expected = schema.get("type")
     if expected is not None and not _type_matches(instance, expected):
         actual = "null" if instance is None else type(instance).__name__
         return [f"{path}: expected type {expected!r}, got {actual}"]
 
     allowed = schema.get("enum")
-    if isinstance(allowed, list) and instance not in allowed:
+    if isinstance(allowed, list) and not any(
+        _json_equal(instance, item) for item in allowed
+    ):
         errors.append(f"{path}: value is not one of the {len(allowed)} permitted values")
+
+    if "const" in schema and not _json_equal(instance, schema["const"]):
+        errors.append(f"{path}: expected constant {schema['const']!r}")
+
+    # -- combinators -------------------------------------------------------
+    # (anyOf/oneOf/not discard the alternatives' own errors and report one
+    # summary; allOf keeps each leg's errors at its decorated path. The same
+    # convention the output gate applies, so an author reads one shape of
+    # failure whichever side of the dispatch judged the payload.)
+    if (subschemas := schema.get("allOf")) is not None:
+        for index, sub in enumerate(subschemas):
+            errors.extend(_schema_errors(instance, sub, path=f"{path}/allOf[{index}]"))
+    if (subschemas := schema.get("anyOf")) is not None and not any(
+        not _schema_errors(instance, sub, path=path) for sub in subschemas
+    ):
+        errors.append(f"{path}: value matched none of the anyOf alternatives")
+    if (subschemas := schema.get("oneOf")) is not None:
+        matched = sum(
+            1 for sub in subschemas if not _schema_errors(instance, sub, path=path)
+        )
+        if matched != 1:
+            errors.append(f"{path}: expected exactly one oneOf match, got {matched}")
+    if (
+        (negated := schema.get("not")) is not None
+        and not _schema_errors(instance, negated, path=path)
+    ):
+        errors.append(f"{path}: value matched a schema it must not match")
 
     if isinstance(instance, dict):
         errors.extend(_object_errors(instance, schema, path))
@@ -237,6 +287,30 @@ def _schema_errors(instance: Any, schema: JsonSchema, *, path: str = "$") -> lis
         errors.extend(_number_errors(instance, schema, path))
 
     return errors
+
+
+def _json_equal(a: Any, b: Any) -> bool:
+    """JSON Schema equality: type-strict at the bool boundary, recursive.
+
+    ``1`` and ``true`` are different JSON values, but Python's ``==`` calls
+    them equal — so without this comparator ``{"const": 1}`` is satisfied by
+    ``true`` (and vice versa), and ``1 in [True]`` slips past ``enum`` too.
+    Numbers are one JSON type, so ``1`` and ``1.0`` stay equal; containers
+    recurse so ``[1]`` cannot equal ``[True]``. Same semantics as
+    ``paa.validation.schema_validator.json_equal`` (kept local — no
+    cross-package import).
+    """
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, dict):
+        if not isinstance(b, dict) or a.keys() != b.keys():
+            return False
+        return all(_json_equal(a[key], b[key]) for key in a)
+    if isinstance(a, (list, tuple)):
+        if not isinstance(b, (list, tuple)) or len(a) != len(b):
+            return False
+        return all(_json_equal(x, y) for x, y in zip(a, b, strict=False))
+    return bool(a == b)
 
 
 def _type_matches(instance: Any, expected: Any) -> bool:
@@ -273,11 +347,24 @@ def _object_errors(instance: dict[str, Any], schema: dict[str, Any], path: str) 
         if key not in instance:
             errors.append(f"{path}: missing required property {key!r}")
 
+    if isinstance(low := schema.get("minProperties"), int) and len(instance) < low:
+        errors.append(f"{path}: expected at least {low} properties")
+    if isinstance(high := schema.get("maxProperties"), int) and len(instance) > high:
+        errors.append(f"{path}: expected at most {high} properties")
+
+    additional = schema.get("additionalProperties")
     for key, value in instance.items():
         if key in properties:
             errors.extend(_schema_errors(value, properties[key], path=f"{path}.{key}"))
-        elif schema.get("additionalProperties") is False:
+        elif additional is False:
             errors.append(f"{path}: unexpected property {key!r}")
+        elif isinstance(additional, dict):
+            # The schema form: every property not named in ``properties`` is
+            # judged against this schema, exactly as the output gate judges
+            # it. The old walk read only the boolean form, so a schema that
+            # typed its additional properties had that typing dropped and any
+            # value sailed through.
+            errors.extend(_schema_errors(value, additional, path=f"{path}.{key}"))
     return errors
 
 
@@ -287,6 +374,15 @@ def _array_errors(instance: list[Any], schema: dict[str, Any], path: str) -> lis
         errors.append(f"{path}: expected at least {min_items} items, got {len(instance)}")
     if isinstance(max_items := schema.get("maxItems"), int) and len(instance) > max_items:
         errors.append(f"{path}: expected at most {max_items} items, got {len(instance)}")
+    if schema.get("uniqueItems"):
+        # Linear scan rather than a set: JSON values include dicts and lists,
+        # which are unhashable. Payloads here are small by construction.
+        seen: list[Any] = []
+        for item in instance:
+            if item in seen:
+                errors.append(f"{path}: array items must be unique")
+                break
+            seen.append(item)
     # "Is there an item schema", not "is it a mapping": a boolean ``items``
     # schema is a schema, and ``items: false`` forbids every item. Requiring
     # a mapping here skipped it, and the array validated as though it had no
@@ -294,6 +390,12 @@ def _array_errors(instance: list[Any], schema: dict[str, Any], path: str) -> lis
     if (item_schema := schema.get("items")) is not None:
         for index, item in enumerate(instance):
             errors.extend(_schema_errors(item, item_schema, path=f"{path}[{index}]"))
+    if (prefix := schema.get("prefixItems")) is not None:
+        for index, sub in enumerate(prefix):
+            if index < len(instance):
+                errors.extend(
+                    _schema_errors(instance[index], sub, path=f"{path}[{index}]")
+                )
     return errors
 
 
@@ -325,6 +427,28 @@ def _number_errors(instance: float, schema: dict[str, Any], path: str) -> list[s
         errors.append(f"{path}: below minimum {low}")
     if isinstance(high := schema.get("maximum"), (int, float)) and instance > high:
         errors.append(f"{path}: above maximum {high}")
+    if isinstance(low := schema.get("exclusiveMinimum"), (int, float)) and instance <= low:
+        errors.append(f"{path}: must be greater than {low}")
+    if isinstance(high := schema.get("exclusiveMaximum"), (int, float)) and instance >= high:
+        errors.append(f"{path}: must be less than {high}")
+    if isinstance(divisor := schema.get("multipleOf"), (int, float)) and divisor:
+        # ``json.loads`` accepts NaN and Infinity tokens, and an integer
+        # payload can be large enough that the quotient has no float to live
+        # in. Neither may take the gate down — a payload, however extreme,
+        # gets a verdict; where no remainder can be computed, the constraint
+        # is not applied rather than guessed.
+        if isinstance(instance, float) and not math.isfinite(instance):
+            errors.append(f"{path}: {instance} is not a finite number")
+        else:
+            try:
+                quotient = instance / divisor
+                not_multiple = (
+                    math.isfinite(quotient) and abs(quotient - round(quotient)) > 1e-9
+                )
+            except OverflowError:
+                not_multiple = False
+            if not_multiple:
+                errors.append(f"{path}: {instance} is not a multiple of {divisor}")
     return errors
 
 

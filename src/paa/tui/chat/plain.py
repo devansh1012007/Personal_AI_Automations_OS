@@ -35,6 +35,7 @@ import asyncio
 import contextlib
 import threading
 import uuid
+from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any, Final
 
@@ -132,6 +133,7 @@ class PlainChat:
         self._journal = journal if journal is not None else journal_for_home(wiring.home)
         self._console = console if console is not None else Console(markup=False)
         self._turn_fut: Future[TurnResult] | None = None
+        self._turn_task: asyncio.Task[TurnResult] | None = None
         self._stop = False
         self._reply_open = False
 
@@ -148,7 +150,19 @@ class PlainChat:
         )
         readline_active = _prime_readline()
         try:
-            self._submit(self._setup_session()).result()
+            try:
+                self._submit(self._setup_session()).result()
+            except Exception as exc:
+                # Setup is substrate work (a ledger append); degrade like a
+                # turn would — one line, never a traceback that ends the
+                # session. The REPL stays alive so /new can retry.
+                kind = classify(exc)
+                self._note(microcopy(kind, exc))
+                self._journal.log(
+                    "chat.setup_error",
+                    kind=kind.value,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
             self._print_header(readline_active)
             while not self._stop:
                 try:
@@ -176,6 +190,25 @@ class PlainChat:
     def _submit(self, coro: Coroutine[Any, Any, Any]) -> Future[Any]:
         """Run one coroutine on the loop thread; the caller waits on the result."""
         return asyncio.run_coroutine_threadsafe(coro, self._loop)
+
+    def _submit_degrading(self, coro: Coroutine[Any, Any, Any]) -> None:
+        """Run one slash command's coroutine, degrading on substrate errors.
+
+        Same contract as the turn path: a failed ledger fold or a failed
+        memory read is classified microcopy plus one journal row — never a
+        raw traceback out of ``run()``. A transient read-only ``/sessions``
+        failure must not end the session.
+        """
+        try:
+            self._submit(coro).result()
+        except Exception as exc:
+            kind = classify(exc)
+            self._note(microcopy(kind, exc))
+            self._journal.log(
+                "chat.slash_error",
+                kind=kind.value,
+                error=f"{type(exc).__name__}: {exc}",
+            )
 
     def _short_id(self) -> str:
         return str(self._session_id)[:8] if self._session_id else "?"
@@ -247,24 +280,39 @@ class PlainChat:
             )
             return
         self._journal.log("chat.turn_submitted", session_id=str(session_id))
-        turn = self._submit(self._drive(text))
+        turn = self._submit(self._drive_tracked(text))
         self._turn_fut = turn
         try:
             try:
                 turn.result()
                 return
             except KeyboardInterrupt:
-                # First interrupt during a stream: stop the turn, keep the REPL.
+                # First interrupt during a stream: stop the turn, keep the
+                # REPL. ``turn.cancel()`` only *requests* cancellation and
+                # the concurrent future is already terminal, so the wait
+                # below goes to the loop-thread task: the prompt returns
+                # only after the service's shielded CHAT_TURN_CANCELLED
+                # write has actually completed.
                 turn.cancel()
-                with contextlib.suppress(BaseException):
-                    turn.result()  # awaited: the service's shielded cancel completes
+                self._wait_turn_unwound()
                 self._end_reply()
                 self._note(microcopy(ErrorKind.CANCELLED, asyncio.CancelledError()))
                 self._journal.log("chat.turn_cancelled", session_id=str(session_id))
                 return
-        except asyncio.CancelledError:
-            # The loop thread cancelled the task (the Ctrl+C path above from a
-            # second signal) — same note, same ledger row.
+        except (FutureCancelledError, asyncio.CancelledError):
+            # The future was cancelled without a KeyboardInterrupt around
+            # ``turn.result()`` — the waiter just sees the cancelled future
+            # raise. (The concurrent future's CancelledError is its own
+            # Exception class here, distinct from asyncio's, so both are
+            # named.) Cancellation is a *request*: the loop-thread task is
+            # still unwinding — reaching its next await point and running
+            # the service's shielded CHAT_TURN_CANCELLED write — while this
+            # handler already runs. Waiting it out here (the slot is only
+            # cleared in the ``finally`` below) keeps both contracts of the
+            # Ctrl+C path: the prompt returns only after the ledger row
+            # exists, and a new turn can be submitted only once the old one
+            # has actually stopped. Same note, same ledger row.
+            self._wait_turn_unwound()
             self._end_reply()
             self._note(microcopy(ErrorKind.CANCELLED, asyncio.CancelledError()))
             self._journal.log("chat.turn_cancelled", session_id=str(session_id))
@@ -281,6 +329,41 @@ class PlainChat:
             return
         finally:
             self._turn_fut = None
+            self._turn_task = None
+
+    async def _drive_tracked(self, text: str) -> TurnResult:
+        """The turn coroutine, wrapped to expose its loop-thread task.
+
+        ``asyncio.run_coroutine_threadsafe`` hides the task behind a
+        concurrent future whose ``cancel()`` returns before the underlying
+        task has even begun unwinding; keeping the task here is what lets
+        the Ctrl+C path wait out the unwind (the shielded ledger write).
+        """
+        self._turn_task = asyncio.current_task()
+        return await self._drive(text)
+
+    def _wait_turn_unwound(self, *, timeout: float = 30.0) -> None:
+        """Block until the cancelled turn's task has finished unwinding.
+
+        Waiting on the cancelled concurrent future would return at once
+        (it is already CANCELLED), while the task keeps running on the loop
+        thread — reaching its next await point, running the service's
+        shielded cancel, and only then dying. The wait below rides a fresh
+        loop-thread coroutine so the "one turn at a time" guard and the
+        cancel microcopy are only reached once the ledger row exists.
+        A stuck loop must not hold the prompt forever, hence the bound
+        (the same 30 s the shutdown path grants ``runtime.close()``).
+        """
+        task = self._turn_task
+        if task is None or task.done():
+            return
+        with contextlib.suppress(Exception):
+            self._submit(self._await_unwound(task)).result(timeout=timeout)
+
+    async def _await_unwound(self, task: asyncio.Task[TurnResult]) -> None:
+        """Await ``task`` to completion on the loop thread, outcome swallowed."""
+        with contextlib.suppress(BaseException):
+            await task
 
     async def _drive(self, text: str) -> TurnResult:
         """The turn coroutine (loop thread): send, then print the outcome lines."""
@@ -387,11 +470,11 @@ class PlainChat:
             "ui.slash", surface="plain", command=command, argument=argument
         )
         if command == "/new":
-            self._submit(self._new_session()).result()
+            self._submit_degrading(self._new_session())
         elif command == "/sessions":
-            self._submit(self._show_sessions()).result()
+            self._submit_degrading(self._show_sessions())
         elif command == "/memory":
-            self._submit(self._show_memory()).result()
+            self._submit_degrading(self._show_memory())
         elif command == "/model":
             self._model_command(argument)
         elif command == "/help":

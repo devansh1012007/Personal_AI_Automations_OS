@@ -112,7 +112,12 @@ def parse_skill_md(text: str) -> tuple[dict[str, Any], str]:
     body = "\n".join(lines[closing + 1 :]).strip()
     try:
         frontmatter = _parse_yaml_block(frontmatter_lines, 0)[0]
-    except (ValueError, json.JSONDecodeError) as exc:
+    except (ValueError, json.JSONDecodeError, RecursionError) as exc:
+        # ``RecursionError`` rides along for the deep-but-*valid* JSON the
+        # ``json.loads`` fast path itself cannot finish (``json.loads`` nests
+        # past the interpreter stack long before this reader's depth cap is
+        # consulted). One malformed line must stay a skipped skill, never a
+        # crash that takes the whole hub's discovery down.
         raise SkillContractError(
             "SKILL.md frontmatter is not parseable", detail=str(exc)
         ) from exc
@@ -174,9 +179,24 @@ def _parse_mapping(items: list[tuple[int, str]], start: int, indent: int) -> tup
             result[key] = _parse_scalar(rest)
             index += 1
         else:
-            # Nested block belongs to this key: everything more-indented below.
-            child, index = _parse_lines(items, index + 1)
-            result[key] = child
+            # A valueless key is an empty scalar in YAML — unless a nested
+            # block belongs to it: either everything *more indented* below, or
+            # a block sequence whose "-" items sit at the key's own indent
+            # (YAML allows that form for mapping-key sequences). The next line
+            # at the same indent that is *not* a sequence item is the next
+            # mapping key. Recursing into it used to swallow every following
+            # sibling under this key — a bare ``permissions:`` consumed the
+            # rest of the frontmatter as its children, silently corrupting the
+            # contract (``version`` fell back to 0.1.0, ``description`` was
+            # lost) instead of meaning "empty value".
+            if index + 1 < len(items) and (
+                items[index + 1][0] > indent or items[index + 1][1].startswith("- ")
+            ):
+                child, index = _parse_lines(items, index + 1)
+                result[key] = child
+            else:
+                result[key] = None
+                index += 1
     return result, index
 
 
@@ -194,13 +214,24 @@ def _parse_sequence(items: list[tuple[int, str]], start: int, indent: int) -> tu
     return result, index
 
 
-def _parse_scalar(token: str) -> Any:
+#: Nesting budget for the flow reader. Real frontmatter nests flow
+#: collections one or two deep (a list of permissions, a flat schema map);
+#: deeper than this is either a job for the JSON path or a malformed line. The
+#: cap is what turns ``N`` unbalanced brackets from an ``N``-deep recursion
+#: (``RecursionError``, which escapes every guard and aborts whole-hub
+#: discovery) into a plain ``ValueError`` the frontmatter gate already
+#: reports as a ``SkillContractError``.
+_MAX_FLOW_DEPTH = 16
+
+
+def _parse_scalar(token: str, depth: int = 0) -> Any:
     """Coerce a scalar token.
 
     Inline flow collections (``[...]`` / ``{...}``) are tried as JSON first —
     ``{"type": "object"}`` written verbatim in frontmatter should round-trip
     exactly — and fall back to a tolerant YAML flow reader for the unquoted form
-    (``[PERM_SANDBOX_RUN, PERM_NET_EGRESS]``) that JSON rejects.
+    (``[PERM_SANDBOX_RUN, PERM_NET_EGRESS]``) that JSON rejects. ``depth`` is
+    the flow nesting budget, shared with :func:`_parse_flow`.
     """
     if not token:
         return None
@@ -208,7 +239,7 @@ def _parse_scalar(token: str) -> Any:
         try:
             return json.loads(token)
         except json.JSONDecodeError:
-            return _parse_flow(token)
+            return _parse_flow(token, depth)
     if (token[0] == token[-1]) and token[0] in "\"'" and len(token) >= 2:
         return token[1:-1]
     lowered = token.lower()
@@ -227,14 +258,21 @@ def _parse_scalar(token: str) -> Any:
     return token
 
 
-def _parse_flow(token: str) -> Any:
+def _parse_flow(token: str, depth: int = 0) -> Any:
     """Parse an unquoted YAML flow list ``[a, b]`` or map ``{k: v}``.
 
     Deliberately shallow: it splits on top-level commas and recurses into each
     element via :func:`_parse_scalar`, which covers the flat lists (permissions,
     env allowlists) skills actually put on one line. A genuinely nested flow
-    collection should be written as JSON, which the caller tries first.
+    collection should be written as JSON, which the caller tries first — and
+    past :data:`_MAX_FLOW_DEPTH` levels this reader refuses outright, so one
+    corrupted line costs a skipped skill, not a ``RecursionError`` that aborts
+    the whole hub's discovery.
     """
+    if depth > _MAX_FLOW_DEPTH:
+        raise ValueError(
+            f"frontmatter flow collection nests deeper than {_MAX_FLOW_DEPTH} levels"
+        )
     inner = token[1:-1].strip()
     if not inner:
         return {} if token[0] == "{" else []
@@ -243,9 +281,11 @@ def _parse_flow(token: str) -> Any:
         result: dict[str, Any] = {}
         for part in parts:
             key, _, value = part.partition(":")
-            result[_parse_scalar(key.strip())] = _parse_scalar(value.strip())
+            result[_parse_scalar(key.strip(), depth + 1)] = _parse_scalar(
+                value.strip(), depth + 1
+            )
         return result
-    return [_parse_scalar(part.strip()) for part in parts]
+    return [_parse_scalar(part.strip(), depth + 1) for part in parts]
 
 
 def _split_top_level(text: str) -> list[str]:
@@ -329,16 +369,42 @@ class ClawHubAdapter(SkillAdapter):
 
         frontmatter, body = parse_skill_md(text)
         entrypoint = self._find_entrypoint(skill_dir, frontmatter)
+        try:
+            entrypoint_rel = entrypoint.relative_to(skill_dir).as_posix()
+        except ValueError as exc:
+            # An absolute (or otherwise foreign) declared entrypoint cannot be
+            # expressed as a path relative to ``working_dir`` — which is what
+            # ``invoke`` rebuilds the script path from. Storing its basename
+            # used to round-trip into a path that does not exist, so discovery
+            # succeeded and every invocation failed as a misleading nonzero
+            # exit; refusing here says the real problem at contract time.
+            raise SkillContractError(
+                "declared entrypoint must live inside the skill directory",
+                detail=str(entrypoint),
+            ) from exc
 
         name = _normalise_name(str(frontmatter.get("name") or skill_dir.name))
         description = self._resolve_description(frontmatter, body)
         permissions = self._resolve_permissions(frontmatter)
+        if _str_tuple(frontmatter.get("env_allowlist")):
+            # This provider cannot honour the declaration: the entrypoint runs
+            # in a sandbox whose spec carries no secret channel (no env
+            # allowlist, no control line to SecretBroker.handle_system_call),
+            # so an ``env_allowlist`` frontmatter key advertises secret access
+            # that can never succeed. Refusing at contract time — loudly, the
+            # way this module refuses everything it cannot honour — beats a
+            # registered contract whose credential is silently unavailable.
+            raise SkillContractError(
+                "claw_hub skills cannot receive secrets: the sandbox has no "
+                "secret channel, so an env_allowlist cannot be honoured",
+                detail="remove 'env_allowlist' from SKILL.md frontmatter",
+            )
 
         invocation = SkillInvocation(
             kind="python_entrypoint",
-            target=entrypoint.name,
+            target=entrypoint_rel,
             working_dir=str(skill_dir.resolve()),
-            entrypoint_file=entrypoint.name,
+            entrypoint_file=entrypoint_rel,
             system_prompt=body or None,
             timeout_seconds=_opt_float(frontmatter.get("timeout_seconds")),
             env_allowlist=_str_tuple(frontmatter.get("env_allowlist")),
@@ -419,6 +485,11 @@ class ClawHubAdapter(SkillAdapter):
         The entrypoint is expected to print a single JSON object to stdout — that
         object is the skill's output. Non-JSON stdout is a skill-level failure
         (``ok=False``), not an adapter crash.
+
+        ``secret_broker`` is accepted for interface uniformity and deliberately
+        unused: the sandbox spec carries no secret channel a script could reach,
+        and contracts that declare ``env_allowlist`` are refused at build time
+        for exactly that reason — so there is nothing here to resolve.
         """
         if sandbox is None:
             raise SkillContractError(

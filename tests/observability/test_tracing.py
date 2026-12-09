@@ -659,3 +659,96 @@ class TestTheServiceName:
             pass
 
         assert span.attributes["service.name"] == "paa-doctor"
+
+
+class TestTheBridgeTeardown:
+    """The OTLP provider is flushed and shut down, not abandoned.
+
+    The provider is built inside ``_otel()`` and used to be reachable only
+    through the ``bridge`` closure — no ``force_flush``, no ``shutdown``,
+    anywhere in the tree. A ``BatchSpanProcessor`` exports on a schedule
+    (5 s by default), so every span finished within the last few seconds
+    of process life — the terminal/failure spans an operator joins against
+    ``hot_serving_execution_runs.trace_id`` — sat unexported and was lost:
+    the wire disagreeing with the ring exactly when correlation mattered.
+    """
+
+    @staticmethod
+    def _tracer_with_provider() -> tuple[Tracer, Any]:
+        class FakeProvider:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            def force_flush(self) -> bool:
+                self.calls.append("force_flush")
+                return True
+
+            def shutdown(self) -> None:
+                self.calls.append("shutdown")
+
+        tracer = Tracer()
+        provider = FakeProvider()
+        tracer._otel_provider = provider  # type: ignore[assignment]
+        return tracer, provider
+
+    def test_shutdown_flushes_then_shuts_the_provider_down(self) -> None:
+        tracer, provider = self._tracer_with_provider()
+
+        tracer.shutdown()
+
+        assert provider.calls == ["force_flush", "shutdown"]
+        assert tracer._otel_provider is None
+
+    def test_shutdown_is_idempotent_and_a_noop_without_a_bridge(self) -> None:
+        tracer, provider = self._tracer_with_provider()
+        tracer.shutdown()
+        tracer.shutdown()  # provider already gone: a quiet no-op, not a crash
+
+        fresh = Tracer()
+        fresh.shutdown()  # no bridge was ever built: same
+
+        assert provider.calls == ["force_flush", "shutdown"]
+
+    def test_a_collector_outage_at_exit_is_suppressed_not_fatal(self) -> None:
+        """The governing rule does not expire at exit.
+
+        ``force_flush`` raising must not turn a clean shutdown into a
+        crash — ``shutdown`` is wrapped in the same ``_safely`` boundary as
+        every other telemetry step.
+        """
+
+        class SickProvider:
+            def force_flush(self) -> bool:
+                raise ConnectionError("collector gone")
+
+            def shutdown(self) -> None:
+                raise ConnectionError("collector gone again")
+
+        tracer = Tracer()
+        tracer._otel_provider = SickProvider()  # type: ignore[assignment]
+
+        tracer.shutdown()  # must not raise
+
+        assert tracer._otel_provider is None
+
+    def test_the_atexit_hook_does_not_keep_the_tracer_alive(self) -> None:
+        """A best-effort exit flush, held weakly.
+
+        The hook exists for a Tracer nobody shut down (the runtime holds
+        the one production tracer, and nothing in its close path releases
+        it). Holding the tracer strongly from ``atexit`` would leak every
+        bridged tracer for the life of the process; the weak reference
+        means a garbage-collected tracer's hook is the quiet no-op it
+        should be, and a live one still flushes.
+        """
+        import gc
+        import weakref
+
+        tracer, _provider = self._tracer_with_provider()
+        tracer._register_otel_atexit()
+        ref = weakref.ref(tracer)
+
+        del tracer
+        gc.collect()
+
+        assert ref() is None

@@ -8,7 +8,7 @@ read from the current working directory.
 
 **explicit kwargs > environment (`PAA_*`) > `.env` file > defaults**
 (`config.py:7`). `get_settings()` is `lru_cache`d (`config.py:490`); callers
-that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:931`).
+that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:990`).
 
 ## Two-layer .env reading
 
@@ -28,7 +28,7 @@ storage backend, sandbox backend probe (the degradation stated, never
 silent), model provider (the offline echo pair: a first loop that works
 with no key), permission mode — and writes each **unset** key into the
 `.env` of the current working directory with the why as a comment beside
-it (`cli/init_wizard.py:133`); the file teaches while it configures.
+it (`cli/init_wizard.py:134`); the file teaches while it configures.
 
 A key that is already set, in the environment or in `.env`, is reported
 with its value, source and why and left untouched — the wizard never edits
@@ -124,12 +124,12 @@ working. `backend_coldlake` likewise takes `"s3"` or the alias `"minio"`. The
 | `contradiction_degraded_confidence` | `0.20` | Quarantined confidence |
 | `decay_lambda` | {long_term_distilled:0.001, semantic:0.002, reflection:0.002, relationship:0.004, temporal:0.01, tool:0.05, operational:1.0} | **Deprecated, ignored.** Kept only so existing entries keep parsing; sole source is `domains.domain_policy`. Setting it emits `DeprecationWarning`; unknown keys warn-and-ignore |
 | `relationship_prune_floor` | `0.10` | Graph edges severed |
-| `use_count_reinforcement` | `0.01` | δ in importance index |
-| `decay_sweep_interval_hours` | `6` | Daemon maintenance interval |
-| `curation_window_start_hour` | `2` | Nightly curation |
+| `use_count_reinforcement` | `0.01` | **Deprecated, ignored.** Read by nothing — δ lives in `domains.domain_policy`; setting it emits `DeprecationWarning` |
+| `decay_sweep_interval_hours` | `6` | **Deprecated, ignored.** The daemon hardcodes its 6h maintenance interval; setting it emits `DeprecationWarning` |
+| `curation_window_start_hour` | `2` | **Deprecated, ignored.** The curation window is fixed at the call layer; setting it emits `DeprecationWarning` |
 | `curation_max_runtime_hours` | `2.0` | Hard cap |
 
-*Note: `domains.py` is the source of truth for per-domain decay policy. `MemorySettings.decay_lambda` no longer mirrors it — it is deprecated/ignored with load-time warnings, and decay reads only `DOMAINS`.*
+*Note: `domains.py` is the source of truth for per-domain decay policy. `MemorySettings.decay_lambda`, `use_count_reinforcement`, `decay_sweep_interval_hours` and `curation_window_start_hour` no longer have any effect — each is deprecated/ignored with load-time warnings, and the behaviour lives at `DOMAINS`, the daemon's fixed maintenance interval and the call layer respectively.*
 
 ### `PolicySettings`
 

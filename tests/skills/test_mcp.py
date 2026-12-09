@@ -55,6 +55,8 @@ from paa.skills.secrets import SecretValue
 #   cl_read    as normal, but replies with Content-Length framing;
 #   crash      exits 1 on the first tools/call;
 #   timeout    sleeps 30s on tools/call (the per-call budget's hang);
+#   slow_init  stalls before answering initialize (the handshake budget);
+#   paged      serves two tools across two tools/list pages via nextCursor;
 #   malformed  emits one invalid JSON line before the real reply;
 #   unknown_id emits a reply with an id the client never sent;
 #   facts      serves a "facts" tool that reports the child's own view —
@@ -72,6 +74,11 @@ import sys, json, time
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "normal"
 report_dir = sys.argv[2] if len(sys.argv) > 2 else None
+
+if mode == "slow_init":
+    # Stall before the read loop: the initialize reply lands only after this
+    # sleep, so the handshake budget is the thing being measured.
+    time.sleep(float(report_dir) if report_dir else 2.0)
 
 def _write(text):
     sys.stdout.buffer.write(text.encode("utf-8"))
@@ -101,6 +108,17 @@ else:
         "outputSchema": {"type": "object", "properties": {"echoed": {"type": "string"}},
                          "required": ["echoed"]},
     }
+
+PAGED_TOOLS = [
+    {"name": "paged_alpha",
+     "description": "First-page tool of the pagination fixture server.",
+     "inputSchema": {"type": "object"},
+     "outputSchema": {"type": "object"}},
+    {"name": "paged_beta",
+     "description": "Second-page tool of the pagination fixture server.",
+     "inputSchema": {"type": "object"},
+     "outputSchema": {"type": "object"}},
+]
 
 def _facts():
     import os
@@ -137,7 +155,17 @@ for raw in sys.stdin:
     elif method == "notifications/initialized":
         continue
     elif method == "tools/list":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [TOOL]}})
+        if mode == "paged":
+            cursor = (msg.get("params") or {}).get("cursor")
+            if cursor == "page-2":
+                send({"jsonrpc": "2.0", "id": mid,
+                      "result": {"tools": [PAGED_TOOLS[1]]}})
+            else:
+                send({"jsonrpc": "2.0", "id": mid,
+                      "result": {"tools": [PAGED_TOOLS[0]],
+                                 "nextCursor": "page-2"}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [TOOL]}})
     elif method == "tools/call":
         with open("calls.log", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(msg["params"].get("name", "")) + "\n")
@@ -231,21 +259,54 @@ async def _wait_for_file(path: Path, *, budget: float = 5.0) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _pid_alive(pid: int) -> bool:
+    """Non-mutating liveness probe, honest on every platform this file supports.
+
+    On POSIX, signal 0 is the probe: it delivers nothing and reports existence.
+    On Windows ``os.kill(pid, sig)`` with any other signal calls
+    ``TerminateProcess`` — there is no probe semantic — so signalling the pid
+    here would *kill* the very process the orphan assertions are supposed to
+    merely observe, and a broken tree-kill would pass vacuously (the probe
+    does the kill, then reports success). Windows queries the process instead
+    of signalling it; the POSIX path keeps the signal-0 probe.
+    """
+    if sys.platform == "win32":  # pragma: no cover - exercised only on Windows
+        import ctypes
+        from ctypes import wintypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259  # the exit code GetExitCodeProcess reports while running
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Exists but is not ours: alive by the only evidence available.
+        return True
+    return True
+
+
 async def _wait_until_pid_gone(pid: int, *, budget: float = 10.0) -> None:
-    """Poll until the process no longer exists — signal 0 is the probe.
+    """Poll until the process no longer exists — via a non-mutating probe.
 
     The kernel is asynchronous about death; asserting immediately would be
     asserting a race. Bounded, because a process that never dies must *fail*
-    the test rather than hang it.
+    the test rather than hang it. The probe itself never mutates the target:
+    on Windows a signal-based probe would be the killer, not the observer.
     """
     deadline = time.monotonic() + budget
-    while True:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        except PermissionError:  # pragma: no cover - exists but is not ours
-            pytest.fail(f"pid {pid} exists but is not ours")
+    while _pid_alive(pid):
         if time.monotonic() > deadline:
             pytest.fail(f"pid {pid} still alive {budget}s after the kill")
         await asyncio.sleep(0.05)
@@ -458,6 +519,88 @@ class TestClientFailureModes:
         await client.close()
         with pytest.raises(ConnectionError):
             await client.call_tool("echo", {"message": "x"})
+
+
+class TestListToolsPagination:
+    """``tools/list`` may paginate; every page of tools must be discovered.
+
+    The MCP spec permits a ``nextCursor`` on the response and requires the
+    follow-up request to carry ``{"cursor": ...}``. The client used to stop
+    after page one and never send a cursor, so against a paginating server
+    every tool beyond the first page silently vanished from discovery — no
+    warning, no error, no way to tell the catalogue was truncated.
+    """
+
+    async def test_list_tools_follows_next_cursor(self, server_script: Path) -> None:
+        client = MCPClient(_command(server_script, "paged"))
+        await client.start(SubprocessSandbox())
+        try:
+            await client.initialize()
+            tools = await client.list_tools()
+            assert [t["name"] for t in tools] == ["paged_alpha", "paged_beta"]
+        finally:
+            await client.close()
+
+    async def test_discover_maps_every_page(self, server_script: Path) -> None:
+        """The adapter-level consequence: both pages become skill contracts."""
+        adapter = McpServerAdapter(
+            _command(server_script, "paged"), sandbox=SubprocessSandbox()
+        )
+        contracts = await adapter.discover()
+        assert [c.skill_name for c in contracts] == ["paged_alpha", "paged_beta"]
+
+
+class TestHandshakeBudget:
+    """The caller's per-call budget covers the ``initialize`` handshake too.
+
+    The handshake used to run on a fixed 10 s budget that ignored the caller's
+    timeout entirely: a server that takes longer than the caller's whole budget
+    to boot (cold ``npx`` install, JVM start) was unusable at any budget, and
+    the failure surfaced on the wrong clock.
+    """
+
+    async def test_invoke_budget_covers_the_handshake(
+        self, server_script: Path, ledger: LedgerStore
+    ) -> None:
+        """A server that stalls past the budget fails as a timeout sample."""
+        adapter = McpServerAdapter(
+            _command(server_script, "slow_init", "2.0"),
+            sandbox=SubprocessSandbox(),
+            ledger=ledger,
+        )
+        result = await adapter.invoke(
+            _echo_contract(), {"message": "x"}, sandbox=None, timeout=0.4
+        )
+        assert result.ok is False
+        assert "timed out" in (result.error or "").lower()
+
+        # The stalled call is a classified outcome, not an unknown to repeat.
+        await _wait_for_tool_rows(ledger, 2)
+        rows = await _tool_rows(ledger)
+        assert [row.event_type for row in rows] == [
+            EventType.TOOL_CALL_PROPOSED,
+            EventType.TOOL_CALL_FAILED,
+        ]
+
+    async def test_discover_timeout_is_a_miss_not_a_crash(
+        self, server_script: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A slow-starting server yields an empty catalogue, not a TimeoutError.
+
+        invoke converts the handshake's TimeoutError into an ok=False sample;
+        discover used to let the identical failure escape — and callers drive
+        discovery unshielded (``paa.chat.extensions``). Discovery now answers
+        the same failure class the same way: a warning naming the server and
+        an empty catalogue, under the same default budget (shortened here so
+        the test stays fast).
+        """
+        import paa.skills.adapters.mcp as mcp_module
+
+        monkeypatch.setattr(mcp_module, "_DEFAULT_TIMEOUT", 0.4)
+        adapter = McpServerAdapter(
+            _command(server_script, "slow_init", "2.0"), sandbox=SubprocessSandbox()
+        )
+        assert await adapter.discover() == []
 
 
 class TestFrameReassembly:

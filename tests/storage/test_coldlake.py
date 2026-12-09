@@ -9,9 +9,13 @@ test. ``write_bytes``/``read_bytes`` throughout.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
+import os
+import pathlib
+import threading
 from pathlib import Path
 
 import pytest
@@ -24,6 +28,7 @@ from paa.storage.coldlake import (
     ContentAddressedStore,
     SignalRepository,
 )
+from paa.storage.coldlake.cas import export_to_file
 from paa.storage.relational.database import Database
 
 # ---------------------------------------------------------------------------
@@ -211,6 +216,25 @@ def test_digest_shaped_like_a_path_is_refused(cas: ContentAddressedStore) -> Non
             cas.get(hostile)
 
 
+def test_export_to_file_reports_an_uncreatable_destination_in_the_vocabulary(
+    cas: ContentAddressedStore, tmp_path: Path
+) -> None:
+    """Every filesystem operation in export_to_file sits inside the boundary.
+
+    The destination directory's creation used to run *before* the try, so a
+    parent that could not be created escaped as a raw ``OSError`` — outside
+    the error vocabulary every other failure in this layer is translated
+    into.
+    """
+    ref = cas.put(b"payload to export")
+    blocker = tmp_path / "blocked"
+    blocker.write_bytes(b"a file where a directory should be")
+
+    with pytest.raises(StorageError) as excinfo:
+        export_to_file(cas, ref.sha256, blocker / "out.bin")
+    assert isinstance(excinfo.value.__cause__, OSError)
+
+
 # ---------------------------------------------------------------------------
 # CAS — streaming
 # ---------------------------------------------------------------------------
@@ -258,7 +282,38 @@ def test_put_stream_size_hint_is_checked(cas: ContentAddressedStore) -> None:
         cas.put_stream(io.BytesIO(b"twelve bytes"), size=999)
 
 
+def test_writes_fsync_the_staging_file_before_the_rename(
+    cas: ContentAddressedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The crash invariant needs the data blocks on disk before the rename.
+
+    ``os.replace`` is atomic, but on a journaled filesystem the rename can be
+    made durable while the renamed file's data blocks are not yet flushed —
+    leaving a truncated or empty file at a *valid* content address, the one
+    state the staging discipline promises cannot happen. The staging file is
+    therefore fsynced before every rename, in both write paths.
+    """
+    fsyncs = {"n": 0}
+    real_fsync = os.fsync
+
+    def counting_fsync(fd: int) -> None:
+        fsyncs["n"] += 1
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", counting_fsync)
+    try:
+        cas.put(b"committed through _commit")
+        cas.put_stream(io.BytesIO(b"streamed through put_stream"))
+    finally:
+        monkeypatch.undo()
+
+    assert fsyncs["n"] >= 2, "the rename ran without an fsync of the staging file"
+    streamed = cas.put_stream(io.BytesIO(b"dedup probe"))
+    assert cas.get(streamed.sha256) == b"dedup probe"
+
+
 def test_put_stream_leaves_no_staging_files(cas: ContentAddressedStore) -> None:
+    """A crash is the only thing allowed to leave staging behind — not this path."""
     cas.put_stream(io.BytesIO(b"payload"), size=7)
     with pytest.raises(StorageError):
         cas.put_stream(io.BytesIO(b"payload"), size=999)
@@ -310,6 +365,45 @@ def test_iter_blobs_and_total_bytes(cas: ContentAddressedStore) -> None:
     assert cas.total_bytes() == sum(r.compressed_bytes for r in listed)
 
 
+def test_total_bytes_tolerates_a_file_vanished_mid_sweep(
+    cas: ContentAddressedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file deleted between the listing and the stat makes the total approximate.
+
+    The GC sweep can delete a blob while a caller is walking the archive.
+    ``total_bytes`` used to raise ``NotFound`` on exactly that race — the
+    race its own comment calls tolerable — while the sibling enumerator
+    ``iter_blobs`` tolerated it. Now the vanished file is skipped and the
+    caller walking the archive for a report gets a number, not a crash.
+    """
+    cas.put(b"alpha payload")
+    cas.put(b"beta payload")
+    victim = blob_files(cas)[0]
+
+    real_stat = pathlib.Path.stat
+    calls = {"n": 0}
+
+    def flaky_stat(self: pathlib.Path, *args: object, **kwargs: object) -> object:
+        if self == victim:
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                # The first stat is the listing's is_file(); the second is
+                # the size stat the sweep races on.
+                victim.unlink(missing_ok=True)
+                raise FileNotFoundError(errno.ENOENT, "no such file", str(self))
+        return real_stat(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pathlib.Path, "stat", flaky_stat)
+    try:
+        total = cas.total_bytes()
+    finally:
+        monkeypatch.undo()
+
+    assert calls["n"] >= 2, "the race window was never exercised"
+    remaining = sum(p.stat().st_size for p in blob_files(cas))
+    assert total == remaining
+
+
 def test_delete_removes_a_blob(cas: ContentAddressedStore) -> None:
     ref = cas.put(b"transient payload")
 
@@ -341,8 +435,8 @@ async def test_record_and_get_roundtrip(signals: SignalRepository) -> None:
     assert fetched.channel == "email"
     assert fetched.external_id == "msg-1"
     assert fetched.sync_status == "unprocessed"
-    assert signals.payload_json(fetched) == {"subject": "hello", "from": "a@b.c"}
-    assert signals.verify_payload(fetched)
+    assert await signals.payload_json(fetched) == {"subject": "hello", "from": "a@b.c"}
+    assert await signals.verify_payload(fetched)
 
 
 async def test_record_is_idempotent_on_channel_and_external_id(
@@ -354,7 +448,7 @@ async def test_record_is_idempotent_on_channel_and_external_id(
 
     assert second.id == first.id
     # The incumbent wins: the payload is *not* overwritten by the replay.
-    assert signals.payload_json(second) == {"n": 1}
+    assert await signals.payload_json(second) == {"n": 1}
     assert await db.fetch_value("SELECT COUNT(*) FROM cold_lake_signals") == 1
 
 
@@ -421,7 +515,7 @@ async def test_oversized_payload_goes_to_the_cas(
     assert stored_row["blob_uri"] == signal.blob_uri
 
     # And the real payload is intact behind the pointer.
-    assert signals.payload_json(signal) == {"body": body}
+    assert await signals.payload_json(signal) == {"body": body}
     assert cas.exists(BlobRef.parse_uri(signal.blob_uri))
 
 
@@ -438,7 +532,7 @@ async def test_small_payloads_stay_inline(signals: SignalRepository) -> None:
 
     assert not signal.is_offloaded
     assert signal.blob_uri is None
-    assert signals.payload_json(signal) == {"n": 1}
+    assert await signals.payload_json(signal) == {"n": 1}
 
 
 async def test_identical_oversized_payloads_share_one_blob(
@@ -473,6 +567,97 @@ async def test_claim_unprocessed_is_exclusive(signals: SignalRepository) -> None
     assert await signals.claim_unprocessed(limit=10) == []
 
 
+async def test_record_offloads_the_cas_put_to_a_worker_thread(
+    signals: SignalRepository, cas: ContentAddressedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The blocking CAS put inside the ``record`` coroutine runs off the loop.
+
+    ``record`` runs on the shared server loop (the API, MCP server and chat
+    loop all await it), and an offloaded payload's put is 1-3 blocking network
+    round trips on the S3 backend — so the put goes to a worker thread, the
+    way the BlobStore contract tells event-loop callers to drive it.
+    """
+    real_put = cas.put
+    loop_thread = threading.current_thread()
+
+    def probing_put(payload: bytes) -> object:
+        assert threading.current_thread() is not loop_thread, (
+            "cas.put ran on the event loop thread"
+        )
+        return real_put(payload)
+
+    monkeypatch.setattr(cas, "put", probing_put)
+
+    big = "x" * 65  # one byte over the 64-byte inline threshold
+    signal = await signals.record("email", {"body": big})
+
+    assert signal.blob_uri is not None
+
+
+async def test_payload_bytes_offloads_the_cas_get_to_a_worker_thread(
+    signals: SignalRepository, cas: ContentAddressedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The blocking CAS read inside ``payload_bytes`` runs off the loop.
+
+    Reading an offloaded payload through the CAS is hash-verified on every
+    read — and deliberately synchronous. The repository wraps the read in
+    ``asyncio.to_thread`` itself, so one oversized payload cannot stall every
+    concurrent request on the loop for the duration of the fetch.
+    """
+    big = "y" * 65
+    signal = await signals.record("email", {"body": big})
+    real_get = cas.get
+    loop_thread = threading.current_thread()
+
+    def probing_get(digest: str) -> bytes:
+        assert threading.current_thread() is not loop_thread, (
+            "cas.get ran on the event loop thread"
+        )
+        return real_get(digest)
+
+    monkeypatch.setattr(cas, "get", probing_get)
+
+    assert await signals.payload_bytes(signal) == json.dumps(
+        {"body": big}, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+
+
+async def test_claim_unprocessed_returns_only_the_rows_it_flipped(
+    signals: SignalRepository, db: Database
+) -> None:
+    """The claim's UPDATE is guarded: a row a racer won is not claimed again.
+
+    On the server substrate the claim transaction runs under READ COMMITTED
+    with no row locks, so a racer can flip a row between this claimer's
+    SELECT and its UPDATE; an unguarded ``WHERE id IN (...)`` would re-mark
+    the racer's rows and return them as claimed too — the duplicated-memory
+    failure the docstring warns about. The flip is therefore guarded by the
+    status itself and reports exactly the rows it flipped (``RETURNING id``);
+    here the same machinery is exercised by pre-flipping one row behind the
+    runtime's back before claiming.
+    """
+    first = await signals.record("email", {"n": 1}, "msg-1")
+    second = await signals.record("email", {"n": 2}, "msg-2")
+    third = await signals.record("email", {"n": 3}, "msg-3")
+
+    # A racer has already claimed ``second`` before this claimer looks.
+    await db.execute(
+        "UPDATE cold_lake_signals SET sync_status = 'processing' WHERE id = ?",
+        (second.id,),
+    )
+
+    claimed = await signals.claim_unprocessed(limit=10)
+
+    assert {s.id for s in claimed} == {first.id, third.id}
+    assert all(s.sync_status == "processing" for s in claimed)
+    statuses = await db.fetch_all("SELECT id, sync_status FROM cold_lake_signals")
+    assert {str(row["id"]): row["sync_status"] for row in statuses} == {
+        first.id: "processing",
+        second.id: "processing",
+        third.id: "processing",
+    }
+
+
 async def test_claim_takes_the_oldest_first(signals: SignalRepository) -> None:
     ordered = [await signals.record("email", {"n": i}, f"msg-{i}") for i in range(3)]
 
@@ -505,7 +690,7 @@ async def test_mark_malformed_keeps_the_payload_and_the_reason(
     assert fetched is not None
     assert fetched.sync_status == "malformed"
     assert fetched.error_detail == "no subject field"
-    assert signals.payload_json(fetched) == {"n": 1}
+    assert await signals.payload_json(fetched) == {"n": 1}
 
 
 async def test_release_returns_a_claim_to_the_pool(signals: SignalRepository) -> None:
@@ -671,6 +856,86 @@ async def test_verify_reports_a_missing_blob_without_raising(
     cas.delete(artifact.sha256_checksum)
 
     assert await artifacts.verify(artifact.id) is False
+
+
+async def test_verify_reports_a_damaged_blob_uri_without_raising(
+    artifacts: ArtifactArchive, db: Database, host_file: Path
+) -> None:
+    """A pointer written by a foreign writer is archive damage, not a crash.
+
+    ``verify()`` is a sweep over many artifacts and promises ``False`` rather
+    than raising on the first bad row — but the address resolution ran before
+    the streaming loop's try, so a row whose ``blob_uri`` was damaged or
+    written by something with a different idea of where blobs live escaped
+    as ``MalformedRequest`` and aborted the sweep. The row written without a
+    ``blob_uri`` at all is explicitly tolerated; this one is damage like any
+    other.
+    """
+    artifact = await artifacts.archive(host_file)
+    await db.execute(
+        "UPDATE cold_lake_artifacts_archive SET blob_uri = 's3://bucket/whatever' "
+        "WHERE id = ?",
+        (artifact.id,),
+    )
+
+    damaged = await artifacts.get(artifact.id)
+    assert damaged is not None
+    assert damaged.blob_uri == "s3://bucket/whatever"
+    assert await artifacts.verify(damaged.id) is False
+
+
+async def test_archive_offloads_the_blocking_cas_copy_to_a_worker_thread(
+    artifacts: ArtifactArchive, host_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The blocking CAS copy inside the ``archive`` coroutine runs off the loop.
+
+    The BlobStore contract is deliberately synchronous and tells event-loop
+    callers to wrap it in ``asyncio.to_thread`` — and ``ArtifactArchive`` is
+    exactly that caller. Inline, archiving a large artifact stalled the whole
+    loop (every heartbeat and timeout with it) for the duration of the copy.
+    """
+    import paa.storage.coldlake.artifacts as artifacts_module
+
+    real_copy = artifacts_module.copy_file_into
+    loop_thread = threading.current_thread()
+
+    def probing_copy(cas: object, source: Path, **kwargs: object) -> object:
+        assert threading.current_thread() is not loop_thread, (
+            "copy_file_into ran on the event loop thread"
+        )
+        return real_copy(cas, source, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(artifacts_module, "copy_file_into", probing_copy)
+
+    archived = await artifacts.archive(host_file)
+
+    assert archived.sha256_checksum == hashlib.sha256(host_file.read_bytes()).hexdigest()
+
+
+async def test_retrieve_offloads_the_blocking_cas_read_to_a_worker_thread(
+    artifacts: ArtifactArchive, cas: ContentAddressedStore, host_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The blocking CAS read inside the ``retrieve`` coroutine runs off the loop.
+
+    ``BlobStore.get`` is unbounded in the artifact's size and synchronous by
+    contract; on the S3 backend it is blocking network I/O. The read goes to
+    a worker thread here, where the repository knows it runs on the shared
+    server loop, rather than being left to every caller to remember.
+    """
+    real_get = cas.get
+    loop_thread = threading.current_thread()
+
+    def probing_get(digest: str) -> bytes:
+        assert threading.current_thread() is not loop_thread, (
+            "cas.get ran on the event loop thread"
+        )
+        return real_get(digest)
+
+    monkeypatch.setattr(cas, "get", probing_get)
+    artifact = await artifacts.archive(host_file)
+
+    assert await artifacts.retrieve(artifact.id) == host_file.read_bytes()
 
 
 async def test_restore_writes_the_file_back(

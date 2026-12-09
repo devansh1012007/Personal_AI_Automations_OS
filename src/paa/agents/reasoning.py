@@ -67,6 +67,12 @@ _PLAN_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "index": {"type": "integer"},
                     "action": {"type": "string"},
+                    # The worker executes only ``step["command"]``. Without
+                    # this property the schema never asked the model for an
+                    # argv list, so every model-authored plan ran the
+                    # worker's no-op default and the requested work never
+                    # happened. The prompt below asks for it explicitly.
+                    "command": {"type": "array", "items": {"type": "string"}},
                     "agent": {"type": "string"},
                     "requires": {"type": "array", "items": {"type": "string"}},
                     "mutates": {"type": "boolean"},
@@ -205,7 +211,9 @@ class StrategicPlanner(Agent):
         rendered = "\n".join(f"- {e.get('content', '')}" for e in elements[:40])
         return (
             "Decompose the goal into an ordered execution plan.\n"
-            f"Emit at most {ceiling} steps. Each step must be independently executable.\n\n"
+            f"Emit at most {ceiling} steps. Each step must be independently executable.\n"
+            "Each step must carry a ``command``: the argv list (executable + arguments)\n"
+            "the sandbox worker runs for that step. A step without a command does nothing.\n\n"
             f"GOAL:\n{goal}\n\nVERIFIED CONTEXT:\n{rendered or '(none)'}\n\n"
             "Return JSON matching the schema. Do not invent facts absent from the context."
         )
@@ -488,7 +496,13 @@ class WorkerCell(Agent):
             env={},  # never inherit the host environment
             memory_mb=profile.memory_mb,
             cpu_cores=profile.cpu_cores,
-            timeout_seconds=profile.timeout_seconds or 30.0,
+            # Passed through untouched. ``None`` (MAX) is the documented
+            # "no wall-clock kill — the step blocks on a human" contract
+            # (ModalityProfile.timeout_seconds, SandboxSpec.timeout_seconds);
+            # the ``or 30.0`` that used to sit here silently armed a kill on
+            # exactly the one modality that forbids one, and would also have
+            # remapped any future 0.0 profile value to 30.0.
+            timeout_seconds=profile.timeout_seconds,
             allow_network=False,
             recursion_depth=ctx.recursion_depth,
             parent_task_id=str(ctx.parent_task_id) if ctx.parent_task_id else None,

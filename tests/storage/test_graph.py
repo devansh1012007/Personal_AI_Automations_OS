@@ -11,6 +11,7 @@ whatever the engine felt like returning.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -155,6 +156,81 @@ async def test_upsert_edge_retains_incumbent_id(store: GraphStore) -> None:
     assert second.id == first.id
     assert second.weight == pytest.approx(0.95)
     assert len(await store.neighbors("a")) == 1
+
+
+async def test_upsert_edge_keys_on_the_full_four_tuple(store: GraphStore) -> None:
+    """A live upsert with a fresh ``valid_from`` files a new edge; the incumbent keeps its id.
+
+    The ABC keys ``upsert_edge`` on ``(from, to, rel_type, valid_from)``.
+    Two live upserts that differ only in ``valid_from`` are therefore two
+    edges on both backends — kuzu used to merge on the pair and type alone,
+    overwriting the incumbent's ``valid_from`` while retaining its id, so
+    the same history produced different adjacency (and a chimeric identity)
+    depending on which engine answered.
+    """
+    await _entities(store, "a", "b")
+    first_from = utc_now()
+    second_from = first_from + timedelta(seconds=1)
+
+    first = await store.upsert_edge(
+        GraphEdge(
+            from_entity_id="a", to_entity_id="b", rel_type="DEPENDS_ON",
+            weight=0.3, valid_from=first_from,
+        )
+    )
+    second = await store.upsert_edge(
+        GraphEdge(
+            from_entity_id="a", to_entity_id="b", rel_type="DEPENDS_ON",
+            weight=0.5, valid_from=second_from,
+        )
+    )
+
+    assert second.id != first.id
+    assert second.valid_from == second_from
+    assert second.weight == pytest.approx(0.5)
+    assert first.valid_from == first_from
+    assert first.weight == pytest.approx(0.3)
+    found = await store.neighbors("a")
+    assert len(found) == 2
+    assert {n.edge.id for n in found} == {first.id, second.id}
+
+
+async def test_retracting_one_version_leaves_the_parallel_version_live(
+    store: GraphStore,
+) -> None:
+    """Retraction is scoped to the retracted edge's own ``valid_from``.
+
+    Parallel live edges are legal (the 4-tuple is the identity), so stamping
+    one of them ``valid_to`` must close only that one — the SQLite backend
+    has always updated the matching 4-tuple's row, and kuzu's pair-wide
+    delete would have stamped out a version the relational record keeps.
+    """
+    await _entities(store, "a", "b")
+    first_from = utc_now()
+    second_from = first_from + timedelta(seconds=1)
+    await store.upsert_edge(
+        GraphEdge(
+            from_entity_id="a", to_entity_id="b", rel_type="DEPENDS_ON",
+            weight=0.9, valid_from=first_from,
+        )
+    )
+    await store.upsert_edge(
+        GraphEdge(
+            from_entity_id="a", to_entity_id="b", rel_type="DEPENDS_ON",
+            weight=0.9, valid_from=second_from,
+        )
+    )
+
+    await store.upsert_edge(
+        GraphEdge(
+            from_entity_id="a", to_entity_id="b", rel_type="DEPENDS_ON",
+            weight=0.9, valid_from=first_from, valid_to=utc_now(),
+        )
+    )
+
+    remaining = await store.neighbors("a")
+    assert len(remaining) == 1
+    assert remaining[0].edge.valid_from == second_from
 
 
 async def test_upsert_edge_rejects_unknown_endpoint(store: GraphStore) -> None:

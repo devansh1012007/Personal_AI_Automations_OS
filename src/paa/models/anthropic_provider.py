@@ -24,6 +24,7 @@ degrades to local-only operation instead of crashing at startup.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from typing import Any
@@ -152,7 +153,22 @@ class AnthropicProvider(HttpModelProvider):
             self._attach_tool(body, request.json_schema)
 
         payload = await self._send(body, api_key, request.timeout)
-        return self._to_response(payload, latency_ms=payload.pop("_latency_ms", 0.0))
+        response = self._to_response(payload, latency_ms=payload.pop("_latency_ms", 0.0))
+        if request.json_schema is not None and not response.text:
+            # ``tool_choice`` pins the answer to the ``emit_result`` tool, so
+            # the model answers with a ``tool_use`` block and no text — and
+            # ``_to_response`` reads text blocks only. The documented contract
+            # of ``CompletionRequest.json_schema`` is that the constrained
+            # answer IS the completion text (every sibling provider returns
+            # the JSON as message content), so the tool's input is serialised
+            # into ``text`` rather than received and thrown away. The
+            # ``not response.text`` guard is only a safety net — with
+            # ``tool_choice`` pinned Anthropic sends no text — so genuine
+            # text is never overwritten by the serialised tool input.
+            tool_input = _extract_tool_input(payload)
+            if tool_input is not None:
+                return response.model_copy(update={"text": json.dumps(tool_input)})
+        return response
 
     # -- structured ---------------------------------------------------------
 

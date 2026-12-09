@@ -227,6 +227,18 @@ def _to_gemini_schema(schema: object) -> dict[str, Any]:
     projected too. The result is always a valid Gemini schema, never a 400 in
     disguise.
 
+    Two shape-legal PAA schemas have no Gemini representation and are handled
+    like the unknown keywords: **dropped**, never forwarded. Gemini's
+    ``responseSchema.type`` is a single proto enum string, so a union type
+    (``{"type": ["string", "null"]}`` — legal here, where the validator reads a
+    list of types) would hard-400; the single-type-plus-null case is mapped to
+    the one shape Gemini *does* accept (``nullable``), and any other union
+    drops the keyword. And ``enum`` values must be strings — an integer enum
+    forwarded verbatim is another promised-never 400, so an enum carrying any
+    non-string is dropped. A 400 is not retryable, so the projection cannot
+    "pass it through and see": what Gemini would refuse is removed here, and
+    the caller-side validator still enforces the schema the caller wrote.
+
     The argument is typed ``object`` rather than ``dict`` because the runtime
     cannot promise a mapping here. :meth:`~paa.models.base.CompletionRequest.with_schema`
     copies with ``model_copy(update=...)``, which bypasses pydantic's
@@ -243,8 +255,27 @@ def _to_gemini_schema(schema: object) -> dict[str, Any]:
     for key, value in schema.items():
         if key not in _GEMINI_SCHEMA_KEYS:
             continue
-        if key == "type" and isinstance(value, str):
-            out["type"] = value.upper()
+        if key == "type":
+            if isinstance(value, str):
+                out["type"] = value.upper()
+            elif isinstance(value, list):
+                # A union type. Gemini accepts exactly one type string, plus
+                # a ``nullable`` flag: ``["T", "null"]`` maps to that shape,
+                # and anything else (two or more named types, ``["null"]``
+                # alone, junk) has no representation — drop the keyword
+                # rather than send the 400 the passthrough would earn.
+                named = [t for t in value if isinstance(t, str) and t != "null"]
+                if len(named) == 1:
+                    out["type"] = named[0].upper()
+                    if "null" in value and not schema.get("nullable"):
+                        out["nullable"] = True
+        elif key == "enum":
+            # Gemini requires enum values to be strings; an integer enum
+            # forwarded verbatim is a 400. Stringifying would silently change
+            # the contract (the caller's validator still compares against the
+            # original values), so an enum carrying any non-string is dropped.
+            if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+                out["enum"] = value
         elif key == "properties" and isinstance(value, dict):
             out["properties"] = {
                 name: _to_gemini_schema(sub) for name, sub in value.items() if isinstance(sub, dict)

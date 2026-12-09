@@ -1129,7 +1129,14 @@ class RecoveryEngine:
                     detail={k[:8]: v[:2] for k, v in list(report.chain_problems.items())[:5]},
                 )
 
-        heads = await self._store.open_correlations(limit=limit)
+        heads = await self._store.open_correlations(limit=limit, newest_first=True)
+        # ``newest_first`` is the sweep's half of the open-head contract: the
+        # audit vocabularies are never terminal, so forever-open lineages grow
+        # with ordinary use, and once they exceed ``limit`` an oldest-first cut
+        # would evict exactly the lineages a crash just interrupted — the ones
+        # this sweep exists to rescue (RFC §17.4) — while the budget replayed
+        # the ancient audit lineages. The cut, when it engages, is logged by
+        # the store.
         report.scanned = len(heads)
         log.info("recovery.sweep_started", open_correlations=len(heads))
 
@@ -1468,6 +1475,22 @@ class RecoveryEngine:
     ) -> None:
         cid = uuid.UUID(projection.correlation_id)
         mark = await self._latest_mark(cid)
+        if (
+            mark is not None
+            and projection.checkpoint_manifest_hash is not None
+            and mark["manifest_hash"] != projection.checkpoint_manifest_hash
+        ):
+            # The mark is what was actually restored (the reconciliation above
+            # restored the tree from it), so the event below records the mark's
+            # hash — but a projection whose checkpoint hash disagrees with it
+            # is carrying stale checkpoint metadata, and saying so beats
+            # recording two hashes as if they agreed.
+            log.warning(
+                "recovery.rollback_mark_disagrees_with_projection",
+                correlation_id=projection.correlation_id,
+                mark_hash=str(mark["manifest_hash"])[:12],
+                projection_hash=str(projection.checkpoint_manifest_hash)[:12],
+            )
         await self._store.append(
             LedgerEvent.create(
                 cid,
@@ -1478,7 +1501,22 @@ class RecoveryEngine:
                     "drifted_paths": list(drifted)[:100],
                     "restored_paths": list(restored)[:100],
                     "restored_manifest_hash": mark["manifest_hash"] if mark else None,
-                    "restored_step_index": min(projection.completed_steps, default=0),
+                    # The restore point is the step the workspace was actually
+                    # restored to. Under the documented checkpoint cadence — a
+                    # mark is taken before the in-flight step is allowed to
+                    # mutate the tree — the latest checkpoint already contains
+                    # every completed step's effect, so the consistent boundary
+                    # is the in-flight step: steps below ``current_step_index``
+                    # are done and their effects are on disk. The old
+                    # ``min(completed_steps)`` was 0 in every normal run (steps
+                    # are 0-indexed), which marked already-restored steps
+                    # not-done and resumed at step 0 — re-executing effects
+                    # that are already on disk, the duplication the D-6 rule
+                    # warns about. The replay fold consumes this value as the
+                    # step boundary (``completed_steps`` keeps ``s <
+                    # restored_to``), so this value must describe the restored
+                    # workspace, not the projection's oldest completed step.
+                    "restored_step_index": projection.current_step_index,
                 },
                 attempt=projection.rollback_count,
                 discriminator=f"recovery-v{projection.state_version}",

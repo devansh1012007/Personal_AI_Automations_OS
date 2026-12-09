@@ -86,6 +86,7 @@ class CrashClass(str, Enum):
     SIGNALLED = "signalled"
     TIMED_OUT = "timed_out"
     RESOURCE_KILLED = "resource_killed"
+    NEVER_STARTED = "never_started"
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +149,16 @@ def classify_outcome(
     elif result.killed_reason == "memory":
         state = CrashClass.RESOURCE_KILLED
         signal = None
+    elif result.killed_reason == "start_timeout":
+        # The sandbox's *start* grace overran (ADR-0031): the daemon never
+        # answered ``docker create``/``docker start``, so the observed CLI
+        # never ran at all. Falling through to the exit-code walk classified
+        # this as SIGNALLED — "the CLI died to a signal it did not choose"
+        # — a false cause of death for what is a *host* problem; the
+        # backend returns it as a normal result with ``exit_code=None``,
+        # so only ``killed_reason`` carries the truth.
+        state = CrashClass.NEVER_STARTED
+        signal = None
     elif result.exit_code is None:
         state = CrashClass.SIGNALLED
         signal = None
@@ -186,6 +197,11 @@ def classify_outcome(
         )
     elif state is CrashClass.RESOURCE_KILLED:
         cause = "the sandbox's resource ceiling killed the whole tree mid-run"
+    elif state is CrashClass.NEVER_STARTED:
+        cause = (
+            "the sandbox never started (start grace overran) — the observed CLI "
+            "did not run; a host problem, not a workload death"
+        )
     else:
         how = (
             f"signal {signal} ({_SIGNAL_NAMES.get(signal, '?')})"
@@ -304,7 +320,16 @@ async def git_after(
     if not before.available:
         return GitChanges(available=False, reason=before.reason)
 
-    status = await git_query(sandbox, workspace, ("status", "--porcelain=v1"))
+    # Every query here is guarded like git_before's: a sandbox that cannot
+    # *start* raises SandboxError rather than returning a result (the sandbox
+    # contract), and a start failure after the child completed — a docker
+    # daemon that died mid-observe — must not destroy the finished run's
+    # evidence by propagating out of ``ObserverCore.observe``. Git is an
+    # optional witness, not the observed subject.
+    try:
+        status = await git_query(sandbox, workspace, ("status", "--porcelain=v1"))
+    except SandboxError as exc:
+        return GitChanges(available=False, reason=f"git query failed: {exc}")
     if status.exit_code != 0:
         # A failed status is an unknown worktree, not a clean one: git
         # dying mid-probe (corrupt index, held lock) leaves empty
@@ -318,7 +343,10 @@ async def git_after(
 
     diff_text = ""
     if before.head is not None:
-        diff = await git_query(sandbox, workspace, ("diff", "HEAD"))
+        try:
+            diff = await git_query(sandbox, workspace, ("diff", "HEAD"))
+        except SandboxError as exc:
+            return GitChanges(available=False, reason=f"git query failed: {exc}")
         if diff.exit_code != 0:
             return GitChanges(
                 available=False, reason=_probe_failure_reason("git diff", diff)
@@ -331,20 +359,26 @@ async def git_after(
         diff_text = ""
 
     head_after = before.head
-    resolved = await git_query(sandbox, workspace, ("rev-parse", "HEAD"))
+    try:
+        resolved = await git_query(sandbox, workspace, ("rev-parse", "HEAD"))
+    except SandboxError as exc:
+        return GitChanges(available=False, reason=f"git query failed: {exc}")
     if resolved.exit_code == 0:
         head_after = resolved.stdout.strip() or None
 
     commits: tuple[dict[str, str], ...] = ()
     if head_after is not None and head_after != before.head:
-        if before.head is not None:
-            log = await git_query(
-                sandbox, workspace, ("log", "--oneline", f"{before.head}..{head_after}")
-            )
-        else:
-            # Fresh history: the run made the first commit(s); count is
-            # all of it, stated as such.
-            log = await git_query(sandbox, workspace, ("log", "--oneline", head_after))
+        try:
+            if before.head is not None:
+                log = await git_query(
+                    sandbox, workspace, ("log", "--oneline", f"{before.head}..{head_after}")
+                )
+            else:
+                # Fresh history: the run made the first commit(s); count is
+                # all of it, stated as such.
+                log = await git_query(sandbox, workspace, ("log", "--oneline", head_after))
+        except SandboxError as exc:
+            return GitChanges(available=False, reason=f"git query failed: {exc}")
         # The log probe gets the same treatment as status and diff: a
         # failed query must not be read as "no new commits". The head
         # move (``head_before`` -> ``head_after``) stays recorded either
@@ -462,6 +496,14 @@ class ObserverCore:
         bundle.manifest = {
             "before_count": manifest_before.count,
             "after_count": manifest_after.count,
+            # "It is complete or it says it is not": an unreadable file or an
+            # unlistable directory leaves the walk short of the whole tree,
+            # and "no file changes" must never silently cover that.
+            "before_incomplete": manifest_before.incomplete,
+            "after_incomplete": manifest_after.incomplete,
+            "manifest_errors": sorted(
+                set(manifest_before.errors) | set(manifest_after.errors)
+            ),
             **diff.to_json(),
         }
         bundle.git = git_after

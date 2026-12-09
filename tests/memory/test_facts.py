@@ -463,6 +463,60 @@ class TestFacts:
         live = await repo.query_facts(entity_id=eid)
         assert [f.object_value for f in live] == ["active"]
 
+    async def test_supersede_refuses_to_repoint_an_already_superseded_fact(
+        self, repo: FactRepository
+    ) -> None:
+        """WS-M10 (P2): A→B→C built by two legitimate supersedes, then
+        ``supersede(A, C)`` must refuse — the old code rewrote A's pointer
+        from B to C, silently dropping version B from A's provenance chain
+        and destroying the A→B evidence edge. The module's own hard rule is
+        that a fact is never overwritten; a pointer rewrite is overwriting
+        by another name."""
+        eid = await repo.upsert_entity("project", "Alpha")
+        a = await repo.add_fact(eid, "status", "planning")
+        b = await repo.add_fact(eid, "status", "building")
+        c = await repo.add_fact(eid, "status", "live")
+        await repo.supersede(a, b)
+        await repo.supersede(b, c)
+
+        with pytest.raises(ValueError, match="already superseded by"):
+            await repo.supersede(a, c)
+
+        # The chain is intact — every version still walkable, oldest first.
+        assert await repo.supersession_chain(a) == [a, b, c]
+
+    async def test_add_fact_refuses_nul_on_every_bound_value(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        """WS-M10 (P2): the write paths carry the NUL refusal the read paths
+        have always had. A NUL past this guard is accepted on SQLite (stored
+        unsearchably past the byte) and crashes the transaction on Postgres
+        with an unclassifiable DataError — the substrate divergence this
+        module exists to prevent."""
+        eid = await repo.upsert_entity("project", "Alpha")
+        with pytest.raises(ValueError, match="predicate must not contain a NUL"):
+            await repo.add_fact(eid, "de\x00ploys", "prod")
+        with pytest.raises(ValueError, match="object_value must not contain a NUL"):
+            await repo.add_fact(eid, "deploys", "prod\x00secret-cluster")
+        with pytest.raises(ValueError, match="scope must not contain a NUL"):
+            await repo.add_fact(eid, "deploys", "prod", scope="team\x00space")
+        # Nothing partial was written by any of the refused calls.
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_active_facts") == 0
+
+    async def test_upsert_entity_refuses_nul_in_name_and_aliases(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        """WS-M10 (P2): an entity created with a NUL in its canonical name
+        could never be resolved by its own name (resolve_entity refuses NUL
+        terms before the exact rung); the write path now refuses it, and the
+        same refusal covers every alias bound into the stored JSON."""
+        with pytest.raises(ValueError, match="canonical_name must not contain a NUL"):
+            await repo.upsert_entity("project", "Pro\x00ject")
+        await repo.upsert_entity("project", "Alpha")
+        with pytest.raises(ValueError, match="alias must not contain a NUL"):
+            await repo.upsert_entity("project", "Alpha", aliases=["Al\x00pha"])
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_entity_index") == 1
+
     async def test_pending_embeddings_lifecycle(self, repo: FactRepository) -> None:
         eid = await repo.upsert_entity("project", "Alpha")
         fid = await repo.add_fact(eid, "status", "active")

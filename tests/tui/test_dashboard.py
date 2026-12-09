@@ -19,6 +19,7 @@ from paa.tui.dashboard import (
     render_status,
 )
 from paa.tui.snapshot import CorrelationRow, Snapshot
+from paa.tui.theme import DEFAULT_THEME
 
 
 def _console() -> Console:
@@ -128,6 +129,10 @@ def test_ledger_with_events() -> None:
     assert "TASK_REQUESTED" in out
     assert "v1" in out
     assert "planner" in out
+    # The pinned recorded_at must render whole — the malformed
+    # "%H:%:%S" format dropped the minute and emitted "03:%:05".
+    assert "03:04:05" in out
+    assert "%" not in out
 
 
 def test_doctor_renders() -> None:
@@ -680,4 +685,64 @@ async def test_attention_top_terminal_lineage_drops_out(
     rt = SimpleNamespace(db=db, ledger=ledger, agents={})
     top = await _attention_top(settings, rt)
     assert top is None
+
+
+# ---------------------------------------------------------------------------
+# MEDIUM fixes (P2 wave WS-M2): the runtime_info key, Text-vs-markup, and
+# the status error rows' own payload keys.
+# ---------------------------------------------------------------------------
+
+
+def test_empty_dashboard_renders_the_policy_mode_not_a_question_mark() -> None:
+    """The builder supplies ``policy_mode``; a ``mode`` key never exists."""
+    console = _console()
+    console.print(render_dashboard(Snapshot(rows=[], runtime_info={"policy_mode": "ask"})))
+    out = console.file.getvalue()
+    assert "mode: ask" in out
+    assert "mode: ?" not in out
+
+
+def test_empty_dashboard_falls_back_without_the_key() -> None:
+    console = _console()
+    console.print(render_dashboard(Snapshot(rows=[], runtime_info={})))
+    out = console.file.getvalue()
+    assert "mode: ?" in out
+
+
+def test_theme_styles_ride_the_style_argument_never_markup_text() -> None:
+    """``rich.text.Text`` does not parse markup — the old f"[{muted}]…"
+    strings rendered the literal brackets as visible junk."""
+    muted = DEFAULT_THEME.colour("dashboard.muted")
+    console = _console()
+    console.print(render_dashboard(Snapshot(rows=[])))
+    console.print(render_dashboard(_row()))  # the populated view's footer
+    console.print(render_ledger([], "12345678-1234-1234-1234-123456789012"))
+    out = console.file.getvalue()
+    assert "no active tasks" in out
+    assert "no events for 12345678-1234-1234-1234-123456789012" in out
+    assert "type a command and press Enter" in out
+    assert f"[{muted}]" not in out
+    assert f"[/{muted}]" not in out
+
+
+def test_status_errors_render_the_payloads_own_keys() -> None:
+    """Projection error rows are ``{"event": …, "message": …}`` — the old
+    ``event_type``/``reason`` keys never existed, so every row was "- ?: "."""
+    proj: dict[str, Any] = {
+        "correlation_id": "12345678-1234-1234-1234-123456789012",
+        "phase": TaskPhase.FAILED,
+        "modality": ComplexityModality.STANDARD,
+        "completed_steps": [],
+        "plan_steps": [],
+        "errors": [
+            {"event": "EXECUTION_FAILED", "message": "the tool exploded"},
+            {"event": "VALIDATION_FAILED", "verdict": "FAIL_REJECT_RETRY"},
+        ],
+    }
+    console = _console()
+    console.print(render_status(proj))
+    out = console.file.getvalue()
+    assert "- EXECUTION_FAILED: the tool exploded" in out
+    assert "VALIDATION_FAILED" in out
+    assert "- ?: " not in out
 

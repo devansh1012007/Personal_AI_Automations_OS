@@ -313,7 +313,25 @@ parse_compose() {
     FILENAME != current_file {
       # A new file. The service still open belongs to the previous one, and
       # its values have to land in the merged map before the new file starts.
-      if (current_file != "") flush_service()
+      if (current_file != "") {
+        # A `profiles:` block still open with no items never reached the
+        # in_profiles rule below: the block ends at the file boundary, not
+        # at a line, so the rule that refuses it sees only the lines the
+        # block itself is made of, and the END rule sees only the state of
+        # the last file. Without this check the same file is refused when
+        # it is the only input and passed with a zero exit status when a
+        # second file follows — and the service vanishes from the merged
+        # plan (or its image is fetched for a stack Compose refuses to
+        # run). The message names current_file, which still holds the file
+        # the open service belongs to: FILENAME is already the name of the
+        # new file here.
+        if (in_profiles && block_form && profile_items == 0) {
+          refuse(display(current_file) ": the service " service " declares a profiles: with no list.\n" \
+                 "Compose requires a list of profile names, and an empty one is not\n" \
+                 "a list.")
+        }
+        flush_service()
+      }
       reset_service()
       in_services = 0
       current_file = FILENAME

@@ -231,6 +231,33 @@ def test_attributes_scan_ignores_comments_and_subdirs(tmp_path: Path) -> None:
     assert attributes_refusal(tmp_path) is None
 
 
+def test_attributes_midline_hash_is_literal_not_a_comment(tmp_path: Path) -> None:
+    """Git treats a mid-line ``#`` as a literal — a legal POSIX filename
+    character — so ``f#x.c filter=testdrv`` is a live attribute for git
+    (``git check-attr filter -- 'f#x.c'`` returns ``testdrv``). The scan
+    must therefore only strip a line whose FIRST non-whitespace character
+    is ``#``; stripping at the first ``#`` anywhere would blind the scan
+    to any pattern token containing one."""
+    (tmp_path / ".gitattributes").write_text(
+        "f#x.c filter=testdrv\n", encoding="utf-8"
+    )
+    refusal = attributes_refusal(tmp_path)
+    assert refusal is not None
+    assert "filter" in refusal
+
+
+def test_attributes_leading_whitespace_comment_is_still_a_comment(
+    tmp_path: Path,
+) -> None:
+    """A line whose first non-whitespace character is ``#`` is a comment
+    for git as well — the fixed rule must keep ignoring it."""
+    (tmp_path / ".gitattributes").write_text(
+        "   # *.txt filter=commented\n\t# *.bin filter=also-commented\n",
+        encoding="utf-8",
+    )
+    assert attributes_refusal(tmp_path) is None
+
+
 def test_attributes_scan_unreadable_root_is_not_a_driver(tmp_path: Path) -> None:
     # Absent files are simply absent: git cannot run a filter from a file
     # it cannot read, so absence is not evidence of a driver.

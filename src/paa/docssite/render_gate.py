@@ -31,6 +31,7 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 from paa.docssite import layout
 from paa.docssite.render import RenderOptions, RenderResult, render_site
@@ -109,10 +110,22 @@ def _resolve_internal(href: str, from_page: str) -> str:
     return "/".join(parts)
 
 
-def _citation_links_hold(result: RenderResult) -> list[str]:
-    """Every citation-link refusal the site's own links produce."""
+def _citation_links_hold(result: RenderResult, options: RenderOptions) -> list[str]:
+    """Every citation-link refusal the site's own links produce.
+
+    The external half is held to its documented contract *exactly*: the
+    href must equal the URL the renderer was configured to build for the
+    cited lines — under ``options.source_base``/``source_ref``, with the
+    exact ``#L`` anchor (single line, or ``#Lfirst-Llast``) — the same
+    recomputation the crosslink suite asserts. A substring probe for
+    ``#L`` fails open on every other kind of renderer regression
+    (mistargeted path, wrong base or ref, ``#L0``, ``tree/`` vs ``blob/``)
+    while still reporting "N links hold".
+    """
     broken: list[str] = []
     page_paths = {p.site_path for p in result.pages}
+    base = options.source_base.rstrip("/")
+    ref = options.source_ref
     for link in result.citations:
         if link.internal:
             resolved = _resolve_internal(link.href, link.page)
@@ -120,9 +133,17 @@ def _citation_links_hold(result: RenderResult) -> list[str]:
                 broken.append(
                     f"{link.page}: internal citation link {link.href} resolves nowhere"
                 )
-        elif "#L" not in link.href:
+            continue
+        if link.first == link.last:
+            expected = f"{base}/blob/{ref}/{quote(link.target)}#L{link.first}"
+        else:
+            expected = (
+                f"{base}/blob/{ref}/{quote(link.target)}#L{link.first}-L{link.last}"
+            )
+        if link.href != expected:
             broken.append(
-                f"external citation link without an exact line anchor: {link.href}"
+                f"external citation link is not the exact line-anchored URL "
+                f"under {base}/blob/{ref}: {link.href}"
             )
     return broken
 
@@ -171,7 +192,9 @@ def run_gates(
         else "two renders differ",
     )
 
-    broken_links = _citation_links_hold(first)
+    broken_links = _citation_links_hold(
+        first, options if options is not None else RenderOptions()
+    )
     record(
         "citation-links",
         not broken_links,

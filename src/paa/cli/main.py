@@ -119,6 +119,13 @@ async def _build_runtime(*, run_recovery: bool = False) -> Runtime:
     # function.
     from paa.runtime import Runtime
 
+    # Bad settings must refuse cleanly, not crash: every one-shot command
+    # reaches ``Settings`` through this door, and a configuration error the
+    # operator caused is a named refusal (the ``serve`` door's own
+    # ``invalid configuration: …``, exit 1), never a ``ValidationError``
+    # traceback. ``get_settings`` is cached, so this is the same object
+    # ``Runtime.build`` reads — the pre-flight costs a dictionary hit.
+    _settings_or_refuse()
     return await Runtime.build(run_recovery=run_recovery)
 
 
@@ -430,9 +437,11 @@ def doctor() -> None:
     """Report which backends and sandbox are actually live. Never overstates."""
 
     async def _do() -> None:
-        from paa.config import get_settings
-
-        settings = get_settings()
+        # Through the shared refusal door, not a bare get_settings(): the
+        # doctor is exactly the run that meets a misconfigured host, and a
+        # raw ValidationError traceback tells the operator less than the
+        # validator's own message (the serve door's rule, mirrored here).
+        settings = _settings_or_refuse()
         rt = await _build_runtime()
         try:
             table = Table("component", "status")

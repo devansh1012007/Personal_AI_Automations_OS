@@ -40,9 +40,11 @@ What is pinned, per the spec's own anchors (§5):
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import shutil
 import sys
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -54,6 +56,7 @@ import paa_pipeline
 from paa.core.types import EventType
 from paa.ledger.store import LedgerStore
 from paa.pipelines.base import (
+    FACADE_RUNTIME_VERSION,
     PIPELINE_PROTOCOL,
     Capability,
     CapabilitySet,
@@ -63,7 +66,12 @@ from paa.pipelines.base import (
     PipelineStatus,
 )
 from paa.pipelines.journal import CallJournal, CallOutcome, fingerprint, read_call_journal
-from paa.pipelines.rpc_host import TOKENS_ENV, RpcPipelineError, RpcPipelineHost
+from paa.pipelines.rpc_host import (
+    TOKENS_ENV,
+    RpcPipelineError,
+    RpcPipelineHost,
+    _range_satisfied,
+)
 from paa.pipelines.slots import PipelineDeclaration
 from paa.sandbox.base import SandboxSpec
 from paa.sandbox.subprocess_backend import SubprocessSandbox, SubprocessSandboxSession
@@ -134,6 +142,16 @@ async def pipeline(ctx: PipelineCtx):
         await ctx.progress("working")
         await asyncio.sleep(30)
         return {"status": "completed", "summary": "slept"}
+    if mode == "big_result":
+        # A legitimate-shaped answer whose single frame is past the
+        # transport's ceiling — the metrics blob rides the wire verbatim
+        # (the SDK caps the summary; metrics it does not). The run's
+        # verdict is the oversized frame, not a misleading "child exited".
+        return {
+            "status": "completed",
+            "summary": "big",
+            "metrics": {"blob": "x" * (2 * 1024 * 1024)},
+        }
     if mode == "ungranted":
         try:
             await ctx.think("no token for this")
@@ -170,6 +188,45 @@ def _child_script(root: Path) -> Path:
     script.write_text(
         _CHILD.replace("__SRC__", str(_SDK_ROOT))
         .replace("__TOKENS_ENV__", TOKENS_ENV)
+        .replace("__NAME__", _CHILD_NAME)
+        .replace("__VERSION__", _CHILD_VERSION),
+        encoding="utf-8",
+    )
+    return script
+
+
+#: A child that has not started serving when a cancel can land: the
+#: handshake window, made deterministic — nothing reads the wire until
+#: the sleep ends, so a cancel fired mid-window arrives before
+#: ``pipeline.run`` was ever sent.
+_LATE_CHILD = '''\
+"""A fixture child that has not started serving when a cancel lands."""
+from __future__ import annotations
+
+import asyncio
+import sys
+import time
+
+sys.path.insert(0, "__SRC__")
+
+time.sleep(10)  # the handshake window: nothing is served until this ends
+
+from paa_pipeline import PipelineCtx, serve
+
+
+async def pipeline(ctx: PipelineCtx):
+    return {"status": "completed", "summary": "late"}
+
+
+asyncio.run(serve(pipeline, name="__NAME__", version="__VERSION__"))
+'''
+
+
+def _late_child_script(root: Path) -> Path:
+    """Write the late-serving child and return its path."""
+    script = root / f"rpc-child-late-{uuid.uuid4().hex[:6]}.py"
+    script.write_text(
+        _LATE_CHILD.replace("__SRC__", str(_SDK_ROOT))
         .replace("__NAME__", _CHILD_NAME)
         .replace("__VERSION__", _CHILD_VERSION),
         encoding="utf-8",
@@ -305,6 +362,21 @@ class TestProtocolPins:
             await host.run("go")
         assert sandbox.opens == 0  # no child was ever spawned to be refused
 
+    def test_a_padded_range_reads_like_the_install_and_publish_doors(self) -> None:
+        """A bound of ``4.1`` means ``4.1.*`` at every door of the platform.
+
+        The manifest parser accepts ``>=4.1.0`` and the install/publish
+        comparison pads both sides; the run door pads too, so the same
+        declared range cannot be installable on one door and unlaunchable
+        on the other.
+        """
+        assert _range_satisfied(">=4.1.0,<5", FACADE_RUNTIME_VERSION)
+        assert _range_satisfied("==4.1.0", FACADE_RUNTIME_VERSION)
+        assert _range_satisfied(">=4.1,<5", FACADE_RUNTIME_VERSION)
+        assert _range_satisfied(">=4.1.1", FACADE_RUNTIME_VERSION) is False
+        assert _range_satisfied(">=5,<6", FACADE_RUNTIME_VERSION) is False
+        assert _range_satisfied("garbage", FACADE_RUNTIME_VERSION) is False
+
 
 class TestHappyPath:
     """initialize → run → calls journalled → final result folded and journalled."""
@@ -387,6 +459,111 @@ class TestCancelWithinGrace:
 
         with pytest.raises(PipelineCancelledError):
             await task
+
+
+class TestFrameCeiling:
+    """A single frame past the ceiling is a named verdict, not a death."""
+
+    async def test_an_oversized_frame_names_itself_instead_of_child_exited(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """A legitimate >64 KiB answer cannot kill the run silently.
+
+        The reassembly buffer's ceiling is explicit and well above any
+        legitimate payload; a frame past it stops the transport with a
+        refusal that names the frame, never the old blanket "the pipeline
+        child exited before answering pipeline.run" for a child that is
+        still alive.
+        """
+        from paa.pipelines.rpc_host import _MAX_FRAME_BYTES
+
+        assert _MAX_FRAME_BYTES > 64 * 1024  # the default limit, restated
+        script = _child_script(tmp_path)
+        host, _ = _build(ledger, script, tmp_path, (Capability.THINK,))
+        with pytest.raises(RpcPipelineError) as excinfo:
+            await host.run("big", params={"mode": "big_result"})
+        message = str(excinfo.value)
+        assert "frame larger than" in message
+        assert str(_MAX_FRAME_BYTES) in message
+        assert "exited before answering" not in message
+
+
+class TestCancelRaces:
+    """cancel never unwinds instead of cancelling."""
+
+    async def test_cancel_during_the_handshake_resolves_the_run_cancelled(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """A cancel that lands before ``pipeline.run`` is sent yields the
+        documented cancelled verdict, never a raw ConnectionError from
+        the handshake's dead stream."""
+        script = _late_child_script(tmp_path)
+        run_id = uuid.uuid4()
+        host = RpcPipelineHost(
+            sandbox=SubprocessSandbox(),
+            journal=CallJournal(ledger, run_id),
+            facade=_DeterministicFacade(),
+            grants=CapabilitySet(run_id, (Capability.THINK,)),
+            declaration=_declaration(),
+            command=(sys.executable, str(script)),
+            workspace=tmp_path,
+            cancel_grace_s=0.5,
+        )
+        task = asyncio.create_task(host.run("go"))
+        # The child has not started serving (it sleeps first): wait until
+        # the launch happened and the initialize request is in flight.
+        for _ in range(100):
+            if host._session is not None and host._pending:
+                break
+            await asyncio.sleep(0.05)
+        assert host._session is not None and host._pending
+
+        await host.cancel("during handshake")
+
+        with pytest.raises(PipelineCancelledError):
+            await task
+
+    async def test_a_run_future_that_resolves_with_an_error_mid_grace_does_not_unwind_cancel(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """A dead stream that lands during the grace window keeps its own
+        verdict; cancel proceeds to its close instead of raising."""
+        script = _child_script(tmp_path)
+        host, _ = _build(ledger, script, tmp_path, (Capability.THINK,))
+        loop = asyncio.get_running_loop()
+
+        # Whitebox: no child is launched; the pieces cancel() touches are
+        # stubbed, and the run future is resolved with an exception while
+        # the grace wait is pending — the race the grace-wait used to
+        # lose (it re-raised ConnectionError and skipped its own close).
+        host._session = object()  # type: ignore[assignment]
+        closed: list[bool] = []
+
+        async def fake_request(
+            method: str, params: Any, *, timeout_seconds: Any = None
+        ) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def fake_close() -> None:
+            closed.append(True)
+            return None
+
+        host._request = fake_request  # type: ignore[method-assign]
+        host._close = fake_close  # type: ignore[method-assign]
+        future: asyncio.Future[dict[str, Any]] = loop.create_future()
+        host._run_future = future
+
+        async def die_soon() -> None:
+            await asyncio.sleep(0.05)
+            if not future.done():
+                future.set_exception(ConnectionError("the child died mid-grace"))
+
+        kicker = asyncio.create_task(die_soon())
+        await host.cancel("mid-grace death")  # must not raise
+        await kicker
+        assert closed == [True]  # the tail's close still happened
+        # The resolved future's own verdict stands; cancel did not overwrite it.
+        assert isinstance(future.exception(), ConnectionError)
 
 
 class TestUngrantedCapability:
@@ -539,3 +716,146 @@ class TestShellLanguageProof:
         assert records[1].fingerprint == fingerprint(
             "think", {"prompt": "what shall we do?", "role": "worker"}
         )
+
+
+# ---------------------------------------------------------------------------
+# The child SDK's own fold: a success reply can never kill the run task
+# ---------------------------------------------------------------------------
+
+
+class _GatedReader(io.TextIOBase):
+    """A stdin stand-in for driving :func:`paa_pipeline.serve` in-process.
+
+    Feeds ``lines``, then holds EOF until the gate releases. The serve loop
+    reads on an executor thread, so a blocking readline is safe; holding
+    EOF until the run reply landed keeps the drive deterministic — EOF
+    before the reply would cancel the run task in the loop's ``finally``
+    and race the assertion.
+    """
+
+    def __init__(self, lines: list[str], gate: threading.Event) -> None:
+        self._lines = list(lines)
+        self._gate = gate
+
+    def readable(self) -> bool:
+        return True
+
+    def readline(self) -> str:
+        if self._lines:
+            return self._lines.pop(0)
+        self._gate.wait(timeout=10)
+        return ""  # EOF, only once the run reply has been observed
+
+
+class _WatchingWriter(io.StringIO):
+    """A stdout stand-in that releases the gate when a run reply lands."""
+
+    def __init__(self, gate: threading.Event, run_id: int) -> None:
+        super().__init__()
+        self._gate = gate
+        self._run_id = run_id
+
+    def write(self, s: str) -> int:
+        try:
+            message = json.loads(s)
+        except json.JSONDecodeError:
+            pass
+        else:
+            if isinstance(message, dict) and message.get("id") == self._run_id:
+                self._gate.set()
+        return super().write(s)
+
+
+async def _drive_child(pipeline: Any) -> dict[str, Any]:
+    """Initialize + run one in-process child, and return the run reply."""
+    gate = threading.Event()
+    stdin = _GatedReader(
+        [
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 0,
+                    "method": "pipeline.initialize",
+                    "params": {"protocol": paa_pipeline.PROTOCOL_VERSION, "resume": {}},
+                }
+            )
+            + "\n",
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "pipeline.run"}) + "\n",
+        ],
+        gate,
+    )
+    stdout = _WatchingWriter(gate, 1)
+    await paa_pipeline.serve(pipeline, name="t", version="0", stdin=stdin, stdout=stdout)
+    replies = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+    run_reply = next(m for m in replies if m.get("id") == 1)
+    assert "error" not in run_reply, run_reply
+    return run_reply["result"]
+
+
+class TestTheChildSideFold:
+    """A result the wire cannot encode folds to a named failure, never a hang.
+
+    The success reply used to sit outside the crash-fold ``try``: a metric
+    ``json.dumps`` cannot encode (a ``datetime``, a ``Decimal``) — or a
+    non-string ``status`` (``{"status": ["completed"]}`` raises
+    ``TypeError: unhashable type`` against the status frozenset) — unwound
+    out of the run task after the pipeline had already succeeded, no reply
+    was ever sent for ``pipeline.run``, and the host hung until its wall
+    clock folded the run into an infra/budget failure. The module's own
+    contract is that a pipeline-authoring error folds to a ``failed`` final
+    result so the host never has to guess.
+    """
+
+    async def test_a_non_encodable_metric_folds_to_a_named_failure(self) -> None:
+        """The non-JSON metric is dropped at the fold, the run completes."""
+        import datetime
+
+        async def pipeline(ctx: paa_pipeline.PipelineCtx):
+            return {
+                "status": "completed",
+                "summary": "junk",
+                "metrics": {"at": datetime.datetime.now()},
+            }
+
+        result = await _drive_child(pipeline)
+        assert result["status"] == "completed"
+        assert result["metrics"] == {}  # the non-scalar metric was dropped
+
+    async def test_a_non_string_status_folds_to_a_named_failure(self) -> None:
+        async def pipeline(ctx: paa_pipeline.PipelineCtx):
+            return {"status": ["completed"], "summary": "junk"}
+
+        result = await _drive_child(pipeline)
+        assert result["status"] == "failed"
+        assert "status" in result["summary"]
+
+    async def test_a_valid_result_still_replies_completed(self) -> None:
+        async def pipeline(ctx: paa_pipeline.PipelineCtx):
+            return {"status": "completed", "summary": "fine", "metrics": {"n": 1}}
+
+        result = await _drive_child(pipeline)
+        assert result["status"] == "completed"
+        assert result["metrics"] == {"n": 1}
+
+    def test_the_metrics_fold_carries_json_scalars_only(self) -> None:
+        """The child's metrics type bound mirrors the host's own fold."""
+        import datetime
+        from decimal import Decimal
+
+        from paa_pipeline.client import _final_result
+
+        out = _final_result(
+            {
+                "status": "completed",
+                "summary": "s",
+                "metrics": {
+                    "n": 1,
+                    "when": datetime.datetime.now(),
+                    "cost": Decimal("1.5"),
+                    "nested": {"a": 1},
+                    "flag": True,
+                    "none": None,
+                },
+            }
+        )
+        assert out["metrics"] == {"n": 1, "flag": True, "none": None}

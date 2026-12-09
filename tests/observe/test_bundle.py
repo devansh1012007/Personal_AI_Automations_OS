@@ -19,10 +19,13 @@ the refusal to reinterpret a foreign schema).
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from paa.observe import bundle as bundle_module
 from paa.observe.bundle import (
     BUNDLE_SCHEMA,
     EVIDENCE_TIER,
@@ -79,6 +82,65 @@ class TestManifestSnapshot:
         link = snap.by_path()["link.txt"]
         real = snap.by_path()["real.txt"]
         assert link.sha256 != real.sha256  # the link text is hashed, not the target
+
+
+class TestManifestSnapshotTolerance:
+    """\"It is complete or it says it is not\" — the walk says where it wasn't.
+
+    Two failure modes used to break the contract: an unreadable *file*
+    (mode 000, root-owned, created by a container child under a bind
+    mount) crashed the whole observation after the ``started`` skeleton
+    was written — the final bundle never landed, and a run that actually
+    finished was recorded as the crash marker; and an unreadable
+    *directory* was silently skipped (``rglob`` swallows the scandir
+    error), so the diff reported "no file changes" over a workspace that
+    actually changed.
+    """
+
+    def test_an_unhashable_file_is_recorded_not_fatal(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write(tmp_path, "ok.txt", "fine")
+        _write(tmp_path, "locked.bin", "opaque")
+        real_sha = bundle_module._sha256_file
+
+        def guarded(path: Path) -> str:
+            if path.name == "locked.bin":
+                raise PermissionError(13, "Permission denied")
+            return real_sha(path)
+
+        monkeypatch.setattr(bundle_module, "_sha256_file", guarded)
+        snap = snapshot_manifest(tmp_path)
+        assert snap.incomplete is True
+        assert snap.errors and any("locked.bin" in e for e in snap.errors)
+        assert "ok.txt" in snap.by_path()  # the rest of the walk survives
+        assert "locked.bin" not in snap.by_path()
+
+    def test_an_unlistable_directory_is_named_not_silent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write(tmp_path, "outside.txt", "visible")
+        (tmp_path / "vault").mkdir()
+        real_scandir = os.scandir
+
+        def guarded(path: Any) -> Any:
+            if Path(path).name == "vault":
+                raise PermissionError(13, "Permission denied")
+            return real_scandir(path)
+
+        monkeypatch.setattr(bundle_module.os, "scandir", guarded)
+        snap = snapshot_manifest(tmp_path)
+        assert snap.incomplete is True
+        assert any(e.startswith("vault") for e in snap.errors)
+        assert "outside.txt" in snap.by_path()
+
+    def test_a_clean_tree_is_complete_and_has_no_errors(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a.txt", "alpha")
+        snap = snapshot_manifest(tmp_path)
+        assert snap.incomplete is False
+        assert snap.errors == ()
+        payload = snap.to_json()
+        assert payload == {"count": 1, "incomplete": False, "errors": []}
 
 
 class TestManifestDiff:

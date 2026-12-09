@@ -262,6 +262,79 @@ class TestCollectGitSummary:
         assert summary["reason"] == "not a git worktree"
 
 
+class TestGitWitnessFailures:
+    """A witness that cannot answer is *stated* as unavailable — never an
+    affirmative claim about a tree nobody could see, and never a crashed
+    segment (git is an optional witness, not a prerequisite for a thread)."""
+
+    async def test_a_failed_status_is_not_a_clean_tree(
+        self, git_repo: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        """A corrupt index makes ``git status`` exit non-zero with empty
+        stdout: the packet must state the witness failed, not affirm
+        ``dirty: False`` from the empty output."""
+        (git_repo / ".git" / "index").write_bytes(b"CORRUPT INDEX BYTES")
+        summary = await collect_git_summary(sandbox, git_repo)
+        assert summary["available"] is False
+        assert "git status exited" in summary["reason"]
+
+    async def test_a_sandbox_death_mid_probe_is_unavailable_not_a_crash(
+        self,
+        git_repo: Path,
+        sandbox: SubprocessSandbox,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """git answers the first probe and the sandbox dies before the
+        second: a ``SandboxError`` from any later call must neither abort
+        the segment nor read as a clean tree."""
+        import paa.observe.observer as observer_module
+        from paa.core.errors import SandboxError
+
+        real_query = observer_module.git_query
+        calls = {"n": 0}
+
+        async def dying_witness(
+            sandbox: SubprocessSandbox, workspace: Path, args: tuple[str, ...]
+        ) -> object:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return await real_query(sandbox, workspace, args)
+            raise SandboxError("the sandbox died mid-probe")
+
+        monkeypatch.setattr(observer_module, "git_query", dying_witness)
+        summary = await collect_git_summary(sandbox, git_repo)
+        assert calls["n"] == 2
+        assert summary == {
+            "available": False,
+            "reason": "git unavailable in sandbox",
+        }
+
+    async def test_a_sandbox_death_at_the_log_probe_is_unavailable_too(
+        self,
+        git_repo: Path,
+        sandbox: SubprocessSandbox,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The last of the four probes is guarded like the rest: a witness
+        that dies while reading the log is unavailable, not a clean tree."""
+        import paa.observe.observer as observer_module
+        from paa.core.errors import SandboxError
+
+        real_query = observer_module.git_query
+
+        async def log_probe_dies(
+            sandbox: SubprocessSandbox, workspace: Path, args: tuple[str, ...]
+        ) -> object:
+            if args[:2] == ("log", "--oneline"):
+                raise SandboxError("the sandbox died mid-probe")
+            return await real_query(sandbox, workspace, args)
+
+        monkeypatch.setattr(observer_module, "git_query", log_probe_dies)
+        summary = await collect_git_summary(sandbox, git_repo)
+        assert summary["available"] is False
+        assert summary["reason"] == "git unavailable in sandbox"
+
+
 class TestPersistence:
     def test_save_then_read_round_trips_and_the_hash_recomputes(
         self, paa_home: Path, gatherer: BoundedContextGatherer

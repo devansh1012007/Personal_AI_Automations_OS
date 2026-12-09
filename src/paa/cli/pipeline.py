@@ -32,6 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import rich.markup
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -534,7 +535,11 @@ async def _run_chat_pipeline(
             "completed",
             metrics={"turn_id": result.turn_id, "tokens": result.tokens_consumed},
         )
-        console.print(result.reply)
+        # The reply is untrusted model output, never console markup: printed
+        # with markup disabled so a reply containing ``[/bold]`` renders
+        # literally instead of crashing the CLI after the turn was already
+        # journalled as completed.
+        console.print(result.reply, markup=False)
     finally:
         await rt.close()
 
@@ -562,6 +567,7 @@ async def _run_coder_pipeline(
     from paa.coder.session import Session
     from paa.config import get_settings
     from paa.core.types import new_correlation_id
+    from paa.models.base import redact
     from paa.pipelines.base import PipelineTask
     from paa.pipelines.journal import CallJournal
 
@@ -603,12 +609,31 @@ async def _run_coder_pipeline(
         task = PipelineTask(
             correlation_id=run_id, session_id=None, goal=goal, params=params
         )
-        result = await CoderToolLoopPipeline().run(task, facade)
+        try:
+            result = await CoderToolLoopPipeline().run(task, facade)
+        except Exception as exc:
+            # The chat door's pattern: a model/provider failure (or a replay
+            # divergence) must close the run row it opened — a lineage stuck
+            # at PIPELINE_RUN_STARTED with no terminal row is the dangling
+            # state this door exists to avoid — and reach the operator as a
+            # named refusal, not a traceback. The reason is redacted
+            # (exception text can carry secret-shaped values) and escaped
+            # (it is data, never console markup).
+            reason = redact(f"{type(exc).__name__}: {exc}")
+            await journal.run_failed(reason)
+            console.print(f"[red]run failed:[/red] {rich.markup.escape(reason)}")
+            raise typer.Exit(1) from exc
         await journal.run_completed(
             result.status.value, metrics=dict(result.metrics)
         )
         colour = "green" if result.status.value == "completed" else "yellow"
-        console.print(f"[{colour}]{result.status.value}[/{colour}] {result.summary}")
+        # The summary IS the model's final text for the tool loop: escaped,
+        # because a reply carrying a bracket token must never be read as
+        # Rich markup (the run is already journalled when this prints).
+        console.print(
+            f"[{colour}]{result.status.value}[/{colour}] "
+            f"{rich.markup.escape(result.summary)}"
+        )
         console.print(f"[dim]correlation: {run_id}[/dim]")
         console.print(f"[dim]session: {built.session.session_id}[/dim]")
     finally:
@@ -690,11 +715,17 @@ async def _run_manager_pipeline(
             console.print(f"[red]composition refused:[/red] {exc}")
             raise typer.Exit(1) from exc
         colour = "green" if result.status is PipelineStatus.COMPLETED else "yellow"
-        console.print(f"[{colour}]{result.status.value}[/{colour}] {result.summary}")
+        # The aggregate summary and each child's summary carry worker output
+        # (for a coder child, the model's final text): escaped, so hostile
+        # or merely bracket-bearing text is never read as console markup.
+        console.print(
+            f"[{colour}]{result.status.value}[/{colour}] "
+            f"{rich.markup.escape(result.summary)}"
+        )
         for child in result.metrics.get("children", []):
             console.print(
                 f"  [dim]- {child['pipeline']}: {child['status']} — "
-                f"{child['summary']}[/dim]"
+                f"{rich.markup.escape(str(child['summary']))}[/dim]"
             )
         console.print(f"[dim]correlation: {run_id}[/dim]")
         if result.status is not PipelineStatus.COMPLETED:
@@ -715,14 +746,26 @@ async def _run_observe_pipeline(goal: str, params: dict[str, Any]) -> None:
     import shlex
 
     from paa.cli.observe import run_observe_pipeline
+    from paa.core.errors import PaaError
 
-    run_id, result = await run_observe_pipeline(
-        shlex.split(goal),
-        workspace=Path("."),
-        timeout_s=int(params.get("timeout_s", 600)),
-        memory_mb=int(params.get("memory_mb", 512)),
-        transcript_cap_kb=int(params.get("transcript_cap_kb", 2048)),
-    )
+    try:
+        argv = shlex.split(goal)
+        run_id, result = await run_observe_pipeline(
+            argv,
+            workspace=Path("."),
+            timeout_s=int(params.get("timeout_s", 600)),
+            memory_mb=int(params.get("memory_mb", 512)),
+            transcript_cap_kb=int(params.get("transcript_cap_kb", 2048)),
+        )
+    except (PaaError, ValueError) as exc:
+        # The shared driver's documented refusals — an unparseable goal
+        # (including a shell line shlex cannot split), a sandbox that cannot
+        # spawn — must print the `paa observe` door's own refusal and exit
+        # code, not a traceback: the docstrings promise both doors behave
+        # identically for the same bytes.
+        message = getattr(exc, "message", "") or str(exc)
+        console.print(f"[red]observe refused:[/red] {rich.markup.escape(message)}")
+        raise typer.Exit(2) from exc
     colour = "green" if result.status.value == "completed" else "yellow"
     console.print(f"[{colour}]{result.metrics['state']}[/{colour}] {result.summary}")
     console.print(f"[dim]bundle: {result.metrics['bundle_path']}[/dim]")

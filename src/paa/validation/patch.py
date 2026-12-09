@@ -540,13 +540,46 @@ class UnifiedDiffValidator:
                     applies_cleanly=False,
                     reason="cannot delete a file that does not exist",
                 )
+            prior_bytes = target.read_bytes()
+            try:
+                text = prior_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                return PatchPlanEntry(
+                    relative_path=posix,
+                    action=action,
+                    applies_cleanly=False,
+                    reason=(
+                        f"target is not valid UTF-8 and cannot be patched as text ({exc.reason})"
+                    ),
+                )
+            # A DELETE is the most destructive action in the plan, so its
+            # hunks are matched against the file exactly like a MODIFY's: the
+            # hunks carry what the author believes the file to contain, and a
+            # delete whose body is hallucinated or stale must fail at planning
+            # rather than delete anyway. Position is fuzzed; content is never
+            # fuzzed — the same rule the MODIFY path states.
+            normalised = text.replace("\r\n", "\n")
+            original_lines = normalised.split("\n") if normalised else []
+            if normalised.endswith("\n"):
+                original_lines.pop()
+            try:
+                _, offset, applied = self._apply_hunks(original_lines, file_patch.hunks)
+            except _HunkMismatch as exc:
+                return PatchPlanEntry(
+                    relative_path=posix,
+                    action=action,
+                    applies_cleanly=False,
+                    reason=str(exc),
+                    prior_sha256=_sha256_bytes(prior_bytes),
+                )
             return PatchPlanEntry(
                 relative_path=posix,
                 action=action,
                 applies_cleanly=True,
                 new_content=None,
-                prior_sha256=_sha256_bytes(target.read_bytes()),
-                hunks_applied=len(file_patch.hunks),
+                prior_sha256=_sha256_bytes(prior_bytes),
+                hunks_applied=applied,
+                line_offset=offset,
             )
 
         prior_bytes = b""

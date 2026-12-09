@@ -52,6 +52,7 @@ unanswered has no way to know it must resend smaller.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Final
@@ -105,6 +106,13 @@ FRAME_TOO_LARGE: Final = -32010
 #: Cap on the journalled rendering of a call's arguments — the record is
 #: evidence, not a dump; the executed tool sees the full arguments.
 _ARGS_JOURNAL_CAP = 4096
+
+#: How many argv elements the ``tool_result`` event keeps. The executed
+#: tool sees the full argv; the record keeps a bounded rendering of it —
+#: the same "evidence, not a dump" rule the ``tool_call`` side's cap
+#: states, applied to the result event the attested bundle's command
+#: rows are read from.
+_ARGV_ELEMENTS_JOURNALLED = 32
 
 
 def policy_from_summary(summary: dict[str, Any]) -> ToolPermissionPolicy:
@@ -422,14 +430,17 @@ class RecordProxy:
         # tool_result event itself (not just the tool_call before it):
         # the attested bundle's command rows read tool_result events
         # alone, so a row can never mis-pair a call with another
-        # concurrent proxy's result.
+        # concurrent proxy's result. The journalled argv is capped
+        # (:func:`_journal_argv`) — the record is evidence, not a dump,
+        # and an uncapped argv here is the one route a >1 MiB element
+        # had straight into the hash-chained record.
         self._calls += 1
         execution = await execute_tool(self._sandbox, self._workspace, name, normalised)
         self._record.append(
             "tool_result",
             {
                 "tool": name,
-                "argv": normalised.get("argv"),
+                **_journal_argv(normalised.get("argv")),
                 "policy": decision.reason,
                 "call_id": request_id,
                 **execution.to_json(),
@@ -471,6 +482,35 @@ def _cap(text: str) -> str:
     if len(text) <= _ARGS_JOURNAL_CAP:
         return text
     return text[:_ARGS_JOURNAL_CAP] + f"… [truncated at {_ARGS_JOURNAL_CAP} chars]"
+
+
+def _journal_argv(argv: Any) -> dict[str, Any]:
+    """The ``tool_result`` event's argv: capped, measured, honest.
+
+    The executed argv rides the record as a list of strings — the shape
+    the attested bundle's command-row builder reads — with each element
+    capped at :data:`_ARGS_JOURNAL_CAP` (the ``tool_call`` side's own
+    cap) and the list itself capped at
+    :data:`_ARGV_ELEMENTS_JOURNALLED` entries. The full argv's total
+    byte length and digest ride beside the kept rendering (the
+    :func:`paa.recorder.tools._stream_fact` pattern), so a capped row is
+    an honest prefix of a measured whole, never a guess; non-list argv
+    (a malformed normalisation) passes through untouched.
+    """
+    if not isinstance(argv, list):
+        return {"argv": argv}
+    full = " ".join(str(part) for part in argv)
+    encoded = full.encode("utf-8", errors="replace")
+    kept = [_cap(str(part)) for part in argv[:_ARGV_ELEMENTS_JOURNALLED]]
+    truncated = len(argv) > _ARGV_ELEMENTS_JOURNALLED or any(
+        len(str(part)) > _ARGS_JOURNAL_CAP for part in argv
+    )
+    return {
+        "argv": kept,
+        "argv_bytes": len(encoded),
+        "argv_sha256": hashlib.sha256(encoded).hexdigest(),
+        "argv_truncated": truncated,
+    }
 
 
 def _render_execution(tool: str, execution: Any) -> str:

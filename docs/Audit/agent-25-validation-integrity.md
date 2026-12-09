@@ -60,12 +60,12 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 
 ## Execution paths traced
 
-1. **Worker output → critic gate** (`src/paa/runtime.py:115-130 CriticValidatorAdapter.validate` →
+1. **Worker output → critic gate** (`src/paa/runtime.py:120-135 CriticValidatorAdapter.validate` →
    `src/paa/validation/engine.py:214-268 validate`): adapter maps the worker output dict onto a
    `ValidationArtifact` with `source_files`, `patch`, `payload(+schema)`,
    `workspace_path=settings.storage.workspace_root` — and **never** sets `run_tests` or
    `expected_manifest_hash`; `DeterministicValidationEngine()` is constructed with no sandbox
-   (`runtime.py:936`), so `test_runner` is `None`. The wired gate therefore runs at most
+   (`runtime.py:975`), so `test_runner` is `None`. The wired gate therefore runs at most
    schema → AST → patch. Check order and short-circuit semantics verified
    (`src/paa/validation/engine.py:227-251`); empty-artifact → FAIL verified (`src/paa/validation/engine.py:263-264`).
 2. **Critic consumption** (`reasoning.py:271-282 _deterministic`): catches any engine exception
@@ -73,11 +73,11 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    `reasoning.py:225-237`).
 3. **Execute → critique → commit ordering** (`pipelines/builtin.py:766-862`): the worker applies
    patches to the real workspace *during* execution via the coder write tools
-   (`src/paa/coder/fs_write_tools.py:544-593 _execute`: dry_run → jail → apply); the critic validates the
+   (`src/paa/coder/fs_write_tools.py:586-635 _execute`: dry_run → jail → apply); the critic validates the
    output dict **after** those bytes landed; `VALIDATION_FAILED` (builtin.py:810-823) triggers
    a retry whose attempts run against the already-mutated tree; `MUTATION_COMMITTED`
    (builtin.py:494-513) closes the loop. `FsWriteSession.rollback_all`
-   (`src/paa/coder/fs_write_tools.py:139-146`) has no caller in `src/`.
+   (`src/paa/coder/fs_write_tools.py:140-147`) has no caller in `src/`.
 4. **Patch lifecycle**: `parse` (patch.py:338-463) → `dry_run`/`_plan_file` (467-622) →
    `_apply_hunks`/`_locate` (624-678) → `PatchApplier.apply` (693-759, TOCTOU re-verify via
    `_verify_prior` 761-800) → `_atomic_write` (827-852) → `rollback` (802-824). Path safety:
@@ -167,7 +167,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Location: src/paa/validation/ast_scanner.py:665-733 (rules fire only on `Call` nodes whose
   func is `Name`/`Attribute`; no `visit_Name` binding tracker — only import aliases at
   :546-549, :612-661); ast_scanner.py:735-766 (getattr checked only for dunder or
-  **non-literal** names); ast_scanner.py:699-700
+  **non-literal** names); ast_scanner.py:729-730
 - Root cause: the deny table binds on dotted literal call sites. Plain Python indirection
   re-binds the same objects without any construct the visitor inspects: assignment
   (`e = eval; e('1+1')`), literal-name getattr (`getattr(os, 'system')('ls')`,
@@ -266,7 +266,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   "type":"integer"}},"$defs":{"pos":{"minimum":10}}}` with payload `{"a": -5}` →
   `check()` returns NO ERRORS (accepted). The `validate()` path raises
   `SchemaValidationError` for the same schema (also pinned by
-  test_schema_validator.py:294, which covers only `validate`).
+  test_schema_validator.py:351, which covers only `validate`).
 - Impact: the runtime's RFC §13 output gate enforces fewer constraints than the schema
   author wrote; only the skills path (`validate_tool_output` → `validate`) is screened.
   Note this is *documented* in ADR-0028's consequences, so it is a recorded state rather
@@ -365,8 +365,8 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: correctness
 - Component: validation/engine + coder/fs_write_tools + pipelines/builtin
-- Location: src/paa/pipelines/builtin.py:777-829 (retry loop re-executes against the mutated
-  tree; `VALIDATION_FAILED` at :810-823 carries no revert), src/paa/coder/fs_write_tools.py:544-593
+- Location: src/paa/pipelines/builtin.py:782-834 (retry loop re-executes against the mutated
+  tree; `VALIDATION_FAILED` at :810-823 carries no revert), src/paa/coder/fs_write_tools.py:586-635
   (tools apply immediately), :138-145 (`FsWriteSession.rollback_all` — no caller in `src/`)
 - Root cause: the coder write tools commit bytes to the workspace during execution, but the
   deterministic gate that would refuse the artifact runs afterwards (on the output dict); a
@@ -494,7 +494,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: correctness / security
 - Component: validation/workspace + engine
-- Location: src/paa/validation/workspace.py:195-197 (symlinked files are skipped into
+- Location: src/paa/validation/workspace.py:216-218 (symlinked files are skipped into
   `skipped`, which never enters `manifest_hash` at :232-240); src/paa/validation/engine.py:379-400
   (`_check_drift` compares only `manifest_hash`, ignores `snapshot.skipped`)
 - Root cause: symlinks are excluded for good walk-safety reasons, but the *delta* between
@@ -516,7 +516,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: correctness
 - Component: validation/patch
-- Location: src/paa/validation/patch.py:659-666 (`_locate`: `if not needle: return
+- Location: src/paa/validation/patch.py:692-699 (`_locate`: `if not needle: return
   max(0, min(expected, len(haystack)))` — declared position clamped, nothing matched)
 - Root cause: an insertion hunk that carries zero context/removed lines has nothing to
   verify, so any position (clamped) accepts it.
@@ -583,7 +583,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Category: security (fail-open posture)
 - Component: runtime
 - Location: src/paa/runtime.py:931-941 (`except Exception: log.warning("runtime.validator_unavailable")`
-  — the critic then runs with `validation_engine=None`; reasoning.py:272-273 treats a None
+  — the critic then runs with `validation_engine=None`; reasoning.py:280-281 treats a None
   validator as "pass deterministic stage")
 - Root cause: import/construction failure of first-party validation code is absorbed as a
   warning instead of a refusal.

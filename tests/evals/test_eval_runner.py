@@ -17,6 +17,8 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
+import pytest
+
 from paa.core.types import EventType
 from paa.evals.harnesses import HarnessAdapter
 from paa.evals.runner import EvalRunner, PairResult, eval_ledger_row
@@ -185,6 +187,43 @@ class TestTheRefusalBoundary:
 
 def _missing_script(task: EvalTask, workspace: Path) -> tuple[str, ...]:
     raise EvalError("the harness script /gone/harness.py does not exist")
+
+
+class TestTheMatrixOrder:
+    async def test_rows_land_in_task_then_harness_order_regardless_of_the_caller(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The docstring's promise, mechanically: two invocations naming the
+        same selections in different orders produce row-identical scoring
+        views, because the runner normalises the iteration order itself —
+        the caller's order can never move a scoring_sha256."""
+        from paa.evals.harnesses import known_adapters
+        from paa.sandbox.subprocess_backend import SubprocessSandbox
+
+        tasks = list(load_tasks(task_set_root()))
+        adapters = list(known_adapters())[:2]
+        runner = EvalRunner(SubprocessSandbox(), home=home)
+
+        seen: list[tuple[str, str]] = []
+
+        async def _spy_run_pair(
+            _self: EvalRunner, task: EvalTask, adapter: HarnessAdapter, **kwargs: object
+        ) -> PairResult:
+            seen.append((task.task_id, adapter.harness_id))
+            return _pair_result(task, adapter.harness_id)
+
+        monkeypatch.setattr(EvalRunner, "run_pair", _spy_run_pair)
+        await runner.run_matrix(
+            list(reversed(tasks)),
+            list(reversed(adapters)),
+            argv=("paa", "eval", "run", "--all"),
+            eval_id="order-probe",
+        )
+        assert seen == sorted(
+            (task.task_id, adapter.harness_id)
+            for task in tasks
+            for adapter in adapters
+        )
 
 
 class TestTheReportShape:

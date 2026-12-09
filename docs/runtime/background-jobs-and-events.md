@@ -48,12 +48,12 @@ interval and drains nothing (`daemon.py:154`).
 1. `verify_all_chains()` — hash-chain integrity across all lineages; problems
    are **reported, never auto-repaired** (`recovery.py:1000`).
 2. `open_correlations()` — reads open lineages from the **head projection**
-   (`is_terminal = 0`), never from the queue (`ledger/store.py:357`).
+   (`is_terminal = 0`), never from the queue (`ledger/store.py:353`).
 3. For each head: `project()` → `TaskProjection`:
    - terminal → `ALREADY_TERMINAL` (repair head projection) (`recovery.py:1052`).
    - `AWAITING_HUMAN` → `PARKED_HUMAN`; a crash is never interpreted as consent
      (`recovery.py:1156`).
-   - `attempts >= max_attempts` → `TASK_ABANDONED` (`recovery.py:1162`).
+   - `attempts >= max_attempts` → `TASK_ABANDONED` (`recovery.py:1169`).
    - `_reconcile_workspace()` — compare disk vs checkpoint manifest; on drift,
      `STATE_ROLLBACK_TRIGGERED` + restore + `ROLLED_BACK`; else `RESUMED`
      (`recovery.py:1172`).
@@ -101,7 +101,7 @@ lineages. The event vocabulary (`src/paa/core/types.py:122`):
 - Queue `max_delivery_attempts` (default 3) governs message redelivery
   (`config.py:659`).
 - Recovery `max_attempts` (default 3, from `QueueSettings.max_delivery_attempts`)
-  governs re-queue retries; beyond it → `TASK_ABANDONED` (`recovery.py:1162`).
+  governs re-queue retries; beyond it → `TASK_ABANDONED` (`recovery.py:1169`).
 
 ## 5. Concurrency controls
 

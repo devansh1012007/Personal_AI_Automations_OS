@@ -153,24 +153,44 @@ def deny_tool_hook(tool_glob: str, reason: str = "blocked by policy") -> Hook:
     return _hook
 
 
-def command_hook(command: list[str], *, event: HookEvent = HookEvent.POST_TOOL_USE) -> Hook:
+def command_hook(
+    command: list[str],
+    *,
+    event: HookEvent = HookEvent.POST_TOOL_USE,
+    timeout: float = 30.0,
+) -> Hook:
     """A hook that runs an external command (e.g. a formatter) and never blocks.
 
     Runs the command with a timeout; its failure is logged, not fatal — a
     post-edit formatter that errors should not abort the agent's work.
+
+    The child is never leaked: on timeout ``wait_for`` cancels only the
+    ``communicate()`` awaitable, so the process is killed and reaped in a
+    ``finally`` — a wedged formatter must not keep running (and keep its
+    pipe transports open) while the hook reports success and the loop
+    fires again on the next tool call. ``stdin`` is ``DEVNULL`` so a
+    child that blocks on input cannot wait forever for nothing.
     """
     import asyncio
+    import contextlib
 
     async def _hook(ctx: HookContext) -> HookResult:
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *command,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            await asyncio.wait_for(proc.communicate(), timeout=30.0)
+            await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except Exception as exc:
             log.warning("hook.command_failed", command=command, error=str(exc))
+        finally:
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()  # exits between the check and the kill
+                await proc.wait()
         return HookResult()
 
     _hook.__name__ = f"command_{command[0]}"

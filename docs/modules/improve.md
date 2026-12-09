@@ -29,7 +29,7 @@ COMPLETED or FAILED) and each replay-aware:
    by its SHA-256.
 3. **Deterministic validation** — the proposal is applied to a scratch copy
    of the repository and the operator's own gate commands run as plain
-   subprocesses (`validation.py:266`); exit codes are the verdict. The real
+   subprocesses (`validation.py:294`); exit codes are the verdict. The real
    tree is never touched; command outputs are journalled by digest only.
 4. **Human gate** — the one decision the loop refuses to make itself. The
    decision arrives through the `Approver` seam (`gate.py:134` for the
@@ -38,7 +38,7 @@ COMPLETED or FAILED) and each replay-aware:
    refuses (`gate.py:116`).
 5. **Commit** — apply, then attest, then git: the change lands as a C7.2
    attested change bundle (`attest/bundle.py:521`) and the git commit runs
-   behind the host-git integrity gate (`src/paa/improve/gitcommit.py:229`), never around it.
+   behind the host-git integrity gate (`src/paa/improve/gitcommit.py:247`), never around it.
 
 Two lines the module holds at all costs:
 
@@ -84,7 +84,7 @@ all human text outside it.
 
 ### `improve/validation.py` — exit codes, nothing else
 
-`run_validation` (`improve/validation.py:266`) copies the repository into a
+`run_validation` (`improve/validation.py:294`) copies the repository into a
 scratch root (skipping `.git` and caches), applies the proposal there, and
 runs the operator's commands with the scratch copy as their working
 directory. Zero commands is a refusal, not a pass. Each command's streams
@@ -102,7 +102,7 @@ a host wires no seam: a loop that cannot ask must not silently approve.
 
 ### `improve/gitcommit.py` — host-side git behind the integrity gate
 
-`guarded_git_commit` (`src/paa/improve/gitcommit.py:229`) probes the repository's local
+`guarded_git_commit` (`src/paa/improve/gitcommit.py:247`) probes the repository's local
 config against the coder package's deny table (ADR-0047) before anything
 is staged, stages named files only (jailed inside the repository, never
 protected paths), commits with fixed argv under a hardened child

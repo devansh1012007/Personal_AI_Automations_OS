@@ -29,6 +29,8 @@ from __future__ import annotations
 import re
 import sqlite3
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -790,6 +792,36 @@ class TestTheReadPathIsABoundary:
         finally:
             await db.close()
 
+    async def test_a_read_in_flight_survives_a_close_underneath(
+        self, tmp_path: Any
+    ) -> None:
+        """close() while a read holds a pool connection must not raise AttributeError.
+
+        ``close()`` closes every read connection and tears the pool down while
+        reads are in flight; a ``finally`` that re-read the pool attribute
+        would put the connection back onto ``None`` (an ``AttributeError``
+        replacing the read's own failure) or — after a close→connect cycle —
+        put a connection aiosqlite has closed for good into the *new* queue,
+        poisoning every later borrow. The reader captures the pool it borrowed
+        from and only returns the connection to that pool.
+        """
+        db = Database(tmp_path / "paa.db")
+        await db.connect()
+        reader = db._reader()
+        await reader.__aenter__()
+        try:
+            await db.close()
+        finally:
+            # The teardown must not re-queue a connection the close tore down.
+            await reader.__aexit__(None, None, None)
+
+        # A close→connect cycle inherits no dead connection.
+        await db.connect()
+        try:
+            assert await db.fetch_value("SELECT COUNT(*) FROM system_state_ledger") == 0
+        finally:
+            await db.close()
+
 
 class TestTheTransactionControlPath:
     """The transaction-control statements are a substrate boundary too.
@@ -1019,6 +1051,113 @@ class TestTheDriverBoundaryIsNarrow:
         """
         with pytest.raises(StorageError):
             _raise_through_the_driver_boundary(_FakePostgresDataError("nul byte"))
+
+
+class _FakeMigrationCursor:
+    """The slice of a psycopg cursor the migration transport's ``read`` drives."""
+
+    def __init__(self, error: Exception | None) -> None:
+        self._error = error
+
+    async def __aenter__(self) -> _FakeMigrationCursor:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def execute(self, sql: str, params: Any = ()) -> None:
+        if self._error is not None:
+            raise self._error
+
+    async def fetchall(self) -> list[Any]:
+        raise TypeError("a row-mapping bug in the runner's own code")
+
+
+class _FakeMigrationConnection:
+    """The slice of a psycopg connection the migration transport drives.
+
+    psycopg is an optional extra, so the transport is exercised against the
+    two surfaces its boundaries actually touch — ``cursor()`` and
+    ``transaction()``, both async context managers — with a scripted
+    exception raised where the driver (or the runner's own code) would.
+    """
+
+    def __init__(self, cursor_error: Exception | None = None) -> None:
+        self._cursor_error = cursor_error
+
+    def cursor(self) -> _FakeMigrationCursor:
+        return _FakeMigrationCursor(self._cursor_error)
+
+    def transaction(self) -> Any:
+        @asynccontextmanager
+        async def _tx() -> AsyncIterator[None]:
+            yield None
+
+        return _tx()
+
+
+def _migration_transport_with(conn: _FakeMigrationConnection) -> Any:
+    """A migration transport whose dedicated connection is the fake.
+
+    ``_connection()`` returns the connection it already holds, so presetting
+    ``_conn`` bypasses the real connect (and the advisory lock) entirely —
+    the transport never touches the ``db`` it was handed here.
+    """
+    from paa.storage.relational.postgres import _PostgresMigrationTransport
+
+    transport = _PostgresMigrationTransport(db=object())  # type: ignore[arg-type]
+    transport._conn = conn
+    return transport
+
+
+class TestTheMigrationTransportBoundaryIsNarrow:
+    """The migration transport's boundaries translate the driver's errors and nothing else.
+
+    ``_PostgresMigrationTransport.read`` and ``._transaction`` used to route
+    every failure through ``_raise_translated``, which wraps a plain
+    programming error as ``StorageError("postgres error: ...")`` — a bug in
+    the runner's own code (the Python backfill hooks) mislabelled as an
+    infrastructure fault, with the migration version the runner's wrapper
+    adds on SQLite stripped away. The runtime ``transaction`` boundary already
+    followed ``_raise_driver_error``; the migration transport does too, so one
+    failure is reported one way on both engines. These run without a server.
+    """
+
+    async def test_a_programming_error_in_a_transaction_body_keeps_its_type(
+        self,
+    ) -> None:
+        """A ``TypeError`` in a backfill hook is a bug, not an infrastructure fault."""
+        transport = _migration_transport_with(_FakeMigrationConnection())
+
+        with pytest.raises(TypeError, match="a backfill hook bug"):
+            async with transport.transaction():
+                raise TypeError("a backfill hook bug")
+
+    async def test_a_driver_error_in_a_transaction_body_is_still_translated(
+        self,
+    ) -> None:
+        """The boundary is not closed: the driver's errors still arrive as ours."""
+        transport = _migration_transport_with(_FakeMigrationConnection())
+
+        with pytest.raises(QueryRejected):
+            async with transport.transaction():
+                raise _FakePostgresError("42P01")
+
+    async def test_a_driver_error_in_a_read_is_still_translated(self) -> None:
+        """A statement the server refuses — a missing table — is a ``QueryRejected``."""
+        transport = _migration_transport_with(
+            _FakeMigrationConnection(cursor_error=_FakePostgresError("42P01"))
+        )
+
+        with pytest.raises(QueryRejected):
+            await transport.read("SELECT 1 FROM schema_migrations", ())
+
+    async def test_a_programming_error_in_a_read_keeps_its_type(self) -> None:
+        """A row-mapping bug keeps its type and its message, as on SQLite."""
+        transport = _migration_transport_with(_FakeMigrationConnection())
+
+        with pytest.raises(TypeError, match="a row-mapping bug"):
+            await transport.read("SELECT 1", ())
 
 
 class TestTheTransactionBoundaryIsNarrow:

@@ -329,7 +329,15 @@ class _BaseContextBuilder(Agent):
                 ContextElement(
                     id=str(hit.id),
                     content=str(hit.payload.get("object_value", "")),
-                    relevance=float(hit.score),
+                    # The vector-store contract says ``score`` is a cosine in
+                    # [-1, 1] and the search runs with no score threshold, so
+                    # a negative (anti-correlated) hit is a real input here —
+                    # but ``relevance`` is bounded to [0, 1]. Clamping keeps
+                    # one contractually-possible value from raising a
+                    # ValidationError out of the tier and failing the whole
+                    # packet build; every other failure mode in this method
+                    # degrades retrieval quality rather than dying.
+                    relevance=max(0.0, min(1.0, float(hit.score))),
                     confidence=confidence,
                     importance=importance,
                     slot=hit.payload.get("predicate"),
@@ -456,6 +464,15 @@ class WorkerContextBuilder(_BaseContextBuilder):
     2. **No holes.** A missing required primitive halts with
        ``hydration_required`` rather than dispatching a worker that will fail
        on a blank API host halfway through a mutation.
+
+    **Wiring status.** The runtime constructs and registers this builder
+    (``context_builder_worker``), but the built-in pipeline's execute stage
+    does not dispatch a worker-context stage yet — nothing in the wired
+    runtime sends it a message (a delegation can still address it by name).
+    The two rules above are enforced when the builder *runs*; until the
+    execute stage is wired to request a worker packet before dispatch, the
+    boundary is available rather than exercised, and must not be read as a
+    runtime-enforced guarantee.
     """
 
     role = AgentRole.CONTEXT_BUILDER_WORKER

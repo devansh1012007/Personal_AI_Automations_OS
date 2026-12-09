@@ -264,6 +264,22 @@ async def execute_tool(
             streams=(),
             error=exc.message,
         )
+    except ValueError as exc:
+        # A call whose bytes cannot survive the round trip — a path with
+        # an embedded NUL (``Path.resolve`` refuses it), a write whose
+        # content carries a lone surrogate (strict UTF-8 encoding
+        # refuses it) — is a *failed execution*, not a crash: the
+        # docstring's "every path here produces a ToolExecution" holds
+        # for it too, and the record keeps its tool_result row beside
+        # the tool_call instead of an evidence gap.
+        return ToolExecution(
+            ok=False,
+            executed="refused",
+            exit_code=None,
+            duration_ms=(time.monotonic() - started) * 1000,
+            streams=(),
+            error=f"the call could not be executed: {exc}",
+        )
 
 
 async def _execute(
@@ -301,6 +317,31 @@ async def _execute(
         )
     if tool == "read_file":
         target = assert_inside_workspace(_resolve_target(arguments["path"], workspace), workspace)
+        # The cap is checked *before* the read: the tool's containment
+        # story is that sizes are capped, and a cap enforced only after a
+        # multi-GB ``read_text`` has already loaded the file is no cap at
+        # all — it is an OOM with a polite error message afterwards. The
+        # on-disk size is the honest number (``stat`` reads no content);
+        # a stat that cannot answer falls through to the post-read check
+        # below, which remains as the fallback, not the front line.
+        try:
+            on_disk = target.stat().st_size
+        except OSError:
+            on_disk = None
+        if on_disk is not None and on_disk > READ_CAP_BYTES:
+            return ToolExecution(
+                ok=False,
+                executed="in-process",
+                exit_code=None,
+                duration_ms=(time.monotonic() - started) * 1000,
+                streams=(),
+                path=str(target),
+                error=(
+                    f"the file is {on_disk} bytes, over the "
+                    f"{READ_CAP_BYTES}-byte read cap — use a command for "
+                    "large files"
+                ),
+            )
         try:
             text = target.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
@@ -340,8 +381,27 @@ async def _execute(
     target = assert_inside_workspace(_resolve_target(arguments["path"], workspace), workspace)
     content = arguments["content"]
     try:
+        payload = content.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        # A lone surrogate cannot ride strict UTF-8: refused here, before
+        # anything touches disk, as the failed execution it is (execute_tool
+        # maps the ValueError out for the record) — not an OSError half-way
+        # through a write, and not a success row with a wrong byte count.
+        return ToolExecution(
+            ok=False,
+            executed="in-process",
+            exit_code=None,
+            duration_ms=(time.monotonic() - started) * 1000,
+            streams=(),
+            path=str(target),
+            error=f"write failed: {exc}",
+        )
+    try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+        # Byte-faithful write: a text-mode handle with the default newline
+        # translation would turn ``\n`` into ``\r\n`` on Windows and the
+        # recorded byte count would stop being the file's own size.
+        target.write_bytes(payload)
     except OSError as exc:
         return ToolExecution(
             ok=False,
@@ -359,5 +419,5 @@ async def _execute(
         duration_ms=(time.monotonic() - started) * 1000,
         streams=(),
         path=str(target),
-        bytes_written=len(content.encode("utf-8")),
+        bytes_written=len(payload),
     )

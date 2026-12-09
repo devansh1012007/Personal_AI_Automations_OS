@@ -233,7 +233,7 @@ is not guaranteed to keep the same rows; that is limitation (a) below.
 
 The gate's `>=` tie-break — the *last* maximum wins — is now deterministic
 rather than a function of the heap layout, because the candidates arrive in
-a total order (`facts.py:717`). The exact rung (`facts.py:594`), the alias
+a total order (`facts.py:728`). The exact rung (`facts.py:594`), the alias
 rung (`facts.py:662`) and the **write path's** lookup
 (`facts.py:440`) carry the same unique key, so the rungs that answer with a
 row rather than a score agree on *which* row on both substrates.

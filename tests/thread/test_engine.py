@@ -18,7 +18,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import subprocess
+import sys
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,10 +32,12 @@ from paa.context.gatherer import ContextElement
 from paa.core.types import EventType
 from paa.ledger.store import LedgerStore
 from paa.sandbox.subprocess_backend import SubprocessSandbox
-from paa.thread.engine import ThreadEngine
+from paa.thread import engine as thread_engine_module
+from paa.thread.engine import ThreadEngine, _owner_alive
 from paa.thread.errors import ThreadError
 from paa.thread.handoff import read_packet
-from paa.thread.record import Segment, ThreadStatus, save_thread
+from paa.thread.journal import ThreadJournal
+from paa.thread.record import Segment, ThreadStatus, load_thread, save_thread
 from tests.thread.conftest import FakeMemorySource
 
 EXPECTED_CHAIN = [
@@ -386,3 +390,320 @@ class TestRefusals:
     async def test_load_refuses_an_unknown_thread(self, engine: ThreadEngine) -> None:
         with pytest.raises(ThreadError):
             engine.load(str(uuid.uuid4()))
+
+
+class TestTheTwoProcessContract:
+    """A second writer may journal and save its own stint while this call's
+    harness runs. The write-back must close this stint on the bytes as the
+    shared record now holds them — never on the stale copy this call
+    loaded at its start, whose save would erase the rival's stint from the
+    fast handle while the ledger (the serialised truth) keeps it."""
+
+    def _rival_writer(
+        self,
+        sandbox: SubprocessSandbox,
+        ledger: LedgerStore,
+        paa_home: Path,
+        thread_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Schedule a rival writer to save its own closed stint while this
+        call's harness runs — the exact window the stale write-back used
+        to clobber. Fires only on the harness run itself, not on the git
+        probes the packet assembly runs through the same sandbox."""
+        real_run = sandbox.run
+
+        async def rival_writer(spec: object) -> object:
+            if spec.command[0] != sys.executable:  # type: ignore[attr-defined]
+                return await real_run(spec)  # type: ignore[arg-type]
+            rival = load_thread(paa_home, thread_id)
+            rival.open_segment(
+                Segment(
+                    segment_id="seg-rival",
+                    harness="fake-alpha",
+                    started_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
+                    packet_sha256="c" * 64,
+                    owner_pid=os.getpid(),
+                )
+            )
+            rival.close_segment(
+                "seg-rival",
+                ended_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
+                reason="completed",
+                exit_code=0,
+                timed_out=False,
+                duration_ms=1.0,
+                record_run_dir=None,
+            )
+            save_thread(paa_home, rival)
+            # The rival journals its stint too — a real second engine does,
+            # and the ledger is the serialised truth either process reads.
+            journal = ThreadJournal(ledger, rival.correlation_id())
+            await journal.segment_started(
+                "seg-rival",
+                harness="fake-alpha",
+                packet_sha256="c" * 64,
+                workspace=rival.workspace,
+            )
+            await journal.segment_ended(
+                "seg-rival",
+                harness="fake-alpha",
+                reason="completed",
+                exit_code=0,
+                timed_out=False,
+                duration_ms=1.0,
+                record_run_dir=None,
+            )
+            return await real_run(spec)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(sandbox, "run", rival_writer)
+
+    async def test_a_rival_stint_saved_mid_flight_is_not_erased(
+        self,
+        engine: ThreadEngine,
+        sandbox: SubprocessSandbox,
+        ledger: LedgerStore,
+        paa_home: Path,
+        workspace: Path,
+        policy: PolicySettings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        record = await engine.create_thread(
+            title="two processes, one thread",
+            workspace=workspace,
+            policy=policy,
+            default_harness="fake-alpha",
+        )
+        self._rival_writer(sandbox, ledger, paa_home, record.id, monkeypatch)
+
+        outcome = await engine.run_segment(record.id)
+
+        # The rival's stint survived the write-back on the shared record…
+        on_disk = load_thread(paa_home, record.id)
+        ids = [s.segment_id for s in on_disk.segments]
+        assert "seg-rival" in ids
+        # …and this stint closed "completed" on those same shared bytes.
+        assert outcome.segment is not None
+        mine = next(
+            s for s in on_disk.segments if s.segment_id == outcome.segment.segment_id
+        )
+        assert mine.ended_reason == "completed"
+        assert outcome.segment.ended_reason == "completed"
+        # The returned handle is the shared record's state, not the stale copy.
+        assert "seg-rival" in [s.segment_id for s in outcome.thread.segments]
+        # The ledger carries both stints' outcomes: the rival's stint ended
+        # while this call's harness ran, so its row precedes ours.
+        events = await ledger.read_correlation(record.correlation_id())
+        ended = [
+            e for e in events if e.event_type is EventType.THREAD_SEGMENT_ENDED
+        ]
+        assert [e.payload["segment_id"] for e in ended] == [
+            "seg-rival",
+            outcome.segment.segment_id,
+        ]
+
+    async def test_a_rival_close_of_this_stint_is_not_rewritten(
+        self,
+        engine: ThreadEngine,
+        sandbox: SubprocessSandbox,
+        paa_home: Path,
+        workspace: Path,
+        policy: PolicySettings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A crash-recovery sweep in another process closed this stint
+        while the harness ran: history is not rewritten — the outcome
+        reports the segment as the shared record already holds it, and the
+        write-back raises no double-close."""
+        record = await engine.create_thread(
+            title="closed by the recovery sweep",
+            workspace=workspace,
+            policy=policy,
+            default_harness="fake-alpha",
+        )
+        real_run = sandbox.run
+
+        async def rival_closer(spec: object) -> object:
+            if spec.command[0] != sys.executable:  # type: ignore[attr-defined]
+                return await real_run(spec)  # type: ignore[arg-type]
+            rival = load_thread(paa_home, record.id)
+            dangling = rival.last_open_segment()
+            assert dangling is not None
+            rival.close_segment(
+                dangling.segment_id,
+                ended_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
+                reason="interrupted",
+                exit_code=None,
+                timed_out=False,
+                duration_ms=5.0,
+                record_run_dir=None,
+            )
+            save_thread(paa_home, rival)
+            return await real_run(spec)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(sandbox, "run", rival_closer)
+
+        outcome = await engine.run_segment(record.id)
+        assert outcome.segment is not None
+        assert outcome.segment.ended_reason == "interrupted"
+
+    async def test_a_vanished_stint_still_reports_its_outcome(
+        self,
+        engine: ThreadEngine,
+        sandbox: SubprocessSandbox,
+        paa_home: Path,
+        workspace: Path,
+        policy: PolicySettings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A writer holding a pre-segment copy saved over the shared file,
+        and this stint vanished from it. The write-back neither raises nor
+        resurrects: the outcome reports the stint this call opened, and the
+        on-disk record keeps the state its last writer left it in."""
+        record = await engine.create_thread(
+            title="stale writer over the shared file",
+            workspace=workspace,
+            policy=policy,
+            default_harness="fake-alpha",
+        )
+        real_run = sandbox.run
+
+        async def stale_overwriter(spec: object) -> object:
+            if spec.command[0] != sys.executable:  # type: ignore[attr-defined]
+                return await real_run(spec)  # type: ignore[arg-type]
+            stale = load_thread(paa_home, record.id)
+            stale.segments.clear()  # a copy taken before this stint opened
+            save_thread(paa_home, stale)
+            return await real_run(spec)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(sandbox, "run", stale_overwriter)
+
+        outcome = await engine.run_segment(record.id)
+        assert outcome.segment is not None
+        assert outcome.segment.is_open  # never closed anywhere: stated as-is
+        assert load_thread(paa_home, record.id).segments == []
+
+    async def test_a_stint_in_flight_in_this_process_is_never_interrupted(
+        self,
+        engine: ThreadEngine,
+        ledger: LedgerStore,
+        paa_home: Path,
+        workspace: Path,
+        policy: PolicySettings,
+    ) -> None:
+        """Two concurrent calls in one process: the second call must not
+        mislabel the first's live stint as ``interrupted`` — the in-flight
+        registry is the guard."""
+        record = await engine.create_thread(
+            title="concurrent in one interpreter",
+            workspace=workspace,
+            policy=policy,
+            default_harness="fake-alpha",
+        )
+        await engine.run_segment(record.id)
+
+        # A dangled stint this process is (nominally) running right now.
+        thread = engine.load(record.id)
+        thread.open_segment(
+            Segment(
+                segment_id="seg-live",
+                harness="fake-alpha",
+                started_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
+                packet_sha256="b" * 64,
+                owner_pid=os.getpid(),
+            )
+        )
+        save_thread(paa_home, thread)
+        thread_engine_module._INFLIGHT_SEGMENTS.add("seg-live")
+        try:
+            outcome = await engine.run_segment(record.id)
+        finally:
+            thread_engine_module._INFLIGHT_SEGMENTS.discard("seg-live")
+
+        reasons = [s.ended_reason for s in outcome.thread.segments]
+        assert reasons == ["completed", None, "completed"]
+
+    async def test_a_dead_coroutine_stint_in_this_process_is_still_interrupted(
+        self,
+        engine: ThreadEngine,
+        paa_home: Path,
+        workspace: Path,
+        policy: PolicySettings,
+    ) -> None:
+        """The mirror case: a stint owned by *this* process but no longer
+        in flight is a crashed coroutine's debris — closed on touch, as
+        before. The in-flight guard does not shield it."""
+        record = await engine.create_thread(
+            title="a coroutine that died",
+            workspace=workspace,
+            policy=policy,
+            default_harness="fake-alpha",
+        )
+        await engine.run_segment(record.id)
+        thread = engine.load(record.id)
+        thread.open_segment(
+            Segment(
+                segment_id="seg-dead-coroutine",
+                harness="fake-alpha",
+                started_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
+                packet_sha256="b" * 64,
+                owner_pid=os.getpid(),
+            )
+        )
+        save_thread(paa_home, thread)
+
+        outcome = await engine.run_segment(record.id)
+        reasons = [s.ended_reason for s in outcome.thread.segments]
+        assert reasons == ["completed", "interrupted", "completed"]
+
+    async def test_a_live_foreign_owner_is_not_interrupted_by_a_touch(
+        self,
+        engine: ThreadEngine,
+        paa_home: Path,
+        workspace: Path,
+        policy: PolicySettings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A dangled stint owned by a *different, live* process is a stint
+        in flight on another host: closing it would mislabel a running
+        harness and collide its eventual ``completed`` row with this
+        ``interrupted`` row. It stays visible instead."""
+        record = await engine.create_thread(
+            title="owned by another live process",
+            workspace=workspace,
+            policy=policy,
+            default_harness="fake-alpha",
+        )
+        await engine.run_segment(record.id)
+        thread = engine.load(record.id)
+        thread.open_segment(
+            Segment(
+                segment_id="seg-foreign",
+                harness="fake-alpha",
+                started_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
+                packet_sha256="b" * 64,
+                owner_pid=999_999_999,  # not this process
+            )
+        )
+        save_thread(paa_home, thread)
+        monkeypatch.setattr(thread_engine_module, "_owner_alive", lambda pid: True)
+
+        outcome = await engine.run_segment(record.id)
+        reasons = [s.ended_reason for s in outcome.thread.segments]
+        assert reasons == ["completed", None, "completed"]
+
+
+class TestOwnerLiveness:
+    """The pid probe behind the foreign-owner guard: it must answer for a
+    dead owner and refuse to guess when it cannot answer at all."""
+
+    def test_a_dead_pid_is_not_alive(self) -> None:
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        assert _owner_alive(proc.pid) is False
+
+    def test_an_unanswerable_probe_is_conservatively_alive(self) -> None:
+        """``pid <= 0`` cannot be probed: the conservative direction keeps
+        the stint visible rather than closing it on a guess."""
+        assert _owner_alive(0) is True
+        assert _owner_alive(-1) is True

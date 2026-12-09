@@ -186,7 +186,15 @@ def default_registry(*, on_help: str = "") -> CommandRegistry:
         return CommandResult(handled=True, action={"set_model": arg})
 
     def _mode(arg: str) -> CommandResult:
-        return CommandResult(handled=True, action={"set_mode": arg} if arg else {})
+        if not arg:
+            # "Show or set" must not swallow a bare /mode: with no argument
+            # there is nothing to set, so the usage message is the show half
+            # (the same contract /model honours).
+            return CommandResult(
+                handled=True,
+                output="Usage: /mode <ask|accept_edits|plan|bypass>",
+            )
+        return CommandResult(handled=True, action={"set_mode": arg})
 
     reg.register_builtin("help", "List available commands", _help)
     reg.register_builtin("clear", "Clear the conversation transcript", _action("clear"))

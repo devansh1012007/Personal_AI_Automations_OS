@@ -205,6 +205,63 @@ class TestListing:
             list_threads(paa_home)
 
 
+class TestUnreadableAndMismatchedRecords:
+    """Every unreadable file is a ``ThreadError`` refusal — never a raw
+    traceback — and a record answers only for the id it carries."""
+
+    def test_a_non_utf8_body_is_a_refusal_not_a_traceback(self, paa_home: Path) -> None:
+        """``UnicodeDecodeError`` is a ValueError, not an OSError: a binary
+        or corrupt ``<id>.json`` must land in the same refusal as any other
+        unreadable file — one bad file cannot crash ``paa thread list``."""
+        record = make_thread()
+        path = thread_path(paa_home, record.id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xff\xfe\x00\x01binary not utf-8")
+        with pytest.raises(ThreadError, match="no readable thread record"):
+            load_thread(paa_home, record.id)
+        with pytest.raises(ThreadError):
+            list_threads(paa_home)
+
+    def test_a_body_id_that_is_not_the_file_it_came_from_is_refused(
+        self, paa_home: Path
+    ) -> None:
+        """``save_thread`` derives its write path from the body id, so a
+        record loaded from ``<T>-bak.json`` carrying ``id == T`` would be
+        saved back over the live ``<T>.json`` — one stale copy quietly
+        overwriting the thread it was copied from. The mismatch is refused
+        at the load door instead."""
+        record = make_thread()
+        save_thread(paa_home, record)
+        bak = thread_path(paa_home, f"{record.id}-bak")
+        bak.write_text(
+            thread_path(paa_home, record.id).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        with pytest.raises(ThreadError, match="answers only for the id"):
+            load_thread(paa_home, f"{record.id}-bak")
+        # The refused load wrote nothing: the live record is untouched.
+        assert load_thread(paa_home, record.id).id == record.id
+
+    def test_a_mismatched_body_id_cannot_be_saved_over_the_live_thread(
+        self, paa_home: Path
+    ) -> None:
+        """The end-to-end data-loss scenario: a stale backup copy journals
+        nothing, but if it were loaded despite the mismatch its next save
+        would land on the live file. The refusal at load closes that door."""
+        record = make_thread()
+        record.open_segment(_segment("seg-live"))
+        save_thread(paa_home, record)
+        bak = thread_path(paa_home, f"{record.id}-bak")
+        bak.write_text(
+            thread_path(paa_home, record.id).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        with pytest.raises(ThreadError):
+            load_thread(paa_home, f"{record.id}-bak")
+        reread = load_thread(paa_home, record.id)
+        assert [s.segment_id for s in reread.segments] == ["seg-live"]
+
+
 class TestIdentity:
     def test_the_thread_id_is_the_correlation_id(self) -> None:
         record = make_thread()

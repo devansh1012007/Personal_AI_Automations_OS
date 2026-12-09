@@ -275,9 +275,13 @@ class SandboxSpec(BaseModel):
     """
 
     recursion_depth: int = Field(default=0, ge=0)
-    """Delegation depth that produced this spec. Enforced by
-    :class:`paa.sandbox.recursion.RecursionGuard`, carried here so the ledger
-    and the watchdog can attribute resource use to a nesting level."""
+    """Delegation depth that produced this spec, carried here so the ledger
+    and the watchdog can attribute resource use to a nesting level. Enforced
+    in production by :mod:`paa.agents.delegation` (its own ``DelegationGraph``
+    /``DelegationRegistry``) and ``paa.pipelines.compose``;
+    :class:`paa.sandbox.recursion.RecursionGuard` states the RFC §11
+    semantics but is not wired into any production path (see the wiring note
+    in ``paa/sandbox/recursion.py``)."""
 
     parent_task_id: str | None = None
 

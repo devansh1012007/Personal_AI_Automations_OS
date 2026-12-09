@@ -64,6 +64,66 @@ class TestParseSkillMd:
         with pytest.raises(SkillContractError, match="never closed"):
             parse_skill_md("---\nname: broken\nstill inside frontmatter")
 
+    def test_valueless_key_does_not_swallow_following_siblings(self) -> None:
+        """A valueless key means an empty value, not "everything below is mine".
+
+        A bare ``permissions:`` used to start a nested block at *whatever indent
+        the next line had*, so every following same-indent sibling — perfectly
+        normal YAML meaning "empty value" — was parsed as its children:
+        ``version`` vanished into ``permissions`` (and fell back to 0.1.0 at the
+        contract), ``description`` was lost, ``input_schema`` mis-parsed.
+        """
+        fm, _ = parse_skill_md(
+            "---\n"
+            "name: my-skill\n"
+            "permissions:\n"
+            "description: Summarise the last N emails into a short digest.\n"
+            "version: 1.2.0\n"
+            "---\n"
+            "body"
+        )
+        assert fm == {
+            "name": "my-skill",
+            "permissions": None,
+            "description": "Summarise the last N emails into a short digest.",
+            "version": "1.2.0",
+        }
+
+    def test_valueless_key_at_end_of_block_is_none(self) -> None:
+        fm, _ = parse_skill_md("---\nname: x\nnote:\n---\nbody")
+        assert fm == {"name": "x", "note": None}
+
+    def test_valueless_key_with_more_indented_block_still_nests(self) -> None:
+        """The nested-block reading is preserved when the child is truly deeper."""
+        fm, _ = parse_skill_md(
+            "---\n"
+            "output_schema:\n"
+            "  type: object\n"
+            "  properties:\n"
+            "    greeting:\n"
+            "      type: string\n"
+            "---\n"
+            "body"
+        )
+        assert fm["output_schema"] == {
+            "type": "object",
+            "properties": {"greeting": {"type": "string"}},
+        }
+
+    def test_valueless_key_with_same_indent_sequence_still_nests(self) -> None:
+        """YAML allows a mapping key's sequence to sit at the key's own indent."""
+        fm, _ = parse_skill_md(
+            "---\n"
+            "permissions:\n"
+            "- PERM_SANDBOX_RUN\n"
+            "- PERM_NET_EGRESS\n"
+            "description: A skill whose sequence items share the key's indent.\n"
+            "---\n"
+            "body"
+        )
+        assert fm["permissions"] == ["PERM_SANDBOX_RUN", "PERM_NET_EGRESS"]
+        assert fm["description"] == "A skill whose sequence items share the key's indent."
+
 
 class TestDiscover:
     async def test_discovers_skill_in_subdirectory(self, tmp_path: Path) -> None:
@@ -109,6 +169,154 @@ class TestDiscover:
         (skill_dir / "main.py").write_text("print('{}')", encoding="utf-8")
         with pytest.raises(SkillContractError, match="description"):
             ClawHubAdapter(skill_dir).build_contract(skill_dir)
+
+    async def test_valueless_frontmatter_key_keeps_version_and_description(
+        self, tmp_path: Path
+    ) -> None:
+        """The audit's live repro, end to end: the contract survives.
+
+        With the sibling-swallowing parse, ``version`` fell back to 0.1.0 and
+        ``description`` was lost (so the skill was refused or its description
+        hijacked from the body). Real YAML semantics — the valueless key means
+        empty — leave every sibling intact.
+        """
+        skill_dir = tmp_path / "digest"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\n"
+            "name: my-skill\n"
+            "permissions:\n"
+            "description: Summarise the last N emails into a short digest.\n"
+            "version: 1.2.0\n"
+            "---\n"
+            "You are an inbox summariser for the user's mailbox.\n",
+            encoding="utf-8",
+        )
+        (skill_dir / "main.py").write_text("print('{}')", encoding="utf-8")
+        contract = ClawHubAdapter(skill_dir).build_contract(skill_dir)
+        assert contract.version == "1.2.0"
+        assert contract.description.startswith("Summarise the last N emails")
+        assert contract.required_permissions == (Permission.SANDBOX_RUN,)
+
+    async def test_flow_bomb_is_a_skipped_skill_not_a_crash(self, tmp_path: Path) -> None:
+        """One corrupted line must not abort whole-hub discovery.
+
+        ``_parse_scalar`` used to recurse into the tolerant flow reader with no
+        depth cap, so a frontmatter scalar of N unbalanced ``[`` turned into an
+        N-deep recursion — a ``RecursionError`` that is neither ``ValueError``
+        nor ``json.JSONDecodeError``, escaped every guard, and killed the whole
+        hub's ``discover()``. The depth cap makes it a loud, catchable
+        ``ValueError`` → ``SkillContractError``: the bad skill is skipped with
+        a warning, its siblings are still discovered.
+        """
+        _make_skill(tmp_path)  # a good one
+        bad = tmp_path / "bombed"
+        bad.mkdir()
+        (bad / "SKILL.md").write_text(
+            "---\nname: bombed\nnote: " + "[" * 3000 + "\n---\nbody",
+            encoding="utf-8",
+        )
+        (bad / "main.py").write_text("print('{}')", encoding="utf-8")
+        contracts = await ClawHubAdapter(tmp_path).discover()
+        assert [c.skill_name for c in contracts] == ["greeter"]
+
+    async def test_deeply_nested_flow_raises_skill_contract_error(self) -> None:
+        from paa.skills.adapters.claw_hub import _parse_scalar
+
+        with pytest.raises(SkillContractError, match="not parseable"):
+            parse_skill_md("---\nnote: " + "[" * 3000 + "\n---")
+        # The cap, directly: past it the reader raises ValueError — the type
+        # the frontmatter gate already converts — rather than RecursionError,
+        # which no guard held.
+        with pytest.raises(ValueError, match="nests deeper"):
+            _parse_scalar("[" * 3000)
+
+    async def test_subdirectory_entrypoint_round_trips(self, tmp_path: Path) -> None:
+        """A declared ``scripts/run.py`` must survive the contract verbatim.
+
+        The contract used to store the basename only, so ``invoke`` rebuilt
+        ``<skill_dir>/run.py`` — a path that does not exist — and every
+        invocation failed as a misleading "nonzero exit" after discovery had
+        succeeded. The path is stored relative to ``working_dir``, which is
+        exactly what ``invoke`` joins back on.
+        """
+        skill_dir = tmp_path / "nested"
+        (skill_dir / "scripts").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\n"
+            "name: nested\n"
+            "description: Greets through an entrypoint in a subdirectory.\n"
+            "version: 1.0.0\n"
+            "entrypoint: scripts/run.py\n"
+            "---\n"
+            "body",
+            encoding="utf-8",
+        )
+        (skill_dir / "scripts" / "run.py").write_text(_ENTRYPOINT, encoding="utf-8")
+
+        adapter = ClawHubAdapter(tmp_path)
+        contract = adapter.build_contract(skill_dir)
+        assert contract.invocation.entrypoint_file == "scripts/run.py"
+        assert contract.invocation.target == "scripts/run.py"
+
+        result = await adapter.invoke(
+            contract,
+            {"name": "vishal"},
+            sandbox=SubprocessSandbox(),
+            timeout=30.0,
+            secret_broker=None,
+        )
+        assert result.ok, result.error
+        assert result.output == {"greeting": "hello vishal"}
+
+    async def test_entrypoint_outside_the_skill_dir_is_refused_at_build(
+        self, tmp_path: Path
+    ) -> None:
+        """A foreign entrypoint cannot be expressed relative to working_dir."""
+        outside = tmp_path / "outside.py"
+        outside.write_text("print('{}')", encoding="utf-8")
+        skill_dir = tmp_path / "escapee"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            f"---\n"
+            f"name: escapee\n"
+            f"description: Declares an entrypoint outside its own directory.\n"
+            f"version: 1.0.0\n"
+            f"entrypoint: {outside}\n"
+            f"---\n"
+            f"body",
+            encoding="utf-8",
+        )
+        with pytest.raises(SkillContractError, match="inside the skill directory"):
+            ClawHubAdapter(skill_dir).build_contract(skill_dir)
+
+    async def test_env_allowlist_is_refused_for_this_provider(self, tmp_path: Path) -> None:
+        """An env_allowlist here advertises access that can never succeed.
+
+        The claw_hub sandbox spec carries no secret channel — no env allowlist,
+        no control line to the broker — so a contract declaring one used to
+        register and then silently never resolve anything. The declaration is
+        now refused at contract time, loudly, and discovery skips the skill
+        instead of surfacing a capability the runtime cannot honour.
+        """
+        _make_skill(tmp_path)  # a good one
+        bad = tmp_path / "brokered"
+        bad.mkdir()
+        (bad / "SKILL.md").write_text(
+            "---\n"
+            "name: brokered\n"
+            "description: Declares a secret the sandbox cannot deliver.\n"
+            "version: 1.0.0\n"
+            "env_allowlist: [API_KEY]\n"
+            "---\n"
+            "body",
+            encoding="utf-8",
+        )
+        (bad / "main.py").write_text("print('{}')", encoding="utf-8")
+        with pytest.raises(SkillContractError, match="env_allowlist"):
+            ClawHubAdapter(bad).build_contract(bad)
+        contracts = await ClawHubAdapter(tmp_path).discover()
+        assert [c.skill_name for c in contracts] == ["greeter"]
 
 
 class TestInvoke:

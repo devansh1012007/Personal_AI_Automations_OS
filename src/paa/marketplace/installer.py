@@ -345,6 +345,16 @@ class PackageInstaller:
     # -- registration ------------------------------------------------------
 
     async def _register(self, package: SkillPackage, report: InstallReport) -> None:
+        """Write the registry row, attesting exactly the bytes that passed the gates.
+
+        A same-version reinstall conflicts on ``(package_name, version)`` and
+        updates the *whole* row: the staged files were already overwritten with
+        the new package's bytes, so leaving the incumbent's manifest,
+        ``content_hash``, ``signature`` or ``trust_score`` in place would leave
+        the row attesting bytes that are no longer on disk or signed. Only the
+        surrogate ``id`` survives — the incumbent row keeps its identity and
+        anything that references it.
+        """
         from paa.storage.relational.database import dumps, to_iso, utc_now
 
         m = package.manifest
@@ -355,8 +365,16 @@ class PackageInstaller:
             " manifest, content_hash, signature, signature_state, installed_at, trust_score) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(package_name, version) DO UPDATE SET "
-            "  installed_at = excluded.installed_at, "
-            "  signature_state = excluded.signature_state",
+            "  kind = excluded.kind, "
+            "  publisher = excluded.publisher, "
+            "  publisher_key = excluded.publisher_key, "
+            "  description = excluded.description, "
+            "  manifest = excluded.manifest, "
+            "  content_hash = excluded.content_hash, "
+            "  signature = excluded.signature, "
+            "  signature_state = excluded.signature_state, "
+            "  trust_score = excluded.trust_score, "
+            "  installed_at = excluded.installed_at",
             (
                 str(uuid.uuid4()), m.package_name, m.version, m.kind, m.publisher,
                 m.publisher_key, m.description, dumps(m.as_dict()), m.content_hash,

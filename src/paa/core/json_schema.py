@@ -270,6 +270,13 @@ def value_defects(spec: KeywordSpec, value: Any) -> list[tuple[str, str]]:
         if isinstance(value, str):
             return []
         if isinstance(value, list):
+            if not value:
+                # An empty type array is unusable, not permissive: JSON Schema
+                # draft-07 §6.1 requires at least one element, and the gate
+                # that applies the value would reject *every* payload against
+                # an empty candidate list. A broken contract is reported,
+                # never applied (the module's own invariant, lines above).
+                return whole()
             return [
                 (f"[{index}]", f"expects {spec.element_description}, got {json_type_name(item)}")
                 for index, item in enumerate(value)

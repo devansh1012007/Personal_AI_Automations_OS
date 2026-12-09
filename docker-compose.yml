@@ -125,7 +125,11 @@ services:
       # setting, not a constant. The same client speaks to MinIO, SeaweedFS,
       # RustFS or anything else that implements the protocol, and the test
       # suite runs the same lifecycle against more than one of them.
-      PAA_STORAGE__S3_ENDPOINT: http://seaweedfs:8333
+      # Interpolated, not a literal: a literal here beats env_file, which
+      # silently ignored the documented override. The default keeps the
+      # stack targeting SeaweedFS; PAA_STORAGE__S3_ENDPOINT from the
+      # shell (or the compose .env) re-points the stack without an edit.
+      PAA_STORAGE__S3_ENDPOINT: ${PAA_STORAGE__S3_ENDPOINT:-http://seaweedfs:8333}
       PAA_STORAGE__S3_BUCKET: ${S3_BUCKET:-paa-cold-lake}
       PAA_STORAGE__S3_SECURE: "false"
       # Credential indirection: config stores the *names*, these env vars hold

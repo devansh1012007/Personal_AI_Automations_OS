@@ -426,6 +426,45 @@ class TestLocalDirectorySource:
         assert "conformance: GREEN (6 checks)" in text
 
 
+class TestTheRenderedReview:
+    """The verdict line, judged by the flow's own predicate."""
+
+    def _review(self, conformance: dict[str, str]) -> CapabilityReview:
+        return CapabilityReview(
+            package_name="demo.echo",
+            version="1.2.3",
+            source="local_dir",
+            source_ref="",
+            content_hash="a" * 64,
+            capabilities={"think": {"roles": ["worker"]}},
+            conformance=conformance,
+        )
+
+    def test_an_na_check_is_a_pass_not_a_red(self) -> None:
+        """A legitimate ``n/a`` check never renders a passing package RED.
+
+        A package whose declaration says ``resume = "none"`` answers
+        ``n/a`` on divergence-halt — ConformanceReport.passed is True and
+        the install proceeds — so the review the human rules on (and the
+        artifact and the event payload carry the same text) says GREEN,
+        exactly what the machine check said.
+        """
+        text = render_review(
+            self._review(
+                {
+                    "entrypoint-smoke": "pass",
+                    "divergence-halt": "n/a",
+                    "resume-contract": "pass",
+                }
+            )
+        )
+        assert "conformance: GREEN (3 checks)" in text
+
+    def test_a_failed_check_is_still_red(self) -> None:
+        text = render_review(self._review({"entrypoint-smoke": "pass", "ast-scan": "fail"}))
+        assert "conformance: RED (2 checks)" in text
+
+
 class TestRefusalPaths:
     """Every stage's refusal, and the zero-trace rule each one keeps."""
 
@@ -785,6 +824,79 @@ class TestHubSource:
         assert "does not match the hub's index entry" in (report.reason or "")
         assert not installer.installed_root.exists()
 
+    async def test_a_served_archive_that_is_not_the_entry_refuses_even_unverified(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """The resolver checks the served archive's identity, vouch or not.
+
+        A registry fetch the resolver does not pin exactly (the HTTP form
+        reads a body it has not validated) can serve a different package —
+        or another version of this one — under the requested name. The
+        install refuses unless the served manifest carries the exact name
+        and version the index entry resolved, and the check runs *before*
+        the vouch block, so the unsigned opt-in (which skips every other
+        pre-gates test) cannot smuggle the swap through either.
+        """
+        import httpx
+
+        files = {
+            "pipeline.toml": _DECLARATION.encode("utf-8"),
+            "pipeline.py": _ENTRYPOINT.encode("utf-8"),
+        }
+        hub = tmp_path / "serving-other-archive"
+        hub.mkdir()
+        entries: list[dict[str, Any]] = []
+        for version in ("1.0", "1.1.0"):
+            manifest = PackageManifest(
+                package_name="demo.echo",
+                version=version,
+                kind=PIPELINE_KIND,
+                publisher="fixture",
+                required_permissions=["PERM_SANDBOX_RUN"],
+                entrypoints=["pipeline.py"],
+            )
+            manifest.content_hash = SkillPackage.hash_files(files)
+            SkillPackage(manifest, files).write(hub / f"demo.echo-{version}.paapkg")
+            entries.append(
+                {
+                    "package_name": "demo.echo",
+                    "version": version,
+                    "kind": PIPELINE_KIND,
+                    "publisher": "fixture",
+                    "publisher_key": "",
+                    "signature": "",
+                    "requires_paa": ">=4.1,<5",
+                    "protocol": "paa-pipeline/1",
+                }
+            )
+
+        def responder(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/search":
+                return httpx.Response(200, json={"results": entries})
+            # Whatever version is asked for, this remote serves 1.1.0.
+            return httpx.Response(
+                200, content=(hub / "demo.echo-1.1.0.paapkg").read_bytes()
+            )
+
+        import paa.pipelines.packages as packages_module
+
+        installer = _installer(ledger, db, tmp_path / "home", allow_unverified=True)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(
+                packages_module,
+                "registry_for_hub",
+                lambda _hub: HttpRegistry(
+                    "https://hub.test", transport=httpx.MockTransport(responder)
+                ),
+            )
+            report = await installer.install("hub:demo.echo@1.0", hub="https://hub.test")
+
+        assert not report.installed
+        assert report.stage == "source"
+        assert "served a package other than the entry" in (report.reason or "")
+        assert "1.1.0" in (report.reason or "")
+        assert not installer.installed_root.exists()
+
     async def test_an_index_entry_without_a_vouch_needs_the_opt_in(
         self, tmp_path: Path, db: Database, ledger: LedgerStore
     ) -> None:
@@ -1045,6 +1157,54 @@ class TestGitSource:
         assert not report.installed
         assert report.stage == "source"
         assert "does not resolve" in (report.reason or "")
+
+    async def test_a_revision_expression_is_refused(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """HEAD, HEAD^ and HEAD~1 resolve to moving history — refused.
+
+        A revision expression is not a ref git can name, so a
+        branch-name-only check never saw it; it still tracks the named
+        history and moves when the source moves — the moving install the
+        pin discipline exists to refuse, wearing an expression instead of
+        a branch name. Only a commit SHA (possibly abbreviated) or a
+        resolved tag is pinned.
+        """
+        repo, _ = _git_repo(tmp_path)
+        (repo / "pipeline.py").write_text(
+            _ENTRYPOINT + "\n# a second commit\n", encoding="utf-8"
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "a second commit")
+        installer = _installer(ledger, db, tmp_path / "home")
+
+        for expression in ("HEAD^", "HEAD~1"):
+            report = await installer.install(
+                f"git+{repo.as_uri()}", ref=expression
+            )
+            assert not report.installed, expression
+            assert report.stage == "source"
+            assert "not a pinned commit SHA or tag" in (report.reason or "")
+        # HEAD sits on a branch (git names it refs/heads/...): the moving
+        # branch refusal, not the expression one.
+        report = await installer.install(f"git+{repo.as_uri()}", ref="HEAD")
+        assert not report.installed
+        assert report.stage == "source"
+        assert "moving branch" in (report.reason or "")
+        assert not installer.installed_root.exists()
+
+    async def test_an_abbreviated_sha_still_installs(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """The commit's own (abbreviated) hex name is pinned — it passes."""
+        repo, sha = _git_repo(tmp_path)
+        installer = _installer(ledger, db, tmp_path / "home")
+
+        report = await installer.install(f"git+{repo.as_uri()}", ref=sha[:8])
+
+        assert report.installed
+        assert report.source == SOURCE_GIT
+        assert report.source_ref == sha
 
     async def test_a_url_without_a_scheme_is_refused(
         self, tmp_path: Path, db: Database, ledger: LedgerStore

@@ -218,6 +218,52 @@ class TestArgumentValidation:
         }
 
 
+class TestCombinedCapInBytes:
+    """The combined cap is named ``OUTPUT_CAP_BYTES`` and the payload carries
+    UTF-8 bytes, so it is enforced on the encoded bytes: a character-space
+    check would let a multi-byte payload double the byte bound with no
+    truncation mark at all (WS-M4)."""
+
+    def test_multibyte_streams_are_capped_in_bytes(self) -> None:
+        stdout = "é" * 32768  # 32768 chars = 65536 bytes
+        stderr = "é" * 32768
+        # The old char-space check passed these untouched: combined
+        # len() == 65536 <= cap, yet the payload carried 131072 bytes.
+        out, err, truncated = st._truncate_combined(stdout, stderr, False)
+        assert truncated is True
+        encoded = out.encode("utf-8", "replace") + err.encode("utf-8", "replace")
+        assert len(encoded) <= st.OUTPUT_CAP_BYTES
+
+    def test_ascii_under_cap_passes_through_unchanged(self) -> None:
+        stdout = "a" * 60000
+        stderr = "b" * 5000
+        out, err, truncated = st._truncate_combined(stdout, stderr, False)
+        assert (out, err, truncated) == (stdout, stderr, False)
+
+    def test_backend_truncation_mark_propagates_under_cap(self) -> None:
+        truncated = st._truncate_combined("a", "b", True)[2]
+        assert truncated is True
+
+    def test_stdout_priority_preserved_on_a_multibyte_overflow(self) -> None:
+        stdout = "é" * 32768  # 65536 bytes: fills the whole cap alone
+        stderr = "é" * 10
+        kept_out, kept_err, truncated = st._truncate_combined(stdout, stderr, False)
+        assert truncated is True
+        assert kept_out == stdout  # stdout kept whole, stderr takes the remainder
+        assert kept_err == ""
+
+    def test_byte_slice_landing_mid_character_replaces_not_raises(self) -> None:
+        stdout = "a" * 65535 + "é"  # 65537 bytes: the cap splits the é
+        replaced_out, _err, truncated = st._truncate_combined(stdout, "", False)
+        assert truncated is True
+        # The cut lands mid-character; decoding back with "replace" yields
+        # one U+FFFD whose re-encoded form is 3 bytes, so the byte bound
+        # holds within that constant slack — never the doubled payload the
+        # old character-space check allowed.
+        assert len(replaced_out.encode("utf-8", "replace")) <= st.OUTPUT_CAP_BYTES + 8
+        assert replaced_out.endswith("\ufffd")
+
+
 class TestExecutionRealSandbox:
     @pytest.mark.slow
     async def test_echo_reports_exit_and_isolation(self, tmp_path: Path) -> None:

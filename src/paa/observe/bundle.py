@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -116,28 +117,80 @@ def snapshot_manifest(root: Path) -> ManifestSnapshot:
     Symlinks are recorded as their own fact (path + the link text is
     *not* followed — the sandbox's own workspace rule) and sockets/FIFOs
     are skipped: the manifest is about files a diff can speak for.
+
+    The walk is tolerant, and it says where it was not: an entry that
+    cannot be stat'ed or hashed (a root-owned file a container child
+    created under a bind mount, say) is recorded in ``errors`` instead of
+    crashing the whole observation, and a directory the walk cannot even
+    list (``rglob`` swallows the ``scandir`` error, so its files are
+    simply absent) is named there too. The bundle's manifest section
+    carries ``incomplete`` so "no file changes" can never silently cover
+    a subtree the observer never saw.
     """
     files: list[FileFacts] = []
+    errors: list[str] = []
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root)
         if any(part in _MANIFEST_SKIP_DIRS for part in rel.parts):
             continue
-        if path.is_symlink():
-            target = path.readlink().as_posix()
-            digest = hashlib.sha256(("link:" + target).encode("utf-8")).hexdigest()
-            files.append(FileFacts(rel.as_posix(), len(target), digest))
-        elif path.is_file():
-            files.append(
-                FileFacts(rel.as_posix(), path.stat().st_size, _sha256_file(path))
+        try:
+            if path.is_symlink():
+                target = path.readlink().as_posix()
+                digest = hashlib.sha256(("link:" + target).encode("utf-8")).hexdigest()
+                files.append(FileFacts(rel.as_posix(), len(target), digest))
+            elif path.is_file():
+                files.append(
+                    FileFacts(rel.as_posix(), path.stat().st_size, _sha256_file(path))
+                )
+        except OSError as exc:
+            errors.append(
+                f"{rel.as_posix()}: unreadable ({exc.strerror or type(exc).__name__})"
             )
-    return ManifestSnapshot(files=tuple(files))
+    errors.extend(_unreadable_directories(root))
+    return ManifestSnapshot(files=tuple(files), errors=tuple(errors))
+
+
+def _unreadable_directories(root: Path) -> list[str]:
+    """The directory subtrees the manifest walk could not see.
+
+    ``Path.rglob`` swallows the ``PermissionError`` a listing raises, so
+    every file under an unreadable directory is silently absent from the
+    snapshot — and the diff would then report "no changes" over a
+    workspace that actually changed. This walks the same tree with an
+    explicit ``scandir`` (no symlinked directories followed, matching
+    ``rglob``) and names the directories whose listing failed.
+    """
+    unreadable: list[str] = []
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            if current != root:
+                unreadable.append(current.relative_to(root).as_posix())
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+            except OSError:
+                continue
+    return sorted(unreadable)
 
 
 @dataclass(frozen=True, slots=True)
 class ManifestSnapshot:
-    """The workspace's file manifest at one instant."""
+    """The workspace's file manifest at one instant.
+
+    ``errors`` names what the walk could not see — an unreadable file, an
+    unlistable directory — and ``incomplete`` is the one-word reading of
+    it: a snapshot with errors is *not* the whole tree, and a consumer
+    that compares two of them must know that.
+    """
 
     files: tuple[FileFacts, ...]
+    errors: tuple[str, ...] = ()
 
     def by_path(self) -> dict[str, FileFacts]:
         return {facts.path: facts for facts in self.files}
@@ -145,6 +198,17 @@ class ManifestSnapshot:
     @property
     def count(self) -> int:
         return len(self.files)
+
+    @property
+    def incomplete(self) -> bool:
+        return bool(self.errors)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "count": self.count,
+            "incomplete": self.incomplete,
+            "errors": list(self.errors),
+        }
 
 
 @dataclass(frozen=True, slots=True)

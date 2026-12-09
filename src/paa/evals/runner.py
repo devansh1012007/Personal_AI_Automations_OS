@@ -474,15 +474,18 @@ class EvalRunner:
     ) -> EvalReport:
         """Run every task x harness pair and write the report.
 
-        Rows land in (task id, harness registration) order — the task
-        set's order, not the caller's — so two invocations naming the
-        same selections produce row-identical scoring views.
+        Rows land in (task id, harness id) order — the task set's and the
+        registry's order, not the caller's — so two invocations naming
+        the same selections produce row-identical scoring views. Both
+        sequences are normalised here, inside the runner: the rows are a
+        list whose order the scoring view hashes, so the caller's
+        iteration order must never be able to move a scoring_sha256.
         """
         correlation = new_correlation_id()
         eval_id = eval_id or correlation.hex
         rows: list[PairResult] = []
-        for task in tasks:
-            for adapter in adapters:
+        for task in sorted(tasks, key=lambda t: t.task_id):
+            for adapter in sorted(adapters, key=lambda a: a.harness_id):
                 rows.append(
                     await self.run_pair(
                         task,

@@ -24,6 +24,7 @@ constructor argument because the right value depends on the channel mix.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import uuid
@@ -154,8 +155,12 @@ class SignalRepository:
         blob_uri: str | None = None
         if len(payload_bytes) > self._threshold:
             # The CAS hashes raw bytes, so its digest is this same content_hash.
-            # One value identifies the payload in both places.
-            ref: BlobRef = self._cas.put(payload_bytes)
+            # One value identifies the payload in both places. The put is a
+            # blocking store call — two HEAD probes plus the upload on the S3
+            # backend — and this coroutine runs on the shared server loop, so
+            # it goes to a worker thread the way the BlobStore contract tells
+            # event-loop callers to drive it.
+            ref: BlobRef = await asyncio.to_thread(self._cas.put, payload_bytes)
             blob_uri = ref.uri
             stored_text = dumps({_STUB_URI_KEY: ref.uri, _STUB_SIZE_KEY: ref.size_bytes})
             log.debug(
@@ -215,6 +220,17 @@ class SignalRepository:
         The select and the status flip share one transaction. Split apart, two
         pollers would read the same ids and both believe they owned them —
         which, since processing a signal writes facts, means duplicated memory.
+
+        The flip is guarded as well as batched. On the server substrate the
+        transaction is READ COMMITTED with no row locks, so two pollers can
+        both *select* the same ``unprocessed`` rows; an unguarded
+        ``UPDATE ... WHERE id IN (...)`` would then re-mark the rows the
+        winner had already flipped and return them as claimed too. The
+        ``AND sync_status = 'unprocessed'`` predicate makes the status itself
+        the arbiter, and ``RETURNING id`` reports exactly the rows *this*
+        caller flipped, so the loser returns fewer signals instead of
+        duplicating the winner's — the same guard the runtime's other claim
+        implementations carry in their WHERE clauses.
         """
         if limit < 1:
             raise ValueError(f"limit must be at least 1, got {limit}")
@@ -240,14 +256,18 @@ class SignalRepository:
                 return []
             ids = [row["id"] for row in rows]
             placeholders = ",".join("?" * len(ids))
-            await conn.execute(
+            async with conn.execute(
                 "UPDATE cold_lake_signals SET sync_status = 'processing' "
-                f"WHERE id IN ({placeholders})",
+                f"WHERE id IN ({placeholders}) AND sync_status = 'unprocessed' "
+                "RETURNING id",
                 ids,
-            )
+            ) as cur:
+                won = {row["id"] for row in await cur.fetchall()}
 
         claimed = [
-            _signal_from_row(row).model_copy(update={"sync_status": "processing"}) for row in rows
+            _signal_from_row(row).model_copy(update={"sync_status": "processing"})
+            for row in rows
+            if row["id"] in won
         ]
         log.debug("signal.claimed", count=len(claimed))
         return claimed
@@ -386,20 +406,28 @@ class SignalRepository:
 
     # -- payload access ----------------------------------------------------
 
-    def payload_bytes(self, signal: Signal) -> bytes:
+    async def payload_bytes(self, signal: Signal) -> bytes:
         """The original payload, wherever it ended up.
 
         Reading through the CAS means an offloaded payload is hash-verified on
         every read; an inline one was small enough that the row itself is the
         record. Either way the caller sees the bytes that arrived.
+
+        A coroutine because the CAS read behind it is deliberately
+        synchronous — and on the S3 backend that is 1-3 blocking network round
+        trips — so the store contract's ``asyncio.to_thread`` rule is applied
+        *here*, where the repository knows it runs on the server loop, rather
+        than being left to every caller to remember.
         """
         if signal.blob_uri is None:
             return signal.raw_payload.encode("utf-8")
-        return self._cas.get(BlobRef.parse_uri(signal.blob_uri))
+        return await asyncio.to_thread(
+            self._cas.get, BlobRef.parse_uri(signal.blob_uri)
+        )
 
-    def payload_json(self, signal: Signal) -> Any:
+    async def payload_json(self, signal: Signal) -> Any:
         """The payload parsed back into Python."""
-        raw = self.payload_bytes(signal)
+        raw = await self.payload_bytes(signal)
         try:
             return json.loads(raw)
         except json.JSONDecodeError as exc:
@@ -412,9 +440,10 @@ class SignalRepository:
                 signal_id=signal.id,
             ) from exc
 
-    def verify_payload(self, signal: Signal) -> bool:
+    async def verify_payload(self, signal: Signal) -> bool:
         """Re-hash the stored payload against ``content_hash``."""
-        return hashlib.sha256(self.payload_bytes(signal)).hexdigest() == signal.content_hash
+        payload = await self.payload_bytes(signal)
+        return hashlib.sha256(payload).hexdigest() == signal.content_hash
 
 
 # ---------------------------------------------------------------------------

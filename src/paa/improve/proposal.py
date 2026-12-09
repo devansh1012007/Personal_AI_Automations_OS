@@ -151,7 +151,14 @@ class PatchProposal:
         for target, content in resolved:
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_name(f".{target.name}.improve-tmp")
-            tmp.write_text(content, encoding="utf-8")
+            # Bytes, not text: ``write_text`` uses the universal newline
+            # mode, which translates ``\\n`` to ``os.linesep`` on Windows —
+            # the landed file would then be ``\\r\\n`` while every consumer
+            # attests ``FileChange.content_sha256`` over the ``\\n`` form,
+            # so the digest a reviewer checks would not describe the file
+            # on disk. Writing the exact encoded bytes keeps the landed
+            # content equal to the hashed content on every platform.
+            tmp.write_bytes(content.encode("utf-8"))
             tmp.replace(target)
             written.append(target)
         return written

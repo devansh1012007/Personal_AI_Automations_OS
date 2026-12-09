@@ -410,6 +410,28 @@ class TestAllocatorPoison:
         assert store.events == {} and queue.enqueued == [] and queue.acked == []
         assert result.nacked == 3
 
+    async def test_huge_integer_payload_is_poison_not_a_crash(self) -> None:
+        """A JSON integer too large for float nacks like any other poison.
+
+        A 401-digit ``criticality`` round-trips the SQLite backend as a
+        Python int, and ``float(10**400)`` raises ``OverflowError`` — which
+        is *not* a ``ValueError``, so it used to escape the poison handler,
+        crash the pass, and abandon every other claimed message. It must
+        fold into the same poison vocabulary (nack, pass completes).
+        """
+        huge = {"item_id": "x", "criticality": 10**400}
+        msgs = [
+            _msg("bad", huge),
+            _msg("good", {"item_id": "ok", "density": 0.5, "priority": 1.0}),
+        ]
+        queue, store = FakeQueue(msgs), FakeStore()
+        result = await AttentionAllocator(queue, store, _enabled()).allocate_attention()
+        assert result.outcome == "allocated"  # the pass completed
+        assert result.poisoned == 1 and result.scored == 1 and result.nacked == 1
+        assert [m for m, _ in queue.nacked] == ["bad"]
+        assert queue.acked == ["good"]
+        assert len(store.events) == 1 and len(queue.enqueued) == 1
+
 
 class TestAllocatorReplay:
     """Vocab: ATTENTION_ALLOCATED/DRAIN_THROTTLED fold as _NO_PHASE_CHANGE."""

@@ -369,7 +369,22 @@ class Agent(abc.ABC):
                 update={"latency_ms": (time.perf_counter() - started) * 1000}
             )
         if result.tokens_consumed:
-            ctx.spend(result.tokens_consumed)
+            try:
+                ctx.spend(result.tokens_consumed)
+            except BudgetExceededError as exc:
+                # ``spend`` applies the charge and *then* raises, so the
+                # accounting is already correct — but the raise used to
+                # escape ``run()`` after ``handle`` had succeeded, breaking
+                # this method's own guarantee: every error becomes a
+                # structured result, because the orchestrator records
+                # outcomes in the ledger and cannot do that with a bare
+                # exception (and a bare raise here also aborted every
+                # remaining pipeline step and mis-attributed the failure to
+                # the delegating parent).
+                log.warning("agent.budget_exhausted", agent=self.name, error=str(exc))
+                return AgentResult.failure(
+                    exc, latency_ms=(time.perf_counter() - started) * 1000
+                )
         return result
 
     async def delegate(

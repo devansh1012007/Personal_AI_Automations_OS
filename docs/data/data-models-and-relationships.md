@@ -52,9 +52,9 @@ This is the only append-only table. Every state transition is a row. Columns
 The hash chain (`prev_hash` → `event_hash`) makes silent history edits
 detectable; verified by `LedgerStore.verify_chain` (`ledger/store.py:397`).
 
-`LedgerStore.append` performs, inside one transaction (`ledger/store.py:116`):
+`LedgerStore.append` performs, inside one transaction (`ledger/store.py:143`):
 1. Idempotency suppression by `idempotency_key` — returns the existing event on
-   duplicate (`ledger/store.py:144`).
+   duplicate (`ledger/store.py:173`).
 2. Assign next per-correlation `state_version` and `prev_hash` from the chain
    tip (`ledger/store.py:146`).
 3. Insert the row (`ledger/store.py:158`).
@@ -75,7 +75,7 @@ detectable; verified by `LedgerStore.verify_chain` (`ledger/store.py:397`).
 | `opened_at` | TEXT / TIMESTAMPTZ | |
 | `updated_at` | TEXT / TIMESTAMPTZ | |
 
-Recovery scans `WHERE is_terminal = 0 ORDER BY updated_at ASC` (`ledger/store.py:357`).
+Recovery scans `WHERE is_terminal = 0 ORDER BY updated_at ASC` (`ledger/store.py:353`).
 This replaces the RFC's partial-index recovery (which never sheds rows) per
 ADR-0010.
 

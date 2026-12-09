@@ -60,7 +60,7 @@ Supporting files — read substantially (the sections bearing on queue/cold-lake
 11. **CAS read path**: `get` verifies before returning (:386-403); `get_stream` verifies after the final chunk (:405-453); `stat` reads frame header or falls back to a full streamed count (:483-538).
 12. **S3 write path**: `put` → `_locate` (two HEADs) → `put_object` with `raw-size`/`sha256` metadata (:849-874, 961-978); `put_stream` → SpooledTemporaryFile → `upload_fileobj` (:876-959, 980-1005).
 13. **S3 absence discrimination**: `_head` returns None on ambiguous 404 → `_require`/`exists`/`stat`/`delete` probe the bucket via `_namespace_is_absent` (head_bucket) before reporting NotFound (:635-734, 750-762, 1133-1212).
-14. **Signal intake**: `record()` → CAS put *before* row insert; UniqueViolation race returns the incumbent (signals.py:127-210); offload stub `{"_cas_uri", "_raw_bytes"}` (:155-166).
+14. **Signal intake**: `record()` → CAS put *before* row insert; UniqueViolation race returns the incumbent (signals.py:128-211); offload stub `{"_cas_uri", "_raw_bytes"}` (:155-166).
 15. **Artifact intake**: `copy_file_into` (blob first) → row insert; virtual_uri conflict and UniqueViolation handling (artifacts.py:98-192).
 16. **Decay eviction**: `_archive_batch` best-effort (decay.py:270-292) then unconditional `DELETE FROM hot_serving_active_facts` (:260-263).
 17. **S3 settings construction**: `_blob_store_from_settings` (src/paa/storage/coldlake/minio_backend.py:1225-1255) → `boto3.client` with no region (:589-598) — traced against compose env (:128-142) and every test construction site (all pass `region_name`).
@@ -121,7 +121,7 @@ Supporting files — read substantially (the sections bearing on queue/cold-lake
 - Expected: per the lifecycle doc, eviction preserves evicted facts in the immutable cold lake; per cas.py:9-23 the cold lake is "the immutable history".
 - Actual: the facts are deleted with no cold-lake copy — silent permanent data loss of exactly the records the cold lake exists to keep (only an error log marks it).
 - Impact: an S3/filesystem outage window converts evicted facts into unrecoverable losses. This is a *documented-in-code* trade-off, but it contradicts the repository-level lifecycle documentation and the cold-lake invariant; the docs/code divergence is the defect.
-- Recommended fix: skip deletion for facts whose archival failed (retry next sweep — external_id `evict:<fact_id>` idempotency already makes that safe, signals.py:127-147), or record the un-archived eviction in the ledger.
+- Recommended fix: skip deletion for facts whose archival failed (retry next sweep — external_id `evict:<fact_id>` idempotency already makes that safe, signals.py:128-148), or record the un-archived eviction in the ledger.
 - Missing test: a decay test with a failing archive store asserting the fact survives deletion.
 
 ### [F-12-05] `SqliteDistributedLock.acquire`/`current_holder` would crash with `TypeError` on a non-SQLite carrier (datetime vs str comparison)
@@ -227,7 +227,7 @@ Supporting files — read substantially (the sections bearing on queue/cold-lake
 - Confidence: confirmed
 - Category: ops
 - Component: storage.coldlake
-- Location: src/paa/storage/coldlake/cas.py:595-606 (`clear_staging` — no caller in src/), :576-593 (`delete` — no caller in src/), signals.py:155-166 (a crash between CAS put and row insert orphans the blob by design); docs/data/data-lifecycle.md §8 ("CAS blobs … Deletion: None (immutable)")
+- Location: src/paa/storage/coldlake/cas.py:615-626 (`clear_staging` — no caller in src/), :576-593 (`delete` — no caller in src/), signals.py:155-166 (a crash between CAS put and row insert orphans the blob by design); docs/data/data-lifecycle.md §8 ("CAS blobs … Deletion: None (immutable)")
 - Root cause: the documented retention policy is "none", so no sweep was built; but the same doc's creation paths can orphan blobs (record/archive crash windows), and crashed `put_stream`s leave `staging/*.part` files that only `clear_staging` can remove.
 - Trigger: normal operation over months (each crash window leaks one staging file or blob).
 - Expected: skill checklist "when do orphan blobs appear; who removes them".

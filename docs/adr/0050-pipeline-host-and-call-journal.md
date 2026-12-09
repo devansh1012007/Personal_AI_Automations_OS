@@ -107,7 +107,7 @@ against the host's in-memory per-run journal view — no model call and no tool
 execution is re-performed, because the recorded result (or its blob
 reference) is the answer. The journal is a ledger lineage like any other, so
 it inherits the store's idempotency (a redelivered `PROPOSED` returns the
-existing row, `ledger/store.py:116`) and the hash chain.
+existing row, `ledger/store.py:143`) and the hash chain.
 
 **What the pipeline must guarantee for this to work.** Outside host calls the
 pipeline must be deterministic — no clock, randomness, environment, or network

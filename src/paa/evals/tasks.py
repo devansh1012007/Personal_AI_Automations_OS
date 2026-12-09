@@ -154,12 +154,18 @@ class EvalTask:
         The workspace is the sandbox's jail for the whole run, so the
         layout happens before the harness spawns and nothing here may
         reach outside it — every path came through :func:`_safe_rel` at
-        load.
+        load. Written as **bytes** (``write_bytes`` of the UTF-8
+        encoding), never through a text-mode handle: text mode with the
+        default ``newline=None`` lets Windows translate ``\\n`` to
+        ``\\r\\n`` on disk, and the intent check for ``exact`` tasks is a
+        byte-exact comparison of the on-disk file against the manifest
+        text — a phantom ``\\r`` on every line would false-breach every
+        perfect solve on a platform the project supports.
         """
         for rel, content in sorted(self.files.items()) + sorted(self.tests.items()):
             target = workspace / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            target.write_bytes(content.encode("utf-8"))
 
     def manifest_digest(self) -> str:
         """The task's data identity: which version of the task this was.
@@ -258,6 +264,14 @@ def load_task(task_dir: Path) -> EvalTask:
             f"{task_dir}: no pytest suite under tests/ — the tests_pass check "
             "needs positive evidence, and a task without a suite cannot "
             "produce any"
+        )
+    overlap = sorted(set(files) & set(tests))
+    if overlap:
+        raise EvalError(
+            f"{task_dir}: fixture and suite both claim {overlap[:3]} — a fixture "
+            "path under tests/ collides with the suite, and :meth:`EvalTask.layout` "
+            "writes the suite second, so the fixture's bytes would be overwritten "
+            "silently and every probe would score inputs nobody authored"
         )
     if kind == "exact" and not expected:
         raise EvalError(

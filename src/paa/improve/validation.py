@@ -187,30 +187,58 @@ async def _read_capped(
     return b"".join(chunks), hasher.hexdigest(), total, truncated
 
 
+def _scan_error(error: OSError) -> None:
+    """A directory that cannot be scanned is a loud refusal, never a gap.
+
+    ``Path.rglob`` swallows per-directory scan errors (pathlib's
+    ignore-errors behaviour), so a directory inside the repository that
+    cannot be read — mode 000, another user's dir in a shared checkout —
+    was silently dropped from the scratch copy and the gates then
+    validated a tree that is not the repository, green. ``os.walk``'s
+    erroring callback turns every such error into a named refusal: a
+    partial copy can never reach the gates.
+    """
+    path = error.filename or "an unknown path"
+    raise PaaError(
+        f"the repository could not be copied for validation: {path} "
+        f"({error.strerror or type(error).__name__}); a partial scratch "
+        "copy would let the gates pass on a tree that is not the "
+        "repository, so nothing is validated"
+    )
+
+
 def copy_repo(repo_root: Path, dest: Path) -> Path:
     """Copy the repository into ``dest`` deterministically (no metadata).
 
     A plain content copy, walked in sorted order: the scratch tree is
     derived data that exists only for the duration of one validation, so
     permissions, mtimes and symlinks are not preserved — only files and
-    directories. Skips :data:`_SKIP_DIRS` at any depth.
+    directories. Skips :data:`_SKIP_DIRS` at any depth. A directory that
+    cannot be scanned aborts the copy with a named
+    :class:`~paa.core.errors.PaaError` (see :func:`_scan_error`) — never a
+    silently incomplete tree.
     """
     repo_root = Path(repo_root)
     dest = Path(dest)
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
-    for source in sorted(repo_root.rglob("*")):
-        relative = source.relative_to(repo_root)
-        if any(part in _SKIP_DIRS for part in relative.parts):
-            continue
-        if source.is_dir():
-            continue  # created implicitly by file writes, in sorted order
-        if source.is_symlink():
-            continue  # a symlink is not content; the gates re-derive theirs
-        target = dest / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+    for dirpath, dirnames, filenames in os.walk(repo_root, onerror=_scan_error):
+        # Top-down with the skip list pruned in place: skipped subtrees
+        # are never entered (and never scanned), the sort keeps the copy
+        # deterministic, and followlinks stays off so a symlinked
+        # directory is never descended (its target is not repo content).
+        dirnames[:] = sorted(name for name in dirnames if name not in _SKIP_DIRS)
+        for name in sorted(filenames):
+            source = Path(dirpath) / name
+            relative = source.relative_to(repo_root)
+            if any(part in _SKIP_DIRS for part in relative.parts):
+                continue
+            if source.is_symlink():
+                continue  # a symlink is not content; the gates re-derive theirs
+            target = dest / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
     return dest
 
 

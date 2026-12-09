@@ -499,11 +499,24 @@ class Database:
     async def _reader(self) -> AsyncIterator[aiosqlite.Connection]:
         if self._read_pool is None:
             raise StorageError("database is not connected", substrate="sqlite")
-        conn = await self._read_pool.get()
+        # The pool object is captured at checkout, not re-read in the finally:
+        # ``close()`` tears the pool down while reads are in flight (it closes
+        # every underlying connection, clears the list and sets ``_read_pool``
+        # to None), and a ``finally`` that re-read the attribute would either
+        # raise ``AttributeError`` on None — replacing the read's own failure —
+        # or, after a close→connect cycle, put a connection aiosqlite has
+        # closed for good back into the *new* queue, poisoning every later
+        # borrow with a dead connection.
+        pool = self._read_pool
+        conn = await pool.get()
         try:
             yield conn
         finally:
-            self._read_pool.put_nowait(conn)
+            if self._read_pool is pool:
+                pool.put_nowait(conn)
+            # else: the database was closed (and perhaps reopened) while this
+            # read was in flight. The connection was closed under us; dropping
+            # it is the only correct hand-back.
 
     async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
         async with self._reader() as conn:

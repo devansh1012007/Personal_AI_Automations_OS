@@ -403,6 +403,12 @@ class FactRepository:
         name = " ".join(canonical_name.split())
         if not name:
             raise ValueError("canonical_name must not be blank")
+        # Write-path NUL guard (see ``add_fact``): a NUL in the canonical name
+        # would make the entity unresolvable by its own name —
+        # ``resolve_entity`` refuses NUL terms before the exact rung — and
+        # diverge across substrates on bind.
+        if isinstance(name, str) and _has_nul(name):
+            raise ValueError("canonical_name must not contain a NUL byte")
         if not 0.0 <= importance <= 1.0:
             raise ValueError(f"importance must be in [0,1], got {importance}")
 
@@ -429,6 +435,11 @@ class FactRepository:
 
         stamp = to_iso(now or utc_now())
         incoming = _clean_aliases(aliases, exclude=name)
+        # Aliases are bound into the stored JSON text, so each one carries
+        # the same NUL refusal as the canonical name (see ``add_fact``).
+        for alias in incoming:
+            if _has_nul(alias):
+                raise ValueError(f"alias must not contain a NUL byte: {alias!r}")
         # PLAN:integration-fix:P003: the stored fold is computed once,
         # here, and written in the same transaction as the row, so a
         # crash cannot leave a row with one but not the other.
@@ -847,6 +858,19 @@ class FactRepository:
 
         if not predicate.strip():
             raise ValueError("predicate must not be blank")
+        # Write-path NUL guard, mirroring the read-path refusals above. The
+        # two engines refuse a NUL in *different* places (SQLite truncates,
+        # psycopg raises an unclassifiable DataError), so a value accepted
+        # here would either store unsearchably past the NUL (SQLite) or
+        # crash the transaction with no SQLSTATE to catch (Postgres) — the
+        # substrate divergence this module exists to prevent. The tool-path
+        # policy (``search_facts_by_text``) is the model: refuse outright.
+        if isinstance(predicate, str) and _has_nul(predicate):
+            raise ValueError("predicate must not contain a NUL byte")
+        if isinstance(object_value, str) and _has_nul(object_value):
+            raise ValueError("object_value must not contain a NUL byte")
+        if isinstance(scope, str) and _has_nul(scope):
+            raise ValueError("scope must not contain a NUL byte")
         if not 0.0 <= confidence <= 1.0:
             raise ValueError(f"confidence must be in [0,1], got {confidence}")
         if not 0.0 <= importance <= 1.0:
@@ -900,6 +924,15 @@ class FactRepository:
         A-supersedes-B, B-supersedes-A pair makes :meth:`supersession_chain`
         non-terminating, and every consumer that walks provenance would hang
         rather than fail.
+
+        Refuses to re-point a fact that is *already* superseded. The
+        ``superseded_by`` pointer is an evidence edge in the provenance
+        chain, and the module's hard rule (module docstring) is that a fact
+        is never overwritten — silently rewriting an existing pointer
+        (A→B built, then ``supersede(A, C)``) would drop version B from
+        A's chain and make the A→B edge unwalkable, which is overwriting
+        by another name. The read-and-write run in one transaction so two
+        concurrent supersedes cannot both see a NULL pointer and both win.
         """
         if old_fact_id == new_fact_id:
             raise ValueError("a fact cannot supersede itself")
@@ -916,12 +949,33 @@ class FactRepository:
                 f"superseding {old_fact_id} by {new_fact_id} would close a provenance cycle"
             )
 
-        sql = "UPDATE hot_serving_active_facts SET superseded_by = ? WHERE id = ?"
         if conn is not None:
-            await conn.execute(sql, (new_fact_id, old_fact_id))
+            await self._supersede_on(conn, old_fact_id, new_fact_id)
         else:
-            await self._db.execute(sql, (new_fact_id, old_fact_id))
+            async with self._db.transaction() as owned:
+                await self._supersede_on(owned, old_fact_id, new_fact_id)
         log.debug("memory.fact_superseded", old=old_fact_id, new=new_fact_id)
+
+    async def _supersede_on(self, conn: Any, old_fact_id: str, new_fact_id: str) -> None:
+        """The pointer check and the UPDATE, on one connection.
+
+        ``conn`` lets a caller enlist in a transaction it already owns
+        (same posture as :meth:`add_fact`/:meth:`upsert_entity`).
+        """
+        async with conn.execute(
+            "SELECT superseded_by FROM hot_serving_active_facts WHERE id = ?",
+            (old_fact_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is not None and row["superseded_by"] is not None:
+            raise ValueError(
+                f"fact {old_fact_id} is already superseded by "
+                f"{as_text(row['superseded_by'])}"
+            )
+        await conn.execute(
+            "UPDATE hot_serving_active_facts SET superseded_by = ? WHERE id = ?",
+            (new_fact_id, old_fact_id),
+        )
 
     async def supersession_chain(self, fact_id: str) -> list[str]:
         """``fact_id`` and every version that replaced it, oldest first.

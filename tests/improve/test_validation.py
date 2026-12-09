@@ -31,7 +31,7 @@ import pytest
 
 from paa.core.errors import PaaError
 from paa.improve.proposal import FileChange, PatchProposal
-from paa.improve.validation import run_validation
+from paa.improve.validation import copy_repo, run_validation
 
 pytestmark = pytest.mark.slow
 
@@ -261,3 +261,47 @@ class TestTheEvidenceFile:
         assert command["stdout_sha256"] == hashlib.sha256(
             (marker + "\n").encode("utf-8")
         ).hexdigest()
+
+
+class TestTheScratchCopyIsComplete:
+    """A directory that cannot be scanned aborts the copy loudly.
+
+    ``Path.rglob`` swallows per-directory scan errors, so a directory the
+    scanner cannot read (mode 000, another user's dir in a shared checkout)
+    used to be silently dropped from the scratch copy — and the gates then
+    validated a tree that is not the repository and could pass green. The
+    walk raises a named :class:`PaaError` instead: a partial copy is a
+    refusal, never a verdict.
+    """
+
+    async def test_an_unscannable_directory_is_a_loud_refusal(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        repo = _repo(tmp_path)
+        locked = repo / "locked"
+        locked.mkdir()
+        (locked / "f.txt").write_text("x\n", encoding="utf-8")
+        # The reproduction needs the filesystem to actually refuse the scan;
+        # an unrestricted host (a root-run CI) cannot build the state, and
+        # there the old rglob behaviour is not reachable either.
+        try:
+            os.listdir(locked)
+        except OSError:
+            pass
+        else:
+            locked.chmod(0o000)
+            try:
+                os.listdir(locked)
+            except OSError:
+                pass
+            else:
+                locked.chmod(0o700)
+                pytest.skip("file permissions do not restrict this host (root)")
+        locked.chmod(0o000)
+        try:
+            with pytest.raises(PaaError, match="could not be copied for validation"):
+                copy_repo(repo, tmp_path / "scratch" / "repo")
+        finally:
+            locked.chmod(0o700)  # let tmp cleanup descend again

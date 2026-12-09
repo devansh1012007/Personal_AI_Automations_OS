@@ -705,3 +705,91 @@ class TestTheGraphTierTraversesEntities:
             "the graph tier contributed nothing: an edge anchored at a hot "
             "fact's entity produced no planner-packet element"
         )
+
+
+class _FakeVectors:
+    """A vector store serving a fixed hit list, whatever the query."""
+
+    def __init__(self, hits: list[Any]) -> None:
+        self._hits = hits
+
+    async def search(self, collection: str, vector: Any, limit: int = 30) -> list[Any]:
+        return self._hits[:limit]
+
+
+class _FakeEmbedder:
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
+
+class _Hit:
+    def __init__(self, hit_id: str, score: float) -> None:
+        self.id = hit_id
+        self.score = score
+        self.payload = {
+            "object_value": "widget calibration data",
+            "confidence": 0.9,
+            "importance": 0.5,
+            "predicate": "is",
+            "memory_domain": "semantic",
+        }
+
+
+class TestTheSemanticTierSurvivesANegativeCosine:
+    """A negative-cosine hit must not abort the whole context build.
+
+    The vector-store contract says ``score`` is a cosine in [-1, 1], and the
+    semantic search runs with no score threshold — so an anti-correlated
+    embedding is a contractually possible hit. ``ContextElement.relevance``
+    is bounded to [0, 1], so feeding the raw score through raised a
+    ValidationError *outside* both of the method's try/except blocks and
+    failed the whole packet build — the only failure mode in the method that
+    died instead of degrading.
+    """
+
+    async def test_a_negative_score_is_clamped_into_relevance_s_domain(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        entity_id = await repo.upsert_entity("concept", "Widget")
+        fact_id = await _seed(repo, entity_id, "is", "widget calibration data")
+        builder = PlannerContextBuilder(
+            db=db,
+            vector_store=_FakeVectors([_Hit(fact_id, score=-0.4)]),
+            embedder=_FakeEmbedder(),
+        )
+
+        elements = await builder._semantic("widget calibration data")
+
+        assert [element.relevance for element in elements] == [0.0]
+
+    async def test_a_negative_score_hit_does_not_fail_the_packet_build(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        """The handle-level consequence: the planner context build succeeds
+        (possibly without the anti-correlated element), it does not raise."""
+        entity_id = await repo.upsert_entity("concept", "Widget")
+        fact_id = await _seed(repo, entity_id, "is", "widget calibration data")
+        builder = PlannerContextBuilder(
+            db=db,
+            vector_store=_FakeVectors([_Hit(fact_id, score=-0.4)]),
+            embedder=_FakeEmbedder(),
+        )
+
+        result = await builder.handle(_planner_msg("widget calibration data"), _worker_ctx())
+
+        assert result.ok, result
+
+    async def test_a_positive_score_hit_keeps_its_relevance(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        entity_id = await repo.upsert_entity("concept", "Widget")
+        fact_id = await _seed(repo, entity_id, "is", "widget calibration data")
+        builder = PlannerContextBuilder(
+            db=db,
+            vector_store=_FakeVectors([_Hit(fact_id, score=0.87)]),
+            embedder=_FakeEmbedder(),
+        )
+
+        elements = await builder._semantic("widget calibration data")
+
+        assert [element.relevance for element in elements] == [0.87]

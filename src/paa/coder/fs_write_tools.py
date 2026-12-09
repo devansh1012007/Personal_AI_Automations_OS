@@ -60,6 +60,7 @@ from paa.coder.workspace import (
 )
 from paa.core.errors import ValidationError
 from paa.validation.patch import (
+    PatchAction,
     PatchApplier,
     PatchJournal,
     PatchPlan,
@@ -541,16 +542,58 @@ def _protect_declared(session: FsWriteSession, patch_text: str) -> None:
         _jail_resolved(session.workspace, session.workspace.root / relative)
 
 
+def _check_target_sizes(session: FsWriteSession, patch_text: str) -> None:
+    """Stat-check every prior-reading patch target before ``dry_run`` reads it.
+
+    The planner (``paa/validation/patch.py::_plan_file``) reads each
+    MODIFY/DELETE target whole — ``target.read_bytes()`` — with no size
+    bound of its own, so this module's memory-bound invariant is enforced
+    here, at the only caller that hands the planner model-supplied patch
+    text: a multi-gigabyte file ``bash`` created must not be loaded into
+    the in-process planner (three times over: bytes, decoded text, line
+    list). A target over ``MAX_CONTENT_BYTES`` is refused before any
+    read — the same bound and the same refusal shape ``_read_prior_text``
+    gives the single-path tools. CREATE targets are never read by the
+    planner and need no check; parse failures and path escapes stay
+    ``dry_run``'s rejections, and an unreadable target is handed over
+    too (the planner plans the same refusal without needing the size).
+    """
+    try:
+        file_patches = session.validator.parse(patch_text)
+    except ValidationError:
+        return  # dry_run re-parses and refuses; no file is read for it
+    for file_patch in file_patches:
+        if file_patch.action not in (PatchAction.MODIFY, PatchAction.DELETE):
+            continue
+        try:
+            relative = safe_relative_path(file_patch.path, session.workspace.root)
+        except ValidationError:
+            continue  # an escape is dry_run's rejection, not a read
+        try:
+            size = (session.workspace.root / relative).stat().st_size
+        except OSError:
+            continue  # absent/unreadable: dry_run refuses without the size
+        if size > MAX_CONTENT_BYTES:
+            raise _ToolError(
+                "patch target exceeds the prior-size limit: "
+                f"{relative} is {size} bytes",
+                limit=str(MAX_CONTENT_BYTES),
+                size=str(size),
+                limit_exceeded=True,
+            )
+
+
 def _execute(
     session: FsWriteSession,
     patch_text: str,
     tool_name: str,
     single_path: str | None,
 ) -> dict[str, Any]:
-    """Protect every declared path, then dry_run → jail every entry →
-    apply → record. Returns the success payload; every expected failure
-    raises :class:`_ToolError`."""
+    """Protect every declared path, check target sizes, then dry_run →
+    jail every entry → apply → record. Returns the success payload; every
+    expected failure raises :class:`_ToolError`."""
     _protect_declared(session, patch_text)
+    _check_target_sizes(session, patch_text)
     try:
         plan = session.validator.dry_run(patch_text, session.workspace.root)
     except OSError as exc:

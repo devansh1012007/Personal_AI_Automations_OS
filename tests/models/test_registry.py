@@ -167,3 +167,47 @@ class TestApiKeyResolution:
         provider = build_provider("openrouter")
         assert provider._api_key == FAKE_KEY
         assert provider._headers()["authorization"] == f"Bearer {FAKE_KEY}"
+
+
+class TestExplicitApiKeyEnvResolution:
+    """The ``api_key_env`` override follows the same two-step lookup.
+
+    ``build_provider`` takes an ``api_key_env`` override for callers that
+    resolve the variable *name* out of configuration (``build_frontier_provider``
+    forwarding ``escalation_api_key_env``, say). The override used to consult
+    ``os.environ`` only — while the spec-default path in the same expression
+    fell back to ``dotenv_value`` — so a credential placed in the CWD ``.env``
+    under the documented workflow made the request go out unauthenticated and
+    surface as a provider 401 instead of the configuration error the dotenv
+    fallback exists to produce. One variable name, two lookup depths, in the
+    same expression: the override now matches the default path exactly.
+    """
+
+    OVERRIDE_ENV = "MY_CUSTOM_KEY_ENV"
+
+    @pytest.fixture
+    def dotenv_cwd(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv(self.OVERRIDE_ENV, raising=False)
+        reset_dotenv_cache()
+        yield tmp_path
+        reset_dotenv_cache()
+
+    def test_the_environment_wins_for_the_override_too(self, dotenv_cwd: Path) -> None:
+        (dotenv_cwd / ".env").write_text(f"{self.OVERRIDE_ENV}=from-dotenv\n")
+        os.environ[self.OVERRIDE_ENV] = "from-environment"
+        try:
+            provider = build_provider("openrouter", api_key_env=self.OVERRIDE_ENV)
+        finally:
+            del os.environ[self.OVERRIDE_ENV]
+        assert provider._api_key == "from-environment"
+
+    def test_the_override_falls_back_to_dotenv(self, dotenv_cwd: Path) -> None:
+        (dotenv_cwd / ".env").write_text(f"{self.OVERRIDE_ENV}={FAKE_KEY}\n")
+        provider = build_provider("openrouter", api_key_env=self.OVERRIDE_ENV)
+        assert provider._api_key == FAKE_KEY
+
+    def test_an_unset_override_still_resolves_to_none(self, dotenv_cwd: Path) -> None:
+        # No .env, no environment: neither path invents a key.
+        provider = build_provider("openrouter", api_key_env=self.OVERRIDE_ENV)
+        assert provider._api_key is None

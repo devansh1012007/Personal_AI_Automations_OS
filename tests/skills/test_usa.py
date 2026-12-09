@@ -287,3 +287,146 @@ class TestSecretProxy:
         except PermissionDeniedError as exc:
             assert _SECRET_VALUE not in str(exc)
             assert _SECRET_VALUE not in repr(exc)
+
+    async def test_undeclared_secret_read_is_refused_at_the_proxy(
+        self, wired, broker: SecretBroker
+    ) -> None:
+        """Omitting ``SECRET_READ`` withholds secrets instead of granting them.
+
+        The proxy is bound with the mode's grants *narrowed by the contract's
+        own declaration*. Before the fix the mode's full grant set rode in, so
+        a skill whose manifest said nothing about secrets could read every
+        stored credential under any mode that grants ``SECRET_READ`` (five of
+        six do) — and declaring the permission was a liability (it alone
+        tripped a LOCKDOWN refusal) with no benefit. Now the omission is the
+        lock: the resolver refuses before the broker opens the record, the
+        audit trail shows a denial rather than an issuance, and the dispatch
+        comes back as a scored ``ok=False`` sample with the value never moved.
+        """
+        usa, registry, native = wired
+        contract = _native_contract("undeclared-reader")  # permissions=()
+
+        def _reader(args: dict[str, Any], *, get_secret: Any) -> dict[str, Any]:
+            secret = get_secret(_SECRET_NAME)
+            return {"matched": secret.reveal() == _SECRET_VALUE}
+
+        await _register(registry, native, contract, _reader)
+        result = await usa.dispatch(
+            "undeclared-reader", {}, mode=PermissionMode.AUTO, secret_broker=broker
+        )
+        assert result.ok is False
+        assert "PermissionDeniedError" in (result.error or "")
+        assert _SECRET_VALUE not in (result.error or "")
+        # The broker saw the refusal, not an issuance.
+        assert any(
+            rec.secret_name == _SECRET_NAME and not rec.granted
+            for rec in broker.audit_log()
+        )
+        assert not any(
+            rec.secret_name == _SECRET_NAME and rec.granted
+            for rec in broker.audit_log()
+        )
+
+    async def test_declared_secret_read_still_resolves(
+        self, wired, broker: SecretBroker
+    ) -> None:
+        """The declaration gate narrows nothing away from a compliant skill."""
+        usa, registry, native = wired
+        contract = _native_contract(
+            "declared-reader",
+            output_schema={"type": "object", "properties": {"matched": {"type": "boolean"}}},
+            permissions=(Permission.SECRET_READ.value,),
+        )
+
+        def _reader(args: dict[str, Any], *, get_secret: Any) -> dict[str, Any]:
+            return {"matched": get_secret(_SECRET_NAME).reveal() == _SECRET_VALUE}
+
+        await _register(registry, native, contract, _reader)
+        result = await usa.dispatch(
+            "declared-reader", {}, mode=PermissionMode.AUTO, secret_broker=broker
+        )
+        assert result.ok
+        assert result.output == {"matched": True}
+
+    async def test_env_allowlist_scopes_the_names_a_skill_may_resolve(
+        self, wired, broker: SecretBroker
+    ) -> None:
+        """A declared ``env_allowlist`` is the per-skill name scope.
+
+        The contract declares ``SECRET_READ`` and names one secret; the proxy
+        must resolve that name and refuse any other — the broker never sees a
+        name outside the allowlist, so one declared grant cannot be used as a
+        proxy for the whole store.
+        """
+        usa, registry, native = wired
+
+        def _reader(args: dict[str, Any], *, get_secret: Any) -> dict[str, Any]:
+            return {"got": get_secret(_SECRET_NAME).reveal() == _SECRET_VALUE}
+
+        scoped = _native_contract(
+            "scoped-reader",
+            output_schema={"type": "object", "properties": {"got": {"type": "boolean"}}},
+            permissions=(Permission.SECRET_READ.value,),
+        )
+        scoped = scoped.model_copy(
+            update={
+                "invocation": scoped.invocation.model_copy(
+                    update={"env_allowlist": (_SECRET_NAME,)}
+                )
+            }
+        )
+        await _register(registry, native, scoped, _reader)
+        result = await usa.dispatch(
+            "scoped-reader", {}, mode=PermissionMode.AUTO, secret_broker=broker
+        )
+        assert result.ok
+        assert result.output == {"got": True}
+
+        # The same skill asking for a name outside its allowlist is refused,
+        # even though the mode grants SECRET_READ and the skill declared it.
+        def _greedy(args: dict[str, Any], *, get_secret: Any) -> dict[str, Any]:
+            return {"got": get_secret("OTHER_KEY").reveal() == "x"}
+
+        await _register(registry, native, scoped, _greedy)
+        result = await usa.dispatch(
+            "scoped-reader", {}, mode=PermissionMode.AUTO, secret_broker=broker
+        )
+        assert result.ok is False
+        assert "env_allowlist" in (result.error or "")
+        # The refused name never reached the broker: no audit row for it.
+        assert not any(rec.secret_name == "OTHER_KEY" for rec in broker.audit_log())
+
+    async def test_input_schema_keywords_registration_blesses_are_enforced(
+        self, wired
+    ) -> None:
+        """Dispatch honours the keywords registration shape-checks.
+
+        ``multipleOf`` passes the registration shape check (the shared table
+        blesses it) and used to be silently dropped at step 2 — ``3`` reached a
+        skill whose contract demanded an even ``n``, with zero signal. The
+        refusal now fires before execution, and a satisfying argument runs.
+        """
+        usa, registry, native = wired
+        contract = _native_contract("picky-even")
+        contract = contract.model_copy(
+            update={
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"n": {"type": "integer", "multipleOf": 2}},
+                    "required": ["n"],
+                }
+            }
+        )
+        calls: list[dict[str, Any]] = []
+
+        def _record(args: dict[str, Any]) -> dict[str, Any]:
+            calls.append(args)
+            return {}
+
+        await _register(registry, native, contract, _record)
+        with pytest.raises(SkillContractError, match="input_schema"):
+            await usa.dispatch("picky-even", {"n": 3}, mode=PermissionMode.AUTO)
+        assert calls == []  # never executed
+        result = await usa.dispatch("picky-even", {"n": 4}, mode=PermissionMode.AUTO)
+        assert result.ok
+        assert calls == [{"n": 4}]

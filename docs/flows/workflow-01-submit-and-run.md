@@ -7,7 +7,7 @@ to `MUTATION_COMMITTED`. All paths verified against `src/paa/agents/orchestrator
 
 | Trigger | Entry | File |
 |---|---|---|
-| CLI | `paa submit "fix the login bug"` | `cli/main.py:134` → `Runtime.submit()` |
+| CLI | `paa submit "fix the login bug"` | `cli/main.py:135` → `Runtime.submit()` |
 | API | `POST /tasks?run=true` | `api/app.py:107` → `Runtime.submit()` + `Runtime.run()` |
 | Programmatic | `rt.submit_and_run("...")` | `runtime.py:564` |
 
@@ -21,7 +21,7 @@ to `MUTATION_COMMITTED`. All paths verified against `src/paa/agents/orchestrator
    (`refactor`, `implement`, `build`, `debug`, `fix`) → `COMPLEX`; `migrate`/`redesign`
    → `MAX`; target agent + short goal → `SIMPLE`; else `STANDARD`.
 3. Emit `TASK_REQUESTED` (`emit()`, `src/paa/agents/orchestrator.py:274`) → `LedgerStore.append()`
-   (`ledger/store.py:116`) → row in `system_state_ledger`, head projection upserted.
+   (`ledger/store.py:143`) → row in `system_state_ledger`, head projection upserted.
 4. Apply backpressure (`_apply_backpressure()` — may degrade modality if queue
    deep, `src/paa/agents/orchestrator.py:406`; `backpressure.py:77`).
 5. Emit `TASK_QUEUED`.
@@ -63,7 +63,7 @@ is durable before any work (`orchestrator.py` docstring).
    `bypassed_planner: true`) (`src/paa/pipelines/builtin.py:355`).
 3. Else `StrategicPlanner.run(message, ctx)` (`reasoning.py:78`):
    - Model `complete_structured` with `_PLAN_SCHEMA` (requires `execution_steps`)
-     (`reasoning.py:95`); one retry on failure (`:93`); deterministic fallback
+     (`reasoning.py:101`); one retry on failure (`:93`); deterministic fallback
      splits goal on conjunctions (`:129`).
    - `_normalise()` preserves passthrough keys (`command`, `required_permissions`,
      `path`, `risk_profile`, ...) — security requirement (`:155`).
@@ -75,7 +75,7 @@ is durable before any work (`orchestrator.py` docstring).
 
 `_check_policy()` (`src/paa/pipelines/builtin.py:371`):
 1. Skip if `policy_decision` already present (resume).
-2. `PolicyRiskAgent.run(message, ctx)` (`policy.py:147`):
+2. `PolicyRiskAgent.run(message, ctx)` (`policy.py:161`):
    - Permissions check (`:182`), LOCKDOWN network (`:202`), irreversible ops
      under SAFE (`:230`), paths (`:230`), operator rules from DB (`:242`),
      anti-goals (cosine ≥ 0.82 or phrase match, `:270`).

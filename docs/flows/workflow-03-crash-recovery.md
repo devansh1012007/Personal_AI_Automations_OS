@@ -8,7 +8,7 @@ Verified against `src/paa/ledger/recovery.py`, `src/paa/ledger/store.py`,
 
 | Trigger | Entry | File |
 |---|---|---|
-| CLI | `paa recover` | `cli/main.py:293` → `Runtime.boot_recovery()` |
+| CLI | `paa recover` | `cli/main.py:300` → `Runtime.boot_recovery()` |
 | Service start | `paa serve` → `Daemon.start()` | `daemon.py:91` |
 | Runtime build | `Runtime.build(run_recovery=True)` (default) | `runtime.py:575` |
 
@@ -27,7 +27,7 @@ fixing tampered history defeats auditability.
 
 ### 2. Enumerate open lineages
 
-`open_correlations()` (`ledger/store.py:348`) reads `WHERE is_terminal = 0
+`open_correlations()` (`ledger/store.py:379`) reads `WHERE is_terminal = 0
 ORDER BY updated_at ASC` from the **head projection** — deliberately **not**
 the queue (`recovery.py:11`), because the queue is volatile and may have lost
 messages; the ledger is not.

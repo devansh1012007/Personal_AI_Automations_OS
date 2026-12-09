@@ -25,7 +25,7 @@ import pytest
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
 from paa.core.types import AgentRole, EventType, PermissionMode, new_correlation_id
-from paa.ledger.replay import TaskPhase
+from paa.ledger.replay import TaskPhase, TaskProjection
 from paa.ledger.store import LedgerStore
 from paa.pipelines.base import (
     Capability,
@@ -49,6 +49,10 @@ class _FakeAgent(Agent):
 
     async def handle(self, message: AgentMessage, ctx: AgentContext) -> AgentResult[Any]:
         return AgentResult.success(self._value)
+
+
+class _NoHost:
+    """A host stub: the grant-gate tests never reach a host service."""
 
 
 def _orchestrator(ledger: LedgerStore, **agent_overrides: Any) -> ChiefOrchestrator:
@@ -184,6 +188,37 @@ class TestTheFacade:
             "decision": "STATUS_APPROVED",
             "requires_human_gate": False,
         }
+
+    async def test_check_policy_is_grant_gated_like_every_capability(
+        self, ledger: LedgerStore
+    ) -> None:
+        """check_policy refuses without its grant, before any stage runs.
+
+        The one capability method that skipped its grant check would run
+        the whole policy stage — gates, ``POLICY_CLEARED``, blocked
+        verdicts — for a facade minted without ``POLICY_CHECK``. The
+        check is the first statement now, like the other eight.
+        """
+        ctx = AgentContext(
+            correlation_id=new_correlation_id(), permission_mode=PermissionMode.AUTO
+        )
+        facade = BuiltinPipelineFacade(
+            _NoHost(), StageAgents(), ctx, capabilities=frozenset()
+        )
+        state = TaskProjection(correlation_id=str(ctx.correlation_id))
+        with pytest.raises(CapabilityNotGrantedError) as raised:
+            await facade.check_policy(state)
+        assert raised.value.capability == "policy_check"
+
+        # The granted door still opens, and the empty stage's early
+        # return (no policy agent configured) never reaches the host.
+        granted = BuiltinPipelineFacade(
+            _NoHost(),
+            StageAgents(),
+            ctx,
+            capabilities=frozenset({Capability.POLICY_CHECK}),
+        )
+        assert await granted.check_policy(state) is state
 
     async def test_a_runs_random_sequence_is_seeded_by_its_lineage(
         self, ledger: LedgerStore

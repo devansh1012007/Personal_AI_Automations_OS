@@ -217,10 +217,16 @@ CREATE INDEX IF NOT EXISTS idx_hot_entity_updated ON hot_serving_entity_index(up
 -- kept in sync by triggers (hot_serving_entity_fts); PostgreSQL expresses it
 -- natively as a pg_trgm GIN index on the base table, so no shadow table and no
 -- triggers are needed. This is the deliberate, documented dialect difference.
+-- The indexes target the *stored-normalised* columns, because those are the
+-- columns the trigram search actually reads: the dialect's entity candidates
+-- (phrase LIKE and broad per-gram counting alike) predicate on
+-- canonical_name_norm/aliases_norm (ADR-0029), and a pg_trgm GIN index only
+-- serves a LIKE written against the column it indexes. Indexing the raw
+-- columns would be pure write-time overhead no query ever touches.
 CREATE INDEX IF NOT EXISTS idx_hot_entity_trgm_name
-    ON hot_serving_entity_index USING gin (canonical_name gin_trgm_ops);
+    ON hot_serving_entity_index USING gin (canonical_name_norm gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_hot_entity_trgm_aliases
-    ON hot_serving_entity_index USING gin ((aliases::text) gin_trgm_ops);
+    ON hot_serving_entity_index USING gin (aliases_norm gin_trgm_ops);
 
 -- ---------------------------------------------------------------------
 -- Facts. The vector store holds embeddings; this table holds the truth and

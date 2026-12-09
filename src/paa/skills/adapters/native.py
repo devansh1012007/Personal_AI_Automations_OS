@@ -21,9 +21,11 @@ loop.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import time
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -38,6 +40,14 @@ if TYPE_CHECKING:
 __all__ = ["NativeAdapter", "NativeCallable"]
 
 log = structlog.get_logger(__name__)
+
+#: Size of the adapter-owned executor that runs blocking native skills. A
+#: dedicated, bounded pool rather than the process-wide default one: a native
+#: skill that outlives its budget cannot be killed (a running thread cannot be
+#: cancelled), so each hung call permanently occupies a worker — and it must
+#: occupy *this* adapter's worker, not a thread of the shared default executor
+#: that every other ``asyncio`` offload in the process depends on.
+_EXECUTOR_MAX_WORKERS = 8
 
 #: A native skill: arguments in, result mapping out. May be sync or async.
 NativeCallable = Callable[[dict[str, Any]], "dict[str, Any] | Awaitable[dict[str, Any]]"]
@@ -54,6 +64,13 @@ class NativeAdapter(SkillAdapter):
     def __init__(self) -> None:
         self._callables: dict[str, NativeCallable] = {}
         self._contracts: dict[str, SkillContract] = {}
+        # Adapter-owned executor for blocking callables — created lazily by
+        # ``ThreadPoolExecutor`` (no threads until first use), and its idle
+        # workers exit once the adapter itself is collected, so an adapter with
+        # no ``close()`` lifecycle leaks nothing.
+        self._executor = ThreadPoolExecutor(
+            max_workers=_EXECUTOR_MAX_WORKERS, thread_name_prefix="paa-native-skill"
+        )
 
     @property
     def provider(self) -> str:
@@ -99,9 +116,22 @@ class NativeAdapter(SkillAdapter):
 
         A callable that declares a ``get_secret`` parameter receives the bound
         :class:`~paa.skills.adapters.base.SecretProvider`'s ``get_secret`` — this
-        is the in-process form of RFC §8.2's secret proxy. The host has already
-        checked ``Permission.SECRET_READ`` when it bound the provider, so the
-        callable gets a working resolver only when the mode permits it.
+        is the in-process form of RFC §8.2's secret proxy. The proxy is the
+        USA's narrowed one: it carries the *contract's* declared permissions
+        (``SECRET_READ`` must be in ``required_permissions``) and, when the
+        contract declares an ``env_allowlist``, resolves only those names — so
+        the callable can *ask* for any secret but gets a working resolver only
+        for what its contract declared and the mode permits.
+
+        About ``timeout``: it releases the *caller*, not the work.
+        :func:`asyncio.wait_for` cancels only the awaiting coroutine — a sync
+        callable already running on a thread keeps running to completion,
+        unobserved and unbudgeted, after the caller has been told ``ok=False``.
+        That is inherent to threads (they cannot be killed) and is stated here
+        rather than papered over; what the adapter controls, it does control —
+        the hung call occupies one worker of this adapter's own bounded
+        executor (see :data:`_EXECUTOR_MAX_WORKERS`), never a thread of the
+        process-wide default pool.
         """
         fn = self._callables.get(contract.skill_name)
         if fn is None:
@@ -146,6 +176,8 @@ class NativeAdapter(SkillAdapter):
 
         Injects ``get_secret`` only for callables that ask for it, so the common
         pure-function skill keeps its simple ``(arguments) -> dict`` signature.
+        The injected resolver is the USA's narrowed proxy — the allowlist and
+        the declared-permission gate live there, not here.
         """
         kwargs: dict[str, Any] = {}
         if secret_broker is not None and "get_secret" in inspect.signature(fn).parameters:
@@ -154,8 +186,23 @@ class NativeAdapter(SkillAdapter):
         if inspect.iscoroutinefunction(fn):
             coro: Awaitable[Any] = fn(arguments, **kwargs)
         else:
-            # to_thread keeps a blocking native skill off the event loop.
-            coro = asyncio.to_thread(lambda: fn(arguments, **kwargs))
+            # Blocking native skills run on this adapter's own bounded executor,
+            # never on the process-wide default one — a hung skill then costs
+            # this adapter a worker instead of starving every other
+            # ``asyncio`` offload in the process. The context is copied
+            # explicitly: ``run_in_executor`` alone does not propagate
+            # contextvars the way ``asyncio.to_thread`` does, and this path
+            # must be a drop-in for it.
+            loop = asyncio.get_running_loop()
+            context = contextvars.copy_context()
+            coro = loop.run_in_executor(
+                self._executor,
+                lambda: context.run(fn, arguments, **kwargs),
+            )
         if timeout is None:
             return await coro
+        # A timeout releases the caller, not the work: a thread that has
+        # already started cannot be cancelled, so a sync skill that outlives
+        # its budget keeps running to completion (on the adapter's executor,
+        # bounded) while the caller sees ok=False. See :meth:`invoke`.
         return await asyncio.wait_for(coro, timeout=timeout)

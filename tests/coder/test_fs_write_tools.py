@@ -517,6 +517,49 @@ class TestApplyPatch:
         assert (ws.root / "file.txt").read_bytes() == original
         assert session.journals == []
 
+    async def test_patch_target_over_the_prior_limit_is_refused_before_any_read(
+        self, ws: Workspace, session: FsWriteSession
+    ) -> None:
+        """The planner reads each MODIFY/DELETE target whole with no size
+        bound of its own, so a ``bash``-created oversized file must be
+        stat-refused before ``dry_run`` loads it — the module's
+        memory-bound invariant holds on the patch path too, and the
+        refusal names the same limit the single-path tools use."""
+        oversized = ws.root / "big.txt"
+        oversized.write_bytes(b"x" * (MAX_CONTENT_BYTES + 1024))
+        patch = (
+            "--- a/big.txt\n+++ b/big.txt\n"
+            "@@ -1,1 +1,1 @@\n-nothing-like-it\n+new\n"
+        )
+        tools = _tools(session)
+
+        payload = await _run(tools["apply_patch"], patch=patch)
+
+        assert payload["ok"] is False
+        assert "prior-size limit" in payload["error"]
+        assert "big.txt" in payload["error"]
+        assert payload["limit_exceeded"] is True
+        assert session.journals == []
+        assert oversized.stat().st_size == MAX_CONTENT_BYTES + 1024
+
+    async def test_patch_target_at_the_prior_limit_still_applies(
+        self, ws: Workspace, session: FsWriteSession
+    ) -> None:
+        """The size check is a bound, not a refusal posture: a target at
+        the limit plans and applies exactly as before."""
+        target = ws.root / "at.txt"
+        target.write_bytes(b"line1\n" + b"x" * (MAX_CONTENT_BYTES - 6))
+        patch = (
+            "--- a/at.txt\n+++ b/at.txt\n"
+            "@@ -1,1 +1,2 @@\n line1\n+line2\n"
+        )
+        tools = _tools(session)
+
+        payload = await _run(tools["apply_patch"], patch=patch)
+
+        assert payload["ok"] is True
+        assert target.stat().st_size == MAX_CONTENT_BYTES + 6
+
 
 # ---------------------------------------------------------------------------
 # Prior-hash re-check: a plan whose file changed underneath it refuses

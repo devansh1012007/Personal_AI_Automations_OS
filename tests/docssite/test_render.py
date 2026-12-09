@@ -120,6 +120,64 @@ def test_the_matrix_page_is_the_matrix_section_of_its_document() -> None:
     )
 
 
+def test_a_heading_shaped_line_inside_a_fence_does_not_end_the_section() -> None:
+    """An ATX-heading-shaped line inside an open fence is fence content.
+
+    The scan used to end the slice at any ``# ``/``## `` line, so a matrix
+    section containing a bash snippet whose comment starts with ``#`` was
+    cut mid-fence: the matrix page then rendered the rest of the section —
+    its prose and its closing fence — inside an unterminated code block,
+    silently dropping content from the page. The slice is deterministic
+    and defect-free, so no gate caught it; the fence rule is the citation
+    graph's own.
+    """
+    text = "\n".join(
+        [
+            "## The protocol compatibility matrix",
+            "",
+            "| v1 | v2 |",
+            "|----|----|",
+            "| yes | no |",
+            "",
+            "```bash",
+            "# not a heading — the comment a snippet starts with",
+            "paa run --flag",
+            "```",
+            "",
+            "Prose after the fence, still part of the section.",
+            "",
+            "## The next section",
+            "",
+            "Body of the next section.",
+        ]
+    )
+    section = extract_matrix_section(text)
+    assert section.startswith(MATRIX_HEADING)
+    # The fence closed inside the section; the section runs to the real heading.
+    assert "# not a heading" in section
+    assert "```" in section
+    assert "Prose after the fence" in section
+    assert section.rstrip().endswith("still part of the section.")
+    assert "## The next section" not in section
+
+
+def test_a_tilde_fence_hides_headings_too() -> None:
+    text = "\n".join(
+        [
+            "## The protocol compatibility matrix",
+            "",
+            "~~~",
+            "## not a heading inside a tilde fence",
+            "~~~",
+            "",
+            "## Next",
+        ]
+    )
+    section = extract_matrix_section(text)
+    assert "not a heading inside a tilde fence" in section
+    assert "## Next" not in section
+
+
 def test_the_adr_index_page_is_the_adr_readme() -> None:
     """The ADR index is the ADR directory's own README, rendered."""
     result = _result()

@@ -111,6 +111,29 @@ def test_columns_match_per_table(
     assert not mismatches, f"column drift between dialects: {mismatches}"
 
 
+def test_the_postgres_trgm_indexes_target_the_normalised_columns() -> None:
+    """A pg_trgm GIN index only serves a LIKE written against the indexed column.
+
+    The entity trigram search predicates on the *stored-normalised* columns —
+    the dialect's phrase and broad modes both read ``canonical_name_norm`` and
+    ``aliases_norm`` (ADR-0029) — so the indexes must be on those. Indexing
+    the raw columns instead left the two GIN indexes pure write-time overhead
+    no query could ever touch: every entity phrase/broad search on the server
+    substrate was a sequential scan of ``hot_serving_entity_index``.
+    """
+    sql = _POSTGRES_SQL.read_text(encoding="utf-8")
+    assert re.search(
+        r"idx_hot_entity_trgm_name\s+ON\s+hot_serving_entity_index\s+"
+        r"USING\s+gin\s*\(\s*canonical_name_norm\s+gin_trgm_ops\s*\)",
+        sql,
+    ), "idx_hot_entity_trgm_name no longer indexes canonical_name_norm"
+    assert re.search(
+        r"idx_hot_entity_trgm_aliases\s+ON\s+hot_serving_entity_index\s+"
+        r"USING\s+gin\s*\(\s*aliases_norm\s+gin_trgm_ops\s*\)",
+        sql,
+    ), "idx_hot_entity_trgm_aliases no longer indexes aliases_norm"
+
+
 def test_the_recorded_worker_image_matches_the_executed_one() -> None:
     """The image the ledger *records* is the image the sandbox *runs*.
 

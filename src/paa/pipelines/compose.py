@@ -8,9 +8,10 @@ through the same facade door every capability goes through. The host, not
 the manager, owns everything that makes delegation safe:
 
 * **budget halving** — a child's limits are half of the parent's
-  *remaining* budget, per limit key (:func:`halve_budget`), and the grant
-  leaves the parent's wallet (grant accounting: the sum of everything
-  granted down a branch never exceeds the root's budget);
+  *remaining* budget, per limit key (:func:`halve_budget`), and the
+  grant leaves the parent's wallet (grant accounting: a metered key is
+  debited by the grant it hands out, and ``max_sub_runs`` by the
+  delegation itself — a parent's grants shrink as it spends);
 * **the recursion guard** — a delegation cycle (A → B → A) is refused by
   name-stack membership, the composition depth is capped by
   :data:`MAX_COMPOSITION_DEPTH`, and each run's ``max_sub_runs`` counts
@@ -246,9 +247,13 @@ def halve_budget(remaining: RunLimits) -> tuple[RunLimits, RunLimits]:
 
     ``max_sub_runs`` halves with **no floor**: the child receives
     ``remaining // 2``, because zero is the meaningful statement "this
-    child may not compose" — the arithmetic form of the depth guard. A
-    parent whose remaining count is 1 delegates to a leaf; a parent at 0
-    has exhausted its count and is refused before this function runs.
+    child may not compose" — the arithmetic form of the depth guard. The
+    wallet's count is the parent's *remaining* delegations (the composer
+    keeps it in step with ``SubRunComposer._sub_runs_left``), and the
+    split debits the delegation itself (``rest = count - 1``), so the
+    next halving sees the decremented remainder: a parent whose remaining
+    count is 1 delegates to a leaf, and a parent at 0 has exhausted its
+    count and is refused before this function runs.
 
     ``None`` (unbounded) keys stay ``None`` in both halves: the absence of
     a meter is not a zero, and halving an unbounded key into a bounded one
@@ -268,7 +273,13 @@ def halve_budget(remaining: RunLimits) -> tuple[RunLimits, RunLimits]:
         rest[key] = value - grant
     count = remaining.max_sub_runs
     child["max_sub_runs"] = count // 2 if count is not None else None
-    rest["max_sub_runs"] = count
+    # The wallet's count is the parent's *remaining* delegations, not the
+    # static declared limit: the delegation itself is spent as it is made
+    # (the composer decrements its own ``_sub_runs_left`` by the same one),
+    # so the next halving sees the decremented remainder — the sum of what
+    # a branch grants tracks the count it was given, instead of re-granting
+    # ``limit // 2`` against an undebited wallet on every delegation.
+    rest["max_sub_runs"] = count - 1 if count is not None else None
     return RunLimits(**child), RunLimits(**rest)
 
 
@@ -757,19 +768,25 @@ def default_host_runners(registry: PipelineRegistry) -> dict[str, ChildRunner]:
 
     Each registered runnable builtin except the manager itself gets the
     one-shot driver shape the CLI door established: the runner records the
-    delegation as received and completed. Wiring the full one-shot drivers
-    per worker is the improve-wave follow-up; the composition contract
-    itself is pinned in ``tests/pipelines/test_compose.py`` against real
-    workers. Stated once here — and consumed by both ``paa pipeline run``
-    and ``Runtime.run`` — so the two doors cannot drift apart.
+    delegation as received — and marks the result as a **stub**, because
+    nothing executed. Wiring the full one-shot drivers per worker is the
+    improve-wave follow-up; until it lands, the stub's outcome carries
+    ``metrics["stub"]`` and a summary that says "recorded, not executed",
+    so a recorded delegation is never indistinguishable from work that ran
+    (the composition contract itself is pinned in
+    ``tests/pipelines/test_compose.py`` against real workers). Stated once
+    here — and consumed by both ``paa pipeline run`` and ``Runtime.run`` —
+    so the two doors cannot drift apart.
     """
     from paa.pipelines.base import PipelineResult, PipelineStatus
 
     async def _runner(run: ChildRun) -> PipelineResult:
         return PipelineResult(
             status=PipelineStatus.COMPLETED,
-            summary=f"delegation received by {run.name}",
-            metrics={"worker": run.name},
+            summary=(
+                f"delegation recorded, not executed (stub runner): {run.name}"
+            ),
+            metrics={"worker": run.name, "stub": True},
         )
 
     return {

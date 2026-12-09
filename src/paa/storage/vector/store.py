@@ -271,6 +271,14 @@ def as_unit_vector(
       numpy would produce NaN normalising it. Rather than paper over the
       divergence, both refuse: a zero vector means "the encoder produced no
       signal", which is a bug upstream and should surface there.
+
+    The norm is accumulated in float64. float32 accumulation overflows to
+    ``inf`` for components that are each perfectly finite (their squares pass
+    the float32 ceiling), and ``array / inf`` is an all-zero "unit" vector —
+    the exact silently-wrong answer the zero-norm refusal exists to prevent.
+    float64 has room for the squares of every finite float32, so the overflow
+    case lands here as a finite norm and a correctly normalised vector; the
+    non-finite guard below stays as the belt to that brace.
     """
     array = np.ascontiguousarray(vector, dtype=np.float32).ravel()
 
@@ -289,14 +297,19 @@ def as_unit_vector(
             context=context,
         )
 
-    norm = float(np.linalg.norm(array))
-    if norm == 0.0:
+    norm = float(np.linalg.norm(array.astype(np.float64)))
+    if not np.isfinite(norm) or norm == 0.0:
         raise StorageError(
             "refusing a zero vector; cosine similarity is undefined for it",
             substrate=substrate,
             context=context,
         )
-    return (array / norm).astype(np.float32, copy=False)
+    # The division runs in float64 too. NumPy 2's weak promotion would cast a
+    # finite-in-float64 norm above the float32 ceiling down to float32 ``inf``
+    # first (overflow-in-cast), and ``array / inf`` is the all-zero "unit"
+    # vector all over again. Dividing in float64 and rounding the result down
+    # to float32 is exact for every input this guard accepts.
+    return (array.astype(np.float64) / norm).astype(np.float32, copy=False)
 
 
 def normalise_filters(filters: Filters | None, *, substrate: str) -> NormalisedFilters | None:

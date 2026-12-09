@@ -629,6 +629,89 @@ def test_a_patch_that_deletes_a_missing_file_is_refused(tmp_path: Path) -> None:
     assert "does not exist" in (plan.entries[0].reason or "")
 
 
+DELETE_BODY = "@@ -1,3 +0,0 @@\n-line1\n-line2\n-line3\n"
+
+
+def _delete_patch(path: str, body: str) -> str:
+    return f"--- a/{path}\n+++ /dev/null\n{body}"
+
+
+def test_a_delete_patch_whose_hunks_match_the_file_is_planned(tmp_path: Path) -> None:
+    """A delete whose hunks match the file applies, and the file is gone.
+
+    The hunks of a delete carry what the author believes the file to
+    contain; when that belief is right, the plan is clean and the applier
+    removes the file.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "file.txt"
+    target.write_bytes(b"line1\nline2\nline3\n")
+
+    plan = UnifiedDiffValidator().dry_run(_delete_patch("file.txt", DELETE_BODY), workspace)
+
+    assert plan.ok
+    assert plan.entries[0].action is PatchAction.DELETE
+    assert plan.entries[0].hunks_applied == 1
+    assert plan.entries[0].new_content is None
+    assert plan.entries[0].prior_sha256
+
+    PatchApplier().apply(plan)
+
+    assert not target.exists()
+
+
+def test_a_delete_patch_with_hallucinated_content_is_refused(tmp_path: Path) -> None:
+    """A delete whose body is stale or invented fails at planning.
+
+    DELETE was the one action whose hunks were never matched against the
+    file: only their *counts* were checked, so a patch with the right path
+    and wrong content deleted the file anyway — the most destructive action
+    was also the least verified. Content is never fuzzed, for deletes like
+    for every other action.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "file.txt"
+    target.write_bytes(b"line1\nline2\nline3\n")
+
+    body = "@@ -1,3 +0,0 @@\n-something else\n-entirely\n-different\n"
+    plan = UnifiedDiffValidator().dry_run(_delete_patch("file.txt", body), workspace)
+
+    assert not plan.ok
+    assert plan.entries[0].applies_cleanly is False
+    assert "does not apply" in (plan.entries[0].reason or "")
+
+    with pytest.raises(ValidationError):
+        PatchApplier().apply(plan)
+
+    assert target.exists()
+
+
+def test_a_delete_patch_position_may_drift_but_content_may_not(tmp_path: Path) -> None:
+    """The delete's line number is fuzzed exactly like a modify's."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "file.txt").write_bytes(b"pad1\npad2\nline1\nline2\nline3\n")
+
+    plan = UnifiedDiffValidator().dry_run(_delete_patch("file.txt", DELETE_BODY), workspace)
+
+    assert plan.ok
+    assert plan.entries[0].line_offset == 2
+
+
+def test_a_delete_patch_of_a_non_utf8_file_is_refused_with_a_reason(tmp_path: Path) -> None:
+    """A file the planner cannot decode cannot be verified, so not deleted."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "file.bin").write_bytes(b"\xff\xfe\x00binary\n")
+
+    plan = UnifiedDiffValidator().dry_run(_delete_patch("file.bin", DELETE_BODY), workspace)
+
+    assert not plan.ok
+    assert "UTF-8" in (plan.entries[0].reason or "")
+
+
 def test_the_plan_reports_what_it_would_do(tmp_path: Path) -> None:
     """The plan's payload is what the ledger records about a patch."""
     workspace = tmp_path / "workspace"

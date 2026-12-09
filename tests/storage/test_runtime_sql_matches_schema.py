@@ -497,7 +497,6 @@ def _columns_in(statement: Statement, table: str) -> list[tuple[str, str]]:
     """
     code = _code(statement.text)
     depths = _depths(code)
-    ctes = _cte_names(code)
     found: list[tuple[str, str]] = []
 
     for match in re.finditer(r"\bINSERT\s+INTO\s+" + re.escape(table) + r"\b", code):
@@ -521,7 +520,7 @@ def _columns_in(statement: Statement, table: str) -> list[tuple[str, str]]:
         for match in re.finditer(r"\bDO\s+UPDATE\s+SET\b", code):
             found.extend(_set_columns(code, depths, match.end()))
 
-    found.extend(_select_columns(code, depths, ctes, table))
+    found.extend(_select_columns(code, depths, table))
     return found
 
 
@@ -565,14 +564,19 @@ def _set_columns(code: str, depths: list[int], start: int) -> list[tuple[str, st
 
 
 def _select_columns(
-    code: str, depths: list[int], ctes: set[str], table: str
+    code: str, depths: list[int], table: str
 ) -> list[tuple[str, str]]:
     """The columns a select list names, for the queries that name one table.
 
-    A select list is only read when the query it belongs to reads
-    exactly one table: a query that joins two has a column that belongs
-    to neither without a qualifier, and a query that reads a CTE has
-    columns the schema never declared.
+    A select list is only read when the query it belongs to names exactly
+    one source, and that source is ``table``: a query that joins two has a
+    column that belongs to neither without a qualifier, and a query that
+    reads a CTE — alone or *alongside* a real table — has columns the
+    schema never declared. CTE and catalog names are not filtered out of
+    that comparison, because a ``WITH walk AS (...) SELECT ... FROM walk
+    JOIN real_table`` names ``walk`` too: treating the joined table as the
+    only source would check the CTE's unqualified columns against the real
+    table's schema and cry wolf on perfectly valid SQL.
     """
     found: list[tuple[str, str]] = []
     for select_match in re.finditer(r"\bSELECT\b", code):
@@ -590,12 +594,12 @@ def _select_columns(
         if head is not None:
             named.append(head[0])
         named.extend(_sources(code, depths, from_match.end(), clause_end))
-        sources = [
-            name
-            for name in named
-            if name not in ctes and name not in _NOT_RUNTIME_TABLES
-        ]
-        if sources != [table]:
+        # Exactly one source, and it is the table. A pure-CTE or pure-catalog
+        # query names none of the schema's tables and is skipped, a
+        # CTE-joined-with-table query names two and is skipped, and a query
+        # that reads only ``table`` — with every select item resolvable
+        # against it — is checked.
+        if named != [table]:
             continue
         for item_start, item_stop in _split_items(code, depths, start, list_end):
             item = code[item_start:item_stop].strip()
@@ -757,6 +761,42 @@ def test_the_scan_would_notice_a_column_the_schema_lacks() -> None:
         statement = Statement(path=_SRC / "probe.py", line=1, text=text, resolved=True)
         findings = _unknown_columns([statement], schema)
         assert findings, text
+
+
+def test_a_cte_joined_to_a_table_is_not_checked_against_the_table() -> None:
+    """A query that reads a CTE *and* a real table has no checkable select list.
+
+    The gate used to filter CTE names out of the sources before comparing,
+    so ``WITH walk AS (...) SELECT depth FROM walk JOIN hot_serving_relationships``
+    passed with the CTE's columns checked against the real table's schema —
+    a false positive waiting for the first unqualified CTE column. The gate
+    now requires the statement to name exactly one source and that source to
+    be the table, so the mirrored cases skip too: a pure-CTE query, a
+    pure-catalog query, and a query joining a table-valued function.
+    """
+    cte_joined = (
+        "WITH RECURSIVE walk(node_id, depth) AS ("
+        "SELECT ?, 0 UNION ALL "
+        "SELECT r.to_entity_id, w.depth + 1 FROM walk w "
+        "JOIN hot_serving_relationships r ON r.from_entity_id = w.node_id "
+        "WHERE w.depth < ?) "
+        "SELECT depth, node_path FROM walk "
+        "JOIN hot_serving_relationships r ON r.id = walk.node_id"
+    )
+    code = _code(cte_joined)
+    assert (
+        _select_columns(code, _depths(code), "hot_serving_relationships") == []
+    ), "the CTE's columns were checked against the table's schema"
+
+    # The single-table query the gate exists to admit is still admitted,
+    # and the pure-CTE query is still skipped.
+    plain = "SELECT id, channel FROM cold_lake_signals"
+    assert [
+        name
+        for name, _ in _select_columns(_code(plain), _depths(_code(plain)), "cold_lake_signals")
+    ] == ["id", "channel"]
+    pure_cte = "WITH walk(x) AS (SELECT 1) SELECT x FROM walk"
+    assert _select_columns(_code(pure_cte), _depths(_code(pure_cte)), "cold_lake_signals") == []
 
 
 def test_a_table_the_runtime_builds_is_skipped() -> None:

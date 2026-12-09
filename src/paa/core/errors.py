@@ -84,8 +84,17 @@ class IdempotencyViolation(LedgerError):
 class ReplayIntegrityError(LedgerError):
     """Replay produced a state that disagrees with observed reality.
 
-    Raised when a projected workspace checksum does not match what is actually
-    on disk — the signal that a crash left the filesystem drifted from the log.
+    A projected workspace checksum that does not match what is actually on
+    disk is the signal that a crash left the filesystem drifted from the
+    log. **No code path raises this today**: the recovery sweep
+    (:mod:`paa.ledger.recovery`) reconciles drift by restoring the
+    workspace from its snapshot and recording a rollback event for the
+    human, not by raising — the sweep decides to heal, and says so in the
+    ledger. The class is reserved for that sweep, or a future caller, to
+    escalate a mismatch it decides must not be healed silently; a caller
+    that wraps recovery expecting this error will not see it, and callers
+    should treat drift detection as the sweep's ledger events, not this
+    exception.
     """
 
     def __init__(

@@ -61,7 +61,7 @@ Commands: `pytest tests/coder/test_secret_hygiene.py -q`,
 - Golden `TOOL_CALL_PROPOSED` payload carries `args_preview_redacted`
   [VERIFIED `tests/ledger/test_coder_events.py:61-72`]; `LedgerStore.append` takes
   `LedgerEvent(correlation_id, event_type, state_version, payload)` and
-  `read_correlation` reads back [VERIFIED `src/paa/ledger/store.py:116,312` +
+  `read_correlation` reads back [VERIFIED `src/paa/ledger/store.py:143,312` +
   `test_key_secrecy.py:240`].
 - `ContextPacket` is frozen, `extra="forbid"` [VERIFIED
   `src/paa/context/gatherer.py:161-199`]; `ContextElement(content=…)`

@@ -47,6 +47,11 @@ DEFAULT_SOURCE_BASE = "https://github.com/devansh1012007/Personal_AI_Automations
 #: The git ref external links point at by default.
 DEFAULT_SOURCE_REF = "main"
 
+#: A fenced code block. An ATX-heading-shaped line inside an open fence is
+#: the fence's content, not a heading — the same rule the citation graph
+#: walks by (:data:`paa.docsgraph._FENCE`).
+_FENCE = re.compile(r"^\s*(?:```|~~~)")
+
 #: The document that carries the protocol compatibility matrix, and the
 #: heading of the section the matrix page renders.
 MATRIX_DOCUMENT = "docs/modules/authoring.md"
@@ -157,9 +162,18 @@ def extract_matrix_section(text: str) -> str:
             break
     if start is None:
         return ""
+    # The next heading ends the section — but an ATX-heading-shaped line
+    # inside an open fence is the fence's content, not a heading. Ending
+    # the slice there cut the section mid-fence, and the matrix page then
+    # rendered the rest of the section inside an unterminated code block,
+    # silently dropping its prose from the page. Fence state is tracked
+    # exactly as the citation graph tracks it.
     end = len(lines)
+    in_fence = False
     for index in range(start + 1, len(lines)):
-        if re.match(r"^#{1,2} ", lines[index]):
+        if _FENCE.match(lines[index]):
+            in_fence = not in_fence
+        elif not in_fence and re.match(r"^#{1,2} ", lines[index]):
             end = index
             break
     return "\n".join(lines[start:end]).rstrip() + "\n"

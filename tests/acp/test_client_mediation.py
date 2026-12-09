@@ -33,6 +33,7 @@ import pytest
 
 from paa.acp.client import AcpClient, _select_permission_option
 from paa.acp.protocol import AcpError
+from paa.coder.fs_read_tools import MAX_READ_BYTES
 from paa.coder.permissions import PermissionMode, ToolPermissionPolicy
 from paa.core.types import EventType
 from paa.sandbox.subprocess_backend import SubprocessSandbox
@@ -310,6 +311,109 @@ class TestFsMediation:
         assert completed and completed[0].payload["tool"] == "fs/read_text_file"
         denied = await tool_events(ledger, EventType.TOOL_CALL_DENIED)
         assert denied and denied[0].payload["tool"] == "fs/read_text_file"
+
+
+class TestTheFsReadTruncationMarker:
+    """A capped read is *marked*, never silent — the server front's rule.
+
+    ``read_scoped_text_file`` caps at 64 KB and returns ``truncated``; the
+    ACP result object has no truncation field, so the marker rides ``_meta``
+    (the server front marks it there). The client front used to drop the
+    marker: an agent reading a large file received a 64 KB prefix believing
+    it was the whole file — the exact cross-front drift the shared helper's
+    docstring warns about.
+    """
+
+    @staticmethod
+    def _client() -> AcpClient:
+        return AcpClient(("true",), policy=ToolPermissionPolicy(mode=PermissionMode.ASK))
+
+    async def test_a_capped_read_is_marked_on_meta(self, tmp_path: Path) -> None:
+        client = self._client()
+        client._workspace = tmp_path
+        (tmp_path / "big.txt").write_text("x" * (MAX_READ_BYTES + 10))
+        response = await client._serve_fs_read(1, {"path": str(tmp_path / "big.txt")})
+        result = response["result"]
+        assert result["content"] == "x" * MAX_READ_BYTES
+        assert result["_meta"] == {"truncated": True}
+
+    async def test_a_whole_read_carries_no_meta(self, tmp_path: Path) -> None:
+        client = self._client()
+        client._workspace = tmp_path
+        (tmp_path / "small.txt").write_text("small")
+        response = await client._serve_fs_read(1, {"path": str(tmp_path / "small.txt")})
+        assert response["result"] == {"content": "small"}
+
+
+class TestTheJournalIdsAreMinted:
+    """The journal's ``session:call_id:kind`` discriminator is minted here.
+
+    The agent's ``toolCallId``/``sessionId`` are opaque, spec-legal strings.
+    Trusting them in the discriminator meant a ``:`` aborted the journal (and
+    the ask died as INTERNAL_ERROR instead of a mediated decision), and a
+    *reused* ``toolCallId`` deduped a second, different ask into the first
+    call's rows. The MCP server mints its call id; so does this file's fs
+    path; now the permission path does too, and the session id is
+    neutralised.
+    """
+
+    @staticmethod
+    def _ask(
+        *,
+        session_id: str = "agent:session:7",
+        tool_call_id: str = "call:1",
+        command: str = "curl http://example.invalid/",
+        request_id: int = 1,
+    ) -> dict[str, Any]:
+        return {
+            "sessionId": session_id,
+            "toolCall": {
+                "toolCallId": tool_call_id,
+                "name": "bash",
+                "rawInput": {"command": command},
+            },
+            "options": [
+                {"kind": "allow_once", "optionId": "allow-1"},
+                {"kind": "reject_once", "optionId": "reject-1"},
+            ],
+        }
+
+    @staticmethod
+    def _client(ledger) -> AcpClient:
+        return AcpClient(
+            ("true",),
+            policy=ToolPermissionPolicy(mode=PermissionMode.ASK),
+            ledger=ledger,
+        )
+
+    async def test_colons_in_agent_ids_cannot_break_or_steal_the_journal(
+        self, ledger, tmp_path
+    ) -> None:
+        client = self._client(ledger)
+        # Pre-fix, ``_validate_ids`` raised on both ids: the ValueError
+        # propagated out of journal.before and the ask was answered
+        # INTERNAL_ERROR — mediation silently disabled.
+        response = await client._mediate_permission(1, self._ask())
+        outcome = response["result"]["outcome"]
+        assert outcome["outcome"] == "selected"
+        assert outcome["optionId"] == "reject-1"  # unattended ask → recorded denial
+
+        denied = await tool_events(ledger, EventType.TOOL_CALL_DENIED)
+        assert denied, "the ask was not journalled at all"
+        payload = denied[0].payload
+        assert payload["session_id"] == "agent_session_7"  # neutralised, no `:`
+        assert payload["call_id"] != "call:1"  # minted, not the agent's
+        assert ":" not in payload["call_id"]
+
+    async def test_a_reused_tool_call_id_journals_each_ask(self, ledger, tmp_path) -> None:
+        client = self._client(ledger)
+        await client._mediate_permission(1, self._ask(command="cmd one", tool_call_id="call-1"))
+        await client._mediate_permission(2, self._ask(command="cmd two", tool_call_id="call-1"))
+
+        proposed = await tool_events(ledger, EventType.TOOL_CALL_PROPOSED)
+        assert len(proposed) == 2, "a second ask was deduped into the first call's rows"
+        assert len({e.payload["args_sha256"] for e in proposed}) == 2
+        assert len({e.payload["call_id"] for e in proposed}) == 2
 
 
 class TestClientEnvelope:

@@ -156,7 +156,15 @@ def _number(payload: dict[str, Any], key: str) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{key} must be a number, got {value!r}")
-    return float(value)
+    try:
+        return float(value)
+    except OverflowError:
+        # A huge JSON integer round-trips the SQLite backend as a Python
+        # int, and ``float(10**400)`` overflows rather than raising
+        # ValueError. Overflow escapes the poison handler (which catches
+        # only ValueError), so it must be folded into the same poison
+        # vocabulary: wrong-typed and unscorable numbers nack alike.
+        raise ValueError(f"{key} is too large to score: {value!r}") from None
 
 
 def _item_id(payload: dict[str, Any]) -> str:

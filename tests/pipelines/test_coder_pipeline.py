@@ -688,11 +688,26 @@ class TestParams:
         assert piped.metrics["steps"] == 2
 
     async def test_true_is_not_one(self) -> None:
+        # A text-only script cannot tell "True accepted as 1" from "bool
+        # rejected, default 25" — both answer model_finished with steps 1.
+        # The script opens with a tool call so the ceilings diverge: the
+        # default 25 reaches the final text turn (steps 2, model_finished),
+        # while the bool-1 abuse stops after the tool step (steps 1,
+        # max_steps_reached).
         piped, _, _ = await run_pipeline(
-            ScriptedModel([ModelTurn(text="ok")]), [], "go", params={"max_steps": True}
+            ScriptedModel(
+                [
+                    ModelTurn(tool_calls=[ToolCall("read_file", {})]),
+                    ModelTurn(text="ok"),
+                ]
+            ),
+            [RecordingTool("read_file")],
+            "go",
+            params={"max_steps": True},
+            **BYPASS,
         )
         assert piped.metrics["stopped_reason"] == "model_finished"
-        assert piped.metrics["steps"] == 1  # the default 25, not bool-1 abuse
+        assert piped.metrics["steps"] == 2  # the default 25, not bool-1 abuse
 
     async def test_max_tokens_from_params(self) -> None:
         turns = [

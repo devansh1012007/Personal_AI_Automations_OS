@@ -38,6 +38,7 @@ from paa.ledger.recovery import (
 from paa.ledger.store import LedgerStore
 from paa.pipelines.base import (
     PipelineDivergedError,
+    PipelineError,
     PipelineStatus,
     PipelineTask,
 )
@@ -170,6 +171,58 @@ class TestServedToolResults:
         assert len(queue) == 2
         assert queue.pop_next("read_file") == "the bytes"
         assert queue.pop_next("bash") == "5 passed"
+
+    def test_a_torn_final_line_from_a_crash_is_skipped_not_fatal(
+        self, tmp_path: Any
+    ) -> None:
+        """The constructor's own input can end mid-write: recover the rest.
+
+        The transcript is the crashed run's durable tail, and the session
+        writer guarantees only "a crash loses at most the turn in flight"
+        — so a SIGKILL-truncated final line is skipped and the recorded
+        results before it still serve the replay.
+        """
+        import json
+
+        good = [
+            {"role": "tool_call", "content": "", "tool_name": "read_file"},
+            {"role": "tool_result", "content": "the bytes", "tool_name": "read_file"},
+        ]
+        path = tmp_path / "torn-session.jsonl"
+        path.write_text(
+            "\n".join(json.dumps(line) for line in good)
+            + '\n{"role": "tool_result", "content": "tor',  # the turn in flight
+            encoding="utf-8",
+        )
+        queue = ServedToolResults.from_transcript(path)
+        assert len(queue) == 1
+        assert queue.pop_next("read_file") == "the bytes"
+
+    def test_non_object_and_non_json_lines_are_skipped(self, tmp_path: Any) -> None:
+        import json
+
+        path = tmp_path / "noisy-session.jsonl"
+        path.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {"role": "tool_result", "content": "kept", "tool_name": "bash"}
+                    ),
+                    "[1, 2, 3]",  # JSON, but not an object: no row to read
+                    "not json at all",  # not JSON either
+                ]
+            ),
+            encoding="utf-8",
+        )
+        queue = ServedToolResults.from_transcript(path)
+        assert len(queue) == 1
+        assert queue.pop_next("bash") == "kept"
+
+    def test_an_unreadable_path_is_a_named_pipeline_error(
+        self, tmp_path: Any
+    ) -> None:
+        with pytest.raises(PipelineError, match="transcript could not be read"):
+            ServedToolResults.from_transcript(tmp_path / "no-such-session.jsonl")
 
 
 # ------------------------------------------------------------ the integration

@@ -11,6 +11,7 @@ import importlib.util
 import json
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -128,7 +129,13 @@ class TestTaskLifecycle:
     def test_doctor_reports_backends(self) -> None:
         result = runner.invoke(app, ["doctor"])
         assert result.exit_code == 0
-        assert "sqlite" in result.stdout
+        # The relational row renders ``type(rt.db).__name__`` — "Database"
+        # for the SQLite backend. Asserting on the row's own rendered fact
+        # (not on lowercase "sqlite", which only ever appeared here through
+        # unconfigured structlog boot lines that land on stdout because the
+        # CLI's logging callback skips under the test runner) keeps this a
+        # pin on the doctor's report rather than on boot-log plumbing.
+        assert "Database" in result.stdout
         assert "sandbox" in result.stdout
 
     def test_doctor_reports_the_container_facts(
@@ -631,6 +638,21 @@ class TestAgentModality:
         assert seen == [ComplexityModality.COMPLEX]
 
 
+def _restamp_last_turn(path: Path, stamp: str) -> None:
+    """Rewrite a transcript's last-turn ``created_at`` (the recency signal).
+
+    ``Session.latest_session`` orders by the last turn's ``created_at`` stamp
+    first and falls back to the file's mtime only when no readable stamp
+    exists. The helper pins the primary signal so a test can align or
+    anti-align the two deliberately instead of riding on write order.
+    """
+    lines = path.read_text(encoding="utf-8").splitlines()
+    last = json.loads(lines[-1])
+    last["created_at"] = stamp
+    lines[-1] = json.dumps(last, separators=(",", ":"))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 class TestAgentSessions:
     """Continuity between invocations.
 
@@ -656,12 +678,20 @@ class TestAgentSessions:
         sessions = Path(os.environ["PAA_HOME"]) / "sessions"
         older = Session("zzz-older", transcript_dir=sessions)
         older.user("the older conversation")
-        newer = Session("aaa-newer", transcript_dir=sessions)
-        newer.user("the newer conversation")
         # The newest transcript is the one that sorts *first* by id, so a
         # lexicographic "latest" would pick the wrong file.
-        os.utime(sessions / "zzz-older.jsonl", (1_000_000, 1_000_000))
-        os.utime(sessions / "aaa-newer.jsonl", (2_000_000, 2_000_000))
+        #
+        # The recency signal is the transcript's own last-turn stamp, so it
+        # is pinned explicitly: the older transcript is stamped years back,
+        # and its mtime is forced NEWER than the newer transcript's — if a
+        # regression made the selection mtime-only, zzz-older would win and
+        # this test would fail. (The old setup set both mtimes and relied on
+        # neither: the natural write order of the stamps decided.)
+        _restamp_last_turn(sessions / "zzz-older.jsonl", "2020-01-01T00:00:00+00:00")
+        newer = Session("aaa-newer", transcript_dir=sessions)
+        newer.user("the newer conversation")
+        os.utime(sessions / "zzz-older.jsonl", (9_000_000, 9_000_000))
+        os.utime(sessions / "aaa-newer.jsonl", (3_000_000, 3_000_000))
         transcript = sessions / "aaa-newer.jsonl"
         before = transcript.stat().st_size
 
@@ -673,6 +703,104 @@ class TestAgentSessions:
         # The resumed run appended to the same transcript.
         assert transcript.stat().st_size > before
         assert len(Session.resume("aaa-newer", sessions).turns) == 3
+
+    def test_continue_falls_back_to_mtime_for_a_transcript_without_a_stamp(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The mtime fallback is real: a stamp-less transcript competes on mtime.
+
+        A transcript whose turns carry no readable ``created_at`` is ordered
+        by its file mtime — ``Session.latest_session``'s documented fallback.
+        An mtime newer than any turn stamp must win, so this test and the
+        stamp-decides test above together pin both signals.
+        """
+        import os
+
+        from paa.coder.session import Session
+
+        monkeypatch.setenv("COLUMNS", "200")
+        sessions = Path(os.environ["PAA_HOME"]) / "sessions"
+        stamped = Session("aaa-stamped", transcript_dir=sessions)
+        stamped.user("the stamped conversation")
+        stampless = sessions / "zzz-stampless.jsonl"
+        # Parses as a turn (so a resume replays it) but carries no
+        # ``created_at`` — the fallback's own precondition.
+        stampless.write_text(
+            json.dumps({"role": "user", "content": "the stampless conversation"})
+            + "\n",
+            encoding="utf-8",
+        )
+        os.utime(stampless, (4_000_000_000, 4_000_000_000))
+
+        result = runner.invoke(app, ["agent", "--continue", "what did we discuss?"])
+
+        assert result.exit_code == 0
+        assert "continued session zzz-stampless" in result.stdout
+
+    def test_resume_of_an_unknown_session_refuses_and_names_the_known_ones(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An unknown ``--resume`` id must not "resume" an empty session.
+
+        ``Session.resume`` returns a fresh *empty* session for a missing
+        transcript; the CLI refuses instead and names the sessions that do
+        exist — the same guard ``--continue`` applies. Without it, a typo'd
+        id prints "resumed session <id>", hands the model zero prior turns,
+        and creates a brand-new ``<typo-id>.jsonl`` on the first turn.
+        """
+        import os
+
+        from paa.coder.session import Session
+
+        monkeypatch.setenv("COLUMNS", "200")
+        sessions = Path(os.environ["PAA_HOME"]) / "sessions"
+        known = Session("aaaa-known", transcript_dir=sessions)
+        known.user("the known conversation")
+
+        result = runner.invoke(app, ["agent", "--resume", "ffff-typo", "hello"])
+
+        assert result.exit_code == 1
+        assert "no session" in result.stdout
+        assert "ffff-typo" in result.stdout
+        assert "aaaa-known" in result.stdout
+        # No phantom transcript was created for the typo'd id.
+        assert not (sessions / "ffff-typo.jsonl").exists()
+
+    def test_resume_of_a_torn_transcript_keeps_the_intact_turns(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A crash-torn final line never blocks a resume (crash-recovery door).
+
+        The transcript is append-only and the session module documents a torn
+        final line as the crash shape it tolerates on read — the replay
+        skips a line that does not parse (``session.resume_skipped_line``)
+        instead of raising, so resuming after exactly the mid-write crash
+        this exists to survive works: the intact turns are there, the torn
+        residue is not, and the run proceeds on the same transcript.
+        """
+        import os
+
+        from paa.coder.session import Session
+
+        monkeypatch.setenv("COLUMNS", "200")
+        sessions = Path(os.environ["PAA_HOME"]) / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        (sessions / "torn-session.jsonl").write_text(
+            json.dumps({"role": "user", "content": "the first turn"})
+            + "\n"
+            + '{"role": "user", "content": "torn',  # no closing brace, no newline
+            encoding="utf-8",
+        )
+
+        result = runner.invoke(app, ["agent", "--resume", "torn-session", "hello"])
+
+        assert result.exit_code == 0, result.stdout
+        assert "resumed session torn-session" in result.stdout
+        # The intact turn survived the crash residue; the resumed run
+        # appended to the same transcript.
+        turns = Session.resume("torn-session", sessions).turns
+        assert [t.content for t in turns][:1] == ["the first turn"]
+        assert len(turns) >= 2
 
 
 def _extract_cid(text: str) -> str:
@@ -772,3 +900,241 @@ class TestMcpServePipeline:
             "PIPELINE_CALL_COMPLETED",
             "PIPELINE_RUN_COMPLETED",
         ]
+
+
+class TestChatRefusalsStayClean:
+    """User-controlled refusal text is data, never Rich markup.
+
+    ``--session``, ``--model`` and ``--theme`` values are interpolated into
+    the refusals that name them; a bracket token that Rich read as markup
+    would replace the clean refusal with a ``MarkupError`` traceback — or
+    silently swallow the offending value the message claims to echo.
+    """
+
+    def test_a_session_id_with_bracket_tokens_refuses_without_a_markup_crash(
+        self,
+    ) -> None:
+        result = runner.invoke(app, ["chat", "--session", "x[/red]y"])
+
+        assert result.exit_code == 1
+        assert "not a session id" in result.stdout
+        # The offending value is echoed literally, not eaten as a tag.
+        assert "x[/red]y" in result.stdout
+
+    def test_an_unknown_model_with_bracket_tokens_refuses_without_a_markup_crash(
+        self,
+    ) -> None:
+        result = runner.invoke(app, ["chat", "--model", "no-such[/red]model"])
+
+        assert result.exit_code == 1
+        assert "unknown model" in result.stdout
+        assert "no-such[/red]model" in result.stdout
+
+
+class TestAttestRefusalsStayClean:
+    """The attest doors refuse operator mistakes as named lines, not tracebacks."""
+
+    def test_build_refuses_a_bad_key_file_before_anything_is_built(self) -> None:
+        """A corrupt signing key file is an ``attest refused`` line, exit 2.
+
+        Key loading used to run before the command's refusal boundary
+        started, so its ``PaaError`` escaped as a raw traceback; the load
+        now sits inside the same boundary as the build itself.
+        """
+        import os
+
+        key = Path(os.environ["PAA_HOME"]) / "attest" / "bad-key.json"
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_text("not json at all", encoding="utf-8")
+
+        result = runner.invoke(
+            app, ["attest", "build", "--goal", "x", "--key", str(key)]
+        )
+
+        assert result.exit_code == 2
+        assert "attest refused" in result.stdout
+        assert "not a readable attestation key file" in result.stdout
+
+    def test_pr_survives_a_manifest_swapped_under_the_renderer(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The anti-swap re-check refuses a hostile swapped shape, not a crash.
+
+        The renderer's manifest reader only schema-checks, so a manifest
+        swapped between the two reads into a JSON array raises
+        ``AttributeError`` inside ``_pr_body`` — the exact tamper the
+        re-verification exists to survive. It must refuse with exit 2.
+        """
+        import paa.attest.verify as verify_module
+        from paa.attest.verify import CheckResult, VerificationResult
+
+        hostile = tmp_path / "hostile"
+        hostile.mkdir()
+        (hostile / "manifest.json").write_text("[1, 2, 3]", encoding="utf-8")
+
+        def _pretends_clean(
+            directory: Path, **kwargs: object
+        ) -> VerificationResult:
+            return VerificationResult(
+                ok=True, checks=(CheckResult("manifest", True, "clean"),)
+            )
+
+        monkeypatch.setattr(verify_module, "verify_bundle", _pretends_clean)
+
+        result = runner.invoke(app, ["attest", "pr", str(hostile)])
+
+        assert result.exit_code == 2
+        assert "pr refused" in result.stdout
+
+
+class TestEvalReproduceLine:
+    """The report's reproduce line must re-run what the report scored."""
+
+    def _invoke_run_capturing_argv(
+        self, monkeypatch: pytest.MonkeyPatch, *args: str
+    ) -> tuple[Any, list[str]]:
+        import paa.evals.runner as evals_runner
+        from paa.evals.runner import EvalReport
+
+        seen: dict[str, list[str]] = {}
+
+        async def fake_run_matrix(
+            self: object,
+            selected: object,
+            adapters: object,
+            *,
+            argv: list[str],
+            timeout_s: float,
+        ) -> EvalReport:
+            seen["argv"] = list(argv)
+            return EvalReport(
+                eval_id="eval-test",
+                correlation_id=uuid.uuid4(),
+                argv=tuple(argv),
+                rows=[],
+            )
+
+        monkeypatch.setattr(evals_runner.EvalRunner, "run_matrix", fake_run_matrix)
+        result = runner.invoke(app, ["eval", "run", *args])
+        return result, seen["argv"]
+
+    def test_all_names_all_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``--all`` must not append the selections the command itself refuses.
+
+        The argv used to append ``--tasks``/``--harnesses`` for every task
+        and adapter AFTER ``--all`` — a reproduce line that exits 2 on every
+        re-run ("--all refuses company"), so the determinism guarantee's
+        entry point never worked for the explicit form.
+        """
+        result, argv = self._invoke_run_capturing_argv(monkeypatch, "--all")
+
+        assert result.exit_code == 0, result.output
+        assert argv == ["paa", "eval", "run", "--all"]
+        assert "reproduce: paa eval run --all" in result.stdout
+
+    def test_selections_expand_without_all(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The selection form keeps its spelled-out expansion, never --all."""
+        result, argv = self._invoke_run_capturing_argv(
+            monkeypatch, "--tasks", "reverse-util"
+        )
+
+        assert result.exit_code == 0, result.output
+        assert argv[:3] == ["paa", "eval", "run"]
+        assert "--all" not in argv
+        assert "--tasks" in argv and "reverse-util" in argv
+        assert "--harnesses" in argv
+
+
+class TestRecordVerifyUnreadable:
+    """A record whose bytes cannot be decoded still gets a verdict.
+
+    ``verify_record`` → ``read_summary`` catches OSError and
+    JSONDecodeError, but a non-UTF-8 ``record.json`` raises
+    ``UnicodeDecodeError`` past both — exactly the damaged-input class the
+    reviewer door exists to judge, which used to surface as a traceback.
+    """
+
+    def test_a_non_utf8_summary_is_a_failed_verdict_not_a_traceback(
+        self, tmp_path: Path
+    ) -> None:
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        (run_dir / "record.json").write_bytes(b'{"schema": "paa-record/1", "\xff\xfe')
+
+        result = runner.invoke(app, ["record", "verify", str(run_dir)])
+
+        assert result.exit_code == 2
+        assert "FAILED" in result.stdout
+        assert "record unreadable" in result.stdout
+
+    def test_the_json_door_reports_the_unreadable_record(self, tmp_path: Path) -> None:
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        (run_dir / "record.json").write_bytes(b"\xff\xfe not json")
+
+        result = runner.invoke(app, ["record", "verify", str(run_dir), "--json"])
+
+        assert result.exit_code == 2
+        payload = json.loads(result.stdout[result.stdout.index("{"):])
+        assert payload["ok"] is False
+        assert any("record unreadable" in problem for problem in payload["problems"])
+
+
+class TestThreadSurfaceHardening:
+    """The thread doors treat captured output and foreign files as data."""
+
+    def test_outcome_streams_with_bracket_tokens_print_without_a_markup_crash(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Captured harness stdout/stderr must never be read as markup.
+
+        A harness that prints ``[/dim]`` to stderr used to crash the human
+        door with a raw ``MarkupError`` — after the segment had already been
+        journalled and closed — so the operator never saw the outcome block.
+        """
+        import io
+        from types import SimpleNamespace
+
+        from rich.console import Console
+
+        from paa.cli import thread as thread_cli
+
+        buf = io.StringIO()
+        monkeypatch.setattr(thread_cli, "console", Console(file=buf, width=200))
+        outcome = SimpleNamespace(
+            stdout="out has a [/foo] token",
+            stderr="err has a [/dim] token",
+            exit_code=0,
+            timed_out=False,
+            duration_ms=12.0,
+            record_run_dir=None,
+            packet_path=Path("/tmp/packet.json"),
+            segment=SimpleNamespace(harness="fake", packet_sha256="a" * 64),
+        )
+
+        thread_cli._print_outcome(outcome, as_json=False, verb="run")
+
+        out = buf.getvalue()
+        # No MarkupError was raised, and both tokens rendered literally.
+        assert "[/foo]" in out
+        assert "[/dim]" in out
+
+    def test_a_corrupt_foreign_file_in_threads_refuses_the_listing(self) -> None:
+        """One stray .json in <home>/threads/ is a refusal, not a traceback.
+
+        Every sibling thread verb holds the ``thread refused:`` + exit 2
+        boundary; ``list`` used to be the one verb without it, so a single
+        corrupt or foreign file made every subsequent listing die.
+        """
+        import os
+
+        threads = Path(os.environ["PAA_HOME"]) / "threads"
+        threads.mkdir(parents=True, exist_ok=True)
+        (threads / "stray.json").write_text("{not json", encoding="utf-8")
+
+        result = runner.invoke(app, ["thread", "list"])
+
+        assert result.exit_code == 2
+        assert "thread refused" in result.stdout

@@ -84,6 +84,20 @@ _FORBIDDEN_WRITE_ROOTS: tuple[str, ...] = (
     "/System",
 )
 
+#: A protected root is refused only where it is actually a path *prefix*: at
+#: a token boundary, with a separator or the end of the token right after
+#: it. A bare substring match refused ordinary plans in every mode —
+#: ``C:\\WindowsUpdate``'s installer arguments, ``/usrp``-style identifiers,
+#: and ``/usr/bin``'s ``/bin`` component all read as forbidden roots to a
+#: scan with no boundary. The left lookaround excludes word characters and
+#: both separators (``/usr/sbin`` is a write *under* ``/usr``, which matches
+#: on its own — not a hit on ``/sbin``, and ``/local/etc`` is not ``/etc``);
+#: the right lookaround keeps ``/usr`` from matching ``/usrp``.
+_FORBIDDEN_ROOT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (root, re.compile(rf"(?<![\w\\/]){re.escape(root)}(?![\w])", re.IGNORECASE))
+    for root in _FORBIDDEN_WRITE_ROOTS
+)
+
 _NET_PATTERNS = re.compile(
     r"\b(requests\.|urllib|httpx\.|socket\.|curl\s|wget\s|aiohttp)", re.IGNORECASE
 )
@@ -194,12 +208,13 @@ class PolicyRiskAgent(Agent):
         goal: str = message.payload.get("goal", "")
         blob = self._render(goal, steps)
 
+        rule_block, rule_gate = await self._check_rules(blob)
         checks = (
             self._check_permissions(steps, ctx),
             self._check_lockdown(blob, steps, ctx),
             self._check_irreversible(blob, ctx),
             self._check_paths(blob),
-            await self._check_rules(blob),
+            rule_block,
             await self._check_anti_goals(blob),
         )
         for verdict in checks:
@@ -214,6 +229,12 @@ class PolicyRiskAgent(Agent):
 
         risk = self._risk_score(steps, blob)
         gate, reason = self._needs_gate(risk, steps, ctx)
+        if rule_gate is not None and not gate:
+            # An operator-authored ``gate`` rule is explicit policy: the plan
+            # is approved, but only a human may let it run. Routed into the
+            # same verdict field the risk-based gates use, so the facade's
+            # existing gate path honours it unchanged.
+            gate, reason = True, f"operator rule {rule_gate!r} matched; human gate required"
         self._record_latency(started)
 
         return AgentResult.success(
@@ -282,8 +303,8 @@ class PolicyRiskAgent(Agent):
         carries no separator at all, which names the workspace's parent by
         itself.
         """
-        for root in _FORBIDDEN_WRITE_ROOTS:
-            if root.lower() in blob.lower():
+        for root, pattern in _FORBIDDEN_ROOT_PATTERNS:
+            if pattern.search(blob):
                 return PolicyVerdict.blocked(f"write to protected system path: {root}")
 
         if self._workspace_root is not None:
@@ -293,19 +314,42 @@ class PolicyRiskAgent(Agent):
                     return PolicyVerdict.blocked(f"path traversal in argument: {candidate!r}")
         return None
 
-    async def _check_rules(self, blob: str) -> PolicyVerdict | None:
-        """Apply operator-authored rules from ``hot_serving_policy_rules``."""
+    async def _check_rules(self, blob: str) -> tuple[PolicyVerdict | None, str | None]:
+        """Apply operator-authored rules from ``hot_serving_policy_rules``.
+
+        Returns ``(block_verdict, gate_rule_name)``. ``block`` severity
+        short-circuits the gate with a refusal. ``gate`` severity is explicit
+        operator policy — "when this pattern appears, a human must approve"
+        — so its first match is returned by name and routed into the final
+        verdict's ``requires_human_gate``; silently ignoring it would make
+        operator intent a no-op. ``warn`` severity never decides anything,
+        but a match is logged rather than swallowed, so the operator's rule
+        is at least audible.
+        """
+        gate_rule: str | None = None
         for rule in await self._load_rules():
             if rule["rule_kind"] != "regex" or not rule["is_active"]:
                 continue
             try:
-                if re.search(rule["pattern"], blob, re.IGNORECASE) and rule["severity"] == "block":
-                    return PolicyVerdict.blocked(f"policy rule {rule['rule_name']!r} matched")
+                matched = re.search(rule["pattern"], blob, re.IGNORECASE)
             except re.error:
                 # A malformed operator rule must not crash the gate; log and
                 # skip, because failing closed on every task would be worse.
                 log.error("policy.malformed_rule", rule=rule["rule_name"])
-        return None
+                continue
+            if not matched:
+                continue
+            severity = rule["severity"]
+            if severity == "block":
+                verdict = PolicyVerdict.blocked(f"policy rule {rule['rule_name']!r} matched")
+                return verdict, gate_rule
+            if severity == "gate":
+                if gate_rule is None:
+                    gate_rule = rule["rule_name"]
+                log.info("policy.gate_rule_matched", rule=rule["rule_name"])
+            elif severity == "warn":
+                log.warning("policy.warn_rule_matched", rule=rule["rule_name"])
+        return None, gate_rule
 
     async def _load_rules(self) -> list[dict[str, Any]]:
         if self._rule_cache is not None:

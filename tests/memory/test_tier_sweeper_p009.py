@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
+from typing import Any
 
 import pytest
 import structlog.testing
@@ -508,3 +509,51 @@ class TestInvalidTier:
             "created_at": to_iso(EPOCH),
         }
         assert sweeper._due_move(row, EPOCH + timedelta(hours=1), from_iso) is None
+
+
+class TestServerSubstrateIdCoercion:
+    """WS-M10 (P2): the discriminator is ``str(uuid) + tier`` on every substrate.
+
+    On Postgres the id column is UUID and psycopg hands back
+    ``uuid.UUID`` objects, so the old raw ``fact_id + to_tier``
+    discriminator raised ``TypeError`` on the first due move — before the
+    ledger append and the row UPDATE, i.e. every move crashed. The sweeper
+    now coerces the row id to its canonical string form (payload,
+    discriminator and the WHERE param all see the same shape, matching the
+    SQLite spelling so the crash-recovery dedupe key cannot drift). The
+    test feeds the sweeper a UUID-shaped id the way the server substrate
+    would.
+    """
+
+    async def test_uuid_shaped_row_id_moves_without_a_type_error(
+        self, db: Database, ledger, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fid = await _insert_fact(db, stamp=EPOCH - timedelta(hours=5))
+        due_at = EPOCH + timedelta(seconds=1)  # 5h1s in tier: past the 4h TTL
+
+        real_fetch_all = db.fetch_all
+
+        async def uuid_shaped_fetch_all(sql: str, params: Any = ()) -> list[Any]:
+            rows = list(await real_fetch_all(sql, params))
+            # Only the sweeper's scan pages are re-shaped: the ledger's own
+            # reads go through the same backend and carry no "id" column.
+            if "FROM hot_serving_active_facts" not in sql:
+                return rows
+            return [{**dict(r), "id": uuid.UUID(str(r["id"]))} for r in rows]
+
+        monkeypatch.setattr(db, "fetch_all", uuid_shaped_fetch_all)
+
+        report = await _sweeper(db, ledger).sweep(now=due_at)
+
+        assert report.moved == 1
+        (event,) = await ledger.read_correlation(CID)
+        # Canonical str(uuid) spelling — identical to the SQLite form, so
+        # the ADR-0008 dedupe key is substrate-independent.
+        assert event.discriminator == fid + "T1"
+        assert event.payload["fact_id"] == fid
+        row = await db.fetch_one(
+            "SELECT tier, tier_updated_at FROM hot_serving_active_facts WHERE id = ?",
+            (fid,),
+        )
+        assert row["tier"] == "T1"
+        assert row["tier_updated_at"] == to_iso(due_at)

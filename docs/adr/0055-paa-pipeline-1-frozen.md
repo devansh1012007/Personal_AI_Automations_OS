@@ -95,7 +95,7 @@ exists at all.
    importing `paa` is the one thing a child SDK must not do — the coupling
    the wire exists to remove would come back as an import. The two copies
    are held equal by test
-   (`tests/pipelines/test_rpc_host.py:275`), which is the strongest
+   (`tests/pipelines/test_rpc_host.py:332`), which is the strongest
    mechanism available offline. The freeze makes that pin cheap: the
    string cannot drift within the major, so the test is a tripwire against
    accident, not a synchronisation burden. A third implementation (a

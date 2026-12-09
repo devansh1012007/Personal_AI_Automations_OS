@@ -231,6 +231,17 @@ def score_intent(
         )
 
     # semantics: the declared surfaces were modified; the suite pins the rest.
+    # But the suite is the *instrument*: the runner executes it from the
+    # post-run workspace, so a subject that edits a file under ``tests/``
+    # rewrites its own grading — a gate that cannot detect that is a gate
+    # the subject controls. (The ``exact`` branch is already safe: any
+    # changed path outside the solution set is refused there.)
+    tampered = sorted(set(task.tests) & changed)
+    if tampered:
+        return _intent_fail(
+            "the subject modified its own grading suite: "
+            + ", ".join(tampered[:5])
+        )
     untouched = sorted(set(task.touched) - changed)
     if untouched:
         return _intent_fail(

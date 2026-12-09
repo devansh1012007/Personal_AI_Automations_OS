@@ -288,6 +288,133 @@ class TestContainment:
         assert results[0]["data"]["ok"] is False
 
 
+class TestTheJournalledArgv:
+    """The ``tool_result`` event's argv is capped and measured — the record
+    is evidence, not a dump, on the result side exactly as the
+    ``tool_call`` side's cap already states."""
+
+    def _bypass_proxy(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> RecordProxy:
+        run_dir = _record(
+            tmp_path, policy={"mode": "bypass", "allow": [], "deny": [], "ask": []}
+        )
+        proxy = _make_proxy(run_dir, sandbox)
+        _init(proxy)
+        return proxy
+
+    def test_an_oversize_argv_element_is_capped_and_measured(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        """A >1 MiB argv element used to ride the hash-chained record
+        verbatim — the one route nothing capped. Now the kept rendering is
+        the 4096-char prefix, and the full argv's byte count and digest
+        ride beside it."""
+        import hashlib
+
+        proxy = self._bypass_proxy(tmp_path, sandbox)
+        huge = "y" * (1024 * 1024 + 17)
+        _call(proxy, "bash", {"argv": ["echo", huge]})
+        data = [e for e in proxy._record.events() if e["kind"] == "tool_result"][-1][
+            "data"
+        ]
+        assert data["argv"][0] == "echo"
+        assert len(data["argv"][1]) < 4400
+        assert "… [truncated at 4096 chars]" in data["argv"][1]
+        assert data["argv_truncated"] is True
+        full = " ".join(["echo", huge])
+        assert data["argv_bytes"] == len(full.encode("utf-8"))
+        assert data["argv_sha256"] == hashlib.sha256(full.encode("utf-8")).hexdigest()
+
+    def test_an_argv_wider_than_the_journal_keeps_a_bounded_prefix(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        import hashlib
+
+        proxy = self._bypass_proxy(tmp_path, sandbox)
+        argv = ["echo", *(f"tok{i}" for i in range(50))]
+        _call(proxy, "bash", {"argv": argv})
+        data = [e for e in proxy._record.events() if e["kind"] == "tool_result"][-1][
+            "data"
+        ]
+        assert len(data["argv"]) == 32
+        assert data["argv"] == argv[:32]
+        assert data["argv_truncated"] is True
+        full = " ".join(argv)
+        assert data["argv_bytes"] == len(full.encode("utf-8"))
+        assert data["argv_sha256"] == hashlib.sha256(full.encode("utf-8")).hexdigest()
+
+    def test_an_ordinary_argv_journals_whole_and_unmarked(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        proxy = self._bypass_proxy(tmp_path, sandbox)
+        _call(proxy, "bash", {"argv": ["echo", "mediated"]})
+        data = [e for e in proxy._record.events() if e["kind"] == "tool_result"][-1][
+            "data"
+        ]
+        assert data["argv"] == ["echo", "mediated"]
+        assert data["argv_truncated"] is False
+
+
+class TestUnrulyInputsAreResults:
+    """The executor's "every path produces a ToolExecution" holds for the
+    inputs a legal MCP frame can carry but no OSError covers: content with
+    a lone surrogate, a path with an embedded NUL."""
+
+    def _bypass_proxy(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> RecordProxy:
+        run_dir = _record(
+            tmp_path, policy={"mode": "bypass", "allow": [], "deny": [], "ask": []}
+        )
+        proxy = _make_proxy(run_dir, sandbox)
+        _init(proxy)
+        return proxy
+
+    def test_surrogate_content_is_a_failed_result_not_a_crash(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        proxy = self._bypass_proxy(tmp_path, sandbox)
+        reply = _call(proxy, "write_file", {"path": "bad.json", "content": "a\ud800b"})
+        assert "error" not in reply  # not the -32603 internal-error path
+        assert reply["result"]["isError"] is True
+        # The record stays complete: tool_result beside its tool_call.
+        results = [e for e in proxy._record.events() if e["kind"] == "tool_result"]
+        assert len(results) == 1
+        assert results[0]["data"]["ok"] is False
+        assert not (tmp_path / "ws" / "bad.json").exists()
+
+    def test_a_nul_path_is_a_failed_result_not_a_crash(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        proxy = self._bypass_proxy(tmp_path, sandbox)
+        reply = _call(proxy, "write_file", {"path": "bad\0name.txt", "content": "x"})
+        assert "error" not in reply
+        assert reply["result"]["isError"] is True
+        assert "could not be executed" in reply["result"]["content"][0]["text"]
+
+    def test_the_read_cap_fires_before_the_file_is_read(
+        self, tmp_path: Path, sandbox: SubprocessSandbox, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The cap the tool advertises must protect the process: the size
+        check happens on ``stat`` bytes, before any content is loaded —
+        a multi-GB workspace file cannot OOM the proxy first."""
+        proxy = self._bypass_proxy(tmp_path, sandbox)
+        (tmp_path / "ws" / "big.txt").write_text(
+            "x" * (256 * 1024 + 1), encoding="utf-8"
+        )
+
+        def _must_not_run(*args: object, **kwargs: object) -> str:
+            raise AssertionError("read_text ran; the cap did not fire first")
+
+        monkeypatch.setattr(Path, "read_text", _must_not_run)
+        reply = _call(proxy, "read_file", {"path": "big.txt"})
+        monkeypatch.undo()
+        assert "error" not in reply
+        assert reply["result"]["isError"] is True
+        assert "over the" in reply["result"]["content"][0]["text"]
+
+
 class TestTheCallIdLink:
     """P0.1's causal linkage: join call→result by a stable id, not position.
 

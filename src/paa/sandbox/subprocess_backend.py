@@ -368,6 +368,12 @@ class SubprocessSandboxSession(SandboxSession):
         self._started = time.perf_counter()
         self._watchdog: ResourceWatchdog | None = None
         self._stderr_task: asyncio.Task[tuple[bytes, bool]] | None = None
+        #: The caller-owned list the stderr reader stores its capped chunks
+        #: into, so the bytes read so far survive the reader's own
+        #: cancellation (see :meth:`SubprocessSandbox._collect` for why the
+        #: drain-timeout path reads them back out instead of returning
+        #: ``b""``).
+        self._stderr_accumulator: list[bytes] = []
         self._watch_task: asyncio.Task[None] | None = None
         self._deadline_task: asyncio.Task[None] | None = None
         #: Children spawned by :meth:`run_within`, each a process-group
@@ -406,7 +412,9 @@ class SubprocessSandboxSession(SandboxSession):
         cap = self._sandbox._settings.max_capture_bytes
         if self._proc.stderr is not None:
             self._stderr_task = asyncio.create_task(
-                self._sandbox._read_capped(self._proc.stderr, cap)
+                self._sandbox._read_capped(
+                    self._proc.stderr, cap, accumulator=self._stderr_accumulator
+                )
             )
         self._watch_task = asyncio.create_task(self._watch_exit())
         if self._spec.timeout_seconds is not None:
@@ -729,7 +737,9 @@ class SubprocessSandboxSession(SandboxSession):
 
         stderr_bytes, stderr_truncated = b"", False
         if self._stderr_task is not None:
-            stderr_bytes, stderr_truncated = await self._sandbox._collect(self._stderr_task)
+            stderr_bytes, stderr_truncated = await self._sandbox._collect(
+                self._stderr_task, self._stderr_accumulator
+            )
 
         # The canonical waiter may still be unwinding its own post-exit
         # group reap; bounding it keeps close() from hanging on a teardown
@@ -920,8 +930,22 @@ class SubprocessSandboxSession(SandboxSession):
         watchdog.start()
 
         cap = self._sandbox._settings.max_capture_bytes
-        stdout_reader = asyncio.create_task(self._sandbox._read_capped(proc.stdout, cap))
-        stderr_reader = asyncio.create_task(self._sandbox._read_capped(proc.stderr, cap))
+        # Caller-owned accumulators: the bytes the readers store survive the
+        # readers' own cancellation, so a drain that times out on a pipe a
+        # grandchild still holds reports the prefix it captured instead of an
+        # empty payload (see ``_collect``).
+        stdout_accumulator: list[bytes] = []
+        stderr_accumulator: list[bytes] = []
+        stdout_reader = asyncio.create_task(
+            self._sandbox._read_capped(
+                proc.stdout, cap, accumulator=stdout_accumulator
+            )
+        )
+        stderr_reader = asyncio.create_task(
+            self._sandbox._read_capped(
+                proc.stderr, cap, accumulator=stderr_accumulator
+            )
+        )
 
         exit_code: int | None
         try:
@@ -995,8 +1019,12 @@ class SubprocessSandboxSession(SandboxSession):
         ):
             killed_reason = self._killed_reason
 
-        stdout_bytes, stdout_truncated = await self._sandbox._collect(stdout_reader)
-        stderr_bytes, stderr_truncated = await self._sandbox._collect(stderr_reader)
+        stdout_bytes, stdout_truncated = await self._sandbox._collect(
+            stdout_reader, stdout_accumulator
+        )
+        stderr_bytes, stderr_truncated = await self._sandbox._collect(
+            stderr_reader, stderr_accumulator
+        )
 
         if job_active:
             job.terminate()
@@ -1303,7 +1331,9 @@ class SubprocessSandbox(Sandbox):
 
     @staticmethod
     async def _read_capped(
-        stream: asyncio.StreamReader | None, max_bytes: int
+        stream: asyncio.StreamReader | None,
+        max_bytes: int,
+        accumulator: list[bytes] | None = None,
     ) -> tuple[bytes, bool]:
         """Read a pipe, keeping at most ``max_bytes``.
 
@@ -1321,6 +1351,12 @@ class SubprocessSandbox(Sandbox):
 
         So the runaway process is allowed to keep running and keep printing
         into the void, and we report ``truncated=True``.
+
+        ``accumulator`` is an optional caller-owned list each *stored* chunk
+        is also appended to. The point is cancellation: a reader cancelled
+        mid-drain (``_collect``'s bounded wait) never gets to return its own
+        result, so the bytes it stored would be lost with it — the caller
+        reads them back out of the accumulator instead.
         """
         if stream is None:
             return b"", False
@@ -1337,7 +1373,10 @@ class SubprocessSandbox(Sandbox):
                 break
             if total < max_bytes:
                 room = max_bytes - total
-                chunks.append(chunk[:room])
+                stored = chunk[:room]
+                chunks.append(stored)
+                if accumulator is not None:
+                    accumulator.append(stored)
                 if len(chunk) > room:
                     truncated = True
                 total += len(chunk)
@@ -1346,12 +1385,27 @@ class SubprocessSandbox(Sandbox):
         return b"".join(chunks), truncated
 
     @staticmethod
-    async def _collect(reader: asyncio.Task[tuple[bytes, bool]]) -> tuple[bytes, bool]:
-        """Await a reader, bounded.
+    async def _collect(
+        reader: asyncio.Task[tuple[bytes, bool]],
+        accumulator: list[bytes] | None = None,
+    ) -> tuple[bytes, bool]:
+        """Await a reader, bounded — and keep the bytes it already captured.
 
         A reader can outlive the process when a grandchild inherited the pipe
         write end. We wait briefly, then cancel and report what we have — a
-        surviving grandchild must not hold the runtime hostage.
+        surviving grandchild must not hold the runtime hostage. What "we
+        have" is the reader's own answer when it finished in time, and
+        otherwise the ``accumulator`` the caller handed to ``_read_capped``:
+        the capped chunks the reader stored before it was cancelled.
+        Returning ``b""`` here instead would throw that prefix away — the
+        exact diagnostic a failed run needed — while ``truncated=True``
+        already promises the caller a *prefix*, not nothing.
+
+        External cancellation is deliberately **not** converted: a cancelled
+        ``_collect`` re-raises, because returning a payload would read as
+        normal completion and hide the cancel from the journal — the same
+        decision the one-shot wrapper's ``CancelledError`` handler states in
+        as many words.
         """
         try:
             return await asyncio.wait_for(asyncio.shield(reader), timeout=_DRAIN_TIMEOUT_SECONDS)
@@ -1359,9 +1413,7 @@ class SubprocessSandbox(Sandbox):
             reader.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await reader
-            return b"", True
-        except asyncio.CancelledError:  # pragma: no cover - defensive
-            return b"", True
+            return b"".join(accumulator or []), True
 
     # -- teardown ----------------------------------------------------------
 
@@ -1380,30 +1432,42 @@ class SubprocessSandbox(Sandbox):
            Windows way to kill a tree without a job.
         3. POSIX ``killpg`` on the session we created with
            ``start_new_session``.
-        """
-        if proc.returncode is not None:
-            return
 
+        There is deliberately **no** early return on ``proc.returncode``: a
+        dead root says nothing about its descendants. A root that exits
+        normally leaves the group alive behind it — a grandchild that
+        inherited the pipes is the concrete case — and skipping the group
+        kill because the root's exit was recorded is exactly how the orphan
+        holding the workspace open survives every kill that follows (on
+        Windows: the undeletable-workspace failure this method's docstring
+        exists to prevent). The group id is the root's own pid — the spawn
+        used ``start_new_session``, so the root led a fresh group — and it
+        keeps answering after ``os.getpgid`` would not: the leader being
+        reaped does not dissolve a group its descendants still belong to.
+        A group that *is* gone answers ``ProcessLookupError``, suppressed.
+        """
         if job.active:
             job.terminate()
 
         if IS_WINDOWS:
-            with contextlib.suppress(Exception):
-                killer = await asyncio.create_subprocess_exec(
-                    "taskkill",
-                    "/F",
-                    "/T",
-                    "/PID",
-                    str(proc.pid),
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                await asyncio.wait_for(killer.wait(), timeout=_REAP_TIMEOUT_SECONDS)
+            if proc.returncode is None:
+                with contextlib.suppress(Exception):
+                    killer = await asyncio.create_subprocess_exec(
+                        "taskkill",
+                        "/F",
+                        "/T",
+                        "/PID",
+                        str(proc.pid),
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await asyncio.wait_for(killer.wait(), timeout=_REAP_TIMEOUT_SECONDS)
         else:
+            # The remembered pgid is simply the root's pid (see the
+            # docstring): killpg reaches the group whether the root is
+            # still alive, dead-but-unreaped, or already reaped.
             with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                import signal
-
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                os.killpg(proc.pid, signal.SIGKILL)
 
         # Belt and braces: if the tree kill did not land, kill the parent.
         with contextlib.suppress(ProcessLookupError, OSError):

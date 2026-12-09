@@ -35,20 +35,22 @@ keep in step.
 
 The reversal is a **checked fact**, not an assumption: a test opens the
 reversed database and looks at it *before* the migration runs, and asserts
-that the column version 2 adds is not there. Without that check the reversal
+that the columns version 2 adds are not there. Without that check the reversal
 could quietly stop being a reversal — a dropped line in the helper, a
 statement that no longer has the effect it had — and every test that
 followed would still pass while exercising nothing: the migration's
 ``ALTER TABLE ... ADD COLUMN`` would never be executed by any test, and the
 suite could not tell.
 
-The reversal undoes version 2 only, and that is a deliberate limit rather
-than an oversight. Version 3 changes no shape on SQLite at all — its
-columns were always text — and version 4 changes the *contents* of one
-column rather than the shape of the database, so neither of them has a
-SQLite shape to reverse. The test that covers version 4 writes the old form
-of a trace id into a version-1-shaped database and reads back the new one,
-which is the only way that migration can be exercised.
+The reversal undoes every SQLite shape change the migration list makes, not
+just version 2's. Versions 5-7 change the SQLite shape too — version 5 adds
+the tier columns, version 6 the stored-normalisation columns (and re-points
+the FTS sync at them), version 7 rebuilds ``marketplace_packages`` under a
+widened kind CHECK — so a "version 1/2/3" database that still carried those
+would be a state no real deployment can be in, and migrations 5-7's
+``ALTER TABLE`` and rebuild statements would be guard-skipped in every test
+in this file. ``_reverse_shape_after`` is the exact inverse of each of those
+changes, which is what keeps the fresh-versus-migrated comparison honest.
 """
 
 from __future__ import annotations
@@ -56,7 +58,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 import structlog
@@ -295,53 +297,189 @@ def _rewind_versions(path: Path, version: int) -> None:
         conn.close()
 
 
-def _downgrade_to_v1(path: Path) -> None:
-    """Turn a current database back into the version-1 shape.
+#: The FTS sync the way versions 1-5 wrote it: over the *raw* columns.
+#: Version 6 re-points the sync at the stored-normalised columns, so the
+#: reversal restores these after dropping the norm columns — SQLite refuses
+#: to drop a column a trigger references, so the triggers go first.
+_OLD_FTS_TRIGGERS: dict[str, str] = {
+    "trg_entity_fts_insert": (
+        "CREATE TRIGGER trg_entity_fts_insert "
+        "AFTER INSERT ON hot_serving_entity_index BEGIN "
+        "INSERT INTO hot_serving_entity_fts(rowid, canonical_name, aliases) "
+        "VALUES (new.rowid, new.canonical_name, new.aliases); END"
+    ),
+    "trg_entity_fts_delete": (
+        "CREATE TRIGGER trg_entity_fts_delete "
+        "AFTER DELETE ON hot_serving_entity_index BEGIN "
+        "INSERT INTO hot_serving_entity_fts("
+        "hot_serving_entity_fts, rowid, canonical_name, aliases) "
+        "VALUES ('delete', old.rowid, old.canonical_name, old.aliases); END"
+    ),
+    "trg_entity_fts_update": (
+        "CREATE TRIGGER trg_entity_fts_update "
+        "AFTER UPDATE ON hot_serving_entity_index BEGIN "
+        "INSERT INTO hot_serving_entity_fts("
+        "hot_serving_entity_fts, rowid, canonical_name, aliases) "
+        "VALUES ('delete', old.rowid, old.canonical_name, old.aliases); "
+        "INSERT INTO hot_serving_entity_fts(rowid, canonical_name, aliases) "
+        "VALUES (new.rowid, new.canonical_name, new.aliases); END"
+    ),
+}
 
-    The inverse of version 2's migration: drop the two ``arrival_seq``
-    columns and the two triggers that fill them, and rewind the version
-    marker. Version 3 is a PostgreSQL-only change (JSONB to text), so
-    SQLite needs nothing else.
+_TIER_TABLE: Final = "hot_serving_active_facts"
+_TIER: Final = "tier"
+_TIER_UPDATED_AT: Final = "tier_updated_at"
+
+_MARKET_TABLE: Final = "marketplace_packages"
+
+_REBUILD_MARKETPLACE_WITHOUT_PIPELINE: Final = (
+    f"CREATE TABLE {_MARKET_TABLE} ("
+    "    id              TEXT PRIMARY KEY,"
+    "    package_name    TEXT NOT NULL,"
+    "    version         TEXT NOT NULL,"
+    "    kind            TEXT NOT NULL,"
+    "    publisher       TEXT NOT NULL,"
+    "    publisher_key   TEXT,"
+    "    description     TEXT NOT NULL DEFAULT '',"
+    "    manifest        TEXT NOT NULL,"
+    "    content_hash    TEXT NOT NULL,"
+    "    signature       TEXT,"
+    "    signature_state TEXT NOT NULL DEFAULT 'unverified',"
+    "    source_registry TEXT,"
+    "    installed_at    TEXT,"
+    "    trust_score     REAL NOT NULL DEFAULT 0.0,"
+    "    CONSTRAINT uq_marketplace_pkg UNIQUE (package_name, version),"
+    "    CONSTRAINT ck_market_kind CHECK (kind IN "
+    "      ('skill','agent','playbook','config','bundle')),"
+    "    CONSTRAINT ck_market_sig CHECK (signature_state IN"
+    "      ('unverified','valid','invalid','untrusted_key')),"
+    "    CONSTRAINT ck_market_manifest_json CHECK (json_valid(manifest))"
+    ") STRICT"
+)
+
+_REBUILD_MARKETPLACE_INDEX: Final = (
+    "CREATE INDEX IF NOT EXISTS idx_marketplace_installed"
+    f"    ON {_MARKET_TABLE}(installed_at DESC)"
+    " WHERE installed_at IS NOT NULL"
+)
+
+
+def _rebuild_marketplace_without_pipeline(conn: sqlite3.Connection) -> None:
+    """Reverse version 7: rebuild ``marketplace_packages`` as v6 built it.
+
+    The same rename/create/copy/drop dance version 7's step runs, under the
+    narrower kind CHECK — mirroring the helper in
+    ``test_marketplace_kind_migration.py``. The legacy name is the one the
+    migration itself uses, and the table it names is dropped before the
+    migration can ever run, so the two cannot collide.
+    """
+    legacy = f"{_MARKET_TABLE}_v6"
+    conn.execute(f"ALTER TABLE {_MARKET_TABLE} RENAME TO {legacy}")
+    conn.execute(_REBUILD_MARKETPLACE_WITHOUT_PIPELINE)
+    conn.execute(
+        f"INSERT INTO {_MARKET_TABLE} (id, package_name, version, kind, publisher, "
+        "publisher_key, description, manifest, content_hash, signature, "
+        "signature_state, source_registry, installed_at, trust_score) "
+        "SELECT id, package_name, version, kind, publisher, publisher_key, "
+        "description, manifest, content_hash, signature, signature_state, "
+        "source_registry, installed_at, trust_score "
+        f"FROM {legacy}"
+    )
+    conn.execute(f"DROP TABLE {legacy}")
+    conn.execute(_REBUILD_MARKETPLACE_INDEX)
+
+
+def _reverse_shape_after(path: Path, *, drop_arrival: bool) -> None:
+    """Undo every SQLite shape change the versions above the target made.
+
+    One helper, used by all three downgrade helpers: version 7's marketplace
+    rebuild, version 6's norm columns (with the FTS trigger swap), version 5's
+    tier columns, and — when ``drop_arrival`` — version 2's arrival columns
+    and the triggers that fill them. Each reversal is the exact inverse of
+    the migration that made the change, so the databases these helpers build
+    are states a real deployment could actually have been in.
     """
     conn = _raw(path)
     try:
-        for table, trigger in ARRIVAL_TRIGGERS.items():
-            conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
-            conn.execute(f"ALTER TABLE {table} DROP COLUMN arrival_seq")
+        _rebuild_marketplace_without_pipeline(conn)
+        for name in _OLD_FTS_TRIGGERS:
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+        conn.execute("ALTER TABLE hot_serving_entity_index DROP COLUMN aliases_norm")
+        conn.execute(
+            "ALTER TABLE hot_serving_entity_index DROP COLUMN canonical_name_norm"
+        )
+        for statement in _OLD_FTS_TRIGGERS.values():
+            conn.execute(statement)
+        conn.execute(f"ALTER TABLE {_TIER_TABLE} DROP COLUMN {_TIER_UPDATED_AT}")
+        conn.execute(f"ALTER TABLE {_TIER_TABLE} DROP COLUMN {_TIER}")
+        if drop_arrival:
+            for table, trigger in ARRIVAL_TRIGGERS.items():
+                conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+                conn.execute(f"ALTER TABLE {table} DROP COLUMN arrival_seq")
         conn.commit()
     finally:
         conn.close()
+
+
+def _downgrade_to_v1(path: Path) -> None:
+    """Turn a current database back into the version-1 shape.
+
+    The inverse of every SQLite shape change the migration list makes,
+    version by version: the ``marketplace_packages`` rebuild of version 7 is
+    undone with the same rename/create/copy/drop dance under the narrower
+    kind CHECK, version 6's stored-normalisation columns are dropped and the
+    FTS triggers return to the raw-column sync (SQLite refuses to drop a
+    column a trigger references), version 5's tier columns are dropped, and
+    version 2's ``arrival_seq`` columns and the triggers that fill them are
+    dropped last. Then the version marker is rewound to the base version.
+
+    Version 3 is a PostgreSQL-only change (JSONB to text) and version 4
+    changes the *contents* of one column rather than the shape of the
+    database, so SQLite needs nothing else.
+
+    Reversing **all** of the shape is the point: a "version 1" database that
+    still carried the v5-v7 columns would be a state no real deployment can
+    be in, and migrations 5-7's ``ALTER TABLE`` and rebuild statements would
+    be guard-skipped in every test here — the headline fresh-versus-migrated
+    shape comparison would pass even if those migrations' SQL were deleted.
+    """
+    _reverse_shape_after(path, drop_arrival=True)
     _rewind_versions(path, BASE_SCHEMA_VERSION)
 
 
 def _downgrade_to_v2(path: Path) -> None:
     """Turn a current database back into the version-2 state.
 
-    The inverse of versions 3 and 4, which is what separates a version-2
+    The inverse of versions 3-7, which is what separates a version-2
     database from a current one. Version 3 changes no shape on SQLite at
-    all — its columns were always text — so there is no shape to
-    reverse; version 4 changes the *contents* of one column rather than
-    the shape of the database, so what is reversed is the **form** of the
-    trace id: the unhyphenated one that version 4's step rewrites.
+    all — its columns were always text — so there is no shape to reverse
+    there; version 4 changes the *contents* of one column rather than the
+    shape of the database, so what is reversed is the **form** of the trace
+    id: the unhyphenated one that version 4's step rewrites. Versions 5-7
+    change the SQLite shape, so the same reversal ``_downgrade_to_v1`` runs
+    here too, minus version 2's own ``arrival_seq`` columns — a
+    version-2 database *has* those.
 
-    So on SQLite a version-2 database has the current *shape* and differs
-    from a current database in two ways: its log stops at version 2, and
-    the run rows it holds carry the old form of the trace id. The
-    PostgreSQL half of this is a real shape to reverse — the JSON
+    So on SQLite a version-2 database differs from a current database in
+    its log, the form of its trace id, and the shape versions 5-7 added.
+    The PostgreSQL half of this is a real shape to reverse — the JSON
     columns are still ``JSONB`` there — and it is covered by
     ``tests/storage/test_postgres_migrations.py``.
     """
     _write_run_raw(path, "0123456789abcdef0123456789abcdef")
+    _reverse_shape_after(path, drop_arrival=False)
     _rewind_versions(path, 2)
 
 
 def _downgrade_to_v3(path: Path) -> None:
     """Turn a current database back into the version-3 state.
 
-    The inverse of version 4 alone: the run rows carry the old form of
-    the trace id again, and the log stops at version 3.
+    The inverse of versions 4-7: the run rows carry the old form of the
+    trace id again, the shape versions 5-7 added is reversed, and the log
+    stops at version 3.
     """
     _write_run_raw(path, "0123456789abcdef0123456789abcdef")
+    _reverse_shape_after(path, drop_arrival=False)
     _rewind_versions(path, 3)
 
 
@@ -629,9 +767,9 @@ async def test_the_reversal_really_produced_a_version_1_database(tmp_path: Path)
     test would still pass while the ``ALTER TABLE ... ADD COLUMN`` was
     executed by **nothing**. The suite would not be able to tell.
 
-    So the reversal is looked at, before the migration runs: the column
-    version 2 adds is not there, and the version log records the base
-    version and nothing else.
+    So the reversal is looked at, before the migration runs: the columns
+    versions 2, 5 and 6 add are not there, version 7's kind widening is not
+    there, and the version log records the base version and nothing else.
     """
     path = tmp_path / "paa.db"
     db = Database(path)
@@ -644,6 +782,21 @@ async def test_the_reversal_really_produced_a_version_1_database(tmp_path: Path)
         for table in ARRIVAL_SEQUENCES:
             columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
             assert "arrival_seq" not in columns, table
+        fact_columns = [
+            row[1] for row in conn.execute(f"PRAGMA table_info({_TIER_TABLE})")
+        ]
+        assert _TIER not in fact_columns
+        assert _TIER_UPDATED_AT not in fact_columns
+        entity_columns = [
+            row[1] for row in conn.execute("PRAGMA table_info(hot_serving_entity_index)")
+        ]
+        assert "canonical_name_norm" not in entity_columns
+        assert "aliases_norm" not in entity_columns
+        marketplace_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'marketplace_packages'"
+        ).fetchone()[0]
+        assert "pipeline" not in marketplace_sql
         versions = [
             row[0]
             for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")
@@ -730,6 +883,121 @@ async def test_a_migrated_database_has_the_same_shape_as_a_fresh_one(
         await migrated.close()
 
 
+async def test_a_v1_database_with_corrupt_json_blobs_is_pre_repaired(
+    tmp_path: Path,
+) -> None:
+    """A blob written behind the runtime's back does not pin the database.
+
+    SQLite re-validates a STRICT table's CHECK constraints when a later
+    migration ``ALTER``s that table, so every ``json_valid`` CHECK a
+    migration's add-column step re-validates is a wedge a corrupt blob can
+    trigger: v2's ``arrival_seq`` add re-validates the signal and queue
+    payload CHECKs, v5's tier add re-validates the provenance CHECK, and
+    v6's norm-column adds re-validate the entity ``attributes`` CHECK (the
+    ``aliases`` one has its own dedicated pre-repair and its own test in
+    ``test_tier_migration_p009.py``). Each pre-repair runs *before* the adds
+    of its migration and rewrites the failing blobs to the runtime's
+    fail-soft residue, counted in the log — so the database migrates instead
+    of refusing every start-up forever.
+    """
+    path = tmp_path / "paa.db"
+    db = Database(path)
+    await db.connect()
+    await db.close()
+    _downgrade_to_v1(path)
+
+    # Smuggle the corrupt blobs past the CHECKs the way a foreign writer
+    # would: PRAGMA ignore_check_constraints=ON, one row per wedged table.
+    conn = _raw(path)
+    try:
+        conn.execute("PRAGMA ignore_check_constraints = ON")
+        conn.execute(
+            "INSERT INTO cold_lake_signals "
+            "(id, received_at, channel, raw_payload, content_hash) "
+            "VALUES ('s1', '2026-01-01T00:00:00+00:00', 'webhook', "
+            "'not json at all', 'a')"
+        )
+        conn.execute(
+            "INSERT INTO queue_messages "
+            "(id, stream, payload, status, priority, attempts, max_attempts, "
+            "visible_after, enqueued_at) "
+            "VALUES ('m1', 's', 'not json at all', 'ready', 100, 0, 3, "
+            "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+        )
+        conn.execute(
+            "INSERT INTO hot_serving_entity_index "
+            "(id, class, canonical_name, aliases, created_at, updated_at, attributes) "
+            "VALUES ('x1', 'thing', 'Corrupt Service', '[]', "
+            "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', "
+            "'not json at all')"
+        )
+        conn.execute(
+            "INSERT INTO hot_serving_active_facts "
+            "(id, entity_id, predicate, object_value, created_at, "
+            "last_queried_at, provenance) "
+            "VALUES ('f1', 'x1', 'p', 'o', "
+            "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', "
+            "'not json at all')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with structlog.testing.capture_logs() as captured:
+        db = Database(path)
+        await db.connect()
+        try:
+            # The migration is not wedged: every version lands.
+            assert await _versions(db) == list(range(1, SCHEMA_VERSION + 1))
+            fresh_shape = await _fresh_shape(tmp_path)
+            assert await _shape(db) == fresh_shape
+
+            # Each corrupt blob became its column's fail-soft residue.
+            assert (
+                await db.fetch_value(
+                    "SELECT raw_payload FROM cold_lake_signals WHERE id = 's1'"
+                )
+                == "{}"
+            )
+            assert (
+                await db.fetch_value(
+                    "SELECT payload FROM queue_messages WHERE id = 'm1'"
+                )
+                == "{}"
+            )
+            assert (
+                await db.fetch_value(
+                    "SELECT attributes FROM hot_serving_entity_index WHERE id = 'x1'"
+                )
+                == "{}"
+            )
+            assert (
+                await db.fetch_value(
+                    "SELECT provenance FROM hot_serving_active_facts WHERE id = 'f1'"
+                )
+                == "{}"
+            )
+            # The healthy sibling column is untouched by the repairs.
+            assert (
+                await db.fetch_value(
+                    "SELECT aliases FROM hot_serving_entity_index WHERE id = 'x1'"
+                )
+                == "[]"
+            )
+        finally:
+            await db.close()
+
+    payloads = [
+        e for e in captured if e.get("event") == "migration.backfill_payload_corrupt"
+    ]
+    assert len(payloads) == 2
+    assert {e["table"] for e in payloads} == {"cold_lake_signals", "queue_messages"}
+    assert [e for e in captured if e.get("event") == "migration.backfill_attrs_corrupt"]
+    assert [e for e in captured if e.get("event") == "migration.backfill_prov_corrupt"]
+    # The aliases repair had nothing to do: the blob was valid.
+    assert [e for e in captured if e.get("event") == "migration.backfill_alias_corrupt"] == []
+
+
 # ---------------------------------------------------------------------------
 # Starting from an intermediate version
 # ---------------------------------------------------------------------------
@@ -810,9 +1078,10 @@ async def test_a_version_2_database_is_migrated_forward(tmp_path: Path) -> None:
 async def test_a_version_3_database_is_migrated_forward(tmp_path: Path) -> None:
     """The same for version 3, the other intermediate version.
 
-    Version 3 is the last version before the current one, so this is the
-    shortest hop the runner ever takes: one migration, one version row,
-    and the trace id it rewrites.
+    The database starts genuinely v3-shaped — versions 5-7's shape is
+    reversed, so migrations 5, 6 and 7 all have real work to do behind the
+    version-4 step — and is carried the rest of the way: every migration,
+    every version row, and the trace id rewrite.
     """
     path = tmp_path / "paa.db"
     db = Database(path)
@@ -938,15 +1207,13 @@ async def test_the_migration_backfills_the_rows_that_already_existed(
 async def test_a_trace_id_written_without_hyphens_is_reformatted(
     tmp_path: Path,
 ) -> None:
-    """Version 4's SQLite half is exercised by this test and by no other.
+    """Version 4's SQLite half is exercised whenever a downgraded database is
+    carried forward — the reversal writes the unhyphenated form, and the
+    intermediate-version tests (v2, v3) carry it too.
 
-    The step's guard looks for a trace id of 32 characters, so nothing
-    else in the suite reaches it: the migration test reverses version 2
-    only, and the rows the other tests write carry no trace id at all.
-    Without this test the statement that reformats the id would never be
-    executed by anything.
-
-    The id that comes out is the canonical hyphenated form — the same form
+    This test pins the rewrite on its own: the step's guard looks for a
+    trace id of 32 characters, so only rows written with one reach it. The
+    id that comes out is the canonical hyphenated form — the same form
     PostgreSQL's ``UUID`` column produces on its own, which is the whole
     reason the step exists.
     """
@@ -1349,10 +1616,20 @@ def test_a_column_with_no_default_gets_no_default_statement() -> None:
 
 
 def test_the_arrival_seq_steps_are_not_sqlite_only() -> None:
-    """Both engines order the same two tables, by their own mechanisms."""
+    """Both engines order the same two tables, by their own mechanisms.
+
+    The steps this test is named for are the ``arrival_seq`` adds and
+    backfills, and those must exist on both engines. The ``json_valid``
+    pre-repairs that precede them in the step list are SQLite-only by
+    design — PostgreSQL declares no ``json_valid`` CHECK and its
+    ``ADD COLUMN`` does not re-validate existing rows, so there is no
+    wedge for them to repair there — the same convention the v6
+    ``aliases`` pre-repair has always followed.
+    """
     for step in _migration(2).steps:
         assert step.sqlite
-        assert step.postgres
+        if step.column == "arrival_seq":
+            assert step.postgres
 
 
 def test_the_identifier_steps_fix_one_substrate_each() -> None:

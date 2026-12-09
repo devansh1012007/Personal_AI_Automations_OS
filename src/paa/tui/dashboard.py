@@ -55,7 +55,7 @@ def _fmt(value: Any) -> str:
     if isinstance(value, uuid.UUID):
         return str(value)
     if isinstance(value, datetime):
-        return value.strftime("%H:%:%M:%S")
+        return value.strftime("%H:%M:%S")
     return str(value)
 
 
@@ -106,9 +106,15 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
 
     if not snapshot.rows:
         muted = theme.colour("dashboard.muted")
-        empty = Text(f"[{muted}]no active tasks[/{muted}]", justify="center")
+        # Text never parses console markup: the theme colour rides the
+        # `style=` argument, not a bracketed tag inside the string (which
+        # would render as literal "[grey50]…[/grey50]" junk).
+        empty = Text("no active tasks", justify="center", style=muted)
         summary = Text(
-            f"mode: {snapshot.runtime_info.get('mode', '?')}   "
+            # The builder supplies `policy_mode` (see runner._build_info);
+            # there is no `mode` key, and a wrong key here would render
+            # "mode: ?" on the default first screen forever.
+            f"mode: {snapshot.runtime_info.get('policy_mode', '?')}   "
             f"vector: {type(snapshot.runtime_info.get('vector_store') or 'n/a').__name__}",
             justify="center",
             style=muted,
@@ -139,9 +145,9 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
         )
 
     footer = Text(
-        f"[{theme.colour('dashboard.muted')}]type a command and press Enter; "
-        f"live updates refresh on each poll tick.[/{theme.colour('dashboard.muted')}]",
+        "type a command and press Enter; live updates refresh on each poll tick.",
         justify="center",
+        style=theme.colour("dashboard.muted"),
     )
     return Panel(
         Group(header, table, *panels, footer),
@@ -372,14 +378,14 @@ def render_ledger(
     if not events:
         muted = theme.colour("dashboard.muted")
         return Panel(
-            Text(f"[{muted}]no events for {correlation_id}[/{muted}]"),
+            Text(f"no events for {correlation_id}", style=muted),
             title="[bold]ledger[/bold]",
         )
     lines: list[str] = []
     for i, e in enumerate(events, start=1):
         etype = getattr(e, "event_type", None)
         when = getattr(e, "recorded_at", None)
-        when_s = when.strftime("%H:%:%S") if isinstance(when, datetime) else "-"
+        when_s = when.strftime("%H:%M:%S") if isinstance(when, datetime) else "-"
         agent = getattr(e, "agent_role", "-")
         version = getattr(e, "state_version", "-")
         lines.append(

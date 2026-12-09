@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
 
@@ -201,6 +202,75 @@ class TestTamperDetection:
         (run_dir / "record.jsonl").write_text("\n".join(lines) + "\n")
         verdict = verify_record(run_dir)
         assert not verdict.seq_ok or not verdict.chain_ok
+
+
+class TestChainClassification:
+    """``verify_record``'s per-check verdict must call a broken chain broken.
+
+    Classification rides the structured defect codes ``_scan_events``
+    returns, not substrings of the prose — the three envelope-defect
+    classes the old matcher missed (a missing envelope field, a foreign
+    schema tag, an unknown event kind) are chain breaks like any other,
+    and the torn tail stays its own field rather than a double-counted
+    chain break."""
+
+    def _record_with_mutated_line(
+        self, tmp_path: Path, mutate: Callable[[dict], None]
+    ) -> Path:
+        record = _create(tmp_path)
+        record.append("policy_config", {"mode": "ask"})
+        events_path = record.events_path
+        lines = events_path.read_text(encoding="utf-8").splitlines()
+        event = json.loads(lines[-1])
+        mutate(event)
+        lines.append(canonical_json(event))
+        events_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return record.run_dir
+
+    def test_a_missing_envelope_field_is_a_chain_break(self, tmp_path: Path) -> None:
+        def drop_prev(event: dict) -> None:
+            del event["prev"]
+
+        verdict = verify_record(self._record_with_mutated_line(tmp_path, drop_prev))
+        assert verdict.chain_ok is False
+        assert verdict.seq_ok is True
+        assert any("missing the" in p for p in verdict.problems)
+
+    def test_a_foreign_schema_tag_is_a_chain_break(self, tmp_path: Path) -> None:
+        def foreign(event: dict) -> None:
+            event["schema"] = "paa-record/2"
+
+        verdict = verify_record(self._record_with_mutated_line(tmp_path, foreign))
+        assert verdict.chain_ok is False
+        assert verdict.seq_ok is True
+        assert any("carries schema" in p for p in verdict.problems)
+
+    def test_an_unknown_event_kind_is_a_chain_break(self, tmp_path: Path) -> None:
+        def alien(event: dict) -> None:
+            event["kind"] = "alien_event"
+
+        verdict = verify_record(self._record_with_mutated_line(tmp_path, alien))
+        assert verdict.chain_ok is False
+        assert verdict.seq_ok is True
+        assert any("unknown kind" in p for p in verdict.problems)
+
+    def test_a_torn_tail_stays_its_own_field_not_a_chain_break(
+        self, tmp_path: Path
+    ) -> None:
+        """The torn line is excluded from the chain, and the verified
+        prefix before it still is a chain: ``torn_tail`` names the defect,
+        ``chain_ok`` does not double-count it."""
+        record = _create(tmp_path)
+        record.append("policy_config", {"mode": "ask"})
+        events_path = record.events_path
+        events_path.write_text(
+            events_path.read_text(encoding="utf-8") + '{"torn": tru',
+            encoding="utf-8",
+        )
+        verdict = verify_record(record.run_dir)
+        assert verdict.torn_tail is True
+        assert verdict.chain_ok is True
+        assert verdict.seq_ok is True
 
 
 class TestCrashDiscipline:

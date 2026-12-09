@@ -53,7 +53,11 @@ class Journal:
         self._path = log_path
         self._ring: deque[dict[str, Any]] = deque(maxlen=_RING_CAPACITY)
         if log_path is not None:
-            self._rotate_if_needed()
+            # force=True: the size guard decides, not the calendar. A
+            # force=False call here would rotate unconditionally on every
+            # start, erasing the generations of a short previous session
+            # no matter how small it was.
+            self._rotate_if_needed(force=True)
 
     @property
     def ring(self) -> tuple[dict[str, Any], ...]:

@@ -166,6 +166,11 @@ _INVALID_NAME_CHARS = re.compile(r"[^a-z0-9_.\-]+")
 #: Ledger refusal reasons are bounded, exactly as the MCP server bounds its own.
 _MAX_REASON_CHARS = 200
 
+#: Upper bound on ``tools/list`` pages one discovery follows. A server that
+#: always returns a fresh ``nextCursor`` must not turn discovery into an
+#: unbounded loop; a real catalogue never needs anywhere near this many pages.
+_MAX_TOOL_PAGES = 100
+
 #: Read-side framing states. ``None`` (line mode) means the next complete line
 #: is a payload unless it opens a ``Content-Length`` header block; the other two
 #: states are *inside* such a block, held open across chunk boundaries by
@@ -519,11 +524,33 @@ class MCPClient:
         return result if isinstance(result, dict) else {}
 
     async def list_tools(self, *, timeout: float = _DEFAULT_TIMEOUT) -> list[dict[str, Any]]:  # noqa: ASYNC109
-        reply = await self.call("tools/list", {}, timeout=timeout)
-        _raise_on_rpc_error(reply, "tools/list")
-        result = reply.get("result") or {}
-        tools = result.get("tools") if isinstance(result, dict) else None
-        return list(tools) if isinstance(tools, list) else []
+        """Every tool the server exposes, following ``nextCursor`` pagination.
+
+        The MCP spec permits ``tools/list`` responses to carry a ``nextCursor``;
+        the remaining pages are fetched by sending ``{"cursor": ...}`` back.
+        Stopping after the first page used to silently drop every tool beyond
+        it — discovery reported a complete catalogue that wasn't one. Each
+        page costs one request under the same ``timeout``.
+        """
+        tools: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _page in range(_MAX_TOOL_PAGES):
+            params: dict[str, Any] = {} if cursor is None else {"cursor": cursor}
+            reply = await self.call("tools/list", params, timeout=timeout)
+            _raise_on_rpc_error(reply, "tools/list")
+            result = reply.get("result") or {}
+            page = result.get("tools") if isinstance(result, dict) else None
+            if isinstance(page, list):
+                tools.extend(page)
+            next_cursor = result.get("nextCursor") if isinstance(result, dict) else None
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+        else:
+            # The page budget ran out with the server still promising more.
+            # Name it rather than hand back a quietly truncated catalogue.
+            log.warning("skills.mcp.tool_pages_exhausted", pages=_MAX_TOOL_PAGES)
+        return tools
 
     async def call_tool(
         self,
@@ -624,7 +651,11 @@ class McpServerAdapter(SkillAdapter):
 
     @asynccontextmanager
     async def _session(
-        self, backend: Sandbox, *, env: Mapping[str, str] | None = None
+        self,
+        backend: Sandbox,
+        *,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - session clock deliberately not armed; docstring
     ) -> AsyncIterator[MCPClient]:
         """One contained server session: start, initialize, yield, close.
 
@@ -632,12 +663,17 @@ class McpServerAdapter(SkillAdapter):
         JSON-RPC budget is the real clock on each exchange; see the module
         docstring); the memory ceiling and the whole-tree kill on close hold
         the containment regardless. ``env`` is the invocation's deliberate
-        allowlist — never the ambient environment.
+        allowlist — never the ambient environment. ``timeout`` is the budget
+        for the ``initialize`` handshake itself, and defaults to
+        :data:`_DEFAULT_TIMEOUT`: a caller's per-call budget (``invoke``'s
+        ``timeout``) covers the handshake too — a server that takes longer
+        than the caller's whole budget to boot is unusable at any budget, and
+        the old fixed 10 s hid that from the caller's clock.
         """
         client = MCPClient(self._server_command, write_framing=self._write_framing)
         await client.start(backend, env=env)
         try:
-            await client.initialize()
+            await client.initialize(timeout=_DEFAULT_TIMEOUT if timeout is None else timeout)
             yield client
         finally:
             await client.close()
@@ -655,9 +691,18 @@ class McpServerAdapter(SkillAdapter):
             raise SkillContractError(
                 "mcp discovery requires a sandbox; none was provided",
             )
-        async with self._session(self._sandbox) as client:
-            tools = await client.list_tools()
         granted = self._grants()
+        try:
+            async with self._session(self._sandbox) as client:
+                tools = await client.list_tools()
+        except TimeoutError as exc:
+            # A slow-starting server is a discovery miss, not a crash. invoke
+            # converts the same TimeoutError into an ok=False sample; callers
+            # drive discover() unshielded (paa.chat.extensions), so the same
+            # failure class must not raise from one path and not the other.
+            # An empty catalogue plus a warning names what happened.
+            log.warning("skills.mcp.discover_handshake_timeout", error=str(exc))
+            return []
         contracts: list[SkillContract] = []
         for tool in tools:
             try:
@@ -852,7 +897,7 @@ class McpServerAdapter(SkillAdapter):
 
         env = self._invocation_env(contract, secret_broker)
         try:
-            async with self._session(backend, env=env) as client:
+            async with self._session(backend, env=env, timeout=call_timeout) as client:
                 result = await client.call_tool(tool_name, arguments, timeout=call_timeout)
         except asyncio.CancelledError:
             # The cancel is an outcome, not a silent death: the FAILED row

@@ -84,7 +84,7 @@ Last COMMS line read at start: `2026-11-07T12:00:00Z W3-IMPL-03 -> ORCH | DONE |
 | W3-IMPL-01: dry-run zero events + zero row mutations | Yes | [VERIFIED `if effective_dry: continue` before append; test green] |
 | W3-IMPL-01: union precedence both halves | Yes | [VERIFIED sweeper has no DELETE; both union tests green] |
 | W3-IMPL-01: 96 passed (21 new + 75 backstop) | Yes | [RAN decay+replay -> 75/0; tier suite 21 in 163-run] exact |
-| W3-IMPL-01: crash-between recovers without re-emit | Yes | Test green; mechanism matches store dedupe [VERIFIED store.py:116-144] |
+| W3-IMPL-01: crash-between recovers without re-emit | Yes | Test green; mechanism matches store dedupe [VERIFIED store.py:143-144] |
 | W3-IMPL-01: sweeper lineage = recovery phantom (disclosed risk) | Yes | [VERIFIED recovery.py:243-308,441-474] — R-W3-002 |
 | W3-IMPL-01: D-DEMOTE stepwise (ARCHIVED only to T4) | Yes (decision sound) | Only stepwise model makes all 5 TTLs live + matches W2 vocab pins |
 | W3-IMPL-02: enum 4→15, governance closed set, conflict named-path, reflection single-writer | Yes | [VERIFIED world_model.py; grep `_write_managed_block` src/ -> 0; 35 tests green in my 163-run] |

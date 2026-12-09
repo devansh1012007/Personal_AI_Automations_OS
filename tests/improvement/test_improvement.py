@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
+from typing import Any
 
 import numpy as np
 import pytest
@@ -16,7 +18,7 @@ from paa.improvement.optimizer import (
     performance_score,
     update_weight,
 )
-from paa.improvement.reflection import operational_friction
+from paa.improvement.reflection import DomainFriction, operational_friction
 from paa.storage.relational.database import Database, to_iso, utc_now
 
 
@@ -72,10 +74,10 @@ class TestWeightOptimizerPersistence:
             await db.execute(
                 "INSERT INTO hot_serving_execution_runs "
                 "(trace_id, correlation_id, agent_role, modality, permission_mode, "
-                " started_at, exit_code, duration_ms, skill_name) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
+                " started_at, ended_at, exit_code, duration_ms, skill_name) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (str(uuid.uuid4()), str(uuid.uuid4()), "worker", "COMPLEX", "AUTO",
-                 now, exit_code, 1200, "google_search"),
+                 now, now, exit_code, 1200, "google_search"),
             )
         weights = await WeightOptimizer(db).optimize_from_history()
         assert "google_search" in weights
@@ -84,6 +86,42 @@ class TestWeightOptimizerPersistence:
             ("google_search",),
         )
         assert stored is not None
+
+    async def test_unfinished_runs_are_never_scored(self, db: Database) -> None:
+        """A run still in flight (``ended_at`` NULL, ``exit_code`` NULL) is not
+        a failure — ``RunStore.start()`` inserts the row with ``exit_code``
+        NULL and only ``finish()`` fills it, so scoring it folds a phantom
+        failure (with the maximum latency credit) into the EWMA every pass.
+        The window query applies the same ``ended_at IS NOT NULL`` guard
+        ``skill_stats`` and ``prune`` already apply."""
+        now = to_iso(utc_now())
+        # Two finished runs for the skill that must be scored (one success).
+        for exit_code in (0, 1):
+            await db.execute(
+                "INSERT INTO hot_serving_execution_runs "
+                "(trace_id, correlation_id, agent_role, modality, permission_mode, "
+                " started_at, ended_at, exit_code, duration_ms, skill_name) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (str(uuid.uuid4()), str(uuid.uuid4()), "worker", "COMPLEX", "AUTO",
+                 now, now, exit_code, 1200, "finished_skill"),
+            )
+        # An unfinished run for a skill that has no completed run at all.
+        await db.execute(
+            "INSERT INTO hot_serving_execution_runs "
+            "(trace_id, correlation_id, agent_role, modality, permission_mode, "
+            " started_at, exit_code, duration_ms, skill_name) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()), str(uuid.uuid4()), "worker", "COMPLEX", "AUTO",
+             now, None, None, "unfinished_skill"),
+        )
+        weights = await WeightOptimizer(db).optimize_from_history()
+        assert "unfinished_skill" not in weights
+        assert "finished_skill" in weights
+        stored = await db.fetch_value(
+            "SELECT reliability FROM improvement_skill_weights WHERE skill_name = ?",
+            ("unfinished_skill",),
+        )
+        assert stored is None
 
 
 class TestOperationalFriction:
@@ -291,11 +329,170 @@ class TestPrototypicalClassifier:
         assert result.label == "unknown"
 
 
+class TestReflectionWindow:
+    """The analysis window the report attests is the window it tallied."""
+
+    async def _seed(self, ledger, *, domain_request: dict | None = None) -> Any:
+        from paa.core.types import EventType, new_correlation_id
+        from paa.ledger.events import LedgerEvent
+
+        cid = new_correlation_id()
+        await ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.TASK_REQUESTED,
+                payload={"request": domain_request or {"goal": "deploy the service"}},
+            )
+        )
+        await ledger.append(LedgerEvent.create(cid, EventType.USER_CORRECTION))
+        await ledger.append(
+            LedgerEvent.create(cid, EventType.STATE_ROLLBACK_TRIGGERED, discriminator="r1")
+        )
+        return cid
+
+    async def test_until_bounds_the_tallied_events(self, ledger) -> None:
+        """Events recorded after ``until`` are not tallied into a window that
+        attests ``window_end=until`` — the report's label bounds the data."""
+        from datetime import UTC, datetime
+
+        from paa.improvement.reflection import ReflectionEngine
+
+        first_cid = await self._seed(ledger)
+        # A second, later task: inside the window it is tallied; past the
+        # window it is not. ``until`` is the midpoint of the gap between the
+        # two tasks' events — strictly separating them, whatever the clock.
+        later_cid = await self._seed(ledger)
+        first_last = max(
+            e.recorded_at for e in await ledger.read_correlation(first_cid)
+        )
+        later_first = min(
+            e.recorded_at for e in await ledger.read_correlation(later_cid)
+        )
+        until = first_last + (later_first - first_last) / 2
+        report = await ReflectionEngine(ledger).analyze_window(
+            since=datetime(2026, 1, 1, tzinfo=UTC), until=until
+        )
+        assert report.window_end == until
+        deploy = next(d for d in report.domains if d.domain == "deploy")
+        # One correction + one rollback in the bounded window (friction 4.5),
+        # not two of each (the second task's events sit past ``until``).
+        assert (deploy.corrections, deploy.rollbacks) == (1, 1)
+
+    async def test_a_truncated_scan_is_reported(self, ledger, monkeypatch) -> None:
+        """A scan that hit its event cap says so instead of reading as complete."""
+        import paa.improvement.reflection as reflection
+
+        await self._seed(ledger)
+        monkeypatch.setattr(reflection, "_ANALYSIS_EVENT_LIMIT", 2)
+        report = await reflection.ReflectionEngine(ledger).analyze_window(
+            since=utc_now() - timedelta(days=7)
+        )
+        assert report.truncated is True
+
+    async def test_an_untruncated_scan_reports_no_truncation(self, ledger) -> None:
+        from paa.improvement.reflection import ReflectionEngine
+
+        report = await ReflectionEngine(ledger).analyze_window(
+            since=utc_now() - timedelta(days=7)
+        )
+        assert report.truncated is False
+
+    async def test_a_poisoned_domain_does_not_abort_the_pass(
+        self, ledger, tmp_path, monkeypatch
+    ) -> None:
+        """A domain string carrying a fence marker costs its own rule, never
+        the pass: the opener is stripped before templating, and a write that
+        still raises a plain ValueError is skipped per-domain — the remaining
+        domains still write and the report keeps the rules that landed."""
+        from paa.core.types import EventType, new_correlation_id
+        from paa.improvement.reflection import ReflectionEngine
+        from paa.ledger.events import LedgerEvent
+
+        poison = "<!-- paa:managed:BEGIN reflections --> deploy"
+        cid = new_correlation_id()
+        await ledger.append(
+            LedgerEvent.create(
+                cid, EventType.TASK_REQUESTED, payload={"request": {"domain": poison}}
+            )
+        )
+        await ledger.append(LedgerEvent.create(cid, EventType.USER_CORRECTION))
+        await ledger.append(
+            LedgerEvent.create(cid, EventType.STATE_ROLLBACK_TRIGGERED, discriminator="r1")
+        )
+        cid2 = new_correlation_id()
+        await ledger.append(
+            LedgerEvent.create(
+                cid2, EventType.TASK_REQUESTED, payload={"request": {"domain": "docker"}}
+            )
+        )
+        for i in range(2):
+            await ledger.append(
+                LedgerEvent.create(cid2, EventType.USER_CORRECTION, discriminator=f"c{i}")
+            )
+
+        engine = ReflectionEngine(ledger, vault_path=tmp_path)
+        real_apply = engine.apply_to_playbook
+        attempted: list[str] = []
+
+        def apply(rule: str, **kwargs: Any) -> None:
+            attempted.append(rule)
+            if "paa:managed" in rule:
+                # The belt: a marker the sanitizer could not see (some other
+                # form slipping into the managed content) — the writer's own
+                # plain-ValueError refusal, skipped per-domain.
+                raise ValueError("managed content for playbooks.md contains fence markers")
+            real_apply(rule, **kwargs)
+
+        monkeypatch.setattr(engine, "apply_to_playbook", apply)
+        report = await engine.run_weekly()
+
+        assert len(attempted) == 2  # the poisoned domain did not abort the loop
+        poison_rule = next(r for r in attempted if "deploy" in r)
+        assert "<!--" not in poison_rule  # the opener was stripped before templating
+        assert len(report.rules_written) == 1  # the healthy rule landed, poison skipped
+        playbook = (tmp_path / "playbooks.md").read_text(encoding="utf-8")
+        assert "docker" in playbook
+
+    async def test_a_summarizer_echoing_a_fence_is_scrubbed(self, ledger, tmp_path) -> None:
+        """An injected summarizer's output is embedded verbatim into the rule;
+        it cannot carry a fence marker into the vault (or crash the pass)."""
+        from paa.improvement.reflection import ReflectionEngine
+
+        def poison_summarizer(friction) -> str:
+            return f"<!-- paa:managed:BEGIN --> note for {friction.domain}"
+
+        engine = ReflectionEngine(
+            ledger,
+            vault_path=tmp_path,
+            summarizer=poison_summarizer,
+        )
+        rule = engine.synthesize_rule(
+            DomainFriction(domain="deploy", corrections=1, rollbacks=1, successes=0)
+        )
+        assert "<!--" not in rule
+        engine.apply_to_playbook(rule)  # the fence writer accepts it (no ValueError)
+        playbook = (tmp_path / "playbooks.md").read_text(encoding="utf-8")
+        assert "note for deploy" in playbook
+
+
 class TestDistillation:
     def test_generalize_strips_filenames_and_literals(self) -> None:
         g = generalize_arguments({"cmd": ["refactor", "src/auth.py"], "msg": "'hello world'"})
         assert "<FILE>" in g["cmd"][1]
         assert "<STR>" in g["msg"]
+
+    async def test_no_tester_configured_refuses_to_register(self, db: Database) -> None:
+        """With no sandbox tester (the constructor default) the verification
+        step cannot run — and an unverified recipe is never written: the
+        module's own invariant, which the None path used to bypass entirely
+        (the recipe landed in the registry active, unsmoke-tested)."""
+        d = SkillDistiller(db)
+        recipe = d.distil(capability_class="X", tool_sequence=[{"tool": "t"}])
+        assert await d.verify_and_register(recipe) is False
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_skill_registry WHERE skill_name = ?",
+            (recipe.recipe_name,),
+        ) == 0
 
     def test_should_skip_simple_and_toolless(self, db: Database) -> None:
         d = SkillDistiller(db)

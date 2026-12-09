@@ -251,6 +251,13 @@ class InlineLinker:
         # resolves to a different file, so position is part of the match.
         self._expected: dict[str, deque[tuple[str, int, int]]] = {}
         self._continuations: deque[tuple[str, str, int, int, int]] = deque()
+        # The embedded skips, by quoted text: a citation the scanner hosted
+        # in a code span that says more is recorded below, once, from the
+        # scanner's own positions — and its text is counted here so the
+        # walk can recognise an occurrence it nevertheless meets as bare
+        # text (the parser cannot always pair the span the scanner saw:
+        # a span carried across a table-row boundary never pairs).
+        self._embedded_quoted: dict[str, int] = {}
         for citation in docsgraph.reference_spans(text):
             if citation.continuation:
                 self._continuations.append(
@@ -279,6 +286,9 @@ class InlineLinker:
                         path=citation.path,
                         reason="embedded",
                     )
+                )
+                self._embedded_quoted[citation.text] = (
+                    self._embedded_quoted.get(citation.text, 0) + 1
                 )
                 continue
             self._expected.setdefault(citation.text, deque()).append(
@@ -450,6 +460,21 @@ class InlineLinker:
         """
         queue = self._expected.get(quoted)
         if not queue:
+            if self._embedded_quoted.get(quoted, 0) > 0:
+                # The scanner hosted this citation in a code span that says
+                # more than it (the skip is already recorded, once, from
+                # the scanner's own positions) — yet the walk met the
+                # occurrence as bare text: the parser could not pair the
+                # span the scanner paired. A span carried across a block
+                # boundary (a table row) is the case the corpus carries:
+                # the scanner spans lines; the parser's inline run ends at
+                # the cell. The classification stands — the occurrence is
+                # code-hosted, not linkable — so it renders exactly as
+                # written, the outcome "embedded" promises, and the
+                # quota keeps a genuinely unreferenced occurrence a
+                # graph-gap still.
+                self._embedded_quoted[quoted] -= 1
+                return [token]
             self._skip(quoted, "", "graph-gap", line, line_end)
             return [token]
         path, first, last = queue.popleft()
@@ -610,7 +635,14 @@ class InlineLinker:
             return
         if _EXTERNAL.match(destination) or destination.startswith("#"):
             return
-        path_part, _, fragment = unquote(destination).partition("#")
+        # The fragment is split off the *raw* destination, before any
+        # percent-decoding — the markdown-link lock's own order
+        # (:func:`tests.conventions.test_markdown_links.split_destination`).
+        # Decoding first made ``%23`` (a literal ``#`` in a file name) a
+        # fragment split: ``C%23.md`` became path ``C`` + fragment ``.md``,
+        # a false ``no-such-target`` for a target that exists and that the
+        # lock resolves.
+        path_part, _, fragment = destination.partition("#")
         resolved = _resolve_target((self._root / self._document).parent, path_part, self._root)
         if resolved is None:
             if self._is_index_only(path_part, fragment):
@@ -638,7 +670,9 @@ class InlineLinker:
         if relative in self._corpus and resolved.suffix == ".md":
             href = site_href(site_path_for(relative), PurePosixPath(self._page).parent)
             if fragment:
-                href = f"{href}#{quote(fragment)}"
+                # The fragment arrives raw; decode it once, then re-encode
+                # for the href — the same single decode the lock gives it.
+                href = f"{href}#{quote(unquote(fragment))}"
         elif resolved.is_dir():
             href = f"{self._source_base}/tree/{self._source_ref}/{quote(relative)}"
         else:
@@ -650,9 +684,14 @@ class InlineLinker:
 
         Mirrors the markdown-link lock's rule exactly, from the same shared
         data: scoped to the ADR index document, bare file names only, no
-        fragment.
+        fragment. The path part arrives raw (fragment stripped, still
+        percent-encoded) and is decoded here — once, like the lock's
+        ``_is_allowlisted`` does; comparing an already-decoded path against
+        the shared allowlist under a different string than the lock's
+        broke the "same rule on both sides" contract.
 
-        :param path_part: the destination's path part, fragment stripped.
+        :param path_part: the destination's raw path part, fragment
+            stripped, still percent-encoded.
         :param fragment: the destination's fragment, when present.
         :return: ``True`` when the missing target is sanctioned.
         """
@@ -672,24 +711,28 @@ def _resolve_target(doc_dir: Path, path_part: str, root: Path) -> Path | None:
     ``root / "/x"`` join would silently name instead (pathlib discards
     everything before an absolute right operand). A relative path keeps
     the documented order: the linking document's directory first, then
-    the repository root. Every candidate is ``resolve()``d before the
+    the repository root. The path part arrives raw — fragment stripped,
+    still percent-encoded — and is decoded here, once, exactly the lock's
+    ``resolve`` (a ``%23`` is a literal ``#`` in a file name, never a
+    fragment split). Every candidate is ``resolve()``d before the
     existence check, so ``..``-climbing and symlinked-out destinations
     land on their real location — the one the ``out-of-tree`` guard in
     :meth:`InlineLinker._retarget` sees — and the first existing
     candidate wins.
 
     :param doc_dir: the directory of the linking document.
-    :param path_part: the destination's path part, fragment stripped and
-        percent-decoded.
+    :param path_part: the destination's raw path part, fragment stripped,
+        still percent-encoded.
     :param root: the repository root.
     :return: the file or directory the destination names, or ``None``.
     """
     if not path_part:
         return None
-    if path_part.startswith("/"):
-        candidates = [root / path_part[1:]]
+    decoded = unquote(path_part)
+    if decoded.startswith("/"):
+        candidates = [root / decoded[1:]]
     else:
-        candidates = [doc_dir / path_part, root / path_part]
+        candidates = [doc_dir / decoded, root / decoded]
     for candidate in candidates:
         resolved = candidate.resolve()
         if resolved.exists():
