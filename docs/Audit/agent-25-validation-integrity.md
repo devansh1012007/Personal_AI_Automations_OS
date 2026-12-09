@@ -516,7 +516,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: correctness
 - Component: validation/patch
-- Location: src/paa/validation/patch.py:659-666 (`_locate`: `if not needle: return
+- Location: src/paa/validation/patch.py:692-699 (`_locate`: `if not needle: return
   max(0, min(expected, len(haystack)))` — declared position clamped, nothing matched)
 - Root cause: an insertion hunk that carries zero context/removed lines has nothing to
   verify, so any position (clamped) accepts it.

@@ -73,7 +73,7 @@ Docs read: `docs/MCP_AND_PLUGINS.md` (structure + sections on policy/secrets/iso
 - Confidence: confirmed
 - Category: security / docs
 - Component: skills (usa, contracts) + config
-- Location: src/paa/config.py:372-374; src/paa/skills/contracts.py:454-456; src/paa/skills/usa.py:168-259 (no risk_profile read); only consumer of the setting is src/paa/agents/policy.py:397 (plan steps, not skills)
+- Location: src/paa/config.py:372-374; src/paa/skills/contracts.py:578-580; src/paa/skills/usa.py:168-259 (no risk_profile read); only consumer of the setting is src/paa/agents/policy.py:397 (plan steps, not skills)
 - Root cause: `PolicySettings.always_gate_risk_profile` is documented as "Skills at or above this risk profile always demand a human gate, regardless of mode", and `SkillContract.risk_profile`'s docstring says it is "Compared against :attr:`~paa.config.PolicySettings.always_gate_risk_profile`". No code path performs that comparison. `UnifiedSkillAdapter.dispatch` reads only `mode.granted` (usa.py:179); the MCP server's ceiling is non-trivial only under LOCKDOWN (src/paa/mcp/server.py:802-812); the McpServerAdapter gate is subset-of-grants only (src/paa/skills/adapters/mcp.py:587-599, 818).
 - Trigger: install/run any skill whose contract declares `risk_profile: 1.0` (self-declared, or the hardcoded 0.5 for every MCP tool, src/paa/skills/adapters/mcp.py:717) under the default ASK mode.
 - Expected: a dispatch at or above the gate threshold stops for a human, per config.py:372-374 and the contract docstring.

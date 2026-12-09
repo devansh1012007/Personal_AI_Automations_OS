@@ -27,12 +27,9 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+from paa.sandbox.base import Sandbox
 from paa.thread.errors import ThreadError
-
-if TYPE_CHECKING:
-    from paa.sandbox.base import Sandbox
 
 __all__ = [
     "BindingContext",

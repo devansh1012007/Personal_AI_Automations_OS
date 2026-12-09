@@ -30,7 +30,7 @@ Frozen pydantic v2 (corrected from RFC's v1 `regex=`/`@validator`, `skills/contr
 `version` (semver), `description`, `input_schema`/`output_schema`,
 `risk_profile` [0,1], `required_permissions`, `reliability_weight`, `invocation`,
 `source_uri`, `source_checksum`, `signature`. `key = f"{name}@{version}"`
-(`skills/contracts.py:510`). `parse()` wraps Pydantic errors into `SkillContractError` without
+(`skills/contracts.py:634`). `parse()` wraps Pydantic errors into `SkillContractError` without
 echoing input data (`skills/contracts.py:565`).
 
 ### `skills/registry.py` — SkillRegistry
