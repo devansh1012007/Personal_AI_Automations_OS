@@ -13,9 +13,11 @@ from __future__ import annotations
 import hashlib
 import types
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import structlog.testing
 
 from paa.core.types import EventType, new_correlation_id, new_session_id
 from paa.ledger.events import LedgerEvent, is_blobbed_payload, maybe_blob_payload
@@ -1076,3 +1078,229 @@ class TestTheProductionSnapshotterReconcilesDrift:
         second = await eng.boot_sweep()
         assert second.recoveries[0].outcome is RecoveryOutcome.RESUMED
         assert second.recoveries[0].drifted_paths == []
+
+
+# -- WS-M12 (P2 wave) -------------------------------------------------------
+
+
+async def _mid_execution_lineage(
+    ledger: LedgerStore, workspace: Path | None = None, *, steps: int = 4
+) -> uuid.UUID:
+    """A lineage whose steps 0 and 1 completed and whose step 2 is in flight.
+
+    ``steps`` plan steps, so the crash story is the finding's own: steps 0-1
+    are done and their effects are in the checkpointed tree; step 2 started
+    and the process died.
+    """
+    cid = new_correlation_id()
+    payload: dict[str, object] = {"request": {"goal": "refactor"}}
+    if workspace is not None:
+        payload["workspace_path"] = str(workspace)
+    for etype, pl in [
+        (EventType.TASK_REQUESTED, payload),
+        (EventType.PLAN_COMPILED, {"execution_steps": [{"id": i} for i in range(steps)]}),
+        (EventType.POLICY_CLEARED, {"decision": "STATUS_APPROVED"}),
+    ]:
+        await ledger.append(LedgerEvent.create(cid, etype, payload=pl))
+    for step in (0, 1):
+        await ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.EXECUTION_STARTED,
+                payload={"step_index": step},
+                discriminator=f"step:{step}",
+            )
+        )
+        await ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.EXECUTION_COMPLETED,
+                payload={"step_index": step},
+                discriminator=f"step:{step}",
+            )
+        )
+    await ledger.append(
+        LedgerEvent.create(
+            cid,
+            EventType.EXECUTION_STARTED,
+            payload={"step_index": 2},
+            discriminator="step:2",
+        )
+    )
+    return cid
+
+
+class TestTheRollbackRestorePointTracksTheRestoredMark:
+    """The rollback event's step boundary must describe the restored tree.
+
+    Under the documented checkpoint cadence the latest mark is taken before
+    the in-flight step mutates the tree, so it already contains every
+    completed step's effect. ``min(completed_steps)`` was 0 in every normal
+    run (steps are 0-indexed), which told the replay fold that *no* step was
+    done — a crash mid-step-2 of a plan whose steps 0-1 completed restored
+    the workspace WITH steps 0-1's effects while resuming at step 0,
+    re-executing non-idempotent effects that are already on disk.
+    """
+
+    async def test_the_restore_point_is_the_in_flight_step(
+        self,
+        ledger: LedgerStore,
+        db: Database,
+        workspace: Path,
+        snapshotter: FakeSnapshotter,
+    ) -> None:
+        cid = await _mid_execution_lineage(ledger, workspace)
+        snapshotter.remember_tree(workspace)
+        eng = engine(ledger, db, snapshotter, max_attempts=10)
+        await eng.checkpoint(cid, 3, workspace)  # the pre-execution baseline
+        (workspace / "README.md").write_bytes(b"corrupted by the crashed step")
+
+        await eng.boot_sweep()
+
+        rollback = next(
+            e
+            for e in await ledger.read_correlation(cid)
+            if e.event_type is EventType.STATE_ROLLBACK_TRIGGERED
+        )
+        assert rollback.payload["restored_step_index"] == 2
+
+    async def test_replay_of_the_rolled_back_lineage_keeps_the_completed_steps(
+        self,
+        ledger: LedgerStore,
+        db: Database,
+        workspace: Path,
+        snapshotter: FakeSnapshotter,
+    ) -> None:
+        """The fold consumes the boundary: steps below it stay done.
+
+        Replaying the full lineage after the sweep must land where the
+        restored tree is — steps 0-1 done, resuming at step 2 — and not
+        re-execute them.
+        """
+        cid = await _mid_execution_lineage(ledger, workspace)
+        snapshotter.remember_tree(workspace)
+        eng = engine(ledger, db, snapshotter, max_attempts=10)
+        await eng.checkpoint(cid, 3, workspace)
+        (workspace / "README.md").write_bytes(b"corrupted by the crashed step")
+
+        await eng.boot_sweep()
+
+        projection = await project(ledger, cid)
+        assert projection.completed_steps == [0, 1]
+        assert projection.current_step_index == 2
+
+    async def test_a_mark_that_disagrees_with_the_projection_is_named(
+        self,
+        ledger: LedgerStore,
+        db: Database,
+        workspace: Path,
+        snapshotter: FakeSnapshotter,
+    ) -> None:
+        """A projection carrying a stale checkpoint hash says so in the log.
+
+        The event records the mark's hash — the mark is what was actually
+        restored — but a disagreement between the two sources of "what was
+        checkpointed" is exactly the kind of thing that must be visible
+        rather than recorded as if it were agreement.
+        """
+        cid = await _mid_execution_lineage(ledger, workspace)
+        await ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.EXECUTION_STARTED,
+                payload={"step_index": 2, "checkpoint_manifest_hash": "f" * 64},
+            )
+        )
+        snapshotter.remember_tree(workspace)
+        eng = engine(ledger, db, snapshotter, max_attempts=10)
+        await eng.checkpoint(cid, 3, workspace)
+        (workspace / "README.md").write_bytes(b"corrupted")
+
+        with structlog.testing.capture_logs() as logs:
+            await eng.boot_sweep()
+
+        disagreements = [
+            e
+            for e in logs
+            if e["event"] == "recovery.rollback_mark_disagrees_with_projection"
+        ]
+        assert len(disagreements) == 1
+        assert disagreements[0]["projection_hash"].startswith("ffffffff")
+
+
+class TestTheSweepSurvivesAHeadFromANewerBinary:
+    """One unreadable head row must not abort the boot sweep.
+
+    The head projection's event-type vocabulary is additive; a database
+    written by a newer binary can carry a value this build has no
+    :class:`EventType` for. The strict parse used to raise out of
+    ``open_correlations`` — outside the per-lineage guard — so the whole
+    sweep died and recovered nothing. Tolerated now: the unknown head is one
+    degraded value, and every healthy lineage is still rescued.
+    """
+
+    async def test_an_unknown_head_event_type_does_not_abort_the_sweep(
+        self, ledger: LedgerStore, db: Database, requeuer: RecordingRequeuer
+    ) -> None:
+        healthy, poisoned = new_correlation_id(), new_correlation_id()
+        for cid in (healthy, poisoned):
+            await ledger.append(
+                LedgerEvent.create(
+                    cid, EventType.EXECUTION_STARTED, payload={"step_index": 0}
+                )
+            )
+        await db.execute(
+            "UPDATE system_state_correlation_head SET latest_event_type = ? "
+            "WHERE correlation_id = ?",
+            ("EVENT_FROM_A_NEWER_BUILD", str(poisoned)),
+        )
+
+        report = await engine(ledger, db, requeuer=requeuer).boot_sweep()
+
+        assert report.scanned == 2
+        assert report.count(RecoveryOutcome.RESUMED) == 2
+        assert {r.correlation_id for r in report.recoveries} == {healthy, poisoned}
+
+
+class TestTheSweepSpendsItsBudgetOnTheFreshestLineages:
+    """When open heads exceed the sweep's budget, the cut keeps the freshest.
+
+    An oldest-first cut evicted exactly the lineages a crash just interrupted
+    (RFC §17.4 is about rescuing *those*) while the budget replayed ancient
+    audit lineages from genesis. The sweep reads newest-first, so the budget
+    is spent where the rescue is.
+    """
+
+    async def test_the_cut_keeps_the_recently_interrupted_lineages(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        ancient = new_correlation_id()
+        recent_a, recent_b = new_correlation_id(), new_correlation_id()
+        await ledger.append(
+            LedgerEvent.create(
+                ancient,
+                EventType.EXECUTION_STARTED,
+                payload={"step_index": 0},
+                recorded_at=datetime(2020, 1, 1, tzinfo=UTC),
+            )
+        )
+        recent_times = (
+            (recent_a, datetime(2026, 1, 1, tzinfo=UTC)),
+            (recent_b, datetime(2026, 1, 2, tzinfo=UTC)),
+        )
+        for cid, when in recent_times:
+            await ledger.append(
+                LedgerEvent.create(
+                    cid,
+                    EventType.EXECUTION_STARTED,
+                    payload={"step_index": 0},
+                    recorded_at=when,
+                )
+            )
+
+        report = await engine(ledger, db).boot_sweep(limit=2)
+
+        assert report.scanned == 2
+        recovered = {r.correlation_id for r in report.recoveries}
+        assert recovered == {recent_a, recent_b}
+        assert ancient not in recovered

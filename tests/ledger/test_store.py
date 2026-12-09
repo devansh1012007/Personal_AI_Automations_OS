@@ -22,14 +22,22 @@ from __future__ import annotations
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
+from typing import Any
 
 import pytest
+import structlog.testing
 from pydantic import BaseModel
 
 from paa.core.errors import LedgerError
 from paa.core.types import ComplexityModality, EventType, new_correlation_id, new_session_id
-from paa.ledger.events import GENESIS_HASH, LedgerEvent, compute_idempotency_key
+from paa.ledger.events import (
+    GENESIS_HASH,
+    LedgerEvent,
+    canonical_json,
+    compute_event_digest,
+    compute_idempotency_key,
+)
 from paa.ledger.store import LedgerStore
 from paa.storage.relational.connection import Result
 from paa.storage.relational.database import Database
@@ -853,3 +861,241 @@ class TestTheVersionCollision:
         assert landed.state_version == 1
         assert await store.count() == 1
         assert await store.read_correlation(cid) == []
+
+
+# -- WS-M12 (P2 wave) -------------------------------------------------------
+
+
+class TestCanonicalJsonIsHostIndependent:
+    """The digest's serialisation must not depend on the host's clock rules.
+
+    ``_json_fallback`` and ``compute_event_digest`` used ``astimezone(UTC)``
+    on whatever datetime they were handed — and for a *naive* datetime that
+    reads it as the host's local time, so the same logical payload hashed to
+    different bytes under different TZ/DST rules. A database copied between
+    environments (or a verifier in another timezone) would then report false
+    tampering for identical history. The module already rejects a naive
+    ``recorded_at`` on the model; the guards here extend the same refusal to
+    payload values and to direct calls of the exported digest function.
+    """
+
+    def test_a_naive_datetime_in_a_payload_is_refused_loudly(self) -> None:
+        with pytest.raises(TypeError, match="naive datetime"):
+            canonical_json({"at": datetime(2026, 1, 1, 12, 0, 0)})
+
+    async def test_a_naive_datetime_in_a_payload_never_reaches_a_row(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The append path fails closed too: sealing canonicalises the payload,
+        and the canonicaliser refuses the ambiguous value."""
+        with pytest.raises(TypeError, match="naive datetime"):
+            await _append(
+                ledger,
+                new_correlation_id(),
+                EventType.TASK_REQUESTED,
+                payload={"finished_at": datetime(2026, 1, 1, 12, 0, 0)},
+            )
+        assert await ledger.count() == 0
+
+    def test_a_naive_recorded_at_is_refused_by_the_digest(self) -> None:
+        kwargs = {
+            "prev_hash": GENESIS_HASH,
+            "correlation_id": new_correlation_id(),
+            "event_type": EventType.TASK_REQUESTED,
+            "state_version": 1,
+            "payload": {},
+        }
+        with pytest.raises(TypeError, match="timezone-aware"):
+            compute_event_digest(recorded_at=datetime(2026, 1, 1, 12, 0, 0), **kwargs)
+
+    def test_an_aware_datetime_hashes_the_same_in_any_zone(self) -> None:
+        """An aware timestamp is converted on its own merits: the same instant
+        expressed in +08:00 must produce the digest of its UTC form, never
+        anything host-dependent."""
+        kwargs = {
+            "prev_hash": GENESIS_HASH,
+            "correlation_id": new_correlation_id(),
+            "event_type": EventType.TASK_REQUESTED,
+            "state_version": 1,
+            "payload": {"finished_at": datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)},
+        }
+        utc_digest = compute_event_digest(
+            recorded_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), **kwargs
+        )
+        offset_digest = compute_event_digest(
+            recorded_at=datetime(2026, 1, 2, 11, 4, 5, tzinfo=timezone(timedelta(hours=8))),
+            **kwargs,
+        )
+        assert utc_digest == offset_digest
+        # And the canonical form itself is the UTC ISO text with the ``T``.
+        shanghai = datetime(2026, 1, 2, 11, 4, 5, tzinfo=timezone(timedelta(hours=8)))
+        assert canonical_json({"at": shanghai}) == '{"at":"2026-01-02T03:04:05+00:00"}'
+
+
+class TestTheHeadProjectionSurvivesAnUnknownEventVocabulary:
+    """One head row this build cannot interpret must not abort the sweep.
+
+    The vocabulary is additive: a database written by a newer binary can
+    carry a head whose ``latest_event_type`` has no member here, and a strict
+    ``EventType(...)`` parse raised out of ``open_correlations`` — outside the
+    sweep's per-lineage guard — so every healthy lineage lost its recovery
+    along with the unreadable one. The head now tolerates the unknown value
+    the way the replay fold tolerates an unknown event: recorded, never
+    raised.
+    """
+
+    async def _corrupt_head(self, db: Database, cid: uuid.UUID) -> None:
+        await db.execute(
+            "UPDATE system_state_correlation_head SET latest_event_type = ? "
+            "WHERE correlation_id = ?",
+            ("EVENT_FROM_A_NEWER_BUILD", str(cid)),
+        )
+
+    async def test_an_unknown_head_event_type_is_tolerated(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        cid = new_correlation_id()
+        await _append(ledger, cid, EventType.EXECUTION_STARTED)
+        await self._corrupt_head(db, cid)
+
+        heads = await ledger.open_correlations()
+        assert [h.correlation_id for h in heads] == [cid]
+        assert heads[0].latest_event_type.value == "EVENT_FROM_A_NEWER_BUILD"
+        assert heads[0].latest_event_type != EventType.EXECUTION_STARTED
+        assert repr(heads[0])  # must not raise
+
+        single = await ledger.head(cid)
+        assert single is not None
+        assert single.latest_event_type.value == "EVENT_FROM_A_NEWER_BUILD"
+
+    async def test_a_corrupt_head_value_is_tolerated_too(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        cid = new_correlation_id()
+        await _append(ledger, cid, EventType.EXECUTION_STARTED)
+        await db.execute(
+            "UPDATE system_state_correlation_head SET latest_event_type = '' "
+            "WHERE correlation_id = ?",
+            (str(cid),),
+        )
+
+        heads = await ledger.open_correlations()
+        assert heads[0].latest_event_type.value == ""
+
+
+class TestTheOpenHeadWindow:
+    """The window over open heads must not silently evict the freshest.
+
+    None of the audit vocabularies is terminal, so the set of forever-open
+    lineages grows with ordinary use; once it exceeds the limit, an
+    oldest-first cut evicts exactly the most recently touched lineages — the
+    ones a crash just interrupted and the sweep exists to rescue — while the
+    budget replays the ancient ones. The sweep asks for newest-first; the
+    default order stays oldest-first, which the bounded-window consumers
+    rely on; and a cut that engaged is logged either way.
+    """
+
+    async def _lineage_at(self, ledger: LedgerStore, when: datetime) -> uuid.UUID:
+        cid = new_correlation_id()
+        await _append(
+            ledger,
+            cid,
+            EventType.EXECUTION_STARTED,
+            recorded_at=when,
+        )
+        return cid
+
+    async def test_the_default_window_is_still_oldest_first(
+        self, ledger: LedgerStore
+    ) -> None:
+        old = await self._lineage_at(ledger, datetime(2020, 1, 1, tzinfo=UTC))
+        await self._lineage_at(ledger, datetime(2026, 1, 1, tzinfo=UTC))  # the freshest
+
+        heads = await ledger.open_correlations(limit=1)
+        assert [h.correlation_id for h in heads] == [old]
+
+    async def test_newest_first_spends_the_window_on_the_freshest(
+        self, ledger: LedgerStore
+    ) -> None:
+        await self._lineage_at(ledger, datetime(2020, 1, 1, tzinfo=UTC))  # the ancient
+        mid = await self._lineage_at(ledger, datetime(2022, 1, 1, tzinfo=UTC))
+        fresh = await self._lineage_at(ledger, datetime(2026, 1, 1, tzinfo=UTC))
+
+        heads = await ledger.open_correlations(limit=2, newest_first=True)
+        assert [h.correlation_id for h in heads] == [fresh, mid]
+
+    async def test_an_engaged_cut_is_logged_not_silent(self, ledger: LedgerStore) -> None:
+        await self._lineage_at(ledger, datetime(2020, 1, 1, tzinfo=UTC))
+        await self._lineage_at(ledger, datetime(2022, 1, 1, tzinfo=UTC))
+        await self._lineage_at(ledger, datetime(2026, 1, 1, tzinfo=UTC))
+
+        with structlog.testing.capture_logs() as logs:
+            await ledger.open_correlations(limit=2)
+        assert [
+            e for e in logs if e["event"] == "ledger.open_correlations_cut"
+        ] == [
+            {
+                "event": "ledger.open_correlations_cut",
+                "log_level": "warning",
+                "open_heads": 3,
+                "limit": 2,
+                "newest_first": False,
+            }
+        ]
+
+        # A window that holds every open head is not a cut, and says nothing.
+        with structlog.testing.capture_logs() as logs:
+            await ledger.open_correlations(limit=3)
+        assert [e for e in logs if "marketplace" in e["event"] or "cut" in e["event"]] == []
+
+
+class _UuidReturningDatabase:
+    """A read shim that hands back ``correlation_id`` the way PostgreSQL does.
+
+    The server schema declares the column native ``UUID``, so psycopg returns
+    ``uuid.UUID`` where SQLite returns ``str`` — the exact asymmetry the
+    report-key contract has to survive.
+    """
+
+    def __init__(self, inner: Database) -> None:
+        self._inner = inner
+
+    async def fetch_all(self, sql: str, params: Any = ()) -> list[dict[str, Any]]:
+        rows = await self._inner.fetch_all(sql, params)
+        out = []
+        for row in rows:
+            item = dict(row)
+            raw = item.get("correlation_id")
+            if isinstance(raw, str):
+                item["correlation_id"] = uuid.UUID(raw)
+            out.append(item)
+        return out
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class TestVerifyAllKeysTheReportWithText:
+    """``verify_all_chains`` returns ``dict[str, list[str]]`` — on *both*
+    substrates. A UUID key would break the boot sweep's ``k[:8]`` detail
+    slice with ``TypeError`` outside its per-lineage guard, aborting the
+    sweep exactly while it reports the problems this method found.
+    """
+
+    async def test_uuid_backed_ids_still_yield_str_keys(self, ledger: LedgerStore, db) -> None:
+        good, bad = new_correlation_id(), new_correlation_id()
+        await _append(ledger, good, EventType.TASK_REQUESTED)
+        await _append(ledger, bad, EventType.TASK_REQUESTED)
+        await db.execute(
+            "UPDATE system_state_ledger SET payload='{\"x\":1}' WHERE correlation_id = ?",
+            (str(bad),),
+        )
+
+        report = await LedgerStore(_UuidReturningDatabase(db)).verify_all_chains()
+
+        assert set(report) == {str(bad)}
+        assert all(isinstance(k, str) for k in report)
+        # The declared consumer's shape, verbatim from boot_sweep: the slice
+        # is the load-bearing part.
+        detail = {k[:8]: v[:2] for k, v in list(report.items())[:5]}
+        assert set(detail) == {str(bad)[:8]}

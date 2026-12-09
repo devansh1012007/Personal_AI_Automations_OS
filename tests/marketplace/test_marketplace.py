@@ -751,3 +751,278 @@ class TestSmokeGateStaging:
         assert not report.installed
         assert report.refused_at is InstallGate.SMOKE_TEST
         assert not escaped.exists(), "a refused package must leave zero filesystem trace"
+
+
+# -- WS-M12 (P2 wave) -------------------------------------------------------
+
+
+class TestSameVersionReinstall:
+    """A same-version reinstall rewrites the row that attests the bytes.
+
+    A trusted publisher republishing ``(name, 1.0.0)`` with different code
+    passes all five gates against the *new* manifest, and the staged files
+    are overwritten with the new content — so a row that kept the incumbent's
+    ``manifest``, ``content_hash``, ``signature`` or ``trust_score`` would
+    attest bytes that are no longer on disk or signed, exactly the audit
+    corruption the five-gate design promises not to leave behind.
+    """
+
+    async def _installed_row(self, db: Database, files: dict[str, bytes]) -> Any:
+        installer = _installer(db)
+        report = await installer.install(_package(files=files), mode=PermissionMode.AUTO)
+        assert report.installed, report.reason
+        row = await db.fetch_one("SELECT * FROM marketplace_packages")
+        assert row is not None
+        return row
+
+    async def test_a_reinstall_updates_the_whole_attestation(self, db: Database) -> None:
+        first = await self._installed_row(
+            db, {"skill.py": b"def run(q):\n    return 'v1'\n", "main.py": _ENTRYPOINT}
+        )
+        second_files = {
+            "skill.py": b"def run(q):\n    return 'v2'\n",
+            "main.py": _ENTRYPOINT,
+        }
+        second = _package(files=second_files)
+        second_row = await self._installed_row(db, second_files)
+
+        # Still one row — the conflict key did its job.
+        count = await db.fetch_value("SELECT COUNT(*) FROM marketplace_packages")
+        assert count == 1
+
+        # The row now attests the *new* bytes, not the incumbent's.
+        assert second_row["content_hash"] == second.manifest.content_hash
+        assert second_row["content_hash"] != first["content_hash"]
+        assert json.loads(second_row["manifest"])["content_hash"] == second.manifest.content_hash
+
+        # And trust_score agrees with signature_state — the old row could
+        # carry 'unverified' with trust_score 1.0 (or the reverse).
+        assert second_row["trust_score"] == (
+            1.0 if second_row["signature_state"] == "valid" else 0.0
+        )
+
+    async def test_a_reinstall_of_identical_bytes_keeps_a_consistent_row(
+        self, db: Database
+    ) -> None:
+        files = {"skill.py": b"def run(q):\n    return q\n", "main.py": _ENTRYPOINT}
+        first = await self._installed_row(db, files)
+        second = await self._installed_row(db, files)
+
+        assert second["content_hash"] == first["content_hash"]
+        assert second["trust_score"] == first["trust_score"]
+
+
+class TestNestedManifestIsPayload:
+    """``from_directory`` excludes the *root* manifest, not every file named
+    ``manifest.json``.
+
+    A browser-extension or node package bundled inside the skill legitimately
+    carries a nested ``manifest.json``; the old basename comparison dropped
+    it silently — out of ``files``, out of the content hash and out of the
+    built archive — so the ``.paapkg`` was missing files the source directory
+    has, with no warning.
+    """
+
+    def test_a_nested_manifest_travels_with_the_package(self, tmp_path: Path) -> None:
+        root = tmp_path / "skill"
+        (root / "extension").mkdir(parents=True)
+        (root / "main.py").write_bytes(_ENTRYPOINT)
+        (root / "extension" / "manifest.json").write_bytes(b'{"name": "nested-ext"}')
+
+        pkg = SkillPackage.from_directory(root, manifest=_manifest())
+
+        assert "extension/manifest.json" in pkg.files
+        assert "manifest.json" not in pkg.files
+        # The nested bytes are committed to the content hash: tampering with
+        # them is detectable, which they would not be if they were dropped.
+        assert pkg.verify_content_hash()
+
+        loaded = SkillPackage.from_bytes(pkg.to_bytes())
+        assert loaded.files == pkg.files
+        assert loaded.manifest.content_hash == pkg.manifest.content_hash
+
+    def test_the_root_manifest_is_still_not_payload(self, tmp_path: Path) -> None:
+        root = tmp_path / "skill"
+        root.mkdir()
+        (root / "main.py").write_bytes(_ENTRYPOINT)
+        (root / "manifest.json").write_bytes(b'{"should": "be excluded"}')
+
+        pkg = SkillPackage.from_directory(root, manifest=_manifest())
+
+        assert pkg.files == {"main.py": _ENTRYPOINT}
+
+
+class TestTheLoaderRefusesEscapeShapedMembers:
+    """The zip-slip guard is a *string* rule set that means the same thing on
+    every host.
+
+    A member the loader accepts is written to disk verbatim by every staging
+    consumer — the smoke gate and the chat surface's ``_stage`` — so a name
+    that is absolute, drive-shaped or backslash-separated on *any* platform
+    the tree runs on is refused at the door, before any ``Path`` join can
+    resolve it to somewhere outside the unpacking root.
+    """
+
+    def _archive_with_member(self, member: str) -> bytes:
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("manifest.json", _manifest().to_json())
+            zf.writestr(member, b"evil")
+        return buf.getvalue()
+
+    @pytest.mark.parametrize(
+        ("member", "why"),
+        [
+            ("C:/evil.py", "drive"),
+            ("sub/C:/evil/main.py", "drive"),
+            ("sub/C:evil.py", "drive"),
+            ("a:b/x.py", "drive"),
+            ("C:\\evil.py", "backslash"),
+            ("..\\evil.py", "backslash"),
+            ("dir\\main.py", "backslash"),
+            ("\\\\srv\\share\\main.py", "backslash"),
+            ("//evil/share/main.py", "absolute"),
+            ("/abs/main.py", "absolute"),
+            ("../escaped/main.py", "climbs"),
+            ("a/../../evil.py", "climbs"),
+        ],
+    )
+    def test_an_escape_shaped_member_is_refused(self, member: str, why: str) -> None:
+        with pytest.raises(PackageError, match="unsafe path") as excinfo:
+            SkillPackage.from_bytes(self._archive_with_member(member))
+        assert why in str(excinfo.value)
+
+    @pytest.mark.parametrize(
+        "member",
+        [
+            "main.py",
+            "sub/dir/main.py",
+            "a/./b.py",
+            "..x/main.py",
+            "C",
+            "a..b/c...d/main.py",
+        ],
+    )
+    def test_a_safe_member_is_not_over_rejected(self, member: str) -> None:
+        pkg_bytes = self._archive_with_member(member)
+        loaded = SkillPackage.from_bytes(pkg_bytes)
+        assert member in loaded.files
+
+
+class TestTheIndexSurvivesUnreadableFiles:
+    """An index that cannot be *read* is as unusable as one that cannot
+    parse, and both must degrade to an empty registry rather than fail a
+    search in the middle of a lookup.
+
+    ``read_text(encoding="utf-8")`` raised ``UnicodeDecodeError`` for a
+    hand-edited/latin-1 index and ``OSError`` for an unreadable one before
+    ``json.loads`` ever ran — both escaped the only handler the method had.
+    """
+
+    async def test_a_non_utf8_index_degrades_to_an_empty_registry(
+        self, tmp_path: Path
+    ) -> None:
+        reg = LocalDirectoryRegistry(tmp_path)
+        (tmp_path / "index.json").write_bytes(b'\xff\xfe[{"package_name": "x"}]')
+
+        with structlog.testing.capture_logs() as logs:
+            assert await reg.search("x") == []
+
+        corrupt = [e for e in logs if e["event"] == "marketplace.index_corrupt"]
+        assert len(corrupt) == 1
+        assert corrupt[0]["reason"] == "not-utf-8"
+
+    async def test_an_unreadable_index_degrades_to_an_empty_registry(
+        self, tmp_path: Path
+    ) -> None:
+        """A directory where the index should be is the robust way to be
+        unreadable (a chmod race works too, but root ignores chmod)."""
+        reg = LocalDirectoryRegistry(tmp_path)
+        (tmp_path / "index.json").mkdir()
+
+        with structlog.testing.capture_logs() as logs:
+            assert await reg.search("x") == []
+
+        unreadable = [e for e in logs if e["event"] == "marketplace.index_unreadable"]
+        assert len(unreadable) == 1
+        assert unreadable[0]["reason"] == "IsADirectoryError"
+
+
+class TestManifestIdentityShapes:
+    """``package_name`` and ``version`` become filename material, so they are
+    validated against a closed shape where the manifest is built.
+
+    A manifest named ``../evil`` used to pass the constructor — which checked
+    types and the kind, never the identity's shape — and the pipeline publish
+    flow would write ``<parent-of-hub>/evil-<version>.paapkg``: a write
+    primitive outside the registry directory with attacker-chosen bytes.
+    """
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "../evil",
+            "a/b",
+            "a\\b",
+            "C:evil",
+            "",
+            ".",
+            "..",
+            "a" * 65,
+        ],
+    )
+    def test_a_traversal_shaped_package_name_is_refused(self, bad: str) -> None:
+        with pytest.raises(PackageError, match="safe package identity"):
+            _manifest(package_name=bad)
+
+    @pytest.mark.parametrize(
+        "bad",
+        ["../1.0", "1/2", "1\\2", "C:1.0", "", "1" * 65],
+    )
+    def test_a_traversal_shaped_version_is_refused(self, bad: str) -> None:
+        with pytest.raises(PackageError, match="safe package identity"):
+            _manifest(version=bad)
+
+    @pytest.mark.parametrize(
+        ("name", "version"),
+        [
+            ("google_search", "1.0.0"),
+            ("demo.echo", "1.2.3"),
+            ("Demo-2", "0.1.0"),
+            ("demo-extra", "1.0"),
+            ("demo", "1.2.3-beta.1"),
+            ("demo", "1.2.3+build.1"),
+        ],
+    )
+    def test_ordinary_identities_are_not_over_rejected(self, name: str, version: str) -> None:
+        manifest = _manifest(package_name=name, version=version)
+        assert manifest.package_name == name
+        assert manifest.version == version
+
+    async def test_publish_refuses_an_identity_that_names_a_file_outside_the_hub(
+        self, tmp_path: Path
+    ) -> None:
+        """The write is pinned to the hub, the same way a fetch read is.
+
+        The constructor's closed shape is the first half of the guard; this
+        is the second — an identity that reaches ``publish`` by any other
+        road (an older build, a hand-mutated manifest) cannot walk the write
+        outside the registry directory.
+        """
+        pkg = _package()
+        pkg.manifest.package_name = "../evil"  # bypass the constructor's shape
+        reg = LocalDirectoryRegistry(tmp_path)
+
+        with pytest.raises(PackageError, match="outside the registry"):
+            await reg.publish(pkg)
+
+        assert not (tmp_path.parent / "evil-1.0.0.paapkg").exists()
+        assert not list(tmp_path.glob("*.paapkg"))
+
+    async def test_a_publish_inside_the_hub_is_untouched(self, tmp_path: Path) -> None:
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="1.0.0"))
+        assert (tmp_path / "demo-1.0.0.paapkg").is_file()

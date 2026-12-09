@@ -19,11 +19,12 @@ import hashlib
 import hmac
 import io
 import json
+import re
 import tokenize
 import zipfile
 import zlib
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import structlog
@@ -35,6 +36,28 @@ __all__ = ["PIPELINE_KIND", "PackageError", "PackageManifest", "SkillPackage"]
 log = structlog.get_logger(__name__)
 
 _MANIFEST_NAME = "manifest.json"
+
+#: The closed identity shapes for the manifest's ``package_name`` and
+#: ``version``. Both become filename material — ``{name}-{version}.paapkg`` in
+#: a registry hub's publish flow, directory names under ``PAA_HOME`` — so an
+#: identity shaped like a path (``../evil``, ``a/b``, ``C:evil``) would write
+#: outside the directory it was addressed to. The rule is the scaffold's
+#: closed name shape, widened just enough for the version's semver build
+#: separator (``+``) and ``~``: start with a letter or digit, then only
+#: letters, digits, ``.``, ``_``, ``-`` (and ``+``/``~`` for versions), at
+#: most 64 characters. No separator can appear, so no identity can traverse.
+_PACKAGE_NAME_SHAPE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_VERSION_SHAPE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,63}$")
+
+#: A Windows drive component in one ``/``-separated member segment. Checked
+#: per segment, not only at the name's start, because the escape it names is
+#: one level deeper than a leading drive: on a Windows host
+#: ``Path(stage) / "sub/C:/evil.py"`` *resets the join* to ``C:/evil.py`` —
+#: drive-absolute, outside the root — and ``sub/C:evil.py`` is drive-relative
+#: there. The same reasoning holds for the archive loader: the member names
+#: it accepts are written to disk verbatim by every staging consumer, so a
+#: drive component anywhere in a member name refuses the archive.
+_DRIVE_COMPONENT_RE = re.compile(r"^[A-Za-z]:")
 
 #: The ``pipeline`` package kind (SPEC 2 Wave 8, C8.6 / the pipeline spec's
 #: P5-lite): a package whose payload is a pipeline — its ADR-0052
@@ -189,6 +212,27 @@ class PackageManifest:
                 f"invalid package kind {self.kind[:_MAX_REMOTE_FRAGMENT_CHARS]!r}",
                 valid=sorted(_VALID_KINDS),
             )
+        # The identity fields become path material downstream (the registry's
+        # ``{name}-{version}.paapkg`` files, the installed tree's directory
+        # names), so a traversal-shaped identity is refused where the manifest
+        # is built — before it can reach any ``Path`` join. Closed shape, not
+        # a blacklist: there is no spelling of a path separator, a drive or an
+        # anchored path inside the charset, so nothing that passes can write
+        # outside the directory it is named under.
+        for name, shape in (
+            ("package_name", _PACKAGE_NAME_SHAPE),
+            ("version", _VERSION_SHAPE),
+        ):
+            value = getattr(self, name)
+            if not shape.match(value):
+                raise PackageError(
+                    f"package manifest field {name!r} is not a safe package "
+                    f"identity: {value[:_MAX_REMOTE_FRAGMENT_CHARS]!r} must start "
+                    "with a letter or digit and carry only letters, digits, '.' "
+                    "'_' or '-' (plus '+' or '~' in a version), at most 64 "
+                    "characters — no path separators",
+                    field=name,
+                )
 
     def signing_bytes(self) -> bytes:
         """Canonical bytes that are signed: the manifest minus its own signature.
@@ -258,6 +302,57 @@ class PackageManifest:
         return cls(**{k: v for k, v in data.items() if k in known})
 
 
+def _unsafe_archive_member(name: str) -> str | None:
+    """Why an archive member name cannot be unpacked, or ``None`` if it can.
+
+    The loader's rule table for member names, checked on the string before
+    any platform-dependent ``Path`` arithmetic. The rules, and what each
+    closes:
+
+    * an empty name is nothing the unpack loop could place;
+    * a NUL byte truncates a name at ``open`` — the host would write a
+      different file than the one this check validated;
+    * any backslash: ``\\`` is a separator on Windows, so ``dir\\main.py`` is
+      two directories there, ``dir\\..\\..\\x`` climbs without any
+      ``/``-separated ``..``, ``C:\\evil`` is drive-absolute and
+      ``\\\\srv\\share\\x`` is a UNC path to another host. One rule closes the
+      whole class — a backslash in a cross-platform package member is never
+      legitimate — and it matches the installer's own member rules;
+    * a leading ``/`` is rooted on POSIX;
+    * a ``..`` segment climbs out of the unpacking root on every platform;
+    * a Windows drive component in *any* ``/``-separated segment —
+      ``C:/evil.py`` is absolute, ``sub/C:evil.py`` is drive-relative and
+      both reset a ``Path`` join on the Windows hosts this tree runs on;
+    * anything ``PureWindowsPath`` sees as absolute or anchored — a belt for
+      the exotic forms (device paths, reserved anchors) the segment rules
+      cannot spell.
+
+    A name that is merely a *directory entry* (``sub/``) is not refused here:
+    it loads, and the staging consumers refuse it at the point it would
+    actually be written, the same division of labour as before.
+    """
+    if not name:
+        return "the member name is empty"
+    if "\x00" in name:
+        return "the member name contains a NUL byte"
+    if "\\" in name:
+        # A separator on Windows and UNC's root marker: interior climbs,
+        # ``C:\evil`` and ``\\srv\\share`` are all this one failure. Refused
+        # before the ``..``/drive checks so the rule boundary stays whole.
+        return "the member name contains a backslash separator"
+    if name.startswith("/"):
+        return "the member name is absolute"
+    segments = name.split("/")
+    if any(part == ".." for part in segments):
+        return "the member name climbs out of the unpacking root"
+    if any(_DRIVE_COMPONENT_RE.match(part) for part in segments):
+        return "the member name contains a Windows drive component"
+    pure = PureWindowsPath(name)
+    if pure.is_absolute() or pure.drive or pure.root:
+        return "the member name is anchored outside the package"
+    return None
+
+
 class SkillPackage:
     """Pack a directory into a ``.paapkg`` and unpack/inspect one."""
 
@@ -318,12 +413,23 @@ class SkillPackage:
         *,
         manifest: PackageManifest,
     ) -> SkillPackage:
-        """Build a package from a directory, computing the content hash."""
+        """Build a package from a directory, computing the content hash.
+
+        The root ``manifest.json`` is the manifest itself, so it is excluded
+        from the payload — excluded *by relative path*, not by basename: a
+        nested ``manifest.json`` (a browser extension or node package bundled
+        inside the skill) is payload, and dropping every file *named*
+        ``manifest.json`` silently built a ``.paapkg`` missing files the
+        source directory has, out of the content hash and the archive alike.
+        """
         root = Path(directory)
         files: dict[str, bytes] = {}
         for path in sorted(root.rglob("*")):
-            if path.is_file() and path.name != _MANIFEST_NAME:
-                files[path.relative_to(root).as_posix()] = path.read_bytes()
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            if rel != _MANIFEST_NAME:
+                files[rel] = path.read_bytes()
         manifest.content_hash = cls.hash_files(files)
         return cls(manifest, files)
 
@@ -388,9 +494,16 @@ class SkillPackage:
                     raise PackageError("package has no manifest.json")
                 for name in names:
                     # Zip-slip guard: a member path must not escape the root.
-                    if name.startswith("/") or ".." in Path(name).parts:
+                    # The guard is on the *string*, before any ``Path``
+                    # arithmetic, because ``Path`` is platform-dependent and
+                    # the danger is exactly the path another operating system
+                    # would see in the same name — a member the loader accepts
+                    # is written to disk verbatim by every staging consumer.
+                    # See ``_unsafe_archive_member`` for what each rule closes.
+                    if (why := _unsafe_archive_member(name)) is not None:
                         raise PackageError(
-                            f"unsafe path in package: {name[:_MAX_REMOTE_FRAGMENT_CHARS]!r}"
+                            f"unsafe path in package: {name[:_MAX_REMOTE_FRAGMENT_CHARS]!r} "
+                            f"({why})"
                         )
                 manifest = cls._read_manifest(zf)
                 files = {n: zf.read(n) for n in names if n != _MANIFEST_NAME}

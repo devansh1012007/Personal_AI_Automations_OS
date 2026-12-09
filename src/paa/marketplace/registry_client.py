@@ -111,6 +111,11 @@ _MAX_ERROR_BODY_BYTES = 4 * 1024
 #: How many characters of remote text the excerpt keeps.
 _MAX_EXCERPT_CHARS = 200
 
+#: The most characters of an identity-derived filename a refusal may quote.
+#: The name is the publisher's word, and a message is a format — the same
+#: bounding rule every other remote string here follows.
+_MAX_IDENTITY_FRAGMENT_CHARS = 64
+
 #: Every message a :class:`RegistryError` can carry, keyed by reason. The
 #: vocabulary is closed on purpose: a message is a format, and a format that
 #: is assembled from remote text is a log line the remote can write.
@@ -364,7 +369,24 @@ class LocalDirectoryRegistry(MarketplaceRegistry):
         if not path.exists():
             return []
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            # An unreadable file — a permissions mistake, a race with a
+            # directory replacement — is the same failure as a corrupt one
+            # from the search's point of view: degrade to an empty registry,
+            # never fail a lookup in the middle. The reason is logged so the
+            # operator can tell a permissions problem from bad bytes.
+            log.warning(
+                "marketplace.index_unreadable", path=str(path), reason=type(exc).__name__
+            )
+            return []
+        except UnicodeDecodeError:
+            # A hand-edited or non-UTF-8 index fails *before* ``json.loads``
+            # ever runs, so the corrupt case has to cover the decode too.
+            log.warning("marketplace.index_corrupt", path=str(path), reason="not-utf-8")
+            return []
+        try:
+            raw = json.loads(text)
         except json.JSONDecodeError:
             log.warning("marketplace.index_corrupt", path=str(path))
             return []
@@ -498,7 +520,18 @@ class LocalDirectoryRegistry(MarketplaceRegistry):
         """
         m = package.manifest
         filename = f"{m.package_name}-{m.version}.paapkg"
-        package.write(self._dir / filename)
+        target = (self._dir / filename).resolve()
+        if not self._is_inside_registry(target):
+            # Second half of the traversal guard: the manifest's constructor
+            # refuses a traversal-shaped identity, but this write is pinned
+            # to the hub the same way a fetch read is, so an identity that
+            # reaches here by any other road cannot walk the write outside
+            # the registry directory.
+            raise PackageError(
+                "package identity names a file outside the registry: "
+                f"{filename[:_MAX_IDENTITY_FRAGMENT_CHARS]!r}"
+            )
+        package.write(target)
         index = self._load_index()
         index = [
             e
