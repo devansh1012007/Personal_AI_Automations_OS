@@ -40,9 +40,11 @@ What is pinned, per the spec's own anchors (§5):
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import shutil
 import sys
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -714,3 +716,146 @@ class TestShellLanguageProof:
         assert records[1].fingerprint == fingerprint(
             "think", {"prompt": "what shall we do?", "role": "worker"}
         )
+
+
+# ---------------------------------------------------------------------------
+# The child SDK's own fold: a success reply can never kill the run task
+# ---------------------------------------------------------------------------
+
+
+class _GatedReader(io.TextIOBase):
+    """A stdin stand-in for driving :func:`paa_pipeline.serve` in-process.
+
+    Feeds ``lines``, then holds EOF until the gate releases. The serve loop
+    reads on an executor thread, so a blocking readline is safe; holding
+    EOF until the run reply landed keeps the drive deterministic — EOF
+    before the reply would cancel the run task in the loop's ``finally``
+    and race the assertion.
+    """
+
+    def __init__(self, lines: list[str], gate: threading.Event) -> None:
+        self._lines = list(lines)
+        self._gate = gate
+
+    def readable(self) -> bool:
+        return True
+
+    def readline(self) -> str:
+        if self._lines:
+            return self._lines.pop(0)
+        self._gate.wait(timeout=10)
+        return ""  # EOF, only once the run reply has been observed
+
+
+class _WatchingWriter(io.StringIO):
+    """A stdout stand-in that releases the gate when a run reply lands."""
+
+    def __init__(self, gate: threading.Event, run_id: int) -> None:
+        super().__init__()
+        self._gate = gate
+        self._run_id = run_id
+
+    def write(self, s: str) -> int:
+        try:
+            message = json.loads(s)
+        except json.JSONDecodeError:
+            pass
+        else:
+            if isinstance(message, dict) and message.get("id") == self._run_id:
+                self._gate.set()
+        return super().write(s)
+
+
+async def _drive_child(pipeline: Any) -> dict[str, Any]:
+    """Initialize + run one in-process child, and return the run reply."""
+    gate = threading.Event()
+    stdin = _GatedReader(
+        [
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 0,
+                    "method": "pipeline.initialize",
+                    "params": {"protocol": paa_pipeline.PROTOCOL_VERSION, "resume": {}},
+                }
+            )
+            + "\n",
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "pipeline.run"}) + "\n",
+        ],
+        gate,
+    )
+    stdout = _WatchingWriter(gate, 1)
+    await paa_pipeline.serve(pipeline, name="t", version="0", stdin=stdin, stdout=stdout)
+    replies = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+    run_reply = next(m for m in replies if m.get("id") == 1)
+    assert "error" not in run_reply, run_reply
+    return run_reply["result"]
+
+
+class TestTheChildSideFold:
+    """A result the wire cannot encode folds to a named failure, never a hang.
+
+    The success reply used to sit outside the crash-fold ``try``: a metric
+    ``json.dumps`` cannot encode (a ``datetime``, a ``Decimal``) — or a
+    non-string ``status`` (``{"status": ["completed"]}`` raises
+    ``TypeError: unhashable type`` against the status frozenset) — unwound
+    out of the run task after the pipeline had already succeeded, no reply
+    was ever sent for ``pipeline.run``, and the host hung until its wall
+    clock folded the run into an infra/budget failure. The module's own
+    contract is that a pipeline-authoring error folds to a ``failed`` final
+    result so the host never has to guess.
+    """
+
+    async def test_a_non_encodable_metric_folds_to_a_named_failure(self) -> None:
+        """The non-JSON metric is dropped at the fold, the run completes."""
+        import datetime
+
+        async def pipeline(ctx: paa_pipeline.PipelineCtx):
+            return {
+                "status": "completed",
+                "summary": "junk",
+                "metrics": {"at": datetime.datetime.now()},
+            }
+
+        result = await _drive_child(pipeline)
+        assert result["status"] == "completed"
+        assert result["metrics"] == {}  # the non-scalar metric was dropped
+
+    async def test_a_non_string_status_folds_to_a_named_failure(self) -> None:
+        async def pipeline(ctx: paa_pipeline.PipelineCtx):
+            return {"status": ["completed"], "summary": "junk"}
+
+        result = await _drive_child(pipeline)
+        assert result["status"] == "failed"
+        assert "status" in result["summary"]
+
+    async def test_a_valid_result_still_replies_completed(self) -> None:
+        async def pipeline(ctx: paa_pipeline.PipelineCtx):
+            return {"status": "completed", "summary": "fine", "metrics": {"n": 1}}
+
+        result = await _drive_child(pipeline)
+        assert result["status"] == "completed"
+        assert result["metrics"] == {"n": 1}
+
+    def test_the_metrics_fold_carries_json_scalars_only(self) -> None:
+        """The child's metrics type bound mirrors the host's own fold."""
+        import datetime
+        from decimal import Decimal
+
+        from paa_pipeline.client import _final_result
+
+        out = _final_result(
+            {
+                "status": "completed",
+                "summary": "s",
+                "metrics": {
+                    "n": 1,
+                    "when": datetime.datetime.now(),
+                    "cost": Decimal("1.5"),
+                    "nested": {"a": 1},
+                    "flag": True,
+                    "none": None,
+                },
+            }
+        )
+        assert out["metrics"] == {"n": 1, "flag": True, "none": None}

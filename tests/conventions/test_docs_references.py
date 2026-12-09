@@ -107,6 +107,7 @@ from paa.docsgraph import (
     build_index,
     check_reference,
     find_references,
+    reference_spans,
     resolve,
     scope_files,
 )
@@ -373,3 +374,66 @@ def test_the_lock_catches_a_broken_reference(tmp_path: Path) -> None:
     assert "is blank" in joined, joined
     # The healthy reference is not reported.
     assert sum(1 for defect in defects if "thing.py:2" in defect) == 0, joined
+
+
+class TestCrossLineCodeSpans:
+    """A shorthand in the second half of a cross-line span is extracted.
+
+    A backtick may close a span that opened on an earlier line (a code span
+    in CommonMark may cross a soft line break), and :func:`reference_spans`
+    promises the contract a reader's renderer delivers: text the renderer
+    shows as code yields its citations. The tick that closes a carried span
+    therefore registers the span's on-line tail — everything before it on
+    the line — so a bare ``:NNN`` living in that tail participates in
+    heading and continuation matching exactly like a same-line span.
+    """
+
+    def test_a_carried_span_tail_is_extracted(self) -> None:
+        text = (
+            "### `orchestrator.py` — Chief Orchestrator\n"
+            "\n"
+            "The field `required_permissions =\n"
+            ":12` and more text.\n"
+        )
+        citations = reference_spans(text)
+        continuations = [c for c in citations if c.continuation]
+        assert len(continuations) == 1, citations
+        citation = continuations[0]
+        assert citation.path == "orchestrator.py"  # the heading's file
+        assert citation.first == 12 and citation.last == 12
+        assert citation.text == ":12"
+        # The span columns cover the tail the renderer shows as code: from
+        # the line's start to the closing backtick, backticks included.
+        assert citation.code_span == (0, 4)
+        assert citation.line == 4
+
+    def test_a_same_line_span_after_a_carried_close_still_works(self) -> None:
+        """The carried tick starts nothing on its line; the next pairing is fresh."""
+        text = (
+            "### `orchestrator.py` — Chief Orchestrator\n"
+            "\n"
+            "The field `required_permissions =\n"
+            ":12` then `:13` then text.\n"
+        )
+        continuations = [c for c in reference_spans(text) if c.continuation]
+        assert [(c.first, c.code_span) for c in continuations] == [
+            (12, (0, 4)),
+            (13, (10, 15)),
+        ]
+
+    def test_a_citation_inside_the_tail_reports_the_hosting_span(self) -> None:
+        """A full citation in the carried tail is hosted by the carried span."""
+        text = (
+            "### `orchestrator.py` — Chief Orchestrator\n"
+            "\n"
+            "The field `required_permissions =\n"
+            "see runtime.py:429` and text.\n"
+        )
+        citations = reference_spans(text)
+        fulls = [c for c in citations if not c.continuation]
+        assert len(fulls) == 1, citations
+        assert fulls[0].path == "runtime.py"
+        assert fulls[0].first == 429
+        assert fulls[0].line == 4
+        # Hosted by the carried tail: columns [0, closing-backtick end).
+        assert fulls[0].code_span == (0, 19)

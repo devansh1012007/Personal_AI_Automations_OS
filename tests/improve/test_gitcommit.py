@@ -189,3 +189,59 @@ class TestTheGuardedCommit:
         with pytest.raises(PaaError, match="git add failed"):
             await guarded_git_commit(repo, ["no-such-file.md"], "improve: x")
         assert _head(repo) == before
+
+
+class TestTheStagingPathJailDirectories:
+    """Directories and ``.`` expand recursively; the jail refuses them by name.
+
+    The refusal message always claimed directories were refused, but only the
+    glob check was enforced — a bare ``docs`` or ``.`` carries no glob
+    character, passes the workspace jail (the root and its descendants are
+    allowed) and the protection scan, and git would then stage the whole
+    subtree: files the loop never approved. The resolved path is refused when
+    it is a directory, mirroring the coder stage tool's jail, and the
+    canonical relative form git will actually receive is re-scanned for
+    metacharacters.
+    """
+
+    async def test_a_directory_path_is_refused(self, repo: Path, paa_home: Path) -> None:
+        (repo / "docs").mkdir()
+        (repo / "docs" / "secret-note.md").write_text("unapproved\n", encoding="utf-8")
+        before = _head(repo)
+        with pytest.raises(PaaError, match="is a directory"):
+            await guarded_git_commit(repo, ["docs"], "improve: x")
+        assert _head(repo) == before  # nothing was staged or committed
+
+    async def test_the_repository_root_itself_is_refused(
+        self, repo: Path, paa_home: Path
+    ) -> None:
+        """``.`` resolves to the root — a directory, and the widest sweep of all."""
+        (repo / "unapproved.md").write_text("unapproved\n", encoding="utf-8")
+        before = _head(repo)
+        with pytest.raises(PaaError, match="is a directory"):
+            await guarded_git_commit(repo, ["."], "improve: x")
+        assert _head(repo) == before
+        # And the unapproved file stayed out of the history.
+        assert _git(repo, "status", "--porcelain").stdout.splitlines() == [
+            "?? unapproved.md"
+        ]
+
+    def test_the_toplevel_compare_folds_spelling_not_directories(self) -> None:
+        """``show-toplevel`` is compared as a path, not as a string.
+
+        Git prints the toplevel with forward slashes on every host (Windows
+        included) while ``Path.resolve()`` is native there, so the raw string
+        compare was never true on Windows and silently disabled the commit
+        stage. The comparison normalises both sides (slash direction, and
+        case where the host folds it); redundant separators and trailing
+        slashes still name the same directory, and a different one does not.
+        """
+        from paa.improve.gitcommit import _toplevel_matches
+
+        root = Path("/tmp/fixture-repo")
+        assert _toplevel_matches("/tmp/fixture-repo", root)
+        assert _toplevel_matches("/tmp/fixture-repo/\n", root)  # trailing slash + newline
+        assert _toplevel_matches("/tmp//fixture-repo/", root)  # redundant separators
+        assert not _toplevel_matches("", root)  # empty output is not a match
+        assert not _toplevel_matches("/tmp/other-repo", root)
+        assert not _toplevel_matches("/tmp", root)

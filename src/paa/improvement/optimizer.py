@@ -109,7 +109,11 @@ class WeightOptimizer:
 
         Converges toward each skill's real reliability without a training loop —
         every completed run nudges its weight, so the ranking self-tunes as the
-        system is used.
+        system is used. Only **completed** runs are read (``ended_at`` set, the
+        same guard ``skill_stats`` and ``prune`` apply): a run still in flight
+        has ``exit_code`` NULL, and scoring it would fold a phantom failure —
+        with the maximum latency credit — into the EWMA every pass until it
+        aged out of the window.
         """
         # The cutoff is computed here rather than in the statement. SQLite's
         # ``datetime('now', ?)`` has no portable spelling — the server
@@ -122,6 +126,7 @@ class WeightOptimizer:
             "FROM hot_serving_execution_runs "
             "WHERE skill_name IS NOT NULL "
             "  AND started_at >= ? "
+            "  AND ended_at IS NOT NULL "
             "ORDER BY started_at ASC",
             (to_iso(cutoff),),
         )

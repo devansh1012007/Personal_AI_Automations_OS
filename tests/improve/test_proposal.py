@@ -294,3 +294,25 @@ class TestTheSelectionRule:
 
     def test_the_default_target_is_the_playbook_surface(self) -> None:
         assert DEFAULT_TARGET_FILE == "playbooks.md"
+
+
+class TestTheLandedBytes:
+    """The landed file's bytes equal the attested content, on every host.
+
+    ``content_sha256`` attests ``sha256(content.encode("utf-8"))`` — the
+    reviewer checks the digest against the file on disk. A text-mode write
+    translates newlines (``\\n`` to ``os.linesep``) on Windows, so a CRLF
+    host landed bytes the digest did not describe; the write is bytes, so
+    what lands is exactly what was hashed, including a CRLF payload.
+    """
+
+    def test_apply_writes_the_attested_bytes_verbatim(self, tmp_path: Path) -> None:
+        content = "# ops playbooks\r\n\r\nrule one\r\n"
+        change = FileChange(
+            path="playbooks.md", content=content, prior_sha256=""
+        )
+        proposal = PatchProposal(intent="i", rationale="r", changes=(change,), domain="d")
+        proposal.apply(tmp_path)
+        landed = (tmp_path / "playbooks.md").read_bytes()
+        assert landed == content.encode("utf-8")
+        assert hashlib.sha256(landed).hexdigest() == change.content_sha256

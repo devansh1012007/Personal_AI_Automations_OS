@@ -197,6 +197,24 @@ async def _run_git(argv: tuple[str, ...], *, cwd: Path) -> GitOutcome:
     )
 
 
+def _toplevel_matches(stdout: str, root: Path) -> bool:
+    """Whether a git-printed ``show-toplevel`` names ``root``.
+
+    Git prints the toplevel with **forward slashes on every host** —
+    ``C:/Users/me/repo`` on Windows — while ``Path(root).resolve()`` is
+    native (backslashes there), so a raw string comparison is never true
+    on Windows and silently disables the commit stage for every real
+    repository. Both sides are normalised through ``os.path`` before the
+    compare: ``normpath`` folds the slash direction (and ``normcase``
+    folds case where the host's filesystem is case-insensitive), so the
+    check compares the *directories*, not the spellings.
+    """
+    printed = stdout.strip()
+    if not printed:
+        return False
+    return os.path.normcase(os.path.normpath(printed)) == os.path.normcase(str(root))
+
+
 async def is_git_repository(root: Path) -> bool:
     """Whether ``root`` is itself the top of a git working tree.
 
@@ -207,7 +225,7 @@ async def is_git_repository(root: Path) -> bool:
     """
     root = Path(root).resolve()
     outcome = await _run_git(("git", "--no-pager", "rev-parse", "--show-toplevel"), cwd=root)
-    return outcome.exit_code == 0 and outcome.stdout.strip() == str(root)
+    return outcome.exit_code == 0 and _toplevel_matches(outcome.stdout, root)
 
 
 async def _require_identity(root: Path) -> None:
@@ -256,7 +274,7 @@ async def guarded_git_commit(
     # 2. the repo-root jail: a worktree root that is someone else's
     #    subdirectory would commit into a repo the loop never named.
     toplevel = await _run_git(("git", "--no-pager", "rev-parse", "--show-toplevel"), cwd=root)
-    if toplevel.exit_code != 0 or toplevel.stdout.strip() != str(root):
+    if toplevel.exit_code != 0 or not _toplevel_matches(toplevel.stdout, root):
         raise PaaError(
             f"{repo_root} is not the top of a git working tree; the guarded "
             "loop refuses to commit into a repository it was not pointed at"
@@ -266,6 +284,13 @@ async def guarded_git_commit(
     await _require_identity(root)
 
     # 4. the path jail: named files only, inside the repo, not protected.
+    #    A directory path (or ``.``) carries no glob character but git
+    #    expands it to every file under it — exactly the unapproved sweep
+    #    the refusal names — so the resolved path is refused when it is a
+    #    directory, mirroring the coder's stage tool, and the canonical
+    #    relative form git will actually receive is re-scanned for
+    #    metacharacters (a directory literally named ``*.txt`` puts the
+    #    glob into the pathspec even though the raw string was clean).
     relative: list[str] = []
     for raw in paths:
         if not raw or any(char in raw for char in "*?["):
@@ -284,7 +309,20 @@ async def guarded_git_commit(
                 f"refusing to stage {raw!r}: {protected}; the guarded loop "
                 "writes neither the git directory nor environment files"
             )
-        relative.append(resolved.relative_to(root).as_posix())
+        if resolved.is_dir():
+            raise PaaError(
+                f"staging path {raw!r} is a directory; directories cannot be "
+                "staged by the guarded loop — name the files, because git "
+                "would expand the directory to files the loop never approved"
+            )
+        canonical = resolved.relative_to(root).as_posix()
+        if any(char in canonical for char in "*?["):
+            raise PaaError(
+                f"staging path {raw!r} resolves to a pathspec metacharacter "
+                f"({canonical!r}); git would expand it to files the loop "
+                "never approved"
+            )
+        relative.append(canonical)
 
     # 5. stage, then commit, then read the new HEAD — all fixed argv.
     #    The commit carries the approved paths explicitly: with no

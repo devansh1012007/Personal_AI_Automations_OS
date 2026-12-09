@@ -309,6 +309,32 @@ class TestFraming:
         assert json.loads(sink.frames[0].decode("utf-8"))["error"]["code"] == PARSE_ERROR
         assert json.loads(sink.frames[1].decode("utf-8"))["id"] == 1
 
+    async def test_a_negative_content_length_does_not_end_the_session(
+        self, mcp
+    ) -> None:
+        """A parseable-but-negative ``Content-Length`` is skipped, not fatal.
+
+        ``readexactly(-5)`` raises ``ValueError`` — the one parse outcome the
+        malformed-length guard missed — and a buggy or hostile client could
+        end the session with one header. The client adapter guards the
+        negative case explicitly; the server keeps the same parity and
+        keeps serving the next frame.
+        """
+        h = mcp()
+        hostile = b"Content-Length: -5\r\nContent-Type: application/json\r\n\r\nhello\n"
+        sink = _Recorder()
+        await h.server.serve(_feed(hostile + encode_frame(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INITIALIZE}
+        )), sink)
+        # The hostile header block was skipped without ending the session:
+        # its empty body and the leftover header/garbage lines each get the
+        # honest parse-error reply (id None), and the real request that
+        # follows is still served — the session is alive.
+        replies = [json.loads(f.decode("utf-8")) for f in sink.frames]
+        assert [r.get("id") for r in replies[:-1]] == [None, None, None]
+        assert replies[-1]["id"] == 1
+        assert replies[-1]["result"]["protocolVersion"] == PROTOCOL_VERSION
+
     async def test_a_frame_over_the_reader_limit_does_not_end_the_session(
         self, mcp
     ) -> None:

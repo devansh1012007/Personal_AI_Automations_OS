@@ -54,6 +54,32 @@ _ALPHA_CORRECTION = 1.5
 _BETA_ROLLBACK = 3.0
 _FRICTION_THRESHOLD = 0.40
 
+#: The analysis scan's event cap, passed explicitly so the truncation signal
+#: below reads against a named bound (the store's own default, stated once
+#: here).
+_ANALYSIS_EVENT_LIMIT = 10_000
+
+#: The fence opener WorldModel's managed-block writer refuses content for
+#: (``_FENCE_MARKER_RE`` in :mod:`paa.memory.world_model`). A domain string —
+#: or a summarizer echoing one — that carries it makes the fence writer raise
+#: a plain ``ValueError`` from inside :meth:`ReflectionEngine.run_weekly`'s
+#: per-domain write, aborting the whole pass before the remaining domains are
+#: processed (and re-aborting it on every tick until the poisoning event ages
+#: out of the window). The opener is stripped before hostile text is templated
+#: into a rule.
+_FENCE_OPENER = "<!--"
+
+
+def _strip_fence_openers(text: str) -> str:
+    """Remove HTML-comment openers so text can never carry a fence marker.
+
+    The playbook writer's managed block must never contain the fence itself;
+    stripping the opener sequence (the marker regex's only way to begin) keeps
+    ledger-sourced domain strings and summarizer output from smuggling one in
+    or crashing the weekly pass.
+    """
+    return text.replace(_FENCE_OPENER, "")
+
 
 def operational_friction(
     corrections: int,
@@ -102,6 +128,15 @@ class ReflectionReport:
     window_end: datetime
     domains: list[DomainFriction] = field(default_factory=list)
     rules_written: list[str] = field(default_factory=list)
+    truncated: bool = False
+    """Whether the analysis scan hit its event cap.
+
+    The cap keeps the *newest* matches (the scan is newest-first), so a
+    truncated pass tallied the window's tail and dropped its oldest events —
+    the numbers are complete towards the present, not towards the past. A
+    ``True`` here is the one signal that the analysis saw a bounded slice;
+    silence would read as completeness the scan cannot attest.
+    """
 
     @property
     def high_friction_domains(self) -> list[DomainFriction]:
@@ -279,7 +314,12 @@ class ReflectionEngine:
         from paa.storage.relational.database import utc_now
 
         until = until or utc_now()
-        events = await self._store.events_since(
+        if until.tzinfo is None:
+            # Naive is UTC like every other timestamp this module stores and
+            # compares (LedgerEvent.recorded_at is always tz-aware, so the
+            # bound comparison below needs an aware ``until``).
+            until = until.replace(tzinfo=UTC)
+        raw_events = await self._store.events_since(
             since,
             event_types=[
                 EventType.USER_CORRECTION,
@@ -287,13 +327,33 @@ class ReflectionEngine:
                 EventType.MUTATION_COMMITTED,
                 EventType.TASK_REQUESTED,
             ],
+            limit=_ANALYSIS_EVENT_LIMIT,
+            # Newest-first: the store's ``LIMIT`` cut then keeps the *newest*
+            # matches. An ascending cut would keep the window's oldest 10k
+            # events and silently evict the most recent corrections, rollbacks
+            # and commits — exactly the data a "learning from this week's
+            # friction" pass exists for — with no signal that anything was
+            # dropped.
+            descending=True,
         )
+        # ``until`` is the window's upper bound and the store query bounds
+        # only the lower edge, so events recorded after ``until`` are dropped
+        # here: the report attests ``window_end=until`` and the data it
+        # tallies must not run past it. Truncation is recorded on the raw
+        # fetch — the honest signal that the slice was capped.
+        events = [ev for ev in raw_events if ev.recorded_at <= until]
+        truncated = len(raw_events) >= _ANALYSIS_EVENT_LIMIT
 
-        # Map correlation -> domain from TASK_REQUESTED, then tally.
+        # Map correlation -> domain from TASK_REQUESTED, then tally. The
+        # newest-first list meets "the newest request names the domain" by
+        # keeping the *first* mapping per correlation — the old ascending
+        # loop's overwrite ended on the newest event the same way.
         domain_of: dict[str, str] = {}
         for ev in events:
             if ev.event_type is EventType.TASK_REQUESTED:
-                domain_of[str(ev.correlation_id)] = _domain_from_request(ev.payload)
+                domain_of.setdefault(
+                    str(ev.correlation_id), _domain_from_request(ev.payload)
+                )
 
         tallies: dict[str, DomainFriction] = {}
 
@@ -312,12 +372,16 @@ class ReflectionEngine:
                 bump(cid, "successes")
 
         report = ReflectionReport(
-            window_start=since, window_end=until, domains=list(tallies.values())
+            window_start=since,
+            window_end=until,
+            domains=list(tallies.values()),
+            truncated=truncated,
         )
         log.info(
             "reflection.analyzed",
             domains=len(report.domains),
             high_friction=len(report.high_friction_domains),
+            truncated=truncated,
         )
         return report
 
@@ -348,6 +412,20 @@ class ReflectionEngine:
                     path=str(exc.path),
                     error=redact(str(exc)),
                 )
+            except ValueError as exc:
+                # The fence writer raises a *plain* ValueError when the managed
+                # content carries fence markers — and a domain string (or a
+                # summarizer echo) comes straight from the task payload. The
+                # sanitizer strips the marker opener before templating, so this
+                # arm is the belt: one poisoned domain costs its own rule,
+                # never the remaining domains and never the pass itself (a
+                # crash here re-runs and re-fails on every daemon tick until
+                # the poisoning event ages out of the window).
+                log.warning(
+                    "reflection.playbook_write_skipped",
+                    domain=df.domain,
+                    error=redact(str(exc)),
+                )
             else:
                 report.rules_written.append(rule)
         return report
@@ -361,16 +439,21 @@ class ReflectionEngine:
         """
         if self._summarizer is not None:
             try:
-                return str(self._summarizer(friction))  # type: ignore[operator]
+                # An injected summarizer's output is embedded verbatim — and
+                # it is exactly the surface an injected model could echo a
+                # fence marker through — so it is scrubbed like the domain
+                # text before it becomes a rule.
+                return _strip_fence_openers(str(self._summarizer(friction)))  # type: ignore[operator]
             except Exception as exc:
                 log.warning("reflection.summarizer_failed", error=str(exc))
 
+        domain = _strip_fence_openers(friction.domain)
         return (
-            f"### Anti-pattern: {friction.domain} (friction {friction.score:.2f})\n"
+            f"### Anti-pattern: {domain} (friction {friction.score:.2f})\n"
             f"- Observed {friction.corrections} correction(s) and "
             f"{friction.rollbacks} rollback(s) against "
             f"{friction.successes} clean commit(s) this week.\n"
-            f"- Enforced strategy: treat '{friction.domain}' tasks as higher-risk — "
+            f"- Enforced strategy: treat '{domain}' tasks as higher-risk — "
             f"prefer a human gate and a dry-run before mutating.\n"
         )
 
@@ -414,7 +497,10 @@ def _domain_from_request(payload: dict[str, Any]) -> str:
     request = payload.get("request", payload)
     if isinstance(request, dict):
         if request.get("domain"):
-            return str(request["domain"])
+            # The domain is templated verbatim into the playbook rule; a
+            # payload value carrying a fence opener would crash the weekly
+            # pass at the vault write, so it is stripped at the source.
+            return _strip_fence_openers(str(request["domain"]))
         goal = str(request.get("goal", "")).lower()
         for kw in ("deploy", "docker", "refactor", "test", "database", "auth", "api"):
             if kw in goal:

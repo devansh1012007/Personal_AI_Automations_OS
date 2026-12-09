@@ -263,6 +263,13 @@ async def _read_content_length(
         # A malformed length cannot be honoured; skip the block the same way
         # the client adapter does rather than killing the read loop.
         return ""
+    if length < 0:
+        # A *parseable but negative* length would reach ``readexactly`` and
+        # raise ``ValueError: readexactly size can not be less than zero``,
+        # ending the session — the client adapter guards exactly this case
+        # (``if length < 0: ... return ""``), so the server keeps the same
+        # parity: skip the block, keep the loop alive.
+        return ""
     while True:
         extra = await reader.readline()
         if not extra or extra.strip() == b"":

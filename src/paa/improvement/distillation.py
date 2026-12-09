@@ -109,20 +109,33 @@ class SkillDistiller:
 
         Returns whether it was registered. An unverified recipe is never
         written — a bad recipe would be reused on every matching task.
+        With no sandbox tester configured (the constructor's default) the
+        verification step cannot run, so the recipe is refused: registering
+        it would be exactly the unverified write the module docstring calls
+        a liability.
         """
-        if self._tester is not None:
-            try:
-                ok = await self._tester.smoke_test(recipe)  # type: ignore[attr-defined]
-            except Exception as exc:
-                log.warning(
-                    "distillation.smoke_test_failed",
-                    recipe=recipe.recipe_name,
-                    error=str(exc),
-                )
-                return False
-            if not ok:
-                log.info("distillation.recipe_rejected", recipe=recipe.recipe_name)
-                return False
+        if self._tester is None:
+            log.warning(
+                "distillation.no_sandbox_tester",
+                recipe=recipe.recipe_name,
+                detail=(
+                    "no sandbox tester is configured; an unverified recipe "
+                    "is never registered"
+                ),
+            )
+            return False
+        try:
+            ok = await self._tester.smoke_test(recipe)  # type: ignore[attr-defined]
+        except Exception as exc:
+            log.warning(
+                "distillation.smoke_test_failed",
+                recipe=recipe.recipe_name,
+                error=str(exc),
+            )
+            return False
+        if not ok:
+            log.info("distillation.recipe_rejected", recipe=recipe.recipe_name)
+            return False
 
         await self._register(recipe)
         log.info("distillation.recipe_registered", recipe=recipe.recipe_name)

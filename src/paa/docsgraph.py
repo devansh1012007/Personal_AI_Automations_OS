@@ -327,12 +327,21 @@ def reference_spans(text: str) -> list[Citation]:
             span_open = False
             continue
         spans: list[tuple[int, int]] = []
+        carried_spans: list[tuple[int, int]] = []
         open_start: int | None = None
         closing_carried = span_open
         for tick in _TICK.finditer(line):
             if closing_carried:
                 # This backtick closes a span that opened on an earlier
-                # line; it starts nothing on this one.
+                # line. The text before it on this line is that span's
+                # second half — a reader's renderer shows it as code — so
+                # it registers as this line's portion of the carried span:
+                # columns [0, tick.end()), closing backtick included (there
+                # is no opening backtick on this line to include). Without
+                # this registration a shorthand living in the second half
+                # would be silently dropped, contradicting the contract the
+                # docstring states.
+                carried_spans.append((0, tick.end()))
                 closing_carried = False
                 continue
             if open_start is None:
@@ -360,7 +369,7 @@ def reference_spans(text: str) -> list[Citation]:
                     first=first,
                     last=last,
                     continuation=False,
-                    code_span=_hosting_span(match.start(), match.end(), spans),
+                    code_span=_hosting_span(match.start(), match.end(), spans + carried_spans),
                 )
             )
             line_path = match.group("path")
@@ -373,10 +382,29 @@ def reference_spans(text: str) -> list[Citation]:
                     if _FILE_NAME.match(text_in_span):
                         heading_path = text_in_span
                         break
+                for start, end in carried_spans:
+                    text_in_span = line[start : end - 1].strip()
+                    if _FILE_NAME.match(text_in_span):
+                        heading_path = text_in_span
+                        break
             if heading_path:
                 section_path = heading_path
-        for start, end in spans:
-            shorthand = _CONTINUATION.match(line[start + 1 : end - 1].strip())
+        # Document order, left to right: a carried span always starts at
+        # column 0, so a stable sort on the start column interleaves it
+        # correctly with the line's same-line spans (a same-line span can
+        # never share column 0 — the first tick of the line was consumed
+        # closing the carried span).
+        line_spans = sorted(
+            [*((False, span) for span in spans), *((True, span) for span in carried_spans)],
+            key=lambda item: item[1][0],
+        )
+        for carried, (start, end) in line_spans:
+            # A same-line span's content starts after its opening
+            # backtick; a carried span's opening backtick was on an
+            # earlier line, so its on-line content begins at the span's
+            # own start.
+            text_in_span = line[start : end - 1] if carried else line[start + 1 : end - 1]
+            shorthand = _CONTINUATION.match(text_in_span.strip())
             if shorthand is None:
                 continue
             resolved = line_path or section_path or carried_path

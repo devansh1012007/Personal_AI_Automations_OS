@@ -203,3 +203,90 @@ async def test_close_releases_the_healthy_sessions_when_one_provider_fails(
 
     assert router.local.closed
     assert router.frontier.closed is False
+
+
+class _QueueWithClose:
+    """A queue-shaped stub recording its teardown — the Redis backend's shape.
+
+    The Redis queue closes only a client it created (``_owns_client``), and
+    the client exists after the first use; the runtime's teardown just has
+    to call the queue's own ``close`` — which it used to never do, so any
+    deployment with ``backend_queue="redis"`` leaked the client's socket at
+    every runtime shutdown.
+    """
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class _StubModel:
+    """The leanest ``ModelLike``: the queue teardown never touches a model."""
+
+    async def complete_structured(
+        self, prompt: str, schema: dict, **kwargs: object
+    ) -> dict:
+        raise AssertionError("teardown must not reach a model")
+
+
+async def test_close_releases_the_queue_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``Runtime.close()`` closes the queue's client, before the db."""
+    settings = _settings(tmp_path, monkeypatch)
+    runtime = await Runtime.build(
+        settings,
+        model_adapter=_StubModel(),
+        run_recovery=False,
+        enable_optional_backends=False,
+    )
+    queue = _QueueWithClose()
+    runtime.queue = queue  # as _try_queue would have wired it
+    try:
+        await runtime.close()
+        assert queue.closed is True
+    finally:
+        runtime.queue = None
+        await runtime.close()
+
+
+async def test_close_releases_every_component_in_reverse_dependency_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The teardown order holds with the queue in it: queue before db.
+
+    The queue sits above the db (the SQLite queue keeps a db handle), so a
+    queue closed after the db would tear down against a closed substrate.
+    """
+    settings = _settings(tmp_path, monkeypatch)
+    runtime = await Runtime.build(
+        settings,
+        model_adapter=_StubModel(),
+        run_recovery=False,
+        enable_optional_backends=False,
+    )
+    order: list[str] = []
+
+    class _Recorder:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        async def close(self) -> None:
+            order.append(self._name)
+
+    runtime.queue = _Recorder("queue")
+    db_close = runtime.db.close
+
+    async def recording_db_close() -> None:
+        order.append("db")
+        await db_close()
+
+    monkeypatch.setattr(runtime.db, "close", recording_db_close)
+    try:
+        await runtime.close()
+    finally:
+        runtime.queue = None
+        await runtime.close()
+    assert order.index("queue") < order.index("db")

@@ -79,12 +79,17 @@ log = structlog.get_logger(__name__)
 
 #: How long boot waits for the sandbox probe to answer.
 #:
-#: It has to be **longer** than the Docker backend's own probe timeout
-#: (``_HEALTHCHECK_TIMEOUT_SECONDS``), so the inner probe is what gives out
-#: first and it can kill the daemon child it started. A shorter outer bound
-#: would cancel the inner wait instead, and a cancelled wait leaves that
-#: child running — a leaked process per boot.
-_SANDBOX_PROBE_BOUND_SECONDS = 30.0
+#: It has to be **longer than the whole "auto" probe walk**, not merely than
+#: one backend's own probe timeout: ``get_sandbox("auto")`` probes
+#: sequentially (docker -> WSL -> subprocess), and the Docker and WSL
+#: healthchecks bound themselves at 20s and 15s respectively, so the walk can
+#: legitimately spend ~35s before any backend gives out. An outer bound below
+#: that sum would cancel the *inner* wait mid-walk — and a cancelled probe
+#: leaves the daemon child it started running (neither backend kills its child
+#: on cancellation, only on its own timeout): a leaked process per boot, the
+#: exact leak the bound exists to prevent. 40s keeps the inner probe the one
+#: that gives out first on every host, worst case included.
+_SANDBOX_PROBE_BOUND_SECONDS = 40.0
 
 
 class _ValidationVerdict:
@@ -253,6 +258,7 @@ class Runtime:
         for closer, name in (
             (getattr(self.graph_store, "close", None), "graph"),
             (getattr(self.vector_store, "close", None), "vector"),
+            (getattr(self.queue, "close", None), "queue"),
             (self._close_model_layer, "model_router"),
             (self.db.close, "db"),
         ):
@@ -438,7 +444,11 @@ class Runtime:
         composition run on the same lineage, with the same host-minted
         runners ``paa pipeline run`` uses — the one runner table, stated
         once in :func:`paa.pipelines.compose.default_host_runners`, so the
-        two doors cannot drift apart. Any other registered pipeline owns
+        two doors cannot drift apart — and under the **same mandate scope**
+        the submit door validated the selection against: the lineage's
+        ``MANDATE_GRANTED`` scope bounds every child delegation the same
+        way ``select`` bounded the top-level choice, so a composition can
+        never widen the authority it runs under. Any other registered pipeline owns
         its models and its session, so it runs through its own one-shot
         door; reaching it here is refused loudly with that door named,
         never silently ignored — the selection was the operator's word.
@@ -565,11 +575,19 @@ class Runtime:
                 goal=text,
                 request=decomposition,
             )
+            # The composition runs under the mandate it was submitted with:
+            # the lineage's grant is the truth, and its pipeline scope bounds
+            # every child selection (run_composition enforces it on the
+            # manager's own selection and on every delegation). A lineage
+            # with no recorded grant degrades to unconstrained — the shape
+            # every pre-mandate event replays as.
+            allowed = await self._recorded_mandate_pipelines(correlation_id)
             _, result = await run_composition(
                 self.ledger,
                 task,
                 runners=default_host_runners(registry),
                 registry=registry,
+                allowed=allowed,
             )
             return result
         raise PaaError(
@@ -677,6 +695,27 @@ class Runtime:
             request = event.payload.get("request")
             if isinstance(request, dict):
                 return request.get(field)
+            return None
+        return None
+
+    async def _recorded_mandate_pipelines(
+        self, correlation_id: CorrelationId | uuid.UUID
+    ) -> tuple[str, ...] | None:
+        """The pipeline scope of the lineage's recorded mandate.
+
+        The grant is the lineage's head event, so the first
+        ``MANDATE_GRANTED`` carries the authority this dispatch must run
+        under; its ``scope.pipelines`` is absent when the mandate is
+        unconstrained, and the scope is inherited unchanged — never
+        widened — by the composition this dispatch drives.
+        """
+        for event in await self.ledger.read_correlation(correlation_id):
+            if event.event_type is not EventType.MANDATE_GRANTED:
+                continue
+            scope = event.payload.get("scope")
+            pipelines = scope.get("pipelines") if isinstance(scope, dict) else None
+            if isinstance(pipelines, list):
+                return tuple(str(name) for name in pipelines)
             return None
         return None
 
@@ -1021,10 +1060,11 @@ async def _acquire_sandbox(settings: Settings) -> Any:
     factory's own philosophy (auto degrades, never fails) while making the
     degradation *fast*.
 
-    The bound is **longer than the backend's own probe timeout**, so the
-    inner probe is what gives out first and it can clean up after itself. A
-    shorter outer bound would cancel the inner wait instead, and a cancelled
-    wait leaves the daemon's child process running.
+    The bound is **longer than the whole auto walk's probe budget** (the
+    Docker and WSL healthchecks sum to ~35s), so an inner probe is what
+    gives out first and it can clean up after itself. A shorter outer
+    bound would cancel the inner wait instead, and a cancelled wait leaves
+    the daemon's child process running.
     """
     import asyncio
 
@@ -1107,6 +1147,18 @@ async def _build_agents(
         "router": router,
         "worker": worker,
     }
+    # Wiring status of the worker context builder (WS-M6 routed): the
+    # built-in pipeline's execute stage has no worker-context stage slot
+    # (``StageAgents`` carries only planner/policy/worker/critic), so
+    # nothing in the pipeline dispatches ``worker_ctx`` today — wiring it
+    # is a ``paa.pipelines.builtin.py`` change this module cannot make.
+    # It is nevertheless registered, and stays registered: the orchestrator's
+    # delegation registry resolves any registered agent by name
+    # (``mediate_delegation``), so the builder is delegation-addressable,
+    # not dead code — removing it here would silently shrink the delegation
+    # surface and strand its two hard rules (no narrative, no holes) behind
+    # a missing agent failure. Its wiring status is stated on the class
+    # docstring; this comment states the runtime side of the same fact.
     # ADR-0041 pilot: the coding specialist registers only when its nested
     # toggle is on. Disabled means absent (not a placeholder): delegation to
     # "coding" then returns the orchestrator's no-agent failure. The router is
