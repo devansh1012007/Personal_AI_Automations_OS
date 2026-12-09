@@ -32,6 +32,7 @@ from paa.core.types import ComplexityModality, EventType, new_correlation_id, ne
 from paa.ledger.events import GENESIS_HASH, LedgerEvent, compute_idempotency_key
 from paa.ledger.store import LedgerStore
 from paa.storage.relational.connection import Result
+from paa.storage.relational.database import Database
 from paa.storage.relational.errors import UniqueViolation
 
 
@@ -306,6 +307,71 @@ class TestCanonicalPayloadRoundTrip:
 
         assert resealed.event_hash == sealed.event_hash
         assert resealed.payload == sealed.payload
+
+    async def test_exotic_payload_verifies_after_close_and_reopen(
+        self, ledger: LedgerStore, db, tmp_path
+    ) -> None:
+        """The full restart cycle: the persisted bytes agree with the digest.
+
+        Reading through the still-open connection (the tests above) cannot
+        by itself prove that — in-flight state could be masking what was
+        actually written. Closing the SQLite file and reopening a fresh
+        ``Database``/``LedgerStore`` on the same file reads back exactly
+        what was persisted, so a payload mixing datetime, ``set``,
+        ``frozenset``, UUID and pydantic-model shapes must still hold the
+        canonical form the digest committed to and verify against it.
+        """
+        cid = new_correlation_id()
+        marker = uuid.uuid4()
+        first = await _append(
+            ledger,
+            cid,
+            EventType.TASK_REQUESTED,
+            payload={
+                "requested_at": datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=UTC),
+                "tags": {"beta", "alpha"},
+                "marker": marker,
+            },
+        )
+        second = await _append(
+            ledger,
+            cid,
+            EventType.PIPELINE_CALL_COMPLETED,
+            payload={"scopes": frozenset({"write", "read"}), "cursor": _Point(x=3, y=4)},
+        )
+
+        await db.close()
+        reopened_db = Database(tmp_path / "test.db")
+        await reopened_db.connect()
+        try:
+            reopened = LedgerStore(reopened_db)
+            rows = await reopened.read_correlation(cid)
+            assert len(rows) == 2
+            first_row, second_row = rows
+
+            # The canonical forms: datetime as UTC ISO with ``T``, sets as
+            # sorted lists, the UUID and the model in their JSON shapes —
+            # not ``str(datetime)`` or a set repr from the storage writer.
+            assert first_row.payload == {
+                "requested_at": "2026-01-02T03:04:05.123456+00:00",
+                "tags": ["alpha", "beta"],
+                "marker": str(marker),
+            }
+            assert second_row.payload == {
+                "scopes": ["read", "write"],
+                "cursor": {"x": 3, "y": 4},
+            }
+            assert first_row.payload == first.payload
+            assert second_row.payload == second.payload
+
+            assert first_row.verify_digest()
+            assert second_row.verify_digest()
+            assert second_row.prev_hash == first_row.event_hash
+
+            ok, problems = await reopened.verify_chain(cid)
+            assert ok, problems
+        finally:
+            await reopened_db.close()
 
 
 class TestAnEventThatWasNeverSealed:
