@@ -30,7 +30,7 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 `.env` file > defaults (`config.py:7`).
 
 **Consumers:** `Runtime.build()` (`runtime.py:575`), `PolicyRiskAgent`
-(`policy.py:132`), `BackpressureController` (`backpressure.py:86`), model router
+(`policy.py:140`), `BackpressureController` (`backpressure.py:86`), model router
 (`router.py:143`), and essentially every subsystem.
 
 **Failure behavior:** Settings validation errors (`ValueError` from pydantic)

@@ -356,6 +356,25 @@ class _TouchFailsBroker:
         raise AssertionError("a denied call must never resolve a secret")
 
 
+class _RecordingBroker:
+    """A ``SecretProvider`` that records the names ``_invocation_env`` consults.
+
+    The white-box secret-delivery test hands this to the adapter's
+    ``_invocation_env`` directly: the consult log proves every allowlisted
+    name still passes through the broker (so the host-side gate, audit
+    record and unknown-name refusal all keep firing), while the returned
+    env is what pins the value-never-leaks invariant.
+    """
+
+    def __init__(self, values: Mapping[str, SecretValue]) -> None:
+        self._values = values
+        self.consulted: list[str] = []
+
+    def get_secret(self, name: str) -> SecretValue:
+        self.consulted.append(name)
+        return self._values[name]
+
+
 # ---------------------------------------------------------------------------
 # the transport, now over a sandbox session
 # ---------------------------------------------------------------------------
@@ -723,6 +742,40 @@ class TestSecretDelivery:
         assert CANARY_VAR not in child_env
         assert "ambient-wrong-value" not in child_env.values()
         assert "never-inherit-me" not in child_env.values()
+
+    def test_invocation_env_is_empty_even_when_secrets_resolve(self) -> None:
+        """White-box pin on the value-never-leaks invariant.
+
+        Complements the black-box child-env scan above: ``_invocation_env``
+        consults the broker for every allowlisted name — the
+        ``PERM_SECRET_READ`` gate, the audit record and the fail-loud
+        unknown-name refusal all stay host-side, before the spawn — but
+        returns ``{}``: no value, no ``${SECRET:name}`` token, no reference
+        of any kind reaches the ``SandboxSpec`` env. This catches a
+        re-introduced ``reveal()`` (or any placeholder scheme) without
+        spawning a server, so it fails against the pre-fix implementation
+        the scan also catches — from the inside of the method itself.
+        """
+        contract = _echo_contract(
+            env_allowlist=["PAA_TEST_TOOL_TOKEN", "PAA_TEST_TOOL_SECOND"]
+        )
+        broker = _RecordingBroker(
+            {
+                "PAA_TEST_TOOL_TOKEN": SecretValue("PAA_TEST_TOOL_TOKEN", "tok-42"),
+                "PAA_TEST_TOOL_SECOND": SecretValue("PAA_TEST_TOOL_SECOND", "tok-43"),
+            }
+        )
+        adapter = McpServerAdapter(("python", "fake_mcp_server.py"))
+
+        env = adapter._invocation_env(contract, broker)
+
+        # Every allowlisted name was resolved through the broker, in order.
+        assert broker.consulted == ["PAA_TEST_TOOL_TOKEN", "PAA_TEST_TOOL_SECOND"]
+        # But the env is empty: no value, no token, no placeholder.
+        assert env == {}
+        assert "tok-42" not in env.values()
+        assert "tok-43" not in env.values()
+        assert not any("${SECRET" in value for value in env.values())
 
     async def test_an_env_allowlist_without_a_broker_refuses(self) -> None:
         """A contract that names secrets but no proxy is an unspeakable one.

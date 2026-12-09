@@ -286,18 +286,20 @@ def test_a_missing_target_is_a_defect(tmp_path: Path) -> None:
     assert "no-such-target" in linker.defects[0]
 
 
-def test_an_absolute_or_root_escaping_destination_is_a_named_broken_link(
-    tmp_path: Path,
-) -> None:
+def test_a_root_escaping_destination_is_a_named_broken_link(tmp_path: Path) -> None:
     """A destination that resolves outside the repository is broken, named.
 
-    An absolute destination, or one with enough ``..`` to climb out of the
-    repository root, can resolve to a file that really exists — but it is
-    not in the tree the site renders: there is no site page for it and no
-    GitHub URL to send the reader to. The render says so with the same
-    token-shaped diagnostic every other broken link gets — it does not
-    crash on the subpath computation — and the destination is left
-    exactly as written.
+    A ``..``-chain that climbs out of the repository can resolve to a
+    file that really exists beside it — but it is not in the tree the
+    site renders: there is no site page for it and no GitHub URL to send
+    the reader to. The render says so with the same token-shaped
+    diagnostic every other broken link gets — it does not crash on the
+    subpath computation — and the destination is left exactly as
+    written. A raw-filesystem-absolute destination is not read against
+    the machine at all: per the markdown-link lock a leading ``/`` is
+    repository-root absolute, so it names nothing in the tree and gets
+    the ordinary ``no-such-target`` defect — named, left as written, no
+    crash.
     """
     root = _tree(tmp_path)
     outside = tmp_path / "outside.md"
@@ -308,12 +310,40 @@ def test_an_absolute_or_root_escaping_destination_is_a_named_broken_link(
         root=root,
     )
     assert len(linker.defects) == 2
-    for destination in ("../../outside.md", absolute):
-        assert f"docs/note.md:1 {destination} — out-of-tree" in linker.defects
+    assert "docs/note.md:1 ../../outside.md — out-of-tree" in linker.defects
+    assert f"docs/note.md:1 {absolute} — no-such-target" in linker.defects
     assert linker.link_skips == []
     # Nothing to retarget them to: both destinations render as written.
     assert '<a href="../../outside.md">' in html
     assert f'<a href="{absolute}">' in html
+
+
+def test_a_root_absolute_destination_resolves_like_the_lock(tmp_path: Path) -> None:
+    """A leading ``/`` is repository-root absolute, as the lock reads it.
+
+    The markdown-link lock resolves a root-absolute destination under the
+    repository root; the site must read it the same way, or a
+    lock-sanctioned link to an existing in-tree file becomes a false
+    ``no-such-target`` from a join against the render machine's
+    filesystem (pathlib silently discards everything before an absolute
+    right operand). In the corpus it renders the in-site page, out of it
+    a GitHub URL, missing it the ordinary named defect — left as written.
+    """
+    root = _tree(tmp_path)
+    corpus = frozenset({"docs/note.md", "docs/sibling.md"})
+    linker, html = _link(
+        "See [the sibling](/docs/sibling.md), [the code](/src/paa/thing.py), "
+        "and [the ghost](/docs/missing.md).",
+        root=root,
+        corpus=corpus,
+    )
+    assert linker.link_skips == []
+    assert '<a href="sibling.html">' in html
+    assert (
+        '<a href="https://example.org/owner/repo/blob/main/src/paa/thing.py">' in html
+    )
+    assert linker.defects == ["docs/note.md:1 /docs/missing.md — no-such-target"]
+    assert '<a href="/docs/missing.md">' in html
 
 
 def test_an_index_only_adr_row_is_left_as_written(tmp_path: Path) -> None:

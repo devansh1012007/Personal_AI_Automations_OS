@@ -224,6 +224,68 @@ class TestPrototypicalClassifier:
                 inc.mean, batched.mean, rtol=1e-5, atol=1e-6
             )
 
+    def test_streamed_updates_stay_equal_to_fit_over_long_history(self) -> None:
+        """A long interleaved stream is still exactly the batch fit.
+
+        The finding's repro is the adversarial case: orthogonal unit
+        vectors ``[u1, u2, u1]``, one folded in at a time, must land on
+        the normalised mean of all three — the old update-from-unit-
+        vector path missed it by 0.058 per component, the running mean
+        matches within 1e-6. The long-stream half proves the same holds
+        over a 15-exemplar history in interleaved arrival order with
+        early repeats: streamed updates on the identical multiset are
+        the batch prototype, per class.
+        """
+        # The finding's own repro.
+        u1 = np.array([1.0, 0.0], dtype=np.float32)
+        u2 = np.array([0.0, 1.0], dtype=np.float32)
+        repro = [("a", u1), ("a", u2), ("a", u1)]
+        batch = PrototypicalClassifier()
+        batch.fit(repro)
+        streamed = PrototypicalClassifier()
+        for label, emb in repro:
+            streamed.add_exemplar(label, emb)
+        np.testing.assert_allclose(
+            streamed._prototypes["a"].vector, batch._prototypes["a"].vector, atol=1e-6
+        )
+
+        # A long stream: interleaved arrival order, early repeats.
+        rng = np.random.default_rng(11)
+        a_pool = [rng.standard_normal(8).astype(np.float32) for _ in range(4)]
+        b_pool = [rng.standard_normal(8).astype(np.float32) for _ in range(3)]
+        c_pool = [rng.standard_normal(8).astype(np.float32) for _ in range(3)]
+        stream: list[tuple[str, np.ndarray]] = [
+            ("a", a_pool[0]),
+            ("b", b_pool[0]),
+            ("a", a_pool[1]),
+            ("a", a_pool[0]),  # early repeat
+            ("c", c_pool[0]),
+            ("b", b_pool[1]),
+            ("a", a_pool[2]),
+            ("c", c_pool[1]),
+            ("b", b_pool[0]),  # early repeat
+            ("a", a_pool[3]),
+            ("a", a_pool[1]),  # repeat
+            ("c", c_pool[2]),
+            ("b", b_pool[2]),
+            ("a", a_pool[2]),  # repeat
+            ("a", a_pool[3]),  # repeat
+        ]
+        batched = PrototypicalClassifier()
+        batched.fit(stream)
+        incremental = PrototypicalClassifier()
+        for label, emb in stream:
+            incremental.add_exemplar(label, emb)
+        assert incremental.labels == batched.labels == ["a", "b", "c"]
+        counts = {"a": 8, "b": 4, "c": 3}
+        for label in ("a", "b", "c"):
+            inc = incremental._prototypes[label]
+            batched_proto = batched._prototypes[label]
+            assert inc.exemplar_count == batched_proto.exemplar_count == counts[label]
+            np.testing.assert_allclose(
+                inc.vector, batched_proto.vector, rtol=1e-5, atol=1e-6
+            )
+
     def test_empty_classifier_returns_unknown(self) -> None:
         result = PrototypicalClassifier().classify(np.array([1.0], dtype=np.float32))
         assert result.label == "unknown"

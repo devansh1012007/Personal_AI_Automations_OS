@@ -156,7 +156,7 @@ Registry cross-check (checklist item 2): 58 `EventType` members (`core/types.py:
 - Actual: the sweep resumes/rolls back exactly as if the chain were clean; the failure surfaces only in `report.chain_problems`.
 - Impact: the tamper-evidence guarantee does not protect the one consumer that acts on the record — recovery can repeat or skip external work based on a history known to be untrustworthy.
 - Recommended fix: pass `chain_problems` into the sweep loop and route affected lineages to a parked outcome.
-- Missing test: a test tampering an open lineage's payload and asserting the sweep does not requeue it (the current test `tests/ledger/test_recovery.py:187-197` asserts only that the problem is reported).
+- Missing test: a test tampering an open lineage's payload and asserting the sweep does not requeue it (the current test `tests/ledger/test_recovery.py:188-198` asserts only that the problem is reported).
 
 ### [F-04-08] Snapshot machinery is production-dead and, if ever wired, is version-loose and growth-prone
 - Severity: Low

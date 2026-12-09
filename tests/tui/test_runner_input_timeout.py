@@ -128,3 +128,77 @@ async def test_read_line_maps_real_stdin_eof_to_none(
 
     monkeypatch.setattr("builtins.input", _eof)
     assert await runner._read_line(None, "dim") is None
+
+
+async def test_a_blocked_read_runs_on_a_daemon_thread() -> None:
+    """A read blocked in flight runs on a thread that can never pin exit.
+
+    The read is cancelled mid-flight — exactly what ``run_tui``'s teardown
+    does — and the await must complete promptly even though the reader
+    itself is still blocked: cancelling the task cancels the chained
+    future, not the thread. The worker is a daemon, so it is never one
+    joined at interpreter exit; once released it terminates normally.
+    """
+    started = threading.Event()
+    release = threading.Event()
+    threads: list[threading.Thread] = []
+
+    def blocked_reader() -> str | None:
+        threads.append(threading.current_thread())
+        started.set()
+        release.wait(timeout=10.0)
+        return "q"
+
+    task = asyncio.create_task(runner._read_line(blocked_reader, "dim"))
+    assert await asyncio.to_thread(started.wait, 5.0), "the read never started"
+    assert threads[0].daemon is True
+
+    # Cancel mid-flight, matching run_tui's ``finally: read_task.cancel()``.
+    task.cancel()
+    outcome = await asyncio.wait_for(
+        asyncio.gather(task, return_exceptions=True), timeout=5.0
+    )
+    assert isinstance(outcome[0], asyncio.CancelledError)
+
+    release.set()
+    await asyncio.to_thread(threads[0].join, 5.0)
+    assert not threads[0].is_alive()
+
+
+async def test_run_tui_tears_down_while_a_read_is_still_blocked(
+    paa_home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling ``run_tui`` mid-read tears down promptly; the reader is a daemon.
+
+    A teardown that waited for the reader (an executor worker is joined, twice)
+    would hang past the outer timeout — this fails by construction there — and
+    a reader parked on an executor thread would be non-daemon, joined at exit.
+    The abandoned read is on a daemon thread instead: never one joined at
+    exit, dead with the process.
+    """
+    started = threading.Event()
+    release = threading.Event()
+    threads: list[threading.Thread] = []
+
+    def blocked_reader() -> str | None:
+        threads.append(threading.current_thread())
+        started.set()
+        release.wait(timeout=10.0)
+        return "q"
+
+    monkeypatch.setattr(runner, "REFRESH_SECONDS", 0.05)  # window: 0.5s
+    renders: list[Any] = []
+    monkeypatch.setattr(runner, "render_dashboard", _counting_renders(renders))
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(
+            run_tui(stdin=blocked_reader, rt=_FakeRuntime()), timeout=2.0
+        )
+
+    assert await asyncio.to_thread(started.wait, 5.0), "the read never started"
+    assert threads, "the abandoned reader never surfaced"
+    assert threads[0].daemon is True
+
+    release.set()
+    await asyncio.to_thread(threads[0].join, 5.0)
+    assert not threads[0].is_alive()

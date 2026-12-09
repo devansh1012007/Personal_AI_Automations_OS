@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import structlog.testing
 
 from paa.config import SandboxSettings
 from paa.sandbox import wsl_backend
@@ -316,6 +317,30 @@ def _run_spec(workspace: Path) -> SandboxSpec:
     )
 
 
+def _record_pgid_as_the_distro_would(workspace: Path, pgid: int) -> Callable[[str], None]:
+    """A spawn hook that plays the distro-side supervisor's recorder role.
+
+    The real supervisor's first statement records its own pgid —
+    ``printf %s $$ >'…/.paa-wsl-pgid-…'`` — the one file both sides of the
+    Windows/WSL boundary can see. The fake runner cannot execute shell, so a
+    test plays that one part of the distro itself: the returned hook parses
+    the recorder redirect out of the wrapped command and writes the pgid file
+    it names into the *host-side* workspace (the wrapped command names the
+    ``/mnt/c`` translation, so only the basename is kept — the workspace is
+    the same directory seen from both sides).
+    """
+
+    def record(wrapped: str) -> None:
+        match = re.search(r"printf %s \$\$ >'([^']+)'", wrapped)
+        assert match is not None, (
+            "the run does not record a distro-side pgid: " f"{wrapped!r}"
+        )
+        name = match.group(1).rsplit("/", 1)[-1]
+        (workspace / name).write_text(f"{pgid}\n", encoding="utf-8")
+
+    return record
+
+
 # ---------------------------------------------------------------------------
 # The unshare capability probe — non-root distros must run, not EPERM
 # ---------------------------------------------------------------------------
@@ -402,6 +427,47 @@ class TestTheUnshareCapabilityProbe:
         assert len(verifications) == 1
         assert len(tool_probes) == 1
 
+    async def test_an_unreadable_uid_is_treated_as_non_root(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        """An ``id -u`` that cannot be answered keeps the escape hatch.
+
+        ``wsl.exe`` can fail to report the distro's uid (the VM busy starting,
+        a transient spawn failure). Reading that failure as root would drop
+        the ``--user --map-root-user`` prefix and put an EPERM into *every*
+        run of a stock distro — the exact failure the probe exists to
+        prevent — so the conservative reading (non-root) is the only honest
+        one. The capability verification still decides what actually runs.
+        """
+        fake_wsl.distro_uid = None
+        result = await _ready_backend().run(_run_spec(tmp_path))
+
+        wrapped = fake_wsl.run_wrapped_command()
+        assert (
+            "unshare --user --map-root-user --pid --fork --mount-proc" in wrapped
+        ), f"an unreadable uid must keep the escape hatch: {wrapped!r}"
+        assert result.exit_code == 0
+        assert result.memory_enforcement == "ulimit"
+
+    async def test_a_distro_without_the_unshare_binary_degrades_too(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        """Binary absence must degrade exactly like a capability refusal.
+
+        A minimal image without util-linux has no ``unshare`` at all — the
+        probe's first gate. The run must not fail: it degrades to the plain
+        ``sh -c`` form and records the same honest ``none`` a distro that
+        *refuses* the namespaces records, so "no namespaces" has one answer
+        regardless of why.
+        """
+        fake_wsl.tools.discard("unshare")
+        result = await _ready_backend().run(_run_spec(tmp_path))
+
+        wrapped = fake_wsl.run_wrapped_command()
+        assert "unshare" not in wrapped, "must degrade to the plain sh -c form"
+        assert result.exit_code == 0, "the degraded run still runs the workload"
+        assert result.memory_enforcement == "none", "the degradation is recorded"
+
 
 # ---------------------------------------------------------------------------
 # The timeout — the distro-side tree dies before the wsl.exe client
@@ -467,4 +533,86 @@ class TestTheTimeoutKillsTheDistroSide:
             "client_kill",
         ]
         # The pgid file does not linger in the workspace after the run.
+        assert not list(tmp_path.glob(".paa-wsl-pgid-*"))
+
+    async def test_a_timeout_without_a_recorded_pgid_degrades_to_the_client_kill(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        """Without ``setsid`` there is no pgid — and no guessed distro kill.
+
+        A distro without ``setsid`` cannot make the supervisor a session
+        leader, so nothing records a pgid and the timeout cannot know which
+        distro-side group is the run's. Guessing would risk killing an
+        unrelated group, so the honest degradation is the client-only kill —
+        warned, not silent — and the result still reports the timeout it
+        enforced.
+        """
+        fake_wsl.tools.discard("setsid")
+        fake_wsl.run_process = _FakeWslProcess(
+            pid=4242, communicate_hangs=True, events=fake_wsl.events
+        )
+
+        with structlog.testing.capture_logs() as captured:
+            result = await _ready_backend().run(
+                SandboxSpec(
+                    command=("python", "-c", "import time; time.sleep(120)"),
+                    workspace_path=tmp_path,
+                    memory_mb=256,
+                    timeout_seconds=0.5,
+                )
+            )
+
+        assert result.timed_out is True
+        assert result.killed_reason == "timeout"
+        # The run was not setsid-wrapped, so nothing was ever recorded...
+        assert fake_wsl.run_calls[-1][4] == "sh"
+        assert not list(tmp_path.glob(".paa-wsl-pgid-*"))
+        # ...and no distro-side group was guessed at: the only kill on the
+        # timeline is the wsl.exe client's, and the degradation said so.
+        assert fake_wsl.events == ["client_kill"]
+        assert [
+            e for e in captured if e.get("event") == "sandbox.wsl.timeout_no_pgid"
+        ], "the missing pgid must be a visible warning, not a silent guess"
+
+    async def test_a_failed_distro_kill_does_not_break_the_timeout_path(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        """A distro kill that answers failure must not wedge the timeout.
+
+        The kill is a fresh ``wsl.exe`` invocation, and it can fail (the
+        group already gone, the distro mid-teardown). The timeout path must
+        still finish: the kill is attempted *before* the client kill, the
+        failure is a warning rather than an exception, the result reports
+        the timeout either way, and the pgid file is still cleaned up.
+        """
+        pgid = 31337
+        fake_wsl.run_process = _FakeWslProcess(
+            pid=4242, communicate_hangs=True, events=fake_wsl.events
+        )
+        fake_wsl.on_run_spawn = _record_pgid_as_the_distro_would(tmp_path, pgid)
+        fake_wsl.distro_kill_returncode = 1
+
+        with structlog.testing.capture_logs() as captured:
+            result = await _ready_backend().run(
+                SandboxSpec(
+                    command=("python", "-c", "import time; time.sleep(120)"),
+                    workspace_path=tmp_path,
+                    memory_mb=256,
+                    timeout_seconds=0.5,
+                )
+            )
+
+        # The kill was attempted — and answered failure — *before* the client
+        # was killed: one timeline, still in exactly that order.
+        assert fake_wsl.events == [
+            f"distro_kill:kill -KILL -{pgid}",
+            "client_kill",
+        ]
+        # The failure cost a warning, not the timeout's own enforcement...
+        assert result.timed_out is True
+        assert result.killed_reason == "timeout"
+        assert [
+            e for e in captured if e.get("event") == "sandbox.wsl.distro_kill_failed"
+        ], "a failed distro kill must be reported, not swallowed"
+        # ...and the pgid file does not linger after the run.
         assert not list(tmp_path.glob(".paa-wsl-pgid-*"))

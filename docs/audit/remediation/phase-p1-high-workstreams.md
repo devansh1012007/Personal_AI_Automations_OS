@@ -113,9 +113,9 @@ Effort: 3-4 days.
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/models/base.py:694` | model-layer validator silently drops boolean schemas (`items: false`, `anyOf: [false]`) and `additionalProperties: false` without `proper... | - |
+| `src/paa/models/base.py:700` | model-layer validator silently drops boolean schemas (`items: false`, `anyOf: [false]`) and `additionalProperties: false` without `proper... | - |
 
-`models/base.py:694` - preserve boolean JSON schemas (`items: false`, `anyOf: [false]`)
+`models/base.py:700` - preserve boolean JSON schemas (`items: false`, `anyOf: [false]`)
 and `additionalItems` in the model-layer validator. Test: boolean schema survives the round
 trip and still rejects everything downstream. Effort: 0.5 day.
 

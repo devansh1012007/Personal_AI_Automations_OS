@@ -755,6 +755,48 @@ class TestTheTraversalScanSeesEveryRenderedShape:
 
         assert verdict["decision"] == "STATUS_APPROVED", verdict
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            ["mv", "out.txt", ".."],
+            "mv out.txt ..",
+            "cd ..",
+        ],
+    )
+    async def test_a_bare_parent_reference_is_scanned(self, command: list[str] | str) -> None:
+        """A bare ``..`` names the workspace's parent with no separator at all.
+
+        ``mv out.txt ..`` carries neither slash nor backslash, so neither the
+        quoted nor the separator-bearing bare branch of the scan could produce
+        a candidate for it — the climb sailed through while the gate's own
+        docstring promised refusal "wherever it sits". The bare-``..``
+        candidate is token-bounded, so only a standalone climb is one.
+        """
+        agent = self._gated()
+
+        verdict = await _decide(
+            agent, [{"action": "move", "command": command}], PermissionMode.AUTO
+        )
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "traversal" in verdict["reason"], verdict
+
+    async def test_a_dot_dot_glued_to_other_characters_is_not_a_climb(self) -> None:
+        """``1..10`` and ``done...`` are prose, not paths.
+
+        The bare-``..`` candidate is bounded by lookarounds so a dot range or
+        an ellipsis glued to other characters stays a non-candidate — the
+        scan must not turn every pair of dots into a traversal refusal.
+        """
+        agent = self._gated()
+
+        for command in ("seq 1..10", "echo done..."):
+            verdict = await _decide(
+                agent, [{"action": "run", "command": command}], PermissionMode.AUTO
+            )
+
+            assert verdict["decision"] == "STATUS_APPROVED", (command, verdict)
+
 
 class TestAntiGoals:
     async def test_keyword_anti_goal_match_blocks(self) -> None:

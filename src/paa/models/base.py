@@ -670,8 +670,14 @@ def _validate_combinator(
     # nothing — validate everything, because the branch was dropped rather
     # than checked.
     results = [_validate_against_schema(instance, b, path=path) for b in branches]
-    if not results:
-        return []
+    # No short-circuit on an empty branch list: an empty combinator is the
+    # degenerate case of ``anyOf: [false]`` — a schema that permits nothing —
+    # and reading "no results" as "no errors" made ``anyOf: []`` validate
+    # everything while the runtime gate rejects the same schema. Falling
+    # through gives ``anyOf: []`` "matched none of the 0 anyOf branches" and
+    # ``oneOf: []`` "matched 0 oneOf branches, expected exactly 1" — both
+    # reject every instance — while ``allOf: []`` (all zero branches pass)
+    # still accepts, exactly the gate's verdicts.
     passing = sum(1 for r in results if not r)
     if keyword == "allOf" and passing != len(results):
         return [e for r in results for e in r]

@@ -278,6 +278,40 @@ class TestStrandedClaimRecovery:
         assert await MemoryCreator(db).requeue_stranded() == 1
         assert await self._status(db, "sig-lost-stamp") == "unprocessed"
 
+    async def test_batch_error_path_finalizes_the_claim_not_strands_it(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An unexpected failure *inside* the batch is finalized by the batch's
+        own catch-all, not left stranded: the caught exception routes through
+        :meth:`MemoryCreator._quarantine_malformed`, so the signal leaves
+        ``processing`` as ``malformed`` (payload archived atomically).
+        Stranding is only ever the *crash* artifact — a dead process cannot
+        run any handler — and that path is recovered by the lease sweep
+        (the three tests above).
+        """
+        signal_id = str(uuid.uuid4())
+        await self._insert_unprocessed(db, signal_id)
+
+        class _ExplodingExtractor:
+            async def extract(self, envelope: SignalEnvelope) -> list[Any]:
+                raise RuntimeError("extractor exploded mid-batch")
+
+        creator = MemoryCreator(db)
+        monkeypatch.setattr(creator, "_extractor", _ExplodingExtractor())
+
+        report = await creator.run_batch(limit=10)
+
+        assert report.claimed == 1
+        assert report.errors == 1
+        # Finalized out of 'processing' — the claim did not strand.
+        assert await self._status(db, signal_id) == "malformed"
+        assert (
+            await db.fetch_value(
+                "SELECT COUNT(*) FROM cold_lake_signals "
+                "WHERE sync_status IN ('unprocessed', 'processing')"
+            )
+            == 0
+        )
 
 
 class _RecordingSink:

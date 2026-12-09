@@ -253,7 +253,7 @@ class Runtime:
         for closer, name in (
             (getattr(self.graph_store, "close", None), "graph"),
             (getattr(self.vector_store, "close", None), "vector"),
-            (getattr(self.model_router, "aclose", None), "model_router"),
+            (self._close_model_layer, "model_router"),
             (self.db.close, "db"),
         ):
             if closer is None:
@@ -262,6 +262,57 @@ class Runtime:
                 await closer()
             except Exception as exc:  # teardown must not mask the real error
                 log.warning("runtime.close_error", component=name, error=str(exc))
+
+    async def _close_model_layer(self) -> None:
+        """Release the model layer's HTTP sessions — named at every step.
+
+        The primary path is the router's own ``aclose`` (the shipped
+        :class:`~paa.models.router.EscalatingModelRouter` has one, and it
+        already contains per-provider failures). A router **without** an
+        ``aclose`` — a stub, an older wiring — used to make this teardown
+        entry a permanent silent no-op while every client the providers
+        created leaked its pool, so the fallback closes the known
+        session-owning provider attributes (``local`` / ``frontier``)
+        through **their own** ``aclose`` — never by severing a client
+        attribute directly, which would break
+        :class:`~paa.models._http.HttpModelProvider`'s ownership rule (a
+        client the caller injected stays the caller's). In the fallback
+        one provider failing to close is warned about and the rest still
+        close; a raising router ``aclose`` is contained by the
+        per-entry handler in :meth:`close`, so it cannot prevent the
+        remaining teardown steps. Every step is logged at debug — the
+        layer's state as ``runtime.close_model_layer`` and each released
+        provider as ``runtime.close_model_session`` — so a teardown that
+        released nothing says so instead of passing silently.
+        """
+        router = self.model_router
+        if router is None:
+            log.debug("runtime.close_model_layer", state="absent")
+            return
+        closer = getattr(router, "aclose", None)
+        if closer is not None:
+            log.debug("runtime.close_model_layer", state="router_aclose")
+            await closer()
+            return
+        released = 0
+        for attr in ("local", "frontier"):
+            provider = getattr(router, attr, None)
+            session_closer = getattr(provider, "aclose", None)
+            if session_closer is None:
+                continue
+            try:
+                await session_closer()
+            except Exception as exc:  # one dead endpoint must not mask the rest
+                log.warning(
+                    "runtime.close_error",
+                    component=f"model_router.{attr}",
+                    error=str(exc),
+                )
+                continue
+            released += 1
+            log.debug("runtime.close_model_session", component=f"model_router.{attr}")
+        if released == 0:
+            log.debug("runtime.close_model_layer", state="nothing_to_release")
 
     # -- driving tasks -----------------------------------------------------
 
@@ -430,6 +481,16 @@ class Runtime:
         exists to resolve. The re-raise is untouched.
         """
         trace_id = await self._open_run_row(correlation_id, span)
+        # Baseline the declared workspace *before* the dispatch can hand it to
+        # a sandbox (WS-H5 / FX-12 follow-up). Without this mark a crash mid-run
+        # left the sweep nothing to reconcile against: no drift could ever be
+        # detected on the execution path, only at sweep re-queue time. The
+        # rollback semantics stay coherent with the replay: a restore rewinds
+        # completed steps to the restore point (the STATE_ROLLBACK_TRIGGERED
+        # fold's restored_step_index), so rolling back to the run-start baseline
+        # re-runs exactly the steps whose outputs it removed. Never fails the
+        # run — integrity is degraded, not the task.
+        await self._checkpoint_workspace(correlation_id)
         try:
             outcome = await self._dispatch(correlation_id)
         except BaseException as exc:
@@ -518,6 +579,50 @@ class Runtime:
             "task pipeline and builtin.manager",
             actual=pipeline,
         )
+
+    async def _checkpoint_workspace(
+        self, correlation_id: CorrelationId | uuid.UUID
+    ) -> None:
+        """Baseline the declared workspace before this run may mutate it.
+
+        The execution-path half of the WS-H5 / FX-12 fix: the sweep already
+        checkpoints a lineage it re-queues, but a *fresh* run established no
+        mark at all, so a crash mid-run left the next sweep nothing to
+        reconcile against and the rollback path could never fire for work
+        that was never resumed. This reads the lineage's projection — the
+        ledger is the truth about where the workspace is, the same read the
+        dispatch itself is about to make — and records the mark.
+
+        Degradation is the whole contract, per the repo's law for integrity
+        features: any failure here (no workspace declared, the projection
+        unreadable, the snapshotter absent or its capture failing) is warned
+        about and swallowed. A run must never fail because its baseline
+        could not be taken — that would trade a recoverable crash for a
+        guaranteed one.
+        """
+        from pathlib import Path
+
+        try:
+            projection = await self.project(correlation_id)
+            if projection.is_terminal or not projection.workspace_path:
+                # Terminal lineages cannot be mutated by this dispatch, and a
+                # task that declared no workspace has nothing to baseline —
+                # its steps run in per-lineage scratch jails instead.
+                return
+            cid = (
+                correlation_id
+                if isinstance(correlation_id, uuid.UUID)
+                else uuid.UUID(str(correlation_id))
+            )
+            await self.recovery.checkpoint(
+                cid, projection.state_version, Path(projection.workspace_path)
+            )
+        except Exception as exc:
+            log.warning(
+                "runtime.workspace_checkpoint_failed",
+                correlation_id=str(correlation_id),
+                error=redact(str(exc)),
+            )
 
     async def _open_run_row(
         self, correlation_id: CorrelationId | uuid.UUID, span: Span
@@ -699,6 +804,12 @@ class Runtime:
         recovery = RecoveryEngine(
             ledger,
             db,
+            # WS-H5 / FX-12 follow-up: without a snapshotter the sweep's
+            # workspace reconciliation compared the filesystem against
+            # nothing and every recovery reported RESUMED with no drift
+            # detection. The adapter delegates to paa.validation.workspace
+            # and degrades to None below rather than failing the boot.
+            snapshotter=_try_snapshotter(settings),
             requeuer=queue,
             max_attempts=settings.queue.max_delivery_attempts,
         )
@@ -801,6 +912,37 @@ def _try_queue(settings: Settings, db: RelationalBackend) -> Any:
         return get_queue(settings, db)
     except Exception as exc:
         log.warning("runtime.queue_unavailable", error=str(exc))
+        return None
+
+
+def _try_snapshotter(settings: Settings) -> Any:
+    """Build the workspace snapshotter recovery's sweep reconciles against.
+
+    WS-H5 / FX-12 follow-up: the boot sweep compares each lineage's workspace
+    against its last checkpoint and rolls drift back — but only when the
+    engine was given a :class:`~paa.ledger.recovery.WorkspaceSnapshotter`.
+    The adapter (see :mod:`paa.validation.workspace`) mirrors every tree it
+    checkpoints into a content-addressed backup area; it needs nowhere to put
+    those mirrors but a directory it may create, so the backup root is derived
+    here from the runtime state area (``<home>/state``, the same directory the
+    SQLite database lives in, which ``settings.ensure_directories`` has
+    already created by this point) rather than inside any workspace — a
+    restore deletes everything under the workspace the manifest does not
+    list, so the backups must live where that sweep can never reach them.
+
+    Same contract as every ``_try_*`` above: a working snapshotter or ``None``,
+    never a raise. ``None`` costs drift detection (the engine warns and skips
+    reconciliation, exactly as before this wiring existed) and must never cost
+    the boot.
+    """
+    try:
+        from paa.validation.workspace import WorkspaceSnapshotterAdapter
+
+        return WorkspaceSnapshotterAdapter(
+            backup_root=settings.home / "state" / "workspace_restore_backups"
+        )
+    except Exception as exc:
+        log.warning("runtime.snapshotter_unavailable", error=str(exc))
         return None
 
 

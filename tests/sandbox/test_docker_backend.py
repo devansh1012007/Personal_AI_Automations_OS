@@ -1121,6 +1121,56 @@ def test_a_caller_allowlisted_linux_path_survives_the_remap(
     assert "PATH=/opt/tools:/usr/bin:/bin" in _env_assignments(args)
 
 
+def test_windows_bootstrap_keys_never_reach_the_container_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No Windows-only bootstrap key survives into a Linux container's env.
+
+    ``build_child_env``'s Windows branch copies ``NUMBER_OF_PROCESSORS``
+    straight through from ``os.environ`` — a bare integer with neither a
+    drive letter nor a backslash, so the shape-based leak assertions in the
+    PATH tests above cannot see it. Only a key-based strip catches it, and
+    only a test that enumerates the strip set *here* (rather than reading the
+    backend constant) fails if that constant is ever weakened.
+    """
+    # Simulate the Windows host the same way the neighbouring PATH tests do:
+    # flip the branch the real ``build_child_env`` takes, then plant the
+    # bootstrap keys a real Windows ``os.environ`` carries.
+    monkeypatch.setattr(sandbox_base, "IS_WINDOWS", True)
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    monkeypatch.setenv("WINDIR", r"C:\Windows")
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    monkeypatch.setenv("NUMBER_OF_PROCESSORS", "16")
+
+    # Enumerated here, not imported from the backend: weakening the backend's
+    # strip set must fail this test, not pass silently alongside it.
+    windows_only_keys = {
+        "SYSTEMROOT",
+        "WINDIR",
+        "PATHEXT",
+        "NUMBER_OF_PROCESSORS",
+        "TEMP",
+        "TMP",
+    }
+
+    sb = DockerSandbox(SandboxSettings())
+    spec = SandboxSpec(command=("sh", "-c", "true"), workspace_path=tmp_path)
+    args = sb._build_args(spec, tmp_path, "paa-test")
+
+    envs = _env_assignments(args)
+    assert envs, "the argv must pass an environment at all"
+    leaked = [
+        assignment
+        for assignment in envs
+        if assignment.partition("=")[0] in windows_only_keys
+    ]
+    assert not leaked, f"Windows bootstrap keys leaked into the container: {leaked!r}"
+    # The container env still carries what a Linux container actually needs:
+    # the deterministic Python settings and the remapped default PATH.
+    assert "PYTHONUNBUFFERED=1" in envs
+    assert f"PATH={docker_backend._CONTAINER_DEFAULT_PATH}" in envs
+
+
 # ---------------------------------------------------------------------------
 # the memory ceiling, reported honestly
 # ---------------------------------------------------------------------------

@@ -57,7 +57,7 @@ Every emit re-projects (`project()`) so the next phase reads current state.
 
 `_check_policy()` (`src/paa/pipelines/builtin.py:371`):
 - If a policy decision already exists or no policy agent, skip.
-- Sends `POLICY_CHECK` to `PolicyRiskAgent` (`policy.py:139`).
+- Sends `POLICY_CHECK` to `PolicyRiskAgent` (`policy.py:147`).
 - On blocked verdict (`STATUS_BLOCKED`) or `result.ok == False`:
   - anti-goal match → `SECURITY_VIOLATION`; else `POLICY_BLOCKED`
     (`src/paa/pipelines/builtin.py:418`).

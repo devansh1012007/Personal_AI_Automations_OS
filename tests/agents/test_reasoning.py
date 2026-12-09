@@ -387,6 +387,19 @@ class TestWorkerWorkspaceMetadataKey:
     key the constant names, no private spelling of its own.
     """
 
+    def test_the_key_is_on_the_module_s_public_surface(self) -> None:
+        """The constant stays public, with its pinned value.
+
+        The producer wiring this contract still needs (orchestrator/runtime,
+        FX-05 Risks §1) can then only import the one shared name — it cannot
+        reintroduce a drifting private literal that the worker stops reading.
+        """
+        import paa.agents.reasoning as reasoning_module
+        from paa.agents.reasoning import WORKSPACE_METADATA_KEY
+
+        assert "WORKSPACE_METADATA_KEY" in reasoning_module.__all__
+        assert WORKSPACE_METADATA_KEY == "workspace_path"
+
     async def test_the_workspace_under_the_documented_key_reaches_the_sandbox(
         self, tmp_path: Path
     ) -> None:

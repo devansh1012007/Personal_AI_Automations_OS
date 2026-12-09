@@ -191,3 +191,41 @@ class TestSharedGateObject:
             model=_ScriptedModel([]), tools={}, session=Session(), permissions=gate
         )
         assert gate._mutating_tools == before
+
+
+class TestClampEdges:
+    """The clamp's edge behaviour: a wiped floor is restored, nothing more."""
+
+    def test_clamp_restores_a_wiped_mutating_floor(self) -> None:
+        """The weakest possible host gate — ``mutating_tools=()`` — still
+        leaves the facade carrying the runtime floor: PLAN then denies all
+        three mutating runtime tools."""
+        gate = ToolPermissionPolicy(mode=PermissionMode.PLAN, mutating_tools=())
+        # The policy keeps its default globs for a falsy-empty argument;
+        # wipe explicitly to reach the true weakest gate.
+        gate._mutating_tools = ()
+        CoderLoopFacade(
+            model=_ScriptedModel([]), tools={}, session=Session(), permissions=gate
+        )
+        assert gate._mutating_tools == tuple(MUTATING_RUNTIME_TOOLS)
+        for name in MUTATING_RUNTIME_TOOLS:
+            decision = gate.evaluate(name, {})
+            assert decision.outcome is PermissionOutcome.DENY, name
+
+    def test_clamp_is_inert_outside_plan_mode(self) -> None:
+        """The clamp must not overreach: in ASK mode the mutating set is
+        never consulted, so the triple still *asks* (no synthetic denies)
+        and the reads are unchanged."""
+        gate = ToolPermissionPolicy(
+            mode=PermissionMode.ASK,
+            allow=[*READ_ONLY_TOOLS],
+            mutating_tools=(),
+        )
+        CoderLoopFacade(
+            model=_ScriptedModel([]), tools={}, session=Session(), permissions=gate
+        )
+        for name in MUTATING_RUNTIME_TOOLS:
+            decision = gate.evaluate(name, {})
+            assert decision.outcome is PermissionOutcome.ASK, name
+        for name in sorted(READ_ONLY_TOOLS):
+            assert gate.evaluate(name, {}).allowed, name

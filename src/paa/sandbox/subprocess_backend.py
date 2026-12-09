@@ -824,6 +824,21 @@ class SubprocessSandboxSession(SandboxSession):
         lands mid-run surfaces in that result as the session's
         ``killed_reason`` — the envelope died, and the result says which
         death it was.
+
+        The exit is observed the way ``_watch_exit`` observes the session
+        root's: by **polling the root's returncode**
+        (:meth:`SubprocessSandbox._await_exit_by_poll`), never by a bare
+        ``await proc.wait()``. A wait started *before* the death only
+        completes when every pipe to the child is disconnected, so a
+        grandchild that inherited stdout/stderr would park an unbounded run
+        forever and mislabel a timely exit under a budget as a timeout. A
+        grandchild that outlives a *dead* root no longer extends the run, no
+        longer mislabels it, and is no longer killed by the run itself: the
+        surviving write ends cost only the bounded drain below, and the
+        drain overrun is reported as ``truncated_output`` rather than as lost
+        bytes. Containment is unchanged — the run's child stays registered
+        in ``self._children``, so ``close()`` and the session's deadline
+        still SIGKILL every registered group.
         """
         if self._closed:
             raise SandboxError(
@@ -911,11 +926,12 @@ class SubprocessSandboxSession(SandboxSession):
         exit_code: int | None
         try:
             if spec.timeout_seconds is None:
-                exit_code = await proc.wait()
+                exit_code = await self._sandbox._await_exit_by_poll(proc)
             else:
                 try:
                     exit_code = await asyncio.wait_for(
-                        proc.wait(), timeout=spec.timeout_seconds
+                        self._sandbox._await_exit_by_poll(proc),
+                        timeout=spec.timeout_seconds,
                     )
                 except TimeoutError:
                     timed_out = True
@@ -926,16 +942,16 @@ class SubprocessSandboxSession(SandboxSession):
                         timeout_seconds=spec.timeout_seconds,
                         command=list(spec.command)[:3],
                     )
-                    # The recorded group dies FIRST, unconditionally.
-                    # ``proc.wait()`` returns on pipe EOF, not process exit,
-                    # so a root that already exited while a grandchild held
-                    # stdout/stderr still looks "running" to the expired
-                    # wait — and ``_kill_tree`` would then early-return on
-                    # the dead root's returncode and leave the grandchild
-                    # (and the pipes, and therefore the reap and the capture
-                    # below) alive past the budget. SIGKILLing the group
-                    # closes every write end the tree owns, so what follows
-                    # completes without waiting on the drain bounds.
+                    # The recorded group dies FIRST, unconditionally. The
+                    # poll means the expired budget found the root alive at
+                    # its last tick — but the root can die in the race
+                    # window between that poll and the kill, and
+                    # ``_kill_tree`` early-returns on a dead root's
+                    # returncode, leaving the grandchild (and the pipes,
+                    # and therefore the reap and the capture below) alive
+                    # past the budget. SIGKILLing the group closes every
+                    # write end the tree owns, so what follows completes
+                    # without waiting on the drain bounds.
                     if pgid is not None:
                         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
                             os.killpg(pgid, signal.SIGKILL)
@@ -1249,6 +1265,39 @@ class SubprocessSandbox(Sandbox):
             # every step here is idempotent, so either winner is correct.
             session._note_timeout(spec.timeout_seconds)
             await session._terminate(grace=0.0)
+
+    # -- exit observation ---------------------------------------------------
+
+    @staticmethod
+    async def _await_exit_by_poll(proc: asyncio.subprocess.Process) -> int:
+        """Observe a one-shot root's death by polling, never by bare ``wait()``.
+
+        ``Process.wait()`` started *before* the exit only completes when every
+        pipe to the child is disconnected (``BaseSubprocessTransport._wait`` —
+        waiters registered before death are resolved only by
+        ``_call_connection_lost``, which ``_try_finish()`` fires only when all
+        pipes are disconnected). A grandchild that inherited stdout/stderr
+        holds the write ends open long after the root is dead, so a bare wait
+        parks on the *pipes*, not the process: an unbounded one-shot never
+        returns, and a bounded one expires on pipes a grandchild holds,
+        mislabelling a timely root exit as a timeout.
+
+        The child watcher sets the transport's returncode the moment the
+        process dies, pipes or no pipes — the exact fact the session's
+        ``_watch_exit`` already exploits for the session root. The one-shot
+        applies the same discipline: poll ``proc.returncode`` every
+        ``_EXIT_POLL_SECONDS`` and, once it is set, hand back the recorded
+        code — ``await proc.wait()`` then takes ``_wait``'s early-return
+        path. This is the same observation discipline ``_watch_exit`` uses
+        for the session root, applied to the one-shot's own tree.
+        """
+        # ASYNC110 would rather an Event; there is none to await. The
+        # returncode is a plain attribute the child-watcher thread sets, and
+        # the apparent event source — ``await proc.wait()`` — is the very
+        # thing that parks on the pipes (see the docstring).
+        while proc.returncode is None:  # noqa: ASYNC110
+            await asyncio.sleep(_EXIT_POLL_SECONDS)
+        return await proc.wait()
 
     # -- output capture ----------------------------------------------------
 
