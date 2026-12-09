@@ -120,22 +120,30 @@ def _parse_runtime_range(text: str) -> tuple[tuple[str, tuple[int, ...]], ...]:
     return tuple(clauses)
 
 
-def _version_scan_key(dirname: str) -> tuple[bool, tuple[int, ...], str]:
+def _version_scan_key(dirname: str) -> tuple[int, tuple[int, ...], str]:
     """Order version directory names numerically: ``0.10.0`` after ``0.9.0``.
 
     The installed scan keeps the highest version of a name (the newest
     package the installer staged), and "highest" must be a numeric
     judgement: as text, ``"0.10.0"`` sorts *before* ``"0.9.0"``, so a
     lexicographic scan order would have last-wins register the older
-    package. A dotted-numeric version orders by its integer parts; a
-    name that is not one (a pre-release tag) cannot be ordered
-    numerically and sorts after every numeric version by its raw name —
-    deterministic, and never ahead of a real version.
+    package. A dotted-numeric version orders by its integer parts and
+    sorts **last**; a name that is not one — a pre-release tag such as
+    ``1.0.0-rc1`` — cannot be ordered numerically and sorts **before**
+    every numeric version by its raw name, so a real version always
+    out-ranks a pre-release and the newest *real* staged version is the
+    row. The raw dirname is the final tiebreak, so equal numeric parts
+    (``"7"`` and ``"007"``) cannot leave the winner to filesystem
+    enumeration order. The guard is :meth:`str.isdecimal` — exactly the
+    digit set ``int()`` accepts — because ``isdigit()`` answers true for
+    superscripts (``"2.⁰"``) that ``int()`` then refuses, and a raise
+    inside a scan key would crash every registry construction over one
+    oddly-named staged directory.
     """
     parts = dirname.split(".")
-    if parts and all(part.isdigit() for part in parts):
-        return (False, tuple(int(part) for part in parts), "")
-    return (True, (), dirname)
+    if parts and all(part.isdecimal() for part in parts):
+        return (1, tuple(int(part) for part in parts), dirname)
+    return (0, (), dirname)
 
 
 class LocalManifestError(PipelineError):
@@ -492,7 +500,12 @@ class PipelineRegistry:
         Several versions of one name may be staged side by side; the
         row is the **highest** version, ordered numerically
         (:func:`_version_scan_key`) — not whichever directory a
-        lexicographic scan happened to visit last.
+        lexicographic scan happened to visit last. The versions a
+        higher one displaces are **named, not silently dropped**: each
+        displaced directory is recorded in ``local_errors`` as shadowed
+        by the version that beat it. A staging that vanished from the
+        registry must say why — the same rule the flat layout follows
+        for an off-contract manifest.
         """
         self._installed = {}
         if self._local_dir is None:
@@ -529,6 +542,17 @@ class PipelineRegistry:
                         f"its directory {version_dir.name!r}"
                     )
                     continue
+                displaced = self._installed.get(declaration.name)
+                if displaced is not None:
+                    # Last-wins in ascending numeric order: this version
+                    # just displaced an already-registered row of the same
+                    # name. The displaced directory is named, not silently
+                    # dropped — a staging that vanished from the registry
+                    # must say which version beat it.
+                    self._local_errors[f"{name_dir.name}/{displaced.version}"] = (
+                        f"shadowed by installed/{name_dir.name}/{version_dir.name}: "
+                        "the scan keeps the highest staged version of a name"
+                    )
                 self._installed[declaration.name] = RegisteredPipeline(
                     declaration=declaration,
                     source=str(manifest),

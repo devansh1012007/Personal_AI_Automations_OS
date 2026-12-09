@@ -253,7 +253,7 @@ class Runtime:
         for closer, name in (
             (getattr(self.graph_store, "close", None), "graph"),
             (getattr(self.vector_store, "close", None), "vector"),
-            (getattr(self.model_router, "aclose", None), "model_router"),
+            (self._close_model_layer, "model_router"),
             (self.db.close, "db"),
         ):
             if closer is None:
@@ -262,6 +262,57 @@ class Runtime:
                 await closer()
             except Exception as exc:  # teardown must not mask the real error
                 log.warning("runtime.close_error", component=name, error=str(exc))
+
+    async def _close_model_layer(self) -> None:
+        """Release the model layer's HTTP sessions — named at every step.
+
+        The primary path is the router's own ``aclose`` (the shipped
+        :class:`~paa.models.router.EscalatingModelRouter` has one, and it
+        already contains per-provider failures). A router **without** an
+        ``aclose`` — a stub, an older wiring — used to make this teardown
+        entry a permanent silent no-op while every client the providers
+        created leaked its pool, so the fallback closes the known
+        session-owning provider attributes (``local`` / ``frontier``)
+        through **their own** ``aclose`` — never by severing a client
+        attribute directly, which would break
+        :class:`~paa.models._http.HttpModelProvider`'s ownership rule (a
+        client the caller injected stays the caller's). In the fallback
+        one provider failing to close is warned about and the rest still
+        close; a raising router ``aclose`` is contained by the
+        per-entry handler in :meth:`close`, so it cannot prevent the
+        remaining teardown steps. Every step is logged at debug — the
+        layer's state as ``runtime.close_model_layer`` and each released
+        provider as ``runtime.close_model_session`` — so a teardown that
+        released nothing says so instead of passing silently.
+        """
+        router = self.model_router
+        if router is None:
+            log.debug("runtime.close_model_layer", state="absent")
+            return
+        closer = getattr(router, "aclose", None)
+        if closer is not None:
+            log.debug("runtime.close_model_layer", state="router_aclose")
+            await closer()
+            return
+        released = 0
+        for attr in ("local", "frontier"):
+            provider = getattr(router, attr, None)
+            session_closer = getattr(provider, "aclose", None)
+            if session_closer is None:
+                continue
+            try:
+                await session_closer()
+            except Exception as exc:  # one dead endpoint must not mask the rest
+                log.warning(
+                    "runtime.close_error",
+                    component=f"model_router.{attr}",
+                    error=str(exc),
+                )
+                continue
+            released += 1
+            log.debug("runtime.close_model_session", component=f"model_router.{attr}")
+        if released == 0:
+            log.debug("runtime.close_model_layer", state="nothing_to_release")
 
     # -- driving tasks -----------------------------------------------------
 
