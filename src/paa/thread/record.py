@@ -103,6 +103,16 @@ class Segment(BaseModel):
     started_at: str
     packet_sha256: str = Field(min_length=64, max_length=64)
     packet_path: str | None = None
+    owner_pid: int | None = None
+    """The pid that opened this segment, when the engine stamped it.
+
+    The two-process safety story needs it: a trailing open segment owned
+    by a *live* process is a stint in flight, not a crash's debris, and
+    the next engine touch must not close it as ``interrupted``. ``None``
+    (a record written before the stamp existed) keeps the old behaviour —
+    close on touch — which is the conservative reading for a process
+    whose liveness can no longer be checked.
+    """
     ended_at: str | None = None
     ended_reason: str | None = None
     exit_code: int | None = None
@@ -260,18 +270,28 @@ def save_thread(home: Path, record: ThreadRecord) -> Path:
 
 
 def load_thread(home: Path, thread_id: str) -> ThreadRecord:
-    """Read one thread's record; refuses absent and foreign files.
+    """Read one thread's record; refuses absent, foreign and mismatched files.
 
     A file whose schema tag is not ``paa-thread/1`` is not silently
     reinterpreted — the tag is the format's identity, and a ``<id>.json``
     that is not a thread record is either corruption or an operator's
     unrelated file that happens to share the name; both are refused with
-    the tag that was found.
+    the tag that was found. So is a body whose ``id`` is not the name it
+    was loaded under: :func:`save_thread` derives its write path from the
+    body id, so a record loaded from ``X.json`` carrying ``id == T`` would
+    be saved back over ``T.json`` — one stale copy quietly overwriting the
+    live thread it was copied from. "id is the ledger correlation id"
+    includes the file the record came from.
     """
     path = thread_path(home, thread_id)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        # ``UnicodeDecodeError`` is a ValueError, not an OSError: a binary
+        # or corrupt ``<id>.json`` must land in the same refusal as any
+        # other unreadable file, not escape as a raw traceback out of
+        # ``load_thread`` — and through ``list_threads`` out of
+        # ``paa thread list``.
         raise ThreadError(
             f"no readable thread record at {path}: {exc}",
             thread_id=thread_id,
@@ -282,6 +302,19 @@ def load_thread(home: Path, thread_id: str) -> ThreadRecord:
             f"{path} is not a {THREAD_RECORD_SCHEMA} thread record",
             thread_id=thread_id,
             schema=found,
+        )
+    body_id = raw.get("id")
+    # Only a *string* id that names a different thread is a mismatch —
+    # a body with no id (or a non-string one) is the model validator's
+    # refusal, which is where a malformed body has always been refused.
+    if isinstance(body_id, str) and body_id != thread_id:
+        raise ThreadError(
+            f"{path} holds thread id {body_id!r}, not {thread_id!r} — a record "
+            "answers only for the id it carries, because save derives its "
+            "write path from the body id and a mismatched copy would "
+            "overwrite another thread's file",
+            thread_id=thread_id,
+            body_id=body_id,
         )
     raw.pop("schema")
     try:

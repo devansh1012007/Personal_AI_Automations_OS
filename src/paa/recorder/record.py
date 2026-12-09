@@ -163,6 +163,26 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def _encodable(value: Any) -> Any:
+    """A UTF-8-encodable rendering of ``value``, recursing through containers.
+
+    A lone surrogate (legal inside a JSON *string* on the wire, where it
+    arrives escaped) cannot ride the chain: the envelope's digest is a
+    SHA-256 over the canonical JSON's UTF-8 bytes, and ``.encode`` on a
+    surrogate raises. The record's own rendering rule already replaces
+    undecodable bytes elsewhere (streams read with ``errors="replace"``);
+    the same honest replacement (U+FFFD) here keeps one unruly string
+    from stopping the journal — and with it the proxy — mid-run.
+    """
+    if isinstance(value, str):
+        return value.encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(value, Mapping):
+        return {key: _encodable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_encodable(item) for item in value]
+    return value
+
+
 def read_summary(run_dir: Path) -> dict[str, Any]:
     """Read ``record.json``; raises :class:`RecordError` if absent/foreign.
 
@@ -184,29 +204,44 @@ def read_summary(run_dir: Path) -> dict[str, Any]:
 
 def _envelope_defect(
     event: Any, index: int, expected_seq: int, prev: str
-) -> str | None:
-    """Why ``event`` is not a trustworthy next link, or ``None`` if it is."""
+) -> tuple[str, str] | None:
+    """Why ``event`` is not a trustworthy next link, as ``(code, message)``.
+
+    The code is the defect's *class* — ``shape`` (not an object),
+    ``missing`` (an envelope field absent), ``schema`` (a foreign schema
+    tag), ``kind`` (an unknown event kind), ``seq`` (the sequence skipped
+    or restarted), ``chain`` (the prev link diverges), ``digest`` (the
+    payload does not hash to its name) — and the message is the
+    reviewer-facing prose. Classification rides the code, never a
+    substring of the prose: a verifier that re-parses its own wording
+    re-decides, on every message edit, which defects are chain breaks.
+    """
     if not isinstance(event, dict):
-        return f"line {index} is not a JSON object"
+        return ("shape", f"line {index} is not a JSON object")
     for key in _ENVELOPE:
         if key not in event:
-            return f"line {index} is missing the {key!r} field"
+            return ("missing", f"line {index} is missing the {key!r} field")
     if event["schema"] != RECORD_SCHEMA:
-        return f"line {index} carries schema {event['schema']!r}, not {RECORD_SCHEMA!r}"
+        return (
+            "schema",
+            f"line {index} carries schema {event['schema']!r}, not {RECORD_SCHEMA!r}",
+        )
     if event["kind"] not in EVENT_KINDS:
-        return f"line {index} carries unknown kind {event['kind']!r}"
+        return ("kind", f"line {index} carries unknown kind {event['kind']!r}")
     if event["seq"] != expected_seq:
         return (
+            "seq",
             f"line {index} carries seq {event['seq']!r}, expected "
-            f"{expected_seq} — the sequence skipped or restarted"
+            f"{expected_seq} — the sequence skipped or restarted",
         )
     if event["prev"] != prev:
         return (
+            "chain",
             f"line {index} carries prev {event['prev']!r}, expected "
-            f"{prev!r} — the chain diverges here"
+            f"{prev!r} — the chain diverges here",
         )
     if _event_digest(event) != event["sha256"]:
-        return f"line {index}'s digest does not match its payload — tampered"
+        return ("digest", f"line {index}'s digest does not match its payload — tampered")
     return None
 
 
@@ -217,22 +252,32 @@ class _Scan:
     The sweep stops at the first defect — everything after a broken
     link is unverifiable by construction, so reporting "the chain is
     sound through event N, broken at N+1" is the honest boundary, not a
-    limitation papered over.
+    limitation papered over. ``problem_codes`` runs parallel to
+    ``problems``: the structured class of each reported problem (see
+    :func:`_envelope_defect` for the envelope codes; ``parse`` for an
+    unparseable line, ``torn`` for the torn tail, ``missing_file`` for
+    an absent events file), so a classifier never has to match prose.
     """
 
     events: tuple[dict[str, Any], ...] = ()
     torn_tail: bool = False
     problems: tuple[str, ...] = ()
+    problem_codes: tuple[str, ...] = ()
 
 
 def _scan_events(path: Path, *, strict: bool) -> _Scan:
     """Read and verify every event line; ``strict`` raises on any defect."""
     problems: list[str] = []
+    codes: list[str] = []
     verified: list[dict[str, Any]] = []
     if not path.exists():
         if strict:
             raise RecordError(f"{path} does not exist — no record to read")
-        return _Scan(events=(), problems=(f"{path} does not exist",))
+        return _Scan(
+            events=(),
+            problems=(f"{path} does not exist",),
+            problem_codes=("missing_file",),
+        )
     raw = path.read_bytes()
     text = raw.decode("utf-8", errors="replace")
     lines = text.split("\n")
@@ -243,6 +288,7 @@ def _scan_events(path: Path, *, strict: bool) -> _Scan:
             "the final line is not newline-terminated — a torn write from "
             "a crashed writer, excluded from the chain"
         )
+        codes.append("torn")
     expected_seq = 0
     prev = GENESIS
     for index, line in enumerate(lines):
@@ -255,17 +301,20 @@ def _scan_events(path: Path, *, strict: bool) -> _Scan:
             if strict:
                 raise RecordError(message) from exc
             problems.append(message)
-            return _Scan(tuple(verified), torn, tuple(problems))
+            codes.append("parse")
+            return _Scan(tuple(verified), torn, tuple(problems), tuple(codes))
         defect = _envelope_defect(event, index, expected_seq, prev)
         if defect is not None:
+            code, message = defect
             if strict:
-                raise RecordError(defect)
-            problems.append(defect)
-            return _Scan(tuple(verified), torn, tuple(problems))
+                raise RecordError(message)
+            problems.append(message)
+            codes.append(code)
+            return _Scan(tuple(verified), torn, tuple(problems), tuple(codes))
         verified.append(event)
         expected_seq += 1
         prev = str(event["sha256"])
-    return _Scan(tuple(verified), torn, tuple(problems))
+    return _Scan(tuple(verified), torn, tuple(problems), tuple(codes))
 
 
 def _tail_sha256(handle: Any) -> str | None:
@@ -499,7 +548,7 @@ class RunRecord:
                     "seq": self._seq,
                     "at": _utc_now_iso(),
                     "kind": kind,
-                    "data": json.loads(json.dumps(data, default=str)),
+                    "data": json.loads(json.dumps(_encodable(data), default=str)),
                     "prev": self._tail,
                 }
                 envelope["sha256"] = _event_digest(envelope)
@@ -653,16 +702,16 @@ def verify_record(run_dir: Path) -> RecordVerdict:
             histogram[kind] = histogram.get(kind, 0) + 1
             events += 1
             last_sha = str(event["sha256"])
-        for problem in scan.problems:
-            if "seq" in problem:
+        # Classified on the structured codes, not the prose: every defect
+        # class is a chain break except the sequence (its own check) and
+        # the torn tail (its own field) — including the three the old
+        # substring matcher missed, a missing envelope field, a foreign
+        # schema tag and an unknown event kind, all genuine chain breaks
+        # the reviewer's "chain ok" verdict used to paper over.
+        for problem, code in zip(scan.problems, scan.problem_codes):
+            if code == "seq":
                 seq_ok = False
-            elif (
-                "digest" in problem
-                or "chain diverges" in problem
-                or "not valid JSON" in problem
-                or "not a JSON object" in problem
-                or "does not exist" in problem
-            ):
+            elif code != "torn":
                 chain_ok = False
 
     summary_ok = True

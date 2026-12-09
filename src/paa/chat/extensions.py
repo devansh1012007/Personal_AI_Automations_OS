@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import uuid
 from collections.abc import Awaitable, Mapping, Sequence
@@ -65,7 +66,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from paa.core.errors import PaaError, SkillContractError
+from paa.core.errors import PaaError, PermissionDeniedError, SkillContractError
 from paa.core.types import EventType, Permission, PermissionMode
 from paa.ledger.events import LedgerEvent
 from paa.ledger.store import LedgerStore
@@ -350,10 +351,7 @@ def render_skill_result(skill_name: str, result: SkillResult) -> str:
     turn's context budget from below.
     """
     if result.ok:
-        try:
-            body = json.dumps(result.output, sort_keys=True)
-        except (TypeError, ValueError):
-            body = repr(result.output)
+        body = _json_or_repr(result.output)
         text = f"{skill_name} ok: {body}"
     else:
         error = result.error or "skill failed"
@@ -361,6 +359,22 @@ def render_skill_result(skill_name: str, result: SkillResult) -> str:
     if len(text) > _MAX_RESULT_CHARS:
         text = text[: _MAX_RESULT_CHARS - 1] + "…"
     return text
+
+
+def _json_or_repr(value: Any) -> str:
+    """The JSON rendering of ``value``, or its repr when JSON cannot take it.
+
+    The one guarded serialisation for the surface: a successful skill's
+    output can carry values the JSON encoder refuses (a pydantic
+    ``dict[str, Any]`` happily preserves a ``datetime`` or a ``set``),
+    and both places that turn an output into text — the prompt rendering
+    and the ledger's result digest — must survive that, not crash the
+    turn after the call itself succeeded.
+    """
+    try:
+        return json.dumps(value, sort_keys=True)
+    except (TypeError, ValueError):
+        return repr(value)
 
 
 # ---------------------------------------------------------------------------
@@ -669,7 +683,7 @@ class ChatExtensionSurface:
         versions = [child for child in name_root.iterdir() if child.is_dir()]
         if not versions:
             return None
-        return max(versions, key=lambda path: path.name)
+        return max(versions, key=_staged_version_key)
 
     async def _activate_staged(
         self,
@@ -823,6 +837,13 @@ class ChatExtensionSurface:
         ``TOOL_CALL_DENIED`` and re-raised; a crash is journalled
         ``TOOL_CALL_FAILED`` and re-raised; only a completed call
         returns.
+
+        The permission check is ``manifest ∩ mandate ∩ policy`` — the
+        same three legs the MCP adapter enforces at invoke time — so a
+        mandate configured for this surface binds every provider the
+        catalogue serves, not only the ones whose discovery filtered by
+        it. A skill hidden from the prompt by its mandate cannot be
+        dispatched by name either.
         """
         from paa.coder.journal import LedgerToolJournal, args_preview_redacted, args_sha256_of
         from paa.coder.loop import ToolCtx
@@ -853,6 +874,19 @@ class ChatExtensionSurface:
 
         usa = self._usa_for(contract)
         try:
+            # The mandate leg, at the dispatch door — the same intersection
+            # the catalogue filtered by and the MCP adapter enforces at
+            # invoke: the USA's gate sees only the mode, so without this
+            # check a claw_hub skill the mandate excludes (hidden from the
+            # prompt) would still execute when invoked by name. Inside the
+            # refusal boundary so the denial is journalled, like every
+            # other pre-execution refusal this door raises.
+            missing = contract.missing_permissions(self._grants())
+            if missing:
+                raise PermissionDeniedError(
+                    missing=[p.value for p in missing],
+                    mode=self._permission_mode.value,
+                )
             result = await usa.dispatch(
                 skill_name,
                 dict(arguments),
@@ -869,12 +903,22 @@ class ChatExtensionSurface:
             await journal.after(ctx, ok=False, result_sha=None)
             raise
         if result.ok and result.output_valid:
-            digest = hashlib.sha256(
-                json.dumps(result.output, sort_keys=True).encode("utf-8")
-            ).hexdigest()
-            await journal.after(ctx, ok=True, result_sha=digest)
+            await journal.after(ctx, ok=True, result_sha=_output_digest(result.output))
         else:
             await journal.after(ctx, ok=False, result_sha=None)
+            if result.ok:
+                # ``ok`` but ``output_valid=False``: the skill exited fine and
+                # returned garbage. The ledger row above already says the call
+                # failed, so the returned result must say the same — otherwise
+                # the audit record and the conversation disagree, and the model
+                # reads a success the ledger denies.
+                result = result.model_copy(
+                    update={
+                        "ok": False,
+                        "error": result.error
+                        or "the skill's output failed the output gate",
+                    }
+                )
         return result
 
     async def dispatch_skill_text(
@@ -984,3 +1028,49 @@ def _source_of(contract: SkillContract) -> str:
     if contract.provider == "mcp_server":
         return SOURCE_MCP
     return SOURCE_CLAW_HUB
+
+
+def _output_digest(output: Any) -> str:
+    """The result digest the ledger row carries, over the output's JSON.
+
+    Guarded the same way :func:`render_skill_result` guards its body: an
+    output the JSON encoder cannot take is hashed through its repr, so a
+    successful call whose payload carries a non-JSON value still gets a
+    completed TOOL_CALL row — not a crash between ``before`` and
+    ``after`` that leaves the row outcome-less.
+    """
+    return hashlib.sha256(_json_or_repr(output).encode("utf-8")).hexdigest()
+
+
+#: A staged version directory's name is a semver string
+#: (:data:`~paa.skills.contracts.SEMVER_PATTERN`); ordering them by name is
+#: not version order — ``"9.0.0" > "10.0.0"`` and ``"1.0.0" < "1.0.0-rc1"``
+#: as strings — so "newest wins" must parse before it compares.
+_SEMVER_DIR_RE = re.compile(
+    r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?\s*$"
+)
+
+
+def _staged_version_key(path: Path) -> tuple[int, int, int, int, tuple[Any, ...]]:
+    """A version-order sort key for a staged version directory name.
+
+    Parses ``MAJOR.MINOR.PATCH[-prerelease]`` the way the contract's own
+    ``version_tuple`` orders: numerically on the core triple, a release
+    above any pre-release of the same core (semver.org rule 4), and
+    pre-release identifiers dot-separated, numeric before alphanumeric
+    (rule 11). A directory name that is not a version at all sorts below
+    every parseable version, deterministically by name — out-of-contract
+    names never win "newest" by accident.
+    """
+    match = _SEMVER_DIR_RE.search(path.name)
+    if match is None:
+        return (-1, -1, -1, 0, (path.name,))
+    major, minor, patch = (int(match.group(i)) for i in (1, 2, 3))
+    prerelease = match.group(4)
+    if prerelease is None:
+        return (major, minor, patch, 1, ())
+    tokens = tuple(
+        (0, int(token), "") if token.isdigit() else (1, 0, token)
+        for token in prerelease.split(".")
+    )
+    return (major, minor, patch, 0, tokens)

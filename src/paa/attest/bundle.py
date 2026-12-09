@@ -111,7 +111,7 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "secret assignment",
         re.compile(
-            r"(?im)^\s*(?:export\s+)?[A-Z0-9_]*"
+            r"(?im)^[+\-\s]*(?:export\s+)?[A-Z0-9_]*"
             r"(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)\s*=\s*\S+"
         ),
     ),
@@ -492,6 +492,16 @@ def _observe_evidence(path: Path) -> tuple[dict[str, Any], bytes]:
             f"{path} declares resume={bundle.resume!r}, not 'none'; a resumed "
             "run is not a fresh witness and cannot be attested as one"
         )
+    if not bundle.run_id:
+        # The verifier's exact-set check registers an evidence row's blob
+        # under (digest, role) only when the row carries a non-empty
+        # ``run_id``; an empty one signs a bundle the verifier refuses —
+        # an ``unreferenced blob in index`` verdict for a blob this
+        # builder indexed. Refused at the door instead.
+        raise PaaError(
+            f"{path} carries an empty run_id: evidence without a run identity "
+            "cannot be cited by the bundle verifier — re-run paa observe"
+        )
     raw = path.read_bytes()
     _refuse_secrets(f"{path}", raw.decode("utf-8", errors="replace"))
     summary = {
@@ -564,6 +574,24 @@ def build_bundle(
     requested_commands = [list(cmd) for cmd in asserted_commands]
     requested_tests = [list(cmd) for cmd in asserted_tests]
     attest_approvals = list(approvals)
+    # A final manifest is a signed, reviewer-verifiable artifact. Building
+    # into its directory would begin by overwriting it with the unsigned
+    # ``started`` skeleton — converting a good bundle into a crash marker
+    # before any evidence was gathered — so a rebuild lands in a fresh
+    # directory or is refused here, loudly. A manifest still saying
+    # ``started`` is the crash-marker path and may be rebuilt over.
+    final_manifest = out_dir / "manifest.json"
+    if final_manifest.exists():
+        try:
+            existing = read_manifest(final_manifest)
+        except (OSError, ValueError):
+            existing = None
+        if isinstance(existing, dict) and existing.get("phase") == "final":
+            raise PaaError(
+                f"{out_dir} already holds a final attested bundle ({existing.get('bundle_id')!r}); "
+                "a rebuild here would overwrite a signed, verifiable artifact "
+                "with the unsigned skeleton — build into a fresh --out"
+            )
     request_texts = [goal, requester, requester_kind, diff_since or ""]
     request_texts.extend(arg for cmd in requested_commands for arg in cmd)
     request_texts.extend(arg for cmd in requested_tests for arg in cmd)
@@ -669,6 +697,7 @@ def build_bundle(
     # does not actually carry.
     for role, path, row_fields in extra_evidence:
         raw = path.read_bytes()
+        _refuse_secrets(f"extra evidence {path}", raw.decode("utf-8", errors="replace"))
         ref = store.put(raw, compress=False)
         kind = str(row_fields.get("kind") or "")
         if not kind:
@@ -676,10 +705,22 @@ def build_bundle(
                 f"extra evidence {path} carries no 'kind' in its row — an "
                 "evidence row a reader cannot interpret is not evidence"
             )
-        run_ref = str(row_fields.get("run_id") or path.stem)
+        run_id = str(row_fields.get("run_id") or "")
+        if not run_id:
+            raise PaaError(
+                f"extra evidence {path} carries no 'run_id' in its row — the "
+                "verifier registers an evidence row's blob by (digest, role) "
+                "only when the row names a run, so an anonymous blob would "
+                "sign a bundle that fails its own verification"
+            )
+        run_ref = run_id
         index_role = f"evidence:{role}:{run_ref}"
         _index_blob(ref, index_role)
         row = dict(row_fields)
+        # Stamped here, like ``index_role`` below: a row that did not name
+        # its run cannot sign, and a row that does must carry it in the
+        # signed manifest, not only in the blob index.
+        row["run_id"] = run_id
         row["sha256"] = ref.sha256
         # The signed row names its own index role so the verifier's
         # exact-set check can tell this door's blobs from observe bundles
@@ -714,6 +755,7 @@ def build_bundle(
                 f"{cited!r}, which is not a blob in this bundle — an "
                 "observed row must be backed by bytes the bundle carries"
             )
+        _refuse_secrets("an observed command row", *command)
         exit_code = row.get("exit_code")
         command_rows.append(
             {

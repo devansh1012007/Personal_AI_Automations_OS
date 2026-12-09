@@ -226,11 +226,21 @@ async def collect_git_summary(sandbox: Sandbox, workspace: Path) -> dict[str, An
         return {"available": False, "reason": "not a git worktree"}
 
     head: str | None = None
-    resolved = await git_query(sandbox, workspace, ("rev-parse", "HEAD"))
+    try:
+        resolved = await git_query(sandbox, workspace, ("rev-parse", "HEAD"))
+    except SandboxError:
+        # The sandbox died mid-probe: git answered for the first call and
+        # not for the second, which is not a git story to summarise — it
+        # is a witness that went silent, stated as such rather than as an
+        # affirmative claim about a tree nobody could see.
+        return {"available": False, "reason": "git unavailable in sandbox"}
     if resolved.exit_code == 0:
         head = resolved.stdout.strip() or None
 
-    status = await git_query(sandbox, workspace, ("status", "--porcelain=v1"))
+    try:
+        status = await git_query(sandbox, workspace, ("status", "--porcelain=v1"))
+    except SandboxError:
+        return {"available": False, "reason": "git unavailable in sandbox"}
     if status.exit_code != 0:
         # A failed status is an unknown tree, not a clean one: git dying
         # mid-probe (corrupt index, held lock) leaves empty stdout, and
@@ -251,11 +261,14 @@ async def collect_git_summary(sandbox: Sandbox, workspace: Path) -> dict[str, An
         # verifier already closed elsewhere: a ref that starts with ``-``
         # must be read as a ref, never as a flag. ``head`` here is git's
         # own output, but the habit costs one word and removes the class.
-        log = await git_query(
-            sandbox,
-            workspace,
-            ("log", "--oneline", "-n", str(GIT_SUMMARY_LINES), "--end-of-options", "HEAD"),
-        )
+        try:
+            log = await git_query(
+                sandbox,
+                workspace,
+                ("log", "--oneline", "-n", str(GIT_SUMMARY_LINES), "--end-of-options", "HEAD"),
+            )
+        except SandboxError:
+            return {"available": False, "reason": "git unavailable in sandbox"}
         if log.exit_code == 0:
             commits, commits_cut = _bounded_lines(log.stdout)
 

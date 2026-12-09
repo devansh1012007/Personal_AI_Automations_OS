@@ -17,8 +17,11 @@ that says it was tried.
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from paa.chat.extensions import ChatExtensionSurface, render_capability_lines
 from paa.chat.loop import ChatReply
@@ -212,6 +215,56 @@ class TestDiscoverInstallActivateUse:
         assert calls[0]["session_id"] == str(sid)
 
 
+class TestDirectiveRounds:
+    """The think→act→observe loop's memory across rounds: every earlier
+    round's result stays in the prompt (``render_chat_prompt``'s stated
+    contract), so the model never has to re-ask to re-read an answer."""
+
+    async def test_every_rounds_result_stays_in_the_prompt(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore, chat
+    ) -> None:
+        hub = _make_hub(tmp_path)
+        surface = _surface(ledger, db, tmp_path / "home")
+        report = await surface.install((await surface.discover(hub))[0])
+        assert report.installed
+
+        class _TwoRoundModel:
+            """Directives in rounds one and two, then a plain answer.
+
+            The third prompt is the one that used to forget round one:
+            only the just-executed round's result was passed on."""
+
+            def __init__(self) -> None:
+                self.prompts: list[str] = []
+
+            async def reply(self, prompt: str, *, on_delta: Any) -> ChatReply:
+                self.prompts.append(prompt)
+                if len(self.prompts) == 1:
+                    return ChatReply(
+                        text='@use-skill greeter\n{"name": "Ada"}', tokens_used=1
+                    )
+                if len(self.prompts) == 2:
+                    return ChatReply(
+                        text='@use-skill greeter\n{"name": "Grace"}', tokens_used=1
+                    )
+                return ChatReply(text="both answered", tokens_used=1)
+
+        model = _TwoRoundModel()
+        h = chat(model=model, extensions=surface)
+        sid = await h.service.create_session()
+        result = await h.service.send(sid, "greet Ada and Grace")
+
+        assert result.status == "completed"
+        assert result.skill_calls == ("greeter", "greeter")
+        assert len(model.prompts) == 3
+        # Round two's prompt carried round one's answer; round three's
+        # prompt carries both.
+        assert "hello Ada" in model.prompts[1]
+        assert "hello Grace" not in model.prompts[1]
+        assert "hello Ada" in model.prompts[2]
+        assert "hello Grace" in model.prompts[2]
+
+
 class TestZeroTraceRefusal:
     """A gate refusal leaves nothing behind but the record of the refusal."""
 
@@ -317,6 +370,121 @@ class _McpDirectiveModel:
         else:
             text = "The tool echoed: from the chat turn"
         return ChatReply(text=text, tokens_used=1)
+
+
+class TestDispatchGuards:
+    """The dispatch door's own gates: version order, the mandate leg, and
+    the journal/turn agreement about what a result was."""
+
+    def test_latest_staged_orders_semver_not_names(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """Versions are semver strings; string ``max`` is not version order
+        — ``"9.0.0" > "10.0.0"`` and ``"1.0.0" < "1.0.0-rc1"`` as text, so
+        activating after an upgrade must parse before it compares."""
+        surface = _surface(ledger, db, tmp_path / "home")
+        root = surface.installed_root / "greeter"
+        for version in ("1.0.0-rc1", "9.0.0", "10.0.0"):
+            (root / version).mkdir(parents=True)
+        assert surface._latest_staged("greeter") == root / "10.0.0"
+
+        other = surface.installed_root / "greeter2"
+        for version in ("1.0.0-rc1", "1.0.0"):
+            (other / version).mkdir(parents=True)
+        assert surface._latest_staged("greeter2") == other / "1.0.0"
+
+    async def test_the_mandate_binds_the_dispatch_door(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """A skill the mandate excludes is hidden from the catalogue — and
+        cannot be dispatched by name either: the same ``manifest ∩ mandate
+        ∩ policy`` legs the MCP adapter enforces at invoke bind the
+        claw_hub door, the refusal is journalled ``TOOL_CALL_DENIED``."""
+        import uuid as uuid_mod
+
+        from paa.core.errors import PermissionDeniedError
+
+        hub = _make_hub(tmp_path)
+        surface = _surface(ledger, db, tmp_path / "home")
+        report = await surface.install((await surface.discover(hub))[0])
+        assert report.installed
+
+        gated = ChatExtensionSurface(
+            ledger=ledger,
+            db=db,
+            home=tmp_path / "home",
+            sandbox=SubprocessSandbox(),
+            scanner=AstSecurityScanner(),
+            permission_mode=PermissionMode.ASK,
+            allow_unverified=True,
+            mandate_permissions=frozenset(),  # the tightened cap: nothing
+        )
+        # The catalogue already hid it; the dispatch door must agree.
+        assert await gated.capability_catalogue() == []
+        with pytest.raises(PermissionDeniedError):
+            await gated.dispatch_skill(
+                "greeter", {"name": "Ada"}, session_id=uuid.uuid4()
+            )
+        kinds = [
+            row["event_type"]
+            for row in await db.fetch_all(
+                "SELECT event_type FROM system_state_ledger "
+                "WHERE event_type LIKE 'TOOL_CALL%' ORDER BY sequence_id"
+            )
+        ]
+        assert "TOOL_CALL_PROPOSED" in kinds
+        assert "TOOL_CALL_DENIED" in kinds
+        assert "TOOL_CALL_COMPLETED" not in kinds
+
+    async def test_ok_but_output_invalid_is_a_failure_everywhere(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """A skill can exit 0 and return garbage: ``output_valid=False`` is
+        journalled FAILED and the returned result says failed too — the
+        audit record and the conversation must not disagree."""
+        from paa.chat.extensions import render_skill_result
+        from paa.skills.contracts import SkillResult
+
+        entrypoint = 'import json, sys\nprint(json.dumps({"wrong": True}))\n'
+        hub = _make_hub(tmp_path, entrypoint=entrypoint)
+        surface = _surface(ledger, db, tmp_path / "home")
+        report = await surface.install((await surface.discover(hub))[0])
+        assert report.installed  # the smoke gate needs a JSON object, not a schema match
+
+        result = await surface.dispatch_skill(
+            "greeter", {"name": "Ada"}, session_id=uuid.uuid4()
+        )
+        assert result.output_valid is False
+        assert result.ok is False
+        assert result.error is not None
+        assert "failed" in render_skill_result("greeter", result)
+
+        kinds = [
+            row["event_type"]
+            for row in await db.fetch_all(
+                "SELECT event_type FROM system_state_ledger "
+                "WHERE event_type LIKE 'TOOL_CALL%' ORDER BY sequence_id"
+            )
+        ]
+        assert kinds == ["TOOL_CALL_PROPOSED", "TOOL_CALL_FAILED"]
+
+        # A plain success still renders as one.
+        good = SkillResult(skill_name="greeter", ok=True, output={"greeting": "hi"})
+        assert render_skill_result("greeter", good).startswith("greeter ok:")
+
+    def test_the_result_digest_survives_a_non_json_payload(self) -> None:
+        """A successful output the JSON encoder refuses (a datetime, a set)
+        gets hashed through its repr — no TypeError between the journal's
+        before and after rows, which would leave the row outcome-less."""
+        from datetime import UTC, datetime
+
+        from paa.chat.extensions import _output_digest
+
+        moment = datetime(2026, 12, 9, tzinfo=UTC)
+        digest = _output_digest({"when": moment, "tags": {1, 2}})
+        assert len(digest) == 64
+        assert digest == _output_digest({"when": moment, "tags": {1, 2}})
+        assert _output_digest({"a": 1}) != _output_digest({"a": 2})
 
 
 class TestMcpToolsAsChatCapabilities:

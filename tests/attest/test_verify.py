@@ -376,19 +376,26 @@ class TestAlgorithmDispatch:
     def test_flipping_key_id_or_signed_over_alone_fails(
         self, built: Path
     ) -> None:
-        manifest = json.loads((built / "manifest.json").read_text(encoding="utf-8"))
+        # The pristine manifest is snapshotted *before* any tamper, and
+        # each scenario rebuilds from it: restoring from the on-disk file
+        # after the first flip would copy the tampered signature back onto
+        # itself — a no-op that left two tampered fields riding phase 2
+        # and made the second assertion pass vacuously, through the
+        # claims-consistency door instead of the signed_over comparison
+        # this test's name promises to pin.
+        pristine = json.loads((built / "manifest.json").read_text(encoding="utf-8"))
+
+        manifest = json.loads(json.dumps(pristine))
         manifest["signature"]["key_id"] = "0" * 64
         _write_manifest(built, manifest)
         assert verify_bundle(built).ok is False
 
-        manifest2 = json.loads((built / "manifest.json").read_text(encoding="utf-8"))
-        original = json.loads(
-            (built / "manifest.json").read_text(encoding="utf-8")
-        )
-        manifest2["signature"] = json.loads(json.dumps(original["signature"]))
+        manifest2 = json.loads(json.dumps(pristine))
         manifest2["signature"]["signed_over"] = "0" * 64
         _write_manifest(built, manifest2)
-        assert verify_bundle(built).ok is False
+        result = verify_bundle(built)
+        assert result.ok is False
+        assert "signed_over" in _check(result, "signature").detail
 
 
 class TestHostileManifestShapes:

@@ -27,8 +27,13 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from paa.sandbox.base import IsolationLevel
 from paa.thread.errors import ThreadError
+
+if TYPE_CHECKING:
+    from paa.sandbox.base import Sandbox
 
 __all__ = [
     "BindingContext",
@@ -83,7 +88,11 @@ def _fake_argv(script_name: str) -> tuple[str, ...]:
     ``python`` resolves to whatever the host happens to expose there, and
     on a host without ``python-is-python3`` the fake harness would die for
     a reason that has nothing to do with the thread. The absolute
-    interpreter is the one whose package tree this module lives in.
+    interpreter is the one whose package tree this module lives in. The
+    host-path consequence is declared on the bindings themselves
+    (``host_path_argv``): a backend that runs the child where the host
+    install is not mounted refuses them before spawning, which is how the
+    bindings stay honest about where they can and cannot run.
     """
     return (sys.executable, str(_fixture_script(script_name)))
 
@@ -112,18 +121,51 @@ class HarnessBinding:
     merged into that allowlist — never a replacement for it. Both are
     plain callables so a binding is a value, registrable and inspectable
     without subclassing anything.
+
+    ``host_path_argv`` declares that the binding's argv names paths that
+    exist only on the *host* — the shipped fake harnesses run from the
+    host interpreter and this module's own install directory. A backend
+    that executes the command inside another filesystem view (a container
+    that mounts only the workspace, a distro with its own tree) can
+    neither see those paths nor exec the host interpreter, so such a
+    binding refuses to run there — loudly, at the boundary, instead of
+    failing every segment with a child that could not start.
     """
 
     name: str
     description: str
     argv_factory: Callable[[BindingContext], tuple[str, ...]]
     env_factory: Callable[[BindingContext], dict[str, str]] | None = None
+    host_path_argv: bool = False
 
     def command_for(self, context: BindingContext) -> tuple[str, ...]:
         return self.argv_factory(context)
 
     def env_for(self, context: BindingContext) -> dict[str, str]:
         return dict(self.env_factory(context)) if self.env_factory is not None else {}
+
+    def ensure_backend_can_run(self, sandbox: Sandbox) -> None:
+        """Refuse a host-path-bound binding on a backend that hides host paths.
+
+        The check is the backend's own declared isolation, not a backend
+        name list: any backend at namespace-or-stronger isolation runs the
+        child in a filesystem view the host install is not part of. A
+        binding whose argv does not name host paths is unaffected, and so
+        is every backend below namespace isolation (the host process).
+        """
+        if not self.host_path_argv:
+            return
+        if not sandbox.isolation_level.is_real_containment:
+            return
+        raise ThreadError(
+            f"the {self.name!r} harness runs from the host install, which the "
+            f"{sandbox.name!r} sandbox ({sandbox.isolation_level.name} isolation) "
+            "cannot see: its argv names host paths and the child would fail "
+            "to start inside that filesystem view",
+            harness=self.name,
+            sandbox=sandbox.name,
+            isolation_level=sandbox.isolation_level.name,
+        )
 
 
 #: ``fake-alpha``: the harness a thread starts on in the swap demo.
@@ -135,6 +177,7 @@ FAKE_ALPHA = HarnessBinding(
     ),
     argv_factory=lambda context: _fake_argv("fake-alpha"),
     env_factory=_fake_env,
+    host_path_argv=True,
 )
 
 #: ``fake-beta``: the harness the thread swaps to mid-task.
@@ -146,6 +189,7 @@ FAKE_BETA = HarnessBinding(
     ),
     argv_factory=lambda context: _fake_argv("fake-beta"),
     env_factory=_fake_env,
+    host_path_argv=True,
 )
 
 #: The registry itself. Ship-two, grow-by-one-row: adding a real harness

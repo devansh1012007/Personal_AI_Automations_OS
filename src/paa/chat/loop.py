@@ -1038,6 +1038,7 @@ class ChatLoop:
             # lineages through the coder journal, so this session's
             # event vocabulary is unchanged by the rounds.
             skill_calls: list[str] = []
+            skill_results: list[str] = []
             while (
                 facade.skill_dispatch_granted
                 and len(skill_calls) < _MAX_SKILL_CALLS_PER_TURN
@@ -1045,13 +1046,14 @@ class ChatLoop:
             ):
                 skill_calls.append(directive.name)
                 result_text = await facade.use_skill(directive.name, directive.arguments)
+                skill_results.append(result_text)
                 prompt = render_chat_prompt(
                     persona=packed_persona,
                     facts=[p.statement for p in bundle.provenance],
                     turns=bundle.turns,
                     message=text,
                     capabilities=facade.capabilities,
-                    skill_results=(result_text,),
+                    skill_results=tuple(skill_results),
                 )
                 completion = await facade.think(
                     prompt,

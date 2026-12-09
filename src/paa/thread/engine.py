@@ -38,6 +38,7 @@ something this engine quietly reverts.
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -103,6 +104,58 @@ class SegmentOutcome:
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+#: Segment ids a ``run_segment`` in this process has opened and not yet
+#: closed — process-wide, so two engines (or two concurrent coroutines)
+#: in one interpreter cannot mislabel each other's live stints either.
+#: The set dies with the process, which is exactly its scope: a segment
+#: still in it belongs to a coroutine that is running right now, and a
+#: segment from a crashed coroutine is not in it and closes normally.
+_INFLIGHT_SEGMENTS: set[str] = set()
+
+
+def _owner_alive(pid: int) -> bool:
+    """Whether the process that owns an open segment still exists.
+
+    POSIX answers with the signal-zero probe (delivers nothing, kills
+    nothing); Windows answers with a query-only kernel open — never a
+    signal, which ``os.kill`` on that platform would translate into
+    ``TerminateProcess``. A probe that cannot answer at all returns
+    True: the conservative direction, refusing to close a stint on a
+    guess and leaving it visible, which is the honest alternative this
+    module already states for a thread nobody touches again.
+    """
+    if pid <= 0:
+        return True
+    if os.name == "posix":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return True
+        return True
+    try:  # pragma: no cover - Windows hosts
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return True
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return True
 
 
 async def create_worktree(target: Path, *, branch: str, path: Path) -> Path:
@@ -291,6 +344,7 @@ class ThreadEngine:
         self._refuse_closed(thread)
         harness_name = self._resolve_harness(thread, harness)
         binding = get_binding(harness_name)
+        binding.ensure_backend_can_run(self._sandbox)
         await self._close_dangling(thread)
 
         segment_id = uuid.uuid4().hex
@@ -325,6 +379,7 @@ class ThreadEngine:
             started_at=_now_iso(),
             packet_sha256=packet.sha256(),
             packet_path=str(packet_file),
+            owner_pid=os.getpid(),
         )
         thread.open_segment(segment)
         save_thread(self._home, thread)
@@ -335,40 +390,44 @@ class ThreadEngine:
         argv = binding.command_for(context)
         env = binding.env_for(context)
 
-        if record:
-            # The mediated story: the recorder's whole evidence boundary —
-            # a live SandboxSession, the flight record, the observe bundle,
-            # the proxy door for tool calls — with the run directory as
-            # the segment's evidence pointer.
-            from paa.recorder.core import RecorderCore
+        _INFLIGHT_SEGMENTS.add(segment_id)
+        try:
+            if record:
+                # The mediated story: the recorder's whole evidence boundary —
+                # a live SandboxSession, the flight record, the observe bundle,
+                # the proxy door for tool calls — with the run directory as
+                # the segment's evidence pointer.
+                from paa.recorder.core import RecorderCore
 
-            core = RecorderCore(self._sandbox, home=self._home)
-            outcome = await core.record(
-                argv,
-                workspace=workspace,
-                timeout_s=timeout_s,
-                memory_mb=memory_mb,
-                child_env=env,
-                goal=thread.title,
-                attest=False,
-                quiet=quiet,
-            )
-            result = outcome.result
-            run_dir: Path | None = outcome.run_dir
-        else:
-            # The plainly contained story: jailed cwd, allowlisted env,
-            # wall clock, memory ceiling — and no evidence beyond the
-            # packet, the ledger and the stdout relayed after the fact.
-            result = await self._sandbox.run(
-                SandboxSpec(
-                    command=argv,
-                    workspace_path=workspace,
-                    env=env,
-                    timeout_seconds=timeout_s,
+                core = RecorderCore(self._sandbox, home=self._home)
+                outcome = await core.record(
+                    argv,
+                    workspace=workspace,
+                    timeout_s=timeout_s,
                     memory_mb=memory_mb,
+                    child_env=env,
+                    goal=thread.title,
+                    attest=False,
+                    quiet=quiet,
                 )
-            )
-            run_dir = None
+                result = outcome.result
+                run_dir: Path | None = outcome.run_dir
+            else:
+                # The plainly contained story: jailed cwd, allowlisted env,
+                # wall clock, memory ceiling — and no evidence beyond the
+                # packet, the ledger and the stdout relayed after the fact.
+                result = await self._sandbox.run(
+                    SandboxSpec(
+                        command=argv,
+                        workspace_path=workspace,
+                        env=env,
+                        timeout_seconds=timeout_s,
+                        memory_mb=memory_mb,
+                    )
+                )
+                run_dir = None
+        finally:
+            _INFLIGHT_SEGMENTS.discard(segment_id)
 
         await journal.segment_ended(
             segment_id,
@@ -379,19 +438,43 @@ class ThreadEngine:
             duration_ms=result.duration_ms,
             record_run_dir=str(run_dir) if run_dir is not None else None,
         )
-        thread.close_segment(
-            segment_id,
-            ended_at=_now_iso(),
-            reason="completed",
-            exit_code=result.exit_code,
-            timed_out=result.timed_out,
-            duration_ms=result.duration_ms,
-            record_run_dir=str(run_dir) if run_dir is not None else None,
+
+        # The two-process contract, kept honest at the write-back: the
+        # harness ran for this segment's whole life, and another process
+        # may have journalled and saved its own stint meanwhile. Closing
+        # on this call's stale copy would erase those segments from the
+        # fast handle — so the record is re-read from disk and this stint
+        # is closed there, on the bytes as the shared record now holds
+        # them. The ledger row above is the serialised truth either way.
+        thread = self.load(thread_id)
+        existing = next(
+            (s for s in thread.segments if s.segment_id == segment_id), None
         )
-        save_thread(self._home, thread)
+        closed: Segment | None = None
+        if existing is not None and existing.is_open:
+            closed = thread.close_segment(
+                segment_id,
+                ended_at=_now_iso(),
+                reason="completed",
+                exit_code=result.exit_code,
+                timed_out=result.timed_out,
+                duration_ms=result.duration_ms,
+                record_run_dir=str(run_dir) if run_dir is not None else None,
+            )
+            save_thread(self._home, thread)
+        elif existing is not None:
+            # Another writer closed this stint on the shared record while
+            # the harness ran; history is not rewritten here either.
+            closed = existing
+        else:
+            # The stint vanished from the shared record entirely — a
+            # writer holding a stale copy saved over it. The ledger row
+            # above still carries the real outcome; the outcome reports
+            # the segment this call opened.
+            closed = segment
         return SegmentOutcome(
             thread=thread,
-            segment=thread.segments[-1],
+            segment=closed,
             packet=packet,
             packet_path=packet_file,
             exit_code=result.exit_code,
@@ -476,9 +559,28 @@ class ThreadEngine:
         v1: a thread that is never touched again keeps its open segment
         visible in ``paa thread show``, which is the honest alternative to
         a boot-time guess.
+
+        Two live-stint guards keep that honesty from misfiring on the
+        class contract's own two-process story: a segment this process is
+        running right now is never ``interrupted`` by a concurrent call,
+        and neither is one owned by a *different, live* process — closing
+        it would mislabel a running harness and collide its eventual
+        ``completed`` row with this ``interrupted`` row (same
+        discriminator, one attempt), which is how a real outcome used to
+        be silently dropped from the ledger. Segments without the owner
+        stamp (records written before it existed) keep the old
+        close-on-touch behaviour: no liveness can be checked for them.
         """
         dangling = thread.last_open_segment()
         if dangling is None:
+            return
+        if dangling.segment_id in _INFLIGHT_SEGMENTS:
+            return
+        if (
+            dangling.owner_pid is not None
+            and dangling.owner_pid != os.getpid()
+            and _owner_alive(dangling.owner_pid)
+        ):
             return
         started = datetime.fromisoformat(dangling.started_at)
         duration_ms = max(0.0, (datetime.now(UTC) - started).total_seconds() * 1000)
