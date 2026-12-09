@@ -110,6 +110,11 @@ class TestCipherSelectionFollowsMagic:
         with pytest.raises(PaaError, match="cryptography"):
             SecretBroker(path, passphrase="unit-passphrase")
 
+    @pytest.mark.skipif(
+        importlib.util.find_spec("cryptography") is None,
+        reason="pins the Fernet-preference path, which only exists when the "
+        "optional 'cryptography' extra is installed",
+    )
     def test_fresh_store_prefers_fernet_and_degrades_without_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
