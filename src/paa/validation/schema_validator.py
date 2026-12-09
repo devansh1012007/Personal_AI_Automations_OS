@@ -64,6 +64,11 @@ from paa.core.json_schema import (
     schema_shape_errors,
     value_defects,
 )
+from paa.core.json_schema import (
+    _KIND_SCHEMA,
+    _KIND_SCHEMA_ARRAY,
+    _KIND_SCHEMA_MAP,
+)
 
 __all__ = ["JsonSchema", "SchemaError", "SchemaValidator", "validate_instance"]
 
@@ -170,6 +175,31 @@ def _keyword_value(schema: dict[str, Any], keyword: str) -> Any | None:
     return value
 
 
+def json_equal(a: Any, b: Any) -> bool:
+    """JSON Schema equality, which is type-strict where Python's is not.
+
+    ``1`` and ``true`` are different JSON values, but Python's ``==`` calls
+    them equal — and ``1 in [True]`` is true too. Without this comparator,
+    ``{"const": 1}`` is satisfied by ``true`` (and vice versa) in every
+    validator: exactly the ``bool``/``int`` near-miss the ``type`` keyword's
+    implementations already guard against. Numbers are one JSON type, so
+    ``1`` and ``1.0`` stay equal — the strictness is the boolean boundary
+    only, and inside containers the comparison recurses so ``[1]`` cannot
+    equal ``[True]`` either.
+    """
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, dict):
+        if not isinstance(b, dict) or a.keys() != b.keys():
+            return False
+        return all(json_equal(a[key], b[key]) for key in a)
+    if isinstance(a, (list, tuple)):
+        if not isinstance(b, (list, tuple)) or len(a) != len(b):
+            return False
+        return all(json_equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def validate_instance(
     payload: Any,
     schema: JsonSchema,
@@ -269,11 +299,13 @@ def _validate_instance(
             return errors
 
     # -- const / enum ------------------------------------------------------
-    if "const" in schema and payload != schema["const"]:
+    if "const" in schema and not json_equal(payload, schema["const"]):
         errors.append(
             SchemaError(path, f"expected constant {schema['const']!r}", expected=schema["const"])
         )
-    if (allowed := _keyword_value(schema, "enum")) is not None and payload not in allowed:
+    if (allowed := _keyword_value(schema, "enum")) is not None and not any(
+        json_equal(payload, item) for item in allowed
+    ):
         errors.append(
             SchemaError(
                 path,
@@ -346,10 +378,22 @@ def _validate_instance(
         # boolean ``items`` schema is a schema, and ``items: false`` forbids
         # every item. Requiring a mapping here would skip it, and the array
         # would validate as though it had no item constraints at all.
+        if (prefix := _keyword_value(schema, "prefixItems")) is not None:
+            prefix_len = len(prefix)
+        else:
+            prefix_len = 0
         if (item_schema := _keyword_value(schema, "items")) is not None:
             for index, item in enumerate(payload):
+                if index < prefix_len:
+                    # 2020-12, the dialect ``prefixItems`` belongs to: with
+                    # both keywords present, ``items`` governs only the
+                    # positions past the prefix. Applying it to the prefixed
+                    # positions as well used to reject valid payloads — a
+                    # spec-correct skill output marked invalid by the gate
+                    # that scores its reliability.
+                    continue
                 _validate_instance(item, item_schema, path=f"{path}[{index}]", errors=errors)
-        if (prefix := _keyword_value(schema, "prefixItems")) is not None:
+        if prefix is not None:
             for index, sub in enumerate(prefix):
                 if index < len(payload):
                     _validate_instance(payload[index], sub, path=f"{path}[{index}]", errors=errors)
@@ -427,7 +471,21 @@ class SchemaValidator:
         """
 
     def unsupported_keywords(self, schema: JsonSchema) -> set[str]:
-        """Keywords present in ``schema`` that this validator ignores."""
+        """Keywords present in ``schema`` that this validator ignores.
+
+        The walk descends only into *schema-valued* positions, chosen by the
+        kinds the shared table declares for each keyword: a schema, a list of
+        schemas, or a map of names to schemas — and for the map it recurses
+        into the *values*, because the keys are names, not keywords.
+
+        Walking into every value instead used to misread ordinary schema
+        content as keyword names: a property literally named ``if`` made the
+        schema fail on every ``validate()`` call, and strict mode rejected
+        schemas for property names like ``format`` and for payload values
+        under ``examples``/``default``/``const``. An annotation's value is a
+        *payload*, not a schema namespace, so no annotation is descended
+        into.
+        """
         found: set[str] = set()
 
         def walk(node: Any) -> None:
@@ -441,10 +499,24 @@ class SchemaValidator:
                         continue
                     if key not in SUPPORTED_KEYWORDS and not key.startswith("x-"):
                         found.add(key)
-                    walk(value)
-            elif isinstance(node, list):
-                for item in node:
-                    walk(item)
+                    spec = KEYWORD_SPECS.get(key)
+                    if spec is None:
+                        # An annotation (``const``, ``default``, ``examples``,
+                        # ...) or a keyword this validator does not implement:
+                        # its value is not a namespace this walk reads.
+                        continue
+                    if spec.kind == _KIND_SCHEMA:
+                        walk(value)
+                    elif spec.kind == _KIND_SCHEMA_ARRAY:
+                        if isinstance(value, list):
+                            for sub in value:
+                                walk(sub)
+                    elif spec.kind == _KIND_SCHEMA_MAP:
+                        if isinstance(value, dict):
+                            # The keys of a schema map (property names, ``$defs``
+                            # names) are names, not keywords.
+                            for sub in value.values():
+                                walk(sub)
 
         walk(schema)
         return found

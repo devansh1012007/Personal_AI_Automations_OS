@@ -258,6 +258,63 @@ def test_enum_rejects_an_unlisted_value() -> None:
     assert len(validate_instance("c", schema)) == 1
 
 
+# -- const/enum are type-strict (JSON Schema equality) ------------------------
+
+
+def test_const_does_not_confuse_bool_and_integer() -> None:
+    """``1`` and ``true`` are different JSON values, so they are different here.
+
+    Python's ``==`` calls them equal — ``True == 1`` is ``True`` — so a
+    payload of ``true`` satisfied ``{"const": 1}`` and vice versa in every
+    validator that compared with ``==``. The comparator is type-strict on
+    the boolean boundary, exactly like the ``type`` implementations, which
+    this module's own ``json_schema`` docstring names as the near-miss class
+    it exists to catch.
+    """
+    assert validate_instance(1, {"const": 1}) == []
+    assert validate_instance(True, {"const": True}) == []
+    assert validate_instance(False, {"const": False}) == []
+
+    assert len(validate_instance(True, {"const": 1})) == 1
+    assert len(validate_instance(1, {"const": True})) == 1
+    # ``0 == False`` under Python's ``==`` too; both directions are covered.
+    assert len(validate_instance(False, {"const": 0})) == 1
+    assert len(validate_instance(0, {"const": False})) == 1
+
+
+def test_enum_does_not_confuse_bool_and_integer() -> None:
+    """The same strictness for enum membership (``1 in [True]`` is true in Python)."""
+    assert validate_instance(True, {"enum": [True, "x"]}) == []
+    assert validate_instance(1, {"enum": [1, "x"]}) == []
+
+    assert len(validate_instance(1, {"enum": [True]})) == 1
+    assert len(validate_instance(True, {"enum": [1]})) == 1
+    assert len(validate_instance(0, {"enum": [False]})) == 1
+
+
+def test_const_still_treats_the_json_number_type_as_one_type() -> None:
+    """The fix is the bool boundary only: ``1`` and ``1.0`` stay equal.
+
+    JSON has one number type, and JSON Schema equality compares numbers
+    mathematically — tightening ``int`` vs ``float`` would be a new false
+    rejection on payloads the schema accepts, which is a behaviour change
+    the fix must not make.
+    """
+    assert validate_instance(1.0, {"const": 1}) == []
+    assert validate_instance(1, {"const": 1.0}) == []
+
+
+def test_const_and_enum_compare_containers_recursively() -> None:
+    """The bool/int confusion does not hide one level down, either."""
+    assert validate_instance([1, 2], {"const": [1, 2]}) == []
+    assert len(validate_instance([1], {"const": [True]})) == 1
+    assert len(validate_instance([True], {"const": [1]})) == 1
+    assert validate_instance({"a": 1}, {"const": {"a": 1}}) == []
+    assert len(validate_instance({"a": True}, {"const": {"a": 1}})) == 1
+    assert validate_instance({"a": True}, {"enum": [{"a": True}]}) == []
+    assert len(validate_instance({"a": 1}, {"enum": [{"a": True}]})) == 1
+
+
 def test_not_rejects_a_matching_value() -> None:
     schema = {"not": {"type": "string"}}
 
@@ -299,6 +356,90 @@ def test_ref_is_rejected_rather_than_ignored() -> None:
 def test_unsupported_keyword_under_strict_mode_is_rejected() -> None:
     with pytest.raises(SchemaValidationError):
         SchemaValidator(strict_keywords=True).validate({"a": 1}, {"if": {"a": 1}})
+
+
+# -- the keyword walk reads keywords, not names or payload values ---------------
+
+
+def test_a_property_named_like_a_blocking_keyword_is_not_a_keyword() -> None:
+    """A payload field literally named ``if`` is a legal schema's property.
+
+    The walk used to descend into *every* value, so the property name landed
+    in the unsupported set, hit the blocking set, and made every future
+    ``validate()`` call of a perfectly ordinary schema raise.
+    """
+    schema = {
+        "type": "object",
+        "properties": {"if": {"type": "string"}, "name": {"type": "string"}},
+    }
+    payload = {"if": "x", "name": "y"}
+
+    assert SchemaValidator().unsupported_keywords(schema) == set()
+    assert SchemaValidator().validate(payload, schema) == payload
+
+
+def test_property_names_are_not_keywords_in_strict_mode() -> None:
+    """Strict mode rejects unsupported *keywords*, not property *names*."""
+    schema = {"type": "object", "properties": {"format": {"type": "string"}}}
+
+    validator = SchemaValidator(strict_keywords=True)
+
+    assert validator.unsupported_keywords(schema) == set()
+    assert validator.validate({"format": "x"}, schema) == {"format": "x"}
+
+
+def test_annotation_values_are_not_keyword_namespaces() -> None:
+    """``examples``/``default``/``const`` carry payloads, not schemas.
+
+    A payload value like ``{"name": "x"}`` under ``examples`` is not a
+    schema node; walking into it read its keys as keyword names and rejected
+    schemas that were valid, in strict mode for any name at all.
+    """
+    schema = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "examples": [{"name": "x"}],
+        "default": {"name": "y"},
+    }
+
+    validator = SchemaValidator(strict_keywords=True)
+
+    assert validator.unsupported_keywords(schema) == set()
+    assert validator.validate({"name": "n"}, schema) == {"name": "n"}
+
+
+def test_schema_map_keys_are_names_not_keywords() -> None:
+    """``$defs``/``definitions`` map *names* to schemas; the names are not keywords."""
+    schema = {"$defs": {"if": {"type": "string"}, "format": {"type": "string"}}}
+
+    validator = SchemaValidator(strict_keywords=True)
+
+    assert validator.unsupported_keywords(schema) == set()
+
+
+def test_unsupported_keywords_are_still_found_in_schema_positions() -> None:
+    """The narrowed walk still sees every real keyword, at every depth."""
+    validator = SchemaValidator()
+
+    assert validator.unsupported_keywords({"$ref": "#/x"}) == {"$ref"}
+    assert validator.unsupported_keywords({"properties": {"a": {"$ref": "#/x"}}}) == {"$ref"}
+    assert validator.unsupported_keywords({"anyOf": [{"$dynamicRef": "#/x"}]}) == {
+        "$dynamicRef"
+    }
+    assert validator.unsupported_keywords({"$defs": {"a": {"$ref": "#/x"}}}) == {"$ref"}
+    assert validator.unsupported_keywords({"not": {"if": {}, "then": {}}}) == {"if", "then"}
+    assert validator.unsupported_keywords({"allOf": ["$ref"]}) == set()  # malformed shape,
+    # reported by the shape walk; the keyword walk does not guess at strings.
+
+    with pytest.raises(SchemaValidationError):
+        validator.validate(
+            {"payload": 1},
+            {
+                "type": "object",
+                "properties": {"payload": {"$ref": "#/$defs/p"}},
+                "$defs": {"p": {"type": "string"}},
+            },
+        )
 
 
 # -- a malformed keyword value is a schema error, never a crash ---------------
@@ -539,6 +680,21 @@ VALID_SCHEMA_CASES: list[tuple[dict[str, object], object, int]] = [
     ({"type": "array", "items": {"type": "integer"}}, [1, "x"], 1),
     ({"type": "array", "prefixItems": [{"type": "string"}]}, ["a"], 0),
     ({"type": "array", "prefixItems": [{"type": "string"}]}, [1], 1),
+    (
+        {"type": "array", "prefixItems": [{"type": "string"}], "items": {"type": "number"}},
+        ["a", 1],
+        0,
+    ),
+    (
+        {"type": "array", "prefixItems": [{"type": "string"}], "items": {"type": "number"}},
+        ["a", "b"],
+        1,
+    ),
+    (
+        {"type": "array", "prefixItems": [{"type": "string"}], "items": {"type": "number"}},
+        [1, 1],
+        1,
+    ),
 ]
 
 

@@ -221,9 +221,21 @@ _DEFAULT_DENIED_ATTRIBUTES: frozenset[str] = frozenset(
     }
 )
 
-#: Builtins whose entire purpose is to turn data into running code.
+#: Builtins the scanner denies outright.
 _DEFAULT_DENIED_BUILTINS: frozenset[str] = frozenset(
     {"eval", "exec", "compile", "__import__", "execfile", "input", "breakpoint"}
+)
+
+#: The denied builtins that actually turn data into executing code.
+#
+#: ``input`` and ``breakpoint`` are denied too, but neither converts data into
+#: code — ``input()`` returns a string and ``breakpoint()`` starts a debugger —
+#: so neither may set the packer signal (``obfuscation_signal``) that pairs a
+#: decoder with a dynamic-execution call, and neither earns the "turns data into
+#: executing code" accusation, which is factually wrong for them. Only the
+#: primitives here can combine with ``_OBFUSCATION_DECODERS`` into that CRITICAL.
+_DYNAMIC_EXEC_BUILTINS: frozenset[str] = frozenset(
+    {"eval", "exec", "compile", "__import__", "execfile"}
 )
 
 #: Names that indicate an encode/decode round trip, which in combination with a
@@ -259,12 +271,16 @@ _DEFAULT_SENSITIVE_PATTERNS: tuple[str, ...] = (
     r"[/\\]\.env$",
     r"C:\\Windows",
     r"[/\\]System32",
-    r"SAM$",
+    # Path-anchored like their siblings above: unanchored, these matched any
+    # string *ending* in "sam"/"shadow" (re.IGNORECASE), so ordinary English
+    # words — "flotsam", "dropshadow" — were HIGH findings and the gate
+    # rejected artifacts for colour names and UI strings.
+    r"(^|[/\\])SAM$",
     r"HKEY_LOCAL_MACHINE",
     r"HKEY_CURRENT_USER",
     r"[/\\]\.paa[/\\]",
     r"authorized_keys",
-    r"shadow$",
+    r"(^|[/\\])shadow$",
 )
 
 _ABSOLUTE_POSIX = re.compile(r"^/[A-Za-z0-9_.\-]")
@@ -689,14 +705,28 @@ class _SecurityVisitor(ast.NodeVisitor):
         resolved = self.imported_names.get(name, name)
 
         if name in self.policy.denied_builtins:
-            self.saw_dynamic_exec = True
+            if name in _DYNAMIC_EXEC_BUILTINS:
+                self.saw_dynamic_exec = True
+                self._add(
+                    node,
+                    "dynamic_execution",
+                    Severity.CRITICAL,
+                    f"{name}() turns data into executing code",
+                )
+                self._check_decoder_argument(node)
+                return
+            # Denied, but not an exec primitive: refusing the call is policy,
+            # while the packer accusation is not. ``input()`` returns a string
+            # and ``breakpoint()`` starts a debugger; neither turns data into
+            # code, so neither may combine with a decoder into a CRITICAL
+            # ``obfuscation_signal`` that brands a benign artifact a payload
+            # packer.
             self._add(
                 node,
-                "dynamic_execution",
+                "denied_builtin",
                 Severity.CRITICAL,
-                f"{name}() turns data into executing code",
+                f"{name}() is a denied builtin",
             )
-            self._check_decoder_argument(node)
             return
 
         if resolved in self.policy.denied_attributes:

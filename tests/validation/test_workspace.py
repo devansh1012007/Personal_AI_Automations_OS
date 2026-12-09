@@ -361,6 +361,83 @@ def test_a_restore_reports_a_missing_backup_file(tmp_path: Path) -> None:
     assert report.missing_from_backup == ("a.txt",)
 
 
+def test_a_restore_does_not_install_corrupt_backup_bytes(tmp_path: Path) -> None:
+    """A backup that fails the hash is never copied over the live file.
+
+    The restore used to copy first and hash *after*: on mismatch the corrupt
+    bytes were left installed at the target and merely recorded. The target
+    root's pre-restore file — possibly the only good copy left — was
+    overwritten with bytes the tool itself knew were corrupt, while
+    ``report.ok`` was already ``False``.
+    """
+    root = _tree(tmp_path / "ws", {"a.txt": "alpha\n"})
+    snapshot = WorkspaceSnapshot.capture(root)
+    backup = snapshot.backup(tmp_path / "backup")
+    (backup / "a.txt").write_text("corrupt\n", encoding="utf-8")
+    live_before = (root / "a.txt").read_bytes()
+
+    report = WorkspaceSnapshot.restore(snapshot, backup, root)
+
+    assert report.ok is False
+    assert report.hash_mismatches == ("a.txt",)
+    assert report.restored == ()
+    assert (root / "a.txt").read_bytes() == live_before
+
+
+def test_a_restore_skips_only_the_mismatched_file(tmp_path: Path) -> None:
+    """One corrupt backup file does not stop the good ones coming back."""
+    root = _tree(tmp_path / "ws", {"good.txt": "keep\n", "bad.txt": "original\n"})
+    snapshot = WorkspaceSnapshot.capture(root)
+    backup = snapshot.backup(tmp_path / "backup")
+    (backup / "bad.txt").write_text("corrupt\n", encoding="utf-8")
+    (root / "good.txt").write_text("clobbered\n", encoding="utf-8")
+    (root / "bad.txt").write_text("clobbered\n", encoding="utf-8")
+
+    report = WorkspaceSnapshot.restore(snapshot, backup, root)
+
+    assert report.ok is False
+    assert report.restored == ("good.txt",)
+    assert report.hash_mismatches == ("bad.txt",)
+    assert (root / "good.txt").read_text(encoding="utf-8") == "keep\n"
+    # The clobbered file is left as it was found, not replaced with the
+    # corrupt bytes: the tree stays drifted, for the next sweep to retry.
+    assert (root / "bad.txt").read_text(encoding="utf-8") == "clobbered\n"
+
+
+def test_a_restore_never_writes_outside_the_target_root(tmp_path: Path) -> None:
+    """Manifest keys are data, not paths: an escaping key is reported, not obeyed.
+
+    An absolute key replaces the root outright when joined, and a ``..``
+    segment climbs out of it — a corrupted or hand-edited manifest could aim
+    the restore's copies at any path on the host. Each key is now resolved
+    and required to stay inside both the backup and the target root; a key
+    that does not is skipped and reported, and nothing outside is touched.
+    """
+    root = _tree(tmp_path / "ws", {"a.txt": "alpha\n"})
+    snapshot = WorkspaceSnapshot.capture(root)
+    backup = snapshot.backup(tmp_path / "backup")
+
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "pwned.txt").write_text("do not touch\n", encoding="utf-8")
+    victim_bytes = (victim / "pwned.txt").read_bytes()
+
+    manifest = dict(snapshot.entries)
+    manifest["../victim/pwned.txt"] = hash_file(victim / "pwned.txt")
+    manifest[str(victim / "pwned.txt")] = hash_file(victim / "pwned.txt")
+    manifest["../sibling-escape.txt"] = "0" * 64
+
+    report = WorkspaceSnapshot.restore(manifest, backup, root)
+
+    assert report.ok is False
+    assert report.restored == ("a.txt",)
+    assert "../victim/pwned.txt" in report.missing_from_backup
+    assert str(victim / "pwned.txt") in report.missing_from_backup
+    assert "../sibling-escape.txt" in report.missing_from_backup
+    assert (victim / "pwned.txt").read_bytes() == victim_bytes
+    assert not (tmp_path / "sibling-escape.txt").exists()
+
+
 def test_the_snapshot_payload_is_ledger_shaped(tmp_path: Path) -> None:
     """The full manifest is deliberately not in the payload.
 
