@@ -304,11 +304,21 @@ async def _decision_tracker(rt: Any) -> list[dict[str, Any]]:
 
 
 async def _autonomy_state(settings: Any, rt: Any) -> dict[str, Any]:
-    """Permission mode plus the count of open awaiting-human gates."""
+    """Permission mode plus the count of open awaiting-human gates.
+
+    The **count** scans every open lineage: it is a count, not a panel of
+    rows, and a 50-row window would cap it at the oldest lineages exactly
+    when the queue is largest — a gate parked on a recent lineage could
+    read as absent. ``awaiting_ids`` (the panel's row list) stays bounded
+    to the freshest ``_PANEL_SCAN_LIMIT`` entries, the same freshness
+    window :func:`_attention_top` applies: ``open_correlations`` is
+    ``updated_at`` ASC, so the freshest sit at the tail and the oldest
+    must not crowd them out.
+    """
     mode = settings.policy.mode.value
-    awaiting_ids: list[str] = []
     heads = await rt.ledger.open_correlations()
-    for head in heads[:_PANEL_SCAN_LIMIT]:
+    awaiting_ids: list[str] = []
+    for head in heads:
         cid = _correlation_id_of(head)
         try:
             proj = await project_lineage(rt.ledger, cid)
@@ -322,7 +332,7 @@ async def _autonomy_state(settings: Any, rt: Any) -> dict[str, Any]:
     return {
         "mode": mode,
         "awaiting_gates": len(awaiting_ids),
-        "awaiting_ids": awaiting_ids,
+        "awaiting_ids": awaiting_ids[-_PANEL_SCAN_LIMIT:],
     }
 
 
@@ -516,9 +526,9 @@ async def _execute(
             if not decision:
                 return f"[{error}]gate requires --approve or --reject[/{error}]"
             approved: bool | None = decision == "y"
-            note: str | None = None
-            if "note=" in args:
-                note = args["note="][len("note="):]
+            # The dispatcher parses --note into args["note"]; the operator's
+            # rationale rides clear_human_gate into the ledger record.
+            note: str | None = args.get("note")
             state = await rt.orchestrator.clear_human_gate(
                 _parse_correlation_id(cid_raw), approved=approved, note=note
             )

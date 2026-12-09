@@ -1,0 +1,186 @@
+"""ChatWiring composition: the extension seam (C8.4) and the snapshot KPIs.
+
+The wiring is the one place a chat surface is built, so it is the one place
+the extension surface must be wired: without it, a capability installed or
+activated through the app's own Loop Console is dead in the chat that
+installed it — ``@use-skill`` renders as plain text with no hint why —
+while the same activation is live on the ``paa acp`` door (MEDIUM
+cross-A12). The quarantine KPI is pinned separately: it is a COUNT(*) now,
+not a ``len()`` over a LIMIT-100 fetch (MEDIUM W3-A25).
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from paa.chat.loop import EchoChatModel
+from paa.config import ChatSettings
+from paa.core.types import PermissionMode
+from paa.ledger.store import LedgerStore
+from paa.memory.creator import MemoryCreator
+from paa.storage.relational.database import Database, to_iso, utc_now
+from paa.tui.chat.wiring import ChatWiring
+
+
+def _runtime(ledger: LedgerStore, db: Database, home: Path, **extra: Any) -> Any:
+    """The runtime surface ``from_runtime`` composes from (the CLI shape)."""
+    settings = SimpleNamespace(
+        home=home,
+        policy=SimpleNamespace(mode=PermissionMode.ASK),
+        context=None,
+        storage=None,
+    )
+    for key, value in extra.items():
+        setattr(settings, key, value)
+    return SimpleNamespace(
+        ledger=ledger,
+        db=db,
+        memory_creator=MemoryCreator(db),
+        settings=settings,
+        sandbox=None,
+    )
+
+
+class TestExtensionSurfaceWiring:
+    async def test_from_runtime_wires_the_extension_surface(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """The TUI/ACP chat door sees the installed capabilities (MEDIUM)."""
+        wiring = ChatWiring.from_runtime(
+            _runtime(ledger, db, paa_home), settings=ChatSettings()
+        )
+        from paa.chat.extensions import ChatExtensionSurface
+
+        assert isinstance(wiring.extensions, ChatExtensionSurface)
+        assert wiring.service._extensions is wiring.extensions
+
+    async def test_with_model_reuses_the_surface(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """/model must not silently drop the capability catalogue."""
+        wiring = ChatWiring.from_runtime(
+            _runtime(ledger, db, paa_home), settings=ChatSettings()
+        )
+        switched = wiring.with_model("echo")
+        assert switched.extensions is wiring.extensions
+        assert switched.service._extensions is wiring.extensions
+
+    async def test_from_parts_default_and_explicit(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        wiring = ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            home=paa_home,
+            model=EchoChatModel(),
+        )
+        assert wiring.extensions is None
+        assert wiring.service._extensions is None
+
+        surface = object()
+        wired = ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            home=paa_home,
+            model=EchoChatModel(),
+            extensions=surface,  # type: ignore[arg-type]
+        )
+        assert wired.extensions is surface
+        assert wired.service._extensions is surface
+
+    async def test_extension_surface_degrades_to_none(
+        self,
+        paa_home: Path,
+        db: Database,
+        ledger: LedgerStore,
+        monkeypatch: Any,
+    ) -> None:
+        """A substrate without the extension stack degrades; boot never raises.
+
+        ``_extension_surface`` swallows the construction failure itself and
+        reports ``None``; the wiring's side of the contract is that the
+        degrade flows through to a service whose turns stay exactly what
+        they always were.
+        """
+        monkeypatch.setattr("paa.tui.chat.wiring._extension_surface", lambda rt: None)
+        wiring = ChatWiring.from_runtime(
+            _runtime(ledger, db, paa_home), settings=ChatSettings()
+        )
+        assert wiring.extensions is None
+        assert wiring.service._extensions is None
+
+
+class TestQuarantineKpi:
+    async def _snapshot_kpis(self, db: Database, ledger: LedgerStore) -> str:
+        wiring = ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            model=EchoChatModel(),
+        )
+        kpis, _funnel, _curator, _facts = await wiring.memory_snapshot()
+        return kpis
+
+    async def test_open_conflicts_are_counted_in_sql_not_len_of_a_page(
+        self, db: Database, ledger: LedgerStore
+    ) -> None:
+        """110 open conflicts report 110 — never the LIMIT-100 page length."""
+        for index in range(110):
+            await db.execute(
+                "INSERT INTO hot_serving_unresolved_buffer "
+                "(id, entity_id, predicate, incumbent_fact, challenger_fact, "
+                "conflict_score, correlation_id, detected_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    str(uuid.uuid4()),
+                    "entity",
+                    "predicate",
+                    "{}",
+                    "{}",
+                    0.9,
+                    None,
+                    to_iso(utc_now()),
+                ),
+            )
+        kpis = await self._snapshot_kpis(db, ledger)
+        assert "quarantine 110" in kpis
+
+    async def test_resolved_conflicts_do_not_count(
+        self, db: Database, ledger: LedgerStore
+    ) -> None:
+        moment = datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC)
+        await db.execute(
+            "INSERT INTO hot_serving_unresolved_buffer "
+            "(id, entity_id, predicate, incumbent_fact, challenger_fact, "
+            "conflict_score, correlation_id, detected_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("open-one", "entity", "predicate", "{}", "{}", 0.9, None, to_iso(moment)),
+        )
+        await db.execute(
+            "INSERT INTO hot_serving_unresolved_buffer "
+            "(id, entity_id, predicate, incumbent_fact, challenger_fact, "
+            "conflict_score, correlation_id, detected_at, resolved_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "resolved-one",
+                "entity",
+                "predicate",
+                "{}",
+                "{}",
+                0.9,
+                None,
+                to_iso(moment),
+                to_iso(moment),
+            ),
+        )
+        kpis = await self._snapshot_kpis(db, ledger)
+        assert "quarantine 1" in kpis

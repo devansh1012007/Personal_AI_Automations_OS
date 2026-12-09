@@ -140,6 +140,76 @@ def test_gate_unknown_flag(monkeypatch: pytest.MonkeyPatch) -> None:
         dispatch(f"gate {uid} --approve --bogus", snapshot)
 
 
+def test_gate_note_is_carried_not_discarded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--note`` must reach the runner's clear_human_gate (MEDIUM cross-A12).
+
+    The flag used to parse into a ``pass`` branch, so the operator's
+    rationale was accepted and then dropped before the ledger record.
+    """
+    uid = CorrelationId(__import__("uuid").UUID("12345678-1234-1234-1234-123456789012"))
+    snapshot = Snapshot(rows=[
+        CorrelationRow(
+            correlation_id=uid, phase=TaskPhase.AWAITING_HUMAN,
+            modality=ComplexityModality.STANDARD, attempts=1, tokens_consumed=0,
+        )
+    ])
+    result = dispatch(f"gate {uid} --approve --note=checked and safe", snapshot)
+    assert result.kind is CommandKind.GATE
+    assert result.args["approved"] == "y"
+    assert result.args["note"] == "checked and safe"
+
+
+def test_gate_note_space_form_parses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The advertised ``--note <val>`` form must parse, not raise."""
+    uid = CorrelationId(__import__("uuid").UUID("12345678-1234-1234-1234-123456789012"))
+    snapshot = Snapshot(rows=[
+        CorrelationRow(
+            correlation_id=uid, phase=TaskPhase.AWAITING_HUMAN,
+            modality=ComplexityModality.STANDARD, attempts=1, tokens_consumed=0,
+        )
+    ])
+    result = dispatch(f"gate {uid} --reject --note blocked-until-friday", snapshot)
+    assert result.args["approved"] == "n"
+    assert result.args["note"] == "blocked-until-friday"
+
+
+def test_gate_note_value_keeps_its_shell_quoting_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    uid = CorrelationId(__import__("uuid").UUID("12345678-1234-1234-1234-123456789012"))
+    snapshot = Snapshot(rows=[
+        CorrelationRow(
+            correlation_id=uid, phase=TaskPhase.AWAITING_HUMAN,
+            modality=ComplexityModality.STANDARD, attempts=1, tokens_consumed=0,
+        )
+    ])
+    # posix=False keeps quotes in the token; the recorded note is the text.
+    result = dispatch(f'gate {uid} --approve --note="why not"', snapshot)
+    assert result.args["note"] == "why not"
+
+
+def test_gate_note_without_a_value_is_a_usage_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    uid = CorrelationId(__import__("uuid").UUID("12345678-1234-1234-1234-123456789012"))
+    snapshot = Snapshot(rows=[
+        CorrelationRow(
+            correlation_id=uid, phase=TaskPhase.AWAITING_HUMAN,
+            modality=ComplexityModality.STANDARD, attempts=1, tokens_consumed=0,
+        )
+    ])
+    with pytest.raises(ValueError, match="--note requires a value"):
+        dispatch(f"gate {uid} --approve --note", snapshot)
+
+
+def test_gate_without_a_note_carries_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    uid = CorrelationId(__import__("uuid").UUID("12345678-1234-1234-1234-123456789012"))
+    snapshot = Snapshot(rows=[
+        CorrelationRow(
+            correlation_id=uid, phase=TaskPhase.AWAITING_HUMAN,
+            modality=ComplexityModality.STANDARD, attempts=1, tokens_consumed=0,
+        )
+    ])
+    result = dispatch(f"gate {uid} --approve", snapshot)
+    assert "note" not in result.args
+
+
 def test_unknown_command() -> None:
     with pytest.raises(ValueError, match="unknown command"):
         dispatch("frobnicate foo bar", _rows())

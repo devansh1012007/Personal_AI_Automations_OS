@@ -52,7 +52,7 @@ from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
 from paa.tui.chat.app import ChatApp
-from paa.tui.chat.console import FORKS_DIR_NAME
+from paa.tui.chat.console import FORKS_DIR_NAME, SkillPanelRow
 from paa.tui.chat.screens import (
     ConformanceModal,
     ConsoleScreen,
@@ -297,10 +297,10 @@ class TestInstallThroughTheGates:
             await _wait_for(
                 pilot, lambda: skills.row_count == 1, "the extensions row"
             )
-            assert _cell(skills, "greeter", "version") == "1.0.0"
-            assert _cell(skills, "greeter", "state") == "live"
-            assert _cell(skills, "greeter", "signature") == "unverified"
-            assert _cell(skills, "greeter", "provider") == "claw_hub"
+            assert _cell(skills, "greeter/1.0.0", "version") == "1.0.0"
+            assert _cell(skills, "greeter/1.0.0", "state") == "live"
+            assert _cell(skills, "greeter/1.0.0", "signature") == "unverified"
+            assert _cell(skills, "greeter/1.0.0", "provider") == "claw_hub"
 
             # And it really happened: staged bytes, ledger lineage.
             staged = paa_home / "skills" / "installed" / "greeter" / "1.0.0"
@@ -379,7 +379,7 @@ class TestActivate:
             await _wait_for(
                 pilot, lambda: skills.row_count == 1, "the staged row"
             )
-            assert _cell(skills, "greeter", "state") == "staged"
+            assert _cell(skills, "greeter/1.0.0", "state") == "staged"
 
             skills.focus()
             await pilot.pause()
@@ -394,7 +394,7 @@ class TestActivate:
             assert "EXTENSION_ACTIVATED recorded" in _static_text(status)
             await _wait_for(
                 pilot,
-                lambda: _cell(skills, "greeter", "state") == "live",
+                lambda: _cell(skills, "greeter/1.0.0", "state") == "live",
                 "the row flipping live",
             )
             assert await _ledger_count(db, EventType.EXTENSION_ACTIVATED) == 1
@@ -571,3 +571,79 @@ class TestConformanceRun:
             after = await db.fetch_one("SELECT COUNT(*) AS n FROM system_state_ledger")
             assert after is not None
             assert int(after["n"]) == int(before["n"])
+
+
+class TestDuplicateSourceRows:
+    """The panel must survive the registry's own duplicate names (W3-A23).
+
+    Two versions of one skill are a supported state (the installer upserts
+    on (package_name, version)), and one pipeline name can come from two
+    sources (builtin + local/installed). A bare-name row key raised
+    DuplicateKey mid-refresh and exited the whole app.
+    """
+
+    async def test_two_versions_of_one_skill_and_a_shadowed_pipeline_render(
+        self, paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+    ) -> None:
+        app, _ = _wiring(ledger, db, paa_home, tmp_path)
+        chat_row = PipelineRegistry(local_dir=None).get("builtin.chat")
+        observe_row = PipelineRegistry(local_dir=None).get("builtin.observe")
+        assert chat_row is not None and observe_row is not None
+
+        class _DuplicateService:
+            """The real console service, with its sources colliding."""
+
+            def __init__(self, inner: object) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(self._inner, name)
+
+            def pipeline_rows(self) -> list[object]:
+                # The same name from two sources: the registry's get()
+                # resolves to the first row, so the panel shows that one.
+                return [chat_row, chat_row, observe_row]
+
+            async def skill_rows(self) -> list[SkillPanelRow]:
+                return [
+                    SkillPanelRow(
+                        name="greeter",
+                        version="1.0.0",
+                        provider="claw_hub",
+                        signature="unverified",
+                        active=False,
+                    ),
+                    SkillPanelRow(
+                        name="greeter",
+                        version="2.0.0",
+                        provider="claw_hub",
+                        signature="unverified",
+                        active=True,
+                    ),
+                ]
+
+        app._console = _DuplicateService(app.console_service)  # type: ignore[assignment]
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+b")
+            await pilot.pause()
+            screen = pilot.app.screen
+            assert isinstance(screen, ConsoleScreen)
+            skills = screen.query_one("#console-skills", DataTable)
+            await _wait_for(
+                pilot, lambda: skills.row_count == 2, "both skill versions"
+            )
+            # One row per (name, version) — keys carry the version now.
+            assert [key.value for key in skills.rows] == [
+                "greeter/1.0.0",
+                "greeter/2.0.0",
+            ]
+            assert _cell(skills, "greeter/1.0.0", "state") == "staged"
+            assert _cell(skills, "greeter/2.0.0", "state") == "live"
+
+            # The shadowed pipeline collapses to the registry's own
+            # first-match rows: two rows, not three.
+            pipelines = screen.query_one("#console-pipelines", DataTable)
+            assert [key.value for key in pipelines.rows] == [
+                "builtin.chat",
+                "builtin.observe",
+            ]

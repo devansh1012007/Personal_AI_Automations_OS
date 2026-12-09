@@ -33,7 +33,12 @@ _ANSI_RE: Final = re.compile(
     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC … BEL/ST (unterminated too)
     r"|\x1b[@-Z\\-_]"  # two-byte escapes
 )
-_CTRL_RE: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+#: C0 controls except newline (0x0A) and tab (0x09). Carriage return (0x0D)
+#: is stripped like the rest: the plain surface writes sanitized text raw to
+#: the terminal, where a CR would rewrite the current line — hostile text
+#: could forge prompts and system notes over the streamed reply. ``\r\n``
+#: degrades to ``\n``, which passes through anyway.
+_CTRL_RE: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\x7f]")
 
 
 def sanitize(text: str) -> str:

@@ -190,3 +190,44 @@ async def test_run_tui_quit_after_help() -> None:
     # Inject a stdin reader and a fake runtime; run_tui never calls Runtime.build.
     await run_tui(stdin=reader, rt=fake_rt)
     # If we get here, the loop ran to completion.
+
+
+async def test_gate_note_rides_clear_human_gate_into_the_record() -> None:
+    """The dispatcher's parsed --note must reach clear_human_gate (cross-A12).
+
+    The runner used to look for an ``args["note="]`` key the dispatcher
+    never produced, so the operator's rationale was accepted and dropped
+    before it reached the ledger record.
+    """
+    from paa.tui.dispatcher import CommandKind, CommandResult
+    from paa.tui.runner import _execute
+    from paa.tui.theme import DEFAULT_THEME
+
+    class RecordingOrchestrator(FakeOrchestrator):
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def clear_human_gate(  # type: ignore[override]
+            self, cid: Any, *, approved: bool, note: str | None
+        ) -> Any:
+            self.calls.append({"cid": cid, "approved": approved, "note": note})
+            return await super().clear_human_gate(cid, approved=approved, note=note)
+
+    rt = FakeRuntime()
+    rt.orchestrator = RecordingOrchestrator()
+    result = CommandResult(
+        kind=CommandKind.GATE,
+        args={
+            "correlation_id": "12345678-1234-1234-1234-123456789012",
+            "approved": "y",
+            "note": "checked and safe",
+        },
+    )
+    await _execute(rt, result, [], DEFAULT_THEME)
+    assert rt.orchestrator.calls == [
+        {
+            "cid": uuid.UUID("12345678-1234-1234-1234-123456789012"),
+            "approved": True,
+            "note": "checked and safe",
+        }
+    ]

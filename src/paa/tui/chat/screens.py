@@ -17,6 +17,7 @@ literal text, not raise ``MarkupError`` mid-session.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar, Final, cast
 
 from rich.text import Text
@@ -39,7 +40,11 @@ from paa.chat.loop import CHAT_CAPABILITIES
 from paa.core.errors import PaaError
 from paa.pipelines.conformance import ConformanceReport, render_reports
 from paa.pipelines.registry import RegisteredPipeline
-from paa.tui.chat.console import PERSONAL_SOURCE_WORD, ConsoleService
+from paa.tui.chat.console import (
+    PERSONAL_SOURCE_WORD,
+    ConsoleService,
+    SkillPanelRow,
+)
 from paa.tui.chat.widgets import (
     ChatHeader,
     MemoryRail,
@@ -82,6 +87,50 @@ _BACK_BINDING: Final[Binding] = Binding(
 def _chat_app(screen: Screen[None]) -> ChatApp:
     """The screen's app, narrowed to :class:`ChatApp` (the only host here)."""
     return cast("ChatApp", screen.app)
+
+
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+class _ServedAt:
+    """A memory fact's last-served moment: one display, one sort order.
+
+    Textual sorts a table by the raw cell values, and the display string
+    ("never", "01-02 03:04") sorts backwards — "never" would rank as the
+    most recently served and ``%m-%d`` inverts across a year boundary. The
+    cell therefore carries the moment itself, compared through ``<``, and
+    renders as the short form through Rich's ``__rich__`` protocol.
+    "A served instant that never happened" (the never-served case) sorts as
+    the epoch: the least recently served there is.
+    """
+
+    __slots__ = ("moment", "label")
+
+    def __init__(self, moment: datetime | None) -> None:
+        self.moment = moment
+        self.label = moment.strftime("%m-%d %H:%M") if moment is not None else "never"
+
+    def __rich__(self) -> Text:
+        return Text(self.label)
+
+    def _sort_moment(self) -> datetime:
+        return self.moment if self.moment is not None else _EPOCH
+
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, _ServedAt):
+            return NotImplemented
+        return self._sort_moment() < other._sort_moment()
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _ServedAt):
+            return NotImplemented
+        return self._sort_moment() == other._sort_moment()
+
+    def __hash__(self) -> int:
+        return hash(self._sort_moment())
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"_ServedAt({self.moment!r})"
 
 
 class ChatScreen(Screen[None]):
@@ -360,17 +409,17 @@ class MemoryScreen(Screen[None]):
         table.clear()
         self._facts.clear()
         for fact in facts:
-            served = (
-                fact.last_queried_at.strftime("%m-%d %H:%M")
-                if fact.last_queried_at
-                else "never"
-            )
+            # Cells carry their native values, not display strings: the
+            # table sorts raw cell values, and a stringified count would
+            # rank "9" above "10+" while a %m-%d string inverts across a
+            # year boundary ("never" would rank newest). Rich renders ints
+            # and floats, and _ServedAt renders the short form.
             table.add_row(
                 fact.id[:12],
                 Text(fact.statement),
-                f"{fact.confidence:.2f}",
-                str(fact.use_count),
-                served,
+                fact.confidence,
+                fact.use_count,
+                _ServedAt(fact.last_queried_at),
                 fact.domain,
                 key=fact.id,
             )
@@ -434,6 +483,16 @@ class LedgerScreen(Screen[None]):
     async def refresh_ledger(self) -> None:
         """Read the lineage, verify the hash chain, fill the table."""
         app = _chat_app(self)
+        if app.session_id_or_none is None:
+            # Setup runs as the chat screen's mount worker; Ctrl+L can land
+            # first (and the filter re-enters here per keystroke). A session
+            # read without one would raise PaaError out of the refresh and
+            # exit the whole app — render the honest empty state instead.
+            self.query_one("#chain-badge", Static).update(
+                Text("no session yet — setup has not run", style="bold")
+            )
+            self.query_one("#ledger-table", DataTable).clear()
+            return
         events: list[LedgerEvent] = await app.session_events()
         ok, problems = await app.verify_chain()
         badge = self.query_one("#chain-badge", Static)
@@ -496,6 +555,15 @@ class PolicyScreen(Screen[None]):
 
     async def refresh_policy(self) -> None:
         app = _chat_app(self)
+        if app.session_id_or_none is None:
+            # Same pre-setup race the Ledger screen guards: the screen is
+            # reachable before the mount worker has created the session,
+            # and a session read here would crash the app.
+            self.query_one("#policy-grants", Static).update(
+                Text("no session yet — setup has not run; grants are per session")
+            )
+            self.query_one("#denial-table", DataTable).clear()
+            return
         record: ChatSessionRecord | None = await app.service.session_record(
             app.session_id
         )
@@ -793,6 +861,7 @@ class ConsoleScreen(Screen[None]):
         # is always constructed bare.
         super().__init__()
         self._pipeline_rows: dict[str, RegisteredPipeline] = {}
+        self._skill_rows: dict[str, SkillPanelRow] = {}
         self._discovered: list[DiscoveredSkill] = []
 
     def compose(self) -> ComposeResult:
@@ -846,6 +915,13 @@ class ConsoleScreen(Screen[None]):
         pipelines.clear()
         self._pipeline_rows = {}
         for row in service.pipeline_rows():
+            if row.name in self._pipeline_rows:
+                # The registry lists one name from every source it scans
+                # (builtin, local, installed) and resolves ``get()`` to the
+                # first match, so the panel shows that same first row and
+                # drops the shadowed duplicate — a bare-name row key would
+                # raise DuplicateKey mid-refresh and exit the app.
+                continue
             pipelines.add_row(
                 Text(row.name),
                 row.version,
@@ -858,14 +934,23 @@ class ConsoleScreen(Screen[None]):
             self._pipeline_rows[row.name] = row
         skills = self.query_one("#console-skills", DataTable)
         skills.clear()
+        self._skill_rows = {}
         for skill in await service.skill_rows():
+            # The service keys rows by (name, version) — two versions of
+            # one skill are a supported, reachable state (the installer
+            # upserts on (package_name, version)), so the row key carries
+            # the version too and the actions resolve the name through
+            # ``_skill_rows`` instead of through a bare-name key that a
+            # second install would collide with.
+            key = f"{skill.name}/{skill.version}"
+            self._skill_rows[key] = skill
             skills.add_row(
                 Text(skill.name),
                 skill.version,
                 skill.provider,
                 skill.signature,
                 "live" if skill.active else "staged",
-                key=skill.name,
+                key=key,
             )
         forks = service.fork_rows()
         lines = ["PIPELINE FORKS — personal overlays (tighten-only, load-checked)"]
@@ -901,13 +986,15 @@ class ConsoleScreen(Screen[None]):
         # it (textual 8.x), so the value is read, never stringified.
         return self._pipeline_rows.get(row_key.value) if row_key.value else None
 
-    def _highlighted_skill(self) -> str | None:
+    def _highlighted_skill(self) -> SkillPanelRow | None:
         table = self.query_one("#console-skills", DataTable)
         try:
             row_key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
         except CellDoesNotExist:
             return None
-        return row_key.value
+        # Row keys are the composite name/version the refresh wrote; the
+        # actions take the skill *name*, resolved through the row map.
+        return self._skill_rows.get(row_key.value) if row_key.value else None
 
     async def action_refresh(self) -> None:
         await self.refresh_console()
@@ -969,18 +1056,18 @@ class ConsoleScreen(Screen[None]):
         )
 
     async def _fork_highlighted_skill(self) -> None:
-        name = self._highlighted_skill()
-        if name is None:
+        skill = self._highlighted_skill()
+        if skill is None:
             self._status("select a skill to fork", ok=False)
             return
         try:
-            target = self.service.fork_skill(name)
+            target = self.service.fork_skill(skill.name)
         except PaaError as exc:
             self._status(exc.message, ok=False)
             return
-        _chat_app(self).journal.log("console.fork_skill", skill=name)
+        _chat_app(self).journal.log("console.fork_skill", skill=skill.name)
         self._status(
-            f"forked {name} → {target} — the personal skills dir; install it "
+            f"forked {skill.name} → {target} — the personal skills dir; install it "
             f"with d → '{PERSONAL_SOURCE_WORD}' (the five gates run again)"
         )
 
@@ -1112,11 +1199,11 @@ class ConsoleScreen(Screen[None]):
                 ok=False,
             )
             return
-        name = self._highlighted_skill()
-        if name is None:
+        skill = self._highlighted_skill()
+        if skill is None:
             self._status("select a skill to activate", ok=False)
             return
-        self.run_worker(self._activate(name), exclusive=True)
+        self.run_worker(self._activate(skill.name), exclusive=True)
 
     async def _activate(self, name: str) -> None:
         try:

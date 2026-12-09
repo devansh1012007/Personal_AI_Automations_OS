@@ -150,3 +150,56 @@ class TestPanelBuilderHappyPaths:
         assert panels["decision_tracker"] == []
         assert panels["autonomy_state"]["awaiting_gates"] == 0
         assert panels["agent_monitor"] == {"agents": [], "recent_roles": []}
+
+
+class TestAutonomyStateScanWindow:
+    """``awaiting_gates`` is a count, not a panel of rows (MEDIUM W3-A26).
+
+    The old scan took ``heads[:_PANEL_SCAN_LIMIT]`` — the *oldest* open
+    lineages, since ``open_correlations`` is ``updated_at`` ASC — so with
+    more than the limit open, the count was capped and a gate parked on a
+    recent lineage read as absent. The count now scans every open lineage;
+    the panel's id list stays bounded to the freshest window.
+    """
+
+    async def test_awaiting_gates_counts_every_open_lineage(
+        self, db: Database, ledger: LedgerStore, monkeypatch: Any
+    ) -> None:
+        from paa.tui import runner as runner_module
+        from paa.tui.runner import _autonomy_state
+
+        monkeypatch.setattr(runner_module, "_PANEL_SCAN_LIMIT", 1)
+
+        oldest, middle, newest = (new_correlation_id() for _ in range(3))
+        await ledger.append(
+            LedgerEvent.create(oldest, EventType.TASK_REQUESTED, payload={})
+        )
+        await ledger.append(
+            LedgerEvent.create(
+                oldest, EventType.AWAITING_HUMAN_ATTESTATION, payload={"reason": "old gate"}
+            )
+        )
+        await ledger.append(
+            LedgerEvent.create(middle, EventType.TASK_REQUESTED, payload={})
+        )
+        await ledger.append(
+            LedgerEvent.create(
+                middle, EventType.EXECUTION_STARTED, payload={"step_index": 0}
+            )
+        )
+        await ledger.append(
+            LedgerEvent.create(newest, EventType.TASK_REQUESTED, payload={})
+        )
+        await ledger.append(
+            LedgerEvent.create(
+                newest, EventType.AWAITING_HUMAN_ATTESTATION, payload={"reason": "new gate"}
+            )
+        )
+
+        rt = SimpleNamespace(db=db, ledger=ledger, agents={})
+        state = await _autonomy_state(_settings(), rt)
+
+        # The old window (limit 1 = the oldest lineage) reported 1 gate and
+        # missed the fresh one entirely.
+        assert state["awaiting_gates"] == 2
+        assert state["awaiting_ids"] == [str(newest)]

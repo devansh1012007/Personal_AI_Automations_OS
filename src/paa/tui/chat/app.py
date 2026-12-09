@@ -324,6 +324,18 @@ class ChatApp(App[None]):
         return self._session_id
 
     @property
+    def session_id_or_none(self) -> uuid.UUID | None:
+        """The session id, or ``None`` before setup — the screens' guard.
+
+        :attr:`session_id` raises pre-setup, which is right for turns; the
+        utility screens, though, are reachable from the keyboard while the
+        mount worker is still creating the session, and they need the
+        non-raising read to render an honest "no session yet" instead of
+        crashing the app out of their refresh.
+        """
+        return self._session_id
+
+    @property
     def isolated(self) -> bool:
         """The session fence: episodic turns stay inside the session."""
         return not self._wiring.settings.cross_session_episodic
@@ -370,6 +382,16 @@ class ChatApp(App[None]):
         chat = self.chat_screen
         if chat is not None:
             chat.prompt.focus()
+
+    def action_back_to_chat(self) -> None:
+        """The utility screens' Escape binding target (``app.back_to_chat``).
+
+        A binding resolves through the ``action_`` prefix; without this
+        method every Escape on the five screens logged "'back_to_chat' has
+        no target" and only worked by falling through to ``app.escape`` —
+        dead binding, wrong label, a system log per keypress.
+        """
+        self.back_to_chat()
 
     def _show(self, screen: Screen[None]) -> None:
         """Push a utility screen, replacing any already-pushed one."""
@@ -435,15 +457,32 @@ class ChatApp(App[None]):
 
     async def _load_transcript(self) -> list[tuple[str, str]]:
         """Reconstruct the conversation from the cold lake (the verbatim home)."""
+        return await self._scan_session_turns(
+            _RESUME_WINDOW, error_event="chat.transcript_load_failed"
+        )
+
+    async def _scan_session_turns(
+        self, max_matches: int, *, error_event: str
+    ) -> list[tuple[str, str]]:
+        """This session's chat signals from the cold lake, oldest first.
+
+        The scan is the facade's own contract (``ChatTurnFacade._read_episodic``
+        in :mod:`paa.chat.loop`): the channel is walked newest-first with
+        **no row limit**, stopping at ``max_matches`` *session* matches. A
+        newest-N row window would cut across all sessions — once other
+        sessions had written newer turns, this session's history would
+        silently vanish from the resume transcript and from ``/context``,
+        and the surfaces would disagree with what a real turn's episodic
+        read packs. The matched-count break bounds the walk; the ledger
+        and the cold lake keep the full record either way.
+        """
         signals = self._wiring.signals
-        if signals is None or self._session_id is None:
+        if signals is None or self._session_id is None or max_matches <= 0:
             return []
         wanted = str(self._session_id)
         found: list[tuple[str, str]] = []
         try:
-            async for signal in signals.iter_by_channel(
-                CHAT_CHANNEL, newest_first=True, limit=_RESUME_WINDOW * 2
-            ):
+            async for signal in signals.iter_by_channel(CHAT_CHANNEL, newest_first=True):
                 try:
                     payload: Any = json.loads(signal.raw_payload)
                 except ValueError:
@@ -454,10 +493,10 @@ class ChatApp(App[None]):
                 text = payload.get("text")
                 if isinstance(text, str) and role in (ROLE_USER, ROLE_ASSISTANT):
                     found.append((str(role), text))
-                if len(found) >= _RESUME_WINDOW:
+                if len(found) >= max_matches:
                     break
         except Exception as exc:
-            self.journal.log("chat.transcript_load_failed", error=str(exc))
+            self.journal.log(error_event, error=str(exc))
             return []
         found.reverse()
         return found
@@ -838,32 +877,8 @@ class ChatApp(App[None]):
 
     async def _recent_turns(self, k: int) -> list[dict[str, str]]:
         """This session's last-k turns from the cold lake (oldest first)."""
-        signals = self._wiring.signals
-        if signals is None or self._session_id is None or k <= 0:
-            return []
-        wanted = str(self._session_id)
-        found: list[dict[str, str]] = []
-        try:
-            async for signal in signals.iter_by_channel(
-                CHAT_CHANNEL, newest_first=True, limit=k * 2
-            ):
-                try:
-                    payload: Any = json.loads(signal.raw_payload)
-                except ValueError:
-                    continue
-                if not isinstance(payload, dict) or payload.get("session_id") != wanted:
-                    continue
-                role = payload.get("role")
-                text = payload.get("text")
-                if isinstance(text, str) and role in (ROLE_USER, ROLE_ASSISTANT):
-                    found.append({"role": str(role), "text": text})
-                if len(found) >= k:
-                    break
-        except Exception as exc:
-            self.journal.log("chat.recent_turns_failed", error=str(exc))
-            return []
-        found.reverse()
-        return found
+        rows = await self._scan_session_turns(k, error_event="chat.recent_turns_failed")
+        return [{"role": role, "text": text} for role, text in rows]
 
     async def export_transcript(self, path_arg: str | None) -> None:
         """/export — the transcript as markdown; the stream is the source."""
