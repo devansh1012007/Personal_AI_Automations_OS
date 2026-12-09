@@ -196,6 +196,25 @@ def test_an_unterminated_literal_is_an_error() -> None:
     assert "probe.sql" in str(caught.value)
 
 
+def test_an_unterminated_block_comment_is_an_error() -> None:
+    """The sibling defect of the unterminated literal, reported the same way.
+
+    The block-comment branch used to blank an unterminated ``/*`` to
+    end-of-file and consume it silently, so every statement after it
+    vanished from the parsed set — a phantom-*missing* table that weakens
+    the runner's completeness check instead of being reported.
+    """
+    sql = (
+        "CREATE TABLE keep_me (id TEXT);\n"
+        "/* unterminated\n"
+        "CREATE TABLE lost_table (id TEXT);\n"
+    )
+    with pytest.raises(SchemaParseError) as caught:
+        parse_tables(sql, source="probe.sql")
+    assert "probe.sql" in str(caught.value)
+    assert "block comment" in str(caught.value)
+
+
 def test_a_table_without_a_body_is_an_error() -> None:
     with pytest.raises(SchemaParseError) as caught:
         parse_tables("CREATE TABLE real;", source="probe.sql")

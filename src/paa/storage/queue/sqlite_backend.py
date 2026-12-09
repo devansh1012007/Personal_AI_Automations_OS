@@ -454,7 +454,17 @@ class SqliteDistributedLock(DistributedLock):
             ) as cur:
                 row = await cur.fetchone()
 
-        won = row is not None and row["holder"] == holder and row["expires_at"] > now_iso
+        # ``expires_at`` comes back as an ISO string on SQLite and as a native
+        # ``datetime`` from the server substrate's TIMESTAMPTZ column, so the
+        # comparison is made on the parsed datetime on both engines —
+        # ``datetime > str`` would raise ``TypeError`` on the engine
+        # ``schema_postgres.sql`` exists to support. Same coercion
+        # ``_row_to_message`` applies.
+        won = (
+            row is not None
+            and row["holder"] == holder
+            and from_iso(row["expires_at"]) > now
+        )
         log.debug("queue.lock_acquire", lock_key=key, holder=holder, acquired=won)
         return won
 
@@ -498,7 +508,10 @@ class SqliteDistributedLock(DistributedLock):
         row = await self._db.fetch_one(
             "SELECT holder, expires_at FROM queue_locks WHERE lock_key = ?", (key,)
         )
-        if row is None or row["expires_at"] <= to_iso(utc_now()):
+        # Coerced like ``acquire``: the column is TIMESTAMPTZ on the server
+        # substrate and comes back as a ``datetime`` there, and comparing it
+        # against an ISO string would raise.
+        if row is None or from_iso(row["expires_at"]) <= utc_now():
             return None
         return str(row["holder"])
 

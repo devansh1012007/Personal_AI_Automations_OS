@@ -248,7 +248,17 @@ def _scan(sql: str, source: str) -> tuple[str, str]:
             index = end
         elif char == "/" and following == "*":
             end = sql.find("*/", index + 2)
-            end = length if end == -1 else end + 2
+            if end == -1:
+                # An unterminated block comment is the same defect an
+                # unterminated literal is, and it is reported the same way
+                # rather than consumed silently: blanking to end-of-file
+                # would swallow every statement after the ``/*`` — a table
+                # the runtime then does not know about, weakening the
+                # completeness check the runner runs with the result.
+                raise SchemaParseError(
+                    f"{source}: the block comment that starts at offset {index} is never closed"
+                )
+            end = end + 2
             _blank(plain, index, end)
             _blank(code, index, end)
             index = end

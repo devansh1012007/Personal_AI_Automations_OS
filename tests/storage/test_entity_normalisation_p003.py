@@ -897,13 +897,20 @@ async def test_postgres_version_5_is_migrated_and_backfilled(
         assert [int(row["version"]) for row in rows] == list(
             range(1, SCHEMA_VERSION + 1)
         )
+        # The tie is not asserted on: both rows carry the same created_at,
+        # and SQL leaves tied rows in an unspecified order — asserting the
+        # row order over a tied ORDER BY would depend on the server's sort.
+        # Compare keyed by id instead, the way the crash-repair tests do.
         rows = await db.fetch_all(
-            f"SELECT id, {_CANONICAL_NORM}, {_ALIASES_NORM} FROM {_TABLE} ORDER BY created_at"
+            f"SELECT id, {_CANONICAL_NORM}, {_ALIASES_NORM} FROM {_TABLE} "
+            "ORDER BY created_at, id"
         )
-        assert [(str(row["id"]), row[_CANONICAL_NORM], row[_ALIASES_NORM]) for row in rows] == [
-            (str(entity_id), "i̇stanbul", "[]"),
-            (str(other_id), "widget service", '["éclair"]'),
-        ]
+        assert {
+            str(row["id"]): (row[_CANONICAL_NORM], row[_ALIASES_NORM]) for row in rows
+        } == {
+            str(entity_id): ("i̇stanbul", "[]"),
+            str(other_id): ("widget service", '["éclair"]'),
+        }
         # T-003 identical-rowset, server side: éclair alias resolves.
         repo = FactRepository(db)
         resolved = await repo.resolve_entity("ÉCLAIR", fuzzy=True)

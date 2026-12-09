@@ -258,10 +258,17 @@ class RedisMessageQueue(MessageQueue):
             if not await self.client.zrem(self._keys.delayed(stream), nonce):
                 continue
             raw = await self.client.hget(self._keys.delayed_body(stream), nonce)
-            await self.client.hdel(self._keys.delayed_body(stream), nonce)
             if raw:
+                # Republish BEFORE deleting the body, and only delete after the
+                # xadd succeeded. ``zrem`` is the arbiter, so this consumer
+                # owns the promotion; a crash or a failed ``xadd`` after the
+                # delete would leave the nonce gone from the zset *and* the
+                # body gone from the hash — the message lost with no
+                # redelivery. In this order the worst a crash can do is leave
+                # an orphaned hash body, never a lost message.
                 await self.client.xadd(self._keys.stream(stream), {"d": raw})
                 promoted += 1
+                await self.client.hdel(self._keys.delayed_body(stream), nonce)
         return promoted
 
     # -- consume -----------------------------------------------------------
@@ -357,15 +364,29 @@ class RedisMessageQueue(MessageQueue):
         if handle.startswith(_DELAYED_PREFIX):
             nonce = handle[len(_DELAYED_PREFIX) :]
             removed = await self.client.zrem(self._keys.delayed(stream), nonce)
-            await self.client.hdel(self._keys.delayed_body(stream), nonce)
+            if removed:
+                # Only the winner of the ``zrem`` may delete the body. An
+                # unconditional ``hdel`` here would delete the body out from
+                # under a promoter that won its own ``zrem`` an instant ago
+                # and is about to ``hget`` it — the promoter would then skip
+                # the ``xadd`` and the message would be silently lost with no
+                # redelivery. Losing the race must be a no-op, not damage.
+                await self.client.hdel(self._keys.delayed_body(stream), nonce)
             return bool(removed)
 
         key = self._keys.stream(stream)
-        acked = await self.client.xack(key, self._keys.group, handle)
-        # XDEL as well as XACK: XACK only clears the pending entry, leaving the
-        # entry itself in the stream, where it would keep inflating XLEN — the
-        # number `depth` reports and backpressure reads.
+        # XDEL before XACK, the opposite of the order the two commands are
+        # usually written in. The pair is not atomic, so the order decides
+        # what a crash between them costs: XDEL first, a crash leaves only a
+        # PEL tombstone — an entry ``XAUTOCLAIM`` reports with a ``None`` body
+        # (dropped here by ``_decode_entries``) that Redis 7 retires on its
+        # own and ``reclaim_expired`` cleans otherwise. XACK first, a crash
+        # strands the entry in the stream itself: out of the PEL, so neither
+        # XREADGROUP nor XAUTOCLAIM ever reaches it again, while ``depth()``
+        # keeps counting it — enough stranded entries and the runtime sheds
+        # load for work that will never happen.
         await self.client.xdel(key, handle)
+        acked = await self.client.xack(key, self._keys.group, handle)
         return bool(acked)
 
     async def nack(
@@ -405,8 +426,12 @@ class RedisMessageQueue(MessageQueue):
         # which at-least-once consumers already tolerate.
         if attempts >= int(envelope.get("max_attempts", self._settings.max_delivery_attempts)):
             dead_id = await self.client.xadd(self._keys.dead(stream), {"d": dumps(envelope)})
-            await self.client.xack(key, self._keys.group, handle)
+            # Same order as ``ack``: retire the entry from the stream before
+            # clearing its pending entry, so a crash between the two leaves a
+            # PEL tombstone (which autoclaim retires) and not a stranded,
+            # depth-inflating stream entry.
             await self.client.xdel(key, handle)
+            await self.client.xack(key, self._keys.group, handle)
             log.warning(
                 "queue.dead_lettered",
                 message_id=message_id,
@@ -426,8 +451,11 @@ class RedisMessageQueue(MessageQueue):
         else:
             successor = str(await self.client.xadd(key, {"d": dumps(envelope)}))
 
-        await self.client.xack(key, self._keys.group, handle)
+        # XDEL before XACK, for the same reason ``ack`` deletes first: the
+        # successor is already published, so the worst a crash between the two
+        # can do is leave a PEL tombstone rather than a stranded entry.
         await self.client.xdel(key, handle)
+        await self.client.xack(key, self._keys.group, handle)
 
         return _envelope_to_message(f"{stream.value}{_ID_SEP}{successor}", stream, envelope)
 
@@ -440,10 +468,15 @@ class RedisMessageQueue(MessageQueue):
         in a PEL, and the next :meth:`claim` on that stream picks them up via
         ``XAUTOCLAIM``. Only messages that have burned every attempt need a
         decision made for them here.
+
+        The return is *how many moved*, per the interface contract: an entry
+        this method leaves untouched (the below-ceiling case, whose state does
+        not change here) is not counted, exactly as the SQLite backend counts
+        only the rows it revived or buried.
         """
         timeout_ms = int(self._settings.visibility_timeout_seconds * 1000)
         ceiling = self._settings.max_delivery_attempts
-        handled = 0
+        moved = 0
 
         for stream in StreamName:
             key = self._keys.stream(stream)
@@ -457,8 +490,9 @@ class RedisMessageQueue(MessageQueue):
                 raise
 
             for entry in pending:
-                handled += 1
                 if int(entry.get("times_delivered", 0)) < ceiling:
+                    # Not moved: no state change here, redelivery is
+                    # XAUTOCLAIM's job on the next claim.
                     continue
                 entry_id = entry["message_id"]
                 rows = await self.client.xrange(key, min=entry_id, max=entry_id)
@@ -467,12 +501,16 @@ class RedisMessageQueue(MessageQueue):
                     envelope["attempts"] = int(entry.get("times_delivered", ceiling))
                     envelope["last_error"] = "visibility timeout elapsed without ack"
                     await self.client.xadd(self._keys.dead(stream), {"d": dumps(envelope)})
-                await self.client.xack(key, self._keys.group, entry_id)
+                # XDEL before XACK, as in ``ack``: a crash between the two
+                # leaves a PEL tombstone the autoclaim retires, not a stranded
+                # stream entry inflating depth forever.
                 await self.client.xdel(key, entry_id)
+                await self.client.xack(key, self._keys.group, entry_id)
+                moved += 1
 
-        if handled:
-            log.warning("queue.reclaimed_expired", handled=handled, backend="redis")
-        return handled
+        if moved:
+            log.warning("queue.reclaimed_expired", handled=moved, backend="redis")
+        return moved
 
     # -- inspection --------------------------------------------------------
 

@@ -86,16 +86,15 @@ pytestmark = [
     ),
 ]
 
-#: The trigram index on the entity table's aliases.
+#: The trigram index on the entity table's stored-normalised aliases column.
 #:
 #: It has to be dropped before the aliases column can be retyped and
-#: recreated afterwards, and the reason is PostgreSQL's: an index
-#: expression on a ``text`` column is stored as the column itself, so
-#: retyping the column would leave the index pointing at a ``jsonb``
-#: expression that ``gin_trgm_ops`` cannot accept. A version-1 database
-#: was created with the column already ``jsonb``, so its index expression
-#: really is a cast — and the migration retypes the column underneath it
-#: without trouble.
+#: recreated afterwards. Since the stored-normalisation work (ADR-0029) the
+#: index targets ``aliases_norm`` — the column the trigram search actually
+#: reads — so retyping the raw ``aliases`` column no longer threatens the
+#: index itself; the drop/recreate is kept because the downgrade helper runs
+#: for the pre-normalisation shapes too, where the column-ordering dance and
+#: the index's presence still interact.
 #:
 #: The definition has to be the one in ``schema_postgres.sql``. The shape
 #: comparison below compares the migrated database's indexes with a fresh
@@ -103,7 +102,7 @@ pytestmark = [
 #: rather than hidden.
 TRGM_ALIASES_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_hot_entity_trgm_aliases "
-    "ON hot_serving_entity_index USING gin ((aliases::text) gin_trgm_ops)"
+    "ON hot_serving_entity_index USING gin (aliases_norm gin_trgm_ops)"
 )
 
 #: The timestamp the rows of the backfill test are written with.

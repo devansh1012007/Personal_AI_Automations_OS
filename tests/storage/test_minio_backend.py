@@ -1064,6 +1064,6 @@ async def test_signal_repository_accepts_the_s3_store(store: S3BlobStore) -> Non
             signal = await repo.record("email", big)
             assert signal.blob_uri is not None
             assert signal.blob_uri.startswith("cas://")
-            assert repo.payload_json(signal) == big
+            assert await repo.payload_json(signal) == big
         finally:
             await db.close()

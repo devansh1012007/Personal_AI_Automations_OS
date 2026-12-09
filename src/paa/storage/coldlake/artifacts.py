@@ -21,10 +21,23 @@ Streaming
 Nothing here loads a file to hash it. :func:`paa.storage.coldlake.cas.copy_file_into`
 streams host files in chunks, and :meth:`ArtifactArchive.verify` re-reads the
 same way. A 500 MB artifact must cost chunk-sized memory, not 500 MB (RFC §11.2).
+
+Threading
+---------
+The :class:`~paa.storage.coldlake.base.BlobStore` contract is deliberately
+synchronous, and these methods are coroutines — the exact caller the contract
+warns about. Every blocking store call therefore runs via
+:func:`asyncio.to_thread`, so archiving or verifying a large artifact cannot
+stall the event loop for the duration of the copy. The one exception is
+:meth:`ArtifactArchive.retrieve_stream`, which returns the store's *synchronous*
+iterator: creating it costs nothing, but iterating it performs blocking reads
+one chunk at a time, so a caller on the event loop must drive that iterator
+from a worker thread itself.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import uuid
 from collections.abc import Iterator
@@ -120,7 +133,10 @@ class ArtifactArchive:
                 path=str(source),
             )
 
-        ref: BlobRef = copy_file_into(self._cas, source, compress=compress)
+        # Blocking, potentially minutes for a large host file — off the loop.
+        ref: BlobRef = await asyncio.to_thread(
+            copy_file_into, self._cas, source, compress=compress
+        )
         uri = virtual_uri or self.default_virtual_uri(source.name, ref.sha256)
 
         incumbent = await self.get_by_uri(uri)
@@ -242,9 +258,13 @@ class ArtifactArchive:
     # -- retrieval ---------------------------------------------------------
 
     async def retrieve(self, artifact_id: str) -> bytes:
-        """Full content, hash-verified before it is handed back."""
+        """Full content, hash-verified before it is handed back.
+
+        The store read is blocking and unbounded in the artifact's size, so it
+        runs in a worker thread (see the module docstring's Threading note).
+        """
         artifact = await self._require(artifact_id)
-        return self._cas.get(self._digest_of(artifact))
+        return await asyncio.to_thread(self._cas.get, self._digest_of(artifact))
 
     async def retrieve_stream(self, artifact_id: str) -> Iterator[bytes]:
         """Chunked content for artifacts too large to hold in memory.
@@ -253,12 +273,19 @@ class ArtifactArchive:
         the end of iteration rather than before the first chunk.
         """
         artifact = await self._require(artifact_id)
+        # The iterator itself is synchronous (see Threading above): creating it
+        # is free, and *iterating* it is per-chunk blocking reads that a caller
+        # on the event loop must offload to a worker thread.
         return self._cas.get_stream(self._digest_of(artifact))
 
     async def restore(self, artifact_id: str, destination: Path | str) -> Path:
-        """Write an artifact back to disk, streaming, via a temp-and-rename."""
+        """Write an artifact back to disk, streaming, via a temp-and-rename.
+
+        Blocking for the full duration of the stream — off the loop.
+        """
         artifact = await self._require(artifact_id)
-        return export_to_file(self._cas, self._digest_of(artifact), Path(destination))
+        digest = self._digest_of(artifact)
+        return await asyncio.to_thread(export_to_file, self._cas, digest, Path(destination))
 
     async def verify(self, artifact_id: str) -> bool:
         """Re-hash the stored blob against the checksum recorded at archival.
@@ -269,17 +296,27 @@ class ArtifactArchive:
         first bad one — the reason is logged. A *missing row* still raises: that
         is a caller bug, not archive damage.
 
-        Streams, so verifying a large archive costs chunk-sized memory.
+        Streams, so verifying a large archive costs chunk-sized memory, and the
+        hashing runs in a worker thread so the sweep cannot stall the loop.
         """
         artifact = await self._require(artifact_id)
-        digest = self._digest_of(artifact)
 
-        hasher = hashlib.sha256()
-        total = 0
-        try:
+        def _hash_stream(digest: str) -> tuple[str, int]:
+            hasher = hashlib.sha256()
+            seen = 0
             for chunk in self._cas.get_stream(digest):
                 hasher.update(chunk)
-                total += len(chunk)
+                seen += len(chunk)
+            return hasher.hexdigest(), seen
+
+        try:
+            # The address resolution is inside the try on purpose: a row whose
+            # ``blob_uri`` was damaged or written by a foreign writer is
+            # archive damage exactly like unreadable content, and the sweep
+            # that is this method's caller wants a ``False`` with a reason in
+            # the log, not a stack trace on the first bad row.
+            digest = self._digest_of(artifact)
+            actual, total = await asyncio.to_thread(_hash_stream, digest)
         except StorageError as exc:
             log.warning(
                 "artifact.verification_failed",
@@ -289,7 +326,6 @@ class ArtifactArchive:
             )
             return False
 
-        actual = hasher.hexdigest()
         if actual != artifact.sha256_checksum:
             log.warning(
                 "artifact.checksum_mismatch",

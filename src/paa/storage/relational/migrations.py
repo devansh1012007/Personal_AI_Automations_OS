@@ -1555,26 +1555,178 @@ async def _pre_repair_corrupt_aliases(conn: TransactionConnection) -> None:
     the step order (the norm triggers land after the adds), so each
     UPDATE indexes the cleaned blob, not the corrupt one.
     """
+    await _rewrite_blobs_failing_json_valid(
+        conn,
+        table="hot_serving_entity_index",
+        column="aliases",
+        residue="[]",
+        event="migration.backfill_alias_corrupt",
+    )
+
+
+async def _rewrite_blobs_failing_json_valid(
+    conn: TransactionConnection,
+    *,
+    table: str,
+    column: str,
+    residue: str,
+    event: str,
+) -> None:
+    """The pre-repair every STRICT ``json_valid`` CHECK re-validation needs.
+
+    W4-FIX-01 generalised - SQLite's ``ALTER TABLE ADD COLUMN`` re-validates
+    the altered table's CHECK constraints over the rows that already exist,
+    so a JSON blob written behind the runtime's back wedges any later
+    migration whose step list adds a column to that table: the add fails,
+    the whole migration transaction rolls back, and start-up refuses the
+    database forever. This repair runs BEFORE any such add: it rewrites
+    every blob ``json_valid`` rejects to the column's fail-soft residue —
+    the same value the runtime's ``loads`` default produces for a corrupt
+    blob and, where a backfill exists, the same value that backfill writes —
+    so the adds validate cleanly. Valid-JSON-but-wrong-shape blobs pass
+    ``json_valid`` and so do not wedge; they stay whoever reads them's to
+    answer. The count is logged under ``event`` with the same keys the
+    alias repair has always used, so the damage is visible rather than
+    silent. The repair runs inside the migration transaction, so a crash
+    rolls the rewrites back with everything else, and re-running rewrites
+    nothing because the guard — no row fails ``json_valid`` any more — is
+    false. The ``table`` and ``column`` are module-internal constants, never
+    caller input.
+    """
     async with conn.execute(
-        "SELECT id FROM hot_serving_entity_index "
-        "WHERE json_valid(aliases) = 0"
+        f"SELECT id FROM {table} WHERE json_valid({column}) = 0"  # noqa: S608
     ) as cur:
         rows = await cur.fetchall()
     for row in rows:
         await conn.execute(
-            "UPDATE hot_serving_entity_index SET aliases = '[]' WHERE id = ?",
-            (str(row["id"]),),
+            f"UPDATE {table} SET {column} = ? WHERE id = ?",  # noqa: S608
+            (residue, str(row["id"])),
         )
     if rows:
         log.warning(
-            "migration.backfill_alias_corrupt",
+            event,
             corrupt_rows=len(rows),
             total_rows=len(rows),
+            table=table,
+            column=column,
         )
 
 
+async def _pre_repair_corrupt_entity_attributes(conn: TransactionConnection) -> None:
+    """Repair corrupt ``attributes`` blobs before v6's add-column steps.
+
+    The sibling of the ``aliases`` repair on the same table: the v6 step
+    list adds columns to ``hot_serving_entity_index``, whose
+    ``ck_entity_attrs_json`` CHECK (``json_valid(attributes)``) re-validates
+    on exactly the same ALTER TABLE that the ``aliases`` repair exists to
+    unblock. The fail-soft residue is ``'{}'`` — the column's declared
+    default and the value ``loads`` returns for a corrupt object.
+    """
+    await _rewrite_blobs_failing_json_valid(
+        conn,
+        table="hot_serving_entity_index",
+        column="attributes",
+        residue="{}",
+        event="migration.backfill_attrs_corrupt",
+    )
+
+
+async def _pre_repair_corrupt_fact_provenance(conn: TransactionConnection) -> None:
+    """Repair corrupt ``provenance`` blobs before v5's add-column steps.
+
+    v5 adds ``tier``/``tier_updated_at`` to ``hot_serving_active_facts``,
+    whose ``ck_fact_prov_json`` CHECK (``json_valid(provenance)``)
+    re-validates over existing rows when the first ADD COLUMN lands. The
+    fail-soft residue is ``'{}'`` — the column's declared default and the
+    value the facts reader's ``loads`` default produces.
+    """
+    await _rewrite_blobs_failing_json_valid(
+        conn,
+        table="hot_serving_active_facts",
+        column="provenance",
+        residue="{}",
+        event="migration.backfill_prov_corrupt",
+    )
+
+
+async def _pre_repair_corrupt_signal_payload(conn: TransactionConnection) -> None:
+    """Repair corrupt ``raw_payload`` blobs before v2's add-column steps.
+
+    v2 adds ``arrival_seq`` to ``cold_lake_signals``, whose
+    ``ck_signal_json`` CHECK (``json_valid(raw_payload)``) re-validates over
+    existing rows when that ALTER TABLE lands. The fail-soft residue is
+    ``'{}'`` — the value ``loads`` returns for a corrupt payload; the row's
+    ``content_hash`` then honestly stops verifying, which is what a damaged
+    payload is.
+    """
+    await _rewrite_blobs_failing_json_valid(
+        conn,
+        table="cold_lake_signals",
+        column="raw_payload",
+        residue="{}",
+        event="migration.backfill_payload_corrupt",
+    )
+
+
+async def _pre_repair_corrupt_queue_payload(conn: TransactionConnection) -> None:
+    """Repair corrupt queue ``payload`` blobs before v2's add-column steps.
+
+    The sibling of the signal repair: v2 also adds ``arrival_seq`` to
+    ``queue_messages``, whose ``ck_queue_payload_json`` CHECK re-validates
+    the same way. The residue is ``'{}'`` — the value ``_row_to_message``'s
+    ``loads`` default already produces for a corrupt payload.
+    """
+    await _rewrite_blobs_failing_json_valid(
+        conn,
+        table="queue_messages",
+        column="payload",
+        residue="{}",
+        event="migration.backfill_payload_corrupt",
+    )
+
+
+def _json_valid_pre_repair_step(
+    table: str,
+    column: str,
+    *,
+    repair: "Callable[[TransactionConnection], Awaitable[None]]",
+) -> MigrationStep:
+    """The guarded pre-repair step one corrupt-JSON column needs.
+
+    The guard asks about the effect the adds need ("no row fails
+    ``json_valid`` on this column") and the action is the Python loop the
+    repair hook runs. It must be the FIRST step of its migration: after any
+    add the CHECK re-validation has already wedged. PostgreSQL's half is
+    deliberately empty — its schema declares no ``json_valid`` CHECK and
+    ``ADD COLUMN`` does not re-validate existing rows, so there is no wedge
+    to repair there (the same choice the aliases pre-repair makes).
+    """
+    return MigrationStep(
+        description=(
+            f"{table} pre-repairs corrupt {column} blobs before the "
+            "add-column steps land"
+        ),
+        table=table,
+        column=column,
+        sqlite=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=(
+                        f"SELECT 1 FROM {table} "  # noqa: S608
+                        f"WHERE json_valid({column}) = 0 LIMIT 1"  # noqa: S608
+                    ),
+                    guard_params=(),
+                    statements=(),
+                    python=repair,
+                ),
+            )
+        ),
+        postgres=EngineStep(),
+    )
+
+
 def _entity_norm_pre_repair_step(table: str, column: str) -> MigrationStep:
-    """Repair corrupt raw blobs before the STRICT CHECK re-validation.
+    """Repair corrupt raw aliases blobs before the STRICT CHECK re-validation.
 
     W4-FIX-01 - the guard asks about the effect the adds need ("no row
     fails ``json_valid(aliases)``") and the action is the Python loop
@@ -1591,8 +1743,8 @@ def _entity_norm_pre_repair_step(table: str, column: str) -> MigrationStep:
     so the raw residue differs by engine while the migrated norms —
     the columns reads measure — agree. The ``attributes`` CHECK
     (``ck_entity_attrs_json``) on the same table wedges identically and
-    is a recorded residual out of scope of this step until investigated
-    — this repair covers ``aliases`` only.
+    is repaired the same way by the sibling pre-repair step that follows
+    this one in the v6 list — this step covers ``aliases`` only.
     """
     return MigrationStep(
         description=(
@@ -1759,6 +1911,21 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=2,
         description="insertion-order columns on the cold lake and the queue",
         steps=(
+            # The pre-repairs run first: the arrival_seq ADD COLUMNs
+            # re-validate the two tables' json_valid CHECKs over the rows
+            # that already exist, and a corrupt blob behind the runtime's
+            # back would otherwise pin the database at v1 (see
+            # _rewrite_blobs_failing_json_valid).
+            _json_valid_pre_repair_step(
+                "cold_lake_signals",
+                "raw_payload",
+                repair=_pre_repair_corrupt_signal_payload,
+            ),
+            _json_valid_pre_repair_step(
+                "queue_messages",
+                "payload",
+                repair=_pre_repair_corrupt_queue_payload,
+            ),
             _arrival_seq_step("cold_lake_signals"),
             _arrival_seq_step("queue_messages"),
         ),
@@ -1782,6 +1949,13 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=5,
         description="the T0-T4 tier layer on the fact row (ADR-0037)",
         steps=(
+            # Before the tier ADD COLUMN: that ALTER TABLE re-validates
+            # ck_fact_prov_json over the rows that already exist.
+            _json_valid_pre_repair_step(
+                "hot_serving_active_facts",
+                "provenance",
+                repair=_pre_repair_corrupt_fact_provenance,
+            ),
             _tier_step("hot_serving_active_facts", "tier"),
             _tier_updated_at_step("hot_serving_active_facts", "tier_updated_at"),
         ),
@@ -1793,6 +1967,14 @@ MIGRATIONS: tuple[Migration, ...] = (
         ),
         steps=(
             _entity_norm_pre_repair_step("hot_serving_entity_index", "aliases"),
+            # The attributes CHECK on the same table wedges the same adds
+            # identically; this is the repair the W4-FIX-01 step used to
+            # record as a residual out of scope.
+            _json_valid_pre_repair_step(
+                "hot_serving_entity_index",
+                "attributes",
+                repair=_pre_repair_corrupt_entity_attributes,
+            ),
             _entity_norm_column_step(
                 "hot_serving_entity_index", "canonical_name_norm"
             ),

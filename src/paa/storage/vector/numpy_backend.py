@@ -140,7 +140,22 @@ class NumpyVectorStore(VectorStore):
             self._closed = True
             dirty = list(self._collections.values())
         if dirty:
-            await asyncio.to_thread(self._flush_all, dirty)
+            try:
+                await asyncio.to_thread(self._flush_all, dirty)
+            except Exception as exc:
+                # Shutdown is best-effort by design (the ABC's close contract:
+                # "the runtime's shutdown path ... must not raise while
+                # unwinding"). A flush failure here either raises fresh out of
+                # a clean ``async with`` exit or replaces the exception already
+                # in flight during error unwinding — both mask the real
+                # failure, so it is logged and swallowed instead. Normal
+                # ``flush()`` and ``upsert`` still raise.
+                log.warning(
+                    "vector.numpy_close_flush_failed",
+                    path=str(self._path),
+                    collections=len(dirty),
+                    error=str(exc),
+                )
         log.info("vector.numpy_closed", path=str(self._path), collections=len(dirty))
 
     async def flush(self) -> None:
