@@ -1099,6 +1099,14 @@ class FactRepository:
         something the model did not ask for. The tool turns the refusal into
         an error value.
 
+        **Recorded limitation (cross-substrate case folding).** The term is
+        bound raw — it is not case-folded before the LIKE. SQLite's ``LIKE``
+        folds ASCII case and PostgreSQL's does not, so the same query can
+        match on the embedded substrate and miss on the server substrate.
+        Closing the gap needs a folded search column (the ``aliases_norm``
+        treatment entity resolution got) — until one exists, callers needing
+        stable cross-substrate recall should query with the case they stored.
+
         :raises ValueError: if ``query`` contains a NUL byte.
         """
         term = " ".join(query.split())
@@ -1116,9 +1124,14 @@ class FactRepository:
         # the fact the operator just asked to remember is not a search.
         # COALESCE mirrors the statement property's ``entity_name or
         # entity_id`` fallback, so the SQL arm and the Python rendering agree
-        # on what text a phrase is matched against.
+        # on what text a phrase is matched against. The CAST keeps one
+        # spelling valid on both substrates: on PostgreSQL ``COALESCE(TEXT,
+        # UUID)`` fails to resolve types (SQLSTATE 42804) and the raw
+        # ``uuid || text`` concatenation has no operator (42883), either of
+        # which would escape as an unclassified StorageError; on SQLite ids
+        # are TEXT so the CAST is a no-op.
         statement_arm = (
-            "(COALESCE(e.canonical_name, f.entity_id) || ' ' || "
+            "(COALESCE(e.canonical_name, CAST(f.entity_id AS TEXT)) || ' ' || "
             "f.predicate || ' ' || f.object_value)"
         )
         rows = await self._db.fetch_all(

@@ -52,14 +52,10 @@ import os
 import re
 import uuid
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import structlog
-
-if TYPE_CHECKING:
-    from datetime import datetime
 
 __all__ = ["BeliefDocument", "EpisodeSummary", "VaultConflictError", "WorldModel"]
 
@@ -490,7 +486,12 @@ class WorldModel:
         for s in summaries:
             by_level.setdefault(s.level, []).append(s)
         lines: list[str] = []
-        for level in ("principle", "pattern", "observation"):
+        # Highest abstraction first. "playbook" is a documented
+        # ``EpisodeSummary`` level even though no producer creates one today
+        # (``compress_episodes`` emits only the three levels below) —
+        # rendering it keeps a hand- or future-produced playbook rung from
+        # silently vanishing from the markdown.
+        for level in ("playbook", "principle", "pattern", "observation"):
             items = by_level.get(level, [])
             if not items:
                 continue
@@ -500,14 +501,6 @@ class WorldModel:
                 lines.append(f"- {item.text}{suffix}")
             lines.append("")
         return "\n".join(lines).strip()
-
-
-@dataclass(slots=True)
-class _Themes:
-    """Internal: accumulates observations toward operating themes over a run."""
-
-    observations: list[str] = field(default_factory=list)
-    updated_at: datetime | None = None
 
 
 def _normalise(text: str) -> str:

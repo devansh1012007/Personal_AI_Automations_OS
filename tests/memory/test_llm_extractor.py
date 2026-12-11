@@ -15,6 +15,9 @@ import json
 import uuid
 from typing import Any
 
+import pytest
+
+from paa.memory.contradiction import ContradictionDetector
 from paa.memory.creator import (
     CandidateFact,
     LLMFactExtractor,
@@ -25,6 +28,7 @@ from paa.memory.creator import (
     _reject_suspicious,
     _scalar_to_text,
 )
+from paa.memory.facts import FactRepository
 from paa.models.base import ModelUnavailableError
 from paa.storage.relational.database import Database, to_iso, utc_now
 
@@ -200,8 +204,11 @@ class TestLLMBatchIsolation:
         """One transaction per signal: a crashing extractor leaves its signal
         with zero facts while a sibling signal in the same batch still commits.
 
-        Models a crash mid-signal: the claimed signal never reaches PROCESSED
-        and contributes no facts, and the next batch can redo it.
+        Models a crash mid-signal: ``run_batch`` quarantines the crashed
+        signal as malformed with outcome ERROR, and ``_claim`` selects only
+        ``unprocessed`` — so the crashed signal is never redone. (The state a
+        later batch *does* redo is the crash-stranded ``processing`` claim,
+        which ``requeue_stranded`` hands back.)
         """
         from paa.storage.relational.database import dumps
 
@@ -808,3 +815,178 @@ class TestConcurrentDrainCounters:
         assert len(first.facts_written) == 1
         assert len(second.facts_written) == 1
         assert sorted([first.drop_counts.total, second.drop_counts.total]) == [2, 5]
+
+
+class TestIngestContainmentGuards:
+    """P3 WS-15 ingest-edge guards, each pinned end-to-end through the creator.
+
+    F01: an offloaded (>64 KB) CAS stub is contained as ``malformed`` — never
+    silently ``processed`` with zero facts. F02: a payload-shaped Mapping (the
+    chat degrade path's shape) is wrapped as an unpersisted envelope instead of
+    crashing ``KeyError: 'id'``. F06: a URL inside a sentence is not parsed as
+    a ``key: value`` pair.
+    """
+
+    async def test_offloaded_stub_is_malformed_not_processed(self, db: Database) -> None:
+        """F01: the CAS stub is refused before either extractor walks it.
+
+        ``SignalRepository.record`` offloads a payload over 64 KB and leaves
+        the stub ``{"_cas_uri": ..., "_raw_bytes": N}`` in ``raw_payload``.
+        Extracting the stub finds no assertion, so the row used to end up
+        terminally ``processed`` with zero facts — silent data loss. Now it
+        is archived and marked malformed with the offload named.
+        """
+        from paa.storage.relational.database import dumps
+
+        signal_id = str(uuid.uuid4())
+        stub = dumps({"_cas_uri": "cas://deadbeef", "_raw_bytes": 70_000})
+        await db.execute(
+            "INSERT INTO cold_lake_signals "
+            "(id, received_at, channel, raw_payload, content_hash, blob_uri, "
+            "sync_status) VALUES (?,?,?,?,?,?,'unprocessed')",
+            (
+                signal_id,
+                to_iso(utc_now()),
+                "test",
+                stub,
+                "h" + uuid.uuid4().hex[:20],
+                "cas://deadbeef",
+            ),
+        )
+
+        creator = MemoryCreator(db, extractor=ScriptedLLMExtractor())
+        report = await creator.run_batch(limit=10)
+
+        assert report.claimed == 1
+        assert report.malformed == 1
+        assert report.processed == 0
+        assert report.facts_written == 0
+        row = await db.fetch_one(
+            "SELECT sync_status, error_detail FROM cold_lake_signals WHERE id = ?",
+            (signal_id,),
+        )
+        assert row["sync_status"] == "malformed"
+        assert "offloaded" in row["error_detail"]
+        # The raw payload is archived so the failure is diagnosable from
+        # evidence, per the containment rule the module docstring states.
+        archived = await db.fetch_value(
+            "SELECT COUNT(*) FROM cold_lake_artifacts_archive WHERE signal_id = ?",
+            (signal_id,),
+        )
+        assert archived == 1
+
+    async def test_bare_payload_mapping_is_wrapped_not_crashed(self, db: Database) -> None:
+        """F02: a payload-shaped Mapping is wrapped, not crashed.
+
+        ``process_signal`` advertises ``Mapping[str, Any]``, and the chat
+        degrade path (``signals=None``) passes exactly the bare payload shape
+        below. Before the wrap it crashed ``KeyError: 'id'`` — an
+        uncontrolled error, not ``MalformedSignalError`` — on every chat
+        turn in that configuration.
+        """
+        creator = MemoryCreator(db)
+        result = await creator.process_signal(
+            {
+                "session_id": "sid",
+                "turn_id": "tid",
+                "role": "user",
+                "text": "Acme works on Zap",
+            }
+        )
+
+        assert result.outcome is ProcessingOutcome.PROCESSED
+        assert len(result.facts_written) == 1
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_active_facts") == 1
+        # The envelope was never a row: zero cold-lake rows touched, and the
+        # status update stayed a no-op.
+        assert await db.fetch_value("SELECT COUNT(*) FROM cold_lake_signals") == 0
+
+    async def test_mid_line_url_is_not_read_as_a_key_value_pair(self, db: Database) -> None:
+        """F06: "Docs at https://example.com are good" is prose, not kv.
+
+        The key character class includes ``/`` and spaces, and the URL guard
+        only protected a scheme at line start — so the kv branch matched with
+        key ``"Docs at https"`` and value ``"//example.com are good"``,
+        committed a junk fact, and ``continue``d past the sentence. The match
+        is now rejected and the line reaches sentence extraction.
+        """
+        creator = MemoryCreator(db)
+        result = await creator.process_signal(
+            _row({"entity": "Team", "note": "Docs at https://example.com are good"})
+        )
+
+        assert result.outcome is ProcessingOutcome.PROCESSED
+        facts = await db.fetch_all(
+            "SELECT predicate, object_value FROM hot_serving_active_facts"
+        )
+        assert [(f["predicate"], f["object_value"]) for f in facts] != [
+            ("docs_at_https", "//example.com are good")
+        ]
+        assert all(f["predicate"] != "docs_at_https" for f in facts)
+        # The line's real content reached sentence extraction instead.
+        assert any(f["predicate"] == "are" for f in facts)
+
+
+class TestQuarantineResolveRoundTrip:
+    """F06/F07: the quarantine → resolve round trip, pinned end-to-end.
+
+    The buffer row records the incumbent's pre-quarantine confidence, so the
+    restore writes that value back (0.95 below) — never the blanket 0.9
+    default, which ratcheted every fact to 0.9 across repeated cycles. And a
+    second ``resolve`` of the same buffer row refuses: the guarded status
+    flip treats an already-resolved row as an error, not a silent overwrite
+    of the first human's decision.
+    """
+
+    async def test_resolve_restores_original_confidence_and_refuses_twice(
+        self, db: Database
+    ) -> None:
+        repo = FactRepository(db)
+        detector = ContradictionDetector(db)
+
+        eid = await repo.upsert_entity("concept", "Alpha")
+        incumbent_id = await repo.add_fact(eid, "colour", "blue", confidence=0.95)
+        row = await db.fetch_one(
+            "SELECT id, entity_id, predicate, object_value, initial_confidence, "
+            "memory_domain FROM hot_serving_active_facts WHERE id = ?",
+            (incumbent_id,),
+        )
+        incumbent = dict(row)
+        challenger = {
+            "id": None,
+            "entity_id": eid,
+            "predicate": "colour",
+            "object_value": "red",
+            "memory_domain": "semantic",
+            "confidence": 0.70,
+            "initial_confidence": 0.70,
+            "importance": 0.30,
+            "provenance": {"extractor": "llm", "signal_id": "sig-1"},
+        }
+        assessment = detector.assess(
+            incumbent, challenger, similarity=1.0, value_divergence=1.0
+        )
+        assert assessment.is_conflict
+        buffer_id = await detector.quarantine(assessment)
+
+        # Quarantine degraded the incumbent to the configured floor.
+        degraded = await db.fetch_value(
+            "SELECT initial_confidence FROM hot_serving_active_facts WHERE id = ?",
+            (incumbent_id,),
+        )
+        assert degraded == pytest.approx(0.20)
+
+        await detector.resolve(buffer_id, "incumbent")
+
+        # F07: the restore writes the incumbent's *own* recorded confidence
+        # (0.95), not the blanket 0.9 default.
+        restored = await db.fetch_value(
+            "SELECT initial_confidence FROM hot_serving_active_facts WHERE id = ?",
+            (incumbent_id,),
+        )
+        assert restored == pytest.approx(0.95)
+
+        # F06: a second resolve of the same buffer row is refused — the row
+        # is already resolved, so there is nothing left to overwrite.
+        with pytest.raises(KeyError, match="no unresolved conflict"):
+            await detector.resolve(buffer_id, "incumbent")

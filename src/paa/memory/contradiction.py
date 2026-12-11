@@ -276,27 +276,49 @@ class ContradictionDetector:
         if resolution not in valid:
             raise ValueError(f"resolution must be one of {sorted(valid)}, got {resolution!r}")
 
-        row = await self._db.fetch_one(
-            "SELECT incumbent_fact, challenger_fact "
-            "FROM hot_serving_unresolved_buffer WHERE id = ?",
-            (buffer_id,),
-        )
-        if row is None:
-            raise KeyError(f"no unresolved conflict with id {buffer_id}")
-
-        incumbent = _loads(row["incumbent_fact"])
-        challenger = _loads(row["challenger_fact"])
-
         async with self._db.transaction() as conn:
-            await conn.execute(
+            # The existence read runs *inside* the transaction and is guarded
+            # on ``resolved_at IS NULL``. Reading outside the transaction was
+            # a check-then-act race: two concurrent resolvers both saw the row
+            # unresolved and both applied, the second silently overwriting the
+            # first human's decision.
+            async with conn.execute(
+                "SELECT incumbent_fact, challenger_fact "
+                "FROM hot_serving_unresolved_buffer WHERE id = ? AND resolved_at IS NULL",
+                (buffer_id,),
+            ) as cur:
+                row = await cur.fetchone()
+            if row is None:
+                raise KeyError(f"no unresolved conflict with id {buffer_id}")
+
+            incumbent = _loads(row["incumbent_fact"])
+            challenger = _loads(row["challenger_fact"])
+
+            stamp = await conn.execute(
                 "UPDATE hot_serving_unresolved_buffer SET resolved_at = ?, resolution = ? "
-                "WHERE id = ?",
+                "WHERE id = ? AND resolved_at IS NULL",
                 (to_iso(utc_now()), resolution, buffer_id),
             )
+            if stamp.rowcount == 0:
+                # The row was resolved between the guarded read and this
+                # write (a concurrent resolver won): raise rather than
+                # silently overwrite the first human's decision or no-op
+                # the incumbent delete while still stamping the row.
+                raise KeyError(f"no unresolved conflict with id {buffer_id}")
             if resolution in ("incumbent", "both") and incumbent.get("id"):
+                # The buffer row was written before quarantine degraded the
+                # fact, so the incumbent snapshot carries the pre-quarantine
+                # confidence: restore *that* value rather than the blanket
+                # default, which would ratchet any fact to 0.9 across
+                # repeated quarantine/resolve cycles no matter what evidence
+                # the human attested to.
+                original = incumbent.get("initial_confidence")
                 await conn.execute(
                     "UPDATE hot_serving_active_facts SET initial_confidence = ? WHERE id = ?",
-                    (restore_confidence, incumbent["id"]),
+                    (
+                        float(original) if original is not None else restore_confidence,
+                        incumbent["id"],
+                    ),
                 )
             elif resolution == "neither" and incumbent.get("id"):
                 await conn.execute(

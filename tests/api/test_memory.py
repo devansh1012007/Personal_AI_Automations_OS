@@ -420,7 +420,7 @@ class TestDrain:
                     "test",
                     None,
                     json.dumps({"k": "v"}),
-                    sha256(b"{}").hexdigest(),
+                    sha256(json.dumps({"k": "v"}).encode()).hexdigest(),
                 ),
             )
 
