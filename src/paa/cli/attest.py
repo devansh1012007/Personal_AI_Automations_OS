@@ -172,11 +172,14 @@ def attest_build(
             key_path or (home / "attest" / "attest-key.json"),
             allow_insecure=insecure_fallback_signing,
         )
-    except PaaError as exc:
+    except (PaaError, OSError) as exc:
         # The refusal can quote an operator token or a path; print it
-        # literally, never as Rich markup.
+        # literally, never as Rich markup. The load can also raise bare
+        # OSError (its own mkdir/IO), which gets the same refusal door
+        # instead of a traceback.
+        message = exc.message if isinstance(exc, PaaError) else str(exc)
         console.print(
-            f"attest refused: {exc.message}",
+            f"attest refused: {message}",
             style="red",
             markup=False,
             highlight=False,
@@ -185,7 +188,10 @@ def attest_build(
 
     from datetime import UTC, datetime
 
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    # Microseconds in the stamp: build_bundle writes into the directory it
+    # is given with no collision check, so two same-second default-path
+    # builds would silently clobber the first bundle's signed manifest.
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
     bundle_dir = out or (home / "attest" / stamp)
 
     try:
@@ -202,11 +208,14 @@ def attest_build(
             approvals=[_parse_approval(a) for a in approval or []],
             key=key,
         )
-    except PaaError as exc:
+    except (PaaError, OSError) as exc:
         # The refusal can quote an operator token or a path from a hostile
-        # workspace; print it literally, never as Rich markup.
+        # workspace; print it literally, never as Rich markup. Bare OSError
+        # from the store's write path (content-addressed put, atomic json
+        # writes) gets the same refusal door.
+        message = exc.message if isinstance(exc, PaaError) else str(exc)
         console.print(
-            f"attest refused: {exc.message}",
+            f"attest refused: {message}",
             style="red",
             markup=False,
             highlight=False,
@@ -323,8 +332,15 @@ def attest_pr(
         )
         _refuse(f"pr refused: bundle changed while rendering ({failed})")
     if out_file is not None:
-        out_file.parent.mkdir(parents=True, exist_ok=True)
-        out_file.write_text(body, encoding="utf-8")
+        try:
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_text(body, encoding="utf-8")
+        except OSError as exc:
+            # Every other failure in this command is a clean refusal; an
+            # unwritable --out path (permissions, a file where a parent
+            # directory is needed, a read-only filesystem) must not
+            # traceback after the verification work already completed.
+            _refuse(f"pr refused: cannot write body ({type(exc).__name__})")
         console.print(f"[green]wrote[/green] {out_file}")
     else:
         console.print(body, markup=False, highlight=False)
@@ -456,9 +472,11 @@ def _plain_text(value: object) -> str:
     text = "" if value is None else str(value)
     # One scalar must never become a new markdown line, a reference
     # definition or an HTML block: flatten every C0 control (including
-    # NUL and newlines) and DEL before it reaches a template.
+    # NUL and newlines), DEL and the C1 range before it reaches a
+    # template — the same Cc coverage _console_text applies, so the
+    # markdown-bound path is never the more permissive one.
     text = "".join(
-        " " if ord(char) < 0x20 or ord(char) == 0x7F else char for char in text
+        " " if ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F else char for char in text
     )
     try:
         text.encode("utf-8")

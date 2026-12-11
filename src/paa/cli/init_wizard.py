@@ -188,7 +188,18 @@ def replace_setting(
     if at is None:
         return append_setting(path, key, value, why)
     start = at
-    while start > 0 and lines[start - 1].startswith("#"):
+    # The walk consumes the contiguous comment block above the key — and
+    # stops at the file header: ``_FILE_HEADER`` is written directly
+    # adjacent to the first key's block (no blank line between), so an
+    # unbounded walk would eat the three contract lines along with the
+    # why-block. Blocks further down are blank-line separated, so only the
+    # first key needs this boundary.
+    header_lines = tuple(line for line in _FILE_HEADER.splitlines() if line)
+    while (
+        start > 0
+        and lines[start - 1].startswith("#")
+        and lines[start - 1] not in header_lines
+    ):
         start -= 1
     block = [f"# {line}" for line in why]
     block.append(f"{key}={_format_value(value)}")
@@ -352,12 +363,16 @@ def _apply_entry(
 ) -> None:
     """Apply one entry: write it when unset, report it when set — named."""
     from_environment = os.environ.get(entry.key)
-    if from_environment:
+    # ``is not None``: an exported-but-empty value is set (pydantic-settings
+    # reads it as ""), so writing the default here would be exactly the
+    # silent no-op the report below exists to prevent.
+    if from_environment is not None:
         # The environment wins over .env, so a write here would be a silent
         # no-op — the wizard names the value and its source instead, and the
         # change belongs where the operator set it.
         console.print(
-            f"  [green]already set:[/green] {entry.key}={from_environment} "
+            f"  [green]already set:[/green] "
+            f"{entry.key}={rich.markup.escape(from_environment)} "
             "(from your environment — it wins over .env, left as-is)"
         )
         _print_why(console, entry)
@@ -375,8 +390,9 @@ def _apply_entry(
             outcome = replace_setting(env_path, entry.key, entry.value, entry.why)
             if outcome.written:
                 console.print(
-                    f"  [green]replaced[/green] {entry.key}={entry.value} "
-                    f"(was {existing})"
+                    f"  [green]replaced[/green] {entry.key}="
+                    f"{rich.markup.escape(entry.value)} "
+                    f"(was {rich.markup.escape(existing)})"
                 )
             else:
                 # The replace was confirmed but did not happen (the line
@@ -386,13 +402,14 @@ def _apply_entry(
                 # be a false success.
                 console.print(
                     f"  [yellow]not replaced:[/yellow] {entry.key} stays "
-                    f"{outcome.value!r} — the line could not be located in "
-                    f"{env_path}"
+                    f"{rich.markup.escape(repr(outcome.value))} — the line "
+                    f"could not be located in {env_path}"
                 )
             _print_why(console, entry)
             return
         console.print(
-            f"  [green]already set:[/green] {entry.key}={existing} "
+            f"  [green]already set:[/green] "
+            f"{entry.key}={rich.markup.escape(existing)} "
             "(from .env — left untouched)"
         )
         _print_why(console, entry)
@@ -401,7 +418,10 @@ def _apply_entry(
     if interactive:
         value = typer.prompt(f"  {entry.key}", default=entry.value)
     append_setting(env_path, entry.key, value, entry.why)
-    console.print(f"  [green]wrote[/green] {entry.key}={value} -> {env_path}")
+    console.print(
+        f"  [green]wrote[/green] {entry.key}={rich.markup.escape(value)} "
+        f"-> {env_path}"
+    )
     _print_why(console, entry)
 
 
@@ -464,7 +484,9 @@ async def run_wizard(console: Console, *, interactive: bool = False) -> int:
         settings = get_settings()
     except ValidationError as exc:
         detail = "; ".join(str(err.get("msg", "")) for err in exc.errors())
-        console.print(f"[red]invalid configuration:[/red] {detail}")
+        # Escaped like every report here: the detail embeds operator
+        # configuration values, and rich reads brackets as markup.
+        console.print(f"[red]invalid configuration:[/red] {rich.markup.escape(detail)}")
         return 1
 
     from paa.runtime import Runtime
@@ -475,10 +497,13 @@ async def run_wizard(console: Console, *, interactive: bool = False) -> int:
         # Broad on purpose: this is the first-run command, and an operator
         # meeting it has no context for a traceback — the named refusal is
         # the thing they can act on, and `paa doctor` is the deeper
-        # diagnostic for whatever is broken underneath.
+        # diagnostic for whatever is broken underneath. Escaped like every
+        # report here: the message embeds operator-controlled data (provider
+        # names, paths) and rich reads brackets as markup — an error door
+        # that MarkupErrors replaces the named refusal with a traceback.
         console.print(
             f"[red]init refused:[/red] the runtime could not be built for the "
-            f"probe: {exc}"
+            f"probe: {rich.markup.escape(str(exc))}"
         )
         return 1
 
@@ -497,7 +522,10 @@ async def run_wizard(console: Console, *, interactive: bool = False) -> int:
                 await _report_sandbox_probe(console, runtime)
             for entry in step.entries:
                 _apply_entry(console, env_path, entry, interactive=interactive)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
+        # UnicodeDecodeError is a ValueError, not an OSError: a legacy or
+        # binary .env raises it from the dotenv read and must meet the same
+        # named refusal, not a traceback.
         console.print(f"[red]init refused:[/red] cannot write {env_path}: {exc}")
         return 1
     finally:

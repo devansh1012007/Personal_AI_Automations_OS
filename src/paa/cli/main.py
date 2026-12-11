@@ -147,13 +147,24 @@ def submit(
 ) -> None:
     """Submit a task and (by default) run it to a terminal state."""
 
+    # Converted at the door, before anything is built: a bad flag costs no
+    # runtime build, and the refusal mirrors the ``mode`` command's
+    # except-ValueError pattern.
+    try:
+        mod = ComplexityModality(modality.upper()) if modality else None
+    except ValueError:
+        console.print(
+            f"[red]unknown modality {modality!r}[/red] — "
+            f"expected one of {', '.join(m.value for m in ComplexityModality)}"
+        )
+        raise typer.Exit(1) from None
+
     async def _do() -> None:
         from paa.core.errors import PaaError
         from paa.ledger.mandate import explicit_mandate
 
         rt = await _build_runtime()
         try:
-            mod = ComplexityModality(modality.upper()) if modality else None
             # An operator at the CLI is the explicit requester: the CLI
             # asserts it, and the server stamps the effective policy
             # version, so the record cannot claim a policy it never saw.
@@ -688,7 +699,10 @@ def serve(
         config = uvicorn.Config(
             api,
             host=bind_host,
-            port=port or settings.api_port,
+            # None is the unset sentinel: an explicit --port 0 (OS-assigned)
+            # is a real choice and must not be replaced by the configured
+            # port — ``or`` would invert the documented precedence.
+            port=settings.api_port if port is None else port,
             log_level=settings.observability.log_level.lower(),
         )
         server = uvicorn.Server(config)

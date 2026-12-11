@@ -147,7 +147,15 @@ def eval_run(
             console.print("[red]no tasks selected[/red] — pass --tasks <id> or --all")
             raise typer.Exit(2)
 
-        wanted = list(harnesses) if harnesses else [a.harness_id for a in known_adapters()]
+        # Order-preserving dedup: a repeated --harnesses must not hand the
+        # runner the same adapter twice (the second pair would trip the
+        # one-pair-one-workspace guard and blame a re-run that never
+        # happened). The reproduce line inherits the dedup.
+        wanted = (
+            list(dict.fromkeys(harnesses))
+            if harnesses
+            else [a.harness_id for a in known_adapters()]
+        )
         adapters = [get_adapter(harness_id) for harness_id in wanted]
         if not adapters:
             console.print(
