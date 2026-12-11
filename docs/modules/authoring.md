@@ -21,7 +21,7 @@ would be a born-broken start. So everything the kit writes is held to the
 same doors everything else is: the manifest must parse
 (`declaration_from_manifest`, `pipelines/registry.py:232`), the entrypoint
 must answer the result contract (`run_result_shape`,
-`pipelines/sandboxed.py:114`), and the install flow's five gates and
+`pipelines/sandboxed.py:118`), and the install flow's five gates and
 six-check conformance standard must pass on the scaffold's own bytes —
 pinned by test, not asserted (`tests/pipelines/test_scaffold.py`).
 
@@ -87,7 +87,7 @@ and this branch drives one of the two:
 
 | protocol | surface | what a pipeline must answer | methods | errors | status vocabulary |
 |---|---|---|---|---|---|
-| `paa-pipeline/1` — **this branch** (`feat/authoring`) | the sandboxed entrypoint contract (`pipelines/sandboxed.py:74`) | one-shot: `python pipeline.py --paa-args <args.json>`; the args file holds `{"goal", "params"}` (the install-time smoke probe holds `{}`); one JSON result object on stdout | none over a wire — the args file *is* the initialize, the run is the process, cancel is the host's containment clock and process-tree kill | the child never speaks JSON-RPC errors: no JSON, an unknown status or a non-zero exit is FAILED by rule, never a parse error the child chooses | `completed` / `failed` / `needs_human` (`_RESULT_STATUSES`, `pipelines/sandboxed.py:96`) |
+| `paa-pipeline/1` — **this branch** (`feat/authoring`) | the sandboxed entrypoint contract (`pipelines/sandboxed.py:74`) | one-shot: `python pipeline.py --paa-args <args.json>`; the args file holds `{"goal", "params"}` (the install-time smoke probe holds `{}`); one JSON result object on stdout | none over a wire — the args file *is* the initialize, the run is the process, cancel is the host's containment clock and process-tree kill | the child never speaks JSON-RPC errors: no JSON, an unknown status or a non-zero exit is FAILED by rule, never a parse error the child chooses | `completed` / `failed` / `needs_human` (`_RESULT_STATUSES`, `pipelines/sandboxed.py:100`) |
 | `paa-pipeline/1` — **the RPC transport's row** (W9-C9.3, `feat/rpc`) | NDJSON JSON-RPC 2.0 on the child's stdin/stdout, UTF-8, one message per line (spec §5) | a long-lived child speaking the full method table: `pipeline.initialize` (reply `{ok, name, version}`), `pipeline.run` (return the final result), `pipeline.cancel` (stop within the grace period), `pipeline.shutdown` | the four above (spec `:287`–`:294`) | the `-32001`–`-32008` table below, over the wire | the same three, plus `artifacts` in the final result (spec `:307`) |
 
 **The error codes** (spec `:320`; the classes are this branch's, the codes
@@ -96,8 +96,8 @@ docstring says so, `pipelines/base.py:129`):
 
 | code | spec name | this branch's class |
 |---|---|---|
-| -32001 | `BudgetExceeded` | `BudgetExceededError` (`core/errors.py:125`) |
-| -32002 | `PermissionDenied` | `PermissionDeniedError` (`core/errors.py:188`) |
+| -32001 | `BudgetExceeded` | `BudgetExceededError` (`core/errors.py:130`) |
+| -32002 | `PermissionDenied` | `PermissionDeniedError` (`core/errors.py:198`) |
 | -32003 | `GateRejected` | `GateRejectedError` (`pipelines/base.py:142`) |
 | -32004 | `Diverged` | `PipelineDivergedError` (`:148`); `ToolSequenceDivergedError` (`pipelines/replay.py:224`) on the tool path |
 | -32005 | `Cancelled` | `PipelineCancelledError` (`pipelines/base.py:167`) |
@@ -108,7 +108,7 @@ docstring says so, `pipelines/base.py:129`):
 Beyond the spec's table, the same server-error band carries this branch's
 own surfaces — the overlay (`-32009`/`-32010`), the registry
 (`-32012`/`-32013`), the sandboxed adapter (`SandboxedPipelineError`,
-`-32014`, `pipelines/sandboxed.py:111`), the install flow (`-32015`) and
+`-32014`, `pipelines/sandboxed.py:115`), the install flow (`-32015`) and
 the scaffold itself (`ScaffoldError`, `-32016`, `pipelines/scaffold.py:108`)
 — additive additions the spec's own versioning rule sanctions.
 

@@ -14,7 +14,7 @@
 
 The owner's "after MVP" item, made concrete: a loop that improves the system
 using its own recorded history, guarded at every step that could touch
-anything. Five journalled stages on one facade (`improve/pipeline.py:116`), each a
+anything. Five journalled stages on one facade (`improve/pipeline.py:117`), each a
 typed operation through the call journal (PROPOSED before any effect, then
 COMPLETED or FAILED) and each replay-aware:
 
@@ -62,9 +62,9 @@ change process. The prototypical classifier the ADR speaks of lives in
 
 ### `improve/pipeline.py` — ImproveFacade and ImproveReflectionLoop
 
-`ImproveReflectionLoop` (`improve/pipeline.py:830`) drives the five stages in the
+`ImproveReflectionLoop` (`improve/pipeline.py:847`) drives the five stages in the
 row's own order; `ImproveFacade` implements each one — `reflect`
-(`:247`), `propose` (`:290`), `validate` (`:338`), `ask_human` (`:402`),
+(`:248`), `propose` (`:291`), `validate` (`:339`), `ask_human` (`:402`),
 `commit_proposal` (`:430`). The gate's decision reaches the commit stage
 through `carry_approval` (`:549`), and the commit stage refuses without a
 carried *approval* — the guard runs before any effect, so an unguarded call

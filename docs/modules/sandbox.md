@@ -48,7 +48,7 @@ subprocess backend (`sandbox/base.py:26`).
   from `"start_timeout"` (the *start* overran): the first is a workload
   problem, the second a host problem.
 - `resolve_workspace()` / `assert_inside_workspace()`: resolve paths (collapse
-  `..`, follow symlinks) then jail (`:605`, `:628`).
+  `..`, follow symlinks) then jail (`:607`, `:628`).
 - `build_child_env()`: builds from empty; never inherits `os.environ`;
   Windows bootstrap keys inherited by value only when present (`:660`).
 - `Sandbox.diagnose()`: async, returns the facts for `paa doctor`. The base
@@ -94,7 +94,7 @@ subprocess backend (`sandbox/base.py:26`).
   the root's process group and every `run_within` child's) on
   close/cancel/timeout/breach/root death, and `run_within`
   (`subprocess_backend.py:1111`) for one-shots inside the envelope. `run()`
-  (`subprocess_backend.py:1127`) is a thin wrapper over `open()`: seal stdin,
+  (`subprocess_backend.py:1123`) is a thin wrapper over `open()`: seal stdin,
   drain stdout, await the exit under the spec's budget, `close()` — no spawn
   logic of its own. There is deliberately **no `setrlimit`**: it would need
   `preexec_fn`, which is unsafe in a threaded parent, and would make the
@@ -168,7 +168,7 @@ Pinned as measured in `tests/sandbox/test_auto_selection.py`: the probe
 *sequence* (not the constant alone), the degradation warning's fields, and
 the explicit-backend-returned-without-a-probe contract.
 
-### `_acquire_sandbox` (`runtime.py:858`)
+### `_acquire_sandbox` (`runtime.py:1112`)
 A bounded probe (`asyncio.wait_for(..., timeout=_SANDBOX_PROBE_BOUND_SECONDS)`,
 30 s) then fallback to subprocess. The bound is deliberately **longer** than the
 Docker backend's own probe timeout (20 s), so the inner probe is what gives out
@@ -206,9 +206,9 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `WorkerCell` → `Sandbox` | `run(spec)` | Execute step | `reasoning.py:456` |
+| `WorkerCell` → `Sandbox` | `run(spec)` | Execute step | `reasoning.py:502` |
 | `PytestRunner` → `Sandbox` | `run(spec)` | Run tests | `validation/test_runner.py` |
-| `Runtime._acquire_sandbox` → `get_sandbox` | select backend | Compose runtime | `runtime.py:858` |
+| `Runtime._acquire_sandbox` → `get_sandbox` | select backend | Compose runtime | `runtime.py:1112` |
 | `ClawHubAdapter` → `Sandbox` | `run(SandboxSpec)` | Run skill entrypoint | `skills/adapters/claw_hub.py:458` |
 | `RecursionGuard` → `MODALITY_PROFILES` | read ceilings | Depth/node bounds | `recursion.py:153` |
 
@@ -250,7 +250,7 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
   budget; that errs safe, but it must not read as a workload fault (ADR-0031).
 - `sample_rss_mb` returns `(None, ...)` when no tier works — memory ceiling
   not enforced, run proceeds (`watchdog.py`).
-- `_acquire_sandbox` probe timeout → subprocess fallback (`runtime.py:858`).
+- `_acquire_sandbox` probe timeout → subprocess fallback (`runtime.py:1112`).
 
 ## Modification impact
 

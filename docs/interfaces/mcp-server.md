@@ -8,7 +8,7 @@ Code, Codex, Cursor, OpenCode) rather than listened-with — there is no socket,
 no bind address, and nothing for the loopback rule to widen. The server lives
 in `src/paa/mcp/` (`server.py`, `protocol.py`, and `host.py` — the session
 wrapper below); the command entry is
-`src/paa/cli/mcp.py:137`.
+`src/paa/cli/mcp.py:139`.
 
 Every tool call is policy-checked (`manifest ∩ mandate ∩ policy`) and
 journaled before it executes; refusals are ledger events too. This is the

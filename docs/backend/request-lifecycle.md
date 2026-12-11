@@ -22,7 +22,7 @@ All converge on `ChiefOrchestrator.run()` (`src/paa/agents/orchestrator.py:427`)
 `run(correlation_id)` calls `project(self._ledger, correlation_id)`
 (`src/paa/agents/orchestrator.py:427`). If the projection is terminal, it returns immediately
 (`src/paa/agents/orchestrator.py:427`). Otherwise it builds an `AgentContext` from the
-modality profile (`_context_for`, `src/paa/agents/orchestrator.py:474`).
+modality profile (`_context_for`, `src/paa/agents/orchestrator.py:485`).
 
 ## Phase 2 — Hydrate context
 
@@ -48,7 +48,7 @@ Every emit re-projects (`project()`) so the next phase reads current state.
   (`reasoning.py:78`). The planner returns `execution_steps` (and
   `step_requirements`); each step may carry passthrough keys (`command`,
   `required_permissions`, `path`, `risk_profile`, `always_human_gate`) which
-  are preserved by `_normalise` (`reasoning.py:155`).
+  are preserved by `_normalise` (`reasoning.py:156`).
 - Validates `len(steps) <= profile.max_plan_nodes()`; raises
   `RecursionGuardError` if exceeded (`src/paa/pipelines/builtin.py:348`).
 - Emits `PLAN_COMPILED` (`src/paa/pipelines/builtin.py:364`).
@@ -70,7 +70,7 @@ Every emit re-projects (`project()`) so the next phase reads current state.
 
 ## Phase 5 — Execute steps
 
-`_execute_steps()` (`src/paa/pipelines/builtin.py:766`). For each step not already in
+`_execute_steps()` (`src/paa/pipelines/builtin.py:806`). For each step not already in
 `completed_steps` (resume support):
 
 ```

@@ -58,7 +58,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 | examples/tdd-loop/pipeline.toml | 68 |
 | examples/tree-of-thought/pipeline.toml | 72 |
 | src/paa/__init__.py | 12 |
-| targeted src greps for version/image-tag literals (chat/loop.py:950, mcp/host.py:394, skills/adapters/mcp.py:162, pipelines/slots.py:215-483, pipelines/builtin.py:576, pipelines/compose.py:587, src/paa/coder/pipeline.py:662, improve/pipeline.py:849, observe/bundle.py:309, observe/observer.py:346, observe/pipeline.py:320, sandbox/docker_backend.py:91, src/paa/ledger/events.py:213, storage/relational/schema_*.sql:58/69) | — |
+| targeted src greps for version/image-tag literals (chat/loop.py:950, mcp/host.py:394, skills/adapters/mcp.py:162, pipelines/slots.py:215-483, pipelines/builtin.py:576, pipelines/compose.py:587, src/paa/coder/pipeline.py:662, improve/pipeline.py:866, observe/bundle.py:309, observe/observer.py:346, observe/pipeline.py:320, sandbox/docker_backend.py:91, src/paa/ledger/events.py:213, storage/relational/schema_*.sql:58/69) | — |
 
 ## Execution paths traced
 
@@ -71,7 +71,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 7. **tests/integration.** conftest builds a *real* `Runtime` (real ledger, real storage, real subprocess sandbox, real validation); only the model is scripted (tests/storage/conftest.py:1-8, 37-88). test_end_to_end.py drives full lifecycle, exact event sequence (53-65), crash/restart recovery, human-gate parking, deterministic security blocks with a structural no-model-in-policy-loop proof (199-204), token ceiling, zero-network posture. Coder-loop integration lives in tests/coder (test_agent.py builds `CoderAgent.build` on a real runtime; test_new_integration.py pins mutating-tool policy coverage). No in-process fake substitutes for a backend in tests/integration.
 8. **tests/conventions.** test_import_conventions.py: six-half lock on `RelationalBackend` resolution, subprocess import sweep with an `OPTIONAL_EXTRA_MODULES` tolerance table that is *verified against the tree* (each entry's packages are blocked and the module must then fail — AGENTS.md:420-444 truthful). test_docs_references.py: mechanical path:line lock + `PINNED_ANCHORS` content pins + non-vacuity tests; admits the "wrong without being broken" blind spot (52-60). test_markdown_links.py: link+anchor lock, same scope.
 9. **Adversarial sweep for faked success:** `continue-on-error`, `if: always()`, `|| true`, `set +e` — **zero occurrences** in ci.yml (grep verified). No job fakes success. All `uses:` actions pinned by commit SHA. No skip exists at the CI-job level; all skips are test-level and labelled.
-10. **Examples validity.** `paa pipeline list/inspect/new/install --allow-unverified` all exist (src/paa/cli/pipeline.py:75/93/860, src/paa/cli/main.py:1023/1048-1050); examples/shell-pipeline is protocol-driven by tests/pipelines/test_rpc_host.py (pipeline.sh:26-27); examples/tdd-loop and tree-of-thought manifests are exercised by tests/pipelines/test_examples.py (contract, registration, install door, six-check standard).
+10. **Examples validity.** `paa pipeline list/inspect/new/install --allow-unverified` all exist (src/paa/cli/pipeline.py:75/93/860, src/paa/cli/main.py:1037/1048-1050); examples/shell-pipeline is protocol-driven by tests/pipelines/test_rpc_host.py (pipeline.sh:26-27); examples/tdd-loop and tree-of-thought manifests are exercised by tests/pipelines/test_examples.py (contract, registration, install door, six-check standard).
 
 ## Findings
 
@@ -81,7 +81,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Category: testing
 - Component: storage/queue (RedisMessageQueue) + CI + compose
 - Location: .github/workflows/ci.yml:120-209 (services: postgres, seaweedfs, rustfs — no redis); ci.yml:237-243 (no redis env); tests/storage/test_queue.py:718-731 (`_redis_queue_or_skip`: `importorskip("redis")` then skip on any ping failure against the hardcoded `redis://127.0.0.1:6379/0` at :725); pyproject.toml:63-98 (`dev` has no `paa[redis]`), :99-101 (`all` does), :121-132 (no `requires_redis` marker); docker-compose.yml:119-120 (`PAA_STORAGE__BACKEND_QUEUE: redis` is the server topology's default); AGENTS.md:173-174 (documented convention: extras-gated tests use a `requires_*` marker **and** a guard — the redis live tests have neither; the file contains zero `pytest.mark` usages).
-- Root cause: the redis behavioral suite was written to skip without a server, but no gate ever supplies one (no CI service, no documented local gate, no marker to select it), so the four real-behavior tests (enqueue/claim/ack round-trip :734-750, concurrent exactly-once claims :752-768, nack→dead-letter :771-788, distributed lock :790-800) are permanently skipped. Everything else touching redis is an import/factory smoke (test_queue.py:688-710) or a string in a fake (tests/deployment/test_live_server_pass.py:74).
+- Root cause: the redis behavioral suite was written to skip without a server, but no gate ever supplies one (no CI service, no documented local gate, no marker to select it), so the four real-behavior tests (enqueue/claim/ack round-trip :734-750, concurrent exactly-once claims :752-768, nack→dead-letter :771-788, distributed lock :790-800) are permanently skipped. Everything else touching redis is an import/factory smoke (test_queue.py:696-718) or a string in a fake (tests/deployment/test_live_server_pass.py:74).
 - Trigger: any defect in RedisMessageQueue claim/ack/dead-letter/lock logic.
 - Expected: green CI should mean the backend that the documented deployment (`docker compose up`, docker-compose.yml:119) selects by default has been executed at least once.
 - Actual: the compose topology's primary queue path ships with zero executed tests. ADR-0019:88-92 honestly recorded "the server path is … not yet integration-tested here"; live postgres and S3 suites were later added (ADR-0033, CI services), redis never was.
@@ -94,7 +94,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Confidence: confirmed
 - Category: testing / consistency
 - Component: CI + packaging
-- Location: pyproject.toml:10 (`requires-python = ">=3.11"`), :194 (mypy `python_version = "3.11"`); .github/workflows/ci.yml:256 and :505 (`python-version: "3.12"` — the only version, in every job); Dockerfile:34,109,147, deploy/worker/Dockerfile:31, deploy/toolbox/Dockerfile:66,69 (all images built on `python:3.12-slim`).
+- Location: pyproject.toml:10 (`requires-python = ">=3.11"`), :194 (mypy `python_version = "3.11"`); .github/workflows/ci.yml:260 and :505 (`python-version: "3.12"` — the only version, in every job); Dockerfile:34,109,147, deploy/worker/Dockerfile:31, deploy/toolbox/Dockerfile:66,69 (all images built on `python:3.12-slim`).
 - Root cause: CI's matrix is over install shapes only (ci.yml:50-57 says so explicitly); the version dimension was never added.
 - Trigger: a contributor on 3.11 (the metadata floor) or 3.13+ hits a version-specific break (stdlib behavior change, wheel availability).
 - Expected: the oldest supported interpreter (3.11) — and ideally current stable — runs the gate.
@@ -108,7 +108,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Confidence: confirmed
 - Category: testing
 - Component: CI + sandbox/_win32
-- Location: .github/workflows/ci.yml:85,483,542 (`runs-on: ubuntu-latest` — the only platform); README.md:44 (documented Windows invocation `.venv\Scripts\python.exe`); README.md:203-214 (original dev environment Windows 11; "Windows uses Job Object caps, workspace jail, and AST pre-scan", ADR-0006); tests/sandbox/test_win32.py:1-28 (Windows code is contract-tested on Linux by flipping the platform constant).
+- Location: .github/workflows/ci.yml:89,483,542 (`runs-on: ubuntu-latest` — the only platform); README.md:44 (documented Windows invocation `.venv\Scripts\python.exe`); README.md:203-214 (original dev environment Windows 11; "Windows uses Job Object caps, workspace jail, and AST pre-scan", ADR-0006); tests/sandbox/test_win32.py:1-28 (Windows code is contract-tested on Linux by flipping the platform constant).
 - Root cause: AGENTS.md:454-486 documents CI without platform jobs (so the doc doesn't lie), but the README-documented Windows usage and the Windows-only sandbox containment code (src/paa/sandbox/_win32) are never executed on Windows by any gate.
 - Trigger: a Windows-specific API change (Job Object, WSL probe) breaks real Windows behavior while all gates stay green.
 - Expected: at least one CI job on windows-latest running the suite (the repo's own origin machine was Windows).
@@ -122,7 +122,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Confidence: confirmed
 - Category: consistency
 - Component: packaging + deployment images
-- Location: pyproject.toml:7 (`version = "4.1.0"`) vs `src/paa/__init__.py:10` (`__version__ = "4.1.0"`) — no `dynamic` version, and no test asserts they agree; further literals: src/paa/chat/loop.py:950, src/paa/mcp/host.py:394, src/paa/skills/adapters/mcp.py:162, src/paa/pipelines/slots.py:215,237,300,342,392,432,483, src/paa/pipelines/builtin.py:576, src/paa/pipelines/compose.py:587, src/paa/coder/pipeline.py:662, src/paa/improve/pipeline.py:849, src/paa/observe/bundle.py:309, src/paa/observe/observer.py:346, src/paa/observe/pipeline.py:320; image tags `paa/base_worker:v4.1`: src/paa/sandbox/docker_backend.py:91, src/paa/ledger/events.py:213, src/paa/storage/relational/schema_sqlite.sql:58, schema_postgres.sql:69, deploy/worker/Dockerfile:2,28; `paa/runtime:4.1`: docker-compose.yml:67,86, Dockerfile.embed:58, ci.yml:560. Tests hardcode the same strings (tests/pipelines/test_builtin.py:89, tests/deployment/test_dockerfile_embed.py:31).
+- Location: pyproject.toml:7 (`version = "4.1.0"`) vs `src/paa/__init__.py:10` (`__version__ = "4.1.0"`) — no `dynamic` version, and no test asserts they agree; further literals: src/paa/chat/loop.py:950, src/paa/mcp/host.py:394, src/paa/skills/adapters/mcp.py:162, src/paa/pipelines/slots.py:215,237,300,342,392,432,483, src/paa/pipelines/builtin.py:576, src/paa/pipelines/compose.py:587, src/paa/coder/pipeline.py:662, src/paa/improve/pipeline.py:866, src/paa/observe/bundle.py:309, src/paa/observe/observer.py:346, src/paa/observe/pipeline.py:320; image tags `paa/base_worker:v4.1`: src/paa/sandbox/docker_backend.py:91, src/paa/ledger/events.py:213, src/paa/storage/relational/schema_sqlite.sql:58, schema_postgres.sql:69, deploy/worker/Dockerfile:2,28; `paa/runtime:4.1`: docker-compose.yml:67,86, Dockerfile.embed:58, ci.yml:560. Tests hardcode the same strings (tests/pipelines/test_builtin.py:89, tests/deployment/test_dockerfile_embed.py:31).
 - Root cause: version bumps are manual multi-site edits. The only lock that exists is the Dockerfile.embed FROM-pin test — which itself hardcodes "4.1", so it *fails loudly* on a bump but propagates nothing.
 - Trigger: a version bump (e.g. 4.2) that updates pyproject but misses `__init__.py` or any image tag.
 - Expected: one source of truth; the pipeline compatibility gate (src/paa/pipelines/packages.py checks manifests against the running version) and the wheel metadata agree.
@@ -164,7 +164,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Confidence: confirmed
 - Category: testing
 - Component: tests/deployment + CI
-- Location: tests/deployment/test_compose_config.py:15-18 ("No YAML parser is needed — and none is wanted") with the hand-rolled reader at :104-157; tests/deployment/test_compose_env.py:143-205 (a second hand-rolled reader); tests/deployment/test_fetch_images.py (a third, independent Python reader); grep for `docker compose|compose config` across .github/, tests/, scripts/ — **no matches** (CI's only docker invocations are build/run assertions, ci.yml:602-660).
+- Location: tests/deployment/test_compose_config.py:15-18 ("No YAML parser is needed — and none is wanted") with the hand-rolled reader at :104-157; tests/deployment/test_compose_env.py:143-205 (a second hand-rolled reader); tests/deployment/test_fetch_images.py (a third, independent Python reader); grep for `docker compose|compose config` across .github/, tests/, scripts/ — **no matches** (CI's only docker invocations are build/run assertions, ci.yml:610-668).
 - Root cause: the design intentionally avoids PyYAML (not a dependency) and holds the readers to the file via parity tests — but all readers are line-regex based and can agree on a file Compose itself would refuse (a YAML syntax error, a mis-indented block both regex readers skip, a key shape none of them model).
 - Trigger: a syntactically broken or structurally unexpected docker-compose.yml edit.
 - Expected: `docker compose -f docker-compose.yml -f docker-compose.gvisor.yml config -q` (needs no services, runs on ubuntu-latest) somewhere in the gate.
@@ -193,7 +193,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Category: docs
 - Component: docs/adr/0019-docker-server-deployment.md
 - Location: docs/adr/0019:88-92 — "The server path is correct-by-construction, **not yet integration-tested here** … Docker is not installed on the dev box … `PostgresDatabase`, `S3BlobStore` and the Compose stack are unit-tested against stubs/mocks".
-- Root cause: the ADR predates the live-server suites and CI. Today: `PostgresDatabase` runs against a real postgres:16 service in CI (tests/storage/test_postgres_migrations.py:74-85 + ci.yml:129-145, env :237), `S3BlobStore` runs against two real S3 servers (tests/storage/test_s3_live.py:118-130 + ci.yml:167-209), and CI builds the runtime image (ci.yml:602).
+- Root cause: the ADR predates the live-server suites and CI. Today: `PostgresDatabase` runs against a real postgres:16 service in CI (tests/storage/test_postgres_migrations.py:74-85 + ci.yml:129-145, env :237), `S3BlobStore` runs against two real S3 servers (tests/storage/test_s3_live.py:118-130 + ci.yml:167-209), and CI builds the runtime image (ci.yml:610).
 - Trigger: a reader (or reviewer) trusting the ADR concludes the server backends are stub-tested only.
 - Expected: an amendment note (the file format supports one — ADR-0030 carries three).
 - Actual: unamended. The one part of :88-92 still true is the part that matters most: the queue's server backend remains untested (see F-22-01).

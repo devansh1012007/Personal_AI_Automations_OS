@@ -107,7 +107,7 @@ snapshot before first delete, cold-lake replay restore — in
 ### `contradiction.py`
 Conflicts above `contradiction_threshold` (0.75) quarantine both records at
 `contradiction_degraded_confidence` (0.20), demand human tie-break; never
-auto-resolved (`core/errors.py:279`).
+auto-resolved (`core/errors.py:285`).
 
 ### `world_model.py` — WorldModel
 Marker-fenced vault documents (`current_foods.md`… actually `current_focus.md`,

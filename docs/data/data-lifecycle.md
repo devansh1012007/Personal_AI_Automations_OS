@@ -21,7 +21,7 @@ Each phase of `_hydrate` → `_plan` → `_check_policy` → `_execute_steps` �
 - `PLAN_COMPILED` carries `execution_steps` (array of step dicts; each may
   carry `command`, `required_permissions`, `path`, `risk_profile`,
   `always_human_gate` — passthrough keys preserved by `StrategicPlanner.
-  _normalise`, `reasoning.py:155`).
+  _normalise`, `reasoning.py:156`).
 - `POLICY_CLEARED` / `POLICY_BLOCKED` / `SECURITY_VIOLATION` carry `decision`
   and `reason`.
 - `EXECUTION_STARTED`/`COMPLETED`/`FAILED` carry `step_index`, `attempt`,
@@ -126,7 +126,7 @@ Confidence stored is `initial_confidence` (C₀); the effective confidence
   (OFFSET would skip — documented bug fix, `README.md:225`).
 - `ContradictionError`: conflicts above `contradiction_threshold` (0.75)
   quarantine both records at `contradiction_degraded_confidence` (0.20) and
-  demand human tie-break; never auto-resolved (`core/errors.py:279`, `memory/
+  demand human tie-break; never auto-resolved (`core/errors.py:285`, `memory/
   contradiction.py`).
 - `touch`/`touch_many` reset `last_queried_at` and increment `use_count`
   (`decay.py`).
@@ -179,7 +179,7 @@ the `patch` in the step output (`reasoning.py:469`).
 
 ### Validation
 `CriticValidatorAdapter` (`runtime.py:84`) adapts `DeterministicValidationEngine`
-(`validation/engine.py:214`) to the critic's call shape. Checks in order:
+(`validation/engine.py:215`) to the critic's call shape. Checks in order:
 schema → AST security scan → patch dry-run (`UnifiedDiffValidator.dry_run`,
 `validation/patch.py:467`) → workspace drift → tests (runs last, only inside
 sandbox). Binary PASS/FAIL; deterministic failure short-circuits before the

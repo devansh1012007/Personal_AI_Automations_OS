@@ -19,7 +19,7 @@ cooperative via an `asyncio.Event`.
 
 ## Internal implementation
 
-### Loops (`src/paa/daemon.py:144`–`:210`)
+### Loops (`src/paa/daemon.py:164`–`:210`)
 - **Dispatch** (0.5s interval): `claim_batch=4` messages from
   `StreamName.ORCHESTRATOR_CORE`; runs each via `runtime.run(cid)`; `ack` on
   success, `nack` on failure (`src/paa/daemon.py:159`). If `runtime.queue is None`, sleeps
@@ -67,7 +67,7 @@ to `None` (ingestion skipped).
 | `Daemon` → `MemoryCreator` | `run_batch()` | Ingest signals | `src/paa/daemon.py:160` |
 | `Daemon` → `MemoryCurator` | `run_maintenance()` | Curate memory (decay, prune, consolidate, orphans, reconcile, analyze) | `src/paa/daemon.py:180` |
 | `cli.main serve` → `Daemon` | `Daemon(rt)`, `start()`/`stop()` | `paa serve` | `cli/main.py:592` |
-| `Runtime.build` → boot recovery | `orchestrator.boot()` | Recovery at boot | `runtime.py:733` |
+| `Runtime.build` → boot recovery | `orchestrator.boot()` | Recovery at boot | `runtime.py:742` |
 
 ## Runtime behavior
 

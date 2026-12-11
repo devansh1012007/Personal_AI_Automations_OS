@@ -62,7 +62,7 @@ always 0 on the `complete_structured` path (`AGENTS.md:160`).
 
 ### Providers not used at module scope
 No provider is imported at module scope in a core path; `build_provider` does
-lazy imports (`models/registry.py:336`). A minimal install boots without any provider
+lazy imports (`models/registry.py:348`). A minimal install boots without any provider
 package.
 
 ## 2. Optional external substrates

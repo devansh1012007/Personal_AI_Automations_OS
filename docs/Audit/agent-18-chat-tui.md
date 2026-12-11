@@ -7,7 +7,7 @@ Audit of W4-18 under /tmp/paa-full-audit/skills/agent-18-chat-tui/SKILL.md. Repo
 - `src/paa/chat/` (6 files, 3,423 LOC) — chat engine
 - `src/paa/tui/` (18 files, 7,016 LOC) — Textual chat TUI + rich dashboard TUI
 - `tests/chat/`, `tests/tui/` — test coverage inspection
-- Cross-references: wave-2 agent-08 ("deliberate floor bypass" on token budgets), agent-13 (router bypass / locality at chat/loop.py:369-381)
+- Cross-references: wave-2 agent-08 ("deliberate floor bypass" on token budgets), agent-13 (router bypass / locality at chat/loop.py:370-382)
 
 ## Files actually reviewed (exact list, with LOC)
 
@@ -53,8 +53,8 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 2. **Streaming sink**: src/paa/chat/loop.py:975-982 (collected deltas only when `settings.streaming and on_delta`) -> src/paa/tui/chat/app.py:612-628 throttled sink (~30 ms) -> MessageStream.update_streaming (widgets.py:239-245, sanitize of joined buffer) -> finalize_streaming/mark_cancelled (widgets.py:247-262, no-op when no live block).
 3. **Cancellation**: Esc (src/paa/tui/chat/app.py:1147-1151) -> task.cancel() -> src/paa/chat/loop.py:1105-1114 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:569-578 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:226-283 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
 4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:436-463, channel-wide scan limit 1000 rows); plain mode deliberately does not replay (plain.py:207-212).
-5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:590-600, MEMORY_RECALL_CONSULTED), episodic_turns fence (667-711), remember (602-665, user extracted / assistant episodic-only), _consult_semantic probes (745-773), quarantine exclusion (805-826; context_bundle.py:258-260).
-6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:267-291) -> bounded rounds (1040-1062) -> dispatch_skill (extensions.py:807-878: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
+5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:591-601, MEMORY_RECALL_CONSULTED), episodic_turns fence (667-711), remember (602-665, user extracted / assistant episodic-only), _consult_semantic probes (745-773), quarantine exclusion (805-826; context_bundle.py:258-260).
+6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:268-292) -> bounded rounds (1040-1062) -> dispatch_skill (extensions.py:807-878: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
 7. **Console install/activate**: screens.py:990-1086 -> ConsoleService.install (console.py:448-465) -> ChatExtensionSurface.install (extensions.py:515-616, five gates, zero-trace refusal).
 8. **Dashboard TUI (`paa tui`)**: run_tui loop (src/paa/tui/runner.py:605-692) -> dispatch (dispatcher.py:38-125) -> _execute gate/new/drive (415-459) -> clear_human_gate (orchestrator.py:820-852).
 9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1005-1019); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:130-136 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
@@ -80,11 +80,11 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: consistency / broken core workflow
 - Component: paa.tui.chat.wiring / paa.chat.service
-- Location: src/paa/tui/chat/wiring.py:84-128 (`ChatWiring.from_runtime` has no `extensions`/`context_provider` parameter; ChatService built without them), src/paa/cli/chat.py:173-177 (the only production construction of the chat wiring), src/paa/tui/chat/app.py:349-365 (console builds its own ChatExtensionSurface for install only), src/paa/cli/acp.py:105-114 (ACP wires extensions and claims it matches "what a `paa chat` turn would" see)
+- Location: src/paa/tui/chat/wiring.py:84-128 (`ChatWiring.from_runtime` has no `extensions`/`context_provider` parameter; ChatService built without them), src/paa/cli/chat.py:173-177 (the only production construction of the chat wiring), src/paa/tui/chat/app.py:349-365 (console builds its own ChatExtensionSurface for install only), src/paa/cli/acp.py:106-115 (ACP wires extensions and claims it matches "what a `paa chat` turn would" see)
 - Root cause: C8.4 added `ChatService(extensions=...)` and C8.5 added the console, but `ChatWiring` never gained the parameter. Every chat service built from the chat product carries `extensions=None` -> `skill_dispatcher=None` -> `facade.skill_dispatch_granted` False (src/paa/chat/loop.py:527-534) -> no `[capabilities]` prompt section and `@use-skill` treated as plain text (src/paa/chat/loop.py:1041-1045 skips).
 - Trigger: Install/activate a skill from `paa chat`'s console (`d` -> Enter -> live row), then send a message asking for that capability.
 - Expected: The capability catalogue renders into the prompt and the directive dispatches (as tested in tests/chat/test_extensions.py with a hand-built service).
-- Actual: The turn never sees it; no error, no hint. The console panel literally labels these "what a chat turn can dispatch" (console.py:133-142, docs/modules/console.md:21), and acp.py:105-114 asserts parity that does not exist for `paa chat` itself.
+- Actual: The turn never sees it; no error, no hint. The console panel literally labels these "what a chat turn can dispatch" (console.py:133-142, docs/modules/console.md:21), and acp.py:106-115 asserts parity that does not exist for `paa chat` itself.
 - Impact: The product surface where the operator manages capabilities is exactly the surface where capabilities are inert. Silent feature non-integration, contradicts on-screen and docs claims.
 - Recommended fix: Add `extensions`/`context_provider` pass-through to `ChatWiring.from_runtime`/`from_parts`, and have `with_model` (wiring.py:171-199) preserve them (today it would drop them even if added).
 - Missing test: A pilot test that installs a skill through the console and then sends a chat turn asserting the `[capabilities]` section reached the prompt (the shipped tests cover the console seam and the dispatch seam separately, never the product wiring between them).
@@ -94,7 +94,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: security / ux
 - Component: paa.tui.chat.screens / paa.tui.chat.console
-- Location: src/paa/tui/chat/screens.py:1044 (`await self.service.install(skill, allow_unverified=True)`), screens.py:712-723 (`listing.index = 0` auto-highlights the first candidate), screens.py:1030-1034 (the "opt-in" is a help-line note shown after the list renders), src/paa/tui/chat/console.py:418-425 (docstring: "the screen passes ``True`` only after the install confirmation names it")
+- Location: src/paa/tui/chat/screens.py:1044 (`await self.service.install(skill, allow_unverified=True)`), screens.py:737-748 (`listing.index = 0` auto-highlights the first candidate), screens.py:1030-1034 (the "opt-in" is a help-line note shown after the list renders), src/paa/tui/chat/console.py:418-425 (docstring: "the screen passes ``True`` only after the install confirmation names it")
 - Root cause: The signature gate's opt-in is implemented as prose in the modal plus a single Enter; there is no distinct confirmation interaction, and the deterministic gate that would otherwise refuse unsigned packages is waived on every console install.
 - Trigger: User opens the install modal to inspect a source, presses Enter to "select", and the highlighted (first) skill runs all five gates and lands, with the smoke gate executing its entrypoint under the sandbox.
 - Expected: A second, explicit confirmation for the unverified opt-in (as `paa skills install --allow-unverified` requires as a deliberate CLI flag), or `allow_unverified` derived from the operator's configuration.
@@ -108,7 +108,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: security
 - Component: paa.tui.chat.plain
-- Location: src/paa/tui/chat/plain.py:331-342 (`sink` -> `self._write_raw(sanitize(delta))` per chunk), src/paa/tui/chat/render.py:31-51 (sanitize is a per-string regex; it cannot see a sequence straddling two strings), src/paa/chat/loop.py:331-334 / 359-362 (`_DELTA_CHARS = 12` fixed chunking)
+- Location: src/paa/tui/chat/plain.py:331-342 (`sink` -> `self._write_raw(sanitize(delta))` per chunk), src/paa/tui/chat/render.py:31-51 (sanitize is a per-string regex; it cannot see a sequence straddling two strings), src/paa/chat/loop.py:332-335 / 359-362 (`_DELTA_CHARS = 12` fixed chunking)
 - Root cause: The TUI sanitizes the *joined* buffer (src/paa/tui/chat/app.py:623-628 -> widgets.py:244), but the plain sink sanitizes each delta independently. A model reply (or skill-result echo) can place `\x1b[` at the end of one 12-char chunk and `31m` at the start of the next; neither chunk matches the escape regex, and both are written raw via `_write_raw` (plain.py:515-524).
 - Trigger: Any reply text whose escape sequence straddles a chunk boundary — trivially arrangeable by the model or a malicious skill result.
 - Expected: One sanitizer at the door that sees the whole stream (accumulate, then sanitize-and-flush), as the TUI does.
@@ -122,7 +122,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: consistency
 - Component: paa.tui.chat.app
-- Location: src/paa/tui/chat/app.py:484-503 (`switch_session` clears the stream without checking `self._turn_task`), src/paa/tui/chat/app.py:465-481 (`new_session`, same), src/paa/tui/chat/app.py:560-610 (`_drive_turn` completion path re-reads `self.chat_screen` and writes rail/system lines unconditionally), widgets.py:247-262 (finalize/mark no-op when no live block remains)
+- Location: src/paa/tui/chat/app.py:484-503 (`switch_session` clears the stream without checking `self._turn_task`), src/paa/tui/chat/app.py:473-489 (`new_session`, same), src/paa/tui/chat/app.py:560-610 (`_drive_turn` completion path re-reads `self.chat_screen` and writes rail/system lines unconditionally), widgets.py:247-262 (finalize/mark no-op when no live block remains)
 - Root cause: The turn task is bound to neither the session nor the screen state; after a switch, `chat.stream.clear()` removes the live block, so `finalize_streaming(result.reply)` silently does nothing — the completed reply (which IS in the old session's ledger/cold lake) never appears anywhere. `_update_rail` then fills the *new* session's rail with the old turn's facts, and `self._last_result` is set for `/context` to reconstruct the wrong session's packet (src/paa/tui/chat/app.py:585, 784-838).
 - Trigger: Ctrl+O -> switch (or /new) while the spinner is live; or send in the new session, which is blocked with "already streaming" (src/paa/tui/chat/app.py:540-545) until the user presses Esc — which cancels the *old* session's turn.
 - Expected: Cancel-or-carry the turn on switch; or route its completion to a session-scoped buffer.
@@ -164,7 +164,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness / policy
 - Component: paa.chat.loop
-- Location: src/paa/chat/loop.py:586 (`del role, budget` — `facade.think(prompt, budget=facade.tokens_budget)` at 1023-1027/1056-1060 discards it), src/paa/chat/loop.py:348-356 (`ProviderChatModel` hardcodes `max_tokens=1024`), src/paa/chat/loop.py:369-381 (`build_chat_model` resolves a provider straight from the registry — never `rt.model_router`), src/paa/tui/chat/wiring.py:104-106 (same construction on the product path)
+- Location: src/paa/chat/loop.py:586 (`del role, budget` — `facade.think(prompt, budget=facade.tokens_budget)` at 1023-1027/1056-1060 discards it), src/paa/chat/loop.py:349-357 (`ProviderChatModel` hardcodes `max_tokens=1024`), src/paa/chat/loop.py:370-382 (`build_chat_model` resolves a provider straight from the registry — never `rt.model_router`), src/paa/tui/chat/wiring.py:104-106 (same construction on the product path)
 - Root cause: The ceiling (ChatSettings.token_budget, config.py:852) is consumed only by `build_context_bundle` (src/paa/chat/loop.py:454-456, 994-999). Nothing enforces it on `think`, and no routing/fallback/budget policy of the runtime's model router applies to chat turns.
 - Trigger: A provider whose completion exceeds the ceiling, or an operator who assumes the chat budget caps spend.
 - Expected: The budget line the UI advertises ("budget {used}/{ceiling} tokens", src/paa/tui/chat/app.py:589-593) to mean something about the turn's spend.
@@ -220,7 +220,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: likely
 - Category: robustness / ux
 - Component: paa.tui.chat.screens / app
-- Location: src/paa/tui/chat/screens.py:177 (`run_worker(setup_session())`, no error guard: `create_session` can raise on a ledger outage), screens.py:137 (`run_worker(self._submit(text))` — slash-command coroutines like `show_context`/`export_transcript`/`model_command` only partially catch), screens.py:334-359 (`MemoryScreen.refresh_memory` can raise from `memory_snapshot`), screens.py:302-308 (`SessionsScreen.refresh_sessions`), src/paa/tui/chat/app.py:784-838 (`show_context` catches per-fact errors but not bundle failures)
+- Location: src/paa/tui/chat/screens.py:177 (`run_worker(setup_session())`, no error guard: `create_session` can raise on a ledger outage), screens.py:137 (`run_worker(self._submit(text))` — slash-command coroutines like `show_context`/`export_transcript`/`model_command` only partially catch), screens.py:359-384 (`MemoryScreen.refresh_memory` can raise from `memory_snapshot`), screens.py:327-333 (`SessionsScreen.refresh_sessions`), src/paa/tui/chat/app.py:784-838 (`show_context` catches per-fact errors but not bundle failures)
 - Root cause: `run_worker` defaults to `exit_on_error=True` in Textual, and none of the call sites pass a guard; only the turn path (src/paa/tui/chat/app.py:560-610) and console flows wrap their errors. The deliberate design (errors.py microcopy, "raw traceback never reaches the screen", src/paa/tui/chat/app.py:20-21) is enforced on the turn loop but not on the mount/slash/screen-refresh paths.
 - Trigger: Ledger/DB hiccup while opening memory/sessions screens, or a raising `/context` re-computation.
 - Expected: The named-refusal microcopy treatment used everywhere else.
@@ -276,7 +276,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux
 - Component: paa.tui.chat.app
-- Location: src/paa/tui/chat/app.py:444-459 (`iter_by_channel(CHAT_CHANNEL, newest_first=True, limit=_RESUME_WINDOW * 2)` — the limit bounds rows scanned across ALL sessions; src/paa/storage/coldlake/signals.py:336-342 applies it as SQL LIMIT), same pattern at src/paa/tui/chat/app.py:846-864 for `/context` turns
+- Location: src/paa/tui/chat/app.py:444-459 (`iter_by_channel(CHAT_CHANNEL, newest_first=True, limit=_RESUME_WINDOW * 2)` — the limit bounds rows scanned across ALL sessions; src/paa/storage/coldlake/signals.py:359-365 applies it as SQL LIMIT), same pattern at src/paa/tui/chat/app.py:846-864 for `/context` turns
 - Root cause: The bounded-window design (src/paa/tui/chat/app.py:113-116) is honest about the cap but the scan is channel-global, so a busy install with many sessions can show far fewer than 500 of this session's turns — without any "older history not shown" note.
 - Trigger: Resume a 500-turn session after other sessions wrote >1000 newer signals.
 - Expected: A per-session note when the window was truncated short of the available history (or a session-filtered query).
@@ -304,7 +304,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: performance
 - Component: paa.tui.chat.app / widgets
-- Location: src/paa/tui/chat/app.py:616-629 (`_stream_buf` is never cleared on flush; each flush re-joins the whole buffer), widgets.py:239-245 + 348-361 (update_streaming re-sanitizes and re-measures the full text; markdown blocks re-render via `_render_markdown`, src/paa/tui/chat/widgets.py:470-497)
+- Location: src/paa/tui/chat/app.py:616-629 (`_stream_buf` is never cleared on flush; each flush re-joins the whole buffer), widgets.py:239-245 + 348-361 (update_streaming re-sanitizes and re-measures the full text; markdown blocks re-render via `_render_markdown`, src/paa/tui/chat/widgets.py:487-514)
 - Root cause: Flush-by-replace with an ever-growing buffer.
 - Trigger: A long streaming reply from a real provider (echo's 12-char chunks make it visible too for very long replies).
 - Expected: Append-only text updates, or render only the tail.
@@ -346,7 +346,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: consistency
 - Component: paa.tui.runner
-- Location: src/paa/tui/runner.py:533-536 (`rt = await Runtime.build(run_recovery=False)`)
+- Location: src/paa/tui/runner.py:567-570 (`rt = await Runtime.build(run_recovery=False)`)
 - Root cause: The dashboard displays AWAITING_HUMAN gates and open tasks produced by other processes, but never runs the boot sweep itself; that is presumably deliberate (recovery belongs to the daemon/CLI), yet nothing on the dashboard tells the operator that recovery state may be stale.
 - Trigger: Opening `paa tui` after a crash, before `paa recover`/daemon boot.
 - Expected: A doctor/panel row noting "recovery not run in this surface".
@@ -360,7 +360,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux
 - Component: paa.tui.chat.errors
-- Location: src/paa/tui/chat/errors.py:99-104 (MODEL_RETRYABLE text: "model error, retrying — ..."), src/paa/tui/chat/resilience.py:151-157 (the final attempt raises without retrying), src/paa/tui/chat/app.py:656-669 (renders this text plus "failures so far: N (circuit opens at 3)")
+- Location: src/paa/tui/chat/errors.py:109-115 (MODEL_RETRYABLE text: "model error, retrying — ..."), src/paa/tui/chat/resilience.py:151-157 (the final attempt raises without retrying), src/paa/tui/chat/app.py:656-669 (renders this text plus "failures so far: N (circuit opens at 3)")
 - Root cause: One microcopy string serves both mid-retry and final-failure paths.
 - Trigger: Third consecutive model failure.
 - Expected: "gave up after 3 attempts; circuit opens" phrasing on the final failure.

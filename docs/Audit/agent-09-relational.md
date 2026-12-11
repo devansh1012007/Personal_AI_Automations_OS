@@ -76,8 +76,8 @@ Docs read: `docs/adr/0025-postgres-dialect-seam.md`, `docs/adr/0023-like-pattern
 5. **Queue claim / nack / lock acquire** on both substrates (`src/paa/storage/queue/sqlite_backend.py:207-337, 430-503`) — traced against `Database.transaction()` (BEGIN IMMEDIATE + asyncio lock) and `PostgresDatabase.transaction()` (psycopg `conn.transaction()`, READ COMMITTED, no lock).
 6. **Signal ingest/claim** (`signals.py:128-254`) incl. `arrival_seq` via `dialect.arrival_seq()` and the `(channel, external_id)` partial-unique race handling.
 7. **Entity resolution ladder** (`facts.py`) with the dialect seam's `entity_candidates_sql` (FTS5 phrase/grams vs pg_trgm LIKE counts), `_MAX_TERM_GRAMS` pre-refusal, NUL refusal, `MalformedDocument`/`QueryRejected` fail-closed handling.
-8. **`search_facts_by_text`** (`facts.py:1003-1080`) — the statement arm with `COALESCE(e.canonical_name, f.entity_id) || …`, traced to callers (`chat/loop.py:760`, `coder/runtime_tools.py:820`, `mcp/server.py:889`, `api/app.py:260`, `cli/main.py:861`).
-9. **Error translation** both directions (`connection.py:233-302`, `postgres.py:251-333`), contention pattern, malformed-JSON mapping, translation idempotence, driver-boundary narrowing.
+8. **`search_facts_by_text`** (`facts.py:1003-1080`) — the statement arm with `COALESCE(e.canonical_name, f.entity_id) || …`, traced to callers (`chat/loop.py:760`, `coder/runtime_tools.py:820`, `mcp/server.py:889`, `api/app.py:260`, `cli/main.py:875`).
+9. **Error translation** both directions (`connection.py:233-302`, `postgres.py:252-334`), contention pattern, malformed-JSON mapping, translation idempotence, driver-boundary narrowing.
 10. **`_qmark_to_pyformat`** (`src/paa/storage/relational/postgres.py:875-980`) against every statement shape the repositories and schema files contain (quotes, comments, `%` doubling, documented blind spots).
 11. **LIKE escaping** at every call site: `rg LIKE` across `src/` — three user-text sites (facts.py:1055/1075, context_agents.py:179-196, src/paa/skills/registry.py:300-303) all build patterns via `like_pattern` and SQL via `like_predicate`/`like_count_expression` with `ESCAPE '\'` derived from one constant; remaining LIKEs are static catalog patterns (`database.py:575`, `migrations.py:288,1232,1256,1281,1574,1633`, `JSONB_DEFAULT_PATTERN` bound as a parameter). ADR-0023 is implemented as specified.
 12. **Injection surface**: f-string SQL across `src/paa` — interpolations are dialect constants (`arrival_seq()`), module-constant column names, and placeholder strings built from counts (`",".join("?"*len(ids))`); all user text is bound. Migration SQL interpolates only the step's own table/column constants and the schema rendered through `_quote_identifier`/`_quote_literal`. No injection surface found.
@@ -115,7 +115,7 @@ Docs read: `docs/adr/0025-postgres-dialect-seam.md`, `docs/adr/0023-like-pattern
 - Component: storage.queue (SqliteMessageQueue over RelationalBackend)
 - Location: src/paa/storage/queue/sqlite_backend.py:236-244 (`claim`: `_SELECT_READY_SQL` then unconditional `_MARK_CLAIMED_SQL`), :67-74 (no `FOR UPDATE`/`SKIP LOCKED` anywhere in `src/paa`), :76-80 (no `AND status='ready'` guard), :285-314 (`nack` read-modify-write)
 - Root cause: the atomicity argument ("``Database.transaction`` holds an in-process asyncio lock *and* opens ``BEGIN IMMEDIATE``", src/paa/storage/queue/sqlite_backend.py:221-227) holds only for the SQLite backend. `PostgresDatabase.transaction()` (`postgres.py:522-555`) is an ordinary READ COMMITTED transaction with no row locks. Two consumers both SELECT the same `ready` rows; consumer B's `UPDATE … WHERE id = ?` re-evaluates only the id predicate after A commits and overwrites `claimed_by` — both consumers get the message. The same shape lets two concurrent `nack`s both read `attempts=n` and grant a retry past the ceiling the docstring at :285-291 claims is impossible.
-- Trigger: `backend_relational=postgres` + `backend_queue=sqlite` — a configuration nothing prevents (`get_queue` accepts any `RelationalBackend`, `src/paa/storage/queue/__init__.py:58-75`) and that schema_postgres.sql:484-491 explicitly provisions ("These tables remain defined so that the SQLite-compatible durable queue can also run against PostgreSQL").
+- Trigger: `backend_relational=postgres` + `backend_queue=sqlite` — a configuration nothing prevents (`get_queue` accepts any `RelationalBackend`, `src/paa/storage/queue/__init__.py:59-76`) and that schema_postgres.sql:484-491 explicitly provisions ("These tables remain defined so that the SQLite-compatible durable queue can also run against PostgreSQL").
 - Expected: "two consumers racing on the same stream can never both be handed the same message" (module contract, src/paa/storage/queue/sqlite_backend.py:10-16).
 - Actual: guaranteed only on the laptop substrate; on the server it duplicates delivery exactly under load.
 - Impact: duplicated work, double-counted attempts, premature dead-lettering; the ledger idempotency mitigation (:261-266) suppresses duplicate *effects*, not the duplicate execution.
@@ -133,7 +133,7 @@ Docs read: `docs/adr/0025-postgres-dialect-seam.md`, `docs/adr/0023-like-pattern
 - Expected: lock acquire returns a bool on both substrates.
 - Actual: `TypeError` — loud, but the lock facility is dead on the server topology.
 - Impact: anything relying on `get_lock()` with the sqlite lock backend cannot run against PostgreSQL.
-- Recommended fix: read the column through `from_iso` (database.py:59-73) before comparing, or compare inside the SQL that already runs.
+- Recommended fix: read the column through `from_iso` (database.py:60-74) before comparing, or compare inside the SQL that already runs.
 - Missing test: any test exercising `SqliteDistributedLock` against a `PostgresDatabase` (none exists).
 
 ### [F-09-04] Non-finite floats: `dumps` emits invalid JSON, and only SQLite refuses it — acceptance diverges per substrate
@@ -159,7 +159,7 @@ Docs read: `docs/adr/0025-postgres-dialect-seam.md`, `docs/adr/0023-like-pattern
 - Root cause: W4-FIX-01 added `_entity_norm_pre_repair_step` to rewrite blobs failing `json_valid(aliases)` *before* the v6 `ADD COLUMN`s, because SQLite re-validates every CHECK over existing rows during `ALTER TABLE … ADD COLUMN` on a STRICT table. The repair covers `aliases` only. A row whose `attributes` — or whose `provenance` on `hot_serving_active_facts` in v5's tier step (which adds a NOT NULL DEFAULT column and rewrites that table, migrations.py:996-1001) — bypassed the CHECK (`PRAGMA ignore_check_constraints`, an external editor, a restored dump) fails re-validation; the single migration transaction rolls back; every subsequent start fails identically — the database is pinned one version below the build and the runtime refuses to boot on it.
 - Trigger: a corrupt JSON blob on the remaining CHECK-covered columns of tables v5/v6 alter. Narrow (normal writes cannot create such a row) but unrecoverable when it happens.
 - Expected: either the migration repairs every blob its ALTERs re-validate, or the refusal names the offending row/column so the operator can fix it.
-- Actual: a bare "CHECK constraint failed" inside `StorageError("schema migration to version N failed")` (migrations.py:2260-2265) — no column, no row id.
+- Actual: a bare "CHECK constraint failed" inside `StorageError("schema migration to version N failed")` (migrations.py:2297-2302) — no column, no row id.
 - Impact: a permanently unstartable runtime on an unrepaired corrupt row; the code itself concedes the gap.
 - Recommended fix: extend the pre-repair pattern to `attributes` (v6) and `provenance`/`telemetry`/`metadata` (v5) with the same guard-on-effect shape, or catch and re-raise a `SchemaVersionError` naming the table, column and first offending row id.
 - Missing test: the existing W4-FIX-01 test pins `aliases`; the missing twin pins `attributes` — write a corrupt blob behind `PRAGMA ignore_check_constraints`, run v6, assert the migration completes (it currently cannot).
@@ -197,7 +197,7 @@ Docs read: `docs/adr/0025-postgres-dialect-seam.md`, `docs/adr/0023-like-pattern
 - Confidence: confirmed by code reading
 - Category: robustness
 - Component: storage.relational.database
-- Location: src/paa/storage/relational/database.py:498-506 (`_reader` finally: `self._read_pool.put_nowait(conn)`) vs :222-231 (`close()` sets `self._read_pool = None`)
+- Location: src/paa/storage/relational/database.py:551-559 (`_reader` finally: `self._read_pool.put_nowait(conn)`) vs :222-231 (`close()` sets `self._read_pool = None`)
 - Root cause: `close()` clears the pool while a borrowed reader may still be returning it; the finally then dereferences `None`.
 - Trigger: shutdown while a fetch is in flight (cancellation storm, task teardown order).
 - Expected: teardown never raises over the caller's error.

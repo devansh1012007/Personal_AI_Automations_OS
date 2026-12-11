@@ -37,7 +37,7 @@ is durable before any work (`orchestrator.py` docstring).
 1. `project(ledger, cid)` (`ledger/replay.py:543`) → `TaskProjection`.
 2. If `state.is_terminal`, return immediately (`src/paa/agents/orchestrator.py:427`).
 3. Build `AgentContext` from `MODALITY_PROFILES[state.modality]` (`_context_for`,
-   `src/paa/agents/orchestrator.py:474`) — token budget, permission mode, recursion depth.
+   `src/paa/agents/orchestrator.py:485`) — token budget, permission mode, recursion depth.
 
 ### 3. Hydrate — build context packet
 
@@ -66,7 +66,7 @@ is durable before any work (`orchestrator.py` docstring).
      (`reasoning.py:101`); one retry on failure (`:93`); deterministic fallback
      splits goal on conjunctions (`:129`).
    - `_normalise()` preserves passthrough keys (`command`, `required_permissions`,
-     `path`, `risk_profile`, ...) — security requirement (`:155`).
+     `path`, `risk_profile`, ...) — security requirement (`:156`).
    - Validate `len(steps) <= max_plan_nodes()`; else `RecursionGuardError`
      (`src/paa/pipelines/builtin.py:348`).
 4. Emit `PLAN_COMPILED` with `execution_steps` + `step_requirements` (`src/paa/pipelines/builtin.py:364`).
@@ -76,7 +76,7 @@ is durable before any work (`orchestrator.py` docstring).
 `_check_policy()` (`src/paa/pipelines/builtin.py:371`):
 1. Skip if `policy_decision` already present (resume).
 2. `PolicyRiskAgent.run(message, ctx)` (`policy.py:161`):
-   - Permissions check (`:182`), LOCKDOWN network (`:202`), irreversible ops
+   - Permissions check (`:217`), LOCKDOWN network (`:202`), irreversible ops
      under SAFE (`:230`), paths (`:230`), operator rules from DB (`:242`),
      anti-goals (cosine ≥ 0.82 or phrase match, `:270`).
    - Risk score [0,1]; `_needs_gate()` decides human-gate need by mode (`:318`).
@@ -87,7 +87,7 @@ is durable before any work (`orchestrator.py` docstring).
 
 ### 6. Execute steps — per step in sandbox
 
-`_execute_steps()` (`src/paa/pipelines/builtin.py:766`). For each step not in
+`_execute_steps()` (`src/paa/pipelines/builtin.py:806`). For each step not in
 `completed_steps`:
 
 ```

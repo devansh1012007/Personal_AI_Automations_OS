@@ -120,7 +120,7 @@ boots recovery (`boot`).
 - `run()` drives a submitted task to terminal; returns early if already
   terminal (`src/paa/agents/orchestrator.py:427`).
 - The pipeline's `_execute_steps` retries each step up to `max_step_retries`
-  (default 2) (`src/paa/pipelines/builtin.py:766`).
+  (default 2) (`src/paa/pipelines/builtin.py:806`).
 - Delegation graph enforces depth/cycle/node bounds per correlation
   (`src/paa/agents/orchestrator.py:577`, `delegation.py:87`).
 
@@ -435,7 +435,7 @@ Short-circuits on CRITICAL finding or structural failure.
 
 **Failure behavior:** No sandbox/workspace + tests requested → FAIL (unrun
 suite is not passing) (`validation/engine.py:402`). Patch without workspace → structural
-failure (`validation/engine.py:353`).
+failure (`validation/engine.py:361`).
 
 ### `validation/ast_scanner.py` — AstSecurityScanner
 **Responsibility:** Deny-by-default static scan. Denied modules/attributes/

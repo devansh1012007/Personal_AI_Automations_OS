@@ -72,7 +72,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Category: correctness / replay-integrity
 - Component: pipelines.rpc_host
 - Location: src/paa/pipelines/rpc_host.py:270 (`"ctx.use_skill": _WireMethod("use_skill", Capability.USE_SKILL, False)`), :937 (replay check runs for all calls), :985-1024 (only journalled methods get PROPOSED/outcome rows); src/paa/pipelines/replay.py:155-157 (`record is None → EXECUTE`)
-- Root cause: `use_skill` consumes a `seq` but is never written to `PIPELINE_CALL_*` (the docstring delegates its journaling to the facade's `TOOL_CALL_*` vocabulary). On a resumed run, `ReplayView.check(seq, "use_skill", …)` finds no record and returns `EXECUTE`, so the host re-executes the tool. The transcript-serving mechanism the in-process coder path uses (`ServedToolResults`, src/paa/pipelines/replay.py:245-307) is not wired into `RpcPipelineHost` at all — no `served` parameter, no `ToolSequenceDivergedError` on the wire.
+- Root cause: `use_skill` consumes a `seq` but is never written to `PIPELINE_CALL_*` (the docstring delegates its journaling to the facade's `TOOL_CALL_*` vocabulary). On a resumed run, `ReplayView.check(seq, "use_skill", …)` finds no record and returns `EXECUTE`, so the host re-executes the tool. The transcript-serving mechanism the in-process coder path uses (`ServedToolResults`, src/paa/pipelines/replay.py:276-337) is not wired into `RpcPipelineHost` at all — no `served` parameter, no `ToolSequenceDivergedError` on the wire.
 - Trigger: an out-of-process pipeline crashes mid-run after issuing mutating tool calls; recovery re-drives the run; the child re-issues `ctx.use_skill` at the same seqs.
 - Expected: per ADR-0050 rule 3, a mutating call the record cannot speak for is refused `-32008` or served from the record — never silently re-executed; divergence also cannot detect a re-issued *different* tool at a recorded seq (no fingerprint).
 - Actual: every re-issued tool call executes again; a diverging child can run different tools at the same seqs with no `PIPELINE_RUN_DIVERGED`.
@@ -113,7 +113,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: security / policy
 - Component: pipelines.compose / runtime
-- Location: src/paa/runtime.py:493-498 (`run_composition(...)` without `allowed=`); contrast src/paa/cli/pipeline.py:682 (`allowed=tuple(allow) if allow else None`); src/paa/pipelines/compose.py:304-310, 393 (scope enforced per child selection only when passed); compose.py:786-791 documents `allowed` as "the mandate's pipeline scope, enforced on every child selection"
+- Location: src/paa/runtime.py:493-498 (`run_composition(...)` without `allowed=`); contrast src/paa/cli/pipeline.py:682 (`allowed=tuple(allow) if allow else None`); src/paa/pipelines/compose.py:325-331, 393 (scope enforced per child selection only when passed); compose.py:786-791 documents `allowed` as "the mandate's pipeline scope, enforced on every child selection"
 - Root cause: the `Runtime._dispatch` manager path omits the scope, so a task recorded as `pipeline="builtin.manager"` can delegate to any registered pipeline regardless of the mandate that authorized the run.
 - Trigger: a mandate whose pipeline scope excludes a child pipeline; the manager's decomposition names it.
 - Expected: ADR-0052's authority rule ("authority limits pipelines (mandate scope)") holds transitively through `sub_run`.
@@ -253,7 +253,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: security / hygiene
 - Component: pipelines.publish
-- Location: src/paa/pipelines/publish.py:167-187 (`path.write_text(...)` then `os.chmod(path, 0o600)`)
+- Location: src/paa/pipelines/publish.py:168-191 (`path.write_text(...)` then `os.chmod(path, 0o600)`)
 - Root cause: between `write_text` (default umask, typically 0644) and `chmod`, the private key is briefly group/world-readable; a crash in between leaves it readable indefinitely.
 - Trigger: first-use key generation on a multi-user machine.
 - Expected: create with 0600 from the start or write to a 0700 dir with atomic rename.
@@ -291,7 +291,7 @@ The module is unusually disciplined for its size: the ADR-0050 journal/replay ma
 1. **Wire transport wiring (dormancy scope)**: `RpcPipelineHost` has no production caller (verified by grep across src/tests/scripts). Who mints the facade behind it, and with which grant/journal policies, determines the real severity of F-15-02/F-15-07/F-15-08/F-15-12. Owned by whoever lands the P3 run door.
 2. **`requires_runtime` enforcement at run time for installed rows**: checked at install (`compatibility_refusal`) and at wire-run (`_range_satisfied`, rpc_host.py:493-499), but a facade upgrade after install leaves staged packages un-rechecked; the future installed-run door must re-check. Cross-module (registry + future door).
 3. **Mandate-scope recording for Runtime dispatch**: `Runtime._dispatch` reads the pipeline name from the recorded request without re-validating it against any scope (not only for manager); whether submit-time validation suffices is the runtime/mandate owner's call.
-4. **`ServedToolResults` transcript dependence** (src/paa/pipelines/replay.py:245-307): tool replay is position-indexed against a session transcript; truncation or loss would silently shorten the serve queue and re-execute the tail. The in-code doc admits the transcript is "the only place the answer text lives" — the failure mode if transcripts are garbage-collected deserves an owner (coder/recovery side).
+4. **`ServedToolResults` transcript dependence** (src/paa/pipelines/replay.py:276-337): tool replay is position-indexed against a session transcript; truncation or loss would silently shorten the serve queue and re-execute the tail. The in-code doc admits the transcript is "the only place the answer text lives" — the failure mode if transcripts are garbage-collected deserves an owner (coder/recovery side).
 5. **`ManagerPipeline.run` delegation-input merge** (compose.py:609): `child_input = {"goal": …, **entry["input"]}` lets a delegation's `input.goal` silently override the declared goal — trivial today, worth a refusal when the decomposition grows real consumers.
 6. **`register_context_provider` global registry** (slots.py:144-166): process-global, replace-on-register, no interface-override guard (re-registering an `agent:x` ref would retype its interface). Host-owned today; flag for the P4 overlay loader owner.
 7. **Conformance runtime cost**: `every_builtin_conformance` spawns real subprocesses (observe, improve git fixtures) per run; no owner named for keeping it green on machines without git.

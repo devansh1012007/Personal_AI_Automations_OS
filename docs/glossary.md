@@ -110,7 +110,7 @@ Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
   containment". `src/paa/sandbox/base.py:55`.
 - **Workspace jail** — `resolve_workspace` / `assert_inside_workspace` resolve
   paths (collapse `..`, follow symlinks) and confine writes to one directory.
-  `src/paa/sandbox/base.py:605`.
+  `src/paa/sandbox/base.py:607`.
 - **AST pre-scan** — Static rejection of dangerous Python before execution;
   unparseable source is rejected, never skipped. `src/paa/validation/ast_scanner.py`.
 
@@ -124,7 +124,7 @@ Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
 ## Coder agent
 
 - **ToolCallingModel** — Narrow protocol (`propose(window, tools) -> ModelTurn`)
-  the loop depends on, never a provider. `src/paa/coder/loop.py:75`.
+  the loop depends on, never a provider. `src/paa/coder/loop.py:77`.
 - **RouterToolCallingModel** — Bridges the loop protocol to the escalation router
   via constrained JSON (`{text, tool_calls[]}` with tool names in an enum).
   `src/paa/coder/model_adapter.py:118`.
