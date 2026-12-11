@@ -28,7 +28,7 @@ from typing import Any
 
 import pytest
 
-from paa.core.errors import PermissionDeniedError, SkillContractError
+from paa.core.errors import PermissionDeniedError, SandboxError, SkillContractError
 from paa.core.types import EventType, PermissionMode
 from paa.ledger.events import LedgerEvent
 from paa.ledger.recovery import find_interrupted_calls
@@ -361,6 +361,37 @@ class _NoSpawnSandbox(Sandbox):
         raise AssertionError("no child may spawn: the call was denied")
 
 
+class _SpecCapturingSandbox(Sandbox):
+    """A backend that records the ``SandboxSpec`` and refuses to spawn.
+
+    The egress tests hand this to the adapter: the *spec* is the thing under
+    test — ``allow_network`` must be derived from the same gate the adapter
+    enforces — and an ``open()`` that happens is an AssertionError, the same
+    loudest-witness rule ``_NoSpawnSandbox`` uses.
+    """
+
+    def __init__(self) -> None:
+        self.specs: list[SandboxSpec] = []
+
+    @property
+    def name(self) -> str:
+        return "spec-capturing-test-double"
+
+    @property
+    def isolation_level(self) -> IsolationLevel:
+        return IsolationLevel.PROCESS
+
+    async def healthcheck(self) -> bool:
+        return True
+
+    async def run(self, spec: SandboxSpec) -> SandboxResult:
+        raise AssertionError("no workload may run: the captured spec is the test")
+
+    async def open(self, spec: SandboxSpec) -> SandboxSession:
+        self.specs.append(spec)
+        raise AssertionError("no child may spawn: the captured spec is the test")
+
+
 class _RecordingSandbox(Sandbox):
     """A transparent backend wrapper that remembers the sessions it opened.
 
@@ -415,6 +446,19 @@ class _TouchFailsBroker:
 
     def get_secret(self, name: str) -> SecretValue:
         raise AssertionError("a denied call must never resolve a secret")
+
+
+class _RefusingBroker:
+    """A broker whose ``get_secret`` refuses exactly like the real one's gate.
+
+    ``SecretBroker.get_secret`` raises ``PermissionDeniedError`` when
+    ``PERM_SECRET_READ`` is not granted; the broker-refusal test needs that
+    refusal to fire *after* the PROPOSED row — inside ``_invocation_env`` —
+    which is the ordering the journal contract pins.
+    """
+
+    def get_secret(self, name: str) -> SecretValue:
+        raise PermissionDeniedError(missing=["PERM_SECRET_READ"], mode="skill_grant")
 
 
 class _RecordingBroker:
@@ -515,10 +559,38 @@ class TestClientFailureModes:
     async def test_call_after_close_raises(self, server_script: Path) -> None:
         client = MCPClient(_command(server_script, "normal"))
         await client.start(SubprocessSandbox())
-        await client.initialize()
-        await client.close()
+        try:
+            await client.initialize()
+            await client.close()
+            with pytest.raises(ConnectionError):
+                await client.call_tool("echo", {"message": "x"})
+        finally:
+            # Idempotent (close() is a no-op once torn down): a mid-test
+            # failure can no longer leak the live sandboxed child.
+            await client.close()
+
+    async def test_a_failed_send_leaves_no_pending_entry(self) -> None:
+        """A broken pipe mid-call must not leak the pending future.
+
+        ``call`` registers the future before the write; a ``_send`` that
+        raises used to leave the entry in ``_pending`` forever — only the
+        ``TimeoutError`` arm removed one — so a half-open session with
+        repeated failed calls accumulated dead futures until the read loop
+        died or ``close()`` swept them. The send+wait pair is wrapped in a
+        try/finally that pops the entry unless a reply resolved it.
+        """
+
+        class _BrokenPipeSession:
+            """A session double whose pipe is already gone: writes fail."""
+
+            async def write(self, frame: bytes) -> None:
+                raise SandboxError("MCP server pipe is gone")
+
+        client = MCPClient(("true",))
+        client._session = _BrokenPipeSession()  # type: ignore[assignment]
         with pytest.raises(ConnectionError):
-            await client.call_tool("echo", {"message": "x"})
+            await client.call("tools/list", timeout=1.0)
+        assert client._pending == {}
 
 
 class TestListToolsPagination:
@@ -661,6 +733,21 @@ class TestFrameReassembly:
         assert client._next_payload() == ""
         assert client._next_payload() is None
 
+    def test_an_oversized_content_length_is_rejected_not_awaited(self) -> None:
+        client = MCPClient(("true",))
+        # A giant declared body (999999999 bytes, far above the 4 MiB cap)
+        # joins the bad-header path: an unparsable payload the dispatcher
+        # skips, and the framing state stays line mode. The reader resyncs on
+        # the next line-framed message instead of parking in AWAITING_BODY
+        # behind a body that will never arrive — which used to wedge every
+        # in-flight call while the host-side buffer grew without bound.
+        client._buffer += b"Content-Length: 999999999\r\n\r\n"
+        assert client._next_payload() == ""
+        assert client._cl_state is None  # line mode, not AWAITING_BODY
+        client._buffer += b'{"resync": true}\n'
+        assert client._next_payload() == '{"resync": true}'
+        assert client._next_payload() is None
+
 
 # ---------------------------------------------------------------------------
 # C5.3 — the child runs under the session's containment facts
@@ -729,9 +816,13 @@ class TestSandboxedSpawn:
         client = MCPClient(_command(server_script, "normal"))
         await client.start(SubprocessSandbox())
         workspace = client.workspace
-        assert workspace is not None and workspace.is_dir()
-        await client.initialize()
-        await client.close()
+        try:
+            assert workspace is not None and workspace.is_dir()
+            await client.initialize()
+        finally:
+            # Idempotent: a mid-test failure can no longer leak the live
+            # sandboxed child or leave its owned scratch dir behind.
+            await client.close()
         assert workspace.exists() is False
 
 
@@ -829,6 +920,41 @@ class TestPolicyAllowlist:
             EventType.TOOL_CALL_DENIED,
         ]
         assert "mandate" in rows[-1].payload["reason"]
+
+
+class TestEgressFollowsTheGate:
+    """``allow_network`` is derived from the gate, not defaulted to False.
+
+    The adapter mints every contract with ``PERM_NET_EGRESS`` and refuses any
+    call the mode does not grant it — and then used to spawn every session
+    with ``allow_network=False``, the one flag the enforcing backends honour
+    (docker ``--network none``, WSL severance). Both directions were wrong at
+    once: a *granted* call was spawned severed on a backend that honours the
+    flag, and the spec handed to a backend that does not asserted a
+    containment nobody delivered. The flag now follows the gate.
+    """
+
+    async def test_a_granted_call_spawns_with_the_egress_the_gate_granted(self) -> None:
+        """ASK grants ``PERM_NET_EGRESS``: the spawn spec declares the egress."""
+        sandbox = _SpecCapturingSandbox()
+        adapter = McpServerAdapter(("python", "fake_mcp_server.py"), sandbox=sandbox)
+        with pytest.raises(AssertionError, match="no child may spawn"):
+            await adapter.invoke(_echo_contract(), {"message": "x"}, timeout=10.0)
+        assert len(sandbox.specs) == 1
+        assert sandbox.specs[0].allow_network is True
+
+    async def test_lockdown_discovery_declares_no_egress(self) -> None:
+        """LOCKDOWN grants no ``PERM_NET_EGRESS``: the discovery spec says so."""
+        sandbox = _SpecCapturingSandbox()
+        adapter = McpServerAdapter(
+            ("python", "fake_mcp_server.py"),
+            sandbox=sandbox,
+            permission_mode=PermissionMode.LOCKDOWN,
+        )
+        with pytest.raises(AssertionError, match="no child may spawn"):
+            await adapter.discover()
+        assert len(sandbox.specs) == 1
+        assert sandbox.specs[0].allow_network is False
 
 
 # ---------------------------------------------------------------------------
@@ -964,10 +1090,44 @@ class TestSecretDelivery:
             EventType.TOOL_CALL_DENIED,
         ]
 
+    async def test_a_broker_refusal_is_journalled_as_denied(
+        self, ledger: LedgerStore
+    ) -> None:
+        """A broker refusal after the PROPOSED row is journalled, not orphaned.
 
-# ---------------------------------------------------------------------------
-# C5.3 — kill and cancel: no orphan, a classified outcome, no repeat
-# ---------------------------------------------------------------------------
+        The pre-spawn check only proves a broker was *bound*; the broker's own
+        authorization fires inside ``_invocation_env``, after
+        ``journal.before`` has written the PROPOSED row. A refusal used to
+        propagate out of ``invoke`` uncaught — none of the handlers matched it
+        — leaving a bare PROPOSED row the recovery sweep would classify as an
+        unknown to repeat. The ``PermissionDeniedError`` arm journals the
+        denial (the same treatment the gate's refusal gets) and re-raises, so
+        the row pair is PROPOSED + DENIED and the sweep is clean.
+        """
+        contract = _echo_contract(env_allowlist=["PAA_TEST_TOOL_TOKEN"])
+        adapter = McpServerAdapter(
+            ("python", "fake_mcp_server.py"),
+            sandbox=_NoSpawnSandbox(),
+            ledger=ledger,
+        )
+        with pytest.raises(PermissionDeniedError):
+            await adapter.invoke(
+                contract,
+                {"message": "must not run"},
+                timeout=10.0,
+                secret_broker=_RefusingBroker(),
+            )
+
+        await _wait_for_tool_rows(ledger, 2)
+        rows = await _tool_rows(ledger)
+        assert [row.event_type for row in rows] == [
+            EventType.TOOL_CALL_PROPOSED,
+            EventType.TOOL_CALL_DENIED,
+        ]
+        assert "secret broker refused" in rows[-1].payload["reason"]
+        # The sweep never sees an outcome-less PROPOSED: the denial is the
+        # outcome, so nothing is re-queued as interrupted.
+        assert find_interrupted_calls(rows) == []
 
 
 class TestKillAndCancel:
@@ -984,18 +1144,27 @@ class TestKillAndCancel:
         """
         client = MCPClient(_command(server_script, "normal"))
         await client.start(SubprocessSandbox())
-        await client.initialize()
-        reply = await client.call_tool("echo", {"message": "hi"})
-        assert reply["structuredContent"] == {"echoed": "hi"}
+        try:
+            await client.initialize()
+            reply = await client.call_tool("echo", {"message": "hi"})
+            assert reply["structuredContent"] == {"echoed": "hi"}
 
-        started = time.monotonic()
-        result = await client.close()
-        elapsed = time.monotonic() - started
+            started = time.monotonic()
+            result = await client.close()
+            elapsed = time.monotonic() - started
+        finally:
+            # Idempotent: a mid-test failure (e.g. the timeout this test
+            # exercises) can no longer leak the live sandboxed child, its
+            # watchdog thread or the owned scratch workspace.
+            await client.close()
 
         assert elapsed < 5.0, f"close took {elapsed:.2f}s — the child was not killed promptly"
         assert result is not None
         assert result.killed_reason == "closed"
-        assert result.exit_code is not None and result.exit_code < 0
+        # Platform-neutral: a killed root never reports success — a POSIX
+        # signal death reports negative, a Windows TerminateJobObject/taskkill
+        # kill reports positive 1. (``< 0`` held on POSIX only.)
+        assert result.exit_code is not None and result.exit_code != 0
         assert client.pid is not None
         await _wait_until_pid_gone(client.pid)
 

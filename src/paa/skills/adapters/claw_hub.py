@@ -370,7 +370,13 @@ class ClawHubAdapter(SkillAdapter):
         frontmatter, body = parse_skill_md(text)
         entrypoint = self._find_entrypoint(skill_dir, frontmatter)
         try:
-            entrypoint_rel = entrypoint.relative_to(skill_dir).as_posix()
+            # ``Path.relative_to`` is purely lexical, so both sides are
+            # resolved first: without the resolution an existing ``../evil.py``
+            # target is accepted (``relative_to`` merely drops the shared
+            # prefix) and round-trips into an ``invoke`` that executes a file
+            # outside the validated skill directory. Traversal declarations
+            # must refuse at build time, like any other foreign entrypoint.
+            entrypoint_rel = entrypoint.resolve().relative_to(skill_dir.resolve()).as_posix()
         except ValueError as exc:
             # An absolute (or otherwise foreign) declared entrypoint cannot be
             # expressed as a path relative to ``working_dir`` — which is what
