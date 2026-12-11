@@ -28,7 +28,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 import structlog
@@ -207,6 +207,18 @@ METRIC_SPECS: Final[dict[str, MetricSpec]] = dict(
             MetricKind.GAUGE,
             "ratio",
             "Share of replayed lineages whose projected state matched disk.",
+        ),
+        # Not an RFC §10.1 name: this is the tracer's companion metric. The
+        # tracer observes every finished span's duration into it (tracing.py),
+        # so it is declared here rather than left to die silently under a
+        # strict ``allow_undeclared=False`` registry, where each observation
+        # would raise ``KeyError`` and surface only as a debug-level log line.
+        _spec(
+            "span_duration_ms",
+            MetricKind.HISTOGRAM,
+            "ms",
+            "Duration of one finished span, labelled by span name. The "
+            "tracer's companion metric — not an RFC §10.1 name.",
         ),
     )
 )
@@ -393,8 +405,29 @@ def _render_key(key: _SeriesKey) -> str:
     name, labels = key
     if not labels:
         return name
-    rendered = ",".join(f"{k}={v}" for k, v in labels)
+    rendered = ",".join(f"{k}={v.translate(_LABEL_ESCAPES)}" for k, v in labels)
     return f"{name}{{{rendered}}}"
+
+
+#: Backslash-escapes the characters that would make one series' rendered key
+#: ambiguous with another's. ``**labels`` syntax keeps label *keys* to Python
+#: identifiers, so ``=`` or ``,`` inside a key cannot happen — but a *value* is
+#: ``str(v)`` of anything the caller passes, and ``x="1",y="2"`` vs
+#: ``x="1,y=2"`` used to render identically; the snapshot dict comprehension
+#: then kept only the later series and the other silently vanished from the
+#: published telemetry. Escaping that alphabet (and the backslash itself, so
+#: the escaping is reversible) makes the rendering injective while leaving the
+#: plain ``name{k=v}`` shape every in-repo value renders to byte-identical.
+_LABEL_ESCAPES = str.maketrans(
+    {
+        "\\": "\\\\",
+        ",": "\\,",
+        "=": "\\=",
+        "{": "\\{",
+        "}": "\\}",
+        '"': '\\"',
+    }
+)
 
 
 class MetricsRegistry:
@@ -495,9 +528,16 @@ class MetricsRegistry:
         with self._lock:
             histogram = self._histograms.get(key)
             if histogram is None:
-                histogram = Histogram(capacity=self._histogram_capacity)
-                self._histograms[key] = histogram
-            histogram.observe(value)
+                # Create → validate → insert, the same order ``counter()`` and
+                # ``gauge()`` validate before storing: a first observation that
+                # ``Histogram.observe`` refuses (non-finite value, overflowing
+                # total) must not leave a phantom count-0 series behind to ride
+                # every later snapshot into the telemetry column.
+                candidate = Histogram(capacity=self._histogram_capacity)
+                candidate.observe(value)
+                self._histograms[key] = candidate
+            else:
+                histogram.observe(value)
 
     @contextmanager
     def timer(self, name: str, **labels: Any) -> Iterator[None]:
@@ -524,8 +564,19 @@ class MetricsRegistry:
             return self._gauges.get(_series_key(name, labels))
 
     def get_histogram(self, name: str, **labels: Any) -> Histogram | None:
+        """A detached copy of the series, read-only by contract.
+
+        The returned :class:`Histogram` is a field-wise copy built under the
+        lock (the samples list copied too): mutating it neither updates nor
+        races the registry's series, so the store's thread-safety guarantee
+        cannot be escaped through a public read. Updates go through
+        :meth:`observe`/:meth:`timer`, which hold the lock.
+        """
         with self._lock:
-            return self._histograms.get(_series_key(name, labels))
+            histogram = self._histograms.get(_series_key(name, labels))
+            if histogram is None:
+                return None
+            return replace(histogram, samples=list(histogram.samples))
 
     def snapshot(
         self, quantiles: tuple[float, ...] = DEFAULT_PERCENTILES

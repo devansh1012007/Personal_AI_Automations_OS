@@ -37,6 +37,7 @@ from paa.context.metrics import (
     token_efficiency,
 )
 from paa.core.errors import ContextInsufficientError
+from paa.memory.domains import narrative_domains
 
 __all__ = [
     "NARRATIVE_MEMORY_DOMAINS",
@@ -63,11 +64,15 @@ RoutingDirective = Literal[
 #: it to re-litigate the plan it was given instead of executing it. Narrative is
 #: the planner's input and the worker's distraction.
 #:
-#: The domain names track ``MemorySettings.decay_lambda`` plus the conventional
+#: The canonical, executable RFC §4.1 matrix in :mod:`paa.memory.domains` is
+#: the single source of truth for which domains are narrative —
+#: ``narrative_domains()`` (currently ``identity``, ``narrative``,
+#: ``reflection``, ``strategic``), documented there as exactly what a worker
+#: packet must never carry. This constant anchors on it instead of duplicating
+#: the matrix, so a domain the matrix marks narrative can never silently drift
+#: out of the blocklist. On top of the canonical four it adds the conventional
 #: aliases retrieval layers emit:
 #:
-#: ``reflection``
-#:     the runtime's own retrospection on past runs — planner-level input.
 #: ``relationship``
 #:     social/entity narrative from the graph, not file state.
 #: ``long_term_distilled``
@@ -80,7 +85,7 @@ RoutingDirective = Literal[
 #: a new factual domain (``build_artifact``, say) should reach the worker
 #: without needing this constant edited, whereas a new *narrative* domain is a
 #: deliberate act by someone who can add it here.
-NARRATIVE_MEMORY_DOMAINS: Final[frozenset[str]] = frozenset(
+NARRATIVE_MEMORY_DOMAINS: Final[frozenset[str]] = narrative_domains() | frozenset(
     {
         "conversation",
         "conversational",

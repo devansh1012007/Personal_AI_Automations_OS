@@ -161,6 +161,15 @@ def bind_correlation(
     Accepts anything stringifiable — the runtime passes
     :class:`~paa.core.types.CorrelationId` (a ``UUID``), while tests and the CLI
     pass strings.
+
+    ``trace_id=None`` means *inherit the ambient trace id*: unlike
+    ``correlation_id``, an omitted trace id neither sets nor resets
+    ``_TRACE_ID``, so a nested block without one keeps the outer scope's.
+    That asymmetry is deliberate — "omission is not a value" — and is pinned
+    by ``test_a_binding_that_mentions_no_trace_id_leaves_the_ambient_one_alone``.
+    To disassociate a sub-task from its parent trace instead, call
+    :func:`set_trace_id` with ``None`` (or :func:`clear_correlation`) inside
+    the block.
     """
     correlation_token = _CORRELATION_ID.set(str(correlation_id) if correlation_id else None)
     trace_token = _TRACE_ID.set(trace_id) if trace_id is not None else None

@@ -177,7 +177,7 @@ class TestAllocatorT08:
 
     async def test_top5_notified_sorted_by_score_from_6_items(self) -> None:
         # K=priority=1, F=1, P=R=0 -> score == density; distinct densities
-        # give a known desc order: item-6 (0.95) ... item-2 (0.55); item-1 out.
+        # give a known desc order: item-6 (0.60) ... item-2 (0.20); item-1 out.
         msgs = [
             _msg(
                 f"m{i}",

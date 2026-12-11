@@ -31,6 +31,7 @@ from paa.context.gatherer import (
     ContextPacket,
 )
 from paa.core.errors import ContextInsufficientError
+from paa.memory.domains import narrative_domains
 
 SLOTS = ["s0", "s1", "s2", "s3"]
 DOMAINS = ["semantic", "tool", "operational", "temporal", "reflection", "narrative"]
@@ -382,13 +383,19 @@ def test_a_large_candidate_pool_is_handled_without_quadratic_blowup(
 
 
 def test_output_is_identical_across_runs(gatherer: BoundedContextGatherer) -> None:
-    """SPEC FIX: without an id tiebreak, replay would diverge from the ledger."""
+    """SPEC FIX: without an id tiebreak, replay would diverge from the ledger.
+
+    The replay emits both candidate lists reversed: with the id tiebreak the
+    rank order is a total order and the packets match, but a ``_rank_key``
+    that lost the tiebreak would fall back to arrival order and compile a
+    different packet — which is exactly the ledger divergence pinned here.
+    """
     hot = [element(f"h{i}", tokens=30, slot=f"s{i % 3}") for i in range(10)]
     semantic = [element(f"v{i}", tokens=30, relevance=0.9) for i in range(10)]
     slots = ["s0", "s1", "s2"]
 
     first = gatherer.compile(hot, semantic, slots)
-    second = gatherer.compile(hot, semantic, slots)
+    second = gatherer.compile(list(reversed(hot)), list(reversed(semantic)), slots)
     assert first == second
 
 
@@ -518,6 +525,31 @@ def test_worker_packet_drops_every_narrative_domain(
     facts = [element("prose", tokens=10, domain=domain), element("fact", tokens=10)]
     packet = gatherer.compile_worker_packet(facts, [], [])
     assert _ids(packet) == ["fact"]
+
+
+def test_worker_blocklist_covers_the_canonical_narrative_domains(
+    gatherer: BoundedContextGatherer,
+) -> None:
+    """The RFC §4.1 matrix is the source of truth, not this file's alias list.
+
+    The blocklist anchors on ``paa.memory.domains.narrative_domains()``; the
+    two canonical narrative domains a pure alias list missed — ``strategic``
+    and ``identity`` — must be blocked for a worker while staying available to
+    the planner, whose packet is where long-horizon strategy and identity
+    prose belong (RFC §2.2).
+    """
+    assert narrative_domains() <= NARRATIVE_MEMORY_DOMAINS
+
+    facts = [
+        element("s1", tokens=10, domain="strategic"),
+        element("i1", tokens=10, domain="identity"),
+        element("fact", tokens=10),
+    ]
+    packet = gatherer.compile_worker_packet(facts, [], [])
+    assert _ids(packet) == ["fact"]
+
+    planner = gatherer.compile(facts, [], [])
+    assert {"s1", "i1"} <= set(_ids(planner))
 
 
 def test_worker_packet_keeps_file_and_primitive_domains(

@@ -428,10 +428,12 @@ class Tracer:
                 ids = _BRIDGE_IDS.get()
                 return ids[0] if ids is not None else self._fallback.generate_trace_id()
 
-            def is_trace_id_random(self) -> bool:
-                # A bridged trace id is the paa span's own, not a fresh
-                # random one — which is the whole point of the bridge.
-                return False
+            # Identity preservation does NOT come from an IdGenerator hook:
+            # nothing in the SDK's start_span flow (nor anywhere in this
+            # repo) consults an ``is_trace_id_random`` override — the
+            # guarantee lives in the two methods above plus the parent
+            # SpanContext the bridge builds. Keep the guarantee where it
+            # actually lives instead of documenting it on dead code.
 
         try:
             provider = TracerProvider(

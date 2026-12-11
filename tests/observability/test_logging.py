@@ -27,10 +27,13 @@ absolutely, so ``import logging`` here is unambiguous.
 
 That is also the trap. The import system consults ``sys.modules`` *before*
 it consults the path, so a test that shadows ``sys.modules["logging"]``
-breaks this module — it hands the module a fake ``logging`` and the
-module's own ``logging.DEBUG`` lookups then fail. So the suite never
-shadows it in this interpreter; the demonstration of the trap runs in a
-child, where a broken import costs nothing.
+breaks this module — it hands every transitive importer a fake ``logging``
+too. ``import structlog`` dies first, inside structlog's own stdlib import
+chain (``structlog.stdlib`` → ``asyncio`` → ``concurrent.futures``, whose
+``logging.getLogger`` lookup fails) — long before the module's own
+``logging.DEBUG`` lookup is ever reached. So the suite never shadows it in
+this interpreter; the demonstration of the trap runs in a child, where a
+broken import costs nothing.
 """
 
 from __future__ import annotations
@@ -554,11 +557,14 @@ class TestTheNameCollision:
 
         The import system consults ``sys.modules`` before it consults
         the path, so a fake ``logging`` installed under that name is
-        what ``import logging`` finds. The module's own
-        ``logging.DEBUG`` lookups then fail, and the failure is an
-        ``AttributeError`` about a module attribute — which is exactly
-        the kind of confusing failure that makes the trap worth
-        writing down.
+        what ``import logging`` finds — for every transitive importer
+        too. The first hit is inside structlog's own stdlib import
+        chain (``structlog.stdlib`` → ``asyncio`` →
+        ``concurrent.futures``, whose ``logging.getLogger`` lookup
+        fails), not this module's own ``logging.DEBUG`` lookup, which
+        the import never reaches. The failure is an ``AttributeError``
+        about a module attribute — exactly the kind of confusing
+        failure that makes the trap worth writing down.
 
         In a child, because doing it in this interpreter would poison
         the module for every later test in the session.
@@ -585,9 +591,9 @@ class TestTheNameCollision:
             check=False,
         )
 
-        assert "BROKE" in completed.stdout, (
-            f"a shadowed 'logging' did not break the module: {completed.stdout!r} "
-            f"{completed.stderr!r}"
+        assert "BROKE AttributeError" in completed.stdout, (
+            f"a shadowed 'logging' did not break the module with the pinned "
+            f"AttributeError: {completed.stdout!r} {completed.stderr!r}"
         )
 
     def test_a_fresh_interpreter_resolves_the_standard_library(self) -> None:

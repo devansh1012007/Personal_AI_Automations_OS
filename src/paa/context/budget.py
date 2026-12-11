@@ -108,6 +108,18 @@ class TiktokenEstimator:
     local-first runtime will require of its users (docs/adr/0001). It is used
     opportunistically when present and silently absent otherwise.
 
+    **Not prefix-monotonic**, so it does not satisfy the Protocol's
+    monotonicity clause where that clause is load-bearing. BPE merges greedily
+    from the tail: appending characters can *complete* a merge of the final
+    tokens into one longer vocabulary token, so ``estimate(prefix) >
+    estimate(full)`` is reachable (repeated-character runs are the canonical
+    counterexample). It must therefore **never** be injected into
+    :class:`~paa.context.compaction.ContextCompactor`, whose budget fitting
+    binary-searches over prefix lengths and would be incorrect against a
+    non-monotonic estimator. Scope this class to exact whole-string
+    accounting — :func:`estimate_total` and per-element measurement — where
+    monotonicity over prefixes is never assumed.
+
     Construction raises :class:`ImportError` when the package is missing;
     callers that want a graceful fallback should use :func:`default_estimator`.
     """

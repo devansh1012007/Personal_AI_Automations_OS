@@ -329,6 +329,14 @@ class ExecutionRunRepository:
         leave it open forever, and ``IN_FLIGHT`` forever with it — and
         ``duration_ms``, which is computed rather than supplied.
 
+        The clock itself is idempotent, for exactly the retry scenarios the
+        server-side duration exists for: a re-finish that supplies no
+        ``ended_at`` keeps the row's stored ``ended_at`` and ``duration_ms``
+        verbatim (an omission is not a value — an accidental second finish
+        must not inflate the duration the optimiser's latency stats read).
+        An explicit ``ended_at`` is a record correction and still re-ends the
+        run, with the duration recomputed to follow it.
+
         ``exit_code`` is preserved like the rest, and that matters because
         the status is derived from it: a caller that could not learn the
         exit code must not turn a recorded success into a failure by
@@ -339,8 +347,16 @@ class ExecutionRunRepository:
             log.warning("runs.finish_unknown_trace", trace_id=trace_id)
             return None
 
-        ended = ended_at or utc_now()
-        duration_ms = max(0, int((ended - existing.started_at).total_seconds() * 1000))
+        if existing.is_finished and ended_at is None:
+            # Keep the first clock reading; every *other* field still follows
+            # the COALESCE semantics below, so a partial re-finish can add
+            # what the first one was missing without re-ending the run.
+            ended = existing.ended_at
+            assert ended is not None
+            duration_ms = existing.duration_ms or 0
+        else:
+            ended = ended_at or utc_now()
+            duration_ms = max(0, int((ended - existing.started_at).total_seconds() * 1000))
 
         await self._db.execute(
             """
