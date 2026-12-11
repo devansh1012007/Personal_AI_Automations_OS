@@ -9,8 +9,13 @@
 #
 # REQUIREMENTS (host, not container):
 #   * Linux. gVisor is a Linux user-space kernel; it does not exist on Windows
-#     or macOS. On a non-Linux host this override does nothing useful and the
-#     runtime will honestly report NAMESPACE isolation instead of VM.
+#     or macOS. With `runtime: runsc` below, a host where runsc is not
+#     registered cannot create the container at all: `docker compose up`
+#     fails at create time with `runtime 'runsc' not found` — the stack does
+#     NOT come up degraded. The honest NAMESPACE-instead-of-VM reporting
+#     belongs to the *worker* path (DockerSandbox probes `docker info` and
+#     gates `--runtime` on the result), and is reachable only when
+#     `runtime: runsc` itself is commented out.
 #   * runsc installed and registered with the Docker daemon. Verify with:
 #         docker info --format '{{json .Runtimes}}'   # must list "runsc"
 #     Install per https://gvisor.dev/docs/user_guide/install/ and add to
@@ -28,13 +33,16 @@
 #     like a gVisor problem. This is the single most common way to get the
 #     gVisor path half-working.
 #
-#     Both socket spellings are listed because /var/run is a symlink to /run
-#     on the host but not necessarily inside the container, and gVisor
-#     grants access to host Unix-domain sockets at all. The older
+#     `--host-uds=all` is a category, not a path: it covers BOTH socket
+#     spellings (`/var/run/docker.sock` and `/run/docker.sock`), because
+#     /var/run is a symlink to /run on the host but not necessarily inside
+#     the container. Without the flag, gVisor does not grant access to host
+#     Unix-domain sockets at all. The older
 #     `--hostuds=<path>` spelling is gone from the pinned build: a runtime
 #     given it exits 2, and the daemon reports a failed task with no hint
 #     that the RUNTIME's flags are the problem.
-#     deploy/docker/daemon.json carries the same list — keep them in step.
+#     deploy/docker/daemon.json carries the same `--host-uds=all` entry —
+#     keep them in step.
 #
 #   * The `paa` daemon container itself runs under gVisor here. gVisor
 #     implements its own syscall policy, and Docker's default seccomp profile

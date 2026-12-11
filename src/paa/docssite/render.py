@@ -111,7 +111,9 @@ class RenderResult:
     :param pages: the rendered pages, sorted by site path.
     :param citations: every citation link the site emitted.
     :param skips: every citation the renderer did not link, with the class
-        of the skip — the render gate holds these to the sanctioned classes.
+        of the skip — the render suite holds these to the sanctioned classes
+        (:data:`paa.docssite.links.SANCTIONED_SKIPS`); the accounting that
+        keeps the classes honest is structural, in :mod:`paa.docssite.links`.
     :param link_skips: every markdown link the renderer did not retarget,
         with the class — the ADR index's sanctioned index-only rows.
     :param defects: things the renderer could not do — a markdown link that
@@ -264,7 +266,7 @@ def _nav_html(entries: list[_NavEntry], from_dir: PurePosixPath) -> str:
         href = site_href(entry.target_page, from_dir)
         if entry.fragment:
             href = f"{href}#{entry.fragment}"
-        parts.append(layout.anchor(href, html.escape(entry.label)))
+        parts.append(layout.anchor(href, entry.label))
     return "".join(parts)
 
 
@@ -279,7 +281,7 @@ def _source_link(source: str, options: RenderOptions) -> str:
         return ""
     base = options.source_base.rstrip("/")
     href = f"{base}/blob/{options.source_ref}/{quote(source)}"
-    return layout.anchor(href, html.escape(layout.LABEL_SOURCE), css_class="source-link")
+    return layout.anchor(href, layout.LABEL_SOURCE, css_class="source-link")
 
 
 def _markdown() -> MarkdownIt:
@@ -379,8 +381,9 @@ def _render_index(
             text = html.escape(titles[source])
             items.append(f'<li><a href="{href}">{text}</a></li>')
         sections.append(
-            f'<section><h2 id="{fragment}">{html.escape(label)}</h2>'
-            f'<ul class="index-pages">{"".join(items)}</ul></section>'
+            f'<li><section><h2 class="index-group-label" id="{fragment}">'
+            f"{html.escape(label)}</h2>"
+            f'<ul class="index-pages">{"".join(items)}</ul></section></li>'
         )
     body = f'<ul class="index-groups">{"".join(sections)}</ul>'
     html_document = layout.page(

@@ -51,28 +51,76 @@ _SENTENCE_BREAK = re.compile(r"[a-z]>?\. [A-Z]")
 _WORD_RUN = re.compile(r"[A-Za-z]{2,}(?: [A-Za-z]{2,}){" + str(_MAX_WORD_RUN) + r",}")
 
 
+def _layout_assignments(tree: ast.Module) -> list[tuple[int, ast.expr]]:
+    """The value expression of every module-level assignment, with its line.
+
+    Docstrings are not assignments and never enter this list; only the
+    strings a page can reach are held to the no-prose rule. Both consumers
+    (:func:`_layout_literals`, :func:`_uninspected_layout_strings`) walk
+    this one list, so the walked set and the refused set partition it and
+    nothing module-level can fall between them.
+    """
+    assignments: list[tuple[int, ast.expr]] = []
+    for node in tree.body:  # module level only: the fixed text is module constants
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        value = node.value
+        if value is None:  # an AnnAssign without a value binds nothing
+            continue
+        assignments.append((node.lineno, value))
+    return assignments
+
+
 def _layout_literals() -> list[tuple[int, str]]:
     """Every module-level string constant in :mod:`paa.docssite.layout`.
 
     Docstrings are excluded — the module's own documentation is allowed to
     be prose; only the strings that reach a rendered page are held to the
-    no-prose rule.
+    no-prose rule. An f-string (``ast.JoinedStr``) is walked as the join of
+    its literal parts — the interpolated values are runtime data, not fixed
+    text — and a string-bearing assignment the walk cannot see is refused
+    separately by :func:`_uninspected_layout_strings`.
     """
     tree = ast.parse(Path(layout.__file__).read_text(encoding="utf-8"))
     literals: list[tuple[int, str]] = []
-    for node in tree.body:  # module level only: the fixed text is module constants
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
-            if isinstance(node.value.value, str):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        literals.append((node.lineno, node.value.value))
-        elif (
-            isinstance(node, ast.AnnAssign)
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
-        ):
-            literals.append((node.lineno, node.value.value))
+    for lineno, value in _layout_assignments(tree):
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            literals.append((lineno, value.value))
+        elif isinstance(value, ast.JoinedStr):
+            literals.append(
+                (
+                    lineno,
+                    "".join(
+                        part.value
+                        for part in value.values
+                        if isinstance(part, ast.Constant) and isinstance(part.value, str)
+                    ),
+                )
+            )
     return literals
+
+
+def _uninspected_layout_strings() -> list[str]:
+    """Evidence lines for string-bearing layout.py assignments the walk missed.
+
+    The literal walk inspects plain string constants and f-strings bound at
+    module level. Any *other* module-level assignment that carries string
+    data — a tuple or dict of labels, a concatenation, a call, a non-``Name``
+    target — would bypass the boundary silently, so gate 4 refuses it with
+    a named evidence line instead of skipping it.
+    """
+    tree = ast.parse(Path(layout.__file__).read_text(encoding="utf-8"))
+    uninspected: list[str] = []
+    for lineno, value in _layout_assignments(tree):
+        if isinstance(value, (ast.Constant, ast.JoinedStr)):
+            continue  # the literal walk saw this one
+        if any(
+            (isinstance(node, ast.Constant) and isinstance(node.value, str))
+            or isinstance(node, ast.JoinedStr)
+            for node in ast.walk(value)
+        ):
+            uninspected.append(f"layout.py:{lineno} (uninspected string assignment)")
+    return uninspected
 
 
 def _sentence_shaped(text: str) -> str | None:
@@ -90,18 +138,24 @@ def _sentence_shaped(text: str) -> str | None:
     return None
 
 
-def _resolve_internal(href: str, from_page: str) -> str:
-    """Resolve a page-relative internal href to its site path.
+def _resolve_internal(href: str, from_page: str) -> str | None:
+    """Resolve a page-relative internal href to its site path, or ``None``.
 
     The same walk the crosslink suite performs — mirrored here so the door
-    and the suite cannot disagree about what "resolves" means.
+    and the suite cannot disagree about what "resolves" means. An href that
+    climbs past the site root resolves to ``None`` — the caller refuses
+    with named evidence instead of crashing on a bare ``IndexError`` — and
+    a leading-``/`` href is site-root absolute: it resolves from the site
+    root explicitly, never against the linking page.
     """
     from urllib.parse import unquote
 
-    base = PurePosixPath(from_page).parent
+    base = PurePosixPath(".") if href.startswith("/") else PurePosixPath(from_page).parent
     parts = list(base.parts)
     for segment in href.split("/"):
         if segment == "..":
+            if not parts:
+                return None
             parts.pop()
         elif segment in (".", ""):
             continue
@@ -129,7 +183,9 @@ def _citation_links_hold(result: RenderResult, options: RenderOptions) -> list[s
     for link in result.citations:
         if link.internal:
             resolved = _resolve_internal(link.href, link.page)
-            if resolved not in page_paths:
+            if resolved is None:
+                broken.append(f"{link.page}: {link.href} climbs past the site root")
+            elif resolved not in page_paths:
                 broken.append(
                     f"{link.page}: internal citation link {link.href} resolves nowhere"
                 )
@@ -206,6 +262,7 @@ def run_gates(
         why = _sentence_shaped(text)
         if why is not None:
             prose.append(f"layout.py:{lineno} ({why})")
+    prose.extend(_uninspected_layout_strings())
     record(
         "no-prose",
         not prose,

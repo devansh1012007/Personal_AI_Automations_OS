@@ -13,6 +13,8 @@ document under ``docs/`` — content lives in the tree, layout lives here.
 
 from __future__ import annotations
 
+import html
+
 #: The site's own name — a label, not a sentence.
 SITE_NAME = "paa"
 
@@ -36,7 +38,7 @@ _HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} — paa</title>
+<title>{title} — {site_name}</title>
 <style>
 {css}
 </style>
@@ -198,9 +200,12 @@ def anchor(href: str, text: str, css_class: str = "") -> str:
     """One navigation anchor.
 
     :param href: the link target, already URL-encoded.
-    :param text: the anchor text — a label or content-derived name.
+    :param text: the anchor text — a label or content-derived name. Escaped
+        here, so callers pass raw text (a document title with ``&`` or ``<``
+        is safe); there is no need to escape at the call site, and doing so
+        double-escapes.
     :param css_class: an optional class name.
     :return: the ``<a>`` element.
     """
     class_attr = f' class="{css_class}"' if css_class else ""
-    return f'<a{class_attr} href="{href}">{text}</a>'
+    return f'<a{class_attr} href="{href}">{html.escape(text)}</a>'

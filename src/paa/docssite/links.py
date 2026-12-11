@@ -22,7 +22,10 @@ Two kinds of link live in the rendered pages, and each has one owner:
   the conventions lock asserts over: the linker locates occurrences in the
   parsed token stream and consumes their semantics from the scanner's
   output, so the site can never link a citation the lock has not already
-  blessed — and the render gate re-verifies that per page, as a multiset.
+  blessed. The accounting is structural, not re-verified: every link
+  consumes a scanner-queued reference, every skip answers a scanner verdict
+  at the site that records it, and :meth:`InlineLinker.finish` records
+  anything the walk never met as the unsanctioned ``graph-gap`` class.
 
 The rewriting happens on the token stream rather than on the markdown text
 because code spans can span lines: a text-level replacement would have to
@@ -37,6 +40,7 @@ saying; here they are codes with the data interpolated beside them.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections import deque
 from dataclasses import dataclass
@@ -58,13 +62,12 @@ _NON_SLUG = re.compile(r"[^\w\s-]", re.UNICODE)
 #: An external destination: a URI scheme, protocol-relative, or mailto.
 _EXTERNAL = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//|^[A-Za-z][A-Za-z0-9+.-]*:")
 
-#: The skip classes the render gate sanctions, each with its verification:
-#: ``embedded`` is re-derived from the scanner's own span positions,
-#: ``inside-link`` is bounded by the multiset parity check, ``unresolved``
-#: is re-resolved, ``declined`` is checked against the scanner's output for
-#: the occurrence's lines, and ``index-only`` is checked against the shared
-#: allowlist. Anything else — or a skip the gate cannot verify — fails the
-#: gate.
+#: The skip classes the render suite sanctions. The gate does not re-derive
+#: skips; the accounting is structural — every skip is recorded at the site
+#: that answers the scanner's verdict for that occurrence — and the suite
+#: holds the recorded reasons to these classes
+#: (``tests/docssite/test_render.py``). A reason outside them fails the
+#: suite.
 SANCTIONED_SKIPS = frozenset({"embedded", "inside-link", "unresolved", "declined"})
 
 #: The one sanctioned markdown-link skip class (kept apart from the citation
@@ -137,16 +140,16 @@ class SkippedCitation:
 
     * ``embedded`` — the citation sits inside a code span that says more
       than the citation (``[FACT src/paa/x.py:173]``); rewriting inside
-      a literal code span would change what the code says. Recorded from
-      the scanner's own positions, so the gate re-derives it exactly.
+      a literal code span would change what the code says. Recorded in
+      :class:`InlineLinker.__init__`, from the scanner's own positions.
     * ``inside-link`` — the citation sits in the text of an existing
       markdown link; an anchor inside an anchor is not HTML the site may
-      emit. Bounded by the multiset parity check: the skipped citation
-      must be one the scanner really found, or the page's ledger does not
-      balance.
+      emit. Recorded at the walk site, and only for an occurrence the walk
+      consumed from a scanner-filled queue — the queued reference is
+      answered by this skip instead of a link.
     * ``unresolved`` — the citation graph could not resolve the path to
       exactly one file; the conventions lock fails the build on this, and
-      the render gate reports it rather than rendering a link to nowhere.
+      the site records the skip rather than rendering a link to nowhere.
     * ``declined`` — the parser offered a bare ``:NNN`` occurrence the
       citation graph declined (a continuation with no resolution context:
       no citation or file-naming heading before it, so ``which file?`` has
@@ -156,7 +159,7 @@ class SkippedCitation:
       disagree (an occurrence the walk met that the scanner declined for
       no stated reason, or a scanner reference the walk never reached — a
       citation inside a raw HTML block, for instance). This class is NOT
-      sanctioned; the render gate fails on it.
+      sanctioned — the render suite fails on it.
 
     :param page: the site page the skip was recorded on.
     :param document: the repo-relative markdown file carrying the citation.
@@ -205,9 +208,10 @@ class InlineLinker:
     which file, which lines — come from :func:`paa.docsgraph.reference_spans`
     run over the same text, so the rendered links and the lock's assertions
     are two views of one scan. A citation the walk cannot or may not link is
-    recorded as a skip; the render gate then holds the linker to its
-    contract: links plus skips must account for every reference the scanner
-    found, and every skip must be of a sanctioned, verifiable class.
+    recorded as a skip at the site that answers the scanner's verdict for
+    it: links plus skips account for every reference the scanner found —
+    the accounting is structural — and the render suite holds every recorded
+    reason to the sanctioned classes (:data:`SANCTIONED_SKIPS`).
 
     :param page: the site path of the page being rendered.
     :param document: the repo-relative path of the markdown being rendered.
@@ -332,7 +336,7 @@ class InlineLinker:
 
         A leftover is renderer drift — a citation the scanner found and the
         token walk could not reach — so it is recorded as a ``graph-gap``
-        skip, the class the gate fails on.
+        skip, the unsanctioned class the render suite fails on.
         """
         for quoted, queue in self._expected.items():
             for path, _first, _last in queue:
@@ -491,10 +495,9 @@ class InlineLinker:
         match, and an occurrence the scanner declined (no resolution
         context: no same-line citation, no file-naming heading, no earlier
         citation) never matches. A declined occurrence is rendered as the
-        plain text the source already carries and recorded with its lines
-        so the render gate can re-verify it against the scanner's output;
+        plain text the source already carries and recorded with its lines;
         a blessed occurrence the walk never meets is caught by
-        :meth:`finish` as drift.
+        :meth:`finish` as unsanctioned drift.
 
         :param quoted: the shorthand as written.
         :param token: the token that carries it.
@@ -544,7 +547,12 @@ class InlineLinker:
         The resolution is the citation graph's own; a citation the graph
         cannot resolve to exactly one file is skipped as ``unresolved`` —
         the conventions lock fails the build on those, and the site refuses
-        to render a link to nowhere.
+        to render a link to nowhere. A resolved target is normalised before
+        use, and one that escapes the repository tree (the graph returns a
+        ``..``-bearing path when the file it names exists) is skipped as
+        ``unresolved`` too: the href it would build does not point where the
+        citation says, and a silently broken external link is worse than a
+        recorded skip.
 
         :param quoted: the citation as written.
         :param path: the cited path as the graph names it.
@@ -563,7 +571,21 @@ class InlineLinker:
         if inside_link:
             self._skip(quoted, path, "inside-link", line, line_end)
             return [token]
-        target = candidates[0].relative_to(self._root).as_posix()
+        # Normalise the resolved candidate: the graph returns a
+        # ``..``-bearing path when the file it names exists — including a
+        # file *outside* the repository tree. A normalised target that
+        # escapes the tree would build an external href whose URL GitHub
+        # normalises to a path that does not exist: a silently broken link
+        # every gate passes. Refused here instead, as the ``unresolved``
+        # skip (a sanctioned class) the site refuses to link on.
+        try:
+            target = posixpath.normpath(candidates[0].relative_to(self._root).as_posix())
+        except ValueError:
+            self._skip(quoted, path, "unresolved", line, line_end)
+            return [token]
+        if target.startswith(("..", "/")):
+            self._skip(quoted, path, "unresolved", line, line_end)
+            return [token]
         if target in self._corpus:
             href = site_href(site_path_for(target), PurePosixPath(self._page).parent)
             internal = True
