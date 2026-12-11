@@ -41,8 +41,10 @@ from typing import Any
 
 import structlog
 from rich.console import Console
+from rich.markup import escape
 from rich.text import Text
 
+from paa import __version__
 from paa.core.types import ComplexityModality, CorrelationId, EventType
 from paa.improvement.reflection import reflection_health
 from paa.ledger.replay import TaskPhase
@@ -98,7 +100,16 @@ async def _gather_rows(rt: Any) -> list[CorrelationRow]:
                 continue
             mod = proj.modality or ComplexityModality.STANDARD
             request = proj.request or {}
-            goal = request.get("goal", "") or "" if isinstance(request, dict) else str(request)[:60]
+            # Truncate in BOTH branches: operator precedence used to bind
+            # the `[:60]` to the str-request branch only, so a dict request
+            # (TaskProjection.request's normal shape) rendered unbounded and
+            # the ellipsis condition was dead there.
+            goal_text = (
+                str(request.get("goal") or "")
+                if isinstance(request, dict)
+                else str(request)
+            )
+            goal = goal_text[:60]
             rows.append(
                 CorrelationRow(
                     correlation_id=CorrelationId(cid),
@@ -156,6 +167,10 @@ async def _build_info(settings: Any, rt: Any) -> dict[str, Any]:
     _enabled = getattr(_reflection, "enabled", False)
     _health = reflection_health(settings.home, enabled=bool(_enabled))
     return {
+        # The CLI doctor prints __version__ directly (cli/main.py); the TUI
+        # mirror reads this key, so the two surfaces answer the same version
+        # and the doctor's "?" fallback stays only for hand-built dicts.
+        "version": __version__,
         "home": str(settings.home),
         "policy_mode": settings.policy.mode.value,
         # The live substrate, not the configured one — see the note on the
@@ -279,10 +294,18 @@ async def _decision_tracker(rt: Any) -> list[dict[str, Any]]:
     projection failures are tolerated (that lineage is skipped), mirroring
     ``_gather_rows``; only a catastrophic ledger failure escapes to the
     per-panel isolation wrapper.
+
+    Freshness: the scan window is the *most recent* ``_PANEL_SCAN_LIMIT``
+    open lineages — ``open_correlations`` is ``updated_at`` ASC, so the
+    freshest sit at the tail, the same window :func:`_attention_top`
+    applies. Taking the head (as this panel once did) would let the oldest
+    lineages crowd out every fresh decision once more than 50 lineages are
+    open.
     """
     entries: list[dict[str, Any]] = []
     heads = await rt.ledger.open_correlations()
-    for head in heads[:_PANEL_SCAN_LIMIT]:
+    # Most recent window, not the oldest: see the freshness note above.
+    for head in heads[-_PANEL_SCAN_LIMIT:]:
         cid = _correlation_id_of(head)
         try:
             proj = await project_lineage(rt.ledger, cid)
@@ -343,11 +366,17 @@ async def _agent_monitor(rt: Any) -> dict[str, Any]:
     never written), so this is deliberately coarse and writes no state. Recent
     roles are the last event's ``agent_role`` per scanned lineage (bounded by
     ``_PANEL_SCAN_LIMIT``); per-lineage read failures are tolerated.
+
+    Freshness: the scan window is the *most recent* ``_PANEL_SCAN_LIMIT``
+    open lineages — ``open_correlations`` is ``updated_at`` ASC, so the
+    freshest sit at the tail, the same window :func:`_attention_top`
+    applies; the oldest lineages must not crowd out the fresh ones.
     """
     agents = sorted(str(k) for k in rt.agents)
     recent_roles: list[str] = []
     heads = await rt.ledger.open_correlations()
-    for head in heads[:_PANEL_SCAN_LIMIT]:
+    # Most recent window, not the oldest: see the freshness note above.
+    for head in heads[-_PANEL_SCAN_LIMIT:]:
         cid = _correlation_id_of(head)
         try:
             events = await rt.ledger.read_correlation(cid)
@@ -480,8 +509,13 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
         return await _read_on_daemon_thread(stdin)
 
     def _real_read() -> str | None:
+        # input() prints its argument verbatim — markup is Console.print's
+        # job — so the styled prompt is printed by a Console (which parses
+        # it) and the read happens with no prompt at all; the operator sees
+        # a styled "paa>" instead of the literal "[dim]paa>[/dim]".
+        Console().print(f"[{muted}]paa>[/{muted}] ", end="")
         try:
-            return input(f"[{muted}]paa>[/{muted}] ")
+            return input()
         except EOFError:
             return None
 
@@ -577,14 +611,10 @@ async def _display_panels(
                 panels.append(render_ledger(events, cid, theme))
     elif kind == CommandKind.HELP:
         panels.append(render_help(theme))
-    elif kind == CommandKind.IGNORE:
-        # A swallowed blank line: no side effect and no view — print
-        # nothing rather than the "(no extra view)" filler.
-        return panels
-    else:
-        panels.append(
-            Text("(no extra view)", style=theme.colour("dashboard.empty"))
-        )
+    # NEW / DRIVE / GATE / QUIT / IGNORE carry no extra view: their side
+    # effects and messages are already echoed to the transcript, so they
+    # fall through to the (empty) panel list — no "(no extra view)"
+    # filler between the echo and the next dashboard.
     return panels
 
 
@@ -625,8 +655,11 @@ async def run_tui(
     """
     from paa.config import get_settings, reset_settings_cache
 
-    settings = get_settings()
+    # Reset BEFORE the read: capturing first kept whatever Settings the
+    # process had already cached, while the reset made Runtime.build (below)
+    # construct a different instance — two Settings objects for one session.
     reset_settings_cache()
+    settings = get_settings()
 
     if rt is None:
         from paa.runtime import Runtime
@@ -681,16 +714,32 @@ async def run_tui(
                 result = dispatch(raw, snapshot)
             except ValueError as exc:
                 error = active.colour("dashboard.error")
-                console.print(f"[{error}]{exc}[/{error}]")
+                # The message embeds the operator's raw token ("unknown
+                # command: …"), so escape() keeps a literal "[/red]" from
+                # parsing as markup and raising MarkupError out of the loop.
+                console.print(f"[{error}]{escape(str(exc))}[/{error}]")
                 await asyncio.sleep(INLINE_PAUSE_SECONDS)
                 continue
 
-            text = await _execute(rt, result, transcript, active)
-            if text:
-                console.print(Text(text, style=active.colour("dashboard.success")))
+            try:
+                text = await _execute(rt, result, transcript, active)
+                if text:
+                    console.print(Text(text, style=active.colour("dashboard.success")))
 
-            for panel in await _display_panels(rt, result, transcript, active):
-                console.print(panel)
+                for panel in await _display_panels(rt, result, transcript, active):
+                    console.print(panel)
+            except Exception as exc:
+                # A refusing new/drive/gate raises here (a double-approve
+                # hits "task is not awaiting human attestation", a LOCKDOWN
+                # submit refuses the implicit mandate, a drive of a foreign
+                # pipeline refuses loudly) — print the escaped refusal and
+                # keep the loop alive, the same shape as the dispatch-error
+                # path and the CLI's PaaError handling. A QUIT that somehow
+                # raised re-prompts instead of exiting: the safe direction.
+                error = active.colour("dashboard.error")
+                console.print(f"[{error}]{escape(str(exc))}[/{error}]")
+                await asyncio.sleep(INLINE_PAUSE_SECONDS)
+                continue
 
             if result.kind is CommandKind.QUIT:
                 break

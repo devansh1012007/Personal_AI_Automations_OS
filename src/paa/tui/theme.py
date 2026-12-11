@@ -601,7 +601,14 @@ def theme_names(home: Path | None) -> list[str]:
             names.extend(
                 path.stem
                 for path in sorted(themes_dir.glob("*.toml"))
-                if path.is_file() and path.stem not in names
+                if path.is_file()
+                and path.stem not in names
+                # The same rule resolve_theme enforces: a bare name the
+                # regex accepts, never "."/"..". Advertising a stem this
+                # would refuse (".hidden", "my theme") would break the
+                # no-drift contract the docstring promises.
+                and _THEME_NAME_RE.fullmatch(path.stem) is not None
+                and path.stem not in {".", ".."}
             )
     return names
 

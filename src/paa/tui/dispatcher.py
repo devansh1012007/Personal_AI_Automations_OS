@@ -67,7 +67,13 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
         raise ValueError("empty command")
 
     head = parts[0].lower()
-    rest = parts[1:]
+    # posix=True was considered and rejected: it raises ValueError (no
+    # closing quotation) on natural goals like "new summarise today's
+    # notes" — the apostrophe is content, not shell syntax. posix=False
+    # keeps one *matching* enclosing quote pair per token instead, which
+    # _unquote strips here: `new "fix the bug"` groups into one goal token
+    # and is stored unmangled, `drive "<uuid>"` reaches the id parser bare.
+    rest = [_unquote(tok) for tok in parts[1:]]
 
     if head in {"q", ":q", ":quit", "exit", "quit!"}:
         return CommandResult(kind=CommandKind.QUIT)
