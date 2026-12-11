@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import enum
 import json
+import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -248,7 +249,22 @@ class ThreadRecord(BaseModel):
 
 
 def thread_path(home: Path, thread_id: str) -> Path:
-    """Where one thread's record lives: ``<home>/threads/<id>.json``."""
+    """Where one thread's record lives: ``<home>/threads/<id>.json``.
+
+    The id must be a single file name: ``thread_path`` is the one path
+    builder behind ``load_thread``/``save_thread``/``list_threads``, so
+    an id like ``../escape``, ``a/b`` or ``/etc/passwd`` would re-point
+    the store outside ``<home>/threads`` on reads and writes alike — it
+    is refused here instead. The id's *shape* stays free (a hand-edited
+    non-uuid record still loads, per the record tests' pin); only the
+    traversal is refused.
+    """
+    if Path(thread_id).name != thread_id:
+        raise ThreadError(
+            f"thread id {thread_id!r} is not a single file name — the thread "
+            "store refuses ids that would escape <home>/threads",
+            thread_id=thread_id,
+        )
     return Path(home) / "threads" / f"{thread_id}.json"
 
 
@@ -263,7 +279,10 @@ def save_thread(home: Path, record: ThreadRecord) -> Path:
     path = thread_path(home, record.id)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"schema": THREAD_RECORD_SCHEMA, **record.model_dump(mode="json")}
-    tmp = path.with_name(path.name + ".tmp")
+    # The temp name is unique per writer: two processes saving one thread
+    # cannot collide on one temp file (the replace itself stays the
+    # last-writer-wins serialisation the ledger arbitrates).
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     tmp.replace(path)
     return path

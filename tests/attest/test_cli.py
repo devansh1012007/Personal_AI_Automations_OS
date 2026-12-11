@@ -14,6 +14,7 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,7 @@ def _git(ws: Path, *args: str) -> None:
 
 
 @pytest.fixture(autouse=True)
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("PAA_HOME", str(home))
@@ -43,7 +44,12 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from paa.config import reset_settings_cache
 
     reset_settings_cache()
-    return home
+    yield home
+    # Teardown resets the process-wide settings cache as well — the
+    # ``paa_home``/R-W1-09 discipline (tests/conftest.py:22-30): whatever
+    # settings this suite cached against its monkeypatched environment
+    # must not leak into the next test module's fresh environment.
+    reset_settings_cache()
 
 
 @pytest.fixture()
@@ -502,6 +508,44 @@ class TestThePrBody:
         assert result.exit_code == 2
         assert "pr refused" in result.output
         assert "blobs" in result.output
+        assert not out.exists()
+
+    def test_pr_refuses_a_manifest_swapped_to_a_non_object_between_verifies(
+        self, git_ws: Path, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A manifest swapped to a JSON array between the two verifies meets
+        ``read_manifest``'s documented non-object refusal inside the
+        renderer: the pr door refuses with the message — no
+        ``AttributeError`` traceback, no body."""
+        import paa.attest.verify as verify_module
+        from paa.attest.verify import VerificationResult
+
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        manifest_path = bundle_dir / "manifest.json"
+        real = verify_module.verify_bundle
+        calls = 0
+
+        def _swaps_after_the_first_read(
+            directory: Path, **kwargs: object
+        ) -> VerificationResult:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                result = real(directory, **kwargs)
+                manifest_path.write_text("[]", encoding="utf-8")
+                return result
+            return VerificationResult(ok=True, checks=())
+
+        monkeypatch.setattr(verify_module, "verify_bundle", _swaps_after_the_first_read)
+        out = tmp_path / "should-not-exist.md"
+        result = runner.invoke(
+            app, ["attest", "pr", str(bundle_dir), "--out", str(out)]
+        )
+        assert result.exit_code == 2
+        assert "pr refused" in result.output
+        assert "not a JSON object" in result.output
+        assert "Traceback" not in result.output
         assert not out.exists()
 
     def test_pr_refuses_a_hostile_manifest_without_a_traceback(

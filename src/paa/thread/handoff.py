@@ -261,11 +261,22 @@ async def collect_git_summary(sandbox: Sandbox, workspace: Path) -> dict[str, An
         # verifier already closed elsewhere: a ref that starts with ``-``
         # must be read as a ref, never as a flag. ``head`` here is git's
         # own output, but the habit costs one word and removes the class.
+        # One commit beyond the cap: ``_bounded_lines`` then cuts at the
+        # cap and flags the cut from a *real* overflow, so
+        # ``commits_truncated`` means "there is history you cannot see",
+        # never "the summary happens to be exactly full".
         try:
             log = await git_query(
                 sandbox,
                 workspace,
-                ("log", "--oneline", "-n", str(GIT_SUMMARY_LINES), "--end-of-options", "HEAD"),
+                (
+                    "log",
+                    "--oneline",
+                    "-n",
+                    str(GIT_SUMMARY_LINES + 1),
+                    "--end-of-options",
+                    "HEAD",
+                ),
             )
         except SandboxError:
             return {"available": False, "reason": "git unavailable in sandbox"}
@@ -309,10 +320,15 @@ def read_packet(path: Path) -> HandoffPacket:
     """Read one handoff packet; refuses absent and foreign files.
 
     The tag is the identity: a JSON file that is not a ``paa-handoff/1``
-    packet is refused, not reinterpreted. The returned packet's
-    :meth:`HandoffPacket.sha256` recomputes over the parsed fields, so the
-    caller's comparison against the segment's recorded hash is a real
-    check of the bytes' content, not a copy of the stored digest.
+    packet is refused, not reinterpreted. A packet that carries the tag
+    but is missing or mistyping a required field is refused as malformed
+    (the fourth refusal mode, beside unreadable, foreign and re-verified
+    mismatches) instead of escaping ``KeyError``/``TypeError`` — the
+    threaded reader gets the refusal line, not a traceback. The returned
+    packet's :meth:`HandoffPacket.sha256` recomputes over the parsed
+    fields, so the caller's comparison against the segment's recorded
+    hash is a real check of the bytes' content, not a copy of the stored
+    digest.
     """
     try:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -323,11 +339,20 @@ def read_packet(path: Path) -> HandoffPacket:
         raise ThreadError(
             f"{path} is not a {HANDOFF_SCHEMA} handoff packet", schema=found
         )
-    return HandoffPacket(
-        thread_id=str(raw["thread_id"]),
-        segment_id=str(raw["segment_id"]),
-        mandate=dict(raw["mandate"]),
-        memory=dict(raw["memory"]),
-        ledger_tail=tuple(dict(row) for row in raw["ledger_tail"]),
-        git=dict(raw["git"]),
-    )
+    try:
+        return HandoffPacket(
+            thread_id=str(raw["thread_id"]),
+            segment_id=str(raw["segment_id"]),
+            mandate=dict(raw["mandate"]),
+            memory=dict(raw["memory"]),
+            ledger_tail=tuple(dict(row) for row in raw["ledger_tail"]),
+            git=dict(raw["git"]),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        # A tagged packet with a missing or mistyped body field is a
+        # refusal, not a crash: the hash check the caller performs next
+        # would never have matched anyway, and the CLI must print the
+        # refusal line instead of dying inside the reader.
+        raise ThreadError(
+            f"{path} is a malformed {HANDOFF_SCHEMA} packet ({exc})"
+        ) from exc
