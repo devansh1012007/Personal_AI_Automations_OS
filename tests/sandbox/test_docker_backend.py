@@ -147,19 +147,14 @@ def test_core_containment_flags_always_present(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------------------
 # runtime detection (mocked subprocess)
+#
+# The fakes here are the one module-level ``_FakeProc`` below (the stand-in
+# with the StreamReader pipes, defined next to ``_FakeDaemon``): there used
+# to be a second, minimal ``_FakeProc`` above these tests, but module-level
+# rebinding shadowed it at import time — every test ran against a class
+# nobody could see. Exactly one definition remains, so a test edits and an
+# auditor reads the class the tests actually run against.
 # ---------------------------------------------------------------------------
-
-
-class _FakeProc:
-    def __init__(self, stdout: bytes, returncode: int = 0) -> None:
-        self._stdout = stdout
-        self.returncode = returncode
-
-    async def communicate(self) -> tuple[bytes, bytes]:
-        return self._stdout, b""
-
-    async def wait(self) -> int:
-        return self.returncode
 
 
 class _SlowProc:
@@ -509,6 +504,89 @@ async def test_the_image_user_probe_runs_and_reaches_the_user_flag(
     assert args[args.index("--user") + 1] == "paa"
 
 
+async def test_the_health_check_refuses_a_daemon_without_the_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A daemon without the sandbox image cannot "run work right now".
+
+    ``base.py``'s contract for ``healthcheck`` is "whether this backend can
+    run work *right now*" — and on a host with a daemon but no image, every
+    run used to fail at ``docker create`` as a *workload* error instead of
+    the backend reporting itself unable. Both branches of the tri-state are
+    pinned: a determinate absence refuses, a probe that cannot tell (the
+    same daemon flaking mid-inspect) does not over-refuse a daemon that
+    just answered.
+    """
+    sb = DockerSandbox(SandboxSettings())
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
+
+    async def daemon_without_image(*args: object, **_kwargs: object) -> _FakeProc:
+        if "version" in args:  # the daemon answers
+            return _FakeProc(b"29.9.0")
+        if "image" in args and "inspect" in args:
+            return _FakeProc(b"No such image", returncode=1)
+        return _FakeProc(b"{}")
+
+    monkeypatch.setattr(sb, "_exec", daemon_without_image)
+    assert await sb.healthcheck() is False
+    # The refusal names the image, so the log says what is missing.
+    with structlog.testing.capture_logs() as captured:
+        monkeypatch.setattr(sb, "_healthy", None)  # force a re-probe
+        assert await sb.healthcheck() is False
+    unavailable = [e for e in captured if e.get("event") == "sandbox.docker.unavailable"]
+    assert unavailable, captured
+    assert unavailable[0]["image"] == sb._image
+
+    async def daemon_that_cannot_tell(*args: object, **_kwargs: object) -> _FakeProc:
+        if "version" in args:  # the daemon answers
+            return _FakeProc(b"29.9.0")
+        if "image" in args and "inspect" in args:
+            # A spawn failure — not a daemon "no". _capture cannot tell
+            # absence from a probe that never ran, and neither may the
+            # health check.
+            raise OSError("the inspect client could not be spawned")
+        return _FakeProc(b"{}")
+
+    # The "could not tell" case: the presence probe failed, and the health
+    # check refuses only on a *determinate* absence.
+    monkeypatch.setattr(sb, "_exec", daemon_that_cannot_tell)
+    monkeypatch.setattr(sb, "_healthy", None)
+    monkeypatch.setattr(sb, "_image_present_at", None)
+    monkeypatch.setattr(sb, "_image_present_value", None)
+    assert await sb.healthcheck() is True
+
+
+async def test_the_doctor_still_says_reachable_when_the_health_check_says_no(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The doctor reports the daemon and the image as the two facts they are.
+
+    ``diagnose`` asks the daemon probe directly, not ``healthcheck``: a
+    daemon that answers without the image is *reachable* — the missing
+    image is named on its own row — and collapsing the two facts into one
+    "unreachable" would send the operator after the wrong failure.
+    """
+    sb = DockerSandbox(SandboxSettings())
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
+
+    async def daemon_without_image(*args: object, **_kwargs: object) -> _FakeProc:
+        if "version" in args:  # the daemon answers
+            return _FakeProc(b"29.9.0")
+        if "image" in args and "inspect" in args:
+            return _FakeProc(b"No such image", returncode=1)
+        return _FakeProc(b"{}")
+
+    monkeypatch.setattr(sb, "_exec", daemon_without_image)
+
+    facts = await sb.diagnose()
+    assert facts["daemon"] == "reachable"
+    assert facts["image_present"] is False
+    # The health check, asked directly, does refuse — that is the fact the
+    # doctor deliberately does not collapse into the daemon row.
+    monkeypatch.setattr(sb, "_healthy", None)
+    assert await sb.healthcheck() is False
+
+
 # ---------------------------------------------------------------------------
 # containment arguments
 # ---------------------------------------------------------------------------
@@ -658,6 +736,41 @@ def test_a_root_declaring_image_user_is_refused_in_every_spelling(
     uid = value.split(":")[0]
     assert uid.isdigit()
     assert int(uid) != 0
+
+
+@pytest.mark.parametrize("declared", ["\u00b2", "\u00b2\u00b3", "\uff12\uff10"])
+def test_a_digit_user_that_int_cannot_parse_falls_back_not_raises(
+    declared: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A digit spelling ``int()`` refuses must fall back, not raise.
+
+    ``str.isdigit()`` accepts characters ``int()`` rejects — ``'\\u00b2'`` is
+    a digit by ``isdigit`` but ``int()`` refuses it — and the daemon-reported
+    ``Config.User`` reaches :func:`paa.sandbox.docker_backend._is_root_user`
+    *before* the shape guard that would have refused such a string, so the
+    bare ``ValueError`` used to escape ``run()``'s documented failure
+    surface. ``isdecimal()`` answers exactly the question ``int()`` needs
+    answered, so every such spelling is just "not a root spelling": the
+    known-good fallback runs instead. (The spellings are written as escapes
+    so the ambiguous characters are data, not source: RUF001 stays clean.)
+
+    The workspace owner is faked to root because a root-owned workspace is
+    what sends the decision to the image's own user — the branch the
+    daemon-reported value reaches.
+    """
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    sb = DockerSandbox(SandboxSettings())
+    sb._image_user = declared
+    monkeypatch.setattr(
+        DockerSandbox, "_workspace_owner", staticmethod(lambda _ws: (0, 0))
+    )
+    args = sb._build_args(_spec(workspace), workspace, "paa-test")
+    assert args[args.index("--user") + 1] == "10001:10001"
+    # And the root check answered without raising: none of these spellings
+    # names uid 0 (``\\uff12\\uff10`` parses, as twenty).
+    assert docker_backend._is_root_user(declared) is False
 
 
 def test_an_unexpected_image_user_is_refused(tmp_path: Path) -> None:
@@ -1314,6 +1427,7 @@ class _FakeDaemon:
         started_at_offset: float = 0.0,
         report_started_at: bool = True,
         rm_hang: bool = False,
+        kill_hang: bool = False,
         wait_hang: bool = False,
         logs: tuple[bytes, bytes] | None = None,
         logs_hang: bool = False,
@@ -1344,6 +1458,10 @@ class _FakeDaemon:
         #: Whether the ``docker rm`` **client** never exits. The removal's
         #: client is the backend's own process, and it has to be reaped.
         self.rm_hang = rm_hang
+        #: Whether the ``docker kill`` **client** never exits — the kill that
+        #: overruns its own stop timeout. The kill client is the backend's
+        #: own process too, and it has to be reaped the way the rm client is.
+        self.kill_hang = kill_hang
         #: Whether the wait *after* a kill never answers — the double fault
         #: where the kill did not land and the container is still running.
         self.wait_hang = wait_hang
@@ -1409,6 +1527,8 @@ class _FakeDaemon:
             return _FakeProc(*payload, stream_eof=not self.logs_hang)
         if subcommand == "rm":
             return _FakeProc(b"", hang=self.rm_hang)
+        if subcommand == "kill":
+            return _FakeProc(b"", hang=self.kill_hang)
         return _FakeProc(b"")
 
     def _state(self) -> str:
@@ -1913,6 +2033,34 @@ async def test_a_removal_that_overruns_leaves_no_client_behind(
     assert result.ok
     # And the client was killed rather than left running.
     assert daemon.proc_for("rm").killed is True
+
+
+async def test_a_kill_that_overruns_leaves_no_client_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_wait_for: Any
+) -> None:
+    """The kill's *client* is reaped when the kill overruns.
+
+    ``_force_kill`` runs on the start-timeout and work-timeout paths —
+    precisely where the daemon may be wedged — and the ``docker`` CLI has no
+    client-side timeout, so against a hung daemon the client hangs
+    indefinitely. A ``TimeoutError`` swallowed by the suppress block used to
+    be the end of it: the client was left running, holding the event loop's
+    transport table open, one leaked process per timed-out run. The sibling
+    ``_remove_container`` reaps its client on exactly this overrun; the kill
+    client is the backend's own process and gets the same treatment.
+    """
+    daemon = _FakeDaemon(work_delay=2.0, kill_hang=True)
+    record_wait_for(docker_backend, lambda: " ".join(daemon.current))
+    sb = _sandbox(monkeypatch, daemon)
+    monkeypatch.setattr(docker_backend, "_STOP_TIMEOUT_SECONDS", 0.05)
+
+    result = await sb.run(_spec_with(tmp_path, timeout_seconds=0.2))
+
+    # The work timeout still happened, exactly as before the reap.
+    assert result.timed_out is True
+    assert result.killed_reason == "timeout"
+    # And the hung kill client was killed and reaped rather than left behind.
+    assert daemon.proc_for("kill").killed is True
 
 
 async def test_a_kill_that_did_not_land_does_not_stall_the_timeout_path(

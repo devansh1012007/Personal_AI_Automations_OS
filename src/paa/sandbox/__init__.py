@@ -91,9 +91,16 @@ def build_backend(name: str, settings: SandboxSettings | None = None) -> Sandbox
         case "dryrun":
             return DryRunSandbox()
         case _:
+            # "auto" is deliberately absent from this list: it is a value of
+            # ``SandboxSettings.backend``, resolved by :func:`get_sandbox` —
+            # which is the only entry point that can *probe* it. Naming it
+            # here sent a caller who passed the setting straight through in
+            # a circle, rejecting the very value the message claimed to
+            # expect.
             raise ValueError(
                 f"unknown sandbox backend {name!r}; "
-                f"expected one of auto, subprocess, wsl, docker, dryrun"
+                f"expected one of subprocess, wsl, docker, dryrun "
+                f"(use get_sandbox() for backend='auto')"
             )
 
 

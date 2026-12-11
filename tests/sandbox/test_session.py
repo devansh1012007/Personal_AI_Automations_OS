@@ -17,6 +17,7 @@ environment would be the same leak wearing a longer-lived pipe.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import signal
 import sys
@@ -234,6 +235,27 @@ def _assert_died_by_kill(result: SandboxResult) -> None:
     assert result.exit_code < 0 or result.exit_code == 255
 
 
+async def _close_regardless(session: SandboxSession) -> None:
+    """Close a session on the way out of a test, whatever the test did.
+
+    The session root is a process-group leader **outside** pytest's own group
+    (the backend spawns with ``start_new_session``), and ``close()`` is the
+    only code that kills the tree. A test whose assertions fail between
+    ``open()`` and its own ``close()`` therefore leaks a live tree into the
+    rest of the suite — a sleeping grandchild runs out its full 120 seconds
+    holding pipes, and adds RSS/process noise to the suites that follow
+    (``TestMemoryCeiling`` measures RSS). So every open→close lifecycle in
+    this file is wrapped in ``try/finally`` around this helper.
+
+    ``close()`` is idempotent — the same result object comes back from the
+    second call, with no second teardown — so calling it from a ``finally``
+    on top of the test's own ``close()`` is safe; the suppression is belt
+    and braces for exactly that already-torn-down case.
+    """
+    with contextlib.suppress(Exception):
+        await session.close()
+
+
 # ---------------------------------------------------------------------------
 # The duplex pipe itself
 # ---------------------------------------------------------------------------
@@ -254,25 +276,28 @@ class TestDuplexEcho:
         session = await sandbox.open(
             session_spec(tmp_path, _ECHO_CHILD, memory_mb=64, cpu_cores=1.0)
         )
-        reader = LineReader(session)
-        for i in range(5):
-            await session.write(f"line-{i}\n".encode())
-        replies = [await reader.readline() for _ in range(5)]
+        try:
+            reader = LineReader(session)
+            for i in range(5):
+                await session.write(f"line-{i}\n".encode())
+            replies = [await reader.readline() for _ in range(5)]
 
-        assert replies == [f"echo:line-{i}".encode() for i in range(5)]
+            assert replies == [f"echo:line-{i}".encode() for i in range(5)]
 
-        result = await session.close()
-        # Closing a live session is a kill, and the result says so.
-        assert result.killed_reason == "closed"
-        _assert_died_by_kill(result)
-        assert result.timed_out is False
-        # The transcript the ledger gets is the conversation the caller
-        # consumed through read() — not a separate capture the caller never
-        # could have seen.
-        assert "echo:line-4" in result.stdout
-        assert result.truncated_output is False
-        assert result.backend == "subprocess"
-        assert result.isolation_level is IsolationLevel.PROCESS
+            result = await session.close()
+            # Closing a live session is a kill, and the result says so.
+            assert result.killed_reason == "closed"
+            _assert_died_by_kill(result)
+            assert result.timed_out is False
+            # The transcript the ledger gets is the conversation the caller
+            # consumed through read() — not a separate capture the caller never
+            # could have seen.
+            assert "echo:line-4" in result.stdout
+            assert result.truncated_output is False
+            assert result.backend == "subprocess"
+            assert result.isolation_level is IsolationLevel.PROCESS
+        finally:
+            await _close_regardless(session)
 
 
 class TestReadSemantics:
@@ -283,39 +308,48 @@ class TestReadSemantics:
         session = await SubprocessSandbox().open(
             session_spec(tmp_path, "import time; time.sleep(60)")
         )
-        with pytest.raises(TimeoutError):
-            await session.read(timeout=0.2)
-        await session.close()
+        try:
+            with pytest.raises(TimeoutError):
+                await session.read(timeout=0.2)
+            await session.close()
+        finally:
+            await _close_regardless(session)
 
     async def test_eof_is_reported_as_an_empty_chunk(self, tmp_path: Path) -> None:
         """``b""`` is end-of-stream, a value the duplex caller consumes."""
         session = await SubprocessSandbox().open(
             session_spec(tmp_path, "print('bye')")
         )
-        got = bytearray()
-        while chunk := await session.read(timeout=10.0):
-            got += chunk
-        assert b"bye" in got
+        try:
+            got = bytearray()
+            while chunk := await session.read(timeout=10.0):
+                got += chunk
+            assert b"bye" in got
 
-        await _wait_until_dead(session)
-        assert session.alive is False
+            await _wait_until_dead(session)
+            assert session.alive is False
 
-        result = await session.close()
-        assert result.exit_code == 0
-        assert result.killed_reason is None
-        assert result.timed_out is False
-        assert "bye" in result.stdout
+            result = await session.close()
+            assert result.exit_code == 0
+            assert result.killed_reason is None
+            assert result.timed_out is False
+            assert "bye" in result.stdout
+        finally:
+            await _close_regardless(session)
 
     async def test_the_pipes_are_gone_after_close(self, tmp_path: Path) -> None:
         """read/write on a closed session raise the typed error, not a hang."""
         session = await SubprocessSandbox().open(
             session_spec(tmp_path, "import time; time.sleep(60)")
         )
-        await session.close()
-        with pytest.raises(SandboxError):
-            await session.read(timeout=1.0)
-        with pytest.raises(SandboxError):
-            await session.write(b"x")
+        try:
+            await session.close()
+            with pytest.raises(SandboxError):
+                await session.read(timeout=1.0)
+            with pytest.raises(SandboxError):
+                await session.write(b"x")
+        finally:
+            await _close_regardless(session)
 
     async def test_writing_to_a_dead_child_raises_the_typed_error(
         self, tmp_path: Path
@@ -324,14 +358,17 @@ class TestReadSemantics:
         session = await SubprocessSandbox().open(
             session_spec(tmp_path, "print('dying now')")
         )
-        while await session.read(timeout=10.0):
-            pass
-        await _wait_until_dead(session)
-        assert session.alive is False
+        try:
+            while await session.read(timeout=10.0):
+                pass
+            await _wait_until_dead(session)
+            assert session.alive is False
 
-        with pytest.raises(SandboxError):
-            await session.write(b"too late\n")
-        await session.close()
+            with pytest.raises(SandboxError):
+                await session.write(b"too late\n")
+            await session.close()
+        finally:
+            await _close_regardless(session)
 
 
 # ---------------------------------------------------------------------------
@@ -354,36 +391,39 @@ class TestKillNineMidStream:
         """
         sandbox = SubprocessSandbox()
         session = await sandbox.open(session_spec(tmp_path, _TREE_ECHO_CHILD))
-        reader = LineReader(session)
+        try:
+            reader = LineReader(session)
 
-        announcement = await reader.readline()
-        grandchild_pid = int(announcement.split()[1])
-        await session.write(b"mid-stream\n")
-        assert await reader.readline() == b"echo:mid-stream"
+            announcement = await reader.readline()
+            grandchild_pid = int(announcement.split()[1])
+            await session.write(b"mid-stream\n")
+            assert await reader.readline() == b"echo:mid-stream"
 
-        # Non-vacuous guard: the tree is really up right now.
-        os.kill(grandchild_pid, 0)
-        os.killpg(session.pid, 0)
+            # Non-vacuous guard: the tree is really up right now.
+            os.kill(grandchild_pid, 0)
+            os.killpg(session.pid, 0)
 
-        os.kill(session.pid, signal.SIGKILL)
-        await _wait_until_tree_gone(session.pid, grandchild_pid)
-        assert session.alive is False
+            os.kill(session.pid, signal.SIGKILL)
+            await _wait_until_tree_gone(session.pid, grandchild_pid)
+            assert session.alive is False
 
-        result = await session.close()
-        # -SIGKILL is the status our test's own kill delivered; the 255
-        # alternative is asyncio's fabricated "reaped elsewhere" status —
-        # see _assert_died_by_kill for the mechanism and why it is tolerated.
-        assert result.exit_code == -signal.SIGKILL or result.exit_code == 255
-        assert result.killed_reason is None
-        assert result.timed_out is False
+            result = await session.close()
+            # -SIGKILL is the status our test's own kill delivered; the 255
+            # alternative is asyncio's fabricated "reaped elsewhere" status —
+            # see _assert_died_by_kill for the mechanism and why it is tolerated.
+            assert result.exit_code == -signal.SIGKILL or result.exit_code == 255
+            assert result.killed_reason is None
+            assert result.timed_out is False
 
-        # And close() is a no-op from here on: the same result object, no
-        # second teardown, nothing left to kill.
-        assert await session.close() is result
-        with pytest.raises(SandboxError):
-            await session.read(timeout=1.0)
-        with pytest.raises(SandboxError):
-            await session.write(b"x")
+            # And close() is a no-op from here on: the same result object, no
+            # second teardown, nothing left to kill.
+            assert await session.close() is result
+            with pytest.raises(SandboxError):
+                await session.read(timeout=1.0)
+            with pytest.raises(SandboxError):
+                await session.write(b"x")
+        finally:
+            await _close_regardless(session)
 
 
 class TestCloseCancels:
@@ -399,18 +439,23 @@ class TestCloseCancels:
         """
         sandbox = SubprocessSandbox()
         session = await sandbox.open(session_spec(tmp_path, _TREE_SLEEP_CHILD))
-        assert await LineReader(session).readline() == b"ready"
+        try:
+            assert await LineReader(session).readline() == b"ready"
 
-        started = time.monotonic()
-        result = await session.close()
-        elapsed = time.monotonic() - started
+            started = time.monotonic()
+            result = await session.close()
+            elapsed = time.monotonic() - started
 
-        assert elapsed < 5.0, f"close took {elapsed:.1f}s — the tree was not killed promptly"
-        assert result.killed_reason == "closed"
-        _assert_died_by_kill(result)
-        assert result.timed_out is False
-        assert session.alive is False
-        await _wait_until_tree_gone(session.pid)
+            assert elapsed < 5.0, (
+                f"close took {elapsed:.1f}s — the tree was not killed promptly"
+            )
+            assert result.killed_reason == "closed"
+            _assert_died_by_kill(result)
+            assert result.timed_out is False
+            assert session.alive is False
+            await _wait_until_tree_gone(session.pid)
+        finally:
+            await _close_regardless(session)
 
 
 class TestWallClockDeadline:
@@ -427,16 +472,19 @@ class TestWallClockDeadline:
         session = await sandbox.open(
             session_spec(tmp_path, _TREE_SLEEP_CHILD, timeout_seconds=1.5)
         )
-        assert await LineReader(session).readline() == b"ready"
+        try:
+            assert await LineReader(session).readline() == b"ready"
 
-        await _wait_until_dead(session, timeout=15.0)
-        assert session.alive is False
+            await _wait_until_dead(session, timeout=15.0)
+            assert session.alive is False
 
-        result = await session.close()
-        assert result.timed_out is True
-        assert result.killed_reason == "timeout"
-        _assert_died_by_kill(result)
-        await _wait_until_tree_gone(session.pid)
+            result = await session.close()
+            assert result.timed_out is True
+            assert result.killed_reason == "timeout"
+            _assert_died_by_kill(result)
+            await _wait_until_tree_gone(session.pid)
+        finally:
+            await _close_regardless(session)
 
 
 # ---------------------------------------------------------------------------
@@ -475,19 +523,22 @@ class TestMemoryCeiling:
         session = await sandbox.open(
             session_spec(tmp_path, _MEMORY_CHILD, memory_mb=32, timeout_seconds=30.0)
         )
-        assert await LineReader(session).readline() == b"allocated"
+        try:
+            assert await LineReader(session).readline() == b"allocated"
 
-        # The watchdog kills the tree on its own cadence; waiting for the
-        # death before close() means the result attributes the kill to the
-        # breach rather than to "closed".
-        await _wait_until_dead(session, timeout=15.0)
-        result = await session.close()
+            # The watchdog kills the tree on its own cadence; waiting for the
+            # death before close() means the result attributes the kill to the
+            # breach rather than to "closed".
+            await _wait_until_dead(session, timeout=15.0)
+            result = await session.close()
 
-        assert result.killed_reason == "memory"
-        assert result.timed_out is False
-        _assert_died_by_kill(result)
-        assert result.peak_rss_mb is not None and result.peak_rss_mb > 32
-        await _wait_until_tree_gone(session.pid)
+            assert result.killed_reason == "memory"
+            assert result.timed_out is False
+            _assert_died_by_kill(result)
+            assert result.peak_rss_mb is not None and result.peak_rss_mb > 32
+            await _wait_until_tree_gone(session.pid)
+        finally:
+            await _close_regardless(session)
 
 
 # ---------------------------------------------------------------------------
@@ -518,17 +569,26 @@ class TestEnvironmentIsolation:
                 env={"PAA_SESSION_ALLOWED": "passed-deliberately"},
             )
         )
-        reader = LineReader(session)
+        try:
+            reader = LineReader(session)
 
-        assert await reader.readline() == b"<ABSENT>"
-        assert await reader.readline() == b"passed-deliberately"
-        keys = (await reader.readline()).decode().split("|")
+            assert await reader.readline() == b"<ABSENT>"
+            assert await reader.readline() == b"passed-deliberately"
+            keys = (await reader.readline()).decode().split("|")
 
-        assert CANARY_VAR not in keys
-        assert CANARY_VALUE not in (await session.close()).stdout
-        # A whole-environment splat would be dozens of variables; the
-        # bootstrap set is a handful.
-        assert len(keys) < 20, f"child environment is suspiciously large: {sorted(keys)}"
+            assert CANARY_VAR not in keys
+            # The close is its own statement, not the payload of an assert:
+            # a failing assertion used to skip the only teardown this tree
+            # had, and an assert wrapping close() is exactly that shape.
+            result = await session.close()
+            assert CANARY_VALUE not in result.stdout
+            # A whole-environment splat would be dozens of variables; the
+            # bootstrap set is a handful.
+            assert len(keys) < 20, (
+                f"child environment is suspiciously large: {sorted(keys)}"
+            )
+        finally:
+            await _close_regardless(session)
 
 
 # ---------------------------------------------------------------------------
@@ -550,30 +610,32 @@ class TestRunWithin:
         """
         sandbox = SubprocessSandbox()
         session = await sandbox.open(session_spec(tmp_path, _ECHO_CHILD))
+        try:
+            one_shot = SandboxSpec(
+                command=(
+                    sys.executable,
+                    "-c",
+                    "import os\nprint(os.getcwd())\nprint('one-shot-ok')",
+                ),
+                workspace_path=tmp_path,
+                timeout_seconds=10.0,
+                memory_mb=128,
+            )
+            result = await sandbox.run_within(session, one_shot)
 
-        one_shot = SandboxSpec(
-            command=(
-                sys.executable,
-                "-c",
-                "import os\nprint(os.getcwd())\nprint('one-shot-ok')",
-            ),
-            workspace_path=tmp_path,
-            timeout_seconds=10.0,
-            memory_mb=128,
-        )
-        result = await sandbox.run_within(session, one_shot)
+            assert isinstance(result, SandboxResult)
+            assert result.ok
+            assert result.exit_code == 0
+            assert "one-shot-ok" in result.stdout
+            assert result.backend == "subprocess"
+            assert result.isolation_level is IsolationLevel.PROCESS
+            assert Path(result.stdout.splitlines()[0]).resolve() == tmp_path.resolve()
 
-        assert isinstance(result, SandboxResult)
-        assert result.ok
-        assert result.exit_code == 0
-        assert "one-shot-ok" in result.stdout
-        assert result.backend == "subprocess"
-        assert result.isolation_level is IsolationLevel.PROCESS
-        assert Path(result.stdout.splitlines()[0]).resolve() == tmp_path.resolve()
-
-        await session.write(b"still-alive\n")
-        assert await LineReader(session).readline() == b"echo:still-alive"
-        await session.close()
+            await session.write(b"still-alive\n")
+            assert await LineReader(session).readline() == b"echo:still-alive"
+            await session.close()
+        finally:
+            await _close_regardless(session)
 
     async def test_a_workspace_outside_the_envelope_is_refused(
         self, tmp_path: Path
@@ -581,36 +643,42 @@ class TestRunWithin:
         """The envelope's jail is the session's workspace, full stop."""
         sandbox = SubprocessSandbox()
         session = await sandbox.open(session_spec(tmp_path, _ECHO_CHILD))
-        outside = tmp_path.parent / "elsewhere-sessions"
-        outside.mkdir()
+        try:
+            outside = tmp_path.parent / "elsewhere-sessions"
+            outside.mkdir()
 
-        with pytest.raises(SandboxError) as exc_info:
-            await sandbox.run_within(
-                session,
-                SandboxSpec(
-                    command=(sys.executable, "-c", "print('x')"),
-                    workspace_path=outside,
-                    timeout_seconds=10.0,
-                ),
-            )
-        assert "escapes the workspace jail" in str(exc_info.value)
-        await session.close()
+            with pytest.raises(SandboxError) as exc_info:
+                await sandbox.run_within(
+                    session,
+                    SandboxSpec(
+                        command=(sys.executable, "-c", "print('x')"),
+                        workspace_path=outside,
+                        timeout_seconds=10.0,
+                    ),
+                )
+            assert "escapes the workspace jail" in str(exc_info.value)
+            await session.close()
+        finally:
+            await _close_regardless(session)
 
     async def test_a_closed_session_has_no_envelope(self, tmp_path: Path) -> None:
         """``run_within`` after ``close()`` refuses rather than resurrects."""
         sandbox = SubprocessSandbox()
         session = await sandbox.open(session_spec(tmp_path, _ECHO_CHILD))
-        await session.close()
+        try:
+            await session.close()
 
-        with pytest.raises(SandboxError, match="envelope is gone"):
-            await sandbox.run_within(
-                session,
-                SandboxSpec(
-                    command=(sys.executable, "-c", "print('x')"),
-                    workspace_path=tmp_path,
-                    timeout_seconds=10.0,
-                ),
-            )
+            with pytest.raises(SandboxError, match="envelope is gone"):
+                await sandbox.run_within(
+                    session,
+                    SandboxSpec(
+                        command=(sys.executable, "-c", "print('x')"),
+                        workspace_path=tmp_path,
+                        timeout_seconds=10.0,
+                    ),
+                )
+        finally:
+            await _close_regardless(session)
 
     async def test_a_foreign_session_is_refused(self, tmp_path: Path) -> None:
         """The envelope must be one this backend opened."""
@@ -670,52 +738,55 @@ class TestRunWithin:
         """
         sandbox = SubprocessSandbox()
         session = await sandbox.open(session_spec(tmp_path, _ECHO_CHILD))
-        pid_file = tmp_path / "grandchild.pid"
-        one_shot = SandboxSpec(
-            command=(sys.executable, "-c", _PIPE_HOLDING_ONESHOT, str(pid_file)),
-            workspace_path=tmp_path,
-            # Far above two interpreter startups — the root must die *inside*
-            # its budget, so any ``timed_out`` below would be the real thing,
-            # not the phantom this test exists to disprove.
-            timeout_seconds=2.0,
-            memory_mb=256,
-        )
+        try:
+            pid_file = tmp_path / "grandchild.pid"
+            one_shot = SandboxSpec(
+                command=(sys.executable, "-c", _PIPE_HOLDING_ONESHOT, str(pid_file)),
+                workspace_path=tmp_path,
+                # Far above two interpreter startups — the root must die *inside*
+                # its budget, so any ``timed_out`` below would be the real thing,
+                # not the phantom this test exists to disprove.
+                timeout_seconds=2.0,
+                memory_mb=256,
+            )
 
-        started = time.monotonic()
-        result = await sandbox.run_within(session, one_shot)
-        elapsed = time.monotonic() - started
+            started = time.monotonic()
+            result = await sandbox.run_within(session, one_shot)
+            elapsed = time.monotonic() - started
 
-        # The root's own exit code, not a phantom timeout invented by pipes
-        # it left behind.
-        assert result.exit_code == 0
-        assert result.timed_out is False
-        assert result.killed_reason is None
-        assert result.ok
-        # What the run did lose is the *drain*: the holder keeps the write
-        # ends open past the root's death, the readers hit their bound, and
-        # the loss is reported as the flag — not as silent bytes.
-        assert result.truncated_output is True
-        # The run returns promptly after the root's death: two drain bounds
-        # (one per stream) plus margin — never the holder's 120 s.
-        assert elapsed < 13.0, (
-            f"run_within stalled {elapsed:.1f}s past the root's own death"
-        )
+            # The root's own exit code, not a phantom timeout invented by pipes
+            # it left behind.
+            assert result.exit_code == 0
+            assert result.timed_out is False
+            assert result.killed_reason is None
+            assert result.ok
+            # What the run did lose is the *drain*: the holder keeps the write
+            # ends open past the root's death, the readers hit their bound, and
+            # the loss is reported as the flag — not as silent bytes.
+            assert result.truncated_output is True
+            # The run returns promptly after the root's death: two drain bounds
+            # (one per stream) plus margin — never the holder's 120 s.
+            assert elapsed < 13.0, (
+                f"run_within stalled {elapsed:.1f}s past the root's own death"
+            )
 
-        # Containment is preserved. The holder was registered with the
-        # session at spawn (the run records the whole group), so the
-        # session's teardown SIGKILLs it even though the run itself no
-        # longer kills survivors. (Death is asynchronous to the kill, so
-        # the probe polls — bounded, because a survivor that never dies
-        # must fail the test rather than hang it.)
-        grandchild_pid = int(pid_file.read_text())
-        await session.close()
-        deadline = time.monotonic() + 5.0
-        while not _pid_is_gone(grandchild_pid):
-            if time.monotonic() > deadline:
-                pytest.fail(
-                    f"grandchild {grandchild_pid} escaped the session's envelope"
-                )
-            await asyncio.sleep(0.05)
+            # Containment is preserved. The holder was registered with the
+            # session at spawn (the run records the whole group), so the
+            # session's teardown SIGKILLs it even though the run itself no
+            # longer kills survivors. (Death is asynchronous to the kill, so
+            # the probe polls — bounded, because a survivor that never dies
+            # must fail the test rather than hang it.)
+            grandchild_pid = int(pid_file.read_text())
+            await session.close()
+            deadline = time.monotonic() + 5.0
+            while not _pid_is_gone(grandchild_pid):
+                if time.monotonic() > deadline:
+                    pytest.fail(
+                        f"grandchild {grandchild_pid} escaped the session's envelope"
+                    )
+                await asyncio.sleep(0.05)
+        finally:
+            await _close_regardless(session)
 
 
 # ---------------------------------------------------------------------------
@@ -805,20 +876,25 @@ class TestRunIsStillASessionWrapper:
         session = await sandbox.open(
             session_spec(tmp_path, _ECHO_CHILD, timeout_seconds=None)
         )
-        await session.write(b"unbounded\n")
-        assert await LineReader(session).readline() == b"echo:unbounded"
-        result = await session.close()
-        assert result.killed_reason == "closed"
-        assert result.timed_out is False
+        try:
+            await session.write(b"unbounded\n")
+            assert await LineReader(session).readline() == b"echo:unbounded"
+            result = await session.close()
+            assert result.killed_reason == "closed"
+            assert result.timed_out is False
 
-        # And the one-shot path with no budget finishes its work rather than
-        # dying at a default: a 0.5-second worker under no deadline must
-        # complete.
-        done = await sandbox.run(
-            session_spec(tmp_path, "import time; time.sleep(0.5)", timeout_seconds=None)
-        )
-        assert done.exit_code == 0
-        assert done.ok
+            # And the one-shot path with no budget finishes its work rather than
+            # dying at a default: a 0.5-second worker under no deadline must
+            # complete.
+            done = await sandbox.run(
+                session_spec(
+                    tmp_path, "import time; time.sleep(0.5)", timeout_seconds=None
+                )
+            )
+            assert done.exit_code == 0
+            assert done.ok
+        finally:
+            await _close_regardless(session)
 
 
 # ---------------------------------------------------------------------------

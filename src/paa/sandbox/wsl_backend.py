@@ -85,7 +85,17 @@ _PGID_FILE_PREFIX = ".paa-wsl-pgid-"
 
 #: The ``env -i`` assignments the run's ``HOME``-pointed shell string carries
 #: that are built here rather than passed through from the child env.
-_RESERVED_ENV_KEYS = frozenset({"PATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "PATHEXT"})
+#:
+#: ``NUMBER_OF_PROCESSORS`` is the fourth member of
+#: ``paa.sandbox.base``'s ``_WINDOWS_BOOTSTRAP_KEYS`` — the Windows-host core
+#: count, which inside the distro would have anything sizing parallelism from
+#: it (``make -j $NUMBER_OF_PROCESSORS``) read a fact about the *host*, not
+#: the VM. The docker backend excludes it for the same reason (its
+#: ``_WINDOWS_ONLY_ENV_KEYS``); the same Linux child deserves the same
+#: filtering here.
+_RESERVED_ENV_KEYS = frozenset(
+    {"PATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "PATHEXT", "NUMBER_OF_PROCESSORS"}
+)
 
 #: A POSIX environment-variable NAME. ``spec.env`` is ``dict[str, str]`` with
 #: no key-name validator, and its keys come from caller code — skill
@@ -138,6 +148,125 @@ def _decode_wsl(raw: bytes) -> str:
     if sample.count(0) > len(sample) // 4:
         return raw.decode("utf-16-le", errors="replace").replace("\x00", "")
     return raw.decode("utf-8", errors="replace")
+
+
+async def _read_capped(
+    stream: asyncio.StreamReader | None,
+    max_bytes: int,
+    accumulator: list[bytes] | None = None,
+) -> tuple[bytes, bool]:
+    """Read one ``wsl.exe`` pipe, keeping at most ``max_bytes``.
+
+    The port of
+    :meth:`paa.sandbox.subprocess_backend.SubprocessSandbox._read_capped` —
+    same discipline, different pipe. Past the cap keep *draining* but stop
+    *storing*, and report the loss through the ``truncated`` flag. The
+    asymmetry is the whole design: storing without bound lets a workload
+    that prints in a loop exhaust host RAM through the pipe buffer — the
+    failure the capture cap exists for — while *not* draining would fill the
+    OS pipe buffer (~64 KB) and block the child on ``write()``. That would
+    look like containment but is a deadlock: the workload freezes mid-run
+    and only the wall-clock timeout unwedges it.
+
+    ``accumulator`` is the caller-owned list each stored chunk is also
+    appended to, so the bytes read so far survive the reader's own
+    cancellation.
+    """
+    if stream is None:
+        return b"", False
+    chunks: list[bytes] = []
+    total = 0
+    truncated = False
+    while True:
+        try:
+            chunk = await stream.read(65536)
+        except (ValueError, asyncio.LimitOverrunError):  # pragma: no cover - defensive
+            truncated = True
+            break
+        if not chunk:
+            break
+        if total < max_bytes:
+            room = max_bytes - total
+            stored = chunk[:room]
+            chunks.append(stored)
+            if accumulator is not None:
+                accumulator.append(stored)
+            if len(chunk) > room:
+                truncated = True
+            total += len(chunk)
+        else:
+            truncated = True
+    return b"".join(chunks), truncated
+
+
+async def _read_output_capped(
+    proc: asyncio.subprocess.Process, max_bytes: int
+) -> tuple[bytes, bytes, bool]:
+    """Both of the client's pipes, read concurrently and capped as they stream.
+
+    ``communicate()`` buffers the workload's *entire* output in host RAM
+    before any slice could apply the cap — ``max_capture_bytes`` is
+    documented as the bound on capture, and a workload that prints in a
+    loop can allocate gigabytes during the run's window, unbounded in time
+    as well when ``timeout_seconds`` is ``None``. This is the same failure
+    the subprocess backend's bounded reader exists to prevent, one
+    transport over, so the same discipline is applied here: each pipe is
+    read chunk-wise, at most ``max_bytes`` are stored, everything past the
+    cap is drained but discarded, and the third return value reports the
+    loss. The two reads run **concurrently** — a sequential
+    stdout-then-stderr drain can deadlock in the pipe buffer, the client
+    blocking on a full stderr pipe while the stdout reader waits for an EOF
+    the blocked client will never reach.
+
+    Both pipes reaching EOF is the client saying everything it will say, so
+    the client's exit is awaited — bounded — before returning, the way
+    ``communicate()`` implicitly reaped it.
+
+    A stand-in without real :class:`asyncio.StreamReader` pipes (the fake
+    daemons the committed suite runs) has no pipes to read, so it falls
+    back to ``communicate()`` with the cap applied post hoc — the volume
+    those fakes produce is bounded by construction.
+
+    The caller wraps this in a timeout or cancels it; either unwind cancels
+    and awaits both readers here, so no read task is left behind holding a
+    pipe.
+    """
+    # The stand-ins the fake-daemon suite runs carry no ``stdout``/``stderr``
+    # attributes at all, so the pipes are probed defensively rather than
+    # assumed.
+    stdout_pipe = getattr(proc, "stdout", None)
+    stderr_pipe = getattr(proc, "stderr", None)
+    if not isinstance(stdout_pipe, asyncio.StreamReader) or not isinstance(
+        stderr_pipe, asyncio.StreamReader
+    ):
+        stdout_raw, stderr_raw = await proc.communicate()
+        return (
+            stdout_raw[:max_bytes],
+            stderr_raw[:max_bytes],
+            len(stdout_raw) > max_bytes or len(stderr_raw) > max_bytes,
+        )
+
+    stdout_acc: list[bytes] = []
+    stderr_acc: list[bytes] = []
+    readers = (
+        asyncio.create_task(_read_capped(stdout_pipe, max_bytes, stdout_acc)),
+        asyncio.create_task(_read_capped(stderr_pipe, max_bytes, stderr_acc)),
+    )
+    try:
+        (stdout, out_truncated), (stderr, err_truncated) = await asyncio.gather(*readers)
+    finally:
+        # Timeout or cancellation unwinds here: the readers must not be left
+        # running against pipes the caller is about to kill from the other
+        # end. (On the success path both tasks are already done and this is
+        # a no-op.)
+        for reader in readers:
+            reader.cancel()
+        for reader in readers:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await reader
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(proc.wait(), timeout=_DRAIN_TIMEOUT_SECONDS)
+    return stdout, stderr, out_truncated or err_truncated
 
 
 class WslSandbox(Sandbox):
@@ -700,14 +829,23 @@ class WslSandbox(Sandbox):
 
         timed_out = False
         killed_reason: str | None = None
+        read_truncated = False
         cap = self._settings.max_capture_bytes
 
         try:
+            # The capture is bounded *while the bytes stream*, not after the
+            # fact — :func:`_read_output_capped` replaces an unbounded
+            # ``communicate()`` and answers the ``truncated`` question
+            # itself. The timeout wrapper keeps its old meaning: the whole
+            # combined wait (both pipes to EOF plus the client's exit) is
+            # the work's budget.
             if spec.timeout_seconds is None:
-                stdout_raw, stderr_raw = await proc.communicate()
+                stdout_raw, stderr_raw, read_truncated = await _read_output_capped(
+                    proc, cap
+                )
             else:
-                stdout_raw, stderr_raw = await asyncio.wait_for(
-                    proc.communicate(), timeout=spec.timeout_seconds
+                stdout_raw, stderr_raw, read_truncated = await asyncio.wait_for(
+                    _read_output_capped(proc, cap), timeout=spec.timeout_seconds
                 )
         except TimeoutError:
             timed_out = True
@@ -733,7 +871,10 @@ class WslSandbox(Sandbox):
         with contextlib.suppress(OSError):
             pgid_file.unlink(missing_ok=True)
 
-        truncated = len(stdout_raw) > cap or len(stderr_raw) > cap
+        # The reader's answer is the loss report; the length check stays as
+        # belt and braces (a fallback path can still return an uncapped
+        # payload whose first ``cap`` bytes are all the result keeps).
+        truncated = read_truncated or len(stdout_raw) > cap or len(stderr_raw) > cap
         duration_ms = (time.perf_counter() - started) * 1000.0
 
         return SandboxResult(

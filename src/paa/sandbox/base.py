@@ -461,7 +461,9 @@ class SandboxResult(BaseModel):
     """How ``memory_mb`` was actually enforced: ``"cgroup"`` (the kernel's own
     limit on the container's cgroup — which is what the Docker backend's
     ``--memory`` is, under *either* OCI runtime, measured), ``"job_object"``
-    (the Windows kernel), ``"watchdog"`` (sampled, best-effort), or
+    (the Windows kernel), ``"ulimit"`` (the WSL backend's ``ulimit -v``
+    address-space cap, enforced by the distro's kernel inside the probed
+    namespace chain), ``"watchdog"`` (sampled, best-effort), or
     ``"none"``.
 
     Which runtime ran the container is a separate fact, and it is recorded
