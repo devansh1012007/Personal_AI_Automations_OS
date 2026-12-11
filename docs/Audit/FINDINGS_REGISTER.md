@@ -323,7 +323,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-25-15 | Low | correctness | validation/patch | src/paa/validation/patch.py:692-699 (`_locate`: `if not needle: return | confirmed | not individually verified | OPEN |
 | F-25-16 | Low | correctness | validation/patch | src/paa/validation/patch.py:535-550 (DELETE branch checks only | confirmed | not individually verified | OPEN |
 | F-25-17 | Low | security (defense-in-depth) | validation/test_runner + engine | src/paa/validation/test_runner.py:178-179 (`command.extend(extra_args); | confirmed | not individually verified | OPEN |
-| F-25-18 | Low | security (fail-open posture) | runtime | src/paa/runtime.py:931-941 (`except Exception: log.warning("runtime.validator_un | confirmed | not individually verified | OPEN |
+| F-25-18 | Low | security (fail-open posture) | runtime | src/paa/runtime.py:940-950 (`except Exception: log.warning("runtime.validator_un | confirmed | not individually verified | OPEN |
 | F-26-17 | Low | correctness / robustness | ledger/events + ledger/store | src/paa/ledger/events.py:172 (`recorded_at` caller-supplied, only tz-checked), s | confirmed | not individually verified | OPEN |
 | F-26-18 | Low | correctness | ledger/replay | src/paa/ledger/replay.py:262-265 (`TaskPhase(payload.get("resume_phase", ...))`  | confirmed | not individually verified | OPEN |
 | F-26-19 | Low | roadmap gap / security | ledger/mandate | src/paa/ledger/mandate.py:124-158 (`Scope`: workspace/permission_mode/budget/pip | confirmed | not individually verified | OPEN |

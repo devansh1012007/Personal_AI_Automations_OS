@@ -80,7 +80,7 @@ Manifest capture + drift detection (`hash_file`).
 ## Runtime behavior
 
 - Lazy import in `runtime.py` (`try/except`) — validation unavailable degrades
-  gracefully (`runtime.py:933`).
+  gracefully (`runtime.py:942`).
 - Tests run last and only inside a sandbox (`validation/engine.py:245`).
 - `ok` requires positive evidence; absence of failure ≠ pass (`test_runner.py:83`).
 

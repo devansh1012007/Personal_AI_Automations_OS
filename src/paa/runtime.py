@@ -892,6 +892,15 @@ class Runtime:
                 snapshotter=_try_snapshotter(settings),
                 requeuer=queue,
                 max_attempts=settings.queue.max_delivery_attempts,
+                # RX-12B follow-up (N2.6, fidelity-only): an oversized
+                # pipeline-call outcome row is journalled as a blob stub
+                # carrying none of its payload fields. With the store threaded
+                # the sweep resolves and digest-verifies the stub; without it
+                # the scan still reads the seq from the sealed discriminator
+                # ``call:<seq>:KIND``, so an unwired runtime loses resolution
+                # fidelity, never correctness. Degrades to None below rather
+                # than failing the boot.
+                blob_store=_try_blob_store(settings),
             )
 
             backpressure = None
@@ -1027,6 +1036,36 @@ def _try_snapshotter(settings: Settings) -> Any:
         )
     except Exception as exc:
         log.warning("runtime.snapshotter_unavailable", error=str(exc))
+        return None
+
+
+def _try_blob_store(settings: Settings) -> Any:
+    """Build the cold-lake store the recovery sweep resolves blob stubs with.
+
+    RX-12B follow-up (N2.6 plumbing): a pipeline-call outcome whose payload
+    passed the inline limit is journalled as a blob stub, and the
+    interrupted-call scan reads a call's ``seq`` out of that payload. A store
+    here lets the sweep resolve and verify the stub (
+    :func:`paa.ledger.events.resolve_blobbed_payload` checks the digest and the
+    canonical bytes); without one the scan falls back to the sealed
+    discriminator ``call:<seq>:KIND``, the identity that survives blobbing by
+    design — resolution fidelity, never correctness.
+
+    Same contract as every ``_try_*`` above: a working store or ``None``,
+    never a raise. ``None`` costs fidelity only and must never cost the
+    boot. The import stays lazy so a laptop install without the S3 extra
+    stays importable, and an S3 deployment whose server is unreachable at
+    boot (the store's constructor ensures the bucket exists, a network
+    round trip) degrades here rather than failing to start — the sweep
+    still answers through the discriminator, and the pipelines journal
+    re-threading the same factory on its own paths is unaffected.
+    """
+    try:
+        from paa.storage.coldlake import get_blob_store
+
+        return get_blob_store(settings.storage)
+    except Exception as exc:
+        log.warning("runtime.blob_store_unavailable", error=str(exc))
         return None
 
 

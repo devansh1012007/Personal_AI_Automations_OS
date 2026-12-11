@@ -223,7 +223,7 @@ paa agent "prompt" (cli/coder.py:44)
   catch all exceptions and return `None` with a warning (`runtime.py:760`).
 - **Sandbox probe is bounded at 30s:** `_acquire_sandbox` uses
   `asyncio.wait_for(..., timeout=_SANDBOX_PROBE_BOUND_SECONDS)` then falls
-  back to subprocess (`runtime.py:1112`).
+  back to subprocess (`runtime.py:1151`).
 - **API is an edge layer only:** `create_app` parses/validates and delegates to
   `Runtime`; it holds no application state and makes no model calls
   (`api/app.py:54`).

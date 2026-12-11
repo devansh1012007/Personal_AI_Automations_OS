@@ -64,7 +64,7 @@ These were traced against actual source (file:line cited in the documents):
 6. **Coder agent tool loop** (`cli/coder.py:85` → `coder/agent.py:115` → `coder/loop.py:142` → `model_adapter.py:161` → `runtime_tools.py` tools).
 7. **Validation pipeline** schema→AST→patch→drift→tests (`validation/engine.py:215`, `validation/patch.py:270`).
 8. **Delegation safety** depth/cycle/node bounds (`delegation.py:87`, `src/paa/agents/orchestrator.py:577`).
-9. **Sandbox degradation** 5s probe → subprocess fallback (`runtime.py:1112`).
+9. **Sandbox degradation** 5s probe → subprocess fallback (`runtime.py:1151`).
 10. **Backpressure** NORMAL/DEGRADED/SHEDDING with control-plane always accepted (`backpressure.py:115`).
 
 ## Cross-document inconsistencies found and resolved

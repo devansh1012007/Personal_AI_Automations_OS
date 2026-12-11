@@ -36,8 +36,8 @@ Programmatic: `Runtime.build()` (`src/paa/runtime.py:772`):
 5. Optional backends: `_try_vector`, `_try_graph`, `_try_queue` — degrade, never
    raise (`runtime.py:760`–`:780`).
 6. `_build_agents()` constructs planner, policy, worker, critic, context
-   builders, router (`runtime.py:1088`).
-7. `_acquire_sandbox()` — 5s probe, falls back to subprocess (`runtime.py:1112`).
+   builders, router (`runtime.py:866`).
+7. `_acquire_sandbox()` — 5s probe, falls back to subprocess (`runtime.py:1151`).
 8. `ChiefOrchestrator` assembled with all collaborators (`runtime.py:598`).
 9. `boot_recovery()` runs `RecoveryEngine.boot_sweep()` before accepting work
    (`runtime.py:742`).
