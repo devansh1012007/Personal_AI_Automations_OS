@@ -65,7 +65,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    `ValidationArtifact` with `source_files`, `patch`, `payload(+schema)`,
    `workspace_path=settings.storage.workspace_root` — and **never** sets `run_tests` or
    `expected_manifest_hash`; `DeterministicValidationEngine()` is constructed with no sandbox
-   (`runtime.py:975`), so `test_runner` is `None`. The wired gate therefore runs at most
+   (`runtime.py:984`), so `test_runner` is `None`. The wired gate therefore runs at most
    schema → AST → patch. Check order and short-circuit semantics verified
    (`src/paa/validation/engine.py:228-259`); empty-artifact → FAIL verified (`src/paa/validation/engine.py:263-264`).
 2. **Critic consumption** (`reasoning.py:310-321 _deterministic`): catches any engine exception
@@ -582,7 +582,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: security (fail-open posture)
 - Component: runtime
-- Location: src/paa/runtime.py:931-941 (`except Exception: log.warning("runtime.validator_unavailable")`
+- Location: src/paa/runtime.py:940-950 (`except Exception: log.warning("runtime.validator_unavailable")`
   — the critic then runs with `validation_engine=None`; reasoning.py:280-281 treats a None
   validator as "pass deterministic stage")
 - Root cause: import/construction failure of first-party validation code is absorbed as a
