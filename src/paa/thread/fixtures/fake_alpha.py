@@ -29,17 +29,38 @@ def _notes_lines() -> list[str]:
     """The shared thread notes as they stand, without a trailing blank."""
     try:
         with open(NOTES_FILE, encoding="utf-8") as handle:
-            return [line for line in handle.read().splitlines() if line.strip()]
+            lines = handle.read().splitlines()
     except FileNotFoundError:
         return []
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return lines
+
+
+def _notes_end_without_newline() -> bool:
+    """Whether the notes file is non-empty and does not end in a newline."""
+    try:
+        size = os.path.getsize(NOTES_FILE)
+    except OSError:
+        return False
+    if size == 0:
+        return False
+    with open(NOTES_FILE, "rb") as handle:
+        handle.seek(size - 1)
+        return handle.read(1) != b"\n"
 
 
 def main() -> int:
+    thread = os.environ.get("PAA_THREAD_ID") or "standalone"
     segment = os.environ.get("PAA_THREAD_SEGMENT") or "standalone"
     prior = _notes_lines()
     with open(NOTES_FILE, "a", encoding="utf-8") as handle:
+        if _notes_end_without_newline():
+            # A hand-authored last line without its own newline would merge
+            # with this stint's note; one separator keeps them two lines.
+            handle.write("\n")
         handle.write(
-            f"fake-alpha: segment {segment} took the thread "
+            f"fake-alpha: thread {thread} segment {segment} took the thread "
             f"({len(prior)} note line(s) went before)\n"
         )
     with open(WORK_FILE, "w", encoding="utf-8") as handle:

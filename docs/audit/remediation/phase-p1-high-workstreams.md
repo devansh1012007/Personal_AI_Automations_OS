@@ -38,7 +38,7 @@ Effort: 5-6 days (highest risk; platform-dependent testing). Owns the Windows/WS
 | Location | Defect | Status |
 |---|---|---|
 | `src/paa/agents/context_agents.py:384` | planner feeds FACT ids to graph traversal that requires ENTITY ids; graph tier silently always empty | - |
-| `src/paa/agents/policy.py:241` | traversal gate cannot see the plan shapes it is documented to scan (unquoted and single-backslash paths) | - |
+| `src/paa/agents/policy.py:278` | traversal gate cannot see the plan shapes it is documented to scan (unquoted and single-backslash paths) | - |
 | `src/paa/agents/reasoning.py:459` | task workspace never reaches the worker sandbox; steps run in the server process's cwd | - |
 | `src/paa/agents/reasoning.py:459` | WorkerCell sandbox workspace reads a metadata key nobody ever sets; jail silently becomes the host process CWD | - |
 | `src/paa/agents/specialists/coding.py:121` | specialist's model call drops all routing context, breaking escalation policy and audit attribution | - |
@@ -46,7 +46,7 @@ Effort: 5-6 days (highest risk; platform-dependent testing). Owns the Windows/WS
 1. `context_agents.py:384` - translate FACT ids to ENTITY ids at the planner/graph
    boundary (or accept both id kinds explicitly). Contract test: planner output -> non-empty
    traversal results.
-2. `policy.py:241` - normalise plan text (unquoted tokens, single-backslash paths) into
+2. `policy.py:278` - normalise plan text (unquoted tokens, single-backslash paths) into
    the canonical shape the traversal gate scans. Tests: each documented bypass shape.
 3. `reasoning.py:459` (workspace) - thread the task workspace into WorkerCell sandbox
    construction; fail closed when absent (or allocate a per-task temp dir). Test: steps run
@@ -96,9 +96,9 @@ Effort: 3-4 days.
 | `src/paa/ledger/events.py:119` | digest commits to payload shapes the persisted row serialises differently; any payload carrying a `datetime`/`set`/`BaseModel` permanentl... | - |
 | `src/paa/ledger/recovery.py:833` | Blobbed `PIPELINE_CALL_COMPLETED` rows are invisible to the interrupted-call scan, so the boot sweep appends a false `PIPELINE_CALL_FAILE... | - |
 | `src/paa/ledger/recovery.py:979` | Workspace drift reconciliation is dead wiring: nothing ever checkpoints, so the sweep's restore/rollback path can never fire | - |
-| `src/paa/memory/creator.py:1350` | claimed signals stranded in `processing` forever; module docstring claims the opposite | - |
+| `src/paa/memory/creator.py:1365` | claimed signals stranded in `processing` forever; module docstring claims the opposite | - |
 
-1. `creator.py:1350` - requeue sweep recovering signals stranded in `processing`
+1. `creator.py:1365` - requeue sweep recovering signals stranded in `processing`
    (docstring-conformant). Test: crash-injection then recovery.
 2. `events.py:119` - canonicalise the payload once; use the same canonical form for digest
    and persisted row. Round-trip test with a datetime-bearing payload.

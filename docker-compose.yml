@@ -71,7 +71,13 @@ services:
       - |
         set -eu
         mkdir -p /data
-        chown -R ${PAA_UID:-10001}:${PAA_GID:-10001} /data
+        # Hard-coded 10001:10001 — the image's own `USER paa` and the value
+        # docs/deployment/docker.md prescribes. A PAA_UID/PAA_GID
+        # interpolation knob was a trap, not a feature: no `user:` key
+        # honours an override, so any non-10001 value handed /data to a user
+        # the runtime is not and crash-looped the paa service with a
+        # PermissionError on its own state directory.
+        chown -R 10001:10001 /data
         chmod 0750 /data
     volumes:
       - ${PAA_DATA_DIR:-/srv/paa/data}:/data
@@ -115,6 +121,12 @@ services:
       # Every substitution here is REQUIRED. A bare ${VAR} substitutes the
       # empty string, so a stale .env would produce a DSN with no password and
       # the stack would come up unable to reach its database. See .env.example.
+      #
+      # The `:?` guards catch *unset* variables, not *malformed* ones: psycopg
+      # parses this DSN as a URI (RFC 3986), so POSTGRES_USER and
+      # POSTGRES_PASSWORD must not contain `@ : / ? # %` unless
+      # percent-encoded — an unencoded reserved character splits or misparses
+      # the userinfo, and the runtime dies at boot on a DSN it cannot parse.
       PAA_STORAGE__POSTGRES_DSN: postgresql://${POSTGRES_USER:?POSTGRES_USER must be set — see .env.example}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set — see .env.example}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB must be set — see .env.example}
       PAA_STORAGE__BACKEND_QUEUE: redis
       PAA_STORAGE__REDIS_URL: redis://redis:6379/0
@@ -222,10 +234,11 @@ services:
       # network is denied). See
       # docs/adr/0024 for the decision and its alternatives.
       #
-      # Under gVisor the socket also needs `--host-uds=all` in the daemon's runtime
-      # registration — see docker-compose.gvisor.yml. Both socket spellings
-      # are listed there, because /var/run is a symlink to /run on the host
-      # but not necessarily inside the container.
+      # Under gVisor the socket also needs `--host-uds=all` in the daemon's
+      # runtime registration — see docker-compose.gvisor.yml: the flag is a
+      # category, not a path, and covers both socket spellings because
+      # /var/run is a symlink to /run on the host but not necessarily inside
+      # the container.
       - /var/run/docker.sock:/var/run/docker.sock
     # The socket is root:<docker-gid> mode 0660. The daemon user is uid 10001
     # and is not in the host's docker group, so the GID is added as a

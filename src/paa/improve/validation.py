@@ -208,15 +208,21 @@ def _scan_error(error: OSError) -> None:
 
 
 def copy_repo(repo_root: Path, dest: Path) -> Path:
-    """Copy the repository into ``dest`` deterministically (no metadata).
+    """Copy the repository into ``dest`` deterministically.
 
-    A plain content copy, walked in sorted order: the scratch tree is
-    derived data that exists only for the duration of one validation, so
-    permissions, mtimes and symlinks are not preserved — only files and
-    directories. Skips :data:`_SKIP_DIRS` at any depth. A directory that
-    cannot be scanned aborts the copy with a named
-    :class:`~paa.core.errors.PaaError` (see :func:`_scan_error`) — never a
-    silently incomplete tree.
+    A content copy, walked in sorted order: each file's permission bits
+    are carried (``os.chmod`` after the copy, so a ``./check.sh`` gate
+    command keeps its executable bit in the scratch), while mtimes and
+    symlinks are not preserved — only files and directories. Skips
+    :data:`_SKIP_DIRS` at any depth. A directory that cannot be scanned
+    aborts the copy with a named :class:`~paa.core.errors.PaaError` (see
+    :func:`_scan_error`) — never a silently incomplete tree.
+
+    The scratch tree's lifetime is the caller's: ``run_validation`` never
+    removes it (a direct call's scratch outlives the call by design), so
+    whoever derives it owns its removal — the facade deletes its copy at
+    the end of the validate stage, once the verdict and evidence files
+    are written.
     """
     repo_root = Path(repo_root)
     dest = Path(dest)
@@ -239,6 +245,12 @@ def copy_repo(repo_root: Path, dest: Path) -> Path:
             target = dest / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
+            # ``copyfile`` is content-only: the destination lands at
+            # 0666 & ~umask and an executable gate script would fail with
+            # exit 126 (Permission denied) in the scratch — a
+            # deterministically wrong red. The permission bits are
+            # carried (not mtimes, not ownership).
+            os.chmod(target, source.stat().st_mode & 0o777)
     return dest
 
 
@@ -321,6 +333,14 @@ async def _run_command(argv: Sequence[str], cwd: Path, timeout_s: int) -> Comman
         # verdict resolves on the gate's own exit code.
         _kill_group(proc)
         await proc.wait()
+    except BaseException:
+        # Cancellation is an anticipated path (the facade catches
+        # ``asyncio.CancelledError`` around every stage): an unwind out of
+        # the gate wait must not leak the child holding its pipes — the
+        # whole group dies before the exception (CancelledError included)
+        # propagates, so a cancelled task leaves no orphaned gate process.
+        _kill_group(proc)
+        raise
     out_stored, out_sha, out_len, out_trunc = await stdout_task
     err_stored, err_sha, err_len, err_trunc = await stderr_task
     return CommandOutcome(

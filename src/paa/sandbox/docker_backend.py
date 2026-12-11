@@ -147,12 +147,21 @@ def _is_root_user(user: str) -> bool:
     would wave container-root through. The comparison is on the uid part
     only, so ``0:1000`` is root as well — the gid does not make it less
     root.
+
+    The parse test is :meth:`str.isdecimal`, **not** :meth:`str.isdigit`:
+    ``isdigit`` also accepts digit characters ``int()`` refuses (the
+    superscript spellings), and the daemon-reported ``Config.User`` reaches
+    this function *before* the shape guard (:func:`_is_safe_user_spec`) that
+    would have refused such a string. A bare ``ValueError`` off ``int()`` is
+    not on ``run()``'s documented failure surface; ``isdecimal`` answers
+    exactly the question "can ``int()`` parse this", so an unparseable
+    spelling is just "not a root spelling" and the caller falls back.
     """
     value = user.strip()
     if not value:
         return True
     uid = value.split(":", 1)[0].strip()
-    if uid.isdigit():
+    if uid.isdecimal():
         return int(uid) == 0
     return uid.lower() == "root"
 
@@ -513,8 +522,13 @@ class DockerSandbox(Sandbox):
             return facts
 
         try:
-            healthy = await self.healthcheck()
-        except Exception as exc:  # pragma: no cover - healthcheck never raises
+            # The *daemon probe*, not :meth:`healthcheck`: the doctor must
+            # still say "reachable" on a daemon that answers without the
+            # image — the missing image is named on its own row below, and
+            # collapsing the two facts into one "unreachable" would send the
+            # operator after the wrong failure.
+            reachable = await self._probe()
+        except Exception as exc:  # pragma: no cover - the probe never raises
             facts["daemon"] = f"probe failed: {exc}"
             return facts
 
@@ -524,7 +538,7 @@ class DockerSandbox(Sandbox):
         # before the probe is the stale one, and it is exactly the snapshot
         # that makes a diagnostic contradict itself.
         facts = self.describe()
-        if not healthy:
+        if not reachable:
             facts["daemon"] = "unreachable"
             # The image is NOT probed when the daemon did not answer.
             # `docker image inspect` exits non-zero in that case too, so
@@ -610,16 +624,38 @@ class DockerSandbox(Sandbox):
         return value
 
     async def healthcheck(self) -> bool:
-        """Whether the Docker CLI exists and a daemon answers. Never raises.
+        """Whether this backend can run work **right now**. Never raises.
 
-        Checks the *daemon*, not just the CLI: ``docker`` on PATH with Docker
-        Desktop stopped is the single most common state on a Windows dev
-        machine, and a CLI-only check would route work to a backend that
-        cannot start a container.
+        Three facts, cheapest first: the CLI exists, a daemon answers, and
+        the sandbox image is present. The first two are the classic probe;
+        the third is the contract ``base.py`` states for this method — "can
+        run work *right now*" — and a daemon without the image fails every
+        run at ``docker create``. Folding the (TTL-cached)
+        :meth:`_image_present` probe in here is what lets the ``auto``
+        selection walk degrade to WSL or subprocess on a host that has a
+        daemon but never built the image, instead of selecting a backend
+        that then fails every run as a workload error.
+
+        The image refusal is only on a **determinate absence**: a presence
+        probe that itself failed (``None`` — "could not tell") does not
+        refuse a daemon that just answered, because refusing on a guess is
+        the same lie the doctor refuses to tell, in the other direction.
         """
         if self._healthy is not None:
             return self._healthy
-        self._healthy = await self._probe()
+        if not await self._probe():
+            self._healthy = False
+            return self._healthy
+        present = await self._image_present()
+        if present is False:
+            log.warning(
+                "sandbox.docker.unavailable",
+                image=self._image,
+                reason="the daemon answered but the image is not present",
+            )
+            self._healthy = False
+        else:
+            self._healthy = True
         return self._healthy
 
     async def _probe(self) -> bool:
@@ -1781,6 +1817,18 @@ class DockerSandbox(Sandbox):
                 await self._reap(remover)
 
     async def _force_kill(self, container_name: str) -> None:
+        """Kill the container, forcibly — and reap the client we spawned for it.
+
+        This runs on the start-timeout and work-timeout paths, precisely
+        where the daemon may be wedged, and the ``docker`` CLI has no
+        client-side timeout of its own: against a hung daemon the client
+        hangs indefinitely. So the wait is bounded, and the *client* is
+        reaped when the wait overruns — the same invariant the sibling
+        :meth:`_remove_container` states and enforces. The container is the
+        daemon's business; the client is ours, and a client left running is
+        a process the backend leaked, holding the event loop's transport
+        table open on a path that is already failing.
+        """
         with contextlib.suppress(Exception):
             killer = await self._exec(
                 "docker",
@@ -1789,5 +1837,8 @@ class DockerSandbox(Sandbox):
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await asyncio.wait_for(killer.wait(), timeout=_STOP_TIMEOUT_SECONDS)
+            try:
+                await asyncio.wait_for(killer.wait(), timeout=_STOP_TIMEOUT_SECONDS)
+            except TimeoutError:
+                await self._reap(killer)
 

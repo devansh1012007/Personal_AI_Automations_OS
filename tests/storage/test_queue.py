@@ -269,11 +269,16 @@ async def test_expired_claim_is_redelivered_by_reclaim(queue: SqliteMessageQueue
     """The crashed-worker path: claim, never ack, get it back."""
     message = await queue.enqueue(WORKERS, {"task": "orphan"})
 
-    claimed = await queue.claim(WORKERS, "doomed-worker", visibility_timeout=0.05)
+    # The visibility window is 0.3 s, wide enough that the assertions below
+    # still sit inside it after a routine scheduling stall (a 0.05 s window
+    # could lapse mid-test and flip the invisible-claim assertion). The
+    # lapse sleep is 0.35 s, so the window has genuinely closed when the
+    # reclaim runs.
+    claimed = await queue.claim(WORKERS, "doomed-worker", visibility_timeout=0.3)
     assert len(claimed) == 1
     assert await queue.claim(WORKERS, "healthy-worker") == []
 
-    await asyncio.sleep(0.1)  # let the visibility window lapse
+    await asyncio.sleep(0.35)  # let the visibility window lapse
 
     assert await queue.reclaim_expired() == 1
 
@@ -425,7 +430,10 @@ async def test_refresh_extends_only_for_the_live_holder(lock: SqliteDistributedL
 
 
 async def test_refresh_keeps_a_long_critical_section_alive(lock: SqliteDistributedLock) -> None:
-    await lock.acquire("entity:42", "holder-a", 0.2)
+    # The lease is 0.5 s — comfortably wider than the 0.1 s sleep below, so
+    # a routine stall between the two statements cannot lapse it before the
+    # refresh runs (a 0.2 s lease failed exactly that way under load).
+    await lock.acquire("entity:42", "holder-a", 0.5)
     await asyncio.sleep(0.1)
 
     assert await lock.refresh("entity:42", "holder-a", 60) is True

@@ -32,11 +32,11 @@ model (`src/paa/agents/orchestrator.py:9`, `policy.py:7`).
 - `AgentContext`: correlation/session/task ids, modality, permission mode,
   recursion depth, token budget; `spend()` raises `BudgetExceededError` on
   overspend (`agents/base.py:245`); `child()` halves token budget per depth
-  (`agents/base.py:247`).
+  (`agents/base.py:256`).
 - `AgentMessage`: frozen typed envelope with `MessageType` intent
   (`agents/base.py:110`).
 - `AgentResult`: ok, value, error, tokens_consumed, latency_ms, model_used,
-  escalated, confidence (`agents/base.py:175`).
+  escalated, confidence (`agents/base.py:180`).
 - `Agent.delegate(target, intent, payload, ctx)` routes through the
   orchestrator's `DelegationRegistry` — never peer-to-peer (`agents/base.py:373`).
 
@@ -51,7 +51,7 @@ model (`src/paa/agents/orchestrator.py:9`, `policy.py:7`).
 - `_check_policy` (`src/paa/pipelines/builtin.py:371`) — policy agent; blocked → `POLICY_BLOCKED`/
   `SECURITY_VIOLATION`; human gate → `AWAITING_HUMAN_ATTESTATION`; else
   `POLICY_CLEARED` (`src/paa/pipelines/builtin.py:483`).
-- `_execute_steps` (`src/paa/pipelines/builtin.py:766`) — per step: `EXECUTION_STARTED` → worker → critic
+- `_execute_steps` (`src/paa/pipelines/builtin.py:806`) — per step: `EXECUTION_STARTED` → worker → critic
   → `EXECUTION_COMPLETED`/`VALIDATION_FAILED`; retry up to `max_step_retries`
   (default 2, `src/paa/agents/orchestrator.py:197`).
 - `_commit` (`src/paa/pipelines/builtin.py:494`) — `MUTATION_COMMITTED` (terminal).
@@ -64,7 +64,7 @@ recovery.
   schema)` — the narrow model seam agents depend on.
 - `StrategicPlanner` (`:62`) — compiles goal+context into steps; deterministic
   fallback when no model; `_normalise` preserves passthrough keys
-  (`:155`) — a security requirement (dangerous `command`/`required_permissions`
+  (`:156`) — a security requirement (dangerous `command`/`required_permissions`
   must reach policy + sandbox).
 - `CriticReviewer` (`:194`) — deterministic validation first, model second;
   model can only downgrade (`:226`).
@@ -75,8 +75,8 @@ recovery.
 
 ### `policy.py` — PolicyRiskAgent
 Deterministic risk gate, **no model consulted** (`policy.py:7`). Checks:
-permissions (`:182`), LOCKDOWN network (`:202`), irreversible ops under SAFE
-(`:230`, `_IRREVERSIBLE_PATTERNS` at `:37`), paths (`:230`), operator rules
+permissions (`:217`), LOCKDOWN network (`:202`), irreversible ops under SAFE
+(`:230`, `_IRREVERSIBLE_PATTERNS` at `:43`), paths (`:230`), operator rules
 from DB (`:242`), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 [0,1]; `_needs_gate()` (`:318`) decides human-gate need by mode.
 
@@ -87,7 +87,7 @@ from DB (`:242`), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk scor
 (`:123`). `DelegationRegistry` holds graphs keyed by correlation (`:140`).
 
 ### `context_agents.py` — context builders
-`PlannerContextBuilder` (`:236`) — all domains; `WorkerContextBuilder` (`:271`)
+`PlannerContextBuilder` (`:236`) — all domains; `WorkerContextBuilder` (`:287`)
 — drops narrative domains, fails on vacant slots (`hydration_required`,
 `:446`). Both use `BoundedContextGatherer` + `QueryExpander`.
 
@@ -109,14 +109,14 @@ from DB (`:242`), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk scor
 | `ChiefOrchestrator` → all agents | calls `agent.run(message, ctx)` | Drive lifecycle phases | `src/paa/pipelines/builtin.py:701`, `:757`, `:444`, `:792`, `:849` |
 | `Agent` → `DelegationRegistry` | `delegate()` | Orchestrator owns delegation graph | `agents/base.py:373`, `src/paa/agents/orchestrator.py:577` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:101`, `:246`, `:353` |
-| `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:100` |
+| `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:101` |
 | `PolicyRiskAgent` → `Database` | `fetch_all(hot_serving_policy_rules)` | Operator rules | `policy.py:255` |
 | `Context builders` → `Database`/vector/graph | fetch facts/semantic/graph | Build context packet | `context_agents.py:144`, `:244`, `:341` |
-| `Runtime.build` | constructs all agents | Composition root | `runtime.py:1043` |
+| `Runtime.build` | constructs all agents | Composition root | `runtime.py:1088` |
 
 ## Runtime behavior
 
-- Initialized by `Runtime.build()` → `_build_agents()` (`runtime.py:1043`).
+- Initialized by `Runtime.build()` → `_build_agents()` (`runtime.py:1088`).
 - Each `Agent.run()` is async, applies cross-cutting guarantees, returns
   `AgentResult`.
 - Delegation is mediated, non-blocking at topology level (DAG wait graph).

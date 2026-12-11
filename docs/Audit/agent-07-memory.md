@@ -55,7 +55,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 ## Execution paths traced
 
 1. **Write-through-cold-lake order**: `api/app.py:203-222` → `SignalRepository.record` (idempotent on `(channel, external_id)`, JSON-validated pre-insert, CAS offload >64 KB) → daemon `_ingestion_loop` (`daemon.py:173-191`) → `MemoryCreator.run_batch` → `_claim` (SELECT+UPDATE in one tx) → extract → resolve → conflict check → `_commit` (entities + facts + `sync_status='processed'` in **one** transaction) → `_enqueue_embeddings` (pending = durable queue). Order is enforced; the coder tool path (`runtime_tools.py:540-646`) additionally takes a single-row claim, releases on failure, and waits out a lost race — matches ADR-0022 exactly.
-2. **Chat remember**: `chat/loop.py:602-657` — lake row per turn; assistant turns episodic-only (marked processed without extraction); degrade path when the signal repo is absent (see F-07-02).
+2. **Chat remember**: `chat/loop.py:603-674` — lake row per turn; assistant turns episodic-only (marked processed without extraction); degrade path when the signal repo is absent (see F-07-02).
 3. **MCP memory_remember**: `mcp/server.py:909-958` — same shape, same degrade path.
 4. **Entity resolution ladder**: exact (`canonical_name_norm`) → alias (`aliases_norm` expansion) → fuzzy (phrase pass, then broad pass as a *gate* decision; count-proxy order, Python Jaccard gate, `>=` last-max tie-break over a total order) — both dialects verified against ADR-0029 decisions 1–9 and ADR-0044 stored normalisation (norm columns written by `facts.py:446-447`, read at `facts.py:594/636`; FTS triggers index norm text, `schema_sqlite.sql:247-264`; v6 Python backfill `migrations.py:1343-1420`; graph second writer honours the fold, `src/paa/storage/graph/sqlite_backend.py:95-104`).
 5. **Contradiction**: `creator._detect_conflicts` → `find_incumbents` → `assess` (similarity pinned 1.0, value divergence from trigram) → `quarantine` (buffer insert + incumbent degrade in one tx). `resolve`/`open_conflicts` traced — see F-07-03/04/05.
@@ -74,7 +74,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Component: memory/facts.py
 - Location: src/paa/memory/facts.py:1066-1068 (statement arm), with DDL src/paa/storage/relational/schema_postgres.sql:236-237 (id UUID, entity_id UUID, canonical_name TEXT)
 - Root cause: the third LIKE arm renders the fact statement as `COALESCE(e.canonical_name, f.entity_id) || ' ' || ...`. On SQLite both are TEXT so it works; on PostgreSQL `COALESCE` cannot match TEXT and UUID (only explicit casts are allowed between them), so the server raises a type-resolution error (SQLSTATE 42804) before the query runs. 42804 is in none of `postgres.py`'s classification sets (`postgres.py:141-193`), so it surfaces as an unclassified `StorageError`, not even a fail-closed `QueryRejected`.
-- Trigger: any keyword fact search on the server substrate: CLI `paa memory search` (cli/main.py:861), API `GET /memory/search` (api/app.py:260), coder `recall_facts` tier 2 (runtime_tools.py:820), chat `_consult_semantic` (chat/loop.py:760), MCP memory search (mcp/server.py:889).
+- Trigger: any keyword fact search on the server substrate: CLI `paa memory search` (cli/main.py:875), API `GET /memory/search` (api/app.py:260), coder `recall_facts` tier 2 (runtime_tools.py:820), chat `_consult_semantic` (chat/loop.py:760), MCP memory search (mcp/server.py:889).
 - Expected: keyword recall answers on both substrates (ADR-0029's core promise: same answer on both).
 - Actual: on PostgreSQL every keyword search raises; on coder recall the exception propagates past the vector-fallback guard (only `_vector_fallback` is guarded, runtime_tools.py:897), so the tool errors instead of degrading.
 - Impact: a backend switch to Postgres breaks keyword recall across every surface; only entity-name recall and (if wired) the vector tier survive. CI cannot see it: every test that exercises this path (tests/coder/test_runtime_tools.py:739-812, tests/memory/test_facts.py) runs SQLite only; `tests/storage/test_entity_parity.py` covers entity resolution, not fact search.
@@ -142,7 +142,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: likely
 - Category: correctness (backend-switch survivability)
 - Component: memory/creator.py
-- Location: src/paa/memory/creator.py:1350-1378 (`_claim`: SELECT + conditional executemany, rowcount never checked; SQLite takes `BEGIN IMMEDIATE` at database.py:398; PostgreSQL uses pool-default isolation, postgres.py:522-553)
+- Location: src/paa/memory/creator.py:1365-1393 (`_claim`: SELECT + conditional executemany, rowcount never checked; SQLite takes `BEGIN IMMEDIATE` at database.py:398; PostgreSQL uses pool-default isolation, postgres.py:522-553)
 - Root cause: the docstring's atomicity argument ("Under `BEGIN IMMEDIATE` that makes the claim atomic against any other writer") is SQLite-only. On PostgreSQL, two `run_batch` callers (the daemon's 1 Hz loop plus operator `POST /memory/drain` or `paa memory drain`) can both SELECT the same `unprocessed` rows under READ COMMITTED; the loser's conditional UPDATE then matches 0 rows — and that rowcount is never verified — so the loser proceeds to extract and commit **all** of them again (facts are append-only; `add_fact` mints new UUIDs).
 - Trigger: two drains racing on the server substrate; the daemon makes one contender run permanently.
 - Expected: exactly one writer per signal (ADR-0022: "Whoever wins writes the facts; the loser writes nothing").
@@ -211,7 +211,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed (mechanism)
 - Category: correctness (dedup)
 - Component: memory/creator.py + memory/curator.py
-- Location: divergence=0 when values differ only by case: creator.py:1424-1432 with facts.py:158-211 (trigram_similarity folds case → 1.0); consolidation groups on exact `object_value`: curator.py:315-318
+- Location: divergence=0 when values differ only by case: creator.py:1424-1432 with facts.py:158-211 (trigram_similarity folds case → 1.0); consolidation groups on exact `object_value`: curator.py:330-333
 - Trigger: the same assertion arriving as "acme" and "Acme" (verbatim object values; predicates are normalised at creator.py:1913-1921 but values are not).
 - Expected: near-duplicates bounded (checklist item 2).
 - Actual: both facts stay live forever: contradiction says "identical, no conflict" and consolidation says "different values, not a duplicate". Only byte-identical duplicates merge.

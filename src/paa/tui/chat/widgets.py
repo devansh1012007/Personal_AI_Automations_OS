@@ -147,8 +147,15 @@ class ChatHeader(Static):
         """Re-render the bar. Text first: the id, the fence state, the model."""
         short = str(session_id)[:8]
         fence = "isolated" if isolated else f"cross-session · scope {scope}"
+        # A rich Text, never a markup string: the ids and modes here are
+        # config-shaped today, but Static.update(str) parses Textual markup,
+        # and one stray bracket pair in any interpolated value would crash
+        # the render or silently swallow text. Text cannot carry markup.
         self.update(
-            f"paa chat ─ session {short} · {fence} · model:{model} · policy:{policy_mode}"
+            Text(
+                f"paa chat ─ session {short} · {fence} · model:{model} · "
+                f"policy:{policy_mode}"
+            )
         )
 
 
@@ -381,9 +388,19 @@ class MessageStream(ScrollView):
         self._touch_layout(widest)
 
     def _block_width(self, block: _Block) -> int:
+        """The block's rendered width in display cells (the virtual width).
+
+        Plain blocks contribute 0: their strips are the role label plus a
+        wrap-width body by construction, so they never exceed the content
+        region — measuring their raw *source* lines instead would report a
+        single 5 000-cell line for a long unbreakable paste that actually
+        wraps to dozens of rows, and ``virtual_size`` would offer a blank
+        horizontally-scrollable area. Markdown blocks are measured from
+        their rendered strips, which is the real geometry.
+        """
         if block.strips:
             return max(strip.cell_length for strip in block.strips)
-        return max((len(line) for line in block.text.splitlines() or [""]), default=0)
+        return 0
 
     def _touch_layout(self, widest: int) -> None:
         self._widest = widest
@@ -523,6 +540,36 @@ class MessageStream(ScrollView):
     def on_blur(self) -> None:
         pass
 
+    def watch_show_vertical_scrollbar(self, show: bool) -> None:
+        """Rebuild the layout when the vertical scrollbar appears or leaves.
+
+        The flip is a ``Reactive(layout=True)``, not a resize: the scrollbar
+        shrinks ``scrollable_content_region.width`` by its own size without
+        an ``events.Resize`` (Textual posts one only when the widget's
+        *outer* region changes), which would silently desynchronize the
+        prefix-sum table (counts measured at the old width) from the strips
+        lazily re-measured at the new one — rows would render the wrong
+        block's lines and the bottom of the conversation would become
+        unreachable. Dropping the caches here recounts everything at the
+        width the scrollbar just set, so counts and strips come from the
+        same wrap again — the invariant the module rests on.
+        """
+        self._invalidate_all()
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        """Pause following when the scroll lands away from the bottom.
+
+        The base watcher runs first (scrollbar position, refresh); then the
+        pause: a streaming flush's ``scroll_to_end`` must not yank the
+        viewport back down while the user reads history mid-stream.
+        ``on_focus`` and an explicit ``scroll_to_end()`` remain the resume
+        paths — which is what the focus docstring's "resumes" always
+        promised.
+        """
+        super().watch_scroll_y(old_value, new_value)
+        if new_value < self.max_scroll_y:
+            self._following = False
+
 
 # ---------------------------------------------------------------------------
 # The memory rail — memory made visible
@@ -589,7 +636,11 @@ class MemoryRail(VerticalScroll):
             if fact.cited:
                 line += f" · cited {fact.cited}\u00d7"
             lines.append(line)
-        self._consulted.update("\n".join(lines))
+        # A rich Text, never a markup string: statements are free text
+        # derived from conversation, and Static.update(str) parses Textual
+        # markup — a statement like "use [/] as a separator" would crash the
+        # render, "[REDACTED]" would be swallowed as a tag. Text cannot.
+        self._consulted.update(Text("\n".join(lines)))
 
     def set_captured(self, signals: list[str]) -> None:
         """The signals the last turn wrote (ids attested by the ledger)."""
@@ -599,7 +650,7 @@ class MemoryRail(VerticalScroll):
         lines = ["captured this turn"]
         for signal in signals:
             lines.append(f" ▸ signal {signal[:12]}… → extracted")
-        self._captured.update("\n".join(lines))
+        self._captured.update(Text("\n".join(lines)))
 
     def set_budget(self, used: int, ceiling: int) -> None:
         """The token budget gauge (used / ceiling)."""
@@ -624,7 +675,8 @@ class BudgetGauge(Static):
         ratio = min(1.0, used / ceiling)
         filled = round(ratio * _GAUGE_CELLS)
         bar = "▰" * filled + "▱" * (_GAUGE_CELLS - filled)
-        self.update(f"{bar}  {fmt_tokens(used)}/{fmt_tokens(ceiling)} tokens")
+        # Text, not a markup string — same rule as the rail sections above.
+        self.update(Text(f"{bar}  {fmt_tokens(used)}/{fmt_tokens(ceiling)} tokens"))
 
 
 # ---------------------------------------------------------------------------
@@ -658,7 +710,7 @@ class SessionCard(ListItem):
             f"{fmt_tokens(record.tokens_consumed)} tok\n"
             f"  started {started}"
         )
-        self._body = Static(body, classes="card-body")
+        self._body = Static(Text(body), classes="card-body")
         if record.cross_session_episodic:
             self.add_class("-cross")
 

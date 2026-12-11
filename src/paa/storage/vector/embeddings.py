@@ -232,7 +232,25 @@ class SentenceTransformerEmbedder(_EmbedderBase):
                 model=self._model_name,
                 batch_size=len(texts),
             ) from exc
-        return np.ascontiguousarray(raw, dtype=np.float32).reshape(len(texts), self._dimensions)
+        # The reshape sits in its own guarded region: the load-time width
+        # guard in ``_load`` is skipped when the model reports no sentence-
+        # embedding dimension (or lies about it), and an unexpected encoder
+        # output shape surfaces here as a bare ValueError — which would sail
+        # past every ``except StorageError`` handler between the encoder and
+        # the ledger. It is the same condition the load guard raises for, so
+        # it gets the same StorageError; the encode failure above keeps its
+        # separate, more specific message.
+        try:
+            return np.ascontiguousarray(raw, dtype=np.float32).reshape(
+                len(texts), self._dimensions
+            )
+        except ValueError as exc:
+            raise StorageError(
+                "embedding model width does not match the configured dimensions",
+                substrate=_SUBSTRATE,
+                model=self._model_name,
+                configured_dimensions=self._dimensions,
+            ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -396,6 +414,20 @@ def get_embedder(settings: ModelSettings | Settings) -> Embedder:
     would be the wrong kind of helpful.
     """
     models = resolve_model_settings(settings)
+
+    # Wiring-time width check, before any encoder is chosen: the RFC
+    # collection specs hard-code dimensions=384 while the embedder width is a
+    # configurable setting, and nothing else compares the two halves of that
+    # equation. A deployment whose configured width cannot feed the RFC
+    # collections boots cleanly otherwise and then fails every upsert —
+    # swallowed per batch by the memory creator, so recall stays silently
+    # empty while the misconfiguration is never surfaced where it would be
+    # actionable. Failing here names both numbers at boot. Lazily imported:
+    # store.py imports this module at module scope, so a module-level import
+    # would be circular.
+    from paa.storage.vector.store import check_rfc_collection_width
+
+    check_rfc_collection_width(models.embedding_dimensions)
 
     if _sentence_transformers_available():
         log.debug(

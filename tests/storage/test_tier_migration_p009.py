@@ -427,15 +427,22 @@ def _check_ranges(sql: str) -> list[tuple[int, int]]:
             index += len("CHECK")
             continue
         depth = 0
+        end = cursor
         for position in range(cursor, len(sql)):
             if sql[position] == "(":
                 depth += 1
             elif sql[position] == ")":
                 depth -= 1
                 if depth == 0:
-                    found.append((cursor, position))
-                    index = position
+                    end = position
                     break
+        found.append((cursor, end))
+        # ``end`` is seeded at the cursor (always past this CHECK) and
+        # assigned only on a closing scan, so the advance below is
+        # unconditional: an unbalanced ``CHECK (`` advances the scan
+        # instead of hanging the loop — the same guard the sibling in
+        # test_migrations.py carries.
+        index = end
 
 
 # ---------------------------------------------------------------------------

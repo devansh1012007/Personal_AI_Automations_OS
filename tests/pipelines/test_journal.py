@@ -277,18 +277,35 @@ async def test_replay_property_all_orderings(
         assert folded[2].result == {"facts": []}
 
 
-async def test_fold_skips_foreign_lineage_events(journal: CallJournal) -> None:
-    """A chat row or a task row in the input is not a call record."""
+async def test_fold_skips_foreign_lineage_events(
+    journal: CallJournal, ledger: LedgerStore, run_id: uuid.UUID
+) -> None:
+    """A chat row or a task row in the input is not a call record.
+
+    Both halves of the claim, against real rows: the call the journal
+    wrote below survives (exactly one record, seq 1, PROPOSED) while the
+    foreign chat row and the foreign task row fold away beside it — the
+    write is exercised, not dead, and neither foreign kind can pass for
+    a call record.
+    """
     await journal.call_proposed(1, "think", {"prompt": "a"})
-    foreign = LedgerEvent.create(
+    chat_foreign = LedgerEvent.create(
         uuid.uuid4(),
         EventType.CHAT_TURN_PROPOSED,
         attempt=0,
         discriminator="t1:PROPOSED",
         payload={"v": 1, "turn_id": "t1"},
     )
-    records = fold_call_journal([foreign])
-    assert records == []
+    task_foreign = LedgerEvent.create(
+        uuid.uuid4(),
+        EventType.TASK_REQUESTED,
+        attempt=0,
+        discriminator="task:1:REQUESTED",
+        payload={"v": 1, "role": "worker"},
+    )
+    events = await ledger.read_correlation(run_id)
+    records = fold_call_journal([*events, chat_foreign, task_foreign])
+    assert [(r.seq, r.outcome) for r in records] == [(1, CallOutcome.PROPOSED)]
 
 
 def test_call_record_is_frozen() -> None:

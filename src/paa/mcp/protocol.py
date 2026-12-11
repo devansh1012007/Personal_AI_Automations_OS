@@ -85,6 +85,9 @@ from paa.pipelines.base import (
     CapabilityNotGrantedError,
     GateRejectedError,
     InvalidCallParamsError,
+    OutcomeUnknownError,
+    PipelineCancelledError,
+    PipelineDivergedError,
 )
 
 __all__ = [
@@ -137,6 +140,12 @@ AUTH_REQUIRED: Final = -32009
 
 #: GateRejectedError's frozen wire code, kept in the map for completeness.
 _GATE_REJECTED: Final = -32003
+#: PipelineDivergedError's frozen wire code, kept in the map for completeness.
+_DIVERGED: Final = -32004
+#: PipelineCancelledError's frozen wire code, kept in the map for completeness.
+_CANCELLED: Final = -32005
+#: OutcomeUnknownError's frozen wire code, kept in the map for completeness.
+_OUTCOME_UNKNOWN: Final = -32008
 
 
 class McpError(PaaError):
@@ -171,6 +180,12 @@ def wire_code_for(exc: Exception) -> int:
         return INVALID_CALL_PARAMS
     if isinstance(exc, GateRejectedError):
         return _GATE_REJECTED
+    if isinstance(exc, PipelineDivergedError):
+        return _DIVERGED
+    if isinstance(exc, PipelineCancelledError):
+        return _CANCELLED
+    if isinstance(exc, OutcomeUnknownError):
+        return _OUTCOME_UNKNOWN
     return INTERNAL_ERROR
 
 
@@ -271,7 +286,15 @@ async def _read_content_length(
         # parity: skip the block, keep the loop alive.
         return ""
     while True:
-        extra = await reader.readline()
+        try:
+            extra = await reader.readline()
+        except ValueError:
+            # The drain itself can hit the reader's 64 KiB line limit (an
+            # oversized header *inside* the block). readline has already
+            # discarded the overlong chunk through its line boundary, so
+            # resuming at the next line still consumes the block to its
+            # blank separator — one bad header must not end the session.
+            continue
         if not extra or extra.strip() == b"":
             break
     try:

@@ -48,7 +48,15 @@ class Recipe:
         }
 
 
-_PATH_RE = re.compile(r"([\"']?)(?:[\w./\\-]+/)?[\w-]+\.[a-zA-Z0-9]+\1")
+# F08: the extension class is letter-led and bounded. The old
+# ``[a-zA-Z0-9]+`` also accepted digit-led extensions, so bare decimals and
+# versions were eaten as filenames ("0.7", "3.14", "10.30", "v1.2.3"); a
+# letter-led 1-7 character extension keeps those literals intact while
+# ``auth.py``/``src/app.py``/``file.c``/``file.h`` still generalise. Known
+# residual, deliberate: prose ``e.g``/``i.e`` still match — a 1-letter
+# extension is a real filename (``file.c``), so refusing single-letter
+# extensions would strip genuine paths.
+_PATH_RE = re.compile(r"([\"']?)(?:[\w./\\-]+/)?[\w-]+\.[a-zA-Z][a-zA-Z0-9]{0,6}\b\1")
 _QUOTED_RE = re.compile(r"([\"']).*?\1")
 
 

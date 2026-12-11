@@ -60,21 +60,21 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 
 ## Execution paths traced
 
-1. **Worker output → critic gate** (`src/paa/runtime.py:120-135 CriticValidatorAdapter.validate` →
-   `src/paa/validation/engine.py:214-268 validate`): adapter maps the worker output dict onto a
+1. **Worker output → critic gate** (`src/paa/runtime.py:121-144 CriticValidatorAdapter.validate` →
+   `src/paa/validation/engine.py:215-276 validate`): adapter maps the worker output dict onto a
    `ValidationArtifact` with `source_files`, `patch`, `payload(+schema)`,
    `workspace_path=settings.storage.workspace_root` — and **never** sets `run_tests` or
    `expected_manifest_hash`; `DeterministicValidationEngine()` is constructed with no sandbox
    (`runtime.py:975`), so `test_runner` is `None`. The wired gate therefore runs at most
    schema → AST → patch. Check order and short-circuit semantics verified
-   (`src/paa/validation/engine.py:227-251`); empty-artifact → FAIL verified (`src/paa/validation/engine.py:263-264`).
-2. **Critic consumption** (`reasoning.py:271-282 _deterministic`): catches any engine exception
+   (`src/paa/validation/engine.py:228-259`); empty-artifact → FAIL verified (`src/paa/validation/engine.py:263-264`).
+2. **Critic consumption** (`reasoning.py:310-321 _deterministic`): catches any engine exception
    and fails closed (`FAIL_REJECT_RETRY`); model verdict can only downgrade (order verified at
    `reasoning.py:225-237`).
-3. **Execute → critique → commit ordering** (`pipelines/builtin.py:766-862`): the worker applies
+3. **Execute → critique → commit ordering** (`pipelines/builtin.py:806-914`): the worker applies
    patches to the real workspace *during* execution via the coder write tools
    (`src/paa/coder/fs_write_tools.py:586-635 _execute`: dry_run → jail → apply); the critic validates the
-   output dict **after** those bytes landed; `VALIDATION_FAILED` (builtin.py:810-823) triggers
+   output dict **after** those bytes landed; `VALIDATION_FAILED` (builtin.py:850-863) triggers
    a retry whose attempts run against the already-mutated tree; `MUTATION_COMMITTED`
    (builtin.py:494-513) closes the loop. `FsWriteSession.rollback_all`
    (`src/paa/coder/fs_write_tools.py:140-147`) has no caller in `src/`.
@@ -105,7 +105,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    (`bundle.py` observed-row validation, `verify.py:455-461` cites-undeclared-evidence check).
    CLI prints warnings + observed/asserted split (cli/attest.py:301-363).
 9. **Git integrity gate** (ADR-0047): `_preflight` (git_tools.py:320-363: rev-parse root
-   equality) → `repo_config_gate` (git_integrity.py:167-227: `git config --local --list -z
+   equality) → `repo_config_gate` (git_integrity.py:244-311: `git config --local --list -z
    --no-includes` probe, deny table `classify_config_key` 114-136, attributes scan 139-164,
    probe failure = refusal) → fixed argv in `_run_git` (git_tools.py:268-291, which DOES insert
    `-c core.fsmonitor=false` at :283, contra my initial reading of the per-tool argv builders).
@@ -166,7 +166,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Component: validation/ast_scanner
 - Location: src/paa/validation/ast_scanner.py:665-733 (rules fire only on `Call` nodes whose
   func is `Name`/`Attribute`; no `visit_Name` binding tracker — only import aliases at
-  :546-549, :612-661); ast_scanner.py:735-766 (getattr checked only for dunder or
+  :546-549, :612-661); ast_scanner.py:900-936 (getattr checked only for dunder or
   **non-literal** names); ast_scanner.py:729-730
 - Root cause: the deny table binds on dotted literal call sites. Plain Python indirection
   re-binds the same objects without any construct the visitor inspects: assignment
@@ -213,7 +213,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Expected: arbitrary shell execution should be blocked (denied_modules includes the obvious
   executors; `os.system` is a denied attribute reachable here without a dotted call).
 - Actual: probe returned blocking=NONE, findings=[`wildcard_import` (MEDIUM)];
-  `test_blocking_severity_decides_what_raises` (test_ast_scanner.py:309-331) even *pins*
+  `test_blocking_severity_decides_what_raises` (test_ast_scanner.py:537-559) even *pins*
   that this input does not raise.
 - Impact: one-line bypass to host shell execution through the gate; same mechanism hides
   `from subprocess import *`, `from ctypes import *`.
@@ -424,7 +424,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Category: robustness
 - Component: validation/schema_validator + engine
 - Location: src/paa/validation/schema_validator.py:212-218, 221-400 and
-  core/json_schema.py:380-414 (both walks recurse per nesting level, unbounded); src/paa/validation/engine.py:306
+  core/json_schema.py:389-437 (both walks recurse per nesting level, unbounded); src/paa/validation/engine.py:306
   has no guard; contrast the manifest door's `MAX_MANIFEST_DEPTH` iterative walk at
   attest/verify.py:101-105, 159-185 which solves exactly this problem
 - Root cause: schema nesting depth is attacker-influenced (worker output dict) and the
@@ -434,7 +434,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Expected: hostile input becomes a finding, never an exception (the package's own
   contract, `validation/__init__.py:1-12`).
 - Actual: in the wired path `CriticReviewer._deterministic` catches it and fails closed
-  (reasoning.py:274-278), so the gate is safe but the taxonomy degrades to a bare
+  (reasoning.py:313-317), so the gate is safe but the taxonomy degrades to a bare
   "validation_engine: maximum recursion depth exceeded" finding; direct callers of
   `engine.validate` (raise_for_verdict consumers) get a crash instead of a verdict.
 - Impact: fail-closed DoS of validation; inconsistent with the module's "findings, not
@@ -494,7 +494,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: correctness / security
 - Component: validation/workspace + engine
-- Location: src/paa/validation/workspace.py:216-218 (symlinked files are skipped into
+- Location: src/paa/validation/workspace.py:224-226 (symlinked files are skipped into
   `skipped`, which never enters `manifest_hash` at :232-240); src/paa/validation/engine.py:379-400
   (`_check_drift` compares only `manifest_hash`, ignores `snapshot.skipped`)
 - Root cause: symlinks are excluded for good walk-safety reasons, but the *delta* between
@@ -687,7 +687,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - tests/validation/test_ast_scanner.py (620 LOC): rule-inventory completeness, per-denied-
   module/attribute/builtin refusal, allowlist-wins, depth limit, hostile-input no-raise,
   serialisation. **No adversarial bypass corpus** (see F-25-02/03/04; the suite even pins
-  `from os import *` as non-blocking, test_ast_scanner.py:309-331).
+  `from os import *` as non-blocking, test_ast_scanner.py:537-559).
 - tests/validation/test_engine.py (429): documented check order (:85), tests-don't-run-after-
   security-failure (:115), CRITICAL short-circuit (:137), accumulation (:158), no-check FAILs
   (:221), drift (:304-325), determinism (:403). Uses `_StubRunner` (subclass of PytestRunner
@@ -753,7 +753,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    sequential; multi-session/multi-agent sharing of one workspace was out of my depth.
 3. **`sandbox/base.py` full contract** (spawn-failure paths that raise `SandboxError`
    through `engine._check_tests`) — I read the result model, not every backend; the fail-
-   closed catch at reasoning.py:274-278 contains the risk, but a dedicated test is missing.
+   closed catch at reasoning.py:313-317 contains the risk, but a dedicated test is missing.
 4. **`paa.observe.bundle.snapshot_manifest`** used by the verifier's workspace door
    (verify.py:681) — its excludes/symlink policy vs `WorkspaceSnapshot.capture` may differ;
    a cross-agent question for the observe owner.

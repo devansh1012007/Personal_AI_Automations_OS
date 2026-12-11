@@ -15,7 +15,7 @@ supervised loops plus a one-time boot recovery:
 | Loop | Interval | What it does |
 |---|---|---|
 | Boot recovery | once at `start()` | `runtime.boot_recovery()` — replay open lineages, reconcile workspaces, re-queue (`daemon.py:91`) |
-| Dispatch | 0.5s | Claims queued tasks from `StreamName.ORCHESTRATOR_CORE` and runs each through `runtime.run(cid)`; `ack` on success, `nack` on failure (`daemon.py:144`) |
+| Dispatch | 0.5s | Claims queued tasks from `StreamName.ORCHESTRATOR_CORE` and runs each through `runtime.run(cid)`; `ack` on success, `nack` on failure (`daemon.py:164`) |
 | Ingestion | 1.0s | Drains unprocessed signals into hot serving via `MemoryCreator.run_batch(limit=25)`; isolates one poison signal from the batch (`daemon.py:173`) |
 | Maintenance | 6h | `DecaySweeper(db).sweep()` — evicts stale facts per domain decay policy (`daemon.py:193`) |
 
@@ -97,7 +97,7 @@ lineages. The event vocabulary (`src/paa/core/types.py:122`):
 - Task status = replayed `TaskProjection.phase` (`TaskPhase`, `ledger/replay.py:35`).
 - `attempts` incremented on each `EXECUTION_STARTED` (`ledger/replay.py:220`).
 - Per-step retry budget `max_step_retries` (default 2) in
-  the pipeline's `_execute_steps` (`src/paa/pipelines/builtin.py:766`).
+  the pipeline's `_execute_steps` (`src/paa/pipelines/builtin.py:806`).
 - Queue `max_delivery_attempts` (default 3) governs message redelivery
   (`config.py:659`).
 - Recovery `max_attempts` (default 3, from `QueueSettings.max_delivery_attempts`)
@@ -117,7 +117,7 @@ lineages. The event vocabulary (`src/paa/core/types.py:122`):
 
 | Failure | Handling |
 |---|---|
-| Daemon loop exception | Logged, loop restarted after 1s (`daemon.py:134`) |
+| Daemon loop exception | Logged, loop restarted after 1s (`daemon.py:154`) |
 | Task run exception | Logged, message nacked (redelivery) (`daemon.py:170`) |
 | Orchestrator `PaaError` | `EXECUTION_FAILED` event, re-project, return error (`src/paa/agents/orchestrator.py:467`) |
 | Sandbox step failure | `VALIDATION_FAILED`; retry up to budget (`src/paa/pipelines/builtin.py:812`) |

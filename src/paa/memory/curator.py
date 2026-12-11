@@ -199,12 +199,27 @@ class MemoryCurator:
         ``dry_run=True``. The daemon runs its first tick this way so the
         operator sees delete volumes before anything is removed
         (REV R-W2-002).
+
+        Deviation from that contract: :attr:`CurationPhase.RECONCILE_VECTORS`
+        is skipped entirely in preview. Counting the drop set needs the
+        store to enumerate its ids, and the only surface that could do it
+        (``retain_only``) is a *write* hook — running it in preview would
+        itself delete, so there is no read-only way to preview the volume.
         """
         import time
 
         from paa.storage.relational.database import utc_now
 
         started = now or utc_now()
+        if started.tzinfo is None:
+            # Fail before any phase runs: a naive ``now`` would otherwise
+            # crash mid-sweep as a raw TypeError, and again inside
+            # ``CurationReport.summary()``'s finished_at - started_at
+            # subtraction — which sits outside the per-phase guards. The
+            # same ValueError ``decay.idle_days`` raises for a naive
+            # ``last_queried_at``, so both sides of the subtraction are
+            # validated at the door.
+            raise ValueError("now must be timezone-aware")
         budget = (
             budget_seconds
             if budget_seconds is not None
@@ -445,11 +460,21 @@ class MemoryCurator:
             if not count:
                 return
             # Reconciliation strategy is store-specific; we expose the live set
-            # and let the store drop the difference. Stores that cannot
-            # enumerate ids skip silently.
+            # and let the store drop the difference. No shipped store
+            # implements ``retain_only`` yet (only test fakes do), so on those
+            # backends the phase still completes with ``vectors_reconciled=0``
+            # while stale points from evictions, duplicate merges and orphan
+            # deletes keep accumulating — the warning below makes that no-op
+            # visible instead of silent.
             reconciler = getattr(self._vectors, "retain_only", None)
-            if reconciler is not None:
-                report.vectors_reconciled = await reconciler("active_facts", live)
+            if reconciler is None:
+                log.warning(
+                    "curator.vector_reconcile_unsupported",
+                    store=type(self._vectors).__name__,
+                    indexed=count,
+                )
+                return
+            report.vectors_reconciled = await reconciler("active_facts", live)
         except Exception as exc:
             report.errors += 1
             log.warning("curator.vector_reconcile_failed", error=str(exc))

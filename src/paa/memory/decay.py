@@ -48,6 +48,13 @@ def idle_days(last_queried_at: datetime, *, now: datetime | None = None) -> floa
     reference = now or utc_now()
     if last_queried_at.tzinfo is None:
         raise ValueError("last_queried_at must be timezone-aware")
+    if reference.tzinfo is None:
+        # Symmetric guard: a naive ``now`` (e.g. ``datetime.now()``) would
+        # otherwise crash mid-sweep as ``TypeError: can't subtract
+        # offset-naive and offset-aware datetimes`` — surfacing only as a
+        # generic phase failure — instead of the clear ValueError the other
+        # side already raises.
+        raise ValueError("now must be timezone-aware")
     return max(0.0, (reference - last_queried_at).total_seconds() / 86_400.0)
 
 
@@ -160,9 +167,16 @@ class DecaySweeper:
             call-site changes. Immutable domains are still skipped and
             unknown domains still error; only the comparison threshold
             changes.
+        :param batch_size: rows per keyset page. Guarded ``>= 1`` like
+            :class:`~paa.memory.tier.TierSweeper`: the value feeds
+            ``LIMIT ?`` directly, so a non-positive value would make every
+            page empty and retention a silent no-op (``scanned=0``,
+            ``evicted=0``, no error anywhere).
         """
         self._db = db
         self._archive = archive_writer
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
         self._batch = batch_size
         self._prune_floor: float | None
         if prune_confidence_floor is not None:

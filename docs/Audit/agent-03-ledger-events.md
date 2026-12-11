@@ -55,7 +55,7 @@ Emitter sites read (with 40–90 lines of context each):
   `_execute_steps`, critique)
 - src/paa/context/allocator.py:270-360 (ATTENTION_ALLOCATED → notify)
 - src/paa/models/router.py:778-889 (MODEL_ESCALATED)
-- src/paa/memory/creator.py:2155-2229 (DRAIN_THROTTLED)
+- src/paa/memory/creator.py:2221-2323 (DRAIN_THROTTLED)
 - src/paa/memory/tier.py:175-254 (TIER_* → row UPDATE)
 - src/paa/mcp/server.py:660-819 (auth refusal, `_handle_call_tool`)
 - src/paa/coder/journal.py:400-561 (before/denied/after + `_blobbed`)
@@ -123,7 +123,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
      (STATE_ROLLBACK_TRIGGERED before failure return, orchestrator.py:614-637),
      tier sweeper (event before row UPDATE, tier.py:216-246), allocator
      (ATTENTION_ALLOCATED before notify, allocator.py:313-350), thread engine
-     (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:259-274), coder
+     (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:298-318), coder
      journal `before` (PROPOSED before permission decision and execution,
      src/paa/pipelines/journal.py:434-468), MCP `tools/call` (PROPOSED → gate → execute →
      outcome, src/paa/mcp/server.py:716-773), pipeline `call_proposed` (src/paa/pipelines/journal.py:338-349),
@@ -170,7 +170,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: confirmed
 - Category: security / consistency
 - Component: paa.ledger.events, paa.ledger.store
-- Location: src/paa/ledger/events.py:119-128 (digest material: only `prev`, `correlation_id`, `event_type`, `state_version`, `payload`, `recorded_at`), src/paa/ledger/store.py:39-46 (inserted columns), src/paa/ledger/store.py:397-445 (`verify_chain` checks), src/paa/ledger/events.py:210-217 (`idempotency_key` recomputed from `attempt`/`discriminator`)
+- Location: src/paa/ledger/events.py:119-128 (digest material: only `prev`, `correlation_id`, `event_type`, `state_version`, `payload`, `recorded_at`), src/paa/ledger/store.py:39-46 (inserted columns), src/paa/ledger/store.py:397-445 (`verify_chain` checks), src/paa/ledger/events.py:218-224 (`idempotency_key` recomputed from `attempt`/`discriminator`)
 - Root cause: the hash chain commits to the payload and four envelope fields, but the remaining columns — `event_id`, `session_id`, `causation_id`, `execution_mode`, `agent_role`, `allocated_worker_image`, `attempt`, `discriminator` — are stored unattested. An attacker (or a bug writing raw SQL) can alter a row's `causation_id` (falsifying the causal history the DoD "explain why" feature walks), `agent_role` (falsifying attribution), `attempt`/`discriminator` (changing the row's recomputed dedupe identity while the stored `idempotency_key` column stays stale) and every digest still verifies.
 - Trigger: any UPDATE on those columns outside the append path; there is no database-level guard either (see F-03-09).
 - Expected: "each event commits to its predecessor's digest … makes silent history edits detectable" (events.py:12-13) for the whole row.
@@ -212,7 +212,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: confirmed
 - Category: consistency
 - Component: paa.ledger.store, paa.ledger.events
-- Location: src/paa/ledger/events.py:258-263 (`BLOB_THRESHOLD_BYTES` stated as the payload rule: "A payload whose canonical form is larger than this is stored as a cold-lake blob"), src/paa/ledger/store.py:145-203 and :247–265 (no size check anywhere in `append`/`_insert_params`); enforced only at src/paa/coder/journal.py:413-432 and src/paa/pipelines/journal.py:233-242; chat journal opts out by construction (src/paa/chat/session.py:301-304)
+- Location: src/paa/ledger/events.py:266-271 (`BLOB_THRESHOLD_BYTES` stated as the payload rule: "A payload whose canonical form is larger than this is stored as a cold-lake blob"), src/paa/ledger/store.py:145-203 and :247–265 (no size check anywhere in `append`/`_insert_params`); enforced only at src/paa/coder/journal.py:413-432 and src/paa/pipelines/journal.py:233-242; chat journal opts out by construction (src/paa/chat/session.py:308-314)
 - Root cause: the blob threshold is applied by two callers, not by the choke point. Task-lineage emitters pass unbounded payloads directly to `store.append`: `CONTEXT_HYDRATED` carries the whole context packet (builtin.py:722-729), `PLAN_COMPILED` the whole step list, `TASK_REQUESTED` the goal text plus free-form metadata (orchestrator.py:338-352). An oversized payload is written inline with no blob and no refusal.
 - Trigger: a large context packet, plan or goal (or unbounded `request.metadata`).
 - Expected: per the N2.6 contract in events.py, >8 KB payloads blob; the ledger row keeps a descriptor.
@@ -230,7 +230,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Root cause: ADR-0046 deliberately makes unknown stored event-type strings raise (`_row_to_event`, src/paa/ledger/store.py:490-508) — correct for lineage reads. But the head projection parses the enum per row, so `open_correlations()` raises on the first unknown head row, and `boot_sweep` calls it (and `verify_all_chains`) before the per-lineage error isolation begins — the sweep's own rule "one bad lineage must not abort the sweep" (src/paa/ledger/recovery.py:1139) does not hold for this failure class.
 - Trigger: mixed-version fleet — an open lineage whose latest event was written by a newer binary (e.g. a coder event at the head of an open coder lineage) read by an older binary.
 - Expected: per ADR-0046 "the failure is a raised ValueError on first read of *that lineage*" — the refusal is by design, but the sweep is supposed to degrade per-lineage.
-- Actual: `boot_sweep` raises before scanning anything; `orchestrator.boot()` (orchestrator.py:884) raises; `api/app.py:72`, `cli/main.py:453`, `tui/runner.py` (six call sites) all raise; the runtime cannot start on the shared home. Arguably consistent with the ADR's "refuse to open the forward-written home, loudly" — hence Low, not Medium — but the blast radius is "everything that lists open correlations", which no ADR states.
+- Actual: `boot_sweep` raises before scanning anything; `orchestrator.boot()` (orchestrator.py:910) raises; `api/app.py:72`, `cli/main.py:453`, `tui/runner.py` (six call sites) all raise; the runtime cannot start on the shared home. Arguably consistent with the ADR's "refuse to open the forward-written home, loudly" — hence Low, not Medium — but the blast radius is "everything that lists open correlations", which no ADR states.
 - Recommended fix: catch the `ValueError` per head row in `open_correlations` (returning an opaque marker or skipping with a logged problem) so the sweep can still report the lineages it can read, or wrap the verify+list phase of `boot_sweep` in the same per-lineage isolation the recovery loop already has.
 - Missing test: a head row + ledger row carrying an unknown event-type string → `boot_sweep` completes and reports the lineage (as `UNRECOVERABLE` or a named new outcome) instead of raising.
 
@@ -239,7 +239,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: confirmed (mechanism; trigger currently latent — the allocator is unwired)
 - Category: correctness
 - Component: paa.ledger.replay, paa.context.allocator
-- Location: src/paa/ledger/replay.py:176-180 (`updates["modality"] = event.execution_mode`, unconditional), src/paa/ledger/events.py:188 (`execution_mode` defaults to `STANDARD`), src/paa/context/allocator.py:313-326 (`ATTENTION_ALLOCATED` built without `execution_mode`), src/paa/agents/orchestrator.py:538-546 (`_context_for` derives budgets from `state.modality`)
+- Location: src/paa/ledger/replay.py:176-180 (`updates["modality"] = event.execution_mode`, unconditional), src/paa/ledger/events.py:196 (`execution_mode` defaults to `STANDARD`), src/paa/context/allocator.py:313-326 (`ATTENTION_ALLOCATED` built without `execution_mode`), src/paa/agents/orchestrator.py:538-546 (`_context_for` derives budgets from `state.modality`)
 - Root cause: the fold takes the *last* event's `execution_mode` as the lineage's modality. Every task-lifecycle emitter passes the correct modality, but any phase-inert row appended to a task lineage without it (today: `ATTENTION_ALLOCATED`; the allocator is the only such emitter and no `src/` code enqueues to `WORKERS_ALLOC`, so the path is currently unreachable) resets the projection to STANDARD. `orchestrator.run` then reads the corrupted modality and stamps it onto every subsequent event, making the downgrade self-perpetuating.
 - Trigger: any phase-inert emitter on a shared task lineage omitting `execution_mode` (latent today; becomes live the moment the allocator is wired in).
 - Expected: audit rows leave task-lineage state alone (the standard every `_NO_PHASE_CHANGE` comment states).

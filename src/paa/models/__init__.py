@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
+from paa.config import dotenv_value
 from paa.models.anthropic_provider import AnthropicProvider
 from paa.models.base import (
     CompletionRequest,
@@ -118,7 +119,10 @@ def build_local_provider(settings: ModelSettings) -> ModelProvider:
     ``llamacpp`` still maps to the OpenAI-compatible provider rather than a
     dedicated class: ``llama-server``, LM Studio and the rest all expose
     ``/v1/chat/completions``, so a separate implementation would be the same
-    code under a different name.
+    code under a different name. One deliberate difference from ``ollama``:
+    an *explicitly set* ``local_base_url`` wins for ``llamacpp`` (the legacy
+    contract), while an unset one falls through to ``local_api_base`` or
+    llama-server's conventional port 8080 instead of the field's default.
 
     These fast paths construct their providers directly rather than through
     :func:`~paa.models.registry.build_provider`, so they thread
@@ -134,9 +138,22 @@ def build_local_provider(settings: ModelSettings) -> ModelProvider:
             max_transport_retries=settings.max_transport_retries,
         )
     if name == "llamacpp":
+        # ``local_base_url`` is honoured only when the deployment actually set
+        # it — ``model_fields_set`` distinguishes "the deployment set it" from
+        # "the field's default leaked in", so an explicitly configured URL
+        # keeps winning while the default does not pin the endpoint to Ollama's
+        # port. Unset, the registry row's convention applies:
+        # ``local_api_base`` or llama-server's loopback port — the one
+        # deliberate difference from the ``ollama`` fast path above, whose
+        # class default is 11434 because that is Ollama's own.
+        base_url = (
+            settings.local_base_url
+            if "local_base_url" in settings.model_fields_set
+            else (settings.local_api_base or "http://localhost:8080")
+        )
         return OpenAICompatibleProvider(
             settings.local_model,
-            base_url=settings.local_base_url,
+            base_url=base_url,
             tier=ModelTier.LOCAL,
             name="llamacpp",
             timeout=settings.request_timeout_seconds,
@@ -183,7 +200,15 @@ def build_frontier_provider(settings: ModelSettings) -> ModelProvider | None:
         return OpenAICompatibleProvider(
             settings.escalation_model,
             base_url=settings.escalation_base_url,
-            api_key=os.environ.get(settings.escalation_api_key_env) or None,
+            # The same two-hop lookup the registry rows get
+            # (:meth:`ProviderSpec.resolved_api_key`): environment first, then
+            # the CWD ``.env``. Without the second hop a credential placed in
+            # ``.env`` per the documented workflow is read by config and
+            # ignored here, surfacing as a 401 instead of a resolvable key.
+            api_key=(
+                os.environ.get(settings.escalation_api_key_env)
+                or dotenv_value(settings.escalation_api_key_env)
+            ),
             tier=ModelTier.FRONTIER,
             name="openai_compatible",
             timeout=settings.request_timeout_seconds,
@@ -194,7 +219,11 @@ def build_frontier_provider(settings: ModelSettings) -> ModelProvider | None:
         return AnthropicProvider(
             settings.escalation_model,
             api_key_env=settings.escalation_api_key_env,
-            base_url=settings.escalation_base_url,
+            # ``escalation_api_base`` overrides ``escalation_base_url`` here
+            # exactly as it does in the registry branch below — the fast path
+            # used to ignore the override, silently building the plain
+            # api.anthropic.com provider a deployment had redirected.
+            base_url=settings.escalation_api_base or settings.escalation_base_url,
             timeout=settings.request_timeout_seconds,
             max_retries=settings.max_retries,
             max_transport_retries=settings.max_transport_retries,

@@ -187,10 +187,19 @@ class HttpModelProvider(ModelProvider):
         return self._client
 
     async def aclose(self) -> None:
-        """Release the client, but only if this provider created it."""
-        if self._client is not None and self._owns_client:
-            await self._client.aclose()
-            self._client = None
+        """Release the client, but only if this provider created it.
+
+        The check/close/null sequence runs under :attr:`_client_lock`, so it
+        is mutually excluded with :meth:`_http`'s lazy creation: two tasks
+        cannot interleave "read ``_client`` / await ``aclose()``" with the
+        create-half of ``_http()`` and leave a closed client cached, nor close
+        the client a concurrent first call just built. ``aclose`` never calls
+        ``_http()``, so the lock cannot re-enter itself.
+        """
+        async with self._client_lock:
+            if self._client is not None and self._owns_client:
+                await self._client.aclose()
+                self._client = None
 
     async def _post_json(
         self,

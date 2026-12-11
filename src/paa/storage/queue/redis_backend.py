@@ -237,10 +237,21 @@ class RedisMessageQueue(MessageQueue):
     async def _park_delayed(
         self, stream: StreamName, envelope: dict[str, Any], visible_after: Any
     ) -> str:
-        """Hold a message in the delay side table until its time arrives."""
+        """Hold a message in the delay side table until its time arrives.
+
+        The body hash and the zset score are written inside one transactional
+        pipeline (``MULTI``/``EXEC``). Issued as two separate commands, a
+        crash or a failed ``zadd`` after the ``hset`` succeeded would leave a
+        body in the hash with no zset score: ``_promote_delayed`` can never
+        select it, ``ack`` cannot find its nonce (the caller never got a
+        handle back), and nothing scans the hash — the entry would leak until
+        a full purge of the stream.
+        """
         nonce = uuid.uuid4().hex
-        await self.client.hset(self._keys.delayed_body(stream), nonce, dumps(envelope))
-        await self.client.zadd(self._keys.delayed(stream), {nonce: visible_after.timestamp()})
+        pipe = self.client.pipeline(transaction=True)
+        pipe.hset(self._keys.delayed_body(stream), nonce, dumps(envelope))
+        pipe.zadd(self._keys.delayed(stream), {nonce: visible_after.timestamp()})
+        await pipe.execute()
         return f"{_DELAYED_PREFIX}{nonce}"
 
     async def _promote_delayed(self, stream: StreamName, *, batch: int = 128) -> int:
@@ -534,7 +545,19 @@ class RedisMessageQueue(MessageQueue):
         return messages
 
     async def purge(self, stream: StreamName) -> int:
+        """Delete every message on a stream. Best-effort count, dead letters included.
+
+        ``depth()`` deliberately excludes the dead-letter stream, but the
+        delete below removes it too — and the SQLite backend's purge counts
+        every row it deletes, dead ones included. The dead letters are added
+        here explicitly so the contract ("delete every message; returns the
+        count removed") is not under-reported by every dead letter present.
+        The count remains best-effort: the depth is sampled before the delete
+        and the pair is not atomic, so messages enqueued between the two
+        calls are deleted but not counted.
+        """
         removed = await self.depth(stream)
+        removed += int(await self.client.xlen(self._keys.dead(stream)))
         await self.client.delete(
             self._keys.stream(stream),
             self._keys.delayed(stream),

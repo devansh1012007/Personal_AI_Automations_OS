@@ -27,8 +27,10 @@ import pytest
 from paa.core.types import EventType
 from paa.effects.files import capture_prior
 from paa.effects.spec import EffectKind, EffectSpec
+from paa.ledger.events import BlobStoreLike, is_blobbed_payload, resolve_blobbed_payload
 from paa.ledger.store import LedgerStore
 from paa.pipelines.journal import CallJournal
+from paa.storage.coldlake.errors import NotFound
 
 
 class FakeBlobStore:
@@ -36,8 +38,11 @@ class FakeBlobStore:
 
     ``put`` returns an object with a ``sha256`` (what
     :func:`paa.ledger.events.store_blob_bytes` verifies against), and
-    ``get`` raises on an unknown address, matching the cold lake's own
-    ``NotFound`` behaviour closely enough for the resolution paths.
+    ``get`` raises the cold lake's own ``NotFound`` on an unknown address
+    — the exact type the registry/rollback resolution boundaries catch
+    (:func:`paa.ledger.events.read_blob_bytes` callers wrap blob fetches
+    in ``except (ValueError, PaaError)``), so a missing blob behaves here
+    as it does against production stores.
     """
 
     def __init__(self) -> None:
@@ -52,7 +57,12 @@ class FakeBlobStore:
 
     def get(self, digest: str) -> bytes:
         if digest not in self._blobs:
-            raise KeyError(digest)
+            # The production judgement, not ``KeyError``: every resolution
+            # path (rollback walk, registry derivation) catches PaaError
+            # shapes, and NotFound is one of those — a missing blob is a
+            # per-effect failure / named refusal, never a walk-killing
+            # exception the boundaries do not recognise.
+            raise NotFound("blob not found", substrate="memory", sha256=digest)
         return self._blobs[digest]
 
     def __contains__(self, digest: object) -> bool:
@@ -162,19 +172,49 @@ async def compensates_refs(ledger: LedgerStore, lineage: uuid.UUID) -> list[str]
     return refs
 
 
-async def all_compensates_refs(ledger: LedgerStore) -> list[str]:
+#: The oracle's scan ceiling — the registry's own limit restated, so the
+#: double-compensation oracle refuses on saturation exactly where the
+#: production derivation (:meth:`paa.effects.registry.EffectRegistry.
+#: compensated_effect_ids`) refuses.
+_ORACLE_SCAN_LIMIT = 10_000
+
+
+async def all_compensates_refs(
+    ledger: LedgerStore, blob_store: BlobStoreLike | None = None
+) -> list[str]:
     """Every ``compensates`` reference in the whole ledger (all lineages).
 
     The double-compensation oracle: counted over every row, not per run,
     so a test that re-runs a rollback can assert *exactly once* across
-    all of them at once.
+    all of them at once. It mirrors the production derivation it restates:
+    the scan refuses on saturation (a truncated set would under-count
+    settlements, and an exactly-once assertion could false-pass), and a
+    blobbed row is resolved through the supplied blob store — without one,
+    a blobbed row refuses (a compensation that reads as absent is one the
+    rollback would double-compensate).
     """
     rows = await ledger.events_since(
-        EPOCH, event_types=(EventType.PIPELINE_CALL_COMPLETED,), limit=10_000
+        EPOCH, event_types=(EventType.PIPELINE_CALL_COMPLETED,), limit=_ORACLE_SCAN_LIMIT
     )
+    if len(rows) >= _ORACLE_SCAN_LIMIT:
+        raise AssertionError(
+            "the oracle scan saturated its row limit; refusing to read a "
+            "prefix of the ledger — a truncated compensated set would "
+            "under-count settlements and could false-pass an exactly-once "
+            "assertion"
+        )
     refs: list[str] = []
     for event in rows:
-        ref = event.payload.get("compensates")
+        payload: dict[str, object] = dict(event.payload)
+        if blob_store is not None:
+            payload = resolve_blobbed_payload(payload, blob_store)
+        elif is_blobbed_payload(payload):
+            raise AssertionError(
+                "a blobbed compensates row cannot be resolved without a blob "
+                "store — the oracle would read it as absent and under-count "
+                "the settlements it exists to count exactly"
+            )
+        ref = payload.get("compensates")
         if isinstance(ref, str):
             refs.append(ref)
     return refs

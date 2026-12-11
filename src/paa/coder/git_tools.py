@@ -162,6 +162,17 @@ _PATHSPEC_META_CHARS: tuple[str, ...] = ("*", "?", "[", ":")
 #: Commit message bound: a real subject plus a body, never a dump.
 _MAX_MESSAGE_CHARS = 2048
 
+#: Commit-message control characters: the C0 controls plus DEL, minus
+#: ``\n`` and ``\t`` — a subject-plus-body message legitimately carries
+#: those two. The path arguments get exactly this class from the
+#: workspace jail's ``_precheck_input``; an unguarded NUL here would die
+#: inside the spawn (``ValueError: embedded null byte``) and escape the
+#: module's frozen "errors are returned as JSON values, not raised"
+#: convention, so the message is refused as a value before git runs.
+_MESSAGE_FORBIDDEN: frozenset[str] = frozenset(
+    {chr(code) for code in range(0x20)} | {chr(0x7F)}
+) - {"\n", "\t"}
+
 #: The complete child-environment passthrough. Everything else — and every
 #: ``GIT_*`` variable in particular — is dropped before the child starts.
 _ENV_PASSTHROUGH: frozenset[str] = frozenset(
@@ -300,7 +311,14 @@ async def _run_git(argv: tuple[str, ...], *, cwd: Path) -> _GitResult:
         exit_code = await asyncio.wait_for(proc.wait(), timeout=_GIT_TIMEOUT_SECONDS)
     except TimeoutError:
         timed_out = True
-        proc.kill()
+        # The poll→kill window is real: a child that exits between the
+        # wait timeout and this kill makes ``send_signal`` raise
+        # ``ProcessLookupError`` — an ``OSError`` every caller maps to
+        # "git executable could not be started", mislabeling a timeout
+        # race as a spawn failure. Guarded exactly like the ``finally``
+        # kill below.
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
         exit_code = await proc.wait()
     finally:
         if proc.returncode is None:
@@ -708,6 +726,21 @@ class _GitCommit(_GitTool):
             return _emit({"error": "git_commit requires a non-empty 'message'"})
         if len(message) > _MAX_MESSAGE_CHARS:
             return _emit({"error": f"message exceeds the {_MAX_MESSAGE_CHARS} character limit"})
+        # Control characters are refused as a value, not raised: a NUL in
+        # the argv would otherwise escape ``run()`` as an unhandled
+        # ``ValueError`` from the spawn, breaking the errors-as-values
+        # convention every other refusal here keeps.
+        if any(char in message for char in _MESSAGE_FORBIDDEN):
+            return _emit(
+                {
+                    "error": (
+                        "git_commit refused: the message carries a control "
+                        "character (C0 controls or DEL; newline and tab are "
+                        "the only whitespace a subject-plus-body message "
+                        "needs)"
+                    )
+                }
+            )
         # The git-config gate runs after argument validation and before the
         # commit: a refusal here is a value the model can act on (configure
         # an identity), not git's raw ``Please tell me who you are`` stderr.

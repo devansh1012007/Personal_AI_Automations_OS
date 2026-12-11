@@ -26,6 +26,7 @@ a driver's exception, and the SQLSTATE table is a table of strings.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sqlite3
 import uuid
@@ -614,25 +615,83 @@ class TestTheOpenPathIsABoundary:
         """
         db = Database(tmp_path / "paa.db")
         calls = {"n": 0}
+        opened: list[Any] = []
         original_open = db._open
 
         async def flaky_open(*, readonly: bool) -> Any:
             calls["n"] += 1
-            if calls["n"] > 1:  # the write connection opened; a reader fails
+            if calls["n"] == 3:  # the write connection and the first reader opened; the next fails
                 # Translated the way ``_open`` itself would, so the failure
                 # arrives at connect() in the neutral vocabulary.
                 raise translate_sqlite_error(
                     sqlite3.OperationalError("the reader exploded")
                 )
-            return await original_open(readonly=readonly)
+            conn = await original_open(readonly=readonly)
+            opened.append(conn)
+            return conn
 
         monkeypatch.setattr(db, "_open", flaky_open)
         with pytest.raises(StorageError):
             await db.connect()
 
-        # Nothing the failed connect opened survives it:
+        # Nothing the failed connect opened survives it. The failure path
+        # runs ``close()``, which closes every reader it had opened and the
+        # write connection — and aiosqlite's ``close`` nulls the worker's
+        # ``_connection`` (core.py), so asserting on it reads the driver's
+        # own state rather than this class's bookkeeping.
         assert db._write_conn is None
         assert db._all_reads == []
+        assert len(opened) == 2
+        for conn in opened:
+            assert conn._connection is None
+
+    async def test_overlapping_connects_open_one_set_of_connections(
+        self, tmp_path: Any
+    ) -> None:
+        """Connects that race still open one set of connections.
+
+        Two tasks may call ``connect()`` at once, and before the lock both
+        would pass the fast-path check before either finished opening — each
+        opening its own write connection and read pool while the first set
+        leaked (every leaked aiosqlite connection holds a worker thread
+        that outlives the loop). Three gathered connects leave exactly one
+        write connection and one full read pool.
+        """
+        db = Database(tmp_path / "paa.db")
+        try:
+            await asyncio.gather(*(db.connect() for _ in range(3)))
+            assert db._write_conn is not None
+            assert db._read_pool is not None
+            assert len(db._all_reads) == db._read_pool_size
+            assert db._read_pool.qsize() == db._read_pool.maxsize == db._read_pool_size
+        finally:
+            await db.close()
+
+    async def test_a_path_with_uri_metacharacters_opens_the_same_file(
+        self, tmp_path: Any
+    ) -> None:
+        """A path holding URI syntax still opens one database.
+
+        The read connections open as URI strings (``file:...?mode=ro``), so
+        a path carrying ``?``, ``#`` or a bare ``%`` would otherwise be read
+        as URI syntax and re-point the reads at a different file: the writer
+        would write one database while every read answered from another, or
+        failed to open at all. The path is percent-encoded before it becomes
+        a URI, so the file below — whose name holds all three
+        metacharacters — is one file for every connection, and the read
+        pool sees the writer's schema.
+        """
+        db = Database(tmp_path / "we?ird#100%.db")
+        await db.connect()
+        try:
+            await db.execute("CREATE TABLE probe (id INTEGER)")
+            rows = await db.fetch_all(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'probe'"
+            )
+            assert [r["name"] for r in rows] == ["probe"]
+        finally:
+            await db.close()
 
 
 class TestTheReadPathIsABoundary:

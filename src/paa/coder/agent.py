@@ -186,95 +186,107 @@ class CoderAgent:
         from paa.runtime import Runtime
 
         runtime = await Runtime.build(settings, run_recovery=run_recovery)
+        try:
+            # ``Runtime.build`` always constructs a router unless a model adapter was
+            # injected instead; this agent cannot be handed one of those, because it
+            # is the thing that adapts the router. Failing loudly beats an adapter
+            # over ``None`` that would only surface on the first tool call.
+            router = runtime.model_router
+            if router is None:
+                raise PaaError(
+                    "runtime has no model router — build the runtime with "
+                    "Runtime.build() rather than constructing it directly"
+                )
 
-        # ``Runtime.build`` always constructs a router unless a model adapter was
-        # injected instead; this agent cannot be handed one of those, because it
-        # is the thing that adapts the router. Failing loudly beats an adapter
-        # over ``None`` that would only surface on the first tool call.
-        router = runtime.model_router
-        if router is None:
+            registry = hook_registry or HookRegistry()
+            for event, hook in hooks or []:
+                registry.register(event, hook)
+
+            session = session or Session(
+                transcript_dir=transcript_dir or (runtime.settings.home / "sessions")
+            )
+
+            model = model or RouterToolCallingModel(
+                router,
+                instructions=instructions,
+                modality=modality,
+                permission_mode=runtime.settings.policy.mode,
+                correlation_id=correlation_id,
+                force_escalate=force_escalate,
+                max_tokens=model_max_tokens,
+            )
+            tools = build_work_tools(runtime, workspace)
+            # The default journal blobs oversized rows into the deployment's own
+            # cold lake (N2.6) instead of failing the tool call closed: without a
+            # store an oversized row raises before any append, which aborts a
+            # call the ledger could have journalled. The store is the same one
+            # the signal/intake path builds — ``get_blob_store`` over
+            # ``settings.storage`` — so the blob a row pins is sha-addressed by
+            # the CAS (or the configured S3 substrate) and resolves wherever the
+            # cold lake is mounted. Imported lazily, mirroring
+            # ``runtime_tools``: a caller-supplied journal (tests) brings its own
+            # store and never pays for this.
+            if journal is not None:
+                active_journal: ToolJournal = journal
+            else:
+                from paa.storage.coldlake import get_blob_store
+
+                active_journal = LedgerToolJournal(
+                    runtime.ledger,
+                    correlation_id if correlation_id is not None else new_correlation_id(),
+                    blob_store=get_blob_store(runtime.settings.storage),
+                )
+            loop = AgentLoop(
+                model,
+                tools,
+                session=session,
+                permissions=ToolPermissionPolicy(
+                    mode=mode,
+                    # Standing-allow the catalogue's read-only tools so ASK mode
+                    # prompts for calls that *change state*, not for reads — a
+                    # prompt for ``check_runtime({})`` is friction that trains the
+                    # operator to approve everything, including the calls that
+                    # matter. An explicit ``--deny`` still wins: deny is precedence
+                    # step 1 in ToolPermissionPolicy and outranks any allow, and
+                    # PLAN still refuses the mutating tools regardless.
+                    allow=[*READ_ONLY_TOOLS, *(allow or [])],
+                    deny=deny,
+                    mutating_tools=(*DEFAULT_MUTATING_TOOLS, *MUTATING_RUNTIME_TOOLS),
+                ),
+                hooks=registry,
+                confirm=confirm,
+                max_steps=max_steps,
+                max_tokens=max_tokens,
+                journal=active_journal,
+                workspace=workspace,
+            )
+            # A resumed session (``--resume`` / ``--continue`` with turns on
+            # disk) re-enters a history a crash may have cut mid-call: close
+            # the interrupted ledger calls and tell the model what happened
+            # before it reasons from a transcript that omits them. A fresh
+            # session has no turns, so it skips this entirely.
+            if session.turns:
+                await _inject_resume_recovery_note(runtime, session, workspace)
+            return cls(
+                runtime=runtime,
+                model=model,
+                loop=loop,
+                session=session,
+                tools=tools,
+            )
+        except BaseException:
+            # Every composition failure after ``Runtime.build`` — the
+            # router-None refusal above, ``build_work_tools``' duplicate-name
+            # PaaError, ``get_blob_store`` on a misconfigured cold lake,
+            # ``LedgerToolJournal`` construction, the session's ``mkdir``, a
+            # mid-build cancel — must close the runtime that was just opened:
+            # the CLI's ``finally`` never runs because ``build()`` returned
+            # nothing, and a library caller that catches and retries would
+            # leak one runtime per attempt. ``BaseException`` so a cancel
+            # cleans up too; ``Runtime.close`` swallows per-component teardown
+            # errors, so the cleanup cannot mask the original failure.
             await runtime.close()
-            raise PaaError(
-                "runtime has no model router — build the runtime with "
-                "Runtime.build() rather than constructing it directly"
-            )
-
-        registry = hook_registry or HookRegistry()
-        for event, hook in hooks or []:
-            registry.register(event, hook)
-
-        session = session or Session(
-            transcript_dir=transcript_dir or (runtime.settings.home / "sessions")
-        )
-
-        model = model or RouterToolCallingModel(
-            router,
-            instructions=instructions,
-            modality=modality,
-            permission_mode=runtime.settings.policy.mode,
-            correlation_id=correlation_id,
-            force_escalate=force_escalate,
-            max_tokens=model_max_tokens,
-        )
-        tools = build_work_tools(runtime, workspace)
-        # The default journal blobs oversized rows into the deployment's own
-        # cold lake (N2.6) instead of failing the tool call closed: without a
-        # store an oversized row raises before any append, which aborts a
-        # call the ledger could have journalled. The store is the same one
-        # the signal/intake path builds — ``get_blob_store`` over
-        # ``settings.storage`` — so the blob a row pins is sha-addressed by
-        # the CAS (or the configured S3 substrate) and resolves wherever the
-        # cold lake is mounted. Imported lazily, mirroring
-        # ``runtime_tools``: a caller-supplied journal (tests) brings its own
-        # store and never pays for this.
-        if journal is not None:
-            active_journal: ToolJournal = journal
-        else:
-            from paa.storage.coldlake import get_blob_store
-
-            active_journal = LedgerToolJournal(
-                runtime.ledger,
-                correlation_id if correlation_id is not None else new_correlation_id(),
-                blob_store=get_blob_store(runtime.settings.storage),
-            )
-        loop = AgentLoop(
-            model,
-            tools,
-            session=session,
-            permissions=ToolPermissionPolicy(
-                mode=mode,
-                # Standing-allow the catalogue's read-only tools so ASK mode
-                # prompts for calls that *change state*, not for reads — a
-                # prompt for ``check_runtime({})`` is friction that trains the
-                # operator to approve everything, including the calls that
-                # matter. An explicit ``--deny`` still wins: deny is precedence
-                # step 1 in ToolPermissionPolicy and outranks any allow, and
-                # PLAN still refuses the mutating tools regardless.
-                allow=[*READ_ONLY_TOOLS, *(allow or [])],
-                deny=deny,
-                mutating_tools=(*DEFAULT_MUTATING_TOOLS, *MUTATING_RUNTIME_TOOLS),
-            ),
-            hooks=registry,
-            confirm=confirm,
-            max_steps=max_steps,
-            max_tokens=max_tokens,
-            journal=active_journal,
-            workspace=workspace,
-        )
-        # A resumed session (``--resume`` / ``--continue`` with turns on
-        # disk) re-enters a history a crash may have cut mid-call: close
-        # the interrupted ledger calls and tell the model what happened
-        # before it reasons from a transcript that omits them. A fresh
-        # session has no turns, so it skips this entirely.
-        if session.turns:
-            await _inject_resume_recovery_note(runtime, session, workspace)
-        return cls(
-            runtime=runtime,
-            model=model,
-            loop=loop,
-            session=session,
-            tools=tools,
-        )
+            raise
 
 
 async def _inject_resume_recovery_note(
@@ -353,20 +365,33 @@ def _resume_entry(
                 )
             except (WorkspaceViolation, ValueError, OSError):
                 resolved = None
-            if resolved is not None and resolved.is_file():
+            if resolved is not None:
                 try:
-                    live_sha256 = hashlib.sha256(resolved.read_bytes()).hexdigest()
+                    resolved.stat()
+                except FileNotFoundError:
+                    # The jailed target is named and there is no file there:
+                    # a checked absence. `classify_interrupted` decides from
+                    # the recorded intent — a creation (no ``pre``) provably
+                    # never landed; an edit whose file vanished stays
+                    # ``UNKNOWN`` (something deleted it).
+                    live_sha256 = None
                     live_checked = True
                 except OSError:
+                    # An existing-but-unstatable target is NOT a checked
+                    # absence. The old ``resolved.is_file()`` swallowed the
+                    # ENOENT/ENOTDIR/ELOOP/EBADF family into ``False`` (so a
+                    # landed-but-unstatable creation read NOT_APPLIED — "safe
+                    # to retry") and let every other ``OSError`` raise out of
+                    # the note. Unchecked reads UNKNOWN, per this function's
+                    # own docstring rule for an unreadable file.
+                    live_sha256 = None
                     live_checked = False
-            elif resolved is not None:
-                # The jailed target is named and there is no file there:
-                # a checked absence. `classify_interrupted` decides from
-                # the recorded intent — a creation (no ``pre``) provably
-                # never landed; an edit whose file vanished stays
-                # ``UNKNOWN`` (something deleted it).
-                live_sha256 = None
-                live_checked = True
+                else:
+                    try:
+                        live_sha256 = hashlib.sha256(resolved.read_bytes()).hexdigest()
+                        live_checked = True
+                    except OSError:
+                        live_checked = False
     state = classify_interrupted(
         call.tool,
         pre_sha256=call.pre_sha256,

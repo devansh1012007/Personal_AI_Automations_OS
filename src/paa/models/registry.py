@@ -64,9 +64,16 @@ class UnknownProviderError(ValueError):
     not surface as an opaque crash the first time inference is attempted.
     """
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, reason: str | None = None) -> None:
         known = ", ".join(provider_names())
-        super().__init__(f"unknown model provider {name!r}; known providers are: {known}")
+        # ``reason`` lets a caller that raises this for a *known* but
+        # non-qualifying name (``build_local_inference`` refusing a hosted
+        # backend) state the real problem — the generic message would say
+        # "unknown model provider 'openai'" and then list 'openai' as known,
+        # contradicting itself.
+        super().__init__(
+            reason or f"unknown model provider {name!r}; known providers are: {known}"
+        )
         self.name = name
 
 
@@ -100,6 +107,10 @@ class ProviderSpec:
     auth_scheme: str = "Bearer"
     #: Fixed query string (Azure's mandatory ``api-version``); no leading ``?``.
     api_version: str | None = None
+    #: The platform exposes no ``/models`` listing and pins ``models_path`` to
+    #: its POST-only chat path (Perplexity), so a 405 from the healthcheck's
+    #: GET is reachability, not refusal.
+    no_models_listing: bool = False
 
     def resolved_api_key(self) -> str | None:
         """The first configured key value, or ``None``. Read at build time.
@@ -190,6 +201,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         # no ``/models`` listing.
         chat_path="/chat/completions",
         models_path="/chat/completions",
+        no_models_listing=True,
     ),
     _openai(
         "azure",
@@ -421,6 +433,7 @@ def build_provider(
         auth_header=spec.auth_header,
         auth_scheme=spec.auth_scheme,
         extra_query=extra_query,
+        no_models_listing=spec.no_models_listing,
     )
 
 
@@ -445,7 +458,14 @@ def build_local_inference(
     """
     spec = resolve_spec(backend)
     if not spec.is_local:
-        raise UnknownProviderError(backend)
+        # The exception type is pinned by the registry tests; the ``reason`` is
+        # what changed: a hosted name is *known*, so the generic message would
+        # claim it is unknown while listing it among the known rows.
+        raise UnknownProviderError(
+            backend,
+            reason=f"{backend!r} is not a localhost provider; "
+            f"local providers are: {', '.join(sorted(LOCAL_PROVIDERS))}",
+        )
     return build_provider(
         spec.name,
         model=model,

@@ -457,7 +457,13 @@ class TestCancelWithinGrace:
 
         await host.cancel("test cancel")
 
-        with pytest.raises(PipelineCancelledError):
+        # The match pins the PATH: the SDK's -32005 reply ("stopped itself
+        # within the grace period"), not the post-grace process-tree kill —
+        # a regression that silently resolves via the 5 s kill path now
+        # fails loudly instead of passing ~5 s slower.
+        with pytest.raises(
+            PipelineCancelledError, match="stopped itself within the grace period"
+        ):
             await task
 
 

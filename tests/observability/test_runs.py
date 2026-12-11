@@ -758,6 +758,46 @@ class TestFinishRun:
         assert finished is not None
         assert finished.duration_ms == 0
 
+    async def test_a_repeated_finish_keeps_the_first_duration(
+        self, runs: ExecutionRunRepository
+    ) -> None:
+        """A re-finish without an explicit ``ended_at`` is idempotent about the clock.
+
+        The docstring motivates computing the duration server-side because
+        of "a retry, a resumed run" — and those are exactly the scenarios
+        where a second ``finish_run`` happens. A retry that re-finishes
+        must not inflate ``duration_ms`` (``skill_stats.mean_latency_ms``
+        reads it and the optimiser acts on it), so the stored
+        ``ended_at``/``duration_ms`` are kept verbatim. An explicit
+        ``ended_at`` is a record correction and still re-ends the run.
+        """
+        started = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
+        trace_id = await runs.start_run(
+            correlation_id=new_correlation_id(),
+            agent_role="worker",
+            started_at=started,
+        )
+
+        first = await runs.finish_run(
+            trace_id, exit_code=0, ended_at=started + timedelta(seconds=5)
+        )
+        assert first is not None
+        assert first.duration_ms == 5000
+
+        # An accidental second finish, much later, supplying nothing new.
+        second = await runs.finish_run(trace_id, exit_code=0)
+        assert second is not None
+        assert second.duration_ms == 5000
+        assert second.ended_at == first.ended_at
+        assert second.status == "OK"
+
+        # An explicit ``ended_at`` corrects the record.
+        corrected = await runs.finish_run(
+            trace_id, exit_code=0, ended_at=started + timedelta(seconds=7)
+        )
+        assert corrected is not None
+        assert corrected.duration_ms == 7000
+
     async def test_the_telemetry_round_trips_through_the_json_column(
         self, runs: ExecutionRunRepository
     ) -> None:
@@ -1005,7 +1045,9 @@ class TestQueryRuns:
         The boundary is inclusive — ``>=`` — and it is inclusive for a
         reason: a retention sweep that asked for "everything since
         midnight" must not drop the run that started exactly at
-        midnight.
+        midnight. The second query probes one microsecond past the
+        cutoff, so gamma — which starts exactly at it — drops out:
+        pinning the inclusive ``>=`` from both sides.
         """
         ids = await _seed_runs(runs)
 
@@ -1013,9 +1055,9 @@ class TestQueryRuns:
 
         assert _names(rows, ids) == ["delta", "gamma"]
 
-        boundary = await runs.query_runs(since=_BASE + timedelta(hours=2))
+        boundary = await runs.query_runs(since=_BASE + timedelta(hours=2, microseconds=1))
 
-        assert _names(boundary, ids) == ["delta", "gamma"]
+        assert _names(boundary, ids) == ["delta"]
 
     async def test_the_only_finished_filter(self, runs: ExecutionRunRepository) -> None:
         """The unfinished runs are excluded, not counted as failures."""

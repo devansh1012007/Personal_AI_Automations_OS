@@ -40,6 +40,7 @@ Three rules make the record honest rather than aspirational:
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
 from dataclasses import dataclass
 from enum import Enum
@@ -142,6 +143,14 @@ def _validate_relative_path(path: str) -> None:
         raise ValueError(f"compensation path must be workspace-relative, got {path!r}")
     if "\\" in path:
         raise ValueError(f"compensation path must be posix, got {path!r}")
+    if re.match(r"^[A-Za-z]:", path):
+        # A Windows drive-letter path is absolute on the module's Windows 11
+        # target even though it looks relative on posix: reject it here, at
+        # the data level, rather than as a confusing jail error at rollback
+        # time.
+        raise ValueError(
+            f"compensation path must not carry a drive-letter prefix, got {path!r}"
+        )
     if "\x00" in path:
         raise ValueError("compensation path contains a NUL byte")
     parts = path.split("/")
@@ -216,7 +225,9 @@ class CompensationSpec:
             return None
         try:
             action = CompensationAction(payload["action"])
-        except (KeyError, ValueError):
+        except (KeyError, TypeError, ValueError):
+            # TypeError: an unhashable value (a JSON list/dict) crashes the
+            # enum lookup on Python 3.11 rather than reading as ValueError.
             return None
         path = payload.get("path")
         prior_sha = payload.get("prior_sha256")
@@ -259,8 +270,19 @@ class OwnerRef:
         if self.seq < 1:
             raise ValueError(f"owner seq must be >= 1, got {self.seq}")
         # A lineage that is not a uuid cannot name a ledger row; refuse it
-        # here rather than letting a typo'd scope read back empty.
-        uuid.UUID(self.lineage)
+        # here rather than letting a typo'd scope read back empty. The
+        # isinstance guard comes first: uuid.UUID() with a non-str argument
+        # raises AttributeError on this tree's Python (the str.replace inside
+        # the parse), and AttributeError is not in the caller's except tuple
+        # — the total-reader contract dies with it.
+        if not isinstance(self.lineage, str):
+            raise ValueError(
+                f"owner lineage must be a uuid string, got {type(self.lineage).__name__}"
+            )
+        try:
+            uuid.UUID(self.lineage)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"owner lineage {self.lineage!r} is not a uuid") from exc
 
     def __str__(self) -> str:
         return f"{self.lineage}/call:{self.seq}"
@@ -363,13 +385,24 @@ class EffectSpec:
         """
         if not isinstance(payload, dict):
             return None
-        if payload.get("v") != EFFECT_PAYLOAD_VERSION:
+        # ADR-0046's v-field rule: readers branch on v. Only an actual
+        # integer v1 branches to v1 — ``True`` and ``1.0`` compare equal to
+        # 1 but declare no version, so they read as no effect (the same
+        # type-strictness as journal._safe_int and events._blob_descriptor).
+        version = payload.get("v")
+        if (
+            not isinstance(version, int)
+            or isinstance(version, bool)
+            or version != EFFECT_PAYLOAD_VERSION
+        ):
             return None
         if not isinstance(payload.get("id"), str):
             return None
         try:
             kind = EffectKind(payload["kind"])
-        except (KeyError, ValueError):
+        except (KeyError, TypeError, ValueError):
+            # TypeError: an unhashable value (a JSON list/dict) crashes the
+            # enum lookup on Python 3.11 rather than reading as ValueError.
             return None
         scope = payload.get("scope")
         owner_raw = payload.get("owner")

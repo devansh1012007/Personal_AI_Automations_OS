@@ -58,7 +58,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 6. **Task surface**: submit (mandate explicit, PaaError→1, run outcome printed, **no exit on failed outcome** — F-17-04), run/status/ledger (hex-spelling coercion via `correlation_id_uuid`), rollback (0/1/2 contract, RollbackRefused→2), gate, recover (boot sweep, no prompt).
 7. **Memory/observe/record/thread/eval/improve/skills/attest/agent/pipeline CLI**: each command's flag surface, error paths and exit codes traced; `--env` reserved-key refusal in observe only (F-17-07); record verify total-over-input; thread PaaError→2; pipeline's seven one-shot runners + overlay honour-table + trace fallback; attest build/pr/verify incl. hostile-input flattening.
 8. **ACP server**: `serve()` read loop → `handle_message` routing (parse error −32700; non-object/pre-handshake −32600; session/new cwd validation + mcpServers shape check; prompt as task; fs read via jailed reader; unknown → −32601) → cancel notification mid-turn → EOF `_shutdown` (cancel, quiesce, end sessions `acp-eof`). Broken-pipe paths noted (F-17-13).
-9. **ACP client + CLI**: spawn in sandbox (`start_new_session`), futures table, read loop with fail-pending, permission mediation fail-closed (`_select_permission_option`), fs read journaling, version-pin refusal; CLI `acp.py:184-205` **lacks try/finally around `acp.close()`** (F-17-02).
+9. **ACP client + CLI**: spawn in sandbox (`start_new_session`), futures table, read loop with fail-pending, permission mediation fail-closed (`_select_permission_option`), fs read journaling, version-pin refusal; CLI `acp.py:185-206` **lacks try/finally around `acp.close()`** (F-17-02).
 10. **API**: `create_app` routes (health incl. panel fields, tasks submit/status/gate/correction, ledger, signals dedup, memory facts/search/signals/drain), `_admit` backpressure (essential never True — F-17-14), `_signal_repo` factory, `_parse_uuid` 400, error envelopes (`{"detail": str}` vs FastAPI 422 arrays).
 11. **docssite**: corpus → per-doc InlineLinker (citation queue semantics, embedded/inside-link/unresolved/declined/graph-gap classes) → retarget (corpus→site page, dir→tree, other→blob) → heading_ids → index/matrix generation → `run_gates` four checks → `__main__` doors.
 12. **Adversarial traces from the skill**: submit-while-daemon-runs (two runtimes on one SQLite file — unresolved concern), invalid-UTF-8 at the API (rejected at the JSON body layer; no crash found), ACP client vanishes mid-task (server EOF path clean; mid-stream broken pipe = F-17-13; client-front timeout = F-17-02).
@@ -84,7 +84,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: correctness / reliability
 - Component: cli/acp.py + acp/client.py
-- Location: src/paa/cli/acp.py:184-205 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:354-360 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:871,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
+- Location: src/paa/cli/acp.py:185-206 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:354-360 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:871,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
 - Root cause: the CLI's `_run()` has `finally: await runtime.close()` but the `AcpClient` (owning the SandboxSession) is not closed in that finally; `close()` is reached only when `initialize`/`new_session`/`prompt` all return.
 - Trigger: `paa acp client -- <agent> --prompt "…" --timeout 5` against any agent that takes longer than the budget (or whose pipe breaks mid-handshake).
 - Expected: the CLI tears the session down (whole-tree kill, the C5.2 contract ADR-0053 §5 relies on) before exiting nonzero.
@@ -98,7 +98,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: ux / consistency
 - Component: cli/main.py (doctor et al.) vs serve/init
-- Location: src/paa/cli/main.py:411-413 (`doctor` calls `get_settings()` unguarded), src/paa/cli/main.py:772-791 (`_settings_or_refuse`, the only guard) and init_wizard.py:437-442; also unguarded at chat.py:100 (`_resolved_settings`), chat.py:152 (theme door), acp.py:91 (`Runtime.build`), src/paa/cli/mcp.py:148, eval.py:176, thread.py:126, skills.py:74 (`Runtime.build`).
+- Location: src/paa/cli/main.py:422-423 (`doctor` calls `get_settings()` unguarded), src/paa/cli/main.py:772-791 (`_settings_or_refuse`, the only guard) and init_wizard.py:437-442; also unguarded at chat.py:100 (`_resolved_settings`), chat.py:152 (theme door), acp.py:91 (`Runtime.build`), src/paa/cli/mcp.py:148, eval.py:176, thread.py:126, skills.py:75 (`Runtime.build`).
 - Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:934-949); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
 - Expected: the doctor's own charter — test_doctor.py:125 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
@@ -168,7 +168,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency
 - Component: cli (cross-command)
-- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:168-172,233–235; src/paa/cli/record.py:140-149,178–180; observe.py:176-185,201–203; attest.py:172-181,236–243; pipeline publish (main.py:1173-1180). refusal→1: main.py:160-162 (submit mandate), main.py:229-235 (ledger anomaly), skills.py:160-163; usage→1: coder.py:104-143 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
+- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:168-172,233–235; src/paa/cli/record.py:144-153,178–180; observe.py:176-185,201–203; attest.py:172-181,236–243; pipeline publish (main.py:1173-1180). refusal→1: main.py:160-162 (submit mandate), main.py:229-235 (ledger anomaly), skills.py:160-163; usage→1: coder.py:104-143 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
 - Root cause: each wave set its own local contract (some documented in docstrings and pinned by tests — rollback 0/1/2 in src/paa/cli/main.py:309-315; thread "observe/record rule" in thread.py:31-33), but no shared rule was ever stated for the whole CLI, and `paa agent` never states one.
 - Trigger: any script branching on exit codes across commands.
 - Expected: one stated convention (e.g. typer's 2=usage; 1=refused/failed subject) in the CLI's module docstring, honored everywhere.
@@ -207,7 +207,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: docs / ux
 - Component: README + cli/main.py
-- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:818-821 (`entity: str = typer.Argument(...)`).
+- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:832-835 (`entity: str = typer.Argument(...)`).
 - Trigger: a new user pastes the README line.
 - Expected: either the README shows `paa memory facts <entity>` or the command lists something useful with no argument.
 - Actual: typer usage error, exit 2.
@@ -332,7 +332,7 @@ The command surface is unusually well-engineered for a project this size: comman
 
 1. **`paa submit`/CLI one-shots against a live `paa serve`** (skill edge case): two `Runtime`s on one SQLite file. Claim-based dispatch and WAL presumably make it safe, but that is storage territory — I traced call sites only. Recommend a storage-agent cross-check of SQLite locking under concurrent writers.
 2. **Double-boot-recovery under F-17-05**: whether concurrent `orchestrator.boot()` sweeps are idempotent is recovery-engine territory (wave-1 recovery owners); my finding only establishes no guard exists.
-3. **`GeminiProvider` build-path nuance**: `build_provider` passes `api_key_env` *names* into the provider (src/paa/models/registry.py:372-384), so the dotenv lookup in `spec.resolved_api_key()` is never used for gemini; F-17-01 covers it, but the router's healthcheck semantics for credential-less frontier providers belong to the models/chat agents (18) to judge.
-4. **`settings.chat.model` composite spellings**: doctor resolves bare provider names ("anthropic"); whether `provider:model` composite spellings exist elsewhere and would be mis-parsed by `resolve_spec` is chat-loop territory (agent 18) — src/paa/chat/loop.py:342/379 suggests `build_provider(settings.model)` handles it; I did not verify the composite grammar.
+3. **`GeminiProvider` build-path nuance**: `build_provider` passes `api_key_env` *names* into the provider (src/paa/models/registry.py:384-396), so the dotenv lookup in `spec.resolved_api_key()` is never used for gemini; F-17-01 covers it, but the router's healthcheck semantics for credential-less frontier providers belong to the models/chat agents (18) to judge.
+4. **`settings.chat.model` composite spellings**: doctor resolves bare provider names ("anthropic"); whether `provider:model` composite spellings exist elsewhere and would be mis-parsed by `resolve_spec` is chat-loop territory (agent 18) — src/paa/chat/loop.py:343/379 suggests `build_provider(settings.model)` handles it; I did not verify the composite grammar.
 5. **uvicorn `--port 0`** silently becomes the settings port (`port or settings.api_port`, main.py:599) — noted in passing; no finding filed as it borders on deliberate.
 6. **ACP real-world conformance** remains the ADR's own stated open item (0053 lines 137–155): this audit can confirm internal consistency, not field-level agreement with agentclientprotocol.com.

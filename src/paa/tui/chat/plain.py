@@ -366,7 +366,13 @@ class PlainChat:
             await task
 
     async def _drive(self, text: str) -> TurnResult:
-        """The turn coroutine (loop thread): send, then print the outcome lines."""
+        """The turn coroutine (loop thread): send, then print the outcome lines.
+
+        A failed turn is *reported where it is waited on*: this coroutine
+        only closes the streaming line and re-raises — the microcopy note
+        and the ``chat.turn_error`` journal row are written once, by
+        :meth:`_run_turn`, never twice.
+        """
         session_id = self._session_id
         if session_id is None:
             raise PaaError("no session yet — setup has not run")
@@ -377,14 +383,12 @@ class PlainChat:
             )
         except asyncio.CancelledError:
             raise  # the service already recorded CHAT_TURN_CANCELLED, shielded
-        except Exception as exc:
+        except Exception:
+            # No print, no journal row here: the exception surfaces through
+            # the concurrent future into ``_run_turn``'s handler, which is
+            # the single report site (printing it here too reported every
+            # turn error twice and wrote two identical journal rows).
             self._end_reply()
-            self._note(microcopy(classify(exc), exc))
-            self._journal.log(
-                "chat.turn_error",
-                kind=classify(exc).value,
-                error=f"{type(exc).__name__}: {exc}",
-            )
             raise
         self._end_reply()
         if result.status == PipelineStatus.COMPLETED.value:
@@ -635,9 +639,12 @@ def run_plain_session(
     Builds the runtime **on the loop thread** (the service's connections are
     loop-bound, so the loop that drives the turns must be the loop that built
     them), serves the REPL on the caller's thread, and always shuts the
-    runtime down before returning. ``KeyboardInterrupt`` from a prompt-time
-    Ctrl+C is consumed here — leaving is the normal way out; a second
-    interrupt during a stream re-raises to the caller.
+    runtime down before returning. ``KeyboardInterrupt`` is consumed here —
+    leaving is the normal way out: a prompt-time Ctrl+C, and a second
+    interrupt during a stream alike. The first interrupt during a stream
+    cancels the turn and is consumed by the turn wait; a second one in the
+    cancel window lands at this same door and also just leaves — it is not
+    re-raised to the caller.
     """
     loop = asyncio.new_event_loop()
     thread = threading.Thread(

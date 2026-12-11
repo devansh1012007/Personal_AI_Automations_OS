@@ -35,7 +35,7 @@ Audit the deterministic validation gate: AST scanning, patch application, schema
 - tests/validation/test_ast_scanner.py (620 LOC): rule-inventory completeness, per-denied-
   module/attribute/builtin refusal, allowlist-wins, depth limit, hostile-input no-raise,
   serialisation. **No adversarial bypass corpus** (see F-25-02/03/04; the suite even pins
-  `from os import *` as non-blocking, test_ast_scanner.py:309-331).
+  `from os import *` as non-blocking, test_ast_scanner.py:537-559).
 - tests/validation/test_engine.py (429): documented check order (:85), tests-don't-run-after-
   security-failure (:115), CRITICAL short-circuit (:137), accumulation (:158), no-check FAILs
   (:221), drift (:304-325), determinism (:403). Uses `_StubRunner` (subclass of PytestRunner

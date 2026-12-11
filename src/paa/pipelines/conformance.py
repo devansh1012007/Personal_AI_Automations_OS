@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from paa.core.errors import SandboxError
+from paa.core.errors import PaaError, SandboxError
 from paa.core.types import EventType
 from paa.ledger.events import LedgerEvent
 from paa.ledger.store import LedgerStore
@@ -157,12 +157,22 @@ class _ScriptedModel:
 
 
 class _SlowModel(_ScriptedModel):
-    """Sleeps mid-propose so a cancel can land inside the model call."""
+    """Sleeps mid-propose so a cancel can land inside the model call.
+
+    ``entered`` is the barrier the cancel check waits on before it cancels:
+    the deterministic replacement for a fixed 20 ms sleep, which could race
+    the pipeline's own startup and land the cancel outside the model call.
+    """
+
+    def __init__(self, turns: list[Any]) -> None:
+        super().__init__(turns)
+        self.entered = asyncio.Event()
 
     async def propose(
         self, window: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> Any:
         self.invocations += 1
+        self.entered.set()
         await asyncio.sleep(0.05)
         return self._turns.pop(0)
 
@@ -339,8 +349,9 @@ async def coder_conformance(ledger: LedgerStore, tmp_path: Path) -> ConformanceR
         "alpha": _CountingTool("alpha", "x"),
         "beta": _CountingTool("beta", "y"),
     }
+    model_d = _SlowModel(turns())
     facade_d = CoderLoopFacade(
-        model=_SlowModel(turns()),
+        model=model_d,
         tools=tools_d,
         session=Session(session_id="conformance", transcript_dir=transcript_d),
         run_id=run_d,
@@ -354,7 +365,11 @@ async def coder_conformance(ledger: LedgerStore, tmp_path: Path) -> ConformanceR
             facade_d,
         )
     )
-    await asyncio.sleep(0.02)
+    model_entered = True
+    try:
+        await asyncio.wait_for(model_d.entered.wait(), timeout=30)
+    except TimeoutError:
+        model_entered = False  # never entered: folded into the RED detail below
     task_d.cancel()
     cancelled_cleanly = False
     try:
@@ -391,7 +406,8 @@ async def coder_conformance(ledger: LedgerStore, tmp_path: Path) -> ConformanceR
         cancel = ConformanceCheck.failed(
             CHECK_NAMES[3],
             f"cancelled_cleanly={cancelled_cleanly} failed={sorted(failed_seqs)} "
-            f"dangling={dangling} run_completed={not no_run_completed}",
+            f"dangling={dangling} run_completed={not no_run_completed} "
+            f"model_entered={model_entered}",
         )
 
     # -- 5. budget exhaustion ------------------------------------------------
@@ -585,9 +601,13 @@ async def chat_conformance(tmp_path: Path) -> ConformanceReport:
 
         # -- 4. cancel within grace ------------------------------------------
         class _Dying:
+            def __init__(self) -> None:
+                self.entered = asyncio.Event()
+
             async def reply(self, prompt: str, *, on_delta: Any = None) -> ChatReply:
                 if on_delta is not None:
                     await on_delta("par")
+                self.entered.set()  # the barrier: after the delta, before the tail
                 await asyncio.sleep(0.05)
                 return ChatReply(text="partial", tokens_used=1)
 
@@ -595,9 +615,14 @@ async def chat_conformance(tmp_path: Path) -> ConformanceReport:
         dir_three.mkdir()
         s3 = await service(dir_three)
         sid3 = await s3.create_session()
-        s3._model = _Dying()  # the seam tests/chat uses for streaming cancels
+        dying = _Dying()
+        s3._model = dying  # the seam tests/chat uses for streaming cancels
         sent = asyncio.create_task(s3.send(sid3, "cancel me"))
-        await asyncio.sleep(0.02)
+        model_entered = True
+        try:
+            await asyncio.wait_for(dying.entered.wait(), timeout=30)
+        except TimeoutError:
+            model_entered = False  # never entered: folded into the RED detail below
         sent.cancel()
         cancelled_cleanly = False
         try:
@@ -615,7 +640,9 @@ async def chat_conformance(tmp_path: Path) -> ConformanceReport:
             )
         else:
             cancel = ConformanceCheck.failed(
-                CHECK_NAMES[3], f"cleanly={cancelled_cleanly} row={cancelled_row}"
+                CHECK_NAMES[3],
+                f"cleanly={cancelled_cleanly} row={cancelled_row} "
+                f"model_entered={model_entered}",
             )
 
         # -- 5. budget exhaustion degrades, never crashes --------------------
@@ -1510,15 +1537,23 @@ async def manager_conformance(ledger: LedgerStore) -> ConformanceReport:
     registry = PipelineRegistry(local_dir=None)
 
     class _Worker:
-        """A scripted worker: counts executions, returns a fixed result."""
+        """A scripted worker: counts executions, returns a fixed result.
+
+        ``entered`` is the barrier the cancel check waits on before it
+        cancels: the deterministic replacement for a fixed 20 ms sleep,
+        which could race the manager's own startup and land the cancel
+        outside the slow child.
+        """
 
         def __init__(self, summary: str, *, slow: bool = False) -> None:
             self._summary = summary
             self._slow = slow
             self.executions = 0
+            self.entered = asyncio.Event()
 
         async def __call__(self, run: ChildRun) -> PipelineResult:
             self.executions += 1
+            self.entered.set()  # every entry signals; the check waits on the slow one
             if self._slow:
                 await asyncio.sleep(0.05)
             return PipelineResult(
@@ -1671,7 +1706,11 @@ async def manager_conformance(ledger: LedgerStore) -> ConformanceReport:
     run_c = uuid.uuid4()
     slow = workers(slow_chat=True)
     task_c = asyncio.create_task(drive(run_c, {"delegations": plan()}, runners=slow))
-    await asyncio.sleep(0.02)
+    child_entered = True
+    try:
+        await asyncio.wait_for(slow["builtin.chat"].entered.wait(), timeout=30)
+    except TimeoutError:
+        child_entered = False  # never entered: folded into the RED detail below
     task_c.cancel()
     cancelled_cleanly = False
     try:
@@ -1705,7 +1744,8 @@ async def manager_conformance(ledger: LedgerStore) -> ConformanceReport:
         cancel = ConformanceCheck.failed(
             CHECK_NAMES[3],
             f"cancelled_cleanly={cancelled_cleanly} failed={sorted(failed_seqs)} "
-            f"dangling={dangling_c} run_completed={not no_run_completed_c}",
+            f"dangling={dangling_c} run_completed={not no_run_completed_c} "
+            f"child_entered={child_entered}",
         )
 
     # -- 5. budget exhaustion ------------------------------------------------
@@ -2678,13 +2718,27 @@ async def run_named_conformance(
 ) -> ConformanceReport:
     """Run the six-check standard for one named pipeline.
 
-    A name the registry does not know raises (the caller names the
-    registered set in the message); a registered name without a runner
+    A name the registry does not know raises (the message names the
+    registered set); a registered name without a runner
     earns :func:`no_runner_report` — RED, never missing. The ``ledger``
     and ``scratch`` are the caller's: the CLI door and the console both
     hand over a throwaway database so the runner's diagnostic rows never
     touch the operator's ledger (each pins that by test).
     """
+    from paa.pipelines.registry import PipelineRegistry
+
+    # The consult must see the same registry view the caller's own door
+    # pre-check used (the CLI consults ``PipelineRegistry.default()``,
+    # which includes the operator's local pipelines) — a narrower view
+    # here would turn a registered-but-runnerless local name, which owes
+    # the caller a RED no-runner report, into a spurious unknown-name
+    # raise. Unknown names still raise, message naming the registered set.
+    registry = PipelineRegistry.default()
+    if registry.get(pipeline_name) is None:
+        known = ", ".join(sorted(row.name for row in registry.list())) or "(none)"
+        raise PaaError(
+            f"no registered pipeline named {pipeline_name!r}; registered: {known}"
+        )
     runner = NAMED_CONFORMANCE_RUNNERS.get(pipeline_name)
     if runner is None:
         return no_runner_report(pipeline_name)

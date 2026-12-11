@@ -43,10 +43,32 @@ import pytest
 
 from paa.agents.base import AgentContext, AgentMessage, MessageType
 from paa.agents.context_agents import PlannerContextBuilder, WorkerContextBuilder
+from paa.config import ContextSettings
 from paa.context.gatherer import BoundedContextGatherer, ContextElement, ContextPacket
 from paa.core.types import ComplexityModality, PermissionMode
 from paa.memory.facts import FactRepository
 from paa.storage.relational.database import Database
+
+
+@pytest.fixture(autouse=True)
+def _pinned_context_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the gatherer's tuning to the documented defaults for every test.
+
+    The builders construct ``BoundedContextGatherer()`` with no explicit
+    settings, so the real gatherer resolves its floors from ambient config
+    (``PAA_CONTEXT__*`` env / a repo-root ``.env``) at construction — while
+    every literal these tests assert encodes the *defaults* (the 0.70
+    confidence floor, the 0.75 relevance floor, the 1000-token worker
+    ceiling). Without this pin a developer's environment turns the suite
+    red with no code change. Monkeypatching ``get_settings`` in the
+    gatherer's own namespace pins every gatherer this module's tests
+    construct, fixture-built or inline, regardless of the environment.
+    """
+
+    class _Defaults:
+        context = ContextSettings()
+
+    monkeypatch.setattr("paa.context.gatherer.get_settings", lambda: _Defaults())
 
 
 @pytest.fixture
@@ -793,3 +815,41 @@ class TestTheSemanticTierSurvivesANegativeCosine:
         elements = await builder._semantic("widget calibration data")
 
         assert [element.relevance for element in elements] == [0.87]
+
+    async def test_negative_or_nan_semantic_hit_does_not_crash_the_recall(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        """The two contractually-possible out-of-domain scores, together.
+
+        A -1.0 cosine clamps to 0.0 and survives the tier; a NaN — which the
+        clamp silently maps to 1.0, promoting garbage to a top-relevance
+        element — is dropped at the search boundary instead. The well-scored
+        hit riding along with them is untouched and the whole recall
+        survives, instead of a pydantic ValidationError (or a silently
+        inflated relevance) killing the context build.
+        """
+        entity_id = await repo.upsert_entity("concept", "Widget")
+        kept_id = await _seed(repo, entity_id, "is", "widget calibration data")
+        nan_id = await _seed(repo, entity_id, "is", "a nan-scored payload")
+        neg_id = await _seed(repo, entity_id, "is", "a negative-scored payload")
+        builder = PlannerContextBuilder(
+            db=db,
+            vector_store=_FakeVectors(
+                [
+                    _Hit(nan_id, score=float("nan")),
+                    _Hit(kept_id, score=0.9),
+                    _Hit(neg_id, score=-1.0),
+                ]
+            ),
+            embedder=_FakeEmbedder(),
+        )
+
+        elements = await builder._semantic("widget calibration data")
+
+        by_id = {element.id: element for element in elements}
+        assert nan_id not in by_id, "a non-finite score must be dropped, not clamped"
+        assert by_id[neg_id].relevance == 0.0
+        assert by_id[kept_id].relevance == 0.9
+
+        result = await builder.handle(_planner_msg("widget calibration data"), _worker_ctx())
+        assert result.ok, result

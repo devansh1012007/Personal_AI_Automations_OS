@@ -29,8 +29,6 @@ import math
 from collections.abc import Iterable, Sequence
 from typing import Protocol
 
-import structlog
-
 __all__ = [
     "ScoredFact",
     "attention_allocation_score",
@@ -47,8 +45,6 @@ __all__ = [
     "token_efficiency",
     "total_memory_cost",
 ]
-
-log = structlog.get_logger(__name__)
 
 
 class ScoredFact(Protocol):
@@ -574,7 +570,12 @@ def planning_cost(
         token quota of RFC §15.7: a depth-3 sub-agent works with a small
         fraction of the root budget, so charging it at the root rate would
         overstate its cost and stop the planner descending at all.
-    :returns: :math:`C \in [0, \infty)`.
+    :returns: :math:`C \in [0, \infty]`. The result is always finite or
+        :math:`+\infty`, never NaN: a product that exceeds float range
+        saturates to :math:`\infty` (the same overflow-to-inf convention as
+        :func:`total_memory_cost`) rather than raising ``OverflowError``,
+        which would break the module's "ValueError or a value, never
+        anything else" contract on an in-domain input.
 
     Following Python's :func:`pow`, :math:`\gamma = 0, d = 0` yields
     :math:`0^0 = 1` — a root expansion is charged in full even under a
@@ -585,7 +586,16 @@ def planning_cost(
     level = _count("depth", depth)
     discount = _non_negative("gamma", gamma)
 
-    return nodes * unit_cost * (discount**level)
+    try:
+        return nodes * unit_cost * (discount**level)
+    except OverflowError:
+        # ``discount**level`` is evaluated as an operand before the
+        # multiplication, so even ``nodes == 0`` can overflow. A true zero
+        # factor must stay zero (``0 * inf`` would become NaN); anything
+        # else saturates to infinity, mirroring ``total_memory_cost``.
+        if nodes == 0 or unit_cost == 0.0:
+            return 0.0
+        return math.inf
 
 
 def provider_reliability(runs: Sequence[float], beta: float) -> float:

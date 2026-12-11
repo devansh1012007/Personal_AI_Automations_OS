@@ -42,6 +42,7 @@ retrieval — it is a reason to keep the retrieval literal, which is what
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 from typing import Any, Protocol
@@ -49,7 +50,11 @@ from typing import Any, Protocol
 import structlog
 
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult
-from paa.context.gatherer import BoundedContextGatherer, ContextElement
+from paa.context.gatherer import (
+    NARRATIVE_MEMORY_DOMAINS,
+    BoundedContextGatherer,
+    ContextElement,
+)
 from paa.core.types import AgentRole, as_text
 from paa.memory.decay import effective_confidence
 from paa.memory.domains import narrative_domains
@@ -135,7 +140,10 @@ class _BaseContextBuilder(Agent):
         except Exception as exc:
             # An expander outage must degrade retrieval quality, not fail the
             # task — hence the deterministic fallback is always available.
-            log.warning("context.expander_failed", error=str(exc))
+            # Redacted like every warning in this module: the exception text
+            # comes from model-provider calls whose messages can embed
+            # endpoint/request text.
+            log.warning("context.expander_failed", error=redact(str(exc)))
             terms, inferred = await _KeywordExpander().expand(goal)
 
         slots = list(dict.fromkeys([*declared, *inferred]))
@@ -250,8 +258,16 @@ class _BaseContextBuilder(Agent):
             vector = (await self._embedder.embed([goal]))[0]
             hits = await self._vectors.search("active_facts", vector, limit=limit)
         except Exception as exc:
-            log.warning("context.vector_search_failed", error=str(exc))
+            log.warning("context.vector_search_failed", error=redact(str(exc)))
             return []
+
+        # A non-finite score is dropped here, at the search boundary. The
+        # clamp below maps NaN to 1.0 (comparisons with NaN are False, so
+        # ``min``/``max`` keep the bound) — promoting garbage to a
+        # top-relevance element — and the vector-store contract permits
+        # anything in [-1, 1] while ``relevance`` is bounded to [0, 1], so
+        # the offending hit is discarded rather than clamped or crashed on.
+        hits = [h for h in hits if math.isfinite(float(h.score))]
 
         if not hits:
             return []
@@ -401,7 +417,7 @@ class _BaseContextBuilder(Agent):
                         )
                     )
         except Exception as exc:
-            log.warning("context.graph_traversal_failed", error=str(exc))
+            log.warning("context.graph_traversal_failed", error=redact(str(exc)))
         return elements
 
 
@@ -485,14 +501,18 @@ class WorkerContextBuilder(_BaseContextBuilder):
         terms, _ = await self._expand(goal, required)
         hot = await self._hot_facts(terms)
 
-        blocked = narrative_domains()
+        # One authoritative set at the boundary: the policy-side narrative
+        # domains unioned with the gatherer's own worker-exclusion list, so
+        # the pre-filter and the post-compile leak backstop below enforce
+        # the same union and the two blocklists cannot drift apart.
+        blocked = narrative_domains() | NARRATIVE_MEMORY_DOMAINS
         hot = [e for e in hot if e.memory_domain not in blocked]
 
         packet = self._gatherer.compile_worker_packet(
             hot_facts=hot,
             semantic_matches=[],
             required_slots=required,
-            token_ceiling=ctx.profile.token_ceiling or 1000,
+            token_ceiling=min(ctx.profile.token_ceiling or 1000, 1000),
         )
 
         if packet.vacant_slots:

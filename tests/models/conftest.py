@@ -88,9 +88,14 @@ def assert_no_key_leak(*blobs: object, key: str = FAKE_KEY) -> None:
     """Fail if ``key`` (or a raw ``Bearer <key>``) appears in any blob.
 
     The single most important assertion in this suite: it is run against
-    exception text, captured log events and request URLs alike.
+    exception text, captured log events and request URLs alike. The bearer
+    fragment is derived from ``key`` rather than hardcoded — byte-identical
+    for the default (``FAKE_KEY[:7]`` is ``"sk-test"``) — so a caller that
+    passes a custom ``key=`` gets a real bearer check about its own
+    credential instead of a no-op against a literal it never sent.
     """
+    bearer = f"Bearer {key[:7]}"
     for blob in blobs:
         text = str(blob)
         assert key not in text, f"API key leaked into: {text!r}"
-        assert "Bearer sk-test" not in text, f"bearer credential leaked into: {text!r}"
+        assert bearer not in text, f"bearer credential leaked into: {text!r}"

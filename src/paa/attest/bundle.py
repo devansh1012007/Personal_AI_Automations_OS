@@ -60,7 +60,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import structlog
 
@@ -462,6 +462,25 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+class _OneReadFile:
+    """A read-only file view that pins the bytes of one disk read.
+
+    :func:`paa.observe.bundle.read_bundle` accepts only a path and reads
+    it through ``read_text``; handing it this view means the summary that
+    gets signed and the blob that gets stored are provably parsed from
+    the same single read — there is no second read of the file to race
+    a concurrent writer against. The class is deliberately minimal: it
+    serves only the one method ``read_bundle`` uses, so any other file
+    I/O it might attempt fails loudly instead of silently re-reading.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.raw: bytes = path.read_bytes()
+
+    def read_text(self, encoding: str = "utf-8") -> str:
+        return self.raw.decode(encoding)
+
+
 def _observe_evidence(path: Path) -> tuple[dict[str, Any], bytes]:
     """Read one observe bundle as evidence: (summary, raw file bytes).
 
@@ -470,9 +489,17 @@ def _observe_evidence(path: Path) -> tuple[dict[str, Any], bytes]:
     embedding it as evidence of a *completed* run would borrow a crash's
     shape to imply an outcome nobody saw.
     """
+    pinned = _OneReadFile(path)
     try:
-        bundle = read_bundle(path)
-    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        bundle = read_bundle(cast(Path, pinned))
+    except (
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OSError,
+        json.JSONDecodeError,
+    ) as exc:
         raise PaaError(
             f"{path} is not a readable {OBSERVE_SCHEMA} bundle: {exc}"
         ) from exc
@@ -502,7 +529,7 @@ def _observe_evidence(path: Path) -> tuple[dict[str, Any], bytes]:
             f"{path} carries an empty run_id: evidence without a run identity "
             "cannot be cited by the bundle verifier — re-run paa observe"
         )
-    raw = path.read_bytes()
+    raw = pinned.raw
     _refuse_secrets(f"{path}", raw.decode("utf-8", errors="replace"))
     summary = {
         "kind": OBSERVE_SCHEMA,
@@ -573,7 +600,20 @@ def build_bundle(
         )
     requested_commands = [list(cmd) for cmd in asserted_commands]
     requested_tests = [list(cmd) for cmd in asserted_tests]
-    attest_approvals = list(approvals)
+    # Every approval is rebuilt through the ``Approval`` constructor, so
+    # the closed decision vocabulary and the non-empty-identity rule are
+    # re-checked on whatever arrives: a duck-typed producer cannot sign a
+    # row shape ``to_json()`` was never validated against.
+    attest_approvals = [
+        Approval(
+            approver_kind=a.approver_kind,
+            approver_id=a.approver_id,
+            decision=a.decision,
+            note=a.note,
+            recorded_at=a.recorded_at,
+        )
+        for a in approvals
+    ]
     # A final manifest is a signed, reviewer-verifiable artifact. Building
     # into its directory would begin by overwriting it with the unsigned
     # ``started`` skeleton — converting a good bundle into a crash marker
@@ -929,8 +969,13 @@ def build_bundle(
 def read_manifest(path: Path) -> dict[str, Any]:
     """Read and schema-check a manifest. Raises ``ValueError`` for a
     foreign schema — a directory that is not a ``paa-attest-bundle/1``
-    must not be silently reinterpreted."""
-    raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    must not be silently reinterpreted — and for a body that is not a
+    JSON object at all (a list or scalar swapped in between reads)."""
+    raw: Any = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"{path} is not a {ATTEST_SCHEMA} manifest (not a JSON object)"
+        )
     if raw.get("schema") != ATTEST_SCHEMA:
         raise ValueError(
             f"{path} is not a {ATTEST_SCHEMA} manifest "

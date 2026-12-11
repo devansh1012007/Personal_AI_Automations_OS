@@ -307,7 +307,14 @@ async def git_before(sandbox: Sandbox, workspace: Path) -> GitBefore:
             reason="not a git worktree (or git unavailable)",
         )
     head: str | None = None
-    resolved = await git_query(sandbox, workspace, ("rev-parse", "HEAD"))
+    try:
+        resolved = await git_query(sandbox, workspace, ("rev-parse", "HEAD"))
+    except SandboxError as exc:
+        # The second pre-run probe is guarded like the first: a sandbox
+        # that cannot be established between the two probes must not
+        # abort the observation before the child even runs — the same
+        # message shape git_after's guards answer with.
+        return GitBefore(available=False, reason=f"git query failed: {exc}")
     if resolved.exit_code == 0:
         head = resolved.stdout.strip() or None
     return GitBefore(available=True, head=head)
@@ -339,7 +346,16 @@ async def git_after(
         return GitChanges(
             available=False, reason=_probe_failure_reason("git status", status)
         )
-    status_text = "\n".join(status.stdout.splitlines()[:_STATUS_CAP_LINES])
+    status_lines = status.stdout.splitlines()
+    status_text = "\n".join(status_lines[:_STATUS_CAP_LINES])
+    if len(status_lines) > _STATUS_CAP_LINES:
+        # Capped with an explicit marker, not silently dropped: the
+        # bundle module's own rule for free-text payloads, applied to
+        # the one payload that used to break it.
+        status_text += (
+            f"\n… [status truncated: kept {_STATUS_CAP_LINES} of "
+            f"{len(status_lines)} lines by the observer]"
+        )
 
     diff_text = ""
     if before.head is not None:
@@ -384,11 +400,18 @@ async def git_after(
         # move (``head_before`` -> ``head_after``) stays recorded either
         # way, so the empty list cannot masquerade as a clean answer.
         if log.exit_code == 0:
-            commits = tuple(
-                {"line": line}
-                for line in log.stdout.splitlines()
-                if line.strip()
-            )
+            entries = [line for line in log.stdout.splitlines() if line.strip()]
+            if len(entries) > _STATUS_CAP_LINES:
+                # The log rides the same line budget as status, with its
+                # own explicit marker — the commit list is evidence, not
+                # a dump, but silence is not a cap.
+                total = len(entries)
+                entries = entries[:_STATUS_CAP_LINES]
+                entries.append(
+                    f"… [log truncated: kept {_STATUS_CAP_LINES} of "
+                    f"{total} entries by the observer]"
+                )
+            commits = tuple({"line": entry} for entry in entries)
 
     return GitChanges(
         available=True,

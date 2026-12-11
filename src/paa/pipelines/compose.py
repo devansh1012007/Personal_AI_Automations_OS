@@ -160,6 +160,23 @@ CONTROL_ERRORS: tuple[type[Exception], ...] = (
 #: The metered resource keys, in the order RunLimits declares them.
 _RESOURCE_KEYS = ("max_tokens", "max_wall_s", "max_calls")
 
+#: The per-frame replay namespaces. Every composer frame numbers its
+#: ``sub_run`` calls in its own namespace — ``seq = base * radix + local``,
+#: ``base`` being the parent call's seq and ``local`` the frame's own
+#: counter — so a SERVEd subtree (a replay that returns before its nested
+#: calls ever run) cannot shift a sibling's sequence numbers: the sibling
+#: is numbered by its own parent frame, which the served subtree never
+#: touches. The radix bounds a frame's local count: the root's
+#: ``max_sub_runs`` bounds every frame's (a child's count halves from its
+#: parent's), so ``radix = root max_sub_runs + 1`` keeps ``local < radix``
+#: for every frame and the namespaces cannot collide. An unbounded root
+#: counts in the default namespace below; a declared count large enough
+#: to push the radix past the ceiling is clamped to it, because the seq
+#: rides a 64-bit ledger id and the namespace arithmetic must stay
+#: expressible there across the composition depth.
+_SEQ_NAMESPACE_RADIX = 256
+_SEQ_NAMESPACE_MAX = 2**62
+
 
 # ---------------------------------------------------------------------------
 # The child a runner receives
@@ -202,7 +219,9 @@ class ChildRun:
     #: The pipeline-name chain from the composition root to this child,
     #: inclusive — the cycle guard's stack.
     stack: tuple[str, ...]
-    #: This child's depth: 1 for the root's direct children.
+    #: This child's depth: ``len(stack)`` — 2 for the root's direct
+    #: children (the root itself sits at 1), so the 0-based index below
+    #: the root is ``depth - 1``.
     depth: int
     composer: SubRunExecutor
 
@@ -291,13 +310,15 @@ def halve_budget(remaining: RunLimits) -> tuple[RunLimits, RunLimits]:
 class _CompositionState:
     """What one composition shares across every level of its tree.
 
-    The journal and its ``seq`` counter (monotonic over the whole
-    composition, because every ``sub_run`` at any depth is a call on the
-    same lineage), the registry and the mandate scope the children are
-    selected under, the host-minted runners, and the replay view a re-run
-    is served from. Per-run facts — the name stack, the wallet, the
-    sub-run count — belong to the :class:`SubRunComposer` frames, not
-    here.
+    The journal (every ``sub_run`` at any depth is a call on the same
+    lineage), the seq radix every composer frame counts its calls
+    against — each frame numbers its calls ``base * radix + local`` in
+    its own namespace, so a served subtree cannot shift a sibling's
+    sequence numbers — the registry and the mandate scope the children
+    are selected under, the host-minted runners, and the replay view a
+    re-run is served from. Per-run facts — the name stack, the wallet,
+    the sub-run count, the frame's seq base — belong to the
+    :class:`SubRunComposer` frames, not here.
     """
 
     def __init__(
@@ -308,18 +329,14 @@ class _CompositionState:
         runners: Mapping[str, ChildRunner],
         replay: ReplayView | None = None,
         allowed: tuple[str, ...] | None = None,
+        seq_radix: int = _SEQ_NAMESPACE_RADIX,
     ) -> None:
         self.journal = journal
         self.registry = registry
         self.runners = dict(runners)
         self.replay = replay
         self.allowed = allowed
-        self._seq = 0
-
-    def next_seq(self) -> int:
-        """The next call's sequence number, monotonic within the run."""
-        self._seq += 1
-        return self._seq
+        self.seq_radix = seq_radix
 
 
 class SubRunComposer:
@@ -327,7 +344,9 @@ class SubRunComposer:
 
     One frame per run in the composition: the frame carries the run's
     name, its stack (the cycle guard's evidence), its remaining wallet
-    and sub-run count, all sharing one :class:`_CompositionState`.
+    and sub-run count, and its own replay namespace — calls are numbered
+    ``seq_base * radix + local``, the base threaded in at the frame's
+    creation — all sharing one :class:`_CompositionState`.
     :meth:`run_child` is the whole layer-4 contract in order — validate,
     guard, resolve, halve, journal, replay-check, execute, isolate,
     attest — and the order is the contract: guards before the ledger, the
@@ -344,6 +363,7 @@ class SubRunComposer:
         limits: RunLimits,
         root_limits: RunLimits | None = None,
         sub_runs_left: int | None = None,
+        seq_base: int = 0,
     ) -> None:
         self._state = state
         self._name = name
@@ -352,10 +372,28 @@ class SubRunComposer:
         self._root = root_limits if root_limits is not None else limits
         self._sub_runs_limit = sub_runs_left
         self._sub_runs_left = sub_runs_left
+        # This frame's replay namespace: its calls are numbered
+        # ``seq_base * radix + local``, the base being the parent call's
+        # own seq — threaded in where the child frame is created — so a
+        # frame's numbers are its lineage's and a SERVEd subtree (whose
+        # nested frames never run) cannot shift a sibling's.
+        self._seq_base = seq_base
+        self._seq_local = 0
 
     @property
     def name(self) -> str:
         return self._name
+
+    def _next_seq(self) -> int:
+        """This frame's next call seq: ``base * radix + local``.
+
+        The per-frame namespace: uniqueness holds because the base is a
+        parent call's seq (globally unique by induction) and ``local``
+        never reaches the radix (the root's ``max_sub_runs`` bounds every
+        frame's local count, and the radix was derived from it).
+        """
+        self._seq_local += 1
+        return self._seq_base * self._state.seq_radix + self._seq_local
 
     async def run_child(self, name: str, task_input: Mapping[str, Any]) -> PipelineResult:
         """Run one child pipeline to a terminal result.
@@ -398,6 +436,25 @@ class SubRunComposer:
                     pipeline=self._name,
                 )
 
+        # The serialisability guard is a parameter guard like the ones
+        # above it, and sits with them — before the selection, the
+        # halving and the ledger: a delegation whose ``task_input`` is
+        # not canonical-JSON serialisable is refused here with the
+        # wallet and the sub-run count exactly as it found them. A call
+        # that never reaches the ledger must not spend budget it never
+        # journalled (the file's own order — "validate, guard, resolve,
+        # halve" — keeps every guard before the ledger).
+        try:
+            from paa.ledger.events import canonical_json
+
+            canonical_json(dict(task_input))
+        except (TypeError, ValueError) as exc:
+            raise InvalidCallParamsError(
+                "sub_run task_input must be canonical-JSON serialisable — "
+                "the journal's fingerprint and the replay's served value "
+                "both depend on it"
+            ) from exc
+
         # Selection is explicit and mandate-scoped, the C6.5 rule: the
         # registry answers existence, the scope (when one bounds the run)
         # answers permission, and neither is the manager's to widen.
@@ -426,18 +483,8 @@ class SubRunComposer:
             self._sub_runs_left -= 1
 
         params: dict[str, Any] = {"pipeline": name, "task_input": dict(task_input)}
-        try:
-            from paa.ledger.events import canonical_json
 
-            canonical_json(dict(task_input))
-        except (TypeError, ValueError) as exc:
-            raise InvalidCallParamsError(
-                "sub_run task_input must be canonical-JSON serialisable — "
-                "the journal's fingerprint and the replay's served value "
-                "both depend on it"
-            ) from exc
-
-        seq = self._state.next_seq()
+        seq = self._next_seq()
         if (replay := self._state.replay) is not None:
             decision = replay.check(seq, "sub_run", params)
             if decision.action is ReplayAction.SERVE:
@@ -483,6 +530,7 @@ class SubRunComposer:
                 limits=grant,
                 root_limits=grant,
                 sub_runs_left=child_sub_runs,
+                seq_base=seq,
             ),
         )
         try:
@@ -834,12 +882,22 @@ async def run_composition(
     await journal.run_started(
         ManagerPipeline.name, ManagerPipeline.version, run_kind="composition"
     )
+    # The namespace radix: the root's ``max_sub_runs`` bounds every
+    # frame's local call count (a child's count is halved from its
+    # parent's), so radix = root max_sub_runs + 1 keeps ``local < radix``
+    # for every frame. An unbounded root counts in the default namespace;
+    # a declared count large enough to push the radix past the ceiling is
+    # clamped to it.
+    root_max = effective_limits.max_sub_runs
+    radix = _SEQ_NAMESPACE_RADIX if root_max is None else root_max + 1
+    radix = min(radix, _SEQ_NAMESPACE_MAX)
     state = _CompositionState(
         journal=journal,
         registry=resolved_registry,
         runners=runners,
         replay=replay,
         allowed=allowed,
+        seq_radix=radix,
     )
     composer = SubRunComposer(
         state,

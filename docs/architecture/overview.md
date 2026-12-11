@@ -93,7 +93,7 @@ Each is attempted inside `_try_vector` / `_try_graph` / `_try_queue` /
 in-process fallback with a logged warning. The runtime must boot on a laptop
 with only core dependencies installed.
 
-`src/paa/runtime.py:760`, `:787`, `:783`, `:858`.
+`src/paa/runtime.py:760`, `:787`, `:783`, `:1112`.
 
 ### 3. No generative reasoning in the control path
 
@@ -129,7 +129,7 @@ so the privacy boundary is auditable. The model seam is the narrow
 `ModelLike.complete_structured(prompt, schema)` protocol; `RouterModelAdapter`
 is the only place that knows about `EscalatingModelRouter`.
 
-`src/paa/models/router.py:123`, `src/paa/runtime.py:100`.
+`src/paa/models/router.py:123`, `src/paa/runtime.py:101`.
 
 ## The task lifecycle (every arrow writes a ledger event first)
 

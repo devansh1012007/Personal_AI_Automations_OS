@@ -46,6 +46,7 @@ from paa.marketplace.installer import InstallGate, PackageInstaller
 from paa.marketplace.package import PIPELINE_KIND, PackageManifest, SkillPackage
 from paa.marketplace.registry_client import HttpRegistry
 from paa.marketplace.signing import generate_keypair, sign, signing_is_secure
+from paa.pipelines.base import FACADE_RUNTIME_VERSION
 from paa.pipelines.packages import (
     REVIEW_ARTIFACT_NAME,
     SOURCE_GIT,
@@ -53,7 +54,9 @@ from paa.pipelines.packages import (
     SOURCE_LOCAL_DIR,
     SOURCE_PAAPKG,
     CapabilityReview,
+    PipelinePackageError,
     PipelinePackageInstaller,
+    compatibility_refusal,
     install_pipeline_package,
     render_review,
 )
@@ -625,18 +628,19 @@ class TestRefusalPaths:
         assert await _marketplace_rows(db) == []
         assert PipelineRegistry(local_dir=home / "pipelines").get("demo.echo") is None
 
-    async def test_a_range_that_excludes_the_running_version_refuses_pre_gates(
+    async def test_a_range_that_excludes_the_facade_version_refuses_pre_gates(
         self, tmp_path: Path, db: Database, ledger: LedgerStore
     ) -> None:
-        # The compatibility floor, checked before any gate runs: the
-        # declaration's own requires_runtime excludes this runtime, and
-        # the manifest built from it carries the same range.
-        from paa import __version__
-
+        # The compatibility floor, checked before any gate runs — and the
+        # axis is the FACADE's (ADR-0052: "the facade's version, never the
+        # product's", the one rpc_host enforces at run time). This range
+        # discriminates: it excludes the facade this runtime serves (4.1)
+        # while the product version (4.2.0) satisfies it, so a gate on
+        # the wrong axis would silently pass it.
         source = _package_dir(
             tmp_path,
             declaration=_DECLARATION.replace(
-                'requires_runtime = ">=4.1,<5"', 'requires_runtime = ">=99,<100"'
+                'requires_runtime = ">=4.1,<5"', 'requires_runtime = ">=4.2,<5"'
             ),
         )
         home = tmp_path / "home"
@@ -646,12 +650,114 @@ class TestRefusalPaths:
 
         assert not report.installed
         assert report.stage == "compatibility"
-        assert "'>=99,<100'" in (report.reason or "")
+        assert "'>=4.2,<5'" in (report.reason or "")
         assert "excludes the running version" in (report.reason or "")
-        assert __version__ in (report.reason or "")
+        assert FACADE_RUNTIME_VERSION in (report.reason or "")
         assert not installer.staged_dir("demo.echo", "1.2.3").exists()
         assert await _marketplace_rows(db) == []
         assert PipelineRegistry(local_dir=home / "pipelines").get("demo.echo") is None
+
+    async def test_a_range_the_facade_satisfies_but_the_product_does_not_installs(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        # The other half of the axis pin: this range is satisfied by the
+        # facade (4.1) and excluded by the product version (4.2.0) — the
+        # exact manifest the old product-axis gate refused. It installs.
+        source = _package_dir(
+            tmp_path,
+            declaration=_DECLARATION.replace(
+                'requires_runtime = ">=4.1,<5"', 'requires_runtime = ">=4.1,<4.2"'
+            ),
+        )
+        installer = _installer(ledger, db, tmp_path / "home")
+
+        report = await installer.install(str(source))
+
+        assert report.installed
+        assert report.gates == tuple(gate.value for gate in InstallGate)
+
+
+class TestReinstalls:
+    """A late refusal on a RE-install rolls back only what this attempt changed.
+
+    The incumbent install — its marketplace row, its staged bytes, its
+    registry row — is not this attempt's to destroy: deleting the row
+    would leave the previously installed pipeline listed and runnable
+    with its marketplace record destroyed, an inconsistency rather than
+    the zero trace the flow pins. The rollback is symmetric with what the
+    flow changed: a row this attempt created is uninstalled again, an
+    incumbent row stays whole, and the refusal is journalled either way.
+    """
+
+    async def test_a_red_conformance_refusal_on_a_reinstall_leaves_the_incumbent_whole(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        source = _package_dir(tmp_path)
+        home = tmp_path / "home"
+        installer = _installer(ledger, db, home)
+        first = await installer.install(str(source))
+        assert first.installed
+
+        # A re-install of the SAME (name, version) whose bytes pass the
+        # gates (the smoke probe is answered) but fail conformance: the
+        # gates' upsert rewrote the incumbent row before the refusal.
+        changed = _package_dir(
+            tmp_path,
+            entrypoint=(
+                "import json, sys\n"
+                "args_path = sys.argv[sys.argv.index('--paa-args') + 1]\n"
+                "with open(args_path, encoding='utf-8') as fh:\n"
+                "    args = json.load(fh)\n"
+                "if args.get('goal'):\n"
+                "    sys.exit(3)\n"
+                "print(json.dumps({'status': 'completed'}))\n"
+            ),
+        )
+        second = await installer.install(str(changed))
+
+        assert not second.installed
+        assert second.stage == "conformance"
+        # The incumbent stays whole: its staged bytes were never
+        # overwritten (the refusal fired before staging), its registry
+        # row still scans, and its marketplace row still exists.
+        assert (installer.staged_dir("demo.echo", "1.2.3") / "pipeline.toml").is_file()
+        row = PipelineRegistry(local_dir=home / "pipelines").get("demo.echo")
+        assert row is not None and row.trust == "installed"
+        assert [
+            (r["package_name"], r["version"]) for r in await _marketplace_rows(db)
+        ] == [("demo.echo", "1.2.3")]
+        # ... and the refusal is journalled on the re-install's lineage.
+        assert second.lineage is not None
+        events = await ledger.read_correlation(second.lineage)
+        assert [e.event_type for e in events] == [EventType.PIPELINE_PACKAGE_REFUSED]
+        assert events[0].payload["stage"] == "conformance"
+
+    async def test_a_refused_review_on_a_reinstall_leaves_the_incumbent_whole(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        source = _package_dir(tmp_path)
+        home = tmp_path / "home"
+        installer = _installer(ledger, db, home)
+        first = await installer.install(str(source))
+        assert first.installed
+
+        # A re-install whose human says no at the review: the gates re-ran
+        # and their upsert rewrote the incumbent row before the refusal.
+        refusing = _installer(ledger, db, home, approver=_refuse)
+        second = await refusing.install(str(_package_dir(tmp_path)))
+
+        assert not second.installed
+        assert second.stage == "capability_review"
+        assert (installer.staged_dir("demo.echo", "1.2.3") / "pipeline.toml").is_file()
+        row = PipelineRegistry(local_dir=home / "pipelines").get("demo.echo")
+        assert row is not None and row.trust == "installed"
+        assert [
+            (r["package_name"], r["version"]) for r in await _marketplace_rows(db)
+        ] == [("demo.echo", "1.2.3")]
+        assert second.lineage is not None
+        events = await ledger.read_correlation(second.lineage)
+        assert [e.event_type for e in events] == [EventType.PIPELINE_PACKAGE_REFUSED]
+        assert events[0].payload["stage"] == "capability_review"
 
 
 class TestHubSource:
@@ -926,14 +1032,13 @@ class TestHubSource:
         again = await escaped.install("hub:demo.echo", hub=str(hub))
         assert again.installed
 
-    async def test_a_requires_paa_that_excludes_the_running_version_refuses_pre_gates(
+    async def test_a_requires_paa_that_excludes_the_facade_version_refuses_pre_gates(
         self, tmp_path: Path, db: Database, ledger: LedgerStore
     ) -> None:
         # The signed manifest is the copy the install refuses against:
         # a hostile index may CLAIM compatibility, the manifest's own
-        # range still excludes this runtime and the refusal names it.
-        from paa import __version__
-
+        # range still excludes the facade this runtime serves, and the
+        # refusal names it (the facade axis, not the product version).
         files = {
             "pipeline.toml": _DECLARATION.encode("utf-8"),
             "pipeline.py": _ENTRYPOINT.encode("utf-8"),
@@ -945,7 +1050,7 @@ class TestHubSource:
             publisher="fixture",
             required_permissions=["PERM_SANDBOX_RUN"],
             entrypoints=["pipeline.py"],
-            requires_paa=">=99,<100",
+            requires_paa=">=4.2,<5",
             protocol="paa-pipeline/1",
         )
         manifest.content_hash = SkillPackage.hash_files(files)
@@ -974,8 +1079,8 @@ class TestHubSource:
 
         assert not report.installed
         assert report.stage == "compatibility"
-        assert "'>=99,<100'" in (report.reason or "")
-        assert __version__ in (report.reason or "")
+        assert "'>=4.2,<5'" in (report.reason or "")
+        assert FACADE_RUNTIME_VERSION in (report.reason or "")
         assert not installer.staged_dir("demo.echo", "1.2.3").exists()
         assert await _marketplace_rows(db) == []
 
@@ -986,12 +1091,14 @@ class TestHubSource:
         await _publish_fixture(tmp_path, hub=hub, version="1.2.3")
         await _publish_fixture(tmp_path, hub=hub, version="2.0.0")
 
-        # A third entry, newest of all, whose own restated range excludes
-        # this runtime: the index's restatement is the first filter, so
-        # "newest satisfiable" must skip it (fetching it would refuse —
-        # there are no 3.0.0 bytes in this hub at all).
+        # A third entry, newest of all, whose own restated range the
+        # FACADE excludes (while the product version would satisfy it):
+        # the index's restatement is the first filter on the facade axis,
+        # so "newest satisfiable" must skip it — a filter on the product
+        # axis would pick it (fetching it would refuse — there are no
+        # 3.0.0 bytes in this hub at all).
         def claim_unsatisfiable(index: list[dict[str, Any]]) -> None:
-            index.append({**index[0], "version": "3.0.0", "requires_paa": ">=99,<100"})
+            index.append({**index[0], "version": "3.0.0", "requires_paa": ">=4.2,<5"})
 
         _edit_index(hub, claim_unsatisfiable)
         installer = _installer(ledger, db, tmp_path / "home")
@@ -1101,9 +1208,7 @@ class TestGitSource:
         assert report.installed
         assert report.source == SOURCE_GIT
         assert report.source_ref == sha
-        assert installer.staged_dir("demo.echo", "1.2.3").is_file() or (
-            installer.staged_dir("demo.echo", "1.2.3") / "pipeline.toml"
-        ).is_file()
+        assert (installer.staged_dir("demo.echo", "1.2.3") / "pipeline.toml").is_file()
         row = PipelineRegistry(local_dir=home / "pipelines").get("demo.echo")
         assert row is not None and row.trust == "installed"
 
@@ -1337,6 +1442,47 @@ class TestPaapkgSource:
         assert report.stage == "declaration"
         assert "kind" in (report.reason or "")
 
+    async def test_a_drive_absolute_member_refuses_at_the_source_stage(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """A Windows-absolute member name never lands outside the tree.
+
+        The loader refuses the drive-absolute member before anything is
+        unpacked, and the flow turns that into a ``source``-stage refusal
+        with zero trace: no scratch survivor, no staged bytes, no
+        marketplace row, no registry row. The writer holds the same
+        string-level contract itself (see ``TestTheMemberNameContract``)
+        — this pins the flow-level shape of the refusal.
+        """
+        files = {
+            "pipeline.toml": _DECLARATION.encode("utf-8"),
+            "C:/evil.py": b"print('escaped')\n",
+        }
+        manifest = PackageManifest(
+            package_name="demo.echo",
+            version="1.2.3",
+            kind=PIPELINE_KIND,
+            publisher="fixture",
+            required_permissions=["PERM_SANDBOX_RUN"],
+            entrypoints=["pipeline.py"],
+        )
+        manifest.content_hash = SkillPackage.hash_files(
+            {k: v for k, v in files.items() if k != "C:/evil.py"}
+        )
+        path = tmp_path / "hostile-member.paapkg"
+        SkillPackage(manifest, files).write(path)
+        home = tmp_path / "home"
+        installer = _installer(ledger, db, home)
+
+        report = await installer.install(str(path))
+
+        assert not report.installed
+        assert report.stage == "source"
+        assert "could not be loaded" in (report.reason or "")
+        assert not installer.installed_root.exists()
+        assert await _marketplace_rows(db) == []
+        assert PipelineRegistry(local_dir=home / "pipelines").get("demo.echo") is None
+
 
 class TestTheRunDoor:
     """An installed pipeline runs through the shared sandboxed runner."""
@@ -1490,3 +1636,84 @@ class TestTheOneCallDoor:
 
         assert report.installed
         assert (home / "pipelines" / "installed" / "demo.echo" / "1.2.3").is_dir()
+
+
+class TestTheMemberNameContract:
+    """The writer holds the string-level member contract itself.
+
+    A sink that trusts an upstream guard inherits exactly the holes that
+    guard has not closed yet, so ``_write_files`` validates every member
+    name BEFORE the first byte: each uncontainable shape below refuses
+    with a ``source``-stage ``PipelinePackageError`` and leaves the
+    target tree untouched, while contained names still write.
+    """
+
+    def _write(self, tmp_path: Path, files: dict[str, bytes]) -> PipelinePackageError:
+        import paa.pipelines.packages as packages_module
+
+        target = tmp_path / "sink"
+        target.mkdir(exist_ok=True)
+        with pytest.raises(PipelinePackageError) as excinfo:
+            packages_module._write_files(target, files)
+        return excinfo.value
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "C:/evil.py",  # drive-absolute
+            "C:evil.py",  # drive-relative
+            "\\\\srv\\share\\x.py",  # UNC
+            "/rooted.py",  # rooted on POSIX
+            "sub/../../up.py",  # a climb behind an innocent prefix
+            "with\x00nul.py",  # a NUL truncation
+        ],
+    )
+    def test_an_uncontainable_member_refuses_before_the_first_byte(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        error = self._write(tmp_path, {name: b"data"})
+        assert error.details["stage"] == "source"
+        assert "unsafe path in package" in error.message
+        # The check runs before any write: the target tree is untouched.
+        target = tmp_path / "sink"
+        assert list(target.rglob("*")) == []
+
+    def test_contained_members_still_write(self, tmp_path: Path) -> None:
+        import paa.pipelines.packages as packages_module
+
+        target = tmp_path / "sink"
+        target.mkdir()
+        packages_module._write_files(
+            target,
+            {"pipeline.toml": b"[pipeline]", "sub/main.py": b"print('ok')\n"},
+        )
+        assert (target / "pipeline.toml").read_bytes() == b"[pipeline]"
+        assert (target / "sub" / "main.py").read_bytes() == b"print('ok')\n"
+
+
+class TestCompatibilityPrefixMatch:
+    """``==`` is a prefix match on the bound's own components.
+
+    ``==4.1`` means ``4.1.*`` — the reading ``_pad`` documents — so it
+    accepts any ``4.1.x`` and refuses ``4.2.0``. Zero-padding an equality
+    would read ``==4.1`` as "equals 4.1.0" and refuse the first patch
+    release; a three-component bound pins all three components.
+    """
+
+    def test_equals_is_a_prefix_match_on_the_bound_s_own_components(self) -> None:
+        assert compatibility_refusal("==4.1", "4.1.0") is None
+        assert compatibility_refusal("==4.1", "4.1.5") is None
+        assert compatibility_refusal("==4.1", "4.2.0") is not None
+        assert compatibility_refusal("==4.1", "4") is not None
+        # A three-component bound pins all three: ==4.1.0 refuses 4.1.5.
+        assert compatibility_refusal("==4.1.0", "4.1.0") is None
+        assert compatibility_refusal("==4.1.0", "4.1.5") is not None
+
+    def test_the_magnitude_operators_keep_the_padded_reading(self) -> None:
+        # >=4.1 accepts 4.1.0 and 4.1.5; <5 accepts 4.2.0 — the zero-pad
+        # reading _pad documents for the operators that compare magnitude.
+        assert compatibility_refusal(">=4.1", "4.1.0") is None
+        assert compatibility_refusal(">=4.1", "4.1.5") is None
+        assert compatibility_refusal(">=4.1", "4.0.9") is not None
+        assert compatibility_refusal("<5", "4.2.0") is None
+        assert compatibility_refusal("<5", "5.0.0") is not None

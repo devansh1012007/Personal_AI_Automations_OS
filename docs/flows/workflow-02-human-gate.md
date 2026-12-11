@@ -43,12 +43,12 @@ note=None)` (`src/paa/agents/orchestrator.py:762`):
    with `{resume_phase, note}` (`src/paa/agents/orchestrator.py:823`).
 3. Return re-projected `TaskProjection`.
 
-**Nothing in the automated path can clear its own gate** (`src/paa/agents/orchestrator.py:772`)
+**Nothing in the automated path can clear its own gate** (`src/paa/agents/orchestrator.py:798`)
 — a crash is never interpreted as consent (`ledger/replay.py:62`).
 
 Callers:
 - CLI `paa gate <id> --approve/--reject` (`cli/main.py:266`)
-- API `POST /tasks/{id}/gate` (`api/app.py:136`)
+- API `POST /tasks/{id}/gate` (`api/app.py:153`)
 
 ## Replay semantics
 
@@ -110,9 +110,9 @@ sequenceDiagram
 
 | Condition | Behavior | Source |
 |---|---|---|
-| Gate cleared on non-parked task | `PaaError` "task is not awaiting human attestation" → API 409 | `src/paa/pipelines/builtin.py:430`, `api/app.py:136` |
+| Gate cleared on non-parked task | `PaaError` "task is not awaiting human attestation" → API 409 | `src/paa/pipelines/builtin.py:430`, `api/app.py:153` |
 | Recovery encounters AWAITING_HUMAN | `PARKED_HUMAN`; left across restart | `recovery.py:1156` |
-| Automated path tries to clear | Not possible — no internal caller | `src/paa/agents/orchestrator.py:772` |
+| Automated path tries to clear | Not possible — no internal caller | `src/paa/agents/orchestrator.py:798` |
 
 ## Persistence
 

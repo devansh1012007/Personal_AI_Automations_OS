@@ -30,12 +30,13 @@ import structlog
 
 from paa.chat.loop import build_chat_model
 from paa.chat.service import ChatService
-from paa.config import ChatSettings
+from paa.config import ChatSettings, ContextSettings
 from paa.core.errors import PaaError
 from paa.core.types import PermissionMode
 from paa.ledger.store import LedgerStore
 from paa.memory.creator import MemoryCreator
 from paa.memory.facts import FactRepository
+from paa.models.base import redact
 from paa.storage.relational.base import RelationalBackend
 from paa.storage.relational.database import to_iso
 from paa.tui.chat.resilience import (
@@ -82,6 +83,12 @@ class ChatWiring:
     #: The extension surface the service's turns dispatch through (C8.4).
     #: ``None`` is the no-catalogue degrade — see :func:`_extension_surface`.
     extensions: ChatExtensionSurface | None = None
+    #: The context settings the service was built with (the runtime's turn
+    #: token ceiling). Carried on the wiring itself so :meth:`with_model` —
+    #: a ``/model`` switch — can rebuild the service without silently
+    #: swapping the ceiling to the process-wide settings: the switch changes
+    #: the model, nothing else.
+    context_settings: ContextSettings | None = None
 
     @classmethod
     def from_runtime(
@@ -131,6 +138,7 @@ class ChatWiring:
             resilient=resilient,
             sandbox=runtime.sandbox,
             extensions=extensions,
+            context_settings=runtime.settings.context,
         )
 
     @classmethod
@@ -149,8 +157,14 @@ class ChatWiring:
         backoff: tuple[float, ...] = DEFAULT_BACKOFF,
         sandbox: Sandbox | None = None,
         extensions: ChatExtensionSurface | None = None,
+        context_settings: ContextSettings | None = None,
     ) -> ChatWiring:
-        """Wire from explicit pieces (tests, or a hand-assembled host)."""
+        """Wire from explicit pieces (tests, or a hand-assembled host).
+
+        ``context_settings`` is optional and backward compatible: ``None``
+        (the default) keeps the service's own fallback to the global
+        settings, so existing callers see no change.
+        """
         inner = model if model is not None else build_chat_model(settings)
         resilient = ResilientChatModel(inner, attempts=attempts, backoff=backoff)
         service = ChatService(
@@ -159,6 +173,7 @@ class ChatWiring:
             creator=creator,
             settings=settings,
             permission_mode=permission_mode,
+            context_settings=context_settings,
             model=resilient,
             signals=signals,
             extensions=extensions,
@@ -175,6 +190,7 @@ class ChatWiring:
             resilient=resilient,
             sandbox=sandbox,
             extensions=extensions,
+            context_settings=context_settings,
         )
 
     def with_model(self, name: str) -> ChatWiring:
@@ -191,6 +207,7 @@ class ChatWiring:
             creator=self.creator,
             settings=resolved,
             permission_mode=self.permission_mode,
+            context_settings=self.context_settings,
             model=resilient,
             signals=self.signals,
             extensions=self.extensions,
@@ -276,7 +293,10 @@ def _build_signals(runtime: Runtime) -> SignalRepository | None:
 
         return SignalRepository(runtime.db, get_blob_store(runtime.settings.storage))
     except Exception as exc:
-        log.warning("chat_tui.signal_repo_unavailable", error=str(exc))
+        # ``redact`` like the service's own degrade (chat/service.py): a
+        # blob-store failure can carry credentials or endpoints (S3 URLs,
+        # keys) in its text, and this lands in PAA_HOME/logs/runtime.log.
+        log.warning("chat_tui.signal_repo_unavailable", error=redact(str(exc)))
         return None
 
 

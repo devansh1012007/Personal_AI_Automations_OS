@@ -115,7 +115,7 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
 
 ## Runtime behavior
 
-- `confirm` callback absent → auto-deny (`coder/loop.py:138`).
+- `confirm` callback absent → auto-deny (`coder/loop.py:166`).
 - `max_tokens` never trips (tokens always 0); `max_steps` is the bound
   (`AGENTS.md:160`, `coder/loop.py:199`).
 - `--mode plan` read-only: `MUTATING_RUNTIME_TOOLS` included in mutating set

@@ -50,7 +50,14 @@ DEFAULT_BACKOFF: tuple[float, ...] = (0.5, 1.0, 2.0)
 
 
 class CircuitOpenError(PaaError):
-    """The breaker is open: the model has failed too many times in a row."""
+    """The breaker is open: the model has failed too many times in a row.
+
+    ``cooldown_seconds`` carries the *remaining* window — the time still
+    blocked — not the full configured cooldown: the breaker may be
+    mid-cooldown when ``reply`` refuses, and the message's stated wait must
+    be the one actually left ("what happened + why + next action" includes
+    a truthful "for how long").
+    """
 
     def __init__(self, *, failures: int, cooldown: float) -> None:
         super().__init__(
@@ -79,6 +86,16 @@ class ResilientChatModel:
     ) -> None:
         self._inner = inner
         self._attempts = max(1, attempts)
+        if self._attempts > 1 and not backoff:
+            # Refuse here, where the mistake is made: with an empty schedule
+            # the retry path's ``self._backoff[len(...) - 1]`` would raise
+            # IndexError on the first retry, masking the retryable model
+            # failure as an internal error. A single-attempt budget never
+            # sleeps, so ``attempts=1`` with an empty schedule stays legal.
+            raise ValueError(
+                "a multi-attempt retry budget needs a non-empty backoff "
+                f"schedule; got attempts={self._attempts}, backoff=()"
+            )
         self._backoff = backoff
         self._breaker_threshold = breaker_threshold
         self._breaker_cooldown = breaker_cooldown
@@ -130,7 +147,10 @@ class ResilientChatModel:
         if self.breaker_open:
             raise CircuitOpenError(
                 failures=self._consecutive_failures,
-                cooldown=self._breaker_cooldown,
+                # The remaining window, not the full cooldown: the breaker
+                # may be mid-cooldown when this raises, and the microcopy's
+                # stated wait must be the time actually left.
+                cooldown=max(0.0, self._open_until - time.monotonic()),
             )
 
         last_attempt = self._attempts - 1
@@ -150,8 +170,18 @@ class ResilientChatModel:
                 )
             except Exception as exc:
                 retryable = classify(exc) is ErrorKind.MODEL_RETRYABLE and not emitted
-                if not retryable or attempt == last_attempt:
+                if classify(exc) is ErrorKind.MODEL_RETRYABLE:
+                    # The breaker counts consecutive *retryable* failures
+                    # across turns — the module contract. That includes the
+                    # cases this method will not retry: a partial stream
+                    # (deltas already emitted) and the last attempt in the
+                    # budget. Everything else — a permanent config error, a
+                    # storage error, an unknown failure, the caller's own
+                    # sink — is not a model failure: it surfaces as itself
+                    # (its precise microcopy, never the generic circuit-open
+                    # line) and must not open the circuit.
                     self._count_failure()
+                if not retryable or attempt == last_attempt:
                     raise
                 await asyncio.sleep(self._backoff[min(attempt, len(self._backoff) - 1)])
                 continue

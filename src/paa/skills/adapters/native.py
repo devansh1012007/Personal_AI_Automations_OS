@@ -49,6 +49,20 @@ log = structlog.get_logger(__name__)
 #: that every other ``asyncio`` offload in the process depends on.
 _EXECUTOR_MAX_WORKERS = 8
 
+
+class _SkillTimeout(Exception):
+    """A ``TimeoutError`` the *callable itself* raised, not the dispatch budget.
+
+    ``TimeoutError`` is the builtin the budget's :func:`asyncio.wait_for`
+    raises — but ordinary library code raises it too (``socket.timeout`` *is*
+    ``TimeoutError`` since 3.10), so a bare one raised by the skill used to be
+    misattributed to the budget — and with no budget armed it rendered the
+    nonsensical "native skill exceeded Nones timeout". :meth:`_call` re-marks
+    the callable's own as this sentinel behind the await, leaving a bare
+    ``TimeoutError`` to mean exactly one thing: the budget expired.
+    """
+
+
 #: A native skill: arguments in, result mapping out. May be sync or async.
 NativeCallable = Callable[[dict[str, Any]], "dict[str, Any] | Awaitable[dict[str, Any]]"]
 
@@ -144,9 +158,21 @@ class NativeAdapter(SkillAdapter):
         try:
             output = await self._call(fn, arguments, timeout, secret_broker)
         except TimeoutError:
+            # The only bare ``TimeoutError`` ``_call`` can raise is the budget's
+            # own ``wait_for`` expiry — the callable's own is re-marked as
+            # :class:`_SkillTimeout` inside — so the budget was necessarily
+            # armed here and the message is never "exceeded Nones timeout".
             return SkillResult(
                 ok=False,
                 error=f"native skill exceeded {timeout}s timeout",
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+            )
+        except _SkillTimeout as exc:
+            # The callable's own timeout, attributed to the skill: rendered
+            # named for the builtin it really is, like any other exception.
+            return SkillResult(
+                ok=False,
+                error=f"TimeoutError: {exc}",
                 latency_ms=(time.perf_counter() - started) * 1000.0,
             )
         except Exception as exc:  # a native skill may raise anything; a sample still
@@ -178,31 +204,62 @@ class NativeAdapter(SkillAdapter):
         pure-function skill keeps its simple ``(arguments) -> dict`` signature.
         The injected resolver is the USA's narrowed proxy — the allowlist and
         the declared-permission gate live there, not here.
+
+        A ``TimeoutError`` raised *by the callable itself* is re-marked as
+        :class:`_SkillTimeout` inside :meth:`_awaited`, so the only bare
+        ``TimeoutError`` that can reach :meth:`invoke` from here is the budget's
+        own :func:`asyncio.wait_for` expiry.
         """
         kwargs: dict[str, Any] = {}
         if secret_broker is not None and "get_secret" in inspect.signature(fn).parameters:
             kwargs["get_secret"] = secret_broker.get_secret
-
-        if inspect.iscoroutinefunction(fn):
-            coro: Awaitable[Any] = fn(arguments, **kwargs)
-        else:
-            # Blocking native skills run on this adapter's own bounded executor,
-            # never on the process-wide default one — a hung skill then costs
-            # this adapter a worker instead of starving every other
-            # ``asyncio`` offload in the process. The context is copied
-            # explicitly: ``run_in_executor`` alone does not propagate
-            # contextvars the way ``asyncio.to_thread`` does, and this path
-            # must be a drop-in for it.
-            loop = asyncio.get_running_loop()
-            context = contextvars.copy_context()
-            coro = loop.run_in_executor(
-                self._executor,
-                lambda: context.run(fn, arguments, **kwargs),
-            )
         if timeout is None:
-            return await coro
+            return await self._awaited(fn, arguments, kwargs)
         # A timeout releases the caller, not the work: a thread that has
         # already started cannot be cancelled, so a sync skill that outlives
         # its budget keeps running to completion (on the adapter's executor,
         # bounded) while the caller sees ok=False. See :meth:`invoke`.
-        return await asyncio.wait_for(coro, timeout=timeout)
+        return await asyncio.wait_for(self._awaited(fn, arguments, kwargs), timeout=timeout)
+
+    async def _awaited(
+        self,
+        fn: NativeCallable,
+        arguments: dict[str, Any],
+        kwargs: dict[str, Any],
+    ) -> Any:
+        """Run ``fn`` and drain any awaitable it returns, re-marking its timeouts.
+
+        A sync callable's result is checked with :func:`inspect.isawaitable` and
+        awaited here, inside the caller's budget: a callable object whose
+        ``__call__`` is ``async def`` is invisible to
+        :func:`inspect.iscoroutinefunction`, and so is a plain sync function
+        returning a coroutine — routing either to the executor alone left an
+        un-awaited coroutine and reported the never-run skill as "must return a
+        dict, got coroutine". Draining the awaitable here honours the module
+        contract "sync or async are both accepted" under one budget.
+        """
+        try:
+            if inspect.iscoroutinefunction(fn):
+                result: Any = fn(arguments, **kwargs)
+            else:
+                # Blocking native skills run on this adapter's own bounded executor,
+                # never on the process-wide default one — a hung skill then costs
+                # this adapter a worker instead of starving every other
+                # ``asyncio`` offload in the process. The context is copied
+                # explicitly: ``run_in_executor`` alone does not propagate
+                # contextvars the way ``asyncio.to_thread`` does, and this path
+                # must be a drop-in for it.
+                loop = asyncio.get_running_loop()
+                context = contextvars.copy_context()
+                result = await loop.run_in_executor(
+                    self._executor,
+                    lambda: context.run(fn, arguments, **kwargs),
+                )
+            if inspect.isawaitable(result):
+                return await result
+            return result
+        except TimeoutError as exc:
+            # Raised by the callable (or the awaitable it returned), not by the
+            # budget's ``wait_for``: re-mark it so only a genuine budget expiry
+            # can reach :meth:`invoke`'s budget arm.
+            raise _SkillTimeout(str(exc)) from exc

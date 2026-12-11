@@ -14,6 +14,7 @@ Modules:
 * :mod:`paa.tui.chat.theme`    — the semantic palette (Textual theme variables)
 * :mod:`paa.tui.chat.journal`  — structured event log (rotated file + F12 ring)
 * :mod:`paa.tui.chat.errors`   — the error taxonomy and its microcopy
+* :mod:`paa.tui.chat.resilience` — the model seam's retry + circuit breaker
 * :mod:`paa.tui.chat.widgets`  — message stream, memory rail, budget gauge, cards
 * :mod:`paa.tui.chat.screens`  — the chat screens, their modals, and the Loop Console
 * :mod:`paa.tui.chat.app`      — :class:`~paa.tui.chat.app.ChatApp`, the wiring
@@ -28,10 +29,12 @@ from __future__ import annotations
 
 __all__ = [
     "app",
+    "console",
     "errors",
     "journal",
     "plain",
     "render",
+    "resilience",
     "screens",
     "theme",
     "widgets",

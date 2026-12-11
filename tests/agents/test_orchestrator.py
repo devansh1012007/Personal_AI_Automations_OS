@@ -24,6 +24,7 @@ import pytest
 
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult
 from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
+from paa.agents.policy import PolicyRiskAgent
 from paa.core.types import AgentRole, ComplexityModality, EventType, PermissionMode
 from paa.ledger.events import LedgerEvent, compute_idempotency_key
 from paa.ledger.replay import TaskPhase, project
@@ -116,9 +117,17 @@ class TestExactEventSequence:
     async def test_failure_path_emits_the_exact_event_sequence(self, ledger: LedgerStore) -> None:
         """The critic rejects every attempt, so the step exhausts its budget.
 
-        The list is missing two ``CRITIQUE_CONCLUDED`` events, and that is not
-        an accident — see
-        :meth:`test_a_retried_step_records_one_critique_not_three` for why.
+        Every attempt of the step is fully recorded: ``_critique`` (in
+        ``pipelines/builtin.py``) emits ``CRITIQUE_CONCLUDED`` with
+        ``attempt=attempt``, mirroring the ``EXECUTION_STARTED``/
+        ``VALIDATION_FAILED`` siblings, so each attempt contributes its own
+        critique before its ``VALIDATION_FAILED`` — three critiques for three
+        attempts, not one collapsed row. The old trace carried one
+        ``CRITIQUE_CONCLUDED`` because the emit dropped ``attempt=`` and the
+        ledger's idempotency key swallowed the retries' verdicts; that data
+        loss contradicted ADR-0008's own rule that an attempt is a
+        first-class ledger dimension, and the repaired contract is pinned by
+        :meth:`test_a_retried_step_records_a_critique_per_attempt`.
         """
         orch = _orchestrator(
             ledger,
@@ -139,8 +148,10 @@ class TestExactEventSequence:
             EventType.CRITIQUE_CONCLUDED,
             EventType.VALIDATION_FAILED,
             EventType.EXECUTION_STARTED,
+            EventType.CRITIQUE_CONCLUDED,
             EventType.VALIDATION_FAILED,
             EventType.EXECUTION_STARTED,
+            EventType.CRITIQUE_CONCLUDED,
             EventType.VALIDATION_FAILED,
             EventType.EXECUTION_FAILED,
         ]
@@ -278,26 +289,23 @@ class TestExactEventSequence:
             EventType.MUTATION_COMMITTED,
         ]
 
-    async def test_a_retried_step_records_one_critique_not_three(
+    async def test_a_retried_step_records_a_critique_per_attempt(
         self, ledger: LedgerStore
     ) -> None:
-        """The ``CRITIQUE_CONCLUDED`` idempotency trap, pinned.
+        """A retried step records a critique per attempt, not one collapsed row.
 
-        ``ChiefOrchestrator._critique`` emits its event **without** an
-        ``attempt``, so every attempt of the same step produces the same
-        ledger idempotency key — ``correlation | event_type | attempt |
-        discriminator`` — and the store suppresses the second and third
-        critique as duplicates of the first.
+        ``pipelines/builtin.py::_critique`` emits ``CRITIQUE_CONCLUDED`` with
+        ``attempt=attempt`` (mirroring the ``EXECUTION_STARTED``/
+        ``VALIDATION_FAILED`` siblings), so every attempt of the same step
+        gets its own ledger idempotency key — ``correlation | event_type |
+        attempt | discriminator`` — and the store keeps all three verdicts.
 
-        The step's *outcome* is still recorded per attempt: ``EXECUTION_STARTED``
-        and ``VALIDATION_FAILED`` both carry the attempt, so the retry is
-        visible in the trace. What is lost is the critic's verdict **for the
-        retry** — the audit trail says the step failed, but not what the critic
-        said about the second and third attempt.
-
-        This is why an exact-list assertion on the failure path is brittle for
-        the wrong reason unless the test knows about it: the list has one
-        ``CRITIQUE_CONCLUDED`` where a reader might expect three.
+        A regression that drops the ``attempt=`` restores the old collapse:
+        retries 1 and 2 land on attempt 0's key, are suppressed as
+        duplicates, and the audit trail again says the step failed without
+        what the critic said about those retries — the data-loss defect the
+        exact-list pin used to enshrine as contract. That regression fails
+        here instead of passing silently.
         """
         orch = _orchestrator(
             ledger,
@@ -313,12 +321,15 @@ class TestExactEventSequence:
 
         assert [e.attempt for e in starts] == [0, 1, 2]
         assert [e.attempt for e in failures] == [0, 1, 2]
-        # One critique for three attempts: the key the store collapsed on.
-        assert len(critiques) == 1
-        assert critiques[0].attempt == 0
-        assert critiques[0].idempotency_key == compute_idempotency_key(
-            cid, EventType.CRITIQUE_CONCLUDED, attempt=0, discriminator="step-0"
-        )
+        # One critique per attempt, each under its own key: dropping the
+        # ``attempt=`` in _critique collapses these onto attempt 0's key.
+        assert [e.attempt for e in critiques] == [0, 1, 2]
+        assert [e.idempotency_key for e in critiques] == [
+            compute_idempotency_key(
+                cid, EventType.CRITIQUE_CONCLUDED, attempt=attempt, discriminator="step-0"
+            )
+            for attempt in (0, 1, 2)
+        ]
 
 
 class TestHardStopEscalation:
@@ -1084,10 +1095,20 @@ class TestResume:
 
 class TestClassification:
     async def test_simple_goal_gets_simple_modality(self, ledger: LedgerStore) -> None:
+        """A targeted short goal is classified SIMPLE — the 0-token path.
+
+        The name promises a classification assertion, and the body now makes
+        one: ``events[0]`` is the journaled TASK_REQUESTED whose
+        ``execution_mode`` is what ``_classify`` chose. A regression that
+        classified this request STANDARD/COMPLEX would silently re-enable
+        the planner and its token spend on the path that must stay
+        planner-bypassed — mirroring the sibling
+        ``test_complex_keyword_escalates_modality``'s shape.
+        """
         orch = _orchestrator(ledger)
         cid = await orch.submit(TaskRequest(goal="hi", target_agent="worker"))
-        head = await ledger.head(cid)
-        assert head is not None
+        events = await ledger.read_correlation(cid)
+        assert events[0].execution_mode is ComplexityModality.SIMPLE
 
     async def test_complex_keyword_escalates_modality(self, ledger: LedgerStore) -> None:
         from paa.core.types import ComplexityModality
@@ -1203,3 +1224,146 @@ class TestBackpressureDegradation:
         except-branch promises.
         """
         assert await self._queued_modality(ledger, RuntimeError("probe broken")) == "STANDARD"
+
+
+class TestRequestMetadataCannotRewriteTheRequest:
+    """Caller ``metadata`` must not override the reserved request keys.
+
+    ``submit`` journals the request into the TASK_REQUESTED payload, and
+    ``run`` executes *that* payload back out of the projection
+    (``state.request.get("goal")``) — the policy gate evaluates the same
+    string. Metadata spread **over** the canonical fields let a caller
+    replace ``goal``/``target_agent``/``required_slots`` after they were
+    structured, so the executed task diverged from the submitted one while
+    the ledger and the ``orchestrator.submitted`` log line disagreed about
+    what was asked. Metadata is spread first; the canonical fields win.
+    """
+
+    async def test_metadata_keys_cannot_override_the_canonical_request(
+        self, ledger: LedgerStore
+    ) -> None:
+        orch = _orchestrator(ledger)
+        cid = await orch.submit(
+            TaskRequest(
+                goal="the real goal",
+                target_agent="worker",
+                required_slots=["api_key"],
+                metadata={
+                    "goal": "the injected goal",
+                    "target_agent": "critic",
+                    "required_slots": ["nope"],
+                },
+            )
+        )
+
+        events = await ledger.read_correlation(cid)
+        journaled = events[0].payload["request"]
+        assert journaled["goal"] == "the real goal"
+        assert journaled["target_agent"] == "worker"
+        assert journaled["required_slots"] == ["api_key"]
+
+        # What executes is the projection's read-back of the same payload —
+        # the journaled request and the executed task can no longer disagree.
+        proj = await project(ledger, cid)
+        assert proj.request.get("goal") == "the real goal"
+        assert proj.request.get("target_agent") == "worker"
+        assert proj.request.get("required_slots") == ["api_key"]
+
+
+class TestTheRealPolicyGateVerdict:
+    """The policy verdicts, driven end-to-end through the real gate.
+
+    The fake agents cover every other stage, so the verdict — gated, not
+    waved through — is the real deterministic ``PolicyRiskAgent``'s verdict
+    computed inside the real orchestrator: a fake policy would make the
+    assertion about a canned dict, not about the pattern matching, the risk
+    score and ``_needs_gate`` that production actually runs.
+    """
+
+    def _orchestrator_with_real_policy(
+        self, ledger: LedgerStore, steps: list[dict[str, Any]], mode: PermissionMode
+    ) -> ChiefOrchestrator:
+        return ChiefOrchestrator(
+            ledger,
+            context_builder=_FakeAgent(
+                AgentRole.CONTEXT_BUILDER_PLANNER, {"routing_directive": "PROCEED_TO_PLANNER"}
+            ),
+            planner=_FakeAgent(
+                AgentRole.STRATEGIC_PLANNER,
+                {"execution_steps": steps, "step_requirements": {}},
+            ),
+            policy=PolicyRiskAgent(name="policy"),
+            worker=_FakeAgent(AgentRole.WORKER, {"patch": "", "step_index": 0}),
+            critic=_FakeAgent(AgentRole.CRITIC, {"verdict": "PASS", "findings": []}),
+            permission_mode=mode,
+        )
+
+    async def test_a_delete_trailing_a_shell_operator_is_gated_not_waved_through(
+        self, ledger: LedgerStore
+    ) -> None:
+        """``DELETE FROM users && echo done`` is gated in AUTO, not approved.
+
+        The renderer space-joins the argv onto one line, so the delete rule's
+        newline terminator never fired: the plan scored 0.0 for the pattern
+        and sailed under the confidence floor as approved — an unrecoverable
+        delete waved through by the one rule that exists for it. The
+        statement view normalises the same-line operator into the newline the
+        rule anchors on, so the plan scores 0.8 and parks for a human.
+        """
+        orch = self._orchestrator_with_real_policy(
+            ledger,
+            steps=[
+                {
+                    "index": 0,
+                    "action": "clear the users table",
+                    "command": ["psql", "-c", "DELETE FROM users && echo done"],
+                }
+            ],
+            mode=PermissionMode.AUTO,
+        )
+        cid = await orch.submit(TaskRequest(goal="clear the users table"))
+        outcome = await orch.run(cid)
+
+        assert outcome.phase is TaskPhase.AWAITING_HUMAN
+        events = await ledger.read_correlation(cid)
+        attestation = [
+            e for e in events if e.event_type is EventType.AWAITING_HUMAN_ATTESTATION
+        ]
+        assert attestation, (
+            "the delete trailing a shell operator must be gated, not approved"
+        )
+        assert attestation[0].payload.get("reason") == "confidence 0.20 below AUTO floor 0.8"
+        assert attestation[0].payload.get("risk_score") == 0.8
+
+    async def test_lockdown_gates_a_destructive_plan_it_previously_auto_approved(
+        self, ledger: LedgerStore
+    ) -> None:
+        """LOCKDOWN must gate ``rm -rf`` — the strictest mode must not be the
+        loosest.
+
+        ``_needs_gate`` had no LOCKDOWN branch: SAFE blocks the destructive
+        plan outright and ASK/AUTO gate it on the computed risk, but LOCKDOWN
+        fell through to ``return False, ""`` and the plan was approved with
+        no block and no human gate — switching from ASK to LOCKDOWN
+        *removed* the gate for destructive local work. The branch mirrors
+        AUTO's confidence floor, so the exact verdict below is the gate AUTO
+        would have produced for the same plan.
+        """
+        orch = self._orchestrator_with_real_policy(
+            ledger,
+            steps=[
+                {"index": 0, "action": "cleanup", "command": ["rm", "-rf", "/tmp/scratch"]}
+            ],
+            mode=PermissionMode.LOCKDOWN,
+        )
+        cid = await orch.submit(TaskRequest(goal="clean the scratch dir"))
+        outcome = await orch.run(cid)
+
+        assert outcome.phase is TaskPhase.AWAITING_HUMAN
+        events = await ledger.read_correlation(cid)
+        attestation = [
+            e for e in events if e.event_type is EventType.AWAITING_HUMAN_ATTESTATION
+        ]
+        assert attestation, "the destructive plan must park for a human under LOCKDOWN"
+        assert attestation[0].payload.get("reason") == "confidence 0.20 below LOCKDOWN floor 0.8"
+        assert attestation[0].payload.get("risk_score") == 0.8

@@ -60,6 +60,7 @@ EXPECTED_RULES: frozenset[str] = frozenset(
         "denied_call",
         "denied_import",
         "denied_module_use",
+        "denied_reference",
         "dynamic_attribute_access",
         "dynamic_execution",
         "long_literal",
@@ -67,6 +68,7 @@ EXPECTED_RULES: frozenset[str] = frozenset(
         "obfuscated_execution",
         "obfuscation_signal",
         "path_traversal",
+        "reflective_denied_access",
         "reflective_dunder_access",
         "sensitive_path_reference",
         "sensitive_path_write",
@@ -91,6 +93,8 @@ RULE_SOURCES: dict[str, str] = {
     "dynamic_execution": "eval('1')\n",
     "denied_call": "import os\nos.system('ls')\n",
     "denied_module_use": "import socket\nsocket.socket()\n",
+    "denied_reference": "import shutil\nlist(map(shutil.rmtree, dirs))\n",
+    "reflective_denied_access": "import os\ngetattr(os, 'system')\n",
     "reflective_dunder_access": "getattr(obj, '__globals__')\n",
     "dynamic_attribute_access": "getattr(obj, name)\n",
     "obfuscated_execution": "exec(b64decode('QQ=='))\n",
@@ -301,6 +305,230 @@ def test_a_denied_submodule_is_caught_by_its_package() -> None:
     findings = AstSecurityScanner().scan("import urllib.request\n")
 
     assert "denied_import" in {finding.rule for finding in findings}
+
+
+# ---------------------------------------------------------------------------
+# The round-2 bypasses: re-entry, aliases, references, reflection
+# ---------------------------------------------------------------------------
+
+
+def test_builtins_reentry_is_denied() -> None:
+    """``import builtins`` is no longer an unlocked door past every denial.
+
+    ``builtins.__import__`` and ``builtins.compile`` are attributes of a
+    module nothing used to deny, and they are the import machinery and the
+    codegen gate themselves: ``builtins.__import__('os').system('id')`` and
+    the compile → code-object → function route both reached execution with
+    zero findings before the module and its re-entry attributes were denied
+    (F01). The ``builtins.eval`` control that proved the asymmetry still
+    fires.
+    """
+    scanner = AstSecurityScanner()
+
+    reentry = scanner.scan("import builtins\nbuiltins.__import__('os').system('id')\n")
+    rules = {finding.rule for finding in reentry}
+    assert "denied_import" in rules
+    assert "denied_call" in rules
+
+    codegen = scanner.scan(
+        "import builtins, types\n"
+        "code = builtins.compile('import os; os.system(\"id\")', '<s>', 'exec')\n"
+        "types.FunctionType(code, globals())()\n"
+    )
+    codegen_rules = {finding.rule for finding in codegen}
+    assert "denied_import" in codegen_rules
+    assert "denied_call" in codegen_rules
+
+    control = scanner.scan("import builtins\nbuiltins.eval('1+1')\n")
+    assert "denied_call" in {finding.rule for finding in control}
+
+
+def test_an_import_alias_of_a_denied_submodule_is_denied() -> None:
+    """``from <allowed parent> import <denied child> as x`` is a denied import.
+
+    ``visit_ImportFrom`` checked only the from-module, and
+    ``asyncio.subprocess`` is denied while its parent ``asyncio`` is not —
+    so ``from asyncio import subprocess as sp`` bound the denied module with
+    zero findings, and any ``as`` rename defeated even the accidental catch
+    the un-renamed form enjoyed at call time (F02). The child is now checked
+    per alias, and the alias binding resolves the later call through the
+    denied path.
+    """
+    source = "from asyncio import subprocess as sp\nsp.create_subprocess_shell('id')\n"
+
+    findings = AstSecurityScanner().scan(source)
+
+    assert "denied_import" in {finding.rule for finding in findings}
+    assert "denied_module_use" in {finding.rule for finding in findings}
+    assert {finding.severity for finding in findings} == {Severity.CRITICAL}
+
+
+def test_sys_modules_retrieval_is_denied() -> None:
+    """``sys.modules[...]`` cannot hand back a denied module invisibly.
+
+    ``sys`` is deliberately allowed and ``sys.modules`` is the textbook
+    re-entry point to every banned module, but a receiver that is not a
+    plain name chain (``sys.modules['os']``) resolved to no dotted name at
+    all, so every call-position check was skipped and the snippet scored
+    zero findings (F03). The reference itself is denied now.
+    """
+    scanner = AstSecurityScanner()
+
+    for source in (
+        "import sys\nsys.modules['os'].system('id')\n",
+        "import sys\nsys.modules['builtins'].eval('1+1')\n",
+    ):
+        findings = scanner.scan(source)
+        assert "denied_reference" in {finding.rule for finding in findings}, source
+        assert all(finding.severity is Severity.CRITICAL for finding in findings), source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import os\no = os\no.system('id')\n",
+        "import os\nf = os.system\nf('id')\n",
+        "import os\ng = getattr\ng(os, 'system')('id')\n",
+    ],
+)
+def test_a_rebound_denied_callable_is_still_denied(source: str) -> None:
+    """One-level assignment aliasing does not launder a denial.
+
+    Denial was consulted only when the denied callable was the func of a
+    Call rooted in a Name/Attribute chain, so ``o = os``, ``f = os.system``
+    and ``g = getattr`` each defeated it with zero findings (F04). The
+    assignment now records the binding, and the reference the RHS spells is
+    answered in its own right.
+    """
+    findings = AstSecurityScanner().scan(source)
+
+    assert findings
+    assert all(finding.severity is Severity.CRITICAL for finding in findings), source
+
+
+def test_a_rebound_reflector_follows_the_binding() -> None:
+    """The reflection rules follow a rebound reflector (F04).
+
+    ``g = getattr`` then ``g(os, 'system')`` — a bare two-argument call
+    through the rebound name — must answer to the same rule as spelling
+    ``getattr(os, 'system')``; the reflector check keyed on the name only,
+    so the rebinding renamed the rule away.
+    """
+    source = "import os\ng = getattr\ng(os, 'system')\n"
+
+    findings = AstSecurityScanner().scan(source)
+
+    assert "reflective_denied_access" in {finding.rule for finding in findings}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def f(): pass\nf.__globals__['__builtins__']['eval']('1+1')\n",
+        "import os\nos.__dict__['system']('id')\n",
+        "globals()['__builtins__']['eval']('1+1')\n",
+        "().__class__.__bases__[0].__subclasses__()\n",
+    ],
+)
+def test_direct_dunder_access_is_denied(source: str) -> None:
+    """Direct dunder access and dunder-keyed subscripting answer to the rule.
+
+    Dunder detection existed only as the second literal argument of
+    ``getattr``/``setattr``/``delattr``, while the module's own commentary
+    calls ``__globals__`` → ``__builtins__`` → ``eval`` the standard route
+    from any function object — yet that route scored zero findings in every
+    direct spelling (F04).
+    """
+    findings = AstSecurityScanner().scan(source)
+
+    assert findings
+    assert "reflective_dunder_access" in {finding.rule for finding in findings}, source
+
+
+def test_a_call_site_is_reported_once() -> None:
+    """Reference-level denial must not double-report the call it answers.
+
+    The call's own func node is answered at call position, so the reference
+    rule skips it: ``os.system('ls')`` stays exactly one ``denied_call``
+    (F04).
+    """
+    findings = AstSecurityScanner().scan("import os\nos.system('ls')\n")
+
+    assert [finding.rule for finding in findings] == ["denied_call"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import os\ngetattr(os, 'system')('id')\n",
+        "import os\nf = getattr(os, 'system')\nf('id')\n",
+    ],
+)
+def test_getattr_with_a_literal_denied_attribute_is_denied(source: str) -> None:
+    """A literal denied-attribute name is the case the reflection rule is for.
+
+    The rule flagged computed names (HIGH) and dunder literals (HIGH) but
+    exempted a literal non-dunder string naming a denied attribute — the
+    exact "reconstructed at runtime out of fragments" spelling, scoring zero
+    findings (F05). The base of the first argument is resolved statically.
+    """
+    findings = AstSecurityScanner().scan(source)
+
+    assert "reflective_denied_access" in {finding.rule for finding in findings}, source
+
+
+def test_a_benign_getattr_stays_clean() -> None:
+    """The literal-name fix must not turn ordinary reflection into a finding.
+
+    ``getattr(box, 'width')`` is ordinary code and is left alone (F05),
+    while a computed name stays a HIGH ``dynamic_attribute_access``.
+    """
+    scanner = AstSecurityScanner()
+
+    assert scanner.scan("class Box:\n    width = 1\n\ngetattr(box, 'width')\n") == []
+
+    computed = scanner.scan("import os\ngetattr(os, 'sys' + 'tem')\n")
+    assert "dynamic_attribute_access" in {finding.rule for finding in computed}
+
+
+def test_a_docstring_mentioning_paths_is_not_a_finding() -> None:
+    """Documentation prose is not a constructed path (F07).
+
+    A docstring is an ``Expr(Constant(str))`` statement and carries no
+    execution semantics; scanning it as a literal made
+    ``"see the scripts in ../bin for setup"`` a blocking ``path_traversal``
+    and a docstring naming ``id_rsa`` a ``sensitive_path_reference``. The
+    same text as a *value* still reaches the literal checks and still fails.
+    """
+    scanner = AstSecurityScanner()
+    prose = "see the scripts in ../bin for setup"
+
+    assert scanner.scan(f'"""{prose}"""\n') == []
+    assert scanner.scan(f"def setup():\n    \"\"\"{prose}\"\"\"\n    return 1\n") == []
+
+    as_value = scanner.scan(f"path = {prose!r}\n")
+    assert "path_traversal" in {finding.rule for finding in as_value}
+
+
+def test_a_sibling_directory_sharing_the_root_prefix_is_outside() -> None:
+    """The workspace-root exemption ends at a path separator (F08).
+
+    With ``workspace_root="/home/u/ws"`` the literal
+    ``"/home/u/ws-evil/data.txt"`` started with the root as a *string* and
+    was exempted from ``absolute_path_literal`` — a sibling directory
+    outside the workspace silently disabling the rule for its paths. The
+    root itself, and paths inside it, stay exempt.
+    """
+    scanner = AstSecurityScanner(ScannerPolicy(workspace_root="/home/u/ws"))
+
+    sibling = scanner.scan("path = '/home/u/ws-evil/data.txt'\n")
+    assert "absolute_path_literal" in {finding.rule for finding in sibling}
+
+    inside = scanner.scan("path = '/home/u/ws/data.txt'\n")
+    assert "absolute_path_literal" not in {finding.rule for finding in inside}
+
+    root_itself = scanner.scan("path = '/home/u/ws'\n")
+    assert "absolute_path_literal" not in {finding.rule for finding in root_itself}
 
 
 # -- the sensitive-path patterns ---------------------------------------------
@@ -654,17 +882,22 @@ def test_the_policy_is_readable_from_the_scanner() -> None:
     assert scanner.policy.blocking_severity is Severity.MEDIUM
 
 
-def test_scan_path_uses_the_given_filename() -> None:
-    """The filename in the finding is the one the caller supplied.
+def test_unparseable_source_reports_the_line_and_the_severity() -> None:
+    """The unparseable-source finding carries what an operator can act on.
 
-    The engine scans in-memory sources under the artifact's own names, and a
-    finding that cannot be traced back to a file is a finding nobody can fix.
+    What is observable for a syntax error is the rule, the severity, the
+    line and the snippet: ``Finding`` has no filename field and neither the
+    ``unparseable_source`` message nor its snippet embeds one, so the
+    filename argument is pinned where it *is* observable — see
+    ``test_the_depth_finding_names_the_file_and_the_depth`` (F18).
     """
     findings = AstSecurityScanner().scan("def broken(:\n", filename="pkg/mod.py")
 
     assert findings
     assert findings[0].rule == "unparseable_source"
+    assert findings[0].severity is Severity.CRITICAL
     assert findings[0].lineno == 1
+    assert findings[0].snippet == "def broken(:"
 
 
 def test_scan_path_reads_utf8_by_default(tmp_path: Path) -> None:

@@ -1092,17 +1092,13 @@ class SubprocessSandbox(Sandbox):
         """
         workspace = resolve_workspace(spec.workspace_path)
 
-        # Workspace jail. The cwd we hand the child must resolve to somewhere
-        # inside the workspace — checked after resolution so a symlinked or
-        # ``..``-laden workspace cannot slip past a string comparison.
-        cwd = workspace
-        if not cwd.is_relative_to(workspace.resolve()):  # pragma: no cover - defensive
-            raise SandboxError(
-                "resolved cwd escapes the workspace jail",
-                cwd=str(cwd),
-                workspace_path=str(workspace),
-            )
-
+        # The workspace jail is ``resolve_workspace`` above: it resolved the
+        # path (collapsing symlinks and ``..``), checked existence and
+        # dir-ness, and refused anything outside the workspace root. The cwd
+        # handed to the child below is that fully-resolved path — there is
+        # nothing left to re-check here, and a re-check against the path's
+        # own re-resolution would only narrate a containment comparison that
+        # never runs.
         if spec.allow_network is False:
             log.debug(
                 "sandbox.subprocess.network_not_severed",
@@ -1132,7 +1128,7 @@ class SubprocessSandbox(Sandbox):
         try:
             proc = await asyncio.create_subprocess_exec(
                 *spec.command,
-                cwd=str(cwd),
+                cwd=str(workspace),
                 env=env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

@@ -69,7 +69,7 @@ from paa.agents.reasoning import ModelLike
 from paa.core.errors import PaaError
 from paa.ledger.events import LedgerEvent, canonical_json
 from paa.memory.domains import MemoryDomain
-from paa.memory.facts import Fact, FactRepository, trigram_similarity
+from paa.memory.facts import Entity, Fact, FactRepository, trigram_similarity
 from paa.models.base import ModelUnavailableError, redact
 from paa.storage.relational.base import RelationalBackend
 from paa.storage.relational.errors import SerializationFailure
@@ -123,6 +123,14 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _MARKER_INJECTION = re.compile(r"<!--\s*paa:managed:", re.IGNORECASE)
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+#: The CAS stub key ``SignalRepository.record`` leaves in ``raw_payload`` when a
+#: payload is offloaded to the blob store (>64 KB): the row's ``raw_payload``
+#: holds ``{"_cas_uri": ..., "_raw_bytes": N}`` and the real bytes live behind
+#: ``blob_uri``. Mirrored locally (the storage layer names it ``_STUB_URI_KEY``
+#: too) so the memory layer keeps importing only from ``storage.relational``;
+#: see :func:`_reject_offloaded` for why the stub must never be extracted.
+_STUB_URI_KEY = "_cas_uri"
 
 #: How old a ``processing`` claim must be before the requeue sweep
 #: (:meth:`MemoryCreator.requeue_stranded`) hands the signal back to the
@@ -179,6 +187,8 @@ class SignalEnvelope:
     raw: str
     external_id: str | None = None
     received_at: datetime | None = None
+    blob_uri: str | None = None
+    """Set when the payload was offloaded to the blob store (>64 KB CAS stub)."""
     persisted: bool = True
     """False when the signal is not (yet) a row — status updates are then no-ops."""
 
@@ -760,7 +770,11 @@ class RuleBasedExtractor:
                 self._drops.noise += 1
                 continue
 
-            if (kv := _KEY_VALUE_RE.match(line)) and not _looks_like_url(line):
+            if (
+                (kv := _KEY_VALUE_RE.match(line))
+                and not _looks_like_url(line)
+                and not _mid_line_url(kv)
+            ):
                 value = kv.group("value").strip().rstrip(".")
                 if subject is None:
                     # "key: value" with no entity to attach it to.
@@ -1252,6 +1266,7 @@ class MemoryCreator:
         envelope = await self._load(signal)
 
         try:
+            _reject_offloaded(envelope)
             candidates = await self._extractor.extract(envelope)
         except MalformedSignalError as exc:
             await self._quarantine_malformed(envelope, str(exc))
@@ -1472,8 +1487,10 @@ class MemoryCreator:
         async with self._db.transaction() as conn:
             async with conn.execute(
                 # The dialect's fragment is a constant column name, never
-                # caller input; the values are bound with ``?``.
-                "SELECT id, channel, external_id, raw_payload, received_at "  # noqa: S608
+                # caller input; the values are bound with ``?``. ``blob_uri``
+                # rides along so :func:`_reject_offloaded` can refuse a CAS
+                # stub before any extractor walks it.
+                "SELECT id, channel, external_id, raw_payload, received_at, blob_uri "  # noqa: S608
                 "FROM cold_lake_signals WHERE sync_status = 'unprocessed' "
                 f"ORDER BY received_at ASC, {self._db.dialect.arrival_seq()} ASC LIMIT ?",
                 (limit,),
@@ -1534,14 +1551,31 @@ class MemoryCreator:
         Read-only. Creation is deferred into the commit transaction so a
         contradiction discovered afterwards leaves no orphaned entity behind.
         """
-        cache: dict[str, str | None] = {}
+        cache: dict[str, Entity | None] = {}
         out: list[tuple[CandidateFact, str | None]] = []
         for candidate in candidates:
             key = candidate.entity_name.lower()
             if key not in cache:
-                entity = await self._facts.resolve_entity(candidate.entity_name)
-                cache[key] = entity.id if entity else None
-            out.append((candidate, cache[key]))
+                cache[key] = await self._facts.resolve_entity(candidate.entity_name)
+            entity = cache[key]
+            if entity is None:
+                out.append((candidate, None))
+                continue
+            if entity.match == "fuzzy":
+                # A trigram hit is a *guess*. Persisting the guess onto the
+                # fact's provenance keeps a fuzzy link from silently looking
+                # identical to an exact one (Entity's own docstring warning):
+                # the link stays auditable without changing linkage
+                # semantics — exact/alias resolutions are unannotated.
+                candidate = replace(
+                    candidate,
+                    provenance={
+                        **candidate.provenance,
+                        "entity_match": entity.match,
+                        "entity_match_score": entity.score,
+                    },
+                )
+            out.append((candidate, entity.id))
         return out
 
     async def _detect_conflicts(
@@ -1875,7 +1909,7 @@ class MemoryCreator:
     async def _load(self, signal: Mapping[str, Any] | str | SignalEnvelope) -> SignalEnvelope:
         if isinstance(signal, str):
             row = await self._db.fetch_one(
-                "SELECT id, channel, external_id, raw_payload, received_at "
+                "SELECT id, channel, external_id, raw_payload, received_at, blob_uri "
                 "FROM cold_lake_signals WHERE id = ?",
                 (signal,),
             )
@@ -1885,15 +1919,30 @@ class MemoryCreator:
 
         if isinstance(signal, SignalEnvelope):  # pragma: no cover - defensive
             return signal
-        return self._envelope_from_row(signal, check_persistence=True)
+        return self._envelope_from_row(signal)
 
-    def _envelope_from_row(self, row: Any, *, check_persistence: bool = False) -> SignalEnvelope:
+    def _envelope_from_row(self, row: Any) -> SignalEnvelope:
         from paa.storage.relational.database import from_iso, loads
 
         if isinstance(row, SignalEnvelope):
             return row
 
         keys = row.keys() if hasattr(row, "keys") else ()
+        if isinstance(row, Mapping) and "id" not in keys and "raw_payload" not in keys:
+            # A payload-shaped Mapping — neither a cold-lake row nor a row
+            # snapshot. The public ``process_signal`` contract admits any
+            # Mapping, and the documented chat degrade path passes exactly
+            # this shape, so crashing ``row["id"]`` here broke a reachable
+            # caller. Wrap it as the unpersisted envelope the MCP path
+            # builds by hand: extraction and the containment rules apply
+            # unchanged, and ``_set_status`` stays a no-op.
+            return SignalEnvelope(
+                id=uuid.uuid4().hex,
+                channel=str(row.get("channel", "unknown")),
+                payload=row,
+                raw=canonical_json(row),
+                persisted=False,
+            )
         stored = row["raw_payload"] if "raw_payload" in keys else row.get("raw", "null")
         # The raw payload is the *bytes* the signal arrived as, and the
         # scanner below reads them for control characters and escape
@@ -1923,6 +1972,7 @@ class MemoryCreator:
             raw=raw,
             external_id=row["external_id"] if "external_id" in keys else None,
             received_at=from_iso(received) if received is not None else None,
+            blob_uri=row["blob_uri"] if "blob_uri" in keys else None,
             persisted=bool(row["persisted"]) if "persisted" in keys else True,
         )
 
@@ -2055,6 +2105,22 @@ def _looks_like_url(line: str) -> bool:
     return bool(re.match(r"^\s*[a-z][a-z0-9+.\-]*://", line, re.IGNORECASE))
 
 
+def _mid_line_url(kv: re.Match[str]) -> bool:
+    """A ``key: value`` match whose key swallowed a URL's scheme.
+
+    The key character class includes ``/`` and spaces, so "Docs at
+    https://example.com are good" matches with key ``"Docs at https"`` and
+    value ``"//example.com are good"`` — ``_looks_like_url`` only guards a
+    scheme at line *start*. Rejecting the match lets the line fall through
+    to sentence extraction instead of committing a junk assertion and
+    discarding the sentence it came from.
+    """
+    return bool(
+        re.search(r"[a-z][a-z0-9+.\-]*$", kv.group("key"), re.IGNORECASE)
+        and kv.group("value").startswith("//")
+    )
+
+
 def _first_person_mapping(name: str) -> tuple[str, float] | None:
     """``("user", 0.3)`` for first-person subjects, else ``None``.
 
@@ -2181,6 +2247,34 @@ def _challenger_of(candidate: CandidateFact, entity_id: str) -> dict[str, Any]:
 def _unparseable_guard(payload: Any, signal_id: str) -> None:
     if isinstance(payload, _Unparseable):
         raise MalformedSignalError("payload is not valid JSON", signal_id=signal_id)
+
+
+def _reject_offloaded(envelope: SignalEnvelope) -> None:
+    """Refuse to extract from an offloaded (>64 KB) CAS stub.
+
+    ``SignalRepository.record`` offloads any payload over
+    ``DEFAULT_INLINE_THRESHOLD_BYTES`` and leaves the stub
+    ``{"_cas_uri": ..., "_raw_bytes": N}`` in ``raw_payload`` with the real
+    bytes in the blob store. Walking the stub finds no assertion, so the
+    signal used to be terminally ``processed`` with zero facts — silent data
+    loss on the ingest path, with no archive row and only a DEBUG drop line
+    as a trace. Raising here routes the row through the one containment
+    routine instead: archived, marked ``malformed``, and visible in the
+    batch report.
+
+    Detection is belt-and-braces: the row's ``blob_uri`` column *or* the
+    ``_cas_uri`` stub key in the payload (for hand-built envelopes). The
+    full repair — resolving the real bytes through the CAS — needs a
+    blob-store handle threaded into the creator and stays the documented
+    seam; until one lands, the offloaded payload is refuse-and-archive, not
+    partially absorbed.
+    """
+    stubbed = isinstance(envelope.payload, Mapping) and _STUB_URI_KEY in envelope.payload
+    if envelope.blob_uri is None and not stubbed:
+        return
+    raise MalformedSignalError(
+        "payload offloaded to blob store; not extractable", signal_id=envelope.id
+    )
 
 
 #: PLAN:integration-fix:P007 (ADR-0036) — the drain-throttle window.

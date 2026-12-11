@@ -91,6 +91,18 @@ _GIT_OUTPUT_CAP = 64 * 1024
 #: (the coder's git-config gate rule).
 _IDENTITY_KEYS: tuple[str, ...] = ("user.name", "user.email")
 
+#: Pathspec characters git would interpret instead of matching one file:
+#: ``*``/``?``/``[`` are glob metacharacters and ``:`` introduces pathspec
+#: magic (``:(top)`` and ``:/`` name the top level, ``:(glob)…`` and
+#: ``:!…`` are more of the vocabulary). Restated locally from
+#: ``coder/git_tools``' frozen set — not imported off that module's
+#: private surface, per this module's stated-reason-copy discipline for
+#: the coder package — and scanned in BOTH the raw path and the
+#: canonical relative form git actually receives (BLOCKER-1: git expands
+#: a magic pathspec to whatever it matches, and the expansion — protected
+#: descendants included — was never inspected by the jail).
+_PATHSPEC_META_CHARS: tuple[str, ...] = ("*", "?", "[", ":")
+
 
 @dataclass(frozen=True, slots=True)
 class GitOutcome:
@@ -287,17 +299,20 @@ async def guarded_git_commit(
     #    A directory path (or ``.``) carries no glob character but git
     #    expands it to every file under it — exactly the unapproved sweep
     #    the refusal names — so the resolved path is refused when it is a
-    #    directory, mirroring the coder's stage tool, and the canonical
-    #    relative form git will actually receive is re-scanned for
-    #    metacharacters (a directory literally named ``*.txt`` puts the
-    #    glob into the pathspec even though the raw string was clean).
+    #    directory, mirroring the coder's stage tool; pathspec magic
+    #    (``:(top)``, ``:/``) sails past a glob-only scan as a "literal
+    #    non-existent file" yet names the whole tree, so the meta-char
+    #    set includes ``:`` and the canonical relative form git will
+    #    actually receive is re-scanned too (a directory literally named
+    #    ``*.txt`` puts the glob into the pathspec even though the raw
+    #    string was clean).
     relative: list[str] = []
     for raw in paths:
-        if not raw or any(char in raw for char in "*?["):
+        if not raw or any(char in raw for char in _PATHSPEC_META_CHARS):
             raise PaaError(
                 f"staging path {raw!r} is not a named file; directories and "
-                "glob characters are refused because git would expand them "
-                "to files the loop never approved"
+                "glob or pathspec-magic characters are refused because git "
+                "would expand them to files the loop never approved"
             )
         candidate = Path(raw)
         if candidate.is_absolute():
@@ -316,7 +331,7 @@ async def guarded_git_commit(
                 "would expand the directory to files the loop never approved"
             )
         canonical = resolved.relative_to(root).as_posix()
-        if any(char in canonical for char in "*?["):
+        if any(char in canonical for char in _PATHSPEC_META_CHARS):
             raise PaaError(
                 f"staging path {raw!r} resolves to a pathspec metacharacter "
                 f"({canonical!r}); git would expand it to files the loop "

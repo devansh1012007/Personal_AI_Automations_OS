@@ -25,15 +25,19 @@
 #     developer's toolchain and can put an attacker-writable
 #     directory ahead of the system ones. `actions/setup-python`'s
 #     interpreter lives in the runner's tool cache and is not on that
-#     PATH, and neither is the runner's own `python3` under the name
-#     `python`. A plan step runs `python -c ...` by default
-#     (`src/paa/agents/reasoning.py::WorkerCell`), so with no
-#     `/usr/bin/python` the step exits 127, the worker fails, the
-#     task never reaches `MUTATION_COMMITTED`, and the six assertions
-#     that expect COMMITTED fail for a reason that has nothing to do
-#     with the code. The package installs `/usr/bin/python`; the
-#     sandbox's PATH finds it. **Never widen the sandbox's PATH to
-#     work around this** — that is the security property.
+#     PATH. The step below does NOT make the six COMMITTED assertions
+#     pass — they pass without it: the plan step's default command is
+#     `python3 -c ...` (`src/paa/agents/reasoning.py::WorkerCell`, chosen
+#     over `python` for exactly the PEP 394 reason that `python` is not
+#     guaranteed on modern Linux), and the scripted step the assertions
+#     execute is `python3` too (tests/integration/conftest.py), so the
+#     sandbox's minimal PATH finds what it needs on any runner. The
+#     package is kept as belt-and-braces: a plan step MAY carry an
+#     explicitly-`python` command — the name the production worker image
+#     itself runs under (`FROM python:3.12-slim`, deploy/worker) — and
+#     the package is what puts `/usr/bin/python` on the one directory
+#     that PATH can see. **Never widen the sandbox's PATH to work
+#     around this** — that is the security property.
 #
 #   * the network-fragility convention. A build that dies because one
 #     connection dropped says nothing about the code, so every
@@ -261,12 +265,16 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       # ------------------------------------------------------------------
-      # The landmine. Read the header of this file before touching it.
+      # Belt-and-braces, not the load-bearing pin. Read the header of
+      # this file before touching it.
       #
-      # `python-is-python3` is what puts `/usr/bin/python` on the
-      # system — the one directory the sandbox's minimal PATH can see.
-      # Without it, six assertions fail on the runner for a reason that
-      # has nothing to do with the code.
+      # The six COMMITTED assertions pass without this package: the plan
+      # step's default command is `python3` (WorkerCell, PEP 394), and
+      # the scripted step they execute is `python3` too — both findable
+      # on the sandbox's minimal PATH on any runner. What the package
+      # buys is `/usr/bin/python` for an explicitly-`python` step
+      # command, the name the production worker image runs under
+      # (`FROM python:3.12-slim`).
       #
       # The apt retry flags are the repo's convention, for the repo's
       # reason: the network fails for reasons nobody in this repository
@@ -725,10 +733,10 @@ jobs:
     # embed image is a CI artefact, never a compose service (ADR-0042:
     # built in CI, not deployed by default), so it must not appear in
     # docker-compose.yml. The base tag is the compose pin itself:
-    # `image: paa/runtime:4.2` (docker-compose.yml:67) — and the
-    # derived image's FROM pins the same tag (Dockerfile.embed), so
-    # the two cannot drift apart without one of the grep assertions
-    # below going red.
+    # `image: paa/runtime:4.2` in the paa-init and paa stanzas — and
+    # the derived image's FROM pins the same tag (Dockerfile.embed).
+    # Both sides of that coupling are asserted below, so compose and
+    # CI cannot drift apart without a grep assertion going red.
     env:
       PAA_BASE_IMAGE: paa/runtime:4.2
       PAA_EMBED_IMAGE: paa/runtime:embed
@@ -741,7 +749,7 @@ jobs:
           # history — the same posture as the gate job.
           fetch-depth: 1
 
-      - name: assert Dockerfile.embed pins the base tag (never latest)
+      - name: assert the base tag is pinned on both sides (never latest)
         run: |
           set -eu
           # The pin is the contract (ADR-0042): `FROM paa/runtime:4.2`,
@@ -750,6 +758,12 @@ jobs:
           # than the compose file runs.
           grep -q '^FROM paa/runtime:4.2$' Dockerfile.embed
           echo "pin held: Dockerfile.embed starts from ${{ env.PAA_BASE_IMAGE }}"
+          # The OTHER half of the coupling: the compose pin itself, in
+          # the paa-init and paa stanzas. A compose-side tag bump now
+          # goes red here instead of silently diverging from the tag
+          # this job builds and Dockerfile.embed FROMs.
+          grep -q "^    image: ${{ env.PAA_BASE_IMAGE }}$" docker-compose.yml
+          echo "pin held: docker-compose.yml (paa-init/paa stanzas) run ${{ env.PAA_BASE_IMAGE }}"
 
       - name: build the base runtime image
         run: |

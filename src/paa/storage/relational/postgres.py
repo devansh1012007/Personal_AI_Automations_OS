@@ -50,6 +50,7 @@ constructing or connecting a :class:`PostgresDatabase` requires them.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -421,6 +422,10 @@ class PostgresDatabase:
         self._max_size = max_size
         self._apply_schema_enabled = apply_schema
         self._pool: Any = None
+        # Serialises ``connect()`` itself: two tasks that connect at once
+        # must open one pool, not two (the first pool would leak every
+        # connection in it).
+        self._connect_lock = asyncio.Lock()
         self._closed = False
         self._dialect = PostgresDialect()
 
@@ -434,9 +439,32 @@ class PostgresDatabase:
         await self.close()
 
     async def connect(self) -> None:
-        """Open the pool and apply the schema. Idempotent."""
-        if self._pool is not None:
+        """Open the pool and apply the schema. Idempotent.
+
+        Serialised under its own lock, mirroring the SQLite backend: two
+        tasks may call this at once, and without the lock both would pass
+        the fast-path check before either finished opening, each opening
+        its own pool while the first leaked. A fast path outside the lock
+        keeps the common already-connected call cheap; tasks that are
+        actually racing re-check inside the lock.
+        """
+        # The fast-path answer is taken on a local bool rather than read
+        # from the attribute directly: mypy narrows the attribute after
+        # the check, and a narrowed ``self._pool`` makes the in-lock
+        # re-check below look unreachable to the CI gate's
+        # ``warn_unreachable``. The bool narrows nothing, so the re-check
+        # stays provably reachable — an await can always change the
+        # attribute while this task waits for the lock.
+        pooled = self._pool is not None
+        if pooled:
             return
+        async with self._connect_lock:
+            if self._pool is not None:
+                return
+            await self._connect()
+
+    async def _connect(self) -> None:
+        """Open the pool and apply the schema. Caller holds the lock."""
         # A database that was closed and is opened again is a database that
         # was never really closed — the flag would otherwise make the second
         # ``close()`` a no-op and leak the whole pool.
@@ -742,10 +770,17 @@ class _PostgresMigrationTransport:
         up does not leave the database locked.
         """
         conn = self._conn
-        await conn.execute(
-            "SELECT pg_advisory_lock(%s, hashtext(current_database()))",
-            (_MIGRATION_LOCK_CLASS,),
-        )
+        # The cursor is closed: an advisory lock takes no result set, and
+        # an unclosed cursor is a connection resource held for the life of
+        # the session — the same rule the dialect's ``lock_correlation``
+        # states for the session-held cursor it takes its own advisory
+        # lock through. psycopg3's ``AsyncCursor`` supports the
+        # async-context form.
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT pg_advisory_lock(%s, hashtext(current_database()))",
+                (_MIGRATION_LOCK_CLASS,),
+            )
 
     async def read(self, sql: str, params: Sequence[Any] = ()) -> list[Any]:
         """Run one statement and return its rows.

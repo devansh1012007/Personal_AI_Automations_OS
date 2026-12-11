@@ -83,7 +83,7 @@ DEGRADED/SHEDDING; 11 `StreamName`s; `ORCHESTRATOR_CORE` is control plane.
 
 - Optional backends constructed in `Runtime._try_vector/_try_graph/_try_queue`
   — catch `Exception`, return `None`/fallback, log warning (`runtime.py:760`).
-- `_acquire_sandbox` 5s probe → subprocess fallback (`runtime.py:858`).
+- `_acquire_sandbox` 5s probe → subprocess fallback (`runtime.py:1112`).
 - `Database` is single-writer; WAL allows concurrent readers.
 
 ## Failure behavior
@@ -94,7 +94,7 @@ DEGRADED/SHEDDING; 11 `StreamName`s; `ORCHESTRATOR_CORE` is control plane.
   (`relational/__init__.py`).
 - `queue_messages` SQLite backend requires connected `Database`
   (`StorageError` if `db is None`).
-- Hash mismatch on CAS read → `StorageError` (`storage/coldlake/cas.py:396`).
+- Hash mismatch on CAS read → `StorageError` (`storage/coldlake/cas.py:391`).
 
 ## Modification impact
 

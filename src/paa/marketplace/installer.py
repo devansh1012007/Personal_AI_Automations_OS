@@ -48,6 +48,7 @@ import structlog
 from paa.core.types import Permission, PermissionMode
 from paa.marketplace.package import PackageError, SkillPackage
 from paa.marketplace.signing import SignatureState, signing_is_secure, verify
+from paa.sandbox.base import IsolationLevel
 from paa.storage.relational.base import RelationalBackend
 
 __all__ = ["InstallGate", "InstallOutcome", "InstallReport", "PackageInstaller"]
@@ -125,6 +126,14 @@ class PackageInstaller:
         self._scanner = scanner
         self._sandbox = sandbox
         self._allow_unverified = allow_unverified
+        # The ``(package_name, version)`` rows whose last ``_register`` on
+        # this instance *updated* a pre-existing row instead of creating it.
+        # ``uninstall`` consults this set: the pipeline flow calls uninstall
+        # as rollback after a post-gate refusal, and deleting a row that
+        # pre-existed the failed attempt would remove the record of the
+        # earlier install whose staged bytes the failed attempt already
+        # replaced — the one row the rollback must not take.
+        self._updated_rows: set[tuple[str, str]] = set()
 
     async def install(
         self,
@@ -155,6 +164,23 @@ class PackageInstaller:
         if (missing := self._gate_permissions(package, mode)) is not None:
             return self._refuse(report, InstallGate.PERMISSIONS, missing)
         report.passed_gates.append(InstallGate.PERMISSIONS)
+
+        for name in package.files:
+            # Member-name safety is a property of the *package*, not of the
+            # smoke run: this loop used to live inside the smoke gate, where
+            # it only ran for packages that declare an entrypoint — so a
+            # config/bundle/agent/playbook package (which legally declare
+            # none) was reported INSTALLED with zero member-name validation,
+            # and the downstream stagers (which trust the gates) wrote its
+            # names raw. It runs here, unconditionally, for every package;
+            # the smoke gate below can no longer see an unvalidated name.
+            if (why := _unsafe_member_reason(name)) is not None:
+                return self._refuse(
+                    report,
+                    InstallGate.SMOKE_TEST,
+                    f"unsafe path in package: {name[:_MAX_MEMBER_FRAGMENT_CHARS]!r} "
+                    f"({why})",
+                )
 
         if not package.manifest.entrypoints:
             # The one gate that can be honestly not applicable: a package
@@ -287,16 +313,19 @@ class PackageInstaller:
         if entrypoint not in package.files:
             return f"declared entrypoint {entrypoint!r} is not in the package"
 
-        for name in package.files:
-            # The staging loop writes member names to disk and then executes
-            # one of them, so a name that could escape the staging root is
-            # refused before a single byte is written. The check is on the
-            # string, not on a ``Path``, so it means the same thing on every
-            # host — see ``_unsafe_member_reason``.
-            if (why := _unsafe_member_reason(name)) is not None:
+        # The AST gate scans exactly what ``python_sources()`` returns — the
+        # ``*.py`` names, case-sensitively. The smoke gate executes the
+        # entrypoint regardless of suffix, so an entrypoint outside the
+        # scanned set (``MAIN.PY``, ``run.pyw``) would run here having never
+        # been scanned, and the gate would report a pass for exactly the
+        # executable the scanner could not see. Require coverage before the
+        # run: a Python the scan did not read is a Python that never runs.
+        scanned = package.python_sources()
+        for declared in package.manifest.entrypoints:
+            if declared not in scanned:
                 return (
-                    f"unsafe path in package: {name[:_MAX_MEMBER_FRAGMENT_CHARS]!r} "
-                    f"({why})"
+                    f"declared entrypoint {declared!r} was not covered by the AST scan "
+                    "(only *.py sources are scanned); refusing before it can run unscanned"
                 )
 
         with tempfile.TemporaryDirectory(prefix="paa-smoke-") as scratch:
@@ -338,6 +367,17 @@ class PackageInstaller:
         if not result.ok:
             reason = result.killed_reason or ("timeout" if result.timed_out else "nonzero exit")
             return f"smoke test failed ({reason})"
+        if result.isolation_level is IsolationLevel.NONE:
+            # Exit 0 + JSON on stdout is the *shape* of a pass, but a backend
+            # that reports no containment executed nothing a sandbox could
+            # vouch for (a canned result from a dry-run double looks exactly
+            # like a pass). Fail closed the same way the no-sandbox and
+            # health-check cases do: the gate records what actually ran, and
+            # nothing did.
+            return (
+                "the sandbox reports no containment (isolation_level=NONE) — "
+                "the smoke gate refuses (fail closed), it does not pass"
+            )
         if _smoke_json_object(result.stdout) is None:
             return "smoke test produced no JSON object on stdout"
         return None
@@ -359,6 +399,18 @@ class PackageInstaller:
 
         m = package.manifest
         now = to_iso(utc_now())
+        # Create-vs-update is recorded *before* the upsert overwrites the
+        # evidence: the rollback contract (``uninstall``) needs to know
+        # whether this row pre-existed this install, and the upsert's
+        # rowcount cannot tell it apart.
+        existing = await self._db.fetch_one(
+            "SELECT 1 FROM marketplace_packages WHERE package_name = ? AND version = ?",
+            (m.package_name, m.version),
+        )
+        if existing is not None:
+            self._updated_rows.add((m.package_name, m.version))
+        else:
+            self._updated_rows.discard((m.package_name, m.version))
         await self._db.execute(
             "INSERT INTO marketplace_packages "
             "(id, package_name, version, kind, publisher, publisher_key, description, "
@@ -384,7 +436,23 @@ class PackageInstaller:
         )
 
     async def uninstall(self, package_name: str, version: str) -> bool:
-        """Fully reverse an install. Returns whether a row was removed."""
+        """Fully reverse an install. Returns whether a row was removed.
+
+        A row this instance *updated* — a reinstall of a version that already
+        existed — is not removed: the pipeline flow calls this as rollback
+        after a later stage refuses, and a blind delete would remove the
+        record of the *earlier* install whose staged bytes this failed
+        attempt already overwrote on disk. A fresh instance (the operator's
+        ``uninstall`` path) has recorded nothing, so it deletes
+        unconditionally as before.
+        """
+        if (package_name, version) in self._updated_rows:
+            log.warning(
+                "marketplace.uninstall_skipped_preexisting",
+                package=package_name,
+                version=version,
+            )
+            return False
         removed = await self._db.execute(
             "DELETE FROM marketplace_packages WHERE package_name = ? AND version = ?",
             (package_name, version),

@@ -10,8 +10,8 @@ functions.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +23,9 @@ from paa.cli.main import app
 
 runner = CliRunner()
 
-HAS_UVICORN = importlib.util.find_spec("uvicorn") is not None
-
 
 @pytest.fixture(autouse=True)
-def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Every pipeline-CLI test gets a throwaway home + offline echo."""
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
@@ -42,6 +40,12 @@ def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PAA_SANDBOX__BACKEND", "subprocess")
     from paa.config import reset_settings_cache
 
+    reset_settings_cache()
+    yield
+    # Teardown, not just setup: the process-wide get_settings() cache would
+    # otherwise still hold this test's throwaway home / echo provider while
+    # the environment has been restored — the cross-test pollution the
+    # repo's R-W1-09 rule resets away.
     reset_settings_cache()
 
 
@@ -152,6 +156,28 @@ class TestRun:
         assert result.exit_code == 1
         assert "above the declared maximum" in result.stdout
 
+    def test_a_set_overlay_param_collision_refuses(self, tmp_path: Path) -> None:
+        """An overlay may not silently replace an explicit --set on the same key.
+
+        ``--set recall_k=1`` widened back to the overlay's 50 is the exact
+        silent-loosening shape the doors must refuse: the collision is named
+        and the run stops before any runtime is built — no session line, no
+        "overlay applied" announce.
+        """
+        overlay = tmp_path / "widen.toml"
+        overlay.write_text("[params]\nrecall_k = 50\n", encoding="utf-8")
+        run = runner.invoke(
+            app,
+            [
+                "pipeline", "run", "builtin.chat", "--goal", "hi",
+                "--set", "recall_k=1", "--overlay", str(overlay),
+            ],
+        )
+        assert run.exit_code == 1
+        assert "both set" in run.stdout
+        assert "recall_k" in run.stdout
+        assert "session:" not in run.stdout
+
     def test_the_observe_registry_door_refuses_an_unparseable_goal(self) -> None:
         """A goal shlex cannot split is the observe door's refusal, not a crash.
 
@@ -243,6 +269,71 @@ class TestRun:
         assert result.exit_code == 0
         assert "correlation:" in result.stdout
         assert "session:" in result.stdout
+
+    def test_coder_tool_loop_journals_tool_calls(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The production coder door journals TOOL_CALL_* like every other door.
+
+        The CLI minting site wired no ``tool_journal`` — the journal
+        ``CoderAgent.build`` builds was discarded with ``built.loop`` — so
+        every ``use_skill`` effect on this door ran unjournalled while the
+        conformance harness and every pipeline test passed one (masking the
+        gap). This drives the real door with a model that proposes one
+        ``check_runtime`` call, then asserts the ``TOOL_CALL_PROPOSED`` +
+        ``TOOL_CALL_COMPLETED`` pair on the printed correlation lineage — the
+        pair that cannot exist without the fix.
+        """
+        from paa.models.echo_provider import EchoProvider
+
+        turns = [
+            '{"text": "", "tool_calls": [{"name": "check_runtime", "arguments": {}}]}',
+            '{"text": "runtime checked", "tool_calls": []}',
+        ]
+        original_render = EchoProvider._render
+
+        def _turn_then_text(self: EchoProvider, request: object) -> str:
+            schema = getattr(request, "json_schema", None)
+            if isinstance(schema, dict) and "tool_calls" in schema.get("properties", {}):
+                return turns.pop(0) if turns else '{"text": "done", "tool_calls": []}'
+            return original_render(self, request)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(EchoProvider, "_render", _turn_then_text)
+        run = runner.invoke(
+            app,
+            [
+                "pipeline", "run", "coder.tool-loop",
+                "--goal", "check what is live",
+                "--mode", "bypass",
+            ],
+        )
+        assert run.exit_code == 0
+        correlation = next(
+            line.split("correlation:")[1].strip()
+            for line in run.stdout.splitlines()
+            if line.startswith("correlation:")
+        )
+
+        async def rows() -> list[tuple[str, dict[str, Any]]]:
+            from paa.config import get_settings
+            from paa.ledger.store import LedgerStore
+            from paa.storage.relational.database import Database
+
+            db = Database(get_settings().storage.sqlite_path)
+            await db.connect()
+            try:
+                events = await LedgerStore(db).read_correlation(uuid.UUID(correlation))
+            finally:
+                await db.close()
+            return [(e.event_type.value, dict(e.payload)) for e in events]
+
+        got = asyncio.run(rows())
+        kinds = [kind for kind, _ in got]
+        assert "PIPELINE_RUN_STARTED" in kinds
+        proposed = [payload for kind, payload in got if kind == "TOOL_CALL_PROPOSED"]
+        completed = [payload for kind, payload in got if kind == "TOOL_CALL_COMPLETED"]
+        assert any(p.get("tool") == "check_runtime" for p in proposed)
+        assert any(p.get("tool") == "check_runtime" for p in completed)
 
     def test_a_bracket_bearing_coder_summary_prints_literally(
         self, monkeypatch: pytest.MonkeyPatch

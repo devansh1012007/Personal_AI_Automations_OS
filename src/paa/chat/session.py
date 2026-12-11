@@ -85,6 +85,13 @@ _MAX_REASON_CHARS: Final = 200
 #: small, but the payload bound must not depend on a caller honouring it.
 _MAX_ID_LIST: Final = 100
 
+#: One shared id budget across ``turn_completed``'s three id lists
+#: (``recalled_fact_ids`` + ``signal_ids`` + ``facts_written``). Three
+#: independent 100-id lists of uuids measure ~11.9 KB of canonical JSON —
+#: over the ledger's 8 KB inline threshold — while 180 uuid-shaped ids stay
+#: under it. Recalled ids keep priority: they are what the memory rail cites.
+_MAX_TURN_TOTAL_IDS: Final = 180
+
 #: The event vocabulary this journal owns. The recovery sweep's
 #: chat-only-lineage test (``ledger/recovery.py``) reads this same set from
 #: ``core.types``; duplicating it here would let the two drift apart.
@@ -298,10 +305,14 @@ class ChatSessionJournal:
     append returns the existing event through the store's own
     dedupe-then-seal transaction; the journal adds no second dedupe.
 
-    Payloads are built from explicit field lists and are structurally
-    bounded (ids are uuids, reasons and id-lists are capped), so the 8 KB
-    inline payload limit cannot be breached by construction — there is no
-    blob plumbing here because there is nothing to blob.
+    Payloads are built from explicit field lists and are bounded by the
+    module's own caps (id lists are capped, ``turn_completed``'s three id
+    lists share one 180-id budget, free-text fields pass ``_bound_reason``),
+    so a full, uuid-shaped payload stays under the 8 KB inline limit. The
+    bound is the journal's, not a guarantee about arbitrary callers: a host
+    that hands far-longer ids or strings to the public journal API can still
+    exceed it, and the row is written inline — there is no blob plumbing
+    here because this journal never blobs.
     """
 
     def __init__(self, ledger: LedgerStore, session_id: uuid.UUID) -> None:
@@ -336,12 +347,18 @@ class ChatSessionJournal:
         model: str,
         cross_session_episodic: bool,
     ) -> LedgerEvent:
-        """Append CHAT_SESSION_STARTED. Idempotent per lineage."""
+        """Append CHAT_SESSION_STARTED. Idempotent per lineage.
+
+        ``scope`` and ``mandate_ref`` are caller-supplied strings, so they
+        pass through the same ``_bound_reason`` cap the failure reasons do —
+        a long ``mandate_ref`` must not be the row that breaches the inline
+        payload bound.
+        """
         payload: dict[str, Any] = {
             "v": 1,
             "session_id": str(self._session_id),
-            "scope": scope,
-            "mandate_ref": mandate_ref,
+            "scope": _bound_reason(scope) or "",
+            "mandate_ref": _bound_reason(mandate_ref),
             "model": model,
             "cross_session_episodic": cross_session_episodic,
         }
@@ -403,7 +420,17 @@ class ChatSessionJournal:
         signal_ids: Sequence[str],
         facts_written: Sequence[str],
     ) -> LedgerEvent:
-        """Append CHAT_TURN_COMPLETED — proof the turn produced a reply."""
+        """Append CHAT_TURN_COMPLETED — proof the turn produced a reply.
+
+        The three id lists share one budget (:data:`_MAX_TURN_TOTAL_IDS`,
+        recalled ids first): three independent full lists would breach the
+        ledger's 8 KB inline payload threshold where one shared budget
+        cannot.
+        """
+        recalled = _bound_ids(recalled_fact_ids)
+        budget = _MAX_TURN_TOTAL_IDS - len(recalled)
+        signals = [str(i) for i in signal_ids][:budget]
+        written = [str(i) for i in facts_written][: budget - len(signals)]
         payload: dict[str, Any] = {
             "v": 1,
             "session_id": str(self._session_id),
@@ -411,9 +438,9 @@ class ChatSessionJournal:
             "reply_sha256": text_sha256(reply),
             "reply_chars": len(reply),
             "tokens_consumed": tokens_consumed,
-            "recalled_fact_ids": _bound_ids(recalled_fact_ids),
-            "signal_ids": _bound_ids(signal_ids),
-            "facts_written": _bound_ids(facts_written),
+            "recalled_fact_ids": recalled,
+            "signal_ids": signals,
+            "facts_written": written,
         }
         return await self._append(
             EventType.CHAT_TURN_COMPLETED,
@@ -507,19 +534,26 @@ class ChatSessionJournal:
         outcome: str,
         facts_written: Sequence[str],
     ) -> LedgerEvent:
-        """Append MEMORY_SIGNAL_EXTRACTED — what the MemoryCreator made of a turn signal."""
+        """Append MEMORY_SIGNAL_EXTRACTED — what the MemoryCreator made of a turn signal.
+
+        ``signal_id`` is caller-supplied (an id, or the degraded path's
+        ``ephemeral:`` discriminator), so it passes through the reason cap
+        too — payload and discriminator both use the capped value, so the
+        two always agree.
+        """
+        bounded_id = _bound_reason(signal_id) or ""
         payload: dict[str, Any] = {
             "v": 1,
             "session_id": str(self._session_id),
             "turn_id": turn_id,
-            "signal_id": signal_id,
+            "signal_id": bounded_id,
             "outcome": outcome,
             "facts_written": _bound_ids(facts_written),
         }
         return await self._append(
             EventType.MEMORY_SIGNAL_EXTRACTED,
             payload,
-            f"signal:{signal_id}",
+            f"signal:{bounded_id}",
         )
 
 

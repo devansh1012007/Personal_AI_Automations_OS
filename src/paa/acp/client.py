@@ -157,6 +157,11 @@ class AcpClient:
         self._request_tasks: set[asyncio.Task[None]] = set()
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._update_sinks: dict[str, UpdateSink] = {}
+        # The one-turn-at-a-time rule, enforced: a second concurrent prompt on
+        # one session would overwrite the first's update sink (and the first's
+        # finally would delete the shared entry). The server front refuses the
+        # same shape; this side refuses it too.
+        self._live_turns: set[str] = set()
         self._next_id = 0
         self._closed = False
         self._agent_capabilities: dict[str, Any] = {}
@@ -308,17 +313,32 @@ class AcpClient:
         :meth:`cancel`, whatever the agent reports otherwise. The budget is
         the caller's: a turn legitimately runs long, so it is a parameter
         here rather than a constant the caller cannot widen.
+        The update sink is registered only while the turn runs, and one turn
+        runs at a time: a second concurrent ``prompt()`` for a session with a
+        turn in flight is refused with ``INVALID_PARAMS`` — the same rule the
+        server front enforces — because two turns on one session would steal
+        each other's sinks.
         """
-        if on_update is not None:
-            self._update_sinks[session_id] = on_update
-        try:
-            reply = await self.call(
-                METHOD_SESSION_PROMPT,
-                {"sessionId": session_id, "prompt": [text_content(text)]},
-                timeout_seconds=timeout_seconds,
+        if session_id in self._live_turns:
+            raise AcpError(
+                INVALID_PARAMS,
+                "a prompt is already in flight for this session; send session/cancel "
+                "first (ACP v1 serves one turn per session at a time)",
             )
+        self._live_turns.add(session_id)
+        try:
+            if on_update is not None:
+                self._update_sinks[session_id] = on_update
+            try:
+                reply = await self.call(
+                    METHOD_SESSION_PROMPT,
+                    {"sessionId": session_id, "prompt": [text_content(text)]},
+                    timeout_seconds=timeout_seconds,
+                )
+            finally:
+                self._update_sinks.pop(session_id, None)
         finally:
-            self._update_sinks.pop(session_id, None)
+            self._live_turns.discard(session_id)
         result = _result_of(reply, METHOD_SESSION_PROMPT)
         stop = result.get("stopReason")
         return stop if isinstance(stop, str) else ""
@@ -493,7 +513,14 @@ class AcpClient:
             response = error_response(
                 request_id, INTERNAL_ERROR, f"internal error: {type(exc).__name__}"
             )
-        await self._send(response)
+        try:
+            await self._send(response)
+        except ConnectionError as exc:
+            # A broken pipe while answering is the agent dying mid-ask: this
+            # task's only done-callback is set.discard, so an escape here is
+            # an exception nobody ever retrieves. The reply dies with the
+            # pipe; the read loop's EOF handling does the recovery.
+            log.warning("acp.client.reply_unsendable", error=str(exc))
 
     async def _mediate_permission(
         self, request_id: Any, params: dict[str, Any]
@@ -553,21 +580,24 @@ class AcpClient:
         outcome, option = _select_permission_option(
             options, allow=decision.outcome is PermissionOutcome.ALLOW
         )
-        if decision.outcome is PermissionOutcome.ALLOW:
-            payload: dict[str, Any] = {"outcome": {"outcome": outcome, "optionId": option}}
-            if journal is not None:
-                await journal.after(ctx, ok=True, result_sha=_outcome_sha256(payload))
-        elif journal is not None:
-            await journal.denied(ctx, _denial_reason(decision)[:_MAX_REASON_CHARS])
-
+        # ONE payload, built once: what is journalled is exactly what is sent
+        # on the wire. The cancelled-allow case carries no ``optionId`` here —
+        # the same shape ``result_response`` carries — so the COMPLETED row's
+        # hash attests bytes the agent could actually have received, never a
+        # payload that exists only in the journal.
         if outcome == "cancelled":
             # No option of the needed kind existed (and for an allow verdict,
             # not even a reject one to fail closed with): the only
             # non-approval vocabulary ACP offers here is the cancelled outcome.
-            return result_response(request_id, {"outcome": {"outcome": "cancelled"}})
-        return result_response(
-            request_id, {"outcome": {"outcome": "selected", "optionId": option}}
-        )
+            payload: dict[str, Any] = {"outcome": {"outcome": "cancelled"}}
+        else:
+            payload = {"outcome": {"outcome": "selected", "optionId": option}}
+        if decision.outcome is PermissionOutcome.ALLOW:
+            if journal is not None:
+                await journal.after(ctx, ok=True, result_sha=_outcome_sha256(payload))
+        elif journal is not None:
+            await journal.denied(ctx, _denial_reason(decision)[:_MAX_REASON_CHARS])
+        return result_response(request_id, payload)
 
     async def _serve_fs_read(
         self, request_id: Any, params: dict[str, Any]

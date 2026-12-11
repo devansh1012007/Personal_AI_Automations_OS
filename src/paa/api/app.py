@@ -69,7 +69,24 @@ def create_app(runtime: Runtime) -> FastAPI:
     # -- health --------------------------------------------------------
     @app.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
-        open_tasks = len(await runtime.ledger.open_correlations(limit=10_000))
+        # The open-lineage count is exact: the store's keyset cursor pages
+        # the head projection (after=(updated_at, correlation_id) — the
+        # `to_iso` cursor the recovery sweep pages by) and the pages are
+        # summed, so there is no silent 10k cap. The first page passes the
+        # empty cursor deliberately, so every page (page one included) is
+        # tiebreak-ordered and a mid-tie cut cannot strand heads.
+        from paa.storage.relational.database import to_iso
+
+        page_limit = 10_000
+        after: tuple[str, str] | None = None
+        open_tasks = 0
+        while True:
+            page = await runtime.ledger.open_correlations(limit=page_limit, after=after)
+            open_tasks += len(page)
+            if len(page) < page_limit:
+                break
+            last = page[-1]
+            after = (to_iso(last.updated_at), str(last.correlation_id))
         # PLAN:integration-fix:P006 — additive panel fields from the one
         # shared builder the TUI uses (tui.runner.build_panel_fields), so
         # both surfaces read the same runtime fact the same way. Imported
@@ -176,8 +193,25 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.post("/tasks/{correlation_id}/correction", status_code=202)
     async def record_correction(correlation_id: str, body: dict[str, Any]) -> dict[str, str]:
+        """Record a user correction for one lineage.
+
+        Hand-validated here rather than by a pydantic body model — the
+        schemas module is not this file's to edit, and the raw dict admits
+        values the ledger payload must never carry. A missing, null,
+        non-string or empty ``correction`` is a 422 (a coercion here would
+        store ``"None"`` or a repr into the ``USER_CORRECTION`` payload the
+        reflection engine consumes); an unknown correlation id is a 404 via
+        ``ledger.head``, like ``task_status``.
+        """
         cid = _parse_uuid(correlation_id)
-        await runtime.orchestrator.record_correction(cid, str(body.get("correction", "")))
+        if await runtime.ledger.head(cid) is None:
+            raise HTTPException(status_code=404, detail="no such task")
+        correction = body.get("correction")
+        if not isinstance(correction, str) or not correction:
+            raise HTTPException(
+                status_code=422, detail="correction must be a non-empty string"
+            )
+        await runtime.orchestrator.record_correction(cid, correction)
         return {"status": "recorded"}
 
     # -- ledger (explainability) --------------------------------------
@@ -224,6 +258,19 @@ def create_app(runtime: Runtime) -> FastAPI:
         # model (dynamic status needs a Response injection, which
         # `from __future__ import annotations` + a lazily-imported FastAPI type
         # cannot express).
+        #
+        # Known limit: `duplicate` is a pre-check, so exactly under the race
+        # (two concurrent deliveries of one external_id) both see no prior row
+        # and the loser answers duplicate=false even though record()
+        # deduplicated its delivery — the flag is wrong where it matters most.
+        # record() cannot arbitrate: its contract returns the incumbent on
+        # BOTH dedupe paths (storage/coldlake/signals.py), so a post-record
+        # re-read/id-compare cannot distinguish "I wrote it" from "someone
+        # beat me to it" either. Exposing "was incumbent" from record() is
+        # the seam, and it lives in that module — outside this workstream's
+        # files. Until it moves, the pre-check is advisory: it answers the
+        # common sequential redelivery honestly and undercounts only in the
+        # concurrent window.
         pre_existing = (
             await repo.get_by_external_id(body.channel, body.external_id)
             if body.external_id
@@ -322,6 +369,14 @@ def create_app(runtime: Runtime) -> FastAPI:
         """Run one MemoryCreator batch over unprocessed cold-lake signals."""
         if not await _admit(runtime, essential=False):
             raise HTTPException(status_code=429, detail="memory under backpressure")
+        # Server-side clamp. The query param carries no bound and the substrate
+        # does no range validation either: on SQLite `LIMIT -1` means
+        # *unbounded*, so limit=-1 (or any huge value) claims the whole
+        # unprocessed backlog in one request — against the endpoint's
+        # one-batch semantics, and a crash mid-batch would strand every row it
+        # flipped to `processing` (this claim path has no queue visibility
+        # timeout).
+        limit = max(1, min(limit, 500))
         creator = runtime.memory_creator or MemoryCreator(runtime.db)
         report = await creator.run_batch(limit=limit)
         # C02: drain the pending-embedding backlog after the signal batch

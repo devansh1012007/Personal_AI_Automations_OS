@@ -162,12 +162,21 @@ class WeightOptimizer:
 
         now = to_iso(utc_now())
         for skill, weight in weights.items():
+            # F10: ``sample_count`` is the finished-runs-in-the-window count,
+            # matching ``SkillStats.sample_count``'s "Finished runs only"
+            # semantics — SET on conflict, never accumulated. The old
+            # accumulate re-counted the same runs into an unbounded count on
+            # every re-fold of the overlapping window. The EWMA itself is
+            # convergent by design: re-folding moves the persisted weight
+            # toward the window's score, bounded by ``update_weight``'s
+            # [0.01, 1.0] clamp; a strict one-pass watermark would need
+            # persisted state this table has no column for.
             await self._db.execute(
                 "INSERT INTO improvement_skill_weights "
                 "(skill_name, reliability, sample_count, updated_at) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(skill_name) DO UPDATE SET "
                 "  reliability = excluded.reliability, "
-                "  sample_count = improvement_skill_weights.sample_count + excluded.sample_count, "
+                "  sample_count = excluded.sample_count, "
                 "  updated_at = excluded.updated_at",
                 (skill, weight, counts.get(skill, 0), now),
             )

@@ -108,11 +108,34 @@ class PermissionRule:
     - A **deny** pattern is a containment match (unanchored search) — a
       refusal is defensive, and must keep catching the pattern wherever an
       adversary chains it.
+
+    A pattern that cannot compile raises :class:`ValueError` at construction
+    (``__post_init__``), not silently-nothing at match time: for a DENY rule
+    a non-matching pattern *is* the backstop vanishing, and that failure
+    must be loud at the boundary, never silent at the decision.
     """
 
     outcome: PermissionOutcome
     tool: str
     argument_pattern: str | None = None
+
+    def __post_init__(self) -> None:
+        """Compile ``argument_pattern`` once, at the boundary.
+
+        A hand-written pattern that fails to compile would match nothing
+        and the failure would be unlogged — fail-open for exactly the DENY
+        rules whose job is to be the backstop. Raising here fails closed.
+        :meth:`matches` keeps its ``except re.error`` arm as annotated
+        defence so a permission decision can never raise even so.
+        """
+        if self.argument_pattern is None:
+            return
+        try:
+            re.compile(self.argument_pattern)
+        except re.error as exc:
+            raise ValueError(
+                f"invalid argument_pattern for tool {self.tool!r}: {exc}"
+            ) from exc
 
     def matches(self, tool_name: str, rendered_args: str) -> bool:
         if not fnmatch.fnmatch(tool_name, self.tool):
@@ -122,6 +145,10 @@ class PermissionRule:
         try:
             return re.search(self.argument_pattern, rendered_args) is not None
         except re.error:
+            # Defence in depth: __post_init__ refuses an uncompilable
+            # pattern at construction. This arm stays so a permission
+            # decision can never raise — but a rule that reaches it is a
+            # rule the constructor should already have rejected.
             return False
 
     @classmethod

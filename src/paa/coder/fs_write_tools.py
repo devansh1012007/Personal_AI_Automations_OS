@@ -159,8 +159,18 @@ def build_fs_write_tools(
     jail re-resolves defensively, so a directly constructed root still
     jails correctly. Pass ``session`` to share one journal across the
     three tools (the default) or to inject a fake planner/applier.
+
+    Every tool jails against ``session.workspace``, so a ``session``
+    bound to a different tree than the ``workspace`` argument would
+    silently make the ``workspace`` argument dead — all writes would
+    land in the session's tree. That disagreement is refused, not
+    honoured silently.
     """
     ws = workspace if isinstance(workspace, Workspace) else _as_workspace(workspace)
+    if session is not None and session.workspace != ws:
+        raise ValueError(
+            "session is bound to a different workspace than the workspace argument"
+        )
     sess = session or FsWriteSession(ws)
     tools: list[WriteFileTool | EditFileTool | ApplyPatchTool] = [
         WriteFileTool(sess),
@@ -385,7 +395,18 @@ def _jail(workspace: Workspace, raw_path: str) -> tuple[Path, str]:
         relative = resolved.relative_to(canonical_root)
     except ValueError:
         raise _ToolError("path escapes the workspace jail") from None
-    return resolved, relative.as_posix()
+    posix = relative.as_posix()
+    if posix != posix.strip():
+        # The synthesized diff header round-trips through
+        # ``UnifiedDiffValidator.parse`` (which strips the ---/+++ names)
+        # and ``safe_relative_path``, so a relative path with leading or
+        # trailing whitespace would silently land on the stripped twin
+        # file — a wrong-file write/edit. The whitespace-exact name is a
+        # legal POSIX filename (the jail deliberately keeps it), but the
+        # patch wire format cannot carry it, so the request is refused
+        # before any diff is synthesized.
+        raise _ToolError("path cannot be represented by the patch wire format")
+    return resolved, posix
 
 
 def _jail_resolved(workspace: Workspace, candidate: Path) -> Path:

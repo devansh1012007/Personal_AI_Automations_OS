@@ -178,9 +178,9 @@ class _FsReadTool:
         target = candidate if candidate.is_absolute() else self._ws.root / candidate
         try:
             resolved = assert_inside_workspace(self._ws, target)
+            reason = is_protected(self._ws, resolved)
         except WorkspaceViolation as exc:
             raise _Denied(exc.message, reason=exc.reason) from exc
-        reason = is_protected(self._ws, resolved)
         if reason is not None:
             raise _Denied(reason, reason=reason)
         return resolved
@@ -198,7 +198,10 @@ def _clamp_limit(value: Any, *, default: int, low: int, high: int) -> int:
         return default
     try:
         return max(low, min(high, int(value)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: model_adapter decodes with plain json.loads, which
+        # accepts ``Infinity``/``1e400`` — int(inf) must clamp to the
+        # default, not escape as an exception out of the tool.
         return default
 
 
@@ -407,9 +410,9 @@ def _check_glob_pattern(pattern: str, ws: Workspace) -> None:
         base = ws.root.joinpath(*base_parts)
         try:
             resolved_base = assert_inside_workspace(ws, base)
+            reason = is_protected(ws, resolved_base)
         except WorkspaceViolation as exc:
             raise _Denied(exc.message, reason=exc.reason) from exc
-        reason = is_protected(ws, resolved_base)
         if reason is not None:
             raise _Denied(reason, reason=reason)
 
@@ -473,13 +476,25 @@ class _Glob(_FsReadTool):
             except WorkspaceViolation:
                 skipped_escaped += 1
                 continue
-            if is_protected(self._ws, resolved) is not None:
+            try:
+                # is_protected raises WorkspaceViolation when the target or
+                # PAA_HOME cannot be canonicalised; a protection check that
+                # cannot run withholds the entry (skipped_protected), never
+                # surfaces it as unprotected and never counts it as escaped.
+                protected = is_protected(self._ws, resolved)
+            except WorkspaceViolation:
+                skipped_protected += 1
+                continue
+            if protected is not None:
                 skipped_protected += 1
                 continue
             if len(paths) >= limit:
                 truncated = True
                 break
             paths.append(rel)
+        # The walk order is not lexicographic across directories; the tool
+        # description promises "Results are relative paths, sorted".
+        paths.sort()
         walk_hit = walk_capped[0]
         return _emit(
             {
@@ -638,10 +653,14 @@ class _Grep(_FsReadTool):
                 continue
             try:
                 resolved = assert_inside_workspace(self._ws, entry)
+                protected = is_protected(self._ws, resolved)
             except WorkspaceViolation:
+                # Both refusals — an escape and a protection check that
+                # cannot run — withhold the file behind the single skip
+                # counter; neither is ever searched or surfaced.
                 files_skipped += 1
                 continue
-            if is_protected(self._ws, resolved) is not None:
+            if protected is not None:
                 files_skipped += 1
                 continue
             try:

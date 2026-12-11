@@ -29,9 +29,9 @@ Cheap-to-expensive ordering with short-circuit on hard failure:
 ### `engine.py` — DeterministicValidationEngine
 `validate(artifact)` runs checks in order; short-circuits on `severity >=
 CRITICAL` or `structural_failure`; ordinary failures accumulate so one report
-lists everything wrong (`validation/engine.py:214`). `ValidationReport` is binary
+lists everything wrong (`validation/engine.py:215`). `ValidationReport` is binary
 `PASS`/`FAIL`; `raise_for_verdict()` raises `ValidationError` on fail
-(`validation/engine.py:179`).
+(`validation/engine.py:180`).
 
 ### `ast_scanner.py` — AstSecurityScanner
 Deny-by-default static scan. Denied modules/attributes/builtins (`:125`–`:247`);
@@ -72,8 +72,8 @@ Manifest capture + drift detection (`hash_file`).
 | Component | Relationship | Why | Source |
 |---|---|---|---|
 | `CriticReviewer` → `Engine` | `validate(output)` | Review step output | `reasoning.py:275` |
-| `CriticValidatorAdapter` (runtime) → `Engine` | adapt call shape | Bridge critic ↔ engine | `src/paa/runtime.py:100` |
-| `Engine` → `Scanner/Validator/PytestRunner/Snapshot` | delegate checks | Compose verdict | `validation/engine.py:227` |
+| `CriticValidatorAdapter` (runtime) → `Engine` | adapt call shape | Bridge critic ↔ engine | `src/paa/runtime.py:101` |
+| `Engine` → `Scanner/Validator/PytestRunner/Snapshot` | delegate checks | Compose verdict | `validation/engine.py:228` |
 | `USA` → `SchemaValidator` | `validate_tool_output()` | Validate skill output | `usa.py` |
 | `PytestRunner` → `Sandbox` | `run(spec)` | Execute tests contained | `test_runner.py` |
 
@@ -88,7 +88,7 @@ Manifest capture + drift detection (`hash_file`).
 
 - No sandbox/workspace + tests requested → FAIL (unrun suite is not passing)
   (`validation/engine.py:402`).
-- Patch without workspace → structural failure (`validation/engine.py:353`).
+- Patch without workspace → structural failure (`validation/engine.py:361`).
 - AST unparseable source → CRITICAL finding, never skipped
   (`ast_scanner.py:360`).
 - Malformed operator rules logged and skipped (policy layer, not validation).

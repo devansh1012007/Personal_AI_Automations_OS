@@ -10,12 +10,15 @@ The second half of the module is the transactional half: a dry run computes
 the complete post-patch content of every file *before* a byte is written, and
 :meth:`PatchApplier.apply` keeps a journal of exact prior bytes so a failure
 half way through unwinds the whole patch. Both properties are asserted, and
-the second one is asserted on a file whose bytes are not text, because
-"restores the prior content" means the prior *bytes*.
+the second one is asserted on bytes that are not text (via a hand-built plan
+entry, because the planner refuses non-UTF-8 targets through the public API),
+because "restores the prior content" means the prior *bytes*.
 """
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -24,6 +27,8 @@ from paa.core.errors import ValidationError
 from paa.validation.patch import (
     PatchAction,
     PatchApplier,
+    PatchPlan,
+    PatchPlanEntry,
     UnifiedDiffValidator,
     compute_patch_sha256,
     safe_relative_path,
@@ -460,12 +465,100 @@ def test_the_patch_digest_ignores_the_transport_line_endings() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_a_mixed_line_ending_file_keeps_its_original_terminators(tmp_path: Path) -> None:
+    """Untouched lines are rebuilt byte-exactly in a mixed-CRLF/LF file (F11).
+
+    The rebuild used one global ``newline`` for the whole file, so in a mixed
+    file the lines outside the patched hunks were converted to the dominant
+    ending — the patch modified content the diff never described, invisibly
+    to the hunk accounting and visibly to ``WorkspaceSnapshot`` content
+    hashes as drift on untouched lines.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "mixed.txt").write_bytes(b"one\ntwo\r\nthree\n")
+
+    body = "@@ -1,1 +1,1 @@\n-one\n+ONE\n"
+    plan = UnifiedDiffValidator().dry_run(_diff("mixed.txt", "mixed.txt", body), workspace)
+
+    assert plan.ok
+    assert plan.entries[0].new_content == b"ONE\r\ntwo\r\nthree\n"
+
+
+def test_apply_refuses_a_target_swapped_outside_after_planning(tmp_path: Path) -> None:
+    """The plan→apply TOCTOU on ancestors is closed at apply time (F12).
+
+    ``apply`` rebuilt the target from the plan and re-verified only file
+    *content*; the realpath containment ran at dry-run time only, so an
+    ancestor swapped to a symlink pointing outside between the two would be
+    followed by ``os.replace`` and the write would land outside the
+    workspace, unseen by the prior-hash check. Containment is re-asserted
+    per entry now, through the same rollback unwind as a write failure.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    sub = workspace / "sub"
+    sub.mkdir()
+    target = sub / "second.txt"
+    target.write_bytes(b"other\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    body = "@@ -1,1 +1,2 @@\n other\n+more\n"
+    plan = UnifiedDiffValidator().dry_run(
+        _diff("sub/second.txt", "sub/second.txt", body), workspace
+    )
+    assert plan.ok
+
+    # The workspace changes underneath the plan: sub/ becomes a symlink to a
+    # directory outside, exactly the race the plan-time check cannot see.
+    target.unlink()
+    sub.rmdir()
+    sub.symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ValidationError) as excinfo:
+        PatchApplier().apply(plan)
+
+    assert "escapes the workspace after symlink resolution" in str(excinfo.value)
+    assert list(outside.iterdir()) == []
+    assert not (outside / "second.txt").exists()
+
+
+def test_the_prior_file_mode_survives_apply_and_rollback(tmp_path: Path) -> None:
+    """``_atomic_write`` carries the prior mode through the replace (F13).
+
+    ``mkstemp`` creates the temp file 0600 and ``os.replace`` swapped it in,
+    so every patched file ended up 0600 — the exec bit of an executable
+    script was lost by the patch and could not be restored by the rollback,
+    which writes through the same helper.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "script.sh"
+    target.write_bytes(b"line1\nline2\n")
+    os.chmod(target, 0o755)
+
+    plan = UnifiedDiffValidator().dry_run(_diff("script.sh", "script.sh", ADD_LINE), workspace)
+    assert plan.ok
+
+    applier = PatchApplier()
+    journal = applier.apply(plan)
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+    applier.rollback(journal)
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+
 def test_apply_then_rollback_restores_the_exact_bytes(tmp_path: Path) -> None:
     """The round trip is byte-exact, not "close enough".
 
     The journal holds the prior bytes in memory precisely so a rollback can
-    restore what was there — including a file whose content is not text and
-    a file whose line endings are not the ones the patch was written with.
+    restore what was there — including a file whose line endings are not the
+    ones the patch was written with. That the same holds for bytes that are
+    not text at all is asserted separately, by
+    ``test_rollback_restores_bytes_that_are_not_text`` (F19).
     """
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -480,6 +573,40 @@ def test_apply_then_rollback_restores_the_exact_bytes(tmp_path: Path) -> None:
     journal = applier.apply(plan)
 
     assert target.read_bytes() == b"line1\r\nline2\r\nline3\r\n"
+
+    applier.rollback(journal)
+
+    assert target.read_bytes() == original
+
+
+def test_rollback_restores_bytes_that_are_not_text(tmp_path: Path) -> None:
+    """Rollback restores prior *bytes*, even bytes that are not text (F19).
+
+    The planner refuses non-UTF-8 targets (it works in lines), so binary
+    content cannot reach ``apply`` through the public API — a hand-built
+    ``PatchPlanEntry`` is the route the audit itself suggested for taking
+    binary bytes through the journal, and ``apply`` accepts it because it
+    never re-decodes. What the journal restores must be exactly what was
+    there.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "file.bin"
+    original = b"\x00\xff\xfe\x01binary"
+    target.write_bytes(original)
+
+    entry = PatchPlanEntry(
+        relative_path="file.bin",
+        action=PatchAction.MODIFY,
+        applies_cleanly=True,
+        new_content=b"\x00\xff\xfe\x01patched",
+    )
+    plan = PatchPlan(workspace=workspace, entries=[entry], patch_sha256="0" * 64)
+
+    applier = PatchApplier()
+    journal = applier.apply(plan)
+
+    assert target.read_bytes() == b"\x00\xff\xfe\x01patched"
 
     applier.rollback(journal)
 
@@ -529,9 +656,11 @@ def test_a_created_file_contains_exactly_what_the_diff_describes(tmp_path: Path)
     """The applied bytes are the bytes the diff describes.
 
     The planner's contract is that the dry run computes "the complete
-    post-patch content" — and the content it computes for a new file has a
-    blank line the author never wrote, which is also the content whose
-    sha256 the ledger records.
+    post-patch content". Before the TASK-2 fix this dry run planned
+    ``b"created\n\n"`` — the phantom empty line from ``"".split("\n")`` —
+    which is also the content whose sha256 the ledger records; the phantom
+    is dropped now, and the file below carries exactly the line the author
+    wrote.
     """
     workspace = tmp_path / "workspace"
     workspace.mkdir()

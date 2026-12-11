@@ -89,7 +89,14 @@ class ScriptedModel:
     async def propose(
         self, window: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> ModelTurn:
-        return self._turns.pop(0) if self._turns else ModelTurn(text="done")
+        # Failing loudly when the script runs dry: a silent synthetic final
+        # turn would mask a loop defect that issues one extra propose step —
+        # the loop would end on the invented "done" and the test would still
+        # pass. Every script here ends with its exact final turn, so reaching
+        # this guard means the loop proposed a step the script never wrote.
+        if not self._turns:
+            raise AssertionError("scripted model exhausted — the loop proposed an extra step")
+        return self._turns.pop(0)
 
 
 def _journal(ledger: LedgerStore) -> tuple[LedgerToolJournal, uuid.UUID]:
@@ -310,8 +317,16 @@ class TestLoopWiring:
             ]
         )
         loop, cid = _loop(ledger, [tool], model=model)
-        await loop.run("read a.py")
+        result = await loop.run("read a.py")
         assert tool.calls == [{"path": "a.py"}]
+        # The returned LoopResult is part of the contract: an extra silent
+        # propose step (or a miscounted call) must not be able to pass this
+        # test with everything else unchanged.
+        assert result.final_text == "done"
+        assert result.steps == 2
+        assert result.tool_calls == 1
+        assert result.denied_calls == 0
+        assert result.failed_calls == 0
         assert await _types(ledger, cid) == [
             EventType.TOOL_CALL_PROPOSED,
             EventType.TOOL_CALL_COMPLETED,
@@ -337,6 +352,7 @@ class TestLoopWiring:
         )
         result = await loop.run("clean up")
         assert result.denied_calls == 1
+        assert result.failed_calls == 0  # a refusal, not a crash
         assert tool.calls == []  # the tool never ran
         assert await _types(ledger, cid) == [
             EventType.TOOL_CALL_PROPOSED,
@@ -366,6 +382,7 @@ class TestLoopWiring:
         )
         result = await loop.run("list")
         assert result.denied_calls == 1
+        assert result.failed_calls == 0  # a refusal, not a crash
         assert tool.calls == []
         assert await _types(ledger, cid) == [
             EventType.TOOL_CALL_PROPOSED,
@@ -382,6 +399,12 @@ class TestLoopWiring:
         )
         loop, cid = _loop(ledger, [tool], model=model)
         result = await loop.run("go")
+        # Both counters are pinned deliberately: ``failed_calls == 1`` says
+        # the tool *crashed* (the refusal paths above pin the other half,
+        # ``failed_calls == 0``); ``denied_calls == 1`` pins the loop's
+        # unchanged aggregate meaning — every call that did not execute,
+        # crashed or refused alike.
+        assert result.failed_calls == 1
         assert result.denied_calls == 1
         assert await _types(ledger, cid) == [
             EventType.TOOL_CALL_PROPOSED,

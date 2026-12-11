@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from paa.core.errors import PaaError
 from paa.core.types import EventType, new_correlation_id
 from paa.improve.gate import Approver, HumanDecision
 from paa.improve.pipeline import ImproveFacade, ImproveReflectionLoop
@@ -44,7 +45,16 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def make_repo(tmp_path: Path, name: str = "repo") -> Path:
-    """A real git repository with local identity and a seed playbook."""
+    """A real git repository with local identity and a seed playbook.
+
+    The git-availability skip lives here, not only in the ``git_repo``
+    fixture: direct callers (``test_cycle``'s clean-repo helper, the
+    conformance runner) import and call this helper without the fixture,
+    and on a host without git they must SKIP like every fixture-driven
+    git test — not ERROR with a ``FileNotFoundError`` from ``subprocess``.
+    """
+    if shutil.which("git") is None:
+        pytest.skip("git is not available on this host")
     repo = tmp_path / name
     repo.mkdir(parents=True, exist_ok=True)
     (repo / "playbooks.md").write_text("# ops playbooks\n", encoding="utf-8")
@@ -143,13 +153,18 @@ async def run_cycle(
     runner, and the CLI's ``run_improve_pipeline``): journal the lifecycle
     rows around the pipeline exactly the way the registry's front door
     does, so a cycle driven from a test and a cycle driven from the CLI
-    leave the same ledger shape. ``run_id`` re-drives an existing lineage
-    (the replay tests): the lifecycle rows are idempotent per lineage, so
-    the re-drive adds no duplicates to the fold.
+    leave the same ledger shape — ``run_kind="improve"`` on the STARTED
+    row, and a ``PIPELINE_RUN_FAILED`` row when the cycle crashes, before
+    the exception re-propagates (mirroring ``paa/cli/improve.py``).
+    ``run_id`` re-drives an existing lineage (the replay tests): the
+    lifecycle rows are idempotent per lineage, so the re-drive adds no
+    duplicates to the fold.
     """
     run_id = run_id or new_correlation_id()
     journal = CallJournal(ledger, run_id)
-    await journal.run_started(ImproveReflectionLoop.name, ImproveReflectionLoop.version)
+    await journal.run_started(
+        ImproveReflectionLoop.name, ImproveReflectionLoop.version, run_kind="improve"
+    )
     facade = ImproveFacade(
         ledger=ledger,
         repo_root=repo,
@@ -167,7 +182,17 @@ async def run_cycle(
         goal="self-improve",
         params=dict(params or {}),
     )
-    result = await ImproveReflectionLoop().run(task, facade)
+    try:
+        result = await ImproveReflectionLoop().run(task, facade)
+    except Exception as exc:
+        # The CLI driver's rule: a crashed cycle still leaves a terminal
+        # row, and a foreign exception's text can carry the repository's
+        # paths or a gate command's secrets — name the type, never the
+        # text (a PaaError's message is the one exception: it is the
+        # module's own bounded refusal).
+        reason = exc.message if isinstance(exc, PaaError) else type(exc).__name__
+        await journal.run_failed(reason)
+        raise
     await journal.run_completed(result.status.value, metrics=dict(result.metrics))
     return run_id, result
 

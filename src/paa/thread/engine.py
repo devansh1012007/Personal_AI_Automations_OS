@@ -158,6 +158,12 @@ def _owner_alive(pid: int) -> bool:
         return True
 
 
+#: Wall-clock bound on each git spawn in :func:`create_worktree` — the
+#: observer's ``git_query`` bound, so the control plane refuses a thread
+#: whose git hangs instead of stalling forever.
+_GIT_TIMEOUT_S: float = 60.0
+
+
 async def create_worktree(target: Path, *, branch: str, path: Path) -> Path:
     """Add a git worktree at ``path`` (branch ``branch``) to ``target``.
 
@@ -165,40 +171,73 @@ async def create_worktree(target: Path, *, branch: str, path: Path) -> Path:
     the control plane arranging the workspace, not a harness touching it —
     the same split ``paa record`` makes when it snapshots git before the
     child spawns. ``git`` is exec'd with a fixed argv (never a shell), and
-    both failure modes are refused with their own stderr: a target that is
-    not a repository (``--worktree`` has nothing to add to) and a
+    the failure modes are refused with their own stderr: a target that is
+    not a repository (``--worktree`` has nothing to add to), a
     ``worktree add`` that failed for git's own reasons (branch exists,
-    path occupied, …). No partial-state cleanup is attempted — a failed
-    ``worktree add`` leaves nothing this function promised.
+    path occupied, …), a host with no git binary on ``PATH`` (the spawn's
+    ``OSError``), and a git that answers nothing within the wall-clock
+    bound (killed, reaped, refused). No partial-state cleanup is
+    attempted — a failed ``worktree add`` leaves nothing this function
+    promised.
     """
-    probe = await asyncio.create_subprocess_exec(
-        "git",
-        "-C",
-        str(target),
-        "rev-parse",
-        "--is-inside-work-tree",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    out, _ = await probe.communicate()
+    try:
+        probe = await asyncio.create_subprocess_exec(
+            "git",
+            "-C",
+            str(target),
+            "rev-parse",
+            "--is-inside-work-tree",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError as exc:
+        raise ThreadError(
+            "git is unavailable — --worktree needs the git binary on PATH",
+            target=str(target),
+        ) from exc
+    try:
+        out, _ = await asyncio.wait_for(probe.communicate(), timeout=_GIT_TIMEOUT_S)
+    except TimeoutError:
+        probe.kill()
+        await probe.communicate()  # reap the killed child, never a zombie
+        raise ThreadError(
+            f"git did not answer within {_GIT_TIMEOUT_S:.0f}s and was killed — "
+            "--worktree refuses to hang on a stuck git",
+            target=str(target),
+        ) from None
     if probe.returncode != 0 or out.strip() != b"true":
         raise ThreadError(
             f"{target} is not a git repository — --worktree needs one to add to",
             target=str(target),
         )
-    proc = await asyncio.create_subprocess_exec(
-        "git",
-        "-C",
-        str(target),
-        "worktree",
-        "add",
-        "-b",
-        branch,
-        str(path),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    _, err = await proc.communicate()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git",
+            "-C",
+            str(target),
+            "worktree",
+            "add",
+            "-b",
+            branch,
+            str(path),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError as exc:
+        raise ThreadError(
+            "git is unavailable — --worktree needs the git binary on PATH",
+            target=str(target),
+        ) from exc
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=_GIT_TIMEOUT_S)
+    except TimeoutError:
+        proc.kill()
+        await proc.communicate()  # reap the killed child, never a zombie
+        raise ThreadError(
+            f"git did not finish within {_GIT_TIMEOUT_S:.0f}s and was killed — "
+            "--worktree refuses to hang on a stuck git",
+            target=str(target),
+        ) from None
     if proc.returncode != 0:
         raise ThreadError(
             "git worktree add failed",
@@ -261,7 +300,7 @@ class ThreadEngine:
         default_harness: str | None = None,
         worktree: bool = False,
     ) -> ThreadRecord:
-        """Create a thread: mandate, ledger rows, then the file.
+        """Create a thread: mandate, ledger rows, the worktree, the file.
 
         The operator at the CLI is the explicit requester (the ``paa
         agent`` rule, applied to the control plane): the *server* stamps
@@ -270,7 +309,12 @@ class ThreadEngine:
         workspace at a fresh ``git worktree`` of the given repository,
         created under ``<home>/threads/worktrees/<id>`` on its own branch
         — the repo itself stays clean, and the thread's tree is disposable
-        without touching the operator's checkout.
+        without touching the operator's checkout. The worktree path is
+        named before it exists so the mandate and both ledger rows point
+        at the workspace the thread is about to get; the checkout runs
+        after those rows and the file is written last, so a git failure
+        leaves an attributable lineage instead of an unattributable
+        stray branch and worktree.
         """
         if not title.strip():
             raise ThreadError("a thread needs a non-empty title")
@@ -284,11 +328,14 @@ class ThreadEngine:
             )
 
         thread_id = uuid.uuid4()
+        repo = target
+        wt_path = self._home / "threads" / "worktrees" / str(thread_id)
+        branch = f"paa-thread/{thread_id}"
         if worktree:
-            wt_path = self._home / "threads" / "worktrees" / str(thread_id)
-            target = await create_worktree(
-                target, branch=f"paa-thread/{thread_id}", path=wt_path
-            )
+            # The worktree path is named before it exists: the mandate,
+            # the ledger rows and the record below all point at the
+            # workspace the thread is about to get.
+            target = wt_path
 
         from paa.ledger.mandate import explicit_mandate
 
@@ -309,11 +356,11 @@ class ThreadEngine:
             default_harness=default_harness,
         )
 
-        # Ledger before effect: the grant, then the birth, then the file.
-        # The mandate event is separate from THREAD_CREATED on purpose —
-        # `paa ledger <id>` renders it through the mandate summary, and
-        # `paa doctor`'s basis counts read it, exactly as they do for a
-        # coder session's grant.
+        # Ledger before effect: the grant, then the birth, then the
+        # worktree, then the file. The mandate event is separate from
+        # THREAD_CREATED on purpose — `paa ledger <id>` renders it through
+        # the mandate summary, and `paa doctor`'s basis counts read it,
+        # exactly as they do for a coder session's grant.
         await self._ledger.append(
             LedgerEvent.create(
                 thread_id, EventType.MANDATE_GRANTED, payload=record.mandate
@@ -324,6 +371,13 @@ class ThreadEngine:
             workspace=record.workspace,
             status=ThreadStatus.ACTIVE.value,
         )
+        # The checkout is the last *effect* before the file: a git failure
+        # here leaves both attributable rows on the chain — a lineage that
+        # says a thread was granted and born — instead of a stray branch
+        # and worktree nothing vouches for. The file is the projection of
+        # that lineage, so it is written last.
+        if worktree:
+            await create_worktree(repo, branch=branch, path=wt_path)
         save_thread(self._home, record)
         return record
 

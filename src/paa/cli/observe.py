@@ -45,9 +45,16 @@ _RESERVED_CHILD_ENV = frozenset(
         "TMPDIR",
         "TEMP",
         "TMP",
+        # Loader injection and redirect vectors, Linux and macOS: LD_AUDIT
+        # is the dynamic loader's audit-library hook; the DYLD_LIBRARY_PATH
+        # / DYLD_FRAMEWORK_PATH pair is the macOS library-path form beside
+        # DYLD_INSERT_LIBRARIES.
         "LD_PRELOAD",
+        "LD_AUDIT",
         "LD_LIBRARY_PATH",
         "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FRAMEWORK_PATH",
         "PYTHONPATH",
         "PYTHONHOME",
         "PYTHONSTARTUP",

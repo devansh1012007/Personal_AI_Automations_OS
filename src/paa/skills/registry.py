@@ -353,27 +353,40 @@ class SkillRegistry:
         caller because the value feeds a CHECK-constrained column and a weight
         outside ``[0, 1]`` would abort the write.
 
-        :returns: the new weight. Returns the *current* weight unchanged if the
-            skill is absent, so a race with :meth:`deactivate` or a deleted skill
-            does not raise on the learning path.
-        """
-        async with self._db.transaction() as conn:
-            async with conn.execute(
-                "SELECT reliability_weight FROM hot_serving_skill_registry WHERE skill_name = ?",
-                (name,),
-            ) as cur:
-                row = await cur.fetchone()
-            if row is None:
-                log.warning("skills.registry.reliability_skill_absent", skill=name)
-                return 0.0
+        The addition and the clamp are one atomic SQL statement (the portable
+        ``CASE`` form — SQLite's 2-argument ``MIN``/``MAX`` are scalar while a
+        server dialect's are aggregates, and the dialect seam exposes no scalar
+        clamp), with the new weight read back through ``RETURNING`` — the same
+        pattern the ledger's append uses. Two concurrent READ COMMITTED writers
+        can no longer read the same base weight and silently discard the first
+        delta (last-writer-wins on a read-modify-write).
 
-            current = float(row["reliability_weight"])
-            updated = min(1.0, max(0.0, current + delta))
-            await conn.execute(
-                "UPDATE hot_serving_skill_registry SET reliability_weight = ?, updated_at = ? "
-                "WHERE skill_name = ?",
-                (updated, to_iso(utc_now()), name),
-            )
+        :returns: the new weight. An absent skill — a race with
+            :meth:`deactivate`, or a deleted skill — logs
+            ``skills.registry.reliability_skill_absent`` and returns ``0.0``
+            without writing anything; the warning, not the value, is the signal
+            an observer should act on.
+        """
+        async with (
+            self._db.transaction() as conn,
+            conn.execute(
+                "UPDATE hot_serving_skill_registry "
+                "SET reliability_weight = CASE "
+                "WHEN reliability_weight + ? > 1.0 THEN 1.0 "
+                "WHEN reliability_weight + ? < 0.0 THEN 0.0 "
+                "ELSE reliability_weight + ? END, "
+                "updated_at = ? "
+                "WHERE skill_name = ? "
+                "RETURNING reliability_weight",
+                (delta, delta, delta, to_iso(utc_now()), name),
+            ) as cur,
+        ):
+            row = await cur.fetchone()
+        if row is None:
+            log.warning("skills.registry.reliability_skill_absent", skill=name)
+            return 0.0
+
+        updated = float(row["reliability_weight"])
         log.debug(
             "skills.registry.reliability_updated",
             skill=name,

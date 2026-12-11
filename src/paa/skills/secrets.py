@@ -143,9 +143,21 @@ class SecretValue:
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, SecretValue):
-            return hmac.compare_digest(self._value, other._value)
+            # Name + value: objects that compare equal must hash equal, and the
+            # hash below is name-only — so equality has to include the name too
+            # (same value under different names is unequal and hash-distinct).
+            # The value comparison itself is over UTF-8 bytes:
+            # ``compare_digest`` refuses non-ASCII ``str``, so a credential
+            # with an umlaut or a typographic dash would turn every equality
+            # check into a ``TypeError`` instead of a constant-time verdict.
+            same_name = self._name == other._name
+            same_value = hmac.compare_digest(
+                self._value.encode("utf-8"), other._value.encode("utf-8")
+            )
+            return same_name and same_value
         if isinstance(other, str):
-            return hmac.compare_digest(self._value, other)
+            # A guess, not a sibling handle: value-only per the class contract.
+            return hmac.compare_digest(self._value.encode("utf-8"), other.encode("utf-8"))
         return NotImplemented
 
     def __hash__(self) -> int:
@@ -387,9 +399,19 @@ class SecretBroker:
         self._passphrase = material.encode("utf-8") if isinstance(material, str) else material
 
         self._store = self._load_or_init()
-        self._cipher = _build_cipher(
-            self._passphrase, base64.b64decode(self._store.salt), self._store.magic
-        )
+        try:
+            salt = base64.b64decode(self._store.salt)
+        except ValueError as exc:
+            # ``binascii.Error`` is a ``ValueError``: a non-base64 salt in a
+            # corrupt store answers the designed PaaError instead of escaping
+            # as a raw decode error from a constructor that should refuse
+            # loudly and precisely.
+            raise PaaError(
+                "secret store is unreadable or corrupt",
+                path=str(self._path),
+                detail="invalid_salt",
+            ) from exc
+        self._cipher = _build_cipher(self._passphrase, salt, self._store.magic)
 
     # -- properties --------------------------------------------------------
 
@@ -431,7 +453,20 @@ class SecretBroker:
 
         generated = _stdlib_secrets.token_urlsafe(32)
         key_file.parent.mkdir(parents=True, exist_ok=True)
-        key_file.write_text(generated, encoding="ascii")
+        # Created 0600 from the first instant: the window between ``write_text``
+        # (the process umask, typically 0644) and the ``chmod`` inside
+        # ``_restrict_permissions`` used to expose the credential-encryption
+        # key to any concurrent reader on a multi-user host.
+        try:
+            fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            # A concurrent writer won the race for this store; its key is the
+            # store's key — use it, exactly as the pre-existing file path above.
+            return key_file.read_text(encoding="ascii").strip()
+        with os.fdopen(fd, "w", encoding="ascii") as handle:
+            handle.write(generated)
+        # The platform backstop stays: 0600 is best-effort where the OS does
+        # not honour the mode argument to ``os.open``.
         _restrict_permissions(key_file)
         log.warning(
             "skills.secrets.generated_local_key",
@@ -448,12 +483,20 @@ class SecretBroker:
         if self._path.exists():
             try:
                 raw = json.loads(self._path.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    # Valid JSON that is not an object (a list, a bare string,
+                    # a number) is corrupt too: subscripting it below would
+                    # escape as a raw TypeError outside this guard.
+                    raise TypeError("secret store is not a JSON object")
                 return _Store(
                     magic=str(raw["magic"]),
                     salt=str(raw["salt"]),
                     entries=dict(raw.get("entries", {})),
                 )
-            except (json.JSONDecodeError, KeyError, OSError) as exc:
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                # TypeError covers the non-subscriptable shapes and ``dict()``'s
+                # refusal of a non-mapping ``entries``; ValueError covers
+                # ``json.JSONDecodeError`` and a bad ``entries`` string.
                 raise PaaError(
                     "secret store is unreadable or corrupt",
                     path=str(self._path),
@@ -611,6 +654,17 @@ class SecretBroker:
             return {"ok": False, "error": "permission denied", "secret_name": name}
         except SecretNotFoundError:
             return {"ok": False, "error": "not found", "secret_name": name}
+        except PaaError:
+            # The third failure mode ``get_secret`` raises — the deliberate
+            # "stored secret could not be unsealed" for a corrupt entry or a
+            # cipher mismatch. This is the boundary method: a dict must come
+            # back for every failure the operation can have, or a host loop
+            # wiring this to a control channel crashes on the one escape.
+            return {
+                "ok": False,
+                "error": "stored secret could not be unsealed",
+                "secret_name": name,
+            }
         return {"ok": True, "secret_name": name, "note": "value withheld from sandbox by design"}
 
     # -- audit -------------------------------------------------------------

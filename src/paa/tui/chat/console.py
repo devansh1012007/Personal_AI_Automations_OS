@@ -97,6 +97,21 @@ FORKS_DIR_NAME = "overlays"
 PERSONAL_SOURCE_WORD = "personal"
 
 
+def _version_rank(path: Path) -> tuple[int, ...]:
+    """A staged version directory's rank: its dotted name as integers.
+
+    Lexicographic order ranks ``1.10.0`` below ``1.9.0`` (per-character
+    comparison), so the staged-version pick in :meth:`fork_skill` ranks
+    numerically instead — the same "newest wins" reading the staged
+    activation applies. A name that is not dotted integers ranks below
+    every numeric one rather than crashing the fork.
+    """
+    try:
+        return tuple(int(part) for part in path.name.split("."))
+    except ValueError:
+        return (-1,)
+
+
 # ---------------------------------------------------------------------------
 # The conformance runner map (name → runner, normalized to one signature)
 # ---------------------------------------------------------------------------
@@ -488,27 +503,43 @@ class ConsoleService:
         from paa.chat.extensions import INSTALLED_DIR_NAME, PERSONAL_DIR_NAME
 
         name_root = home / "skills" / INSTALLED_DIR_NAME / skill_name
-        versions = (
-            [child for child in name_root.iterdir() if child.is_dir()]
-            if name_root.is_dir()
-            else []
-        )
+        try:
+            versions = (
+                [child for child in name_root.iterdir() if child.is_dir()]
+                if name_root.is_dir()
+                else []
+            )
+        except OSError as exc:
+            # A read-only PAA_HOME or a vanished install dir is a refusal
+            # this module can produce — name it, render it in place, never
+            # crash the console with a bare OSError (the screen catches
+            # exactly PaaError).
+            raise PaaError(
+                f"fork failed — could not read the staged bytes for "
+                f"{skill_name!r} under {name_root}: {exc}"
+            ) from exc
         if not versions:
             raise PaaError(
                 f"no staged bytes for {skill_name!r} — fork copies what the "
                 "five gates installed; install it first"
             )
         # Newest wins, the same reading ChatExtensionSurface's staged
-        # activation applies to the same layout.
-        staged = max(versions, key=lambda path: path.name)
+        # activation applies to the same layout — ranked numerically
+        # (_version_rank: lexicographic order would pick 1.9.0 over 1.10.0).
+        staged = max(versions, key=_version_rank)
         target = home / "skills" / PERSONAL_DIR_NAME / skill_name
         if target.exists():
             raise PaaError(
                 f"the personal skills dir already holds {skill_name!r} at "
                 f"{target} — edit that copy, or fork under a new name"
             )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(staged, target)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(staged, target)
+        except OSError as exc:
+            raise PaaError(
+                f"fork failed — could not copy {staged} to {target}: {exc}"
+            ) from exc
         return target
 
     def fork_pipeline(self, name: str, fork_name: str) -> Path:
@@ -548,8 +579,13 @@ class ConsoleService:
                 f"a fork named {cleaned!r} of {name!r} already exists at "
                 f"{target} — edit it, or pick another name"
             )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(render_fork_overlay(row), encoding="utf-8")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(render_fork_overlay(row), encoding="utf-8")
+        except OSError as exc:
+            raise PaaError(
+                f"fork failed — could not write the fork overlay to {target}: {exc}"
+            ) from exc
         return target
 
     # -- conformance ----------------------------------------------------------
@@ -559,11 +595,17 @@ class ConsoleService:
     ) -> ConformanceReport:
         """Run the six-check standard for one pipeline, on a throwaway ledger.
 
-        The runners journal their scripted check runs; those rows are
-        diagnostics, so they land on a scratch database under a scratch
-        directory (``scratch_dir`` when a caller hands one over, the OS
-        temp dir otherwise), closed before the report returns. The
-        operator's ledger is left exactly as it was — pinned by test.
+        The name resolves through :data:`_CONFORMANCE_RUNNERS` — the alias
+        :func:`_load_conformance_runners` populates lazily from the
+        canonical map, so this module's one claim about it ("populated on
+        first touch") is the truth. A registered pipeline without a runner
+        earns :func:`paa.pipelines.conformance.no_runner_report` — RED,
+        never missing. The runners journal their scripted check runs;
+        those rows are diagnostics, so they land on a scratch database
+        under a scratch directory (``scratch_dir`` when a caller hands one
+        over, the OS temp dir otherwise), closed before the report
+        returns. The operator's ledger is left exactly as it was — pinned
+        by test.
         """
         registry = self.pipeline_registry()
         if registry.get(pipeline_name) is None:
@@ -571,12 +613,15 @@ class ConsoleService:
             raise PaaError(
                 f"no registered pipeline named {pipeline_name!r}; registered: {known}"
             )
-        from paa.pipelines.conformance import run_named_conformance
+        _load_conformance_runners()
+        runner = _CONFORMANCE_RUNNERS.get(pipeline_name)
 
         async def _runner(ledger: LedgerStore, scratch: Path) -> ConformanceReport:
-            return await run_named_conformance(
-                pipeline_name, ledger=ledger, scratch=scratch
-            )
+            if runner is None:
+                from paa.pipelines.conformance import no_runner_report
+
+                return no_runner_report(pipeline_name)
+            return await runner(ledger, scratch)
 
         if scratch_dir is not None:
             return await self._run_named_conformance(_runner, scratch_dir)

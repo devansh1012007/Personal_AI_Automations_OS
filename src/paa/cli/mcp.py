@@ -24,10 +24,12 @@ line and every library print must stay off stdout or it corrupts the wire.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import sys
 
 import typer
+from pydantic import ValidationError
 
 from paa.config import MCPSettings, get_settings
 
@@ -145,4 +147,13 @@ def serve(
     ),
 ) -> None:
     """Serve PAA memory + chat over stdio as an MCP server (JSON-RPC 2.0, NDJSON)."""
-    asyncio.run(_serve(token_env, get_settings().mcp))
+    try:
+        mcp_settings = get_settings().mcp
+    except ValidationError as exc:
+        # stdout is the wire even before the handshake, so the one-line
+        # reason goes to stderr (this module's refusal channel) and the
+        # process exits 1 — the most operator-fixable failure must not be a
+        # traceback naming nothing.
+        raise SystemExit(f"paa mcp serve: invalid configuration: {exc}") from exc
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(_serve(token_env, mcp_settings))

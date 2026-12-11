@@ -49,11 +49,27 @@ EXIT_NO_TESTS_COLLECTED = 5
 _COUNT = re.compile(
     r"(\d+)\s+(passed|failed|error|errors|skipped|xfailed|xpassed|deselected|warnings?)"
 )
-_SUMMARY_LINE = re.compile(r"^=+\s.*\s(in|\bno tests ran\b).*=+$", re.MULTILINE)
+# The final summary line, padded (`==== 1 failed, 2 passed in 0.85s ====`,
+# the default terminal form) or bare (`1 failed, 2 passed in 0.85s`, the `-q`
+# form this runner itself passes). Three properties pin it (F14): the counts
+# anchor to a digit (the `short test summary info` header carries none), the
+# `in` alternative is word-bounded (unanchored it matched the "in**fo**" of
+# "info", so failing runs reported the header as their summary line), and the
+# no-tests form matches both paddings.
+_SUMMARY_LINE = re.compile(
+    r"^=+\s.*\s(?:in\b|\bno tests ran\b)\s.*=+$"
+    r"|^\d+ .*\bin\b\s.*$"
+    r"|^no tests ran\b\s.*$",
+    re.MULTILINE,
+)
 _COLLECTED = re.compile(r"collected\s+(\d+)\s+item")
 _NO_TESTS = re.compile(r"no tests ran|collected 0 items", re.IGNORECASE)
+# Missing-pytest detection is about *pytest itself*: the quoted traceback form
+# requires the closing quote, so an absent third-party plugin
+# (`No module named 'pytest_mock'`) is not misdiagnosed as an absent runner
+# (F15); the bare form requires a word boundary for the same reason.
 _MISSING_PYTEST = re.compile(
-    r"No module named pytest|ModuleNotFoundError: No module named ['\"]pytest",
+    r"No module named pytest\b|ModuleNotFoundError: No module named ['\"]pytest['\"]",
     re.IGNORECASE,
 )
 

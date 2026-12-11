@@ -149,9 +149,16 @@ async def run_improve_pipeline(
 
 def _terminal_identity() -> str:
     """Who is sitting at the terminal, for the decision artifact."""
-    import os
+    import getpass
 
-    return os.environ.get("USER") or "terminal-operator"
+    try:
+        # getpass resolves LOGNAME/USER/LNAME/USERNAME and then the pwd
+        # database, so the decision artifact names the real approver on
+        # every supported platform (USER alone does not exist on Windows;
+        # USERNAME does).
+        return getpass.getuser()
+    except OSError:
+        return "terminal-operator"
 
 
 def _split_gates(gates: Sequence[str]) -> list[list[str]]:

@@ -67,6 +67,7 @@ from __future__ import annotations
 import abc
 import enum
 import json
+import math
 import re
 from collections.abc import AsyncIterator
 from typing import Any, Final, Literal
@@ -928,7 +929,12 @@ def _minimal_instance_for_schema(schema: dict[str, Any], *, name: str | None = N
             items.append(_minimal_instance_for_schema(sub if isinstance(sub, dict) else {}))
         return items
     if declared == "integer":
-        return int(schema.get("minimum") or 0)
+        # Ceil, not truncate: a fractional ``minimum`` (``1.5``) must yield the
+        # smallest integer that actually satisfies the bound (``2``) — an
+        # ``int()`` truncation would emit an instance below the minimum and
+        # fail the very validation this builder feeds. Ceil is the identity on
+        # integer minimums, so the pinned integral cases are unchanged.
+        return math.ceil(schema.get("minimum") or 0)
     if declared == "number":
         return float(schema.get("minimum") or 0.0)
     if declared == "boolean":

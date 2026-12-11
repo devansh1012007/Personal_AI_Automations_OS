@@ -91,6 +91,16 @@ class Session:
         transcript_dir: Path | str | None = None,
     ) -> None:
         self.session_id = session_id or uuid.uuid4().hex
+        # The id composes a transcript path (``{id}.jsonl``) under the
+        # transcript dir, so it must be a single separator-free path
+        # component: a caller-supplied ``../../x`` (the CLI passes
+        # ``--resume`` verbatim) would otherwise compose a path — and via
+        # ``mkdir(parents=True)`` create directories — outside the dir.
+        # Generated ids are ``uuid4().hex`` and always pass.
+        if self.session_id in (".", "..") or Path(self.session_id).name != self.session_id:
+            raise ValueError(
+                f"session id must be a single path component: {self.session_id!r}"
+            )
         self._turns: list[Turn] = []
         self._dir = Path(transcript_dir) if transcript_dir else None
         self._path: Path | None = None
@@ -229,14 +239,18 @@ class Session:
         interrupted mid-JSON) or a line that is valid JSON but not a
         full turn, and a line that does not parse is skipped rather than
         raised — resuming after exactly the mid-write crash this exists
-        to survive must not die on the residue. Every other line replays
+        to survive must not die on the residue. The file itself is read
+        with ``errors="replace"`` for the same reason: a crash that
+        splits a multi-byte UTF-8 sequence must decode as replacement
+        characters (and then be skipped by the line rule), never raise
+        ``UnicodeDecodeError`` out of ``--resume``. Every other line replays
         in append order, and a summary's recorded tail (see
         :meth:`compact`) is restored behind it so the resumed window is
         the window the session had.
         """
         session = cls(session_id, transcript_dir=transcript_dir)
         if session._path and session._path.exists():
-            with session._path.open(encoding="utf-8") as fh:
+            with session._path.open(encoding="utf-8", errors="replace") as fh:
                 for line in fh:
                     line = line.strip()
                     if not line:

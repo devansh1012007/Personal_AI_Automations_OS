@@ -51,7 +51,11 @@ from typing import Any
 import structlog
 
 from paa.core.errors import PaaError
-from paa.pipelines.base import PipelineResult, PipelineStatus
+from paa.pipelines.base import (
+    FACADE_RUNTIME_VERSION,
+    PipelineResult,
+    PipelineStatus,
+)
 from paa.pipelines.journal import CallJournal
 from paa.pipelines.replay import ReplayAction, ReplayedCallFailedError, ReplayView
 from paa.pipelines.slots import PipelineDeclaration
@@ -177,14 +181,34 @@ class SandboxedPipelineRunner:
         *,
         replay: ReplayView | None = None,
     ) -> PipelineResult:
-        """One run: replay check, PROPOSED, sandboxed execution, outcome.
+        """One run: the runtime gate, replay check, PROPOSED, execution.
 
         The ledger-before-effect order is the house invariant: the
         PROPOSED row lands before the child is ever launched, so a crash
         between them leaves exactly the unknown outcome the D-6 rule
-        refuses to auto-repeat.
+        refuses to auto-repeat. Before even the replay check, the
+        declaration's ``requires_runtime`` range is checked against the
+        facade version this runtime would serve the run with — the same
+        run-time gate the RPC transport applies before it launches, so
+        the declaration field is live on this adapter too.
         """
         call_params: dict[str, Any] = {"goal": goal, "params": dict(params or {})}
+        # The run-time compatibility gate, the same one RpcPipelineHost.run
+        # applies before it launches: the declared requires_runtime range
+        # must include the facade version this runtime serves the run with.
+        # Function-local import, deliberate — rpc_host imports this
+        # module's result-fold helpers, so a module-level import cycles.
+        from paa.pipelines.rpc_host import _range_satisfied
+
+        declared = self._declaration.requires_runtime
+        if not _range_satisfied(declared, FACADE_RUNTIME_VERSION):
+            raise SandboxedPipelineError(
+                "the declaration's requires_runtime range excludes this "
+                f"facade version ({FACADE_RUNTIME_VERSION}); the adapter "
+                "refuses a pipeline it cannot speak for",
+                declared_range=declared,
+                facade_version=FACADE_RUNTIME_VERSION,
+            )
         if replay is not None:
             decision = replay.check(1, ENTRYPOINT_METHOD, call_params)
             if decision.action is ReplayAction.SERVE:

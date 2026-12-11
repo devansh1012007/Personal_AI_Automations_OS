@@ -18,8 +18,9 @@ exactly three facts and no behaviour of its own:
 * a **command factory** — the argv to run, given the task and the
   workspace, plus the extra child env the harness needs.
 
-The registry (:func:`register` / :func:`get` / :func:`known`) is the
-seam the spec's "no vendor will do this neutrally" line is about: the
+The registry (:func:`register_adapter` / :func:`get_adapter` /
+:func:`known_adapters`) is the seam the spec's "no vendor will do
+this neutrally" line is about: the
 two adapters shipped here are **scripted fakes** (deterministic, offline,
 no model key — see ``evals/harnesses/``), and a real harness
 (claude-code, codex, …) plugs in by registering an adapter that names
@@ -130,8 +131,9 @@ def _harness_script(name: str) -> Path:
 
     The scripts are repository data under ``evals/harnesses/`` — the
     same tree the task set lives in — so ``task_set_root()`` locates
-    them too. An adapter whose script has gone missing refuses at
-    selection time, not mid-run.
+    them too. An adapter whose script has gone missing refuses lazily,
+    inside the runner's command factory, so a missing script is a
+    scored refusal — not a matrix crash.
     """
     from paa.evals.tasks import task_set_root
 

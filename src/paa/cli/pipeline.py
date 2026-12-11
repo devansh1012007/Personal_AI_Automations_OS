@@ -380,6 +380,15 @@ def run(
         _validate_sets(_parse_sets(set_param or []), declaration)
     )
     if overlay is not None:
+        collisions = sorted(set(params) & set(overlay.params))
+        if collisions:
+            console.print(
+                "[red]--set and overlay both set "
+                + ", ".join(collisions)
+                + " — the overlay cannot silently replace an explicit --set; "
+                "drop one of the two values[/red]"
+            )
+            raise typer.Exit(1)
         params.update(overlay.params)
         # Announce only after every refusal — overlay sections and --set
         # ranges alike — has passed. An aborted run must not claim an
@@ -401,8 +410,15 @@ def run(
         _run(_run_improve_pipeline(goal, params, gate))
     elif row.name == "builtin.mcp-host":
         _run(_run_mcp_host_pipeline(goal))
-    else:  # unreachable while the builtins are the seven above
-        console.print(f"[red]no run path for {row.name!r}[/red]")
+    else:
+        # Reachable: select() also returns installed rows (trust "installed",
+        # registered runnable by the registry) which pass the runnable check
+        # above and land here — the builtins are not the only names this door
+        # can be asked to run.
+        console.print(
+            f"[red]no run path for {row.name!r} — installed pipelines run "
+            "through the sandboxed adapter / RPC transport, not this door (P3)[/red]"
+        )
         raise typer.Exit(1)
 
 
@@ -557,6 +573,7 @@ async def _run_coder_pipeline(
     """
     from paa.cli.coder import always_yes, prompt_yes
     from paa.coder.agent import MUTATING_RUNTIME_TOOLS, CoderAgent
+    from paa.coder.journal import LedgerToolJournal
     from paa.coder.permissions import (
         DEFAULT_MUTATING_TOOLS,
         PermissionMode,
@@ -570,6 +587,7 @@ async def _run_coder_pipeline(
     from paa.models.base import redact
     from paa.pipelines.base import PipelineTask
     from paa.pipelines.journal import CallJournal
+    from paa.storage.coldlake import get_blob_store
 
     try:
         resolved_mode = PermissionMode(mode.lower())
@@ -595,6 +613,16 @@ async def _run_coder_pipeline(
             session=built.session,
             run_id=run_id,
             call_journal=journal,
+            # The journal the classic loop runs with (``CoderAgent.build``
+            # mints the same one over the runtime's ledger): without it, every
+            # ``use_skill`` effect here is skipped by the ``tool_journal is
+            # None`` gates — mutating runtime tools execute with no
+            # TOOL_CALL_* row and stay invisible to crash recovery.
+            tool_journal=LedgerToolJournal(
+                built.runtime.ledger,
+                run_id,
+                blob_store=get_blob_store(settings.storage),
+            ),
             confirm=always_yes if yes else prompt_yes,
             # The same policy composition ``CoderAgent.build`` mints for the
             # classic loop: the standing read-only allow and the runtime

@@ -478,7 +478,18 @@ class ChatExtensionSurface:
         return self._home / "skills" / INSTALLED_DIR_NAME
 
     def staged_dir(self, skill_name: str, version: str) -> Path:
-        """The staged location for one ``(skill, version)``."""
+        """The staged location for one ``(skill, version)``.
+
+        A dot-only name is refused before any path is built: the contract's
+        own name pattern keeps dots (it is validated for filesystem use),
+        but ``.`` and ``..`` are *path segments*, not names — staged under
+        them the bytes would land outside ``installed/`` (or collapse onto
+        one shared directory), defeating the layout this module documents.
+        """
+        if skill_name in (".", ".."):
+            raise SkillContractError(
+                "skill name must not be a dot-only path segment"
+            )
         return self.installed_root / skill_name / version
 
     # -- discovery -----------------------------------------------------------
@@ -677,6 +688,11 @@ class ChatExtensionSurface:
         reading an upgrade path wants. A name directory with no version
         children is not a skill and reads as absent.
         """
+        if skill_name in (".", ".."):
+            # The write side refuses these (staged_dir); the read side reads
+            # them as absent — a dot-only name is never a staged skill, and
+            # ``installed/..`` would scan outside the staging root.
+            return None
         name_root = self.installed_root / skill_name
         if not name_root.is_dir():
             return None
@@ -699,6 +715,20 @@ class ChatExtensionSurface:
         # that name is looked up, not imported by class.
         adapter = adapter_for("claw_hub")(staged)
         contract = adapter.build_contract(staged)
+        # The staged layout names the skill — ``installed/<name>/<version>/``
+        # — and that name segment is what the install flow gated and
+        # journalled. The adapter's dir-name fallback (a SKILL.md with no
+        # ``name`` key names the skill after the directory it reads) would
+        # resolve to the *version* segment here, registering the capability
+        # under e.g. ``1.2.3`` and colliding with any other nameless skill
+        # at the same version. When the rebuilt name disagrees with the
+        # layout identity, it is re-parsed with the staged parent's name;
+        # :meth:`SkillContract.parse` re-validates it, so a corrupt tree
+        # with an impossible directory name still refuses loudly.
+        if contract.skill_name != staged.parent.name:
+            contract = SkillContract.parse(
+                {**contract.model_dump(), "skill_name": staged.parent.name}
+            )
         # Provenance the directory itself cannot carry: the gated content
         # hash and the staged location the gates cleared.
         contract = contract.model_copy(
@@ -1002,7 +1032,10 @@ def _read_frontmatter(skill_dir: Path) -> dict[str, Any]:
     skill_file = skill_dir / "SKILL.md"
     try:
         frontmatter, _ = parse_skill_md(skill_file.read_text(encoding="utf-8"))
-    except (OSError, PaaError):
+    except (OSError, UnicodeDecodeError, PaaError):
+        # ``UnicodeDecodeError`` is a ValueError, not an OSError — without
+        # it a present-but-not-UTF-8 SKILL.md escapes the total-``{}``
+        # contract this helper documents and crashes the caller.
         return {}
     return frontmatter if isinstance(frontmatter, dict) else {}
 

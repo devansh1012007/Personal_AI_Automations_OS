@@ -54,7 +54,7 @@ from paa.memory.facts import Fact, FactRepository
 from paa.memory.touch import touch_recalled
 from paa.models.base import redact
 from paa.storage.coldlake.signals import Signal, SignalRepository
-from paa.storage.relational.database import dumps
+from paa.storage.relational.database import dumps, to_iso, utc_now
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -262,6 +262,21 @@ class _TaskStatus(_RuntimeTool):
         cid = _as_uuid(arguments.get("correlation_id"))
         if isinstance(cid, str):
             return cid  # an error payload, already JSON
+        if await self._rt.ledger.latest_event(cid) is None:
+            # A well-formed but unknown id is the one bad-id shape that must
+            # still come back as a value: project() raises on an empty
+            # history, and a raised exception becomes an unstructured
+            # "error: ..." string the model cannot reason about. The
+            # pre-check labels the case here instead of blanket-catching
+            # ValueError around project(), so a corrupt payload inside a
+            # real replay is not mislabeled "unknown correlation id".
+            return self._emit(
+                {
+                    "error": "unknown correlation id",
+                    "correlation_id": str(cid),
+                    "note": "no events for this correlation id — check it or use list_tasks",
+                }
+            )
         projection = await project(self._rt.ledger, cid)
         return self._emit(
             {
@@ -447,6 +462,17 @@ class _VerifyLedger(_RuntimeTool):
         cid = _as_uuid(arguments.get("correlation_id"))
         if isinstance(cid, str):
             return cid  # an error payload, already JSON
+        if await self._rt.ledger.latest_event(cid) is None:
+            # verify_chain's loop body never runs on an empty lineage, so it
+            # returns a vacuous clean verdict; an integrity check must not
+            # bless a history that does not exist.
+            return self._emit(
+                {
+                    "correlation_id": str(cid),
+                    "chain_ok": False,
+                    "problems": ["no events for this correlation id"],
+                }
+            )
         ok, problems = await self._rt.ledger.verify_chain(cid)
         return self._emit({"correlation_id": str(cid), "chain_ok": ok, "problems": problems})
 
@@ -595,14 +621,23 @@ class _RememberFact(_RuntimeTool):
         the row is still ``unprocessed``. Whoever wins writes the facts; the
         loser writes nothing.
 
+        The claim carries the same lease stamp the daemon's does —
+        ``processed_at = to_iso(utc_now())`` — because the sweep that opens
+        every daemon batch (:meth:`MemoryCreator.requeue_stranded`)
+        requeues any ``processing`` row whose stamp is missing or older than
+        ``STRANDED_CLAIM_LEASE`` (5 minutes), and a stamp-less claim can
+        never age past a lease. Without the stamp the daemon's next ~1 Hz
+        batch would steal this tool's in-flight claim mid-turn and write the
+        same fact a second time.
+
         :meth:`paa.storage.coldlake.signals.SignalRepository.claim_unprocessed`
         cannot do this — it claims by arrival order, so it would take other
         channels' rows along with ours.
         """
         changed = await self._rt.db.execute(
-            "UPDATE cold_lake_signals SET sync_status = 'processing' "
+            "UPDATE cold_lake_signals SET sync_status = 'processing', processed_at = ? "
             "WHERE id = ? AND sync_status = 'unprocessed'",
-            (signal_id,),
+            (to_iso(utc_now()), signal_id),
         )
         return changed == 1
 
@@ -972,5 +1007,8 @@ def _clamp_int(value: Any, *, default: int, low: int, high: int) -> int:
         return default
     try:
         return max(low, min(high, int(value)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: the model's JSON may carry ``Infinity``/``1e400``
+        # (plain json.loads accepts both), and int(inf) must fall back to
+        # the default, never escape as an exception out of the tool.
         return default

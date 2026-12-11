@@ -152,15 +152,28 @@ class PrototypicalClassifier:
         Returns ``unknown`` when the best similarity is below ``min_confidence``
         or the gap to the runner-up is below ``min_margin`` — abstaining instead
         of guessing is the whole point, so a thinly-supported call falls back to
-        asking rather than mislabelling.
+        asking rather than mislabelling. A non-finite query or a non-finite
+        computed score (a broken embedder, or a prototype folded from a
+        non-finite exemplar) also abstains: every comparison against NaN is
+        ``False``, so the threshold guards alone would return a confident-looking
+        NaN classification instead of abstaining (F09).
         """
         if not self._prototypes:
             return Classification("unknown", 0.0, 0.0)
 
         query = _normalise(np.asarray(embedding, dtype=np.float32))
+        # F09: a non-finite embedding produces NaN similarities; guard the
+        # query before the comparison-based abstention checks can be defeated.
+        if not np.isfinite(query).all():
+            return Classification("unknown", 0.0, 0.0)
         scores = {
             label: float(query @ proto.vector) for label, proto in self._prototypes.items()
         }
+        # F09: a prototype folded from a non-finite exemplar poisons the
+        # scores the same way, so the computed scores are guarded too — both
+        # guards return the same abstention.
+        if not all(np.isfinite(score) for score in scores.values()):
+            return Classification("unknown", 0.0, 0.0)
         ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
         best_label, best_score = ranked[0]
         runner_up = ranked[1][1] if len(ranked) > 1 else -1.0

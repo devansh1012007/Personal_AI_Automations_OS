@@ -136,10 +136,19 @@ def register_agent(app: typer.Typer) -> None:
             resolved_mode = PermissionMode(mode.lower())
         except ValueError:
             console.print(
-                f"[red]unknown mode {mode!r}[/red] — "
+                f"[red]unknown mode {escape(repr(mode))}[/red] — "
                 f"expected one of {', '.join(m.value for m in PermissionMode)}"
             )
             raise typer.Exit(1) from None
+
+        # Refused with the other flag checks, before anything is built: the
+        # mandate's Scope would otherwise raise a bare ValueError the
+        # ``except PaaError`` handler below cannot catch.
+        if max_steps < 0:
+            console.print(
+                f"[red]--max-steps must be non-negative[/red] — got {max_steps}"
+            )
+            raise typer.Exit(1)
 
         # The two ways of naming a session are mutually exclusive: ``--resume``
         # names one explicitly, ``--continue`` means "the newest one". Both
@@ -163,7 +172,7 @@ def register_agent(app: typer.Typer) -> None:
             parsed = as_modality(modality)
             if parsed is None:
                 console.print(
-                    f"[red]unknown modality {modality!r}[/red] — "
+                    f"[red]unknown modality {escape(repr(modality))}[/red] — "
                     f"expected one of {', '.join(m.value for m in ComplexityModality)}"
                 )
                 raise typer.Exit(1)
@@ -211,7 +220,7 @@ def register_agent(app: typer.Typer) -> None:
                 try:
                     resolved_workspace = Workspace(root=resolve_workspace(workspace))
                 except PaaError as exc:
-                    console.print(f"[red]invalid workspace[/red] {exc.message}")
+                    console.print(f"[red]invalid workspace[/red] {escape(exc.message)}")
                     raise typer.Exit(1) from exc
 
             built = await CoderAgent.build(
@@ -276,7 +285,11 @@ def register_agent(app: typer.Typer) -> None:
 
                 result = await built.ask(prompt or "")
                 console.print()
-                console.print(result.final_text or "[dim](no final text)[/dim]")
+                # The model's final text is data: escaped so a stray
+                # bracketed fragment in the answer cannot MarkupError-crash
+                # the CLI after the run's tokens were spent (escape("") is
+                # "", so the no-text fallback below is unchanged).
+                console.print(escape(result.final_text) or "[dim](no final text)[/dim]")
                 console.print(
                     f"[dim]{result.steps} steps, {result.tool_calls} tool calls, "
                     f"{result.denied_calls} denied, stopped: {result.stopped_reason}[/dim]"
@@ -321,7 +334,10 @@ def _render_error(exc: PaaError, *, floor: str | None = None) -> None:
     error carrying none of them falls back to the raw string.
     """
     details = exc.details
-    console.print(f"[red]error:[/red] {exc.message}")
+    # Every message/bullet below embeds provider- or model-controlled data;
+    # escaped so the error report cannot be crashed or truncated by the
+    # very text it exists to report.
+    console.print(f"[red]error:[/red] {escape(exc.message)}")
 
     bullets: list[str] = []
     consumed: set[str] = set()
@@ -408,11 +424,11 @@ def _render_error(exc: PaaError, *, floor: str | None = None) -> None:
     if not bullets:
         extra = str(exc)
         if extra != exc.message:
-            console.print(f"[dim]{extra}[/dim]")
+            console.print(f"[dim]{escape(extra)}[/dim]")
         return
 
     for bullet in bullets:
-        console.print(f"  [dim]•[/dim] {bullet}")
+        console.print(f"  [dim]•[/dim] {escape(bullet)}")
 
 
 def _print_tools(tools: dict[str, Any]) -> None:
@@ -424,7 +440,7 @@ def _print_tools(tools: dict[str, Any]) -> None:
 
 async def always_yes(tool: str, arguments: dict[str, Any], reason: str) -> bool:
     """``--yes``: approve a gated call, announcing it so the transcript shows it."""
-    console.print(f"[yellow]auto-approved[/yellow] {tool} ({reason})")
+    console.print(f"[yellow]auto-approved[/yellow] {escape(tool)} ({escape(reason)})")
     return True
 
 
@@ -450,7 +466,9 @@ async def prompt_yes(tool: str, arguments: dict[str, Any], reason: str) -> bool:
     """
 
     def _ask() -> bool:
-        console.print(f"[yellow]permission required[/yellow] {tool} — {reason}")
+        console.print(
+            f"[yellow]permission required[/yellow] {escape(tool)} — {escape(reason)}"
+        )
         if tool == BASH_TOOL_NAME:
             console.print(
                 "[dim]note[/dim] a shell command is not confined to the workspace: "

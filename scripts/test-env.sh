@@ -123,7 +123,13 @@ PY
 
 # ---- PostgreSQL (pgserver's binaries; pg_trgm compiled from the PG source,
 #      pgvector rebuilt against the same headers) ----
-PGBIN="$(dirname "$(command -v python)")/../lib/python3.12/site-packages/pgserver/pginstall/bin"
+# The package is located through the RUNNING interpreter, not a hardwired
+# minor version: the prerequisites block pins no python version, and a
+# `lib/python3.12/...` path in a 3.11/3.13 venv made `up_postgres` fail with
+# the misleading "pgserver not installed" even when pgserver was installed
+# for the interpreter in use. `|| true` keeps a missing pgserver flowing
+# into the honest `-x` guard below — that guard is the real signal.
+PGBIN="$($PYBIN -c 'import pgserver, os; print(os.path.join(os.path.dirname(pgserver.__file__), "pginstall", "bin"))' 2>/dev/null || true)"
 up_postgres() {
     [ -x "$PGBIN/pg_ctl" ] || { echo "postgres: pgserver not installed"; return 1; }
     if [ -S "$RUN/pg/.s.PGSQL.5432" ] && "$PGBIN/pg_isready" -q -h "$RUN/pg" 2>/dev/null; then
@@ -249,7 +255,14 @@ down)
     [ -x "$PGBIN/pg_ctl" ] && "$PGBIN/pg_ctl" -D "$RUN/pg" stop -m fast >/dev/null 2>&1 || true
     # TERM the keeper; its handler shuts the redislite server it owns down.
     [ -f "$RUN/redis.pid" ] && kill -TERM "$(cat "$RUN/redis.pid")" 2>/dev/null || true
-    redis-cli -h 127.0.0.1 -p 6379 shutdown nosave 2>/dev/null || true
+    # The one bare redis-cli call left: resolved from PATH, or from
+    # redislite's bundled binary (redislite ships bin/redis-cli inside the
+    # package, which is not on the system PATH), and skipped cleanly when
+    # neither exists — a missing tool must not make `down` lie or hang.
+    REDIS_CLI="$(command -v redis-cli || "$PYBIN" -c 'import redislite, os; print(os.path.join(os.path.dirname(redislite.__file__), "bin", "redis-cli"))' 2>/dev/null || true)"
+    if [ -n "$REDIS_CLI" ]; then
+        "$REDIS_CLI" -h 127.0.0.1 -p 6379 shutdown nosave 2>/dev/null || true
+    fi
     echo "down"
     ;;
 *)

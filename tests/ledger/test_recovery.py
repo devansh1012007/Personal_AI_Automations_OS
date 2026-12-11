@@ -27,7 +27,7 @@ from paa.ledger.recovery import (
     _session_uuid,
     find_interrupted_pipeline_calls,
 )
-from paa.ledger.replay import TaskPhase, TaskProjection, project
+from paa.ledger.replay import TaskPhase, TaskProjection, apply_event, project
 from paa.ledger.store import LedgerStore
 from paa.pipelines.journal import CallJournal
 from paa.storage.relational.database import Database
@@ -159,7 +159,12 @@ class TestBootSweep:
 
         assert first.count(RecoveryOutcome.RESUMED) == 1
         assert second.count(RecoveryOutcome.RESUMED) == 1
-        # The RECOVERY_REPLAY_COMPLETED event dedupes on its discriminator.
+        # A re-sweep writes nothing: _record_sweep suppresses the audit event
+        # when the newest event in the lineage is already
+        # RECOVERY_REPLAY_COMPLETED. Discriminator dedupe cannot do this —
+        # appending the sweep event itself bumps state_version, so the next
+        # sweep's "sweep-vN" discriminator is always new and would dedupe
+        # nothing.
         assert await ledger.count() == count_after_first
 
     async def test_one_bad_lineage_does_not_abort_the_sweep(
@@ -1262,45 +1267,251 @@ class TestTheSweepSurvivesAHeadFromANewerBinary:
         assert {r.correlation_id for r in report.recoveries} == {healthy, poisoned}
 
 
-class TestTheSweepSpendsItsBudgetOnTheFreshestLineages:
-    """When open heads exceed the sweep's budget, the cut keeps the freshest.
+class TestTheSweepCoversTheWholeOpenSet:
+    """A page boundary is not the end of the open set.
 
-    An oldest-first cut evicted exactly the lineages a crash just interrupted
-    (RFC §17.4 is about rescuing *those*) while the budget replayed ancient
-    audit lineages from genesis. The sweep reads newest-first, so the budget
-    is spent where the rescue is.
+    The P2 window-cut test this class replaces pinned the sweep's budget to
+    the freshest page — the right instinct against the oldest-first cut, but
+    the premise dies under pagination: none of the audit vocabularies is
+    terminal and every SKIPPED_* branch writes no ledger event, so a skipped
+    lineage freezes at its last append and keeps its position in the
+    ordering forever. Once ``limit`` frozen lineages existed, a window —
+    whichever end it kept — was permanently occupied by lineages the sweep
+    skips, and a task created after them was never scanned, never re-queued,
+    never rolled back, never abandoned. The sweep now keyset-paginates the
+    whole open set with an ``(updated_at, correlation_id)`` cursor, so the
+    limit is a page size, not a ceiling.
     """
 
-    async def test_the_cut_keeps_the_recently_interrupted_lineages(
-        self, ledger: LedgerStore, db: Database
+    async def test_a_page_boundary_is_not_the_end_of_the_open_set(
+        self, ledger: LedgerStore, db: Database, requeuer: RecordingRequeuer
     ) -> None:
-        ancient = new_correlation_id()
-        recent_a, recent_b = new_correlation_id(), new_correlation_id()
-        await ledger.append(
-            LedgerEvent.create(
-                ancient,
-                EventType.EXECUTION_STARTED,
-                payload={"step_index": 0},
-                recorded_at=datetime(2020, 1, 1, tzinfo=UTC),
+        """A task lineage beyond a full page of frozen chat lineages is
+        still scanned and re-queued: the sweep pages past the frozen set."""
+        frozen = [new_correlation_id() for _ in range(12)]
+        for cid in frozen:
+            # A frozen chat lineage: written once, never bumped again — the
+            # sweep's skip branch writes no event, which is exactly what
+            # makes it occupy the head's position forever.
+            await ledger.append(
+                LedgerEvent.create(
+                    cid,
+                    EventType.CHAT_SESSION_STARTED,
+                    payload={"v": 1, "session_id": str(cid)},
+                    recorded_at=datetime(2020, 1, 1, tzinfo=UTC),
+                )
             )
+        cid, _ = await start_task(ledger)
+        await ledger.append(
+            LedgerEvent.create(cid, EventType.EXECUTION_STARTED, payload={"step_index": 0})
         )
-        recent_times = (
-            (recent_a, datetime(2026, 1, 1, tzinfo=UTC)),
-            (recent_b, datetime(2026, 1, 2, tzinfo=UTC)),
+
+        report = await engine(ledger, db, requeuer=requeuer).boot_sweep(limit=10)
+
+        assert report.scanned == 13, "the sweep must page past the first full window"
+        assert report.count(RecoveryOutcome.SKIPPED_CHAT_LINEAGE) == 12
+        assert report.count(RecoveryOutcome.RESUMED) == 1
+        assert len(requeuer.calls) == 1, "the task beyond the window is re-queued"
+        assert requeuer.calls[0]["payload"]["correlation_id"] == str(cid)
+
+
+class TestAnUncheckedResumeSaysSo:
+    """A resume the sweep could not verify says so (F01).
+
+    With no snapshotter wired, ``_reconcile_workspace`` returns empty by
+    construction: nothing was compared, so nothing drifted, so the outcome
+    is RESUMED. The report must not present that as a checked resume — the
+    record carries the fact that the filesystem half of the Sad Path did
+    not run.
+    """
+
+    async def _mid_execution_task(self, ledger: LedgerStore, cid: uuid.UUID) -> None:
+        await ledger.append(
+            LedgerEvent.create(cid, EventType.EXECUTION_STARTED, payload={"step_index": 0})
         )
-        for cid, when in recent_times:
+
+    async def test_an_unchecked_resume_of_a_workspace_lineage_names_the_gap(
+        self,
+        ledger: LedgerStore,
+        db: Database,
+        requeuer: RecordingRequeuer,
+        workspace: Path,
+    ) -> None:
+        cid, _ = await start_task(ledger, workspace=workspace)
+        await self._mid_execution_task(ledger, cid)
+
+        report = await engine(ledger, db, requeuer=requeuer).boot_sweep()
+
+        assert report.count(RecoveryOutcome.RESUMED) == 1
+        (recovery,) = report.recoveries
+        assert recovery.detail == "workspace not checked: no snapshotter configured"
+
+    async def test_a_checked_resume_carries_no_such_detail(
+        self,
+        ledger: LedgerStore,
+        db: Database,
+        requeuer: RecordingRequeuer,
+        workspace: Path,
+    ) -> None:
+        cid, _ = await start_task(ledger, workspace=workspace)
+        await self._mid_execution_task(ledger, cid)
+
+        report = await engine(
+            ledger, db, snapshotter=FakeSnapshotter(), requeuer=requeuer
+        ).boot_sweep()
+
+        assert report.count(RecoveryOutcome.RESUMED) == 1
+        (recovery,) = report.recoveries
+        assert recovery.detail is None
+
+    async def test_a_workspace_less_resume_has_nothing_to_check(
+        self, ledger: LedgerStore, db: Database, requeuer: RecordingRequeuer
+    ) -> None:
+        cid, _ = await start_task(ledger)
+        await self._mid_execution_task(ledger, cid)
+
+        report = await engine(ledger, db, requeuer=requeuer).boot_sweep()
+
+        assert report.count(RecoveryOutcome.RESUMED) == 1
+        (recovery,) = report.recoveries
+        assert recovery.detail is None
+
+
+class TestTheFoldSurvivesAMalformedPayload:
+    """A malformed (but recognised) payload folds instead of raising (F10).
+
+    Recovery runs the fold over histories it did not write. ``int(None)`` /
+    ``int("abc")`` / a ``TaskPhase`` that does not exist used to abort the
+    fold, and the sweep reported the whole lineage UNRECOVERABLE — a
+    crash-induced gate-clear with one bad row would wedge a resumable task.
+    """
+
+    def _projection(self, cid: uuid.UUID) -> TaskProjection:
+        return TaskProjection(correlation_id=str(cid))
+
+    def _event(self, cid: uuid.UUID, etype: EventType, payload: dict) -> LedgerEvent:
+        return LedgerEvent.create(cid, etype, payload=payload)
+
+    def test_malformed_integers_fold_to_their_defaults(self) -> None:
+        cid = new_correlation_id()
+        state = self._projection(cid)
+
+        # step_index=None (int(None) used to raise TypeError) ...
+        started = apply_event(
+            state, self._event(cid, EventType.EXECUTION_STARTED, {"step_index": None})
+        )
+        assert started.current_step_index == 0
+        # ... tokens_consumed="abc" (used to raise ValueError) ...
+        done = apply_event(
+            started,
+            self._event(cid, EventType.EXECUTION_COMPLETED, {"tokens_consumed": "abc"}),
+        )
+        assert done.tokens_consumed == 0
+        # ... restored_step_index="abc" (used to raise ValueError) ...
+        rolled = apply_event(
+            done,
+            self._event(cid, EventType.STATE_ROLLBACK_TRIGGERED, {"restored_step_index": "abc"}),
+        )
+        assert rolled.completed_steps == done.completed_steps
+        # String numerics still coerce, the way the old fold accepted them.
+        coerced = apply_event(
+            rolled,
+            self._event(cid, EventType.EXECUTION_STARTED, {"step_index": "3"}),
+        )
+        assert coerced.current_step_index == 3
+        gained = apply_event(
+            coerced,
+            self._event(cid, EventType.EXECUTION_COMPLETED, {"tokens_consumed": "7"}),
+        )
+        assert gained.tokens_consumed == 7
+
+    def test_a_bogus_resume_phase_folds_to_executing(self) -> None:
+        cid = new_correlation_id()
+        state = self._projection(cid).model_copy(update={"phase": TaskPhase.AWAITING_HUMAN})
+
+        cleared = apply_event(
+            state, self._event(cid, EventType.HUMAN_GATE_CLEARED, {"resume_phase": "bogus"})
+        )
+        assert cleared.phase is TaskPhase.EXECUTING
+
+        still_clears = apply_event(
+            cleared, self._event(cid, EventType.HUMAN_GATE_CLEARED, {})
+        )
+        assert still_clears.phase is TaskPhase.EXECUTING
+
+
+class TestTheSweepLeavesAReplaySnapshot:
+    """The sweep checkpoints long lineages so the next boot skips the fold.
+
+    ``save_snapshot`` existed and ``project`` optimised on it, but nothing
+    in src ever wrote one — every boot sweep replayed every lineage from
+    genesis, forever. The sweep now writes the projection at the tip of any
+    lineage it had to fold at ``_SNAPSHOT_MIN_VERSION`` events or more.
+    """
+
+    async def test_a_long_lineage_leaves_a_replay_snapshot(
+        self, ledger: LedgerStore, db: Database, requeuer: RecordingRequeuer
+    ) -> None:
+        cid, _ = await start_task(ledger)
+        # A true-but-stale checkpoint the sweep's write must supersede: the
+        # projection as it stood after the lineage's first four events. (It
+        # must be a *true* projection, not junk: the sweep replays forward
+        # from whatever snapshot it finds, and a poisoned one would reach the
+        # tip with degraded state — the cache is trusted once it validates.)
+        stale = await project(ledger, cid, use_snapshot=False)
+        await ledger.save_snapshot(cid, stale.state_version, stale.model_dump(mode="json"))
+        for step in range(24):
             await ledger.append(
                 LedgerEvent.create(
                     cid,
                     EventType.EXECUTION_STARTED,
-                    payload={"step_index": 0},
-                    recorded_at=when,
+                    payload={"step_index": step},
+                    discriminator=f"step-{step}",
                 )
             )
+            await ledger.append(
+                LedgerEvent.create(
+                    cid,
+                    EventType.EXECUTION_COMPLETED,
+                    payload={"step_index": step, "tokens_consumed": 10},
+                    discriminator=f"step-{step}",
+                )
+            )
+        tip = await ledger.load_snapshot(cid)
+        assert tip is not None and tip[0] == stale.state_version, (
+            "the pre-seeded stale checkpoint"
+        )
 
-        report = await engine(ledger, db).boot_sweep(limit=2)
+        report = await engine(
+            ledger, db, requeuer=requeuer, max_attempts=30
+        ).boot_sweep()
+        assert report.count(RecoveryOutcome.RESUMED) == 1
 
-        assert report.scanned == 2
-        recovered = {r.correlation_id for r in report.recoveries}
-        assert recovered == {recent_a, recent_b}
-        assert ancient not in recovered
+        rows = await db.fetch_all(
+            "SELECT state_version FROM system_state_snapshots WHERE correlation_id = ?",
+            (str(cid),),
+        )
+        assert [r["state_version"] for r in rows] == [52], (
+            "one snapshot row per lineage, at the tip, superseding the old one"
+        )
+
+        from_snapshot = await project(ledger, cid)
+        full = await project(ledger, cid, use_snapshot=False)
+        assert from_snapshot.model_dump() == full.model_dump(), (
+            "snapshot-assisted replay must equal a full replay"
+        )
+
+    async def test_a_short_lineage_leaves_no_snapshot(
+        self, ledger: LedgerStore, db: Database, requeuer: RecordingRequeuer
+    ) -> None:
+        cid, _ = await start_task(ledger)
+        await ledger.append(
+            LedgerEvent.create(cid, EventType.EXECUTION_STARTED, payload={"step_index": 0})
+        )
+
+        report = await engine(ledger, db, requeuer=requeuer).boot_sweep()
+
+        assert report.count(RecoveryOutcome.RESUMED) == 1
+        assert await ledger.load_snapshot(cid) is None, (
+            "folding a short lineage is cheaper than storing it"
+        )

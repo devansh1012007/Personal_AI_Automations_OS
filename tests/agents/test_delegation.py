@@ -89,18 +89,36 @@ class TestBounds:
 
 class TestRelease:
     def test_release_lets_a_sequential_fanout_reuse_targets(self) -> None:
-        """a→b (done), then a→c, then c→a must NOT read as a cycle, because the
-        a→b edge is gone. Without release(), stale edges cause false cycles."""
+        """Release must remove exactly one edge, and the guard must still fire.
+
+        After a→b is proposed and released, the reverse b→a must be
+        **accepted**: the stale a→b edge is gone, so b→a no longer closes a
+        cycle. This is the assertion the old shape of this test could not
+        make — it never re-proposed across the released edge, so it passed
+        with a completely broken (no-op) ``release()``, which leaves a→b
+        live and makes this very proposal raise.
+
+        Then a→c is proposed and c→a must still be refused: c→a IS a cycle
+        — via the live a→c edge, not the released one — proving release
+        removed exactly the one edge and the cycle guard still fires on the
+        edges that actually exist. ``edge_count == 2`` pins that the released
+        edge is really gone from the graph.
+        """
         g = DelegationGraph(correlation_id=uuid.uuid4(), max_depth=10, max_nodes=100)
 
         e1 = edge("a", "b")
         g.propose(e1)
         g.release(e1)
 
+        # The released edge is really gone: b→a no longer closes a→b→a.
+        g.propose(edge("b", "a"))
+
         g.propose(edge("a", "c"))
-        # c→a is only a cycle if a→...→c exists; a→c does, so c→a IS a cycle.
+        # c→a is a cycle via the live a→c edge and must still be refused.
         with pytest.raises(RecursionGuardError, match="cycle"):
             g.propose(edge("c", "a"))
+
+        assert g.edge_count == 2
 
     def test_release_of_a_missing_edge_is_harmless(self) -> None:
         g = DelegationGraph(correlation_id=uuid.uuid4(), max_depth=10, max_nodes=100)

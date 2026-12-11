@@ -127,7 +127,12 @@ class FakeSnapshotter:
                 self.remember(path.read_bytes())
 
     def _content_for(self, digest: str) -> bytes:
-        return FakeSnapshotter._contents.get(digest, b"")
+        # No silent fallback: an unregistered digest must fail the test
+        # loudly instead of restoring b"" and reporting the path as rolled
+        # back — the fake exists to catch a broken restore, not to hide one.
+        if digest not in FakeSnapshotter._contents:
+            raise KeyError(f"content for {digest[:12]}… was never remembered")
+        return FakeSnapshotter._contents[digest]
 
 
 @pytest.fixture
@@ -152,9 +157,34 @@ def requeuer() -> RecordingRequeuer:
 
 
 @pytest.fixture(autouse=True)
-def _quiet_logs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep structlog output out of test reports unless explicitly debugging."""
-    if not os.environ.get("PAA_TEST_VERBOSE"):
-        import logging
+def _quiet_logs() -> Iterator[None]:
+    """Keep structlog output out of test reports unless explicitly debugging.
 
-        logging.disable(logging.WARNING)
+    ``logging.disable`` cannot reach structlog — no module under ``src/paa``
+    logs through stdlib ``logging`` — and a filtering ``wrapper_class``
+    would sit *before* the processor chain that
+    ``structlog.testing.capture_logs()`` swaps (capture_logs never touches
+    ``wrapper_class``), silencing every ``capture_logs()`` in the repo. So
+    the silencing happens at the *factory*: every event still reaches the
+    processors, where capture_logs' LogCapture can see it, and the renderer
+    throws the rendered row away. ``logging.disable`` is kept for
+    third-party stdlib noise, and both halves are restored on teardown.
+    """
+    if os.environ.get("PAA_TEST_VERBOSE"):
+        yield
+        return
+    import logging
+
+    import structlog
+
+    saved = structlog.get_config().copy()
+    logging.disable(logging.WARNING)
+    structlog.configure(
+        wrapper_class=structlog.BoundLogger,
+        logger_factory=structlog.ReturnLoggerFactory(),
+    )
+    try:
+        yield
+    finally:
+        structlog.configure(**saved)
+        logging.disable(logging.NOTSET)

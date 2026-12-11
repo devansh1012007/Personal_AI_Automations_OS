@@ -532,6 +532,23 @@ def scaffold_pipeline(
         if not force:
             _refuse_taken(name, target)
         _check_force_target(name, target)
+        if not target.is_dir():
+            # Without these named refusals the force branch would crash
+            # raw (FileExistsError from mkdir below; IsADirectoryError
+            # from write_text) — the no-force branch already refuses
+            # these shapes by name, and force refuses no less.
+            raise ScaffoldError(
+                f"--force refuses a target that is not a directory: {target}",
+                name=name,
+                target=str(target),
+            )
+        manifest = target / "pipeline.toml"
+        if manifest.exists() and not manifest.is_file():
+            raise ScaffoldError(
+                f"--force refuses a pipeline.toml that is not a file: {manifest}",
+                name=name,
+                target=str(target),
+            )
 
     renders = {
         "pipeline.toml": _MANIFEST_TEMPLATE.replace(_NAME_SENTINEL, name).replace(

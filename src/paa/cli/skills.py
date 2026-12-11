@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+import rich.markup
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -108,6 +109,13 @@ def install(
             "the personal skills dir."
         )
         raise typer.Exit(2)
+    if source is not None and personal:
+        console.print(
+            f"[red]--personal cannot take a source path: "
+            f"{rich.markup.escape(source)}[/red] — the personal skills dir is "
+            "read instead of the named path; drop one of the two."
+        )
+        raise typer.Exit(2)
 
     async def _run() -> None:
         runtime = await _build_runtime()
@@ -135,17 +143,18 @@ def install(
                     gates = ", ".join(gate_names)
                     activation = report.activation
                     pipeline_note = (
-                        f" — coding loop: {activation.pipeline}"
+                        f" — coding loop: {rich.markup.escape(activation.pipeline)}"
                         if activation is not None and activation.pipeline
                         else ""
                     )
                     console.print(
-                        f"[green]installed[/green] {report.skill_name} "
+                        f"[green]installed[/green] "
+                        f"{rich.markup.escape(report.skill_name)} "
                         f"(gates: {gates}){pipeline_note}"
                     )
+                    staged = surface.staged_dir(report.skill_name, skill.contract.version)
                     console.print(
-                        f"  staged at "
-                        f"{surface.staged_dir(report.skill_name, skill.contract.version)}"
+                        f"  staged at {rich.markup.escape(str(staged))}"
                     )
                 else:
                     gate = (
@@ -154,12 +163,13 @@ def install(
                         else "unknown"
                     )
                     console.print(
-                        f"[red]refused[/red] {report.skill_name} at the {gate} gate: "
-                        f"{report.install.reason}"
+                        f"[red]refused[/red] "
+                        f"{rich.markup.escape(report.skill_name)} at the {gate} gate: "
+                        f"{rich.markup.escape(str(report.install.reason))}"
                     )
                     raise typer.Exit(1)
         except PaaError as exc:
-            console.print(f"[red]{exc}[/red]")
+            console.print(f"[red]{rich.markup.escape(str(exc))}[/red]")
             raise typer.Exit(1) from exc
         finally:
             await runtime.close()
@@ -229,7 +239,7 @@ def activate(
             try:
                 activation = await surface.activate(skill_name)
             except PaaError as exc:
-                console.print(f"[red]{exc}[/red]")
+                console.print(f"[red]{rich.markup.escape(str(exc))}[/red]")
                 raise typer.Exit(1) from exc
             pipeline_note = (
                 f" — coding loop: {activation.pipeline}" if activation.pipeline else ""
@@ -264,7 +274,7 @@ def mcp(
             try:
                 activations = await surface.install_mcp_server(server_command)
             except PaaError as exc:
-                console.print(f"[red]{exc}[/red]")
+                console.print(f"[red]{rich.markup.escape(str(exc))}[/red]")
                 raise typer.Exit(1) from exc
             for activation in activations:
                 console.print(

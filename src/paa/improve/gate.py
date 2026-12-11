@@ -24,6 +24,7 @@ vocabulary, not two that can drift.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -44,10 +45,13 @@ __all__ = [
     "terminal_approver",
 ]
 
-#: The two decisions a human can make (the bundle's closed vocabulary uses
-#: a third, ``changes_requested``, which for this loop is a refusal with
-#: a note — the loop has no revision pass yet, so it records the note and
-#: stops).
+#: The two decisions a human can make. The bundle's closed vocabulary has
+#: a third, ``changes_requested``: this loop has no revision pass yet, so
+#: a host approver that receives one must translate it itself — return
+#: ``DECISION_REJECTED`` carrying the note — *before* constructing
+#: :class:`HumanDecision`. The gate's own vocabulary stays closed and
+#: raises on anything else, so a ``changes_requested`` handed straight
+#: through is a loud refusal, never a silently recorded revision request.
 DECISION_APPROVED = "approved"
 DECISION_REJECTED = "rejected"
 
@@ -157,7 +161,16 @@ def terminal_approver(*, who: str) -> Approver:
             state = "timed out" if command.timed_out else f"exit {command.exit_code}"
             typer.echo(f"gate: {' '.join(command.argv)} → {state}")
         try:
-            answer = typer.confirm("apply this improvement?", default=False)
+            # The prompt runs off the loop: ``typer.confirm`` blocks in a
+            # stdin read, and a blocking read inside a coroutine freezes
+            # the host's event loop for the whole deliberation — no other
+            # task runs and no timeout/cancellation wrapping this gate can
+            # fire. In a worker thread the loop keeps serving while the
+            # human decides; the KeyboardInterrupt/EOF/Abort mapping below
+            # is untouched (those surface from the ``await`` either way).
+            answer = await asyncio.to_thread(
+                typer.confirm, "apply this improvement?", default=False
+            )
         except (KeyboardInterrupt, EOFError, typer.Abort):
             answer = False
         return HumanDecision(

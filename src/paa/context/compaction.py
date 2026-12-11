@@ -72,7 +72,15 @@ _HEADING = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]*")
 _BLOCKQUOTE = re.compile(r"^[ \t]{0,3}(?:>[ \t]?)+")
 _LIST_BULLET = re.compile(r"^[ \t]{0,3}[-*+][ \t]+")
 _IMAGE_OR_LINK = re.compile(r"!?\[([^\]\n]*)\]\([^)\n]*\)")
-_BOLD = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
+# Bold is split in two. ``**`` emphasis is stripped only when whitespace- or
+# line-edge-flanked, and ``__`` emphasis only when it decorates the *entire*
+# line: flanking alone cannot decide ``in __init__`` (space-flanked, yet a
+# Python dunder from the tracebacks and pasted files this compactor is fed),
+# while an embedded ``__x__`` inside a larger line is overwhelmingly code
+# (``self.__class__``) rather than markdown. A standalone ``__token__`` line
+# is unambiguously emphasis.
+_BOLD_STAR = re.compile(r"(?:(?<=\s)|^)\*\*(?=\S)(.+?)(?<=\S)\*\*(?=\s|$)")
+_BOLD_DUNDER = re.compile(r"^__(?=\S)(.+?)(?<=\S)__$")
 _ITALIC = re.compile(r"\*(?=\S)([^*\n]+?)(?<=\S)\*")
 _INLINE_CODE = re.compile(r"`+([^`\n]+?)`+")
 _HORIZONTAL_WS = re.compile(r"[^\S\n]+")
@@ -268,7 +276,8 @@ class ContextCompactor:
         line = _LIST_BULLET.sub("", line)
         line = _IMAGE_OR_LINK.sub(r"\1", line)
         line = _INLINE_CODE.sub(r"\1", line)
-        line = _BOLD.sub(r"\2", line)
+        line = _BOLD_STAR.sub(r"\1", line)
+        line = _BOLD_DUNDER.sub(r"\1", line)
         line = _ITALIC.sub(r"\1", line)
 
         line = _HORIZONTAL_WS.sub(" ", line).strip()

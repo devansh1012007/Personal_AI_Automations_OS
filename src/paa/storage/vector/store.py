@@ -53,6 +53,7 @@ __all__ = [
     "VectorPoint",
     "VectorStore",
     "as_unit_vector",
+    "check_rfc_collection_width",
     "is_unsatisfiable",
     "normalise_filters",
     "payload_matches",
@@ -165,6 +166,37 @@ def spec_for(name: str) -> CollectionSpec | None:
     return _SPEC_BY_NAME.get(name)
 
 
+def check_rfc_collection_width(embedder_dimensions: int) -> None:
+    """Fail loudly when the configured embedder width cannot feed the RFC collections.
+
+    The RFC collection specs hard-code ``dimensions=384`` while the embedder
+    width is a configurable setting (``models.embedding_dimensions``), and
+    nothing else compares the two halves of that equation. A deployment that
+    sets ``models.embedding_dimensions=768`` boots cleanly on both backends,
+    creates 384-wide RFC collections, and then *every* upsert fails the
+    width check (:func:`as_unit_vector`) — a failure the memory creator
+    swallows per batch, so recall stays silently empty while the
+    misconfiguration is never surfaced where it would be actionable.
+
+    Called at wiring time (:func:`paa.storage.vector.embeddings.get_embedder`),
+    where both halves of the equation are already known, it names the
+    embedder width and every RFC collection whose width the embedder cannot
+    feed, so the mismatch is fixed in config rather than discovered as an
+    empty recall.
+    """
+    mismatched = [
+        spec.name for spec in RFC_COLLECTIONS if spec.dimensions != embedder_dimensions
+    ]
+    if mismatched:
+        raise StorageError(
+            "configured embedding width does not match the RFC collection specs; "
+            "every upsert into the mismatched collections would fail the width check",
+            substrate="vector",
+            embedder_dimensions=embedder_dimensions,
+            mismatched_collections=mismatched,
+        )
+
+
 def resolve_storage_settings(settings: Settings | StorageSettings) -> StorageSettings:
     """Accept either the full :class:`~paa.config.Settings` or its storage half.
 
@@ -242,7 +274,22 @@ def validate_collection_name(name: str, *, substrate: str) -> str:
 def validate_payload(
     payload: Mapping[str, Any], *, substrate: str, point_id: str
 ) -> dict[str, Any]:
-    """Reject payloads that collide with storage-owned keys."""
+    """Reject payloads the backends could not agree on.
+
+    Two rules, and both are mirrors of the filter-value rules in
+    :func:`normalise_filters`:
+
+    * reserved keys owned by the storage layer (``__paa_point_id``) — the
+      Qdrant backend needs that key to carry the caller's original id, and a
+      caller payload colliding with it would be silently corrupted;
+    * bool values — bare, or nested inside a list/tuple. Python says
+      ``True == 1``, embedded Qdrant (pure Python) agrees, and a real Qdrant
+      server's typed payload index does not, so a stored bool quietly changes
+      meaning the day ``qdrant_url`` is set. Refusing bool *filter* values
+      does not close that hole while bool *payload* values are storable,
+      which is why the same rule is mirrored here for payloads: encode flags
+      as ``"true"``/``"false"`` strings or as ints used consistently.
+    """
     if collisions := RESERVED_PAYLOAD_KEYS.intersection(payload):
         raise StorageError(
             "payload uses a reserved key owned by the storage layer",
@@ -250,7 +297,37 @@ def validate_payload(
             point_id=point_id,
             reserved_keys=sorted(collisions),
         )
+    for field, value in payload.items():
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                _refuse_bool_payload_value(
+                    item, field=field, substrate=substrate, point_id=point_id
+                )
+        else:
+            _refuse_bool_payload_value(
+                value, field=field, substrate=substrate, point_id=point_id
+            )
     return dict(payload)
+
+
+def _refuse_bool_payload_value(
+    value: Any, *, field: str, substrate: str, point_id: str
+) -> None:
+    """Mirror of the bool-filter rule (:func:`_check_filter_value`), for payloads.
+
+    bool is checked before any int comparison would accept it — it is a
+    subclass of ``int`` and would otherwise slip through, which is precisely
+    the embedded-vs-server divergence this refusal exists to close.
+    """
+    if isinstance(value, bool):
+        raise StorageError(
+            "bool payload values are refused because embedded and server Qdrant "
+            'disagree on whether True equals 1; use "true"/"false" strings or ints',
+            substrate=substrate,
+            point_id=point_id,
+            field=field,
+            value_type="bool",
+        )
 
 
 def as_unit_vector(
@@ -407,7 +484,14 @@ def is_unsatisfiable(normalised: NormalisedFilters | None) -> bool:
 
 
 def payload_matches(payload: Mapping[str, Any], normalised: NormalisedFilters | None) -> bool:
-    """Evaluate normalised filters against one payload."""
+    """Evaluate normalised filters against one payload.
+
+    Array-valued payload fields (lists and tuples) match when *any* element
+    equals the accepted value — the mirrored semantics of a real Qdrant
+    server's array match, so ``{"tags": ["a", "b"]}`` matches the filter
+    ``{"tags": "a"}`` identically on both shipped backends. See
+    :func:`_scalar_eq` for where the fan-out lives and why.
+    """
     if not normalised:
         return True
     for field, accepted in normalised.items():
@@ -420,14 +504,25 @@ def payload_matches(payload: Mapping[str, Any], normalised: NormalisedFilters | 
 
 
 def _scalar_eq(actual: Any, expected: FilterValue) -> bool:
-    """Plain Python equality — deliberately, not incidentally.
+    """Plain Python equality, fanned out over array-valued payload fields.
 
-    This mirrors ``QdrantLocal``, which is also pure Python, so the two shipped
-    backends match a stored ``True`` against a filter of ``1`` identically. The
-    case where that would diverge from a real Qdrant server is a *bool filter
-    value*, and :func:`normalise_filters` refuses those outright rather than
-    letting the ambiguity through.
+    A real Qdrant server matches a filter value against *any* element of a
+    stored array payload, so a stored ``{"tags": ["a", "b"]}`` must match a
+    filter of ``"a"`` here too — the numpy backend is brute-force Python and
+    ``QdrantLocal`` is pure Python, but the two shipped backends only stay
+    in agreement if that fan-out is spelled out rather than left to each
+    engine's == semantics. Tuples are included with lists: a payload round-
+    tripped from JSON arrives as a list, but Python callers hand tuples just
+    as freely, and both engines must see the same match either way.
+
+    What deliberately remains refused is the *bool* case: ``True == 1`` is
+    true in Python and in embedded Qdrant and false on a real server's typed
+    index, so :func:`normalise_filters` refuses bool filter values and
+    :func:`validate_payload` refuses bool payload values — the fan-out below
+    never has to adjudicate it.
     """
+    if isinstance(actual, (list, tuple)):
+        return any(_scalar_eq(item, expected) for item in actual)
     return bool(actual == expected)
 
 

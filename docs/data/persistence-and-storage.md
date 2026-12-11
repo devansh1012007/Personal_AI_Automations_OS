@@ -52,7 +52,7 @@ skills registry, improvement modules, marketplace installer, `Runtime`.
 
 ## 2. Cold lake — `src/paa/storage/coldlake/`
 
-### `ContentAddressedStore` (`cas.py:122`)
+### `ContentAddressedStore` (`cas.py:134`)
 Immutable, zstd-compressed, deduplicating blob store on the local filesystem.
 - Blob path: `blobs/<sha256[:2]>/<sha256[2:4]>/<sha256>.zst`.
 - Address = SHA-256 of raw bytes; immutable by design.
@@ -69,7 +69,7 @@ Configuration: `StorageSettings.cold_lake_path` (default `~/.paa/cold_lake`),
 ### `SignalRepository` (`signals.py:99`)
 Write-once intake for raw external events:
 - Idempotent on `(channel, external_id)`; a pre-existing row returns the
-  incumbent via the `duplicate` flag (`api/app.py:180`).
+  incumbent via the `duplicate` flag (`api/app.py:256`).
 - Oversized payloads (> `DEFAULT_INLINE_THRESHOLD_BYTES = 65536`) offloaded to
   CAS with a `cas://` stub in `raw_payload`.
 - `record()` validates UTF-8/JSON before INSERT (`StorageError` on invalid;
@@ -100,7 +100,7 @@ Collections (`store.py`): `ACTIVE_FACTS` and `RFC_COLLECTIONS`.
 
 Consumers: `Runtime._try_vector` (`runtime.py:760`), `MemoryCreator` (embeds
 new facts, `creator.py:1516`), context gatherer semantic search
-(`context_agents.py:183`).
+(`context_agents.py:191`).
 
 ## 4. Graph — `src/paa/storage/graph/`
 
@@ -115,7 +115,7 @@ profile).
 
 ## 5. Queue — `src/paa/storage/queue/`
 
-`get_queue(settings, db)` / `get_lock(settings, db)` (`storage/queue/__init__.py:58`):
+`get_queue(settings, db)` / `get_lock(settings, db)` (`storage/queue/__init__.py:59`):
 - `"redis"`: Redis-backed queue/lock; otherwise `SqliteMessageQueue` /
   `SqliteDistributedLock` sharing the ledger DB (db required).
 - At-least-once delivery; exactly-once processing via ledger idempotency keys.

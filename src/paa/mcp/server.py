@@ -31,11 +31,14 @@ sessions_list      — → session summaries         read       — (the tool-ca
                                                             rows still apply)
 =================  ============================  =========  =====================
 
-**On the journaled-as column, honestly.** ``PIPELINE_CALL_COMPLETED`` does not
-exist in :mod:`paa.core.types` — no generic pipeline-call event family has
-shipped yet. Per the plan's fallback rule, each tool journals the memory/chat
-events it *naturally* produces (the table above), exactly the rows the chat
-surface writes for the same semantics (consults via
+**On the journaled-as column, honestly.** ``PIPELINE_CALL_COMPLETED`` does
+exist in :mod:`paa.core.types` — it is the RPC pipeline transport's own
+call-row family, journaled by ``paa/pipelines/rpc_host.py`` on pipeline-run
+lineages. These six tools are *not* pipeline calls: their audit rows use the
+coder's ADR-0046 ``TOOL_CALL_*`` family (below), and their semantic rows use
+the memory/chat vocabulary. Per the plan's fallback rule, each tool journals
+the memory/chat events it *naturally* produces (the table above), exactly the
+rows the chat surface writes for the same semantics (consults via
 :class:`~paa.chat.session.ChatSessionJournal.recall_consulted`, signals via
 ``signal_extracted``, full turns through :class:`~paa.chat.service.ChatService`).
 Those rows land on the **chat session lineage** — never on the tool-call
@@ -271,7 +274,7 @@ TOOL_MANIFEST: Final[dict[str, ToolSpec]] = {
                 ),
                 # Exactly one lookup key, declared on the wire the same way
                 # _validate_arguments enforces it.
-                "anyOf": [
+                "oneOf": [
                     {"required": ["fact_id"]},
                     {"required": ["alias"]},
                 ],
@@ -401,6 +404,9 @@ TOOL_MANIFEST: Final[dict[str, ToolSpec]] = {
                     "tokens_consumed": {"type": "integer"},
                     "bundle_tokens": {"type": "integer"},
                     "token_ceiling": {"type": "integer"},
+                    # Failure-only: the failed-turn branch writes it, so the
+                    # payload still validates against additionalProperties: false.
+                    "error": {"type": "string"},
                 },
                 required=["session_id", "turn_id", "status"],
             ),
@@ -1185,7 +1191,7 @@ def _token_matches(presented: str, expected: str | None) -> bool:
 
 
 #: Tools whose arguments must carry exactly one key from a group (the wire
-#: schema declares the same constraint via ``anyOf``).
+#: schema declares the same constraint via ``oneOf``).
 _ONE_OF_ARGUMENTS: Final[dict[str, tuple[str, ...]]] = {
     "memory_query": ("fact_id", "alias"),
 }
@@ -1214,7 +1220,9 @@ def _validate_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if missing:
         raise McpError(INVALID_PARAMS, f"tool {tool} requires argument(s) {missing}")
     one_of = _ONE_OF_ARGUMENTS.get(tool)
-    if one_of is not None and not any(key in arguments for key in one_of):
+    if one_of is not None and sum(key in arguments for key in one_of) != 1:
+        # Refuses both the zero-key and the both-keys call: "exactly one" is
+        # the message's own claim, and the wire schema's oneOf agrees.
         raise McpError(
             INVALID_PARAMS,
             f"tool {tool} requires exactly one of {sorted(one_of)}",

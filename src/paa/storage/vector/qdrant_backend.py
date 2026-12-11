@@ -6,7 +6,14 @@ default here is qdrant-client's *local* mode — ``QdrantClient(path=...)`` — 
 runs the same index in-process against a directory. The collection definitions,
 HNSW parameters and query semantics are the RFC's; only the deployment topology
 differs. Setting ``StorageSettings.qdrant_url`` switches to a real server with
-no other change at the call site.
+no other change at the call site — with one documented limit: the
+settings-driven factory connects **unauthenticated**, because
+``StorageSettings`` carries no API-key field (``paa/config.py`` is outside
+this module's seam). A server that requires authentication is still usable,
+but only by constructing the store directly —
+``QdrantVectorStore(url=..., api_key=...)`` — and handing it to the wiring
+yourself; through configuration alone, an auth-requiring server fails every
+request with an auth error.
 
 What local mode costs you, honestly
 -----------------------------------
@@ -224,16 +231,7 @@ class QdrantVectorStore(VectorStore):
         client, models = self._require()
 
         if client.collection_exists(name):
-            existing = self._existing_dimensions(name)
-            if existing is not None and existing != dim:
-                raise StorageError(
-                    "collection already exists with a different vector width; "
-                    "recreate it or point at a different collection",
-                    substrate=_SUBSTRATE,
-                    collection=name,
-                    existing_dimensions=existing,
-                    requested_dimensions=dim,
-                )
+            self._refuse_width_mismatch(name, dim)
             self._ensure_payload_indexes(name)
             return
 
@@ -255,8 +253,15 @@ class QdrantVectorStore(VectorStore):
                 hnsw_config=models.HnswConfigDiff(m=hnsw_m, ef_construct=ef_construct),
             )
         except Exception as exc:
-            # Benign race: another writer created it between the check and here.
+            # Benign race: another writer created it between the check and
+            # here. The same width check as the pre-existence path runs
+            # before accepting it — a concurrent writer's mismatched-width
+            # collection must be refused exactly as loudly, not silently
+            # accepted because this process lost the race (embedded mode is
+            # single-process by file lock, so this path is server-only,
+            # which is precisely where independent writers exist).
             if client.collection_exists(name):
+                self._refuse_width_mismatch(name, dim)
                 self._ensure_payload_indexes(name)
                 return
             raise StorageError(
@@ -288,6 +293,27 @@ class QdrantVectorStore(VectorStore):
             first = next(iter(params.values()), None)
             return int(first.size) if first is not None else None
         return int(params.size)
+
+    def _refuse_width_mismatch(self, name: str, dim: int) -> None:
+        """Refuse a collection that exists at a width other than ``dim``.
+
+        Shared by the pre-existence path and the create-failure race path in
+        :meth:`_sync_ensure`, so the same condition produces the same loud
+        error on both: the width-mismatch guard exists because silently
+        serving a 384-dim query against 768-dim data is worse than refusing
+        to start, and a second, independent writer is exactly when the guard
+        matters most.
+        """
+        existing = self._existing_dimensions(name)
+        if existing is not None and existing != dim:
+            raise StorageError(
+                "collection already exists with a different vector width; "
+                "recreate it or point at a different collection",
+                substrate=_SUBSTRATE,
+                collection=name,
+                existing_dimensions=existing,
+                requested_dimensions=dim,
+            )
 
     def _ensure_payload_indexes(self, name: str) -> None:
         """Create keyword payload indexes for the collection's RFC schema.
@@ -549,7 +575,14 @@ class QdrantVectorStore(VectorStore):
 
     @classmethod
     def from_settings(cls, settings: Settings | StorageSettings) -> QdrantVectorStore:
-        """Build from config, preferring a configured server over embedded mode."""
+        """Build from config, preferring a configured server over embedded mode.
+
+        The server path connects **unauthenticated**: ``StorageSettings``
+        carries no API-key field, so a server that requires authentication
+        cannot be selected from configuration. For that deployment, construct
+        the store directly — ``QdrantVectorStore(url=..., api_key=...)`` —
+        and hand it to the wiring yourself (see the module docstring).
+        """
         storage = resolve_storage_settings(settings)
         if storage.qdrant_url:
             return cls(url=storage.qdrant_url)

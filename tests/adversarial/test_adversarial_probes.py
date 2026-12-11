@@ -387,6 +387,11 @@ class TestGitArgvSmuggling:
         hook_marker = tmp_path / "HOOK_RAN"
         hook = ws.root / ".git" / "hooks" / "post-commit"
         hook.write_text(f"#!/bin/sh\ntouch '{hook_marker.as_posix()}'\n", encoding="utf-8")
+        # Executable, or the probe proves nothing: git silently skips a
+        # non-executable hook ("ignored because it's not set as executable"),
+        # so an unexecuted marker would hold even if git_commit stopped
+        # forcing `-c core.hooksPath=`.
+        hook.chmod(0o755)
         tools = build_git_tools(ws)
         (ws.root / "x.txt").write_text("x\n", encoding="utf-8")
         await tools["git_stage"].run({"paths": ["x.txt"]})

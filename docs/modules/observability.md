@@ -25,7 +25,7 @@ local ledger only — no egress, `config.py:738`), `log_level`, `log_json`,
 - `runs.py`: execution runs over `Database` (`hot_serving_execution_runs`).
 
 Every module logs via `structlog.get_logger(__name__)` (e.g. `runtime.py:55`,
-`src/paa/agents/orchestrator.py:61`, `ledger/store.py:37`, `ledger/recovery.py:58`).
+`src/paa/agents/orchestrator.py:61`, `ledger/store.py:37`, `ledger/recovery.py:68`).
 
 ## Dependencies and connections
 

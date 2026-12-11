@@ -24,9 +24,13 @@ So the properties pinned here are the ones that make the split sound:
   as text rather than refused;
 * a NUL is refused before any statement is issued at all, and so is a term
   with more grams than the candidate query can carry;
-* a non-ASCII alias is invisible to the count proxy — the alias column is
-  JSON text, and ``json.dumps`` escapes non-ASCII — so the answer is "no
-  match" on both substrates even though the gate would accept the pair.
+* a non-ASCII alias is no longer invisible to the answer: the raw alias
+  column is still JSON text and ``json.dumps`` still escapes non-ASCII, but
+  since P003 every row also carries ``aliases_norm`` — folded, non-escaped
+  — and that is the text the count proxy and the alias rung measure
+  against, so a pair the gate accepts resolves through the norm. (This
+  bullet replaces the pre-P003 "no match on both substrates" claim, which
+  ``TestTheEscapedAliasBlob`` — the repaired-behaviour pin — contradicted.)
 
 Every test here runs on the embedded substrate: no server, no ``psycopg``,
 no extra. The half that needs a live PostgreSQL to compare against is a
@@ -120,7 +124,7 @@ _TIE_PAIR: tuple[tuple[str, str], ...] = (
 #: The candidates arrive in the order ``(count proxy DESC, e.id ASC)`` and
 #: the gate's ``>=`` takes the **last** maximum — so among two rows with
 #: the same score and the same count, the **greater** id wins. (The two
-#: rows hold the same count: six of the term's nine grams each, the other
+#: rows hold the same count: seven of the term's ten grams each, the other
 #: three being the ones the changed character breaks.)
 _TIE_WINNER = "ent-bbb"
 _TIE_LOSER = "ent-aaa"
@@ -171,9 +175,13 @@ class _Row(NamedTuple):
     """One entity row, with the alias blob exactly as the index holds it.
 
     The blob is the *text* of the alias array — the JSON, quotes and all —
-    because that is the text the candidate query's measure is taken over on
-    both substrates. A test that measured over the expanded aliases would be
-    measuring a different thing than the engine measures.
+    because that is what this file's helpers (``_gram_sharing``'s oracle)
+    measure. Since P003 the engine's candidate query measures over the
+    stored ``aliases_norm`` instead; the two coincide for ASCII aliases
+    (the folded blob equals the norm) but diverge for a non-ASCII alias,
+    where the raw blob stays escaped — ``TestTheEscapedAliasBlob`` names
+    that case. A test that measured over the expanded aliases would still
+    be measuring a different thing than the helpers measure.
     """
 
     name: str
@@ -800,7 +808,8 @@ class TestTheTotalOrder:
 
         The schema's ``UNIQUE`` on ``canonical_name`` is case-*sensitive*,
         so the table can hold ``café`` and ``Café`` as two rows while the
-        rung's ``lower()`` comparison sees them as *one* key. Without an
+        rung's stored-fold comparison (term fold vs ``canonical_name_norm``)
+        sees them as *one* key. Without an
         order the answer was whichever row the engine's scan reached
         first — and the engine's scan is the physical order, so the two
         substrates answered differently over the same data.
@@ -839,7 +848,8 @@ class TestTheTotalOrder:
 
         The schema's ``UNIQUE`` on ``canonical_name`` is case-*sensitive*,
         so the table can hold ``café`` and ``Café`` as two rows while the
-        lookup's ``lower()`` comparison sees them as *one* key. An
+        lookup's stored-fold comparison (term fold vs ``canonical_name_norm``)
+        sees them as *one* key. An
         unordered lookup would refresh whichever row the engine's scan
         reached first — and the two substrates would refresh *different*
         rows, while :meth:`resolve_entity`, which is ordered, reads one

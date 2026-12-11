@@ -137,7 +137,10 @@ def snapshot_manifest(root: Path) -> ManifestSnapshot:
             if path.is_symlink():
                 target = path.readlink().as_posix()
                 digest = hashlib.sha256(("link:" + target).encode("utf-8")).hexdigest()
-                files.append(FileFacts(rel.as_posix(), len(target), digest))
+                # The link's size is its encoded byte length, not its
+                # character count — the same bytes the digest hashes, and
+                # the same unit the regular files' ``st_size`` rides in.
+                files.append(FileFacts(rel.as_posix(), len(target.encode("utf-8")), digest))
             elif path.is_file():
                 files.append(
                     FileFacts(rel.as_posix(), path.stat().st_size, _sha256_file(path))
@@ -334,8 +337,9 @@ def capped_stream(stream: str, text: str, *, cap_bytes: int) -> TranscriptStream
 
     The cap is applied to the *encoded* length (what the child actually
     produced), and the kept text is re-encoded safely: a cap that lands
-    mid-codepoint keeps the whole codepoint, because a mojibake
-    transcript is evidence about the cap, not the child.
+    mid-codepoint drops the partial trailing sequence, so the kept text
+    stays valid UTF-8 — a mojibake transcript is evidence about the cap,
+    not the child, and ``byte_length`` still reports the full length.
     """
     encoded = text.encode("utf-8", errors="replace")
     if len(encoded) <= cap_bytes:

@@ -22,6 +22,7 @@ What these tests pin:
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from typing import Any
 
@@ -87,6 +88,10 @@ class TestDecisionTable:
 
     def test_attested_null_result_is_served_as_null(self) -> None:
         """A real JSON null with a digest is a value, not an unknown outcome."""
+        # The attestation must attest the value it accompanies: the journal
+        # wrote sha256 over the canonical JSON of the result, so a recorded
+        # null carries the digest of ``b"null"`` — never a hand-forged
+        # placeholder, which the decision table reads as a corrupt row.
         record = _record(1, result=None)
         record = CallRecord(
             seq=record.seq,
@@ -94,12 +99,36 @@ class TestDecisionTable:
             fingerprint=record.fingerprint,
             outcome=record.outcome,
             result=None,
-            result_sha256="0" * 64,
+            result_sha256=hashlib.sha256(b"null").hexdigest(),
         )
         view = ReplayView({1: record})
         decision = view.check(1, "think", {"role": "worker"})
         assert decision.action is ReplayAction.SERVE
         assert decision.result is None
+
+    def test_a_corrupt_result_row_is_outcome_unknown_not_a_forged_null(self) -> None:
+        """A row folded to ``None`` whose digest covers the real bytes is corrupt.
+
+        An undecodable journal blob folds to ``None`` on read, but the stored
+        attestation covers the bytes that were actually written — the true
+        SHA-256 of the raw result, not the digest of a JSON ``null``. Serving
+        the folded value would present a forged null, so the decision table
+        answers OUTCOME_UNKNOWN, never SERVE.
+        """
+        raw = b"\x00\xff\xfe-not-json"
+        record = _record(1, result=None)
+        record = CallRecord(
+            seq=record.seq,
+            method=record.method,
+            fingerprint=record.fingerprint,
+            outcome=record.outcome,
+            result=None,
+            result_sha256=hashlib.sha256(raw).hexdigest(),
+        )
+        view = ReplayView({1: record})
+        decision = view.check(1, "think", {"role": "worker"})
+        assert decision.action is ReplayAction.OUTCOME_UNKNOWN
+        assert decision.action is not ReplayAction.SERVE
 
     def test_completed_without_an_attested_result_is_outcome_unknown(self) -> None:
         """An unresolvable blob is not a recorded ``null`` result (D-6)."""

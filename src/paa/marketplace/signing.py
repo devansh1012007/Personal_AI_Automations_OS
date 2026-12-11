@@ -100,11 +100,27 @@ def generate_keypair() -> KeyPair:
 
 
 def sign(payload: bytes, private_b64: str) -> str:
-    """Sign ``payload``, returning a base64 signature."""
-    key = _unb64(private_b64)
+    """Sign ``payload``, returning a base64 signature.
+
+    A corrupt key is a named ``ValueError("malformed signing key: …")``,
+    never a raw ``binascii.Error`` / ``UnicodeEncodeError`` traceback from
+    inside base64 (the caller's own contract — a key file that exists but
+    is not a keypair must be a *named* failure, and ``verify`` already
+    guards its decode the same way). The Ed25519 loader's 32-byte length is
+    pre-checked for the same reason: the loader's own ``ValueError`` would
+    quote nothing useful, and the length is the contract.
+    """
+    try:
+        key = _unb64(private_b64)
+    except ValueError:
+        # Not chained: the base64 machinery's message quotes the publisher's
+        # bytes, and a malformed key is one failure with one name.
+        raise ValueError("malformed signing key: not valid base64") from None
     if _cryptography_available():
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+        if len(key) != 32:
+            raise ValueError("malformed signing key: expected 32 raw bytes")
         private = Ed25519PrivateKey.from_private_bytes(key)
         return _b64(private.sign(payload))
     return _b64(hmac.new(key, payload, hashlib.sha256).digest())

@@ -157,9 +157,6 @@ _FENCE = re.compile(r"^\s*(?:```|~~~)")
 #: bare ``:NNN`` shorthand means a line in *that* file.
 _HEADING = re.compile(r"^\s*#{1,6}\s")
 
-#: An inline code span. The shorthand always lives in one.
-_SPAN = re.compile(r"`([^`\n]+)`")
-
 #: A backtick — the delimiter of an inline code span. Spans pair the way
 #: the parser pairs them (see :func:`reference_spans`): a backtick may
 #: close a span that opened on an earlier line, because a code span in
@@ -621,11 +618,19 @@ def check_reference(
         )
     target = candidates[0]
     total = len(_file_lines(str(target)))
-    if reference.first > total or reference.last > total:
+    if reference.first < 1 or reference.first > total or reference.last > total:
+        # ``:0`` is out of range, not "blank" — a zero-based citation names
+        # no line this file can have, and saying so keeps the defect honest.
         return (
             f"{reference.document}:{reference.document_line}: "
             f"{reference.quoted!r} — {target.relative_to(root).as_posix()} has "
             f"{total} lines"
+        )
+    if reference.first > reference.last:
+        return (
+            f"{reference.document}:{reference.document_line}: "
+            f"{reference.quoted!r} — the line range is inverted (no line can "
+            f"be both line {reference.first} and line {reference.last})"
         )
     if not _line_text(target, reference.first).strip():
         return (

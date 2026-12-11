@@ -62,9 +62,10 @@ from paa.core.types import (
     Permission,
     PermissionMode,
 )
+from paa.ledger.events import canonical_json
 from paa.ledger.replay import TaskProjection, project
 from paa.ledger.store import LedgerStore
-from paa.memory.creator import MemoryCreator
+from paa.memory.creator import MemoryCreator, SignalEnvelope
 from paa.memory.facts import Fact, FactRepository
 from paa.models.base import CompletionRequest, Message, ModelProvider, redact
 from paa.pipelines.base import (
@@ -622,13 +623,29 @@ class ChatTurnFacade:
             "text": text,
         }
         if self._signals is None:
-            # Degrade-never-raise: no cold lake, no episodic record, but the
-            # semantic path still runs on an unpersisted envelope — the
-            # creator's process_signal accepts a bare payload mapping.
-            result = await self._creator.process_signal(payload)
+            # Degrade-never-raise: no cold lake means no episodic record, but
+            # the semantic path still runs — on an unpersisted envelope,
+            # because process_signal reads a mapping as a cold-lake row and
+            # a bare payload has no "id" to read (the same shape the MCP
+            # surface's degrade uses). The assistant role stays episodic-only
+            # here exactly like the persisted path: a model's paraphrase of
+            # memory must not write itself back as a new fact.
             signal_id: str | None = None
-            outcome = result.outcome.value
-            facts_written = result.facts_written
+            if role == _ROLE_ASSISTANT:
+                outcome = "episodic_only"
+                facts_written: list[str] = []
+            else:
+                result = await self._creator.process_signal(
+                    SignalEnvelope(
+                        id=f"ephemeral:{self._turn_id}:{role}",
+                        channel=CHAT_CHANNEL,
+                        payload=payload,
+                        raw=canonical_json(payload),
+                        persisted=False,
+                    )
+                )
+                outcome = result.outcome.value
+                facts_written = result.facts_written
         else:
             signal = await self._signals.record(
                 CHAT_CHANNEL,

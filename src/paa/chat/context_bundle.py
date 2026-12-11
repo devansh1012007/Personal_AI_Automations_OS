@@ -281,11 +281,16 @@ def build_context_bundle(
         token_ceiling=ceiling,
     )
 
-    by_element_id = {
-        f"{_FACT_ID_PREFIX}{fact.get('id')}": fact
-        for fact in kept_facts
-        if isinstance(fact.get("id"), str)
-    }
+    # First-wins, matching the gatherer's ``_candidate_pool`` dedup: nothing
+    # above enforces that ``recalled_facts`` carries unique ids, and the
+    # packed element's content/confidence/importance come from the FIRST
+    # record — so the provenance stamp must too. A dict-comprehension join
+    # here would be last-write-wins and mis-attribute the origin session the
+    # memory rail renders.
+    by_element_id: dict[str, Mapping[str, Any]] = {}
+    for fact in kept_facts:
+        if isinstance(fact.get("id"), str):
+            by_element_id.setdefault(f"{_FACT_ID_PREFIX}{fact.get('id')}", fact)
     provenance: list[BundleProvenance] = []
     for element in packet.elements:
         if not element.id.startswith(_FACT_ID_PREFIX):

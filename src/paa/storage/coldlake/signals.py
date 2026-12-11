@@ -104,12 +104,16 @@ class SignalRepository:
     """Read/write access to ``cold_lake_signals``.
 
     Claim lifecycle note for the integrator: :meth:`claim_unprocessed` moves rows
-    to ``processing``, and the schema has no ``claimed_at`` column, so a worker
-    that dies mid-claim leaves its rows in ``processing`` with nothing to time
-    them out against. Recovering those is the queue layer's job (it owns the
-    visibility timeout in :class:`paa.config.QueueSettings`); this repository
-    deliberately does not invent a heuristic — guessing which claims are stale
-    from ``received_at`` would re-deliver live work under load.
+    to ``processing`` and stamps ``processed_at`` with the claim instant in the
+    same transaction. The schema has no ``claimed_at`` column, so
+    ``processed_at`` doubles as the claim-lease stamp: the daemon's
+    stranded-claim sweep (``MemoryCreator.requeue_stranded``) requeues
+    ``processing`` rows whose ``processed_at`` is NULL or older than its lease
+    window, so a claim made here holds its rows against that sweep until the
+    lease lapses. A worker that dies mid-claim leaves exactly the stamp the
+    sweep needs — its rows are requeued once the lease expires, which is the
+    recovery path for this table (the queue layer's visibility timeout covers
+    ``queue_messages``, not this repository).
     """
 
     def __init__(
@@ -221,6 +225,16 @@ class SignalRepository:
         pollers would read the same ids and both believe they owned them —
         which, since processing a signal writes facts, means duplicated memory.
 
+        The claim writes its own lease. ``processed_at`` is stamped with the
+        claim instant inside this transaction — the same column
+        ``mark_processed`` fills on completion — because the daemon's
+        stranded-claim sweep (``MemoryCreator.requeue_stranded``) requeues
+        ``processing`` rows whose ``processed_at`` is NULL or older than its
+        lease window. A stamp-less claim would satisfy ``IS NULL`` on the
+        sweep's very next run and be re-delivered while its worker was still
+        processing it; stamped, it is as sweep-safe as the claims
+        ``MemoryCreator._claim`` writes for itself.
+
         The flip is guarded as well as batched. On the server substrate the
         transaction is READ COMMITTED with no row locks, so two pollers can
         both *select* the same ``unprocessed`` rows; an unguarded
@@ -256,16 +270,25 @@ class SignalRepository:
                 return []
             ids = [row["id"] for row in rows]
             placeholders = ",".join("?" * len(ids))
+            # The lease stamp is taken inside the transaction so it measures
+            # the actual claim instant, and it rides in the same UPDATE as the
+            # status flip — the sweep keys on (status, processed_at), so a
+            # flip without the stamp would leave the freshly claimed rows
+            # immediately stealable (processed_at IS NULL).
+            claimed_at = utc_now()
             async with conn.execute(
-                "UPDATE cold_lake_signals SET sync_status = 'processing' "
+                "UPDATE cold_lake_signals "
+                "SET sync_status = 'processing', processed_at = ? "
                 f"WHERE id IN ({placeholders}) AND sync_status = 'unprocessed' "
                 "RETURNING id",
-                ids,
+                [to_iso(claimed_at), *ids],
             ) as cur:
                 won = {row["id"] for row in await cur.fetchall()}
 
         claimed = [
-            _signal_from_row(row).model_copy(update={"sync_status": "processing"})
+            _signal_from_row(row).model_copy(
+                update={"sync_status": "processing", "processed_at": claimed_at}
+            )
             for row in rows
             if row["id"] in won
         ]

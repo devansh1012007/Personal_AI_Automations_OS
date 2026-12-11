@@ -52,22 +52,33 @@ class ScriptedModel:
         verdict: str = "PASS",
     ) -> None:
         self.calls: list[dict[str, Any]] = []
-        self._steps = steps or [
-            {
-                "index": 0,
-                "action": "write the summary file",
-                "agent": "worker",
-                "mutates": True,
-                # A real mutating step must leave something for validation to
-                # check — the honest engine refuses an artifact that enables
-                # no check (a gate that checked nothing has not passed
-                # anything). The command prints a minimal, well-formed
-                # new-file patch; the WorkerCell surfaces sandbox stdout as
-                # the step's patch, the critic's dry-run plans it, and the
-                # task commits the way a real diff-producing step would.
-                "command": ["python3", "-c", _SUMMARY_PATCH_COMMAND],
-            }
-        ]
+        # ``steps=[]`` must reach the runtime: the real planner refuses an
+        # empty plan (``paa/agents/reasoning.py`` raises on ``not steps``),
+        # so a test of that refusal path needs the empty list handed through
+        # verbatim. ``steps or [...]`` conflated an explicitly empty plan
+        # with "unset" and silently swapped in the default mutating step, so
+        # such a test would exercise the wrong data and pass for the wrong
+        # reason. Parenthesised to stay ruff-format-stable.
+        self._steps = (
+            steps
+            if steps is not None
+            else [
+                {
+                    "index": 0,
+                    "action": "write the summary file",
+                    "agent": "worker",
+                    "mutates": True,
+                    # A real mutating step must leave something for validation to
+                    # check — the honest engine refuses an artifact that enables
+                    # no check (a gate that checked nothing has not passed
+                    # anything). The command prints a minimal, well-formed
+                    # new-file patch; the WorkerCell surfaces sandbox stdout as
+                    # the step's patch, the critic's dry-run plans it, and the
+                    # task commits the way a real diff-producing step would.
+                    "command": ["python3", "-c", _SUMMARY_PATCH_COMMAND],
+                }
+            ]
+        )
         self._verdict = verdict
 
     async def complete_structured(

@@ -313,7 +313,18 @@ async def serve(
         reply(
             {"jsonrpc": "2.0", "id": my_id, "method": method, "params": params}
         )
-        result = await future
+        try:
+            result = await future
+        except asyncio.CancelledError:
+            # The run task was cancelled while parked here (pipeline.cancel
+            # mid-call): pop the entry before re-raising, or it stays in
+            # ``pending`` for the child's lifetime — one orphaned future per
+            # cancelled run, with a late host reply to the orphaned id set
+            # on a future nobody will ever await. The host-side counterpart
+            # pops its pending entry on cancel/timeout; this is the same
+            # cleanup on the child side.
+            pending.pop(my_id, None)
+            raise
         if isinstance(result, Mapping) and "error" in result:
             error = result["error"]
             raise RpcError(
@@ -391,7 +402,15 @@ async def serve(
                 # Conflating the two would answer a reply with a reply
                 # (a -32601 loop that deadlocks the wire), and never
                 # resolving the future would hang every ctx call.
-                future = pending.pop(request_id, None)
+                try:
+                    future = pending.pop(request_id, None)
+                except TypeError:
+                    # An unhashable id — a JSON object or array the protocol
+                    # never defines. Every other junk shape is skipped, not
+                    # fatal; a frame whose id routes to nothing is skipped
+                    # too, and the loop answers the next frame instead of
+                    # dying on ``unhashable type``.
+                    continue
                 if future is not None and not future.done():
                     future.set_result(message)
                 continue
@@ -399,6 +418,24 @@ async def serve(
             if not isinstance(params, dict):
                 params = {}
             if method == "pipeline.initialize":
+                if run_task is not None and not run_task.done():
+                    # One run at a time: a re-initialize during a live run
+                    # would replace ``ctx`` (whose sequence counter restarts
+                    # at zero, breaking the host's strict seq check) while
+                    # the only handle to the running task is kept alive. The
+                    # run's answer is the reserved invalid-request refusal,
+                    # the same door the run-before-initialize refusal uses.
+                    reply(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "error": {
+                                "code": -32600,
+                                "message": "a pipeline.run is already active",
+                            },
+                        }
+                    )
+                    continue
                 if params.get("protocol") != PROTOCOL_VERSION:
                     reply(
                         {
@@ -415,19 +452,32 @@ async def serve(
                     )
                     continue
                 try:
-                    tokens: dict[str, str] = json.loads(
+                    parsed_tokens: Any = json.loads(
                         os.environ.get(TOKENS_ENV, "{}")
                     )
-                except json.JSONDecodeError:
-                    tokens = {}
+                except ValueError:
+                    # ``json.JSONDecodeError`` is a ``ValueError``; the
+                    # launcher's variable is not ours to trust.
+                    parsed_tokens = None
+                # A valid-JSON-but-not-object value (a shell-quoting bug can
+                # write '[]' or '42') folds to {} here rather than dying
+                # mid-handshake inside the tokens mapping's constructor —
+                # the same shape guard every other host-supplied field gets.
+                tokens: dict[str, str] = (
+                    parsed_tokens if isinstance(parsed_tokens, dict) else {}
+                )
                 recorded = params.get("resume", {})
                 resume_mapping: Mapping[str, Any] = (
                     recorded if isinstance(recorded, Mapping) else {}
                 )
+                try:
+                    recorded_calls = int(resume_mapping.get("recorded_calls", 0))
+                except (TypeError, ValueError):
+                    recorded_calls = 0
                 ctx = PipelineCtx(
                     request,
                     tokens,
-                    int(resume_mapping.get("recorded_calls", 0)),
+                    recorded_calls,
                     task=params.get("task") if isinstance(
                         params.get("task"), Mapping
                     ) else None,
@@ -455,6 +505,24 @@ async def serve(
                             "error": {
                                 "code": -32600,
                                 "message": "pipeline.run before pipeline.initialize",
+                            },
+                        }
+                    )
+                    continue
+                if run_task is not None and not run_task.done():
+                    # The stated invariant — one call at a time per
+                    # ``pipeline.run`` — enforced, not assumed: a second run
+                    # used to overwrite ``run_task``, dropping the only
+                    # handle to the live run (uncancellable, racing its
+                    # reply). The reserved invalid-request refusal, the same
+                    # answer the run-before-initialize refusal gives.
+                    reply(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "error": {
+                                "code": -32600,
+                                "message": "a pipeline.run is already active",
                             },
                         }
                     )

@@ -70,7 +70,7 @@ it is "a guard against a confused agent, not a hostile one" (`sandbox/base.py:26
 ### 6. Workspace jail
 
 `resolve_workspace` / `assert_inside_workspace` resolve paths (collapse `..`,
-follow symlinks) and confine writes to one directory (`sandbox/base.py:605`,
+follow symlinks) and confine writes to one directory (`sandbox/base.py:607`,
 `:628`). Comparison on resolved paths defeats `..`/symlink escapes.
 
 ### 7. Environment allowlist (no ambient secret leakage)
@@ -108,7 +108,7 @@ short-circuits on CRITICAL or structural failure; never acts on "mostly valid"
 - LOCKDOWN: network patterns and `NET_EGRESS`/`EXTERNAL_WRITE` declarations
   blocked regardless of what the plan declares (`policy.py:194`).
 - SAFE: irreversible operations (`rm -rf`, `DROP TABLE`, `git push --force`,
-  …) hard-blocked (`policy.py:213`, `_IRREVERSIBLE_PATTERNS`).
+  …) hard-blocked (`policy.py:250`, `_IRREVERSIBLE_PATTERNS`).
 - Paths: forbidden write roots (`/etc`, `/usr`, `C:\Windows`, …) and `..`
   traversal blocked (`policy.py:222`).
 - Operator rules (regex) from `hot_serving_policy_rules`; malformed rules
@@ -130,7 +130,7 @@ correlations (`delegation.py:167`).
 
 - Model provider errors and exceptions redact secrets via `redact()`
   (`models/base.py:256`, patterns for `sk-`, Bearer, `api_key=`).
-- `CompletionResponse.to_payload()` excludes generated text (`models/base.py:560`).
+- `CompletionResponse.to_payload()` excludes generated text (`models/base.py:561`).
 - Skills never receive secrets; they emit a `get_secret` system call resolved by
   the host `SecretBroker` after checking `PERM_SECRET_READ`
   (`skills/secrets.py:304`). Plaintext exists only in the host process for one

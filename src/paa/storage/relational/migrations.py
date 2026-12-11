@@ -314,6 +314,38 @@ _SCHEMA_FILES: dict[Engine, Path] = {
 }
 
 
+#: PostgreSQL's SQLSTATE for "undefined table" — the code the server reports
+#: when the statement names a relation that does not exist.
+_UNDEFINED_TABLE_SQLSTATE = "42P01"
+
+
+def _is_absent_version_log(exc: QueryRejected) -> bool:
+    """Whether a rejected version-log read means only "the table is absent".
+
+    ``_version_rows`` reads the absence of the version-log table as "no
+    log", and every other rejection as a real failure. The two engines
+    report the missing table in their own vocabularies, and each arrives
+    here already translated, so the discriminator is per engine:
+
+    * PostgreSQL: ``_translate_postgres_error`` stores the SQLSTATE in the
+      neutral error's ``details``, so ``undefined_table`` is read back from
+      there (``42P01``).
+    * SQLite: ``translate_sqlite_error`` keeps the driver's wording in the
+      message, and a missing table is always reported as "no such table" —
+      a missing *view* or *index* would arrive on the version-log read only
+      if the log were never a table at all, which the absence reading also
+      covers.
+
+    Everything else — a rejected read on a log that *exists*, a contention
+    failure, a malformed statement — is a real failure, and the caller
+    re-raises it: a database whose log cannot be read is not a database
+    that needs creating.
+    """
+    if exc.details.get("sqlstate") == _UNDEFINED_TABLE_SQLSTATE:
+        return True
+    return "no such table" in exc.message.lower()
+
+
 @dataclass(frozen=True, slots=True)
 class GuardedStatement:
     """Statements that run only when the guard says they are still needed.
@@ -1229,10 +1261,15 @@ def _entity_fts_norm_step(table: str, column: str) -> MigrationStep:
     now the grams of the Python-folded, non-escaped text, so the
     SQLite candidate set is the same set PostgreSQL draws with
     ``LIKE`` over the normalised columns. The backfill runs after
-    this step, so each backfilled row's ``UPDATE`` fires these
-    triggers and the index is rebuilt row by row - no separate
-    rebuild statement is needed. PostgreSQL has no FTS table;
-    its half is empty.
+    this step, but it does **not** rebuild the index row by row:
+    the backfill's ``UPDATE`` fires this step's update trigger,
+    whose ``'delete'`` half is handed the row's *old* normalised
+    values — ``NULL`` for a row that has never been normalised —
+    and a contentless FTS table's ``'delete'`` removes exactly
+    the tokens it is handed, no more. The index is rebuilt by the
+    dedicated step registered immediately after the backfill,
+    :func:`_entity_fts_rebuild_step` (migrations.py:1482).
+    PostgreSQL has no FTS table; its half is empty.
     """
     insert_trigger = "trg_entity_fts_insert"
     delete_trigger = "trg_entity_fts_delete"
@@ -2478,7 +2515,13 @@ class MigrationRunner:
         """
         try:
             rows = await self._transport.read(self._render(_VERSION_ROWS_SQL[self._engine]))
-        except QueryRejected:
+        except QueryRejected as exc:
+            if not _is_absent_version_log(exc):
+                # The log exists but the read was refused for some other
+                # reason — a misread must not be swallowed as "no log",
+                # because that reading would send the runner off to
+                # create a schema over one that already exists.
+                raise
             return []  # the table is absent => no version log
         versions: list[int] = []
         for row in rows:

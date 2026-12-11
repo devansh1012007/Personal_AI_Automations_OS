@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import urllib.parse
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from datetime import UTC, datetime
@@ -136,6 +137,10 @@ class Database:
 
         self._write_conn: aiosqlite.Connection | None = None
         self._write_lock = asyncio.Lock()
+        # Serialises ``connect()`` itself: two tasks that connect at once
+        # must open one set of connections, not two (each leaked set holds
+        # an aiosqlite worker thread per connection).
+        self._connect_lock = asyncio.Lock()
         self._read_pool: asyncio.Queue[aiosqlite.Connection] | None = None
         self._all_reads: list[aiosqlite.Connection] = []
         self._closed = False
@@ -166,9 +171,33 @@ class Database:
         await self.close()
 
     async def connect(self) -> None:
-        """Open connections and apply the schema. Idempotent."""
-        if self._write_conn is not None:
+        """Open connections and apply the schema. Idempotent.
+
+        Serialised under its own lock. Two tasks may call this at once —
+        a runtime that shares the object across coroutines — and without
+        the lock both would pass the fast-path check before either
+        finished opening, each opening its own write connection and read
+        pool while the first set leaked. A fast path outside the lock
+        keeps the common already-connected call cheap; tasks that are
+        actually racing re-check inside the lock.
+        """
+        # The fast-path answer is taken on a local bool rather than read
+        # from the attribute directly: mypy narrows the attribute after
+        # the check, and a narrowed ``self._write_conn`` makes the in-lock
+        # re-check below look unreachable to the CI gate's
+        # ``warn_unreachable``. The bool narrows nothing, so the re-check
+        # stays provably reachable — an await can always change the
+        # attribute while this task waits for the lock.
+        connected = self._write_conn is not None
+        if connected:
             return
+        async with self._connect_lock:
+            if self._write_conn is not None:
+                return
+            await self._connect()
+
+    async def _connect(self) -> None:
+        """Open the write connection and the read pool. Caller holds the lock."""
         _require_supported_sqlite()
 
         # A database that was closed and is opened again is a database that
@@ -243,7 +272,16 @@ class Database:
     async def _open(self, *, readonly: bool) -> aiosqlite.Connection:
         try:
             if readonly:
-                uri = f"file:{self._path.as_posix()}?mode=ro"
+                # The path is percent-encoded (``?`` → ``%3F``, ``#`` →
+                # ``%23``, ``%`` → ``%25``) so it cannot be read as URI
+                # syntax: an unencoded ``?`` or ``#`` in a directory name
+                # would start a new URI component and re-point the read
+                # at a different file. ``/`` and ``:`` stay literal —
+                # they are the URI's own structure.
+                uri = (
+                    "file:"
+                    f"{urllib.parse.quote(self._path.as_posix(), safe='/:')}?mode=ro"
+                )
                 conn = await aiosqlite.connect(uri, uri=True, isolation_level=None)
             else:
                 conn = await aiosqlite.connect(self._path, isolation_level=None)
@@ -430,6 +468,11 @@ class Database:
         the next BEGIN with "cannot start a transaction within a
         transaction", so the write connection is replaced rather than
         reused.
+
+        A cancellation that lands *during* the ROLLBACK is the same
+        ambiguous state, so it replaces the connection too — but it is
+        re-raised rather than swallowed: swallowing a ``CancelledError``
+        turns task shutdown into a hang.
         """
         try:
             await conn.execute("ROLLBACK")
@@ -442,6 +485,16 @@ class Database:
                 "database.rollback_failed", error=str(translate_sqlite_error(exc))
             )
             await self._replace_write_connection(conn)
+        except BaseException as exc:
+            # CancelledError and KeyboardInterrupt, which ``except
+            # Exception`` cannot see since 3.8. The ROLLBACK's outcome is
+            # as unknown here as in the arm above, so the connection is
+            # replaced the same way — and the signal is re-raised, because
+            # a rollback must never swallow the cancellation it was
+            # interrupted by.
+            log.warning("database.rollback_interrupted", error=type(exc).__name__)
+            await self._replace_write_connection(conn)
+            raise
 
     async def _replace_write_connection(self, stale: aiosqlite.Connection) -> None:
         """Put the write connection back into a known state.
@@ -558,9 +611,15 @@ class Database:
     # -- maintenance -------------------------------------------------------
 
     async def vacuum(self) -> None:
-        """Reclaim space. Runs outside a transaction, as SQLite requires."""
-        conn = self._require_write()
+        """Reclaim space. Runs outside a transaction, as SQLite requires.
+
+        The connection is taken *under* the write lock — the same
+        invariant ``transaction()`` follows — so a concurrent failed
+        rollback's connection replacement cannot strand this VACUUM on a
+        stale, closed connection.
+        """
         async with self._write_lock:
+            conn = self._require_write()
             try:
                 await conn.execute("VACUUM")
             except sqlite3.Error as exc:

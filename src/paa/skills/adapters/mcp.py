@@ -171,6 +171,12 @@ _MAX_REASON_CHARS = 200
 #: unbounded loop; a real catalogue never needs anywhere near this many pages.
 _MAX_TOOL_PAGES = 100
 
+#: Upper bound on a ``Content-Length`` body (4 MiB). A header above the cap is
+#: refused like a malformed one: honouring it would park the read state machine
+#: in ``_CL_AWAITING_BODY`` forever (every in-flight call times out) while the
+#: host-side buffer grows without limit as the server keeps streaming.
+_MAX_CONTENT_LENGTH = 4 * 1024 * 1024
+
 #: Read-side framing states. ``None`` (line mode) means the next complete line
 #: is a payload unless it opens a ``Content-Length`` header block; the other two
 #: states are *inside* such a block, held open across chunk boundaries by
@@ -405,11 +411,18 @@ class MCPClient:
                     length = int(header.split(":", 1)[1].strip())
                 except (IndexError, ValueError):
                     length = -1
-                if length < 0:
-                    log.warning("skills.mcp.bad_content_length", header=header)
+                if length < 0 or length > _MAX_CONTENT_LENGTH:
+                    log.warning(
+                        "skills.mcp.bad_content_length",
+                        header=header,
+                        cap=_MAX_CONTENT_LENGTH,
+                    )
                     # Same treatment the stream-based reader gave a bad header:
                     # hand the dispatcher an unparsable payload so the
-                    # malformed-line path skips it and the loop lives on.
+                    # malformed-line path skips it and the loop lives on. The
+                    # framing state stays line mode, so the reader resyncs on
+                    # the next line-framed message instead of parking in
+                    # AWAITING_BODY behind a body that will never arrive.
                     return ""
                 self._cl_length = length
                 self._cl_state = _CL_DRAINING_HEADERS
@@ -475,15 +488,24 @@ class MCPClient:
         self._next_id += 1
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._pending[message_id] = future
-
-        await self._send(
-            {"jsonrpc": "2.0", "id": message_id, "method": method, "params": params or {}}
-        )
         try:
+            await self._send(
+                {"jsonrpc": "2.0", "id": message_id, "method": method, "params": params or {}}
+            )
             return await asyncio.wait_for(future, timeout=timeout)
         except TimeoutError:
+            # ``wait_for`` cancelled the future before raising: drop the entry
+            # so a late reply is an unknown id, not a resolution of a caller
+            # that has already given up.
             self._pending.pop(message_id, None)
             raise TimeoutError(f"MCP request {method!r} timed out after {timeout}s") from None
+        finally:
+            # A failed ``_send`` (broken pipe) or a caller cancelled mid-exchange
+            # must not leak a dead entry the success path would never clean (the
+            # dispatcher pops its own slot on resolution): drop the future unless
+            # a reply actually resolved it.
+            if not future.done() or future.cancelled():
+                self._pending.pop(message_id, None)
 
     async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         """Send a JSON-RPC notification (no id, no reply expected)."""
@@ -669,9 +691,18 @@ class McpServerAdapter(SkillAdapter):
         ``timeout``) covers the handshake too — a server that takes longer
         than the caller's whole budget to boot is unusable at any budget, and
         the old fixed 10 s hid that from the caller's clock.
+
+        ``allow_network`` is derived from the same intersection the policy gate
+        enforces: the server child reaches the network only when
+        ``PERM_NET_EGRESS`` survives ``mandate ∩ policy``. A LOCKDOWN discovery
+        session's spec honestly declares no egress (the mode's promise is not
+        contradicted by the spawn), and a call the gate granted is not spawned
+        severed on backends that enforce the flag.
         """
         client = MCPClient(self._server_command, write_framing=self._write_framing)
-        await client.start(backend, env=env)
+        await client.start(
+            backend, env=env, allow_network=Permission.NET_EGRESS in self._grants()
+        )
         try:
             await client.initialize(timeout=_DEFAULT_TIMEOUT if timeout is None else timeout)
             yield client
@@ -850,9 +881,12 @@ class McpServerAdapter(SkillAdapter):
         call_timeout = timeout if timeout is not None else _DEFAULT_TIMEOUT
         started = time.perf_counter()
 
-        # An unformable call costs no lineage: the env-formability check (and
-        # the broker's own permission gate, if it fires) precedes the PROPOSED
-        # row, exactly as the MCP server resolves sessions before journalling.
+        # An unformable call costs no lineage: the env-formability *pre-check*
+        # (an env_allowlist with no broker bound at all) precedes the PROPOSED
+        # row. The broker's own authorization fires later, inside
+        # ``_invocation_env`` — after the row exists — so that refusal is
+        # journalled ``denied`` below (ADR-0046: the sweep never sees a bare
+        # PROPOSED, the same treatment the gate's denial gets).
         if contract.invocation.env_allowlist and secret_broker is None:
             raise SkillContractError(
                 "the invocation names env_allowlist secrets but no secret broker "
@@ -895,8 +929,8 @@ class McpServerAdapter(SkillAdapter):
                 missing=[p.value for p in missing], mode=self._permission_mode.value
             )
 
-        env = self._invocation_env(contract, secret_broker)
         try:
+            env = self._invocation_env(contract, secret_broker)
             async with self._session(backend, env=env, timeout=call_timeout) as client:
                 result = await client.call_tool(tool_name, arguments, timeout=call_timeout)
         except asyncio.CancelledError:
@@ -923,6 +957,15 @@ class McpServerAdapter(SkillAdapter):
                 error=f"MCP server connection failed: {exc}",
                 latency_ms=(time.perf_counter() - started) * 1000.0,
             )
+        except PermissionDeniedError as exc:
+            # The broker's own gate refused inside ``_invocation_env`` — after
+            # the PROPOSED row exists. Journal the denial before re-raising so
+            # the refusal never leaves a bare PROPOSED the sweep would have to
+            # classify as an unknown outcome (ADR-0046).
+            if journal is not None:
+                reason = f"secret broker refused: {exc.message}"
+                await journal.denied(ctx, reason[:_MAX_REASON_CHARS])
+            raise
         except SkillContractError as exc:
             if journal is not None:
                 await journal.after(ctx, ok=False, result_sha=None)

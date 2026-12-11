@@ -314,6 +314,14 @@ class _TranslatingCursor:
     same translation, so the errors that escape a transaction body are
     the neutral ones whichever step produced them.
 
+    The boundaries here catch ``ValueError`` beside ``sqlite3.Error``:
+    closing an ``aiosqlite`` connection while a statement or fetch is in
+    flight raises a bare ``ValueError`` ("Connection closed"), not an
+    ``sqlite3`` exception — and the PostgreSQL statement boundary catches
+    ``Exception``, so the SQLite boundary would otherwise be the one place
+    a closed connection escaped translation and reached a repository as a
+    raw driver error.
+
     Everything else forwards to the driver's cursor unchanged —
     ``rowcount`` because a write path reports it, ``close`` because
     :class:`Result` closes the cursor on ``async with`` exit, and the
@@ -333,19 +341,19 @@ class _TranslatingCursor:
     async def fetchone(self) -> Any:
         try:
             return await self._cursor.fetchone()
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError) as exc:
             raise translate_sqlite_error(exc) from exc
 
     async def fetchall(self) -> list[Any]:
         try:
             return await self._cursor.fetchall()
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError) as exc:
             raise translate_sqlite_error(exc) from exc
 
     async def fetchmany(self, size: int) -> list[Any]:
         try:
             return await self._cursor.fetchmany(size)
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError) as exc:
             raise translate_sqlite_error(exc) from exc
 
     async def close(self) -> None:
@@ -371,7 +379,7 @@ class SqliteTransactionConnection:
     async def _execute(self, sql: str, params: Sequence[Any]) -> Cursor:
         try:
             cursor = cast(Cursor, await self._conn.execute(sql, tuple(params)))
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError) as exc:
             raise translate_sqlite_error(exc) from exc
         # A step-time failure escapes through the fetches, not through this
         # await, so the cursor handed back is the translating one — see
@@ -381,5 +389,5 @@ class SqliteTransactionConnection:
     async def executemany(self, sql: str, rows: Iterable[Sequence[Any]]) -> None:
         try:
             await self._conn.executemany(sql, [tuple(row) for row in rows])
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError) as exc:
             raise translate_sqlite_error(exc) from exc

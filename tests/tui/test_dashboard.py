@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
 from rich.console import Console
 
 from paa.core.types import ComplexityModality, CorrelationId
@@ -746,3 +748,320 @@ def test_status_errors_render_the_payloads_own_keys() -> None:
     assert "VALIDATION_FAILED" in out
     assert "- ?: " not in out
 
+
+# ---------------------------------------------------------------------------
+# P3 remediation wave (WS-08) — regression pins for the runner/dashboard/
+# dispatcher/theme findings. Each pin names the finding it closes.
+# ---------------------------------------------------------------------------
+
+
+def _captured_console(monkeypatch: Any) -> Console:
+    """Swap the runner's Console for a captured one; return it for asserts.
+
+    run_tui builds its own ``Console()`` (to stdout); a loop-driven test
+    monkeypatches the name in ``paa.tui.runner`` so everything it prints
+    lands in a StringIO this helper hands back.
+    """
+    buf = io.StringIO()
+    captured = Console(file=buf, width=200, force_terminal=False)
+    monkeypatch.setattr("paa.tui.runner.Console", lambda: captured)
+    return captured
+
+
+class _HeadsLedger:
+    """Fake ledger: fixed ASC correlation heads, canned events per id."""
+
+    def __init__(
+        self, heads: list[str], events: dict[str, list[Any]] | None = None
+    ) -> None:
+        self.heads = heads
+        self.events = events or {}
+
+    async def open_correlations(self) -> list[str]:
+        return list(self.heads)
+
+    async def read_correlation(self, cid: Any) -> list[Any]:
+        return list(self.events.get(str(cid), []))
+
+
+class _LoopRuntime:
+    """Minimal runtime fake that drives run_tui's loop end-to-end.
+
+    Empty ledger (no rows, every panel "No data yet"), no backends, and a
+    close() recorder so a pin can tell the loop survived (closed only after
+    the quit, never mid-session).
+    """
+
+    def __init__(self) -> None:
+        self.ledger = _HeadsLedger([])
+        self.db = None
+        self.sandbox = None
+        self.vector_store = None
+        self.graph_store = None
+        self.queue = None
+        self.model_router = None
+        self.agents: dict[str, Any] = {}
+        self.settings = SimpleNamespaceHome()
+        self.orchestrator: Any = None
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class SimpleNamespaceHome:
+    """The two Settings attributes _build_info reads on the loop path."""
+
+    def __init__(self) -> None:
+        self.home = "/tmp/paa-tui-loop-test"
+        self.policy = type("_Policy", (), {"mode": type("_Mode", (), {"value": "ask"})()})()
+
+
+# F01 + F06 — a NULL agent_role row renders "-" and the whole timestamp.
+async def test_ledger_null_role_event_renders_dash_not_typeerror() -> None:
+    from paa.core.types import EventType, new_correlation_id
+    from paa.ledger.events import LedgerEvent
+
+    cid = new_correlation_id()
+    event = LedgerEvent.create(
+        cid,
+        EventType.TASK_REQUESTED,
+        payload={},
+        agent_role=None,
+        state_version=None,
+        recorded_at=datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC),
+    )
+    assert event.agent_role is None  # the store's NULL round-trip shape
+    console = _console()
+    console.print(render_ledger([event], str(cid)))
+    out = console.file.getvalue()
+    assert "agent=-" in out  # not a TypeError out of the format spec
+    assert "v-" in out
+    assert "03:04:05" in out  # F06: minutes render, no stray "%:" garbage
+    assert "%" not in out
+
+
+# F02 — the dispatch error echo escapes the operator's markup.
+async def test_run_tui_survives_markup_in_the_operators_input(
+    monkeypatch: Any, paa_home: Any
+) -> None:
+    from paa.tui.runner import run_tui
+
+    console = _captured_console(monkeypatch)
+    rt = _LoopRuntime()
+    lines = iter(["[/red]x", "q"])
+
+    def reader() -> str | None:
+        try:
+            return next(lines)
+        except StopIteration:
+            return None
+
+    await run_tui(stdin=reader, rt=rt)
+    out = console.file.getvalue()
+    # The tokens rendered literally (escaped, not parsed), and the loop
+    # survived to the quit — closed once, at teardown, not mid-session.
+    assert "unknown command: [/red]x" in out
+    assert rt.closed is True
+
+
+# F03 — a refusing gate prints its PaaError instead of killing the loop.
+async def test_run_tui_survives_a_refused_gate_command(
+    monkeypatch: Any, paa_home: Any
+) -> None:
+    from paa.core.errors import PaaError
+    from paa.tui.runner import run_tui
+
+    console = _captured_console(monkeypatch)
+    rt = _LoopRuntime()
+
+    class _RefusingOrchestrator:
+        async def clear_human_gate(
+            self, cid: Any, *, approved: bool, note: str | None
+        ) -> Any:
+            raise PaaError("task is not awaiting human attestation")
+
+    rt.orchestrator = _RefusingOrchestrator()
+    lines = iter(["gate 12345678-1234-1234-1234-123456789012 --approve", "q"])
+
+    def reader() -> str | None:
+        try:
+            return next(lines)
+        except StopIteration:
+            return None
+
+    await run_tui(stdin=reader, rt=rt)
+    out = console.file.getvalue()
+    assert "task is not awaiting human attestation" in out
+    # The refusal did not end the session: the loop ran on to the quit.
+    assert rt.closed is True
+
+
+# F05 — a None vector store renders "n/a", never the string's class name.
+def test_empty_dashboard_vector_store_none_renders_n_a() -> None:
+    console = _console()
+    console.print(
+        render_dashboard(
+            Snapshot(rows=[], runtime_info={"policy_mode": "ask", "vector_store": None})
+        )
+    )
+    out = console.file.getvalue()
+    assert "vector: n/a" in out
+    assert "vector: str" not in out
+
+
+# F07 — _build_info supplies the version the doctor row reads.
+async def test_runner_build_info_supplies_the_version_the_doctor_row_reads(
+    tmp_path: Any,
+) -> None:
+    from types import SimpleNamespace
+
+    from paa import __version__
+    from paa.tui.runner import _build_info
+
+    class _Ledger:
+        async def open_correlations(self) -> list[Any]:
+            return []
+
+    settings = SimpleNamespace(
+        home=str(tmp_path),
+        policy=SimpleNamespace(mode=SimpleNamespace(value="ask")),
+        reflection=SimpleNamespace(enabled=True),
+    )
+    rt = SimpleNamespace(
+        db=SimpleNamespace(),
+        ledger=_Ledger(),
+        sandbox=None,
+        vector_store=None,
+        graph_store=None,
+        queue=None,
+        model_router=None,
+    )
+    info = await _build_info(settings, rt)
+    assert info["version"] == __version__
+    console = _console()
+    console.print(render_doctor(info))
+    out = console.file.getvalue()
+    assert "version" in out
+    assert __version__ in out
+
+
+# F08 — quoted goals group into one token and are stored unmangled; an
+# apostrophe inside a goal stays content (the reason posix=True is refused).
+def test_dispatcher_quotes_group_but_do_not_persist() -> None:
+    from paa.tui.dispatcher import CommandKind, dispatch
+
+    snapshot = _row()
+    quoted = dispatch('new "fix the bug"', snapshot)
+    assert quoted.kind is CommandKind.NEW
+    assert quoted.args["goal"] == "fix the bug"
+
+    apostrophe = dispatch("new summarise today's notes", snapshot)
+    assert apostrophe.args["goal"] == "summarise today's notes"
+
+    cid = "12345678-1234-1234-1234-123456789012"
+    drive = dispatch(f'drive "{cid}"', snapshot)
+    assert drive.kind is CommandKind.DRIVE
+    assert drive.args["correlation_id"] == cid
+
+    gate = dispatch(f'gate {cid} --approve --note "checked and safe"', snapshot)
+    assert gate.args["note"] == "checked and safe"
+
+
+# F09 — the goal preview truncates for a dict request (the normal shape).
+async def test_gather_rows_truncates_the_goal_preview(db: Any, ledger: Any) -> None:
+    from types import SimpleNamespace
+
+    from paa.core.types import EventType, new_correlation_id
+    from paa.ledger.events import LedgerEvent
+    from paa.tui.runner import _gather_rows
+
+    cid = new_correlation_id()
+    await ledger.append(
+        LedgerEvent.create(cid, EventType.TASK_REQUESTED, payload={"goal": "g" * 70})
+    )
+    rows = await _gather_rows(SimpleNamespace(ledger=ledger))
+    assert len(rows) == 1
+    assert rows[0].goal_preview == "g" * 60 + "…"
+
+
+# F10 — _decision_tracker/_agent_monitor scan the FRESHEST lineages, not the
+# oldest 50 (the window _attention_top already established).
+async def test_decision_tracker_and_agent_monitor_scan_the_most_recent_lineages(
+    db: Any, ledger: Any, monkeypatch: Any
+) -> None:
+    from types import SimpleNamespace
+
+    from paa.core.types import EventType, new_correlation_id
+    from paa.ledger.events import LedgerEvent
+    from paa.tui.runner import _agent_monitor, _decision_tracker
+
+    monkeypatch.setattr("paa.tui.runner._PANEL_SCAN_LIMIT", 2)
+    cids = [new_correlation_id() for _ in range(3)]  # appended oldest -> newest
+    roles = ("role-oldest", "role-mid", "role-newest")
+    for idx, cid in enumerate(cids):
+        await ledger.append(
+            LedgerEvent.create(cid, EventType.TASK_REQUESTED, payload={})
+        )
+        await ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.POLICY_CLEARED,
+                payload={"decision": f"D{idx}", "reason": f"r{idx}"},
+                agent_role=roles[idx],
+            )
+        )
+    rt = SimpleNamespace(ledger=ledger, agents={})
+    decisions = await _decision_tracker(rt)
+    assert [entry["policy_decision"] for entry in decisions] == ["D1", "D2"]
+    monitor = await _agent_monitor(rt)
+    assert monitor["recent_roles"] == ["role-mid", "role-newest"]
+
+
+# F12 — side-effect commands print no "(no extra view)" placeholder panel.
+def test_side_effect_commands_have_no_placeholder_panel() -> None:
+    from types import SimpleNamespace
+
+    from paa.tui.dispatcher import CommandKind, CommandResult
+    from paa.tui.runner import _display_panels
+
+    rt = SimpleNamespace()
+    for kind in (
+        CommandKind.NEW,
+        CommandKind.DRIVE,
+        CommandKind.GATE,
+        CommandKind.QUIT,
+        CommandKind.IGNORE,
+    ):
+        panels = asyncio.run(
+            _display_panels(rt, CommandResult(kind=kind), [], DEFAULT_THEME)
+        )
+        assert panels == [], f"{kind} must print no placeholder panel"
+
+
+# F14 — theme_names never advertises a name resolve_theme refuses.
+def test_theme_names_never_lists_a_name_resolve_theme_refuses(tmp_path: Any) -> None:
+    from paa.tui.theme import (
+        BUILTIN_THEME_NAMES,
+        ThemeError,
+        resolve_theme,
+        theme_names,
+    )
+
+    themes = tmp_path / "themes"
+    themes.mkdir()
+    (themes / "dusk.toml").write_text(
+        '[theme]\n"dashboard.muted" = "dim"\n', encoding="utf-8"
+    )
+    (themes / ".hidden.toml").write_text("", encoding="utf-8")
+    (themes / "my theme.toml").write_text("", encoding="utf-8")
+
+    names = theme_names(tmp_path)
+    assert names == [*BUILTIN_THEME_NAMES, "dusk"]
+    # Every advertised name must resolve — the docstring's no-drift contract.
+    for name in names:
+        assert resolve_theme(name, home=tmp_path).name == name
+    with pytest.raises(ThemeError):
+        resolve_theme(".hidden", home=tmp_path)
+    with pytest.raises(ThemeError):
+        resolve_theme("my theme", home=tmp_path)

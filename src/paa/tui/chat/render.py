@@ -27,9 +27,12 @@ __all__ = ["MAX_TEXT_CHARS", "fmt_tokens", "sanitize"]
 #: pathological paste cannot stall the render loop.
 MAX_TEXT_CHARS: Final = 100_000
 
-#: ANSI CSI/OSC escapes and C0 controls except newline/tab.
+#: ANSI CSI/OSC escapes and C0 controls except newline/tab. The CSI
+#: parameter class includes ``:`` (ITU T.516 colon-separated SGR
+#: sub-parameters, e.g. ``\x1b[38:2::255:0:0m``) and the ``<``/``=``/``>``
+#: private-mode prefixes, so none of those survive as bracket junk.
 _ANSI_RE: Final = re.compile(
-    r"\x1b\[[0-9;?]*[ -/]*[@-~]"  # CSI … final byte
+    r"\x1b\[[<=>]?[0-9;:?]*[ -/]*[@-~]"  # CSI … final byte
     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC … BEL/ST (unterminated too)
     r"|\x1b[@-Z\\-_]"  # two-byte escapes
 )
@@ -45,15 +48,13 @@ def sanitize(text: str) -> str:
     """Neutralise ANSI escapes and control characters in user-visible text.
 
     Newlines and tabs pass through (real content); everything a terminal
-    would *execute* rather than *display* is dropped. A NUL byte truncates
-    the text the way it would truncate a C string — explicitly, not as a
-    rendering accident.
+    would *execute* rather than *display* is dropped in place. A NUL byte
+    is an ordinary control byte here — dropped in place like the rest of
+    the C0 range, so the text after it still renders; the C-string
+    truncation reading would discard the tail, which is not what a
+    renderer should do with hostile input.
     """
-    cleaned = _ANSI_RE.sub("", text)
-    cleaned = _CTRL_RE.sub("", cleaned)
-    if "\x00" in cleaned:
-        cleaned = cleaned.split("\x00", 1)[0]
-    return cleaned[:MAX_TEXT_CHARS]
+    return _CTRL_RE.sub("", _ANSI_RE.sub("", text))[:MAX_TEXT_CHARS]
 
 
 def fmt_tokens(value: int) -> str:

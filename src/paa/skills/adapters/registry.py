@@ -74,6 +74,7 @@ type, because what a plugin registers is the plugin's business.
 from __future__ import annotations
 
 import importlib.metadata
+import threading
 from collections.abc import Callable
 from typing import Literal, TypeAlias, overload
 
@@ -117,6 +118,13 @@ _FACTORIES: dict[str, AdapterFactory] = {}
 
 _seeded_builtins = False
 _default_group_scanned = False
+
+#: Guards the one-time builtin seeding: a second thread racing the first miss
+#: must not interleave between the flag latch and the registrations (it would
+#: see an empty table and raise a spurious "unknown adapter name" after a
+#: wasted entry-point scan). An ``RLock`` because :func:`register_adapter`
+#: re-enters :func:`_ensure_builtin_adapters` while the lock is held.
+_SEEDING_LOCK = threading.RLock()
 
 
 def register_adapter(name: str, factory: AdapterFactory) -> None:
@@ -251,20 +259,42 @@ def discover_entry_point_adapters(
 def _ensure_builtin_adapters() -> None:
     """Register the three shipped adapters — once, lazily, through the front door.
 
-    The flag is set *before* registering because :func:`register_adapter`
-    re-enters here; with it set, the re-entry is a no-op and the builtins
-    land as plain registrations, not a special case. Should a builtin name
-    already be taken at this point — only reachable by poking the private
-    table — the duplicate refusal fires and says so, which is the loudest
-    honest option available.
+    Double-checked under :data:`_SEEDING_LOCK`: the fast path is the latch
+    alone; the slow path holds the lock and re-checks. The flag is latched
+    *before* registering because :func:`register_adapter` re-enters here, and
+    with it set the re-entry is a no-op and the builtins land as plain
+    registrations, not a special case — so a concurrent thread either waits
+    and sees the latched flag, or holds the lock and sees a fully seeded
+    table, never a half-seeded one. Each builtin registers through its own
+    ``try``: a duplicate refusal for one taken name — only reachable by poking
+    the private table — is logged loudly and does not stop the other two from
+    landing, so one wedge can no longer leave the registry permanently without
+    its builtins (every later ``adapter_for("native")`` used to refuse).
     """
     global _seeded_builtins
     if _seeded_builtins:
         return
-    _seeded_builtins = True
-    register_adapter("claw_hub", ClawHubAdapter)
-    register_adapter("mcp_server", McpServerAdapter)
-    register_adapter("native", NativeAdapter)
+    with _SEEDING_LOCK:
+        # Inverted re-check: mypy narrows the flag to ``False`` past the fast
+        # path above, so the straight re-test would read as always-false code.
+        if not _seeded_builtins:
+            _seeded_builtins = True
+            for name, factory in (
+                ("claw_hub", ClawHubAdapter),
+                ("mcp_server", McpServerAdapter),
+                ("native", NativeAdapter),
+            ):
+                try:
+                    register_adapter(name, factory)
+                except PaaError as exc:
+                    # Loud, and deliberately not fatal: the loud log is the
+                    # signal that a builtin name was stolen; wedging the
+                    # remaining builtins out of the table helps nobody.
+                    log.error(
+                        "skills.adapters.builtin_registration_refused",
+                        adapter=name,
+                        error=str(exc),
+                    )
 
 
 def _factory_name(factory: AdapterFactory) -> str:

@@ -38,6 +38,7 @@ absence of evidence, not a failed check.
 
 from __future__ import annotations
 
+import asyncio
 import enum
 import time
 from dataclasses import dataclass, field
@@ -230,7 +231,14 @@ class DeterministicValidationEngine:
             self._check_patch,
             self._check_drift,
         ):
-            result = check(artifact)
+            # The filesystem checks read whole trees and hash every file; the
+            # module's own cost table budgets the drift check at ~100ms and
+            # it grows linearly with workspace size. Running each check in a
+            # worker thread keeps a single validate() call from stalling the
+            # event loop for that whole duration while other tasks (including
+            # in-flight sandbox runs) make no progress (F09). The
+            # cheap-to-expensive ordering and the short-circuit are unchanged.
+            result = await asyncio.to_thread(check, artifact)
             report.checks.append(result)
             if not result.passed:
                 report.verdict = ValidationVerdict.FAIL
@@ -378,12 +386,22 @@ class DeterministicValidationEngine:
 
     def _check_drift(self, artifact: ValidationArtifact) -> CheckResult:
         started = time.perf_counter()
-        if artifact.expected_manifest_hash is None or artifact.workspace_path is None:
+        if artifact.expected_manifest_hash is None:
             return CheckResult(
                 name="workspace_drift",
                 passed=True,
                 skipped=True,
                 skip_reason="no expected manifest hash supplied",
+            )
+        if artifact.workspace_path is None:
+            # A hash without a workspace is a configuration problem, not a
+            # clean skip: saying "no expected manifest hash supplied" would
+            # misstate the cause and hide the misconfiguration (F10).
+            return CheckResult(
+                name="workspace_drift",
+                passed=True,
+                skipped=True,
+                skip_reason="an expected manifest hash was supplied but no workspace to hash",
             )
         snapshot = WorkspaceSnapshot.capture(artifact.workspace_path)
         drifted = snapshot.has_drifted(artifact.expected_manifest_hash)

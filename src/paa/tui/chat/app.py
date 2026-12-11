@@ -424,7 +424,14 @@ class ChatApp(App[None]):
     async def setup_session(self) -> None:
         """Create or resume the session, load the transcript, set the header.
 
-        Runs as a worker from :meth:`ChatScreen.on_mount`.
+        Runs as a worker from :meth:`ChatScreen.on_mount`, and lands the
+        keyboard on the prompt before it returns: Textual's
+        ``AUTO_FOCUS = "*"`` focuses the first focusable widget in DOM
+        order — the MessageStream (a focusable ScrollView, ahead of the
+        prompt) — which leaves typing dead until Tab moves focus. The
+        prompt is the chat's primary interaction surface, so the worker
+        focuses it explicitly (``back_to_chat`` is the other entry that
+        does the same).
         """
         chat = self.chat_screen
         if chat is None:
@@ -454,6 +461,7 @@ class ChatApp(App[None]):
         self._refresh_header()
         self._restore_draft()
         chat.stream.scroll_to_end()
+        chat.prompt.focus()
 
     async def _load_transcript(self) -> list[tuple[str, str]]:
         """Reconstruct the conversation from the cold lake (the verbatim home)."""
@@ -501,9 +509,45 @@ class ChatApp(App[None]):
         found.reverse()
         return found
 
+    async def _stop_turn(self) -> None:
+        """Cancel and await the in-flight turn, if any.
+
+        ``/new`` and :meth:`switch_session` call this before the session
+        identity swaps: a turn still running would otherwise complete
+        after the swap and be attributed to the *new* lineage (its ledger
+        rows and journal notes carry whatever ``_session_id`` holds at
+        completion time). Awaiting the task lets the turn's own
+        CancelledError handler finish first — the service's shielded
+        cancel records ``CHAT_TURN_CANCELLED``, so the stop is attested
+        like any other. The ``if not task.cancelled(): raise`` shape
+        distinguishes "the turn was cancelled" from "this worker itself
+        was interrupted"; turn errors cannot escape the await because
+        :meth:`_drive_turn` handles all of its own exceptions.
+        """
+        task = self._turn_task
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            if not task.cancelled():
+                raise
+
     async def new_session(self) -> None:
-        """/new — one lineage, one header refresh, a clean stream."""
-        sid = await self._wiring.service.create_session()
+        """/new — one lineage, one header refresh, a clean stream.
+
+        The in-flight turn is stopped first (see :meth:`_stop_turn`), and
+        ``create_session`` is wrapped: it is substrate I/O, and a failure
+        must render as microcopy — the surface's own error contract — not
+        escape the slash dispatch and take the app down.
+        """
+        await self._stop_turn()
+        try:
+            sid = await self._wiring.service.create_session()
+        except Exception as exc:
+            self._report_error(exc)
+            return
         self._session_id = sid
         self._last_result = None
         chat = self.chat_screen
@@ -521,6 +565,7 @@ class ChatApp(App[None]):
 
     async def switch_session(self, session_id: uuid.UUID) -> None:
         """Switch the live session (resume is the substrate's native re-read)."""
+        await self._stop_turn()
         try:
             await self._wiring.service.resume_session(session_id)
         except SessionNotFoundError as exc:
@@ -708,8 +753,18 @@ class ChatApp(App[None]):
             )
 
     def _announce(self, title: str, message: str) -> None:
-        """Turn-level notification (completion, not per token)."""
-        self.notify(message, title=title, timeout=3, severity="information")
+        """Turn-level notification (completion, not per token).
+
+        ``markup=False`` is Textual's explicit contract for untrusted
+        content: the message is arbitrary model output, and ``App.notify``'s
+        ``markup=True`` default renders it through ``Content.from_markup`` —
+        which raises MarkupError on a stray closing tag inside the
+        compositor (an app-fatal crash) and silently swallows ``[tag]``
+        text on the milder inputs.
+        """
+        self.notify(
+            message, title=title, timeout=3, severity="information", markup=False
+        )
 
     # -- system lines and drafts ------------------------------------------------
 
@@ -988,11 +1043,27 @@ class ChatApp(App[None]):
     # -- read-only screen data ----------------------------------------------------
 
     async def session_events(self) -> list[LedgerEvent]:
-        """The session lineage, in ledger order (the Ledger screen's source)."""
+        """The session lineage, in ledger order (the Ledger screen's source).
+
+        The pre-session window is a read window, not an error: the utility
+        screens are keyboard-reachable before the mount worker has created
+        the session, and their refresh paths read unconditionally — so this
+        returns the vacuous value instead of raising :attr:`session_id`'s
+        ``PaaError`` into them. (``denial_log`` delegates here, which
+        covers the policy screen the same way.)
+        """
+        if self._session_id is None:
+            return []
         return await self._wiring.ledger.read_correlation(self.session_id)
 
     async def verify_chain(self) -> tuple[bool, list[str]]:
-        """The cheap local hash-chain check (the badge's only source)."""
+        """The cheap local hash-chain check (the badge's only source).
+
+        Vacuously true before setup: nothing recorded yet, nothing to
+        verify, nothing to fail — same reasoning as :meth:`session_events`.
+        """
+        if self._session_id is None:
+            return (True, [])
         return await self._wiring.ledger.verify_chain(self.session_id)
 
     async def denial_log(self) -> list[LedgerEvent]:

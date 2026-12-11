@@ -26,6 +26,7 @@ lives.
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -120,12 +121,20 @@ class CriticValidatorAdapter:
     async def validate(self, output: dict[str, Any]) -> _ValidationVerdict:
         from paa.validation.engine import ValidationArtifact
 
+        # F04: the workspace the step ran in is per-call, not a build-time
+        # constant. The worker's jail is chosen per task (declared metadata ->
+        # threaded workspace -> fresh scratch) and the worker's output declares
+        # the tree it ran in; the static ``_workspace_root`` built into this
+        # adapter is only the fallback for outputs that declared no workspace.
+        # Wiring the static root unconditionally resolved and jailed every
+        # path in the diff against the wrong tree (false "target file does not
+        # exist" rejects, and a containment jail widened to the whole root).
         artifact = ValidationArtifact(
             source_files=dict(output.get("source_files", {})),
             patch=output.get("patch") or None,
             payload=output.get("payload"),
             payload_schema=output.get("payload_schema"),
-            workspace_path=self._workspace_root,
+            workspace_path=output.get("workspace_path") or self._workspace_root,
         )
         report = await self._engine.validate(artifact)
         findings: list[dict[str, Any]] = []
@@ -731,8 +740,30 @@ class Runtime:
         return await project(self.ledger, correlation_id)
 
     async def boot_recovery(self) -> Any:
-        """Run the post-crash sweep. Called by :meth:`build`; safe to re-run."""
+        """Run the post-crash sweep. Called by :meth:`build`; safe to re-run.
+
+        F02: right after the orchestrator's ledger boot sweep, reap the
+        queue's lapsed claims. The ledger sweep re-queues open *task
+        lineages* as new rows but never retires the old claimed rows, so each
+        crash previously left up to ``claim_batch`` phantom rows that
+        survived every restart and monotonically inflated the ``depth()``
+        that feeds backpressure and API load-shedding. The reap is
+        getattr-guarded and degrade-never-raise — a queue without (or with a
+        broken) reaper cannot block boot; a non-zero reap count is logged.
+        """
         self._boot_report = await self.orchestrator.boot()
+        queue = self.queue
+        reap = getattr(queue, "reclaim_expired", None)
+        if queue is not None and reap is not None:
+            try:
+                reclaimed = int(await reap())
+            except Exception as exc:
+                log.warning(
+                    "runtime.queue_reclaim_failed_at_boot", error=redact(str(exc))
+                )
+            else:
+                if reclaimed:
+                    log.info("runtime.queue_reclaimed_at_boot", reclaimed=reclaimed)
         return self._boot_report
 
     # -- construction ------------------------------------------------------
@@ -775,144 +806,158 @@ class Runtime:
         # agreed with the advertisement and not with the process.
         db = get_database(settings)
         await db.connect()
-        ledger = LedgerStore(db)
+        # F12: everything from here to the return runs after the substrate
+        # connection is open, and until the Runtime object exists there is
+        # nothing for ``close()`` / ``__aexit__`` to run on — a boot-sweep,
+        # agent-constructor or router-build failure used to escape ``build``
+        # with the substrate connection orphaned until GC. Wrap the whole
+        # post-connect construction: ``BaseException`` so a cancellation
+        # mid-build closes the connection too, and
+        # ``contextlib.suppress(Exception)`` so a failing close cannot mask
+        # the original error.
+        try:
+            ledger = LedgerStore(db)
 
-        # The model seam. An explicit adapter wins; otherwise build the
-        # configured router and wrap it. Building the router is skipped entirely
-        # when an adapter is injected, so a test never touches a provider.
-        if model_adapter is None:
-            if model_router is None:
-                from paa.models import get_model_router
+            # The model seam. An explicit adapter wins; otherwise build the
+            # configured router and wrap it. Building the router is skipped entirely
+            # when an adapter is injected, so a test never touches a provider.
+            if model_adapter is None:
+                if model_router is None:
+                    from paa.models import get_model_router
 
-                model_router = get_model_router(settings, ledger_store=ledger)
-            model_adapter = RouterModelAdapter(
-                model_router, permission_mode=settings.policy.mode
+                    model_router = get_model_router(settings, ledger_store=ledger)
+                model_adapter = RouterModelAdapter(
+                    model_router, permission_mode=settings.policy.mode
+                )
+
+            vector_store = graph_store = queue = None
+            embedder = None
+            if enable_optional_backends:
+                vector_store, embedder = _try_vector(settings)
+                if vector_store is not None:
+                    # The vector package's own wiring contract
+                    # (``paa/storage/vector/__init__.py``) requires
+                    # ``ensure_rfc_collections()`` before the first upsert or
+                    # search. Boot skipped it, so every fresh home logged
+                    # ``memory.embedding_enqueue_failed`` ("collection does not
+                    # exist") and the first facts written never reached the index
+                    # — recall silently degraded from the very first turn.
+                    # Degrade-never-raise, like every optional backend: a store
+                    # that cannot create its collections warns and stays wired;
+                    # facts keep ``embedding_status='pending'`` rows (the durable
+                    # queue), so the drain retry path re-enqueues them later.
+                    try:
+                        await vector_store.ensure_rfc_collections()
+                    except Exception as exc:
+                        log.warning(
+                            "runtime.vector_collections_unavailable",
+                            error=redact(str(exc)),
+                        )
+                graph_store = _try_graph(settings, db)
+                queue = _try_queue(settings, db)
+
+            # The containment backend is acquired here rather than inside
+            # ``_build_agents`` so the runtime owns it: the diagnostic surface
+            # (``paa doctor``) has to ask the sandbox what containment it would
+            # actually deliver, and reaching into the worker's private attribute
+            # to do that is how a diagnostic ends up lying.
+            sandbox = await _acquire_sandbox(settings)
+
+            agents = await _build_agents(
+                settings=settings,
+                db=db,
+                model_adapter=model_adapter,
+                vector_store=vector_store,
+                graph_store=graph_store,
+                embedder=embedder,
+                sandbox=sandbox,
+            )
+            memory_creator = _build_memory_creator(
+                settings,
+                db,
+                model_adapter,
+                vector_store=vector_store,
+                embedder=embedder,
+                ledger=ledger,
             )
 
-        vector_store = graph_store = queue = None
-        embedder = None
-        if enable_optional_backends:
-            vector_store, embedder = _try_vector(settings)
-            if vector_store is not None:
-                # The vector package's own wiring contract
-                # (``paa/storage/vector/__init__.py``) requires
-                # ``ensure_rfc_collections()`` before the first upsert or
-                # search. Boot skipped it, so every fresh home logged
-                # ``memory.embedding_enqueue_failed`` ("collection does not
-                # exist") and the first facts written never reached the index
-                # — recall silently degraded from the very first turn.
-                # Degrade-never-raise, like every optional backend: a store
-                # that cannot create its collections warns and stays wired;
-                # facts keep ``embedding_status='pending'`` rows (the durable
-                # queue), so the drain retry path re-enqueues them later.
-                try:
-                    await vector_store.ensure_rfc_collections()
-                except Exception as exc:
-                    log.warning(
-                        "runtime.vector_collections_unavailable",
-                        error=redact(str(exc)),
-                    )
-            graph_store = _try_graph(settings, db)
-            queue = _try_queue(settings, db)
+            recovery = RecoveryEngine(
+                ledger,
+                db,
+                # WS-H5 / FX-12 follow-up: without a snapshotter the sweep's
+                # workspace reconciliation compared the filesystem against
+                # nothing and every recovery reported RESUMED with no drift
+                # detection. The adapter delegates to paa.validation.workspace
+                # and degrades to None below rather than failing the boot.
+                snapshotter=_try_snapshotter(settings),
+                requeuer=queue,
+                max_attempts=settings.queue.max_delivery_attempts,
+            )
 
-        # The containment backend is acquired here rather than inside
-        # ``_build_agents`` so the runtime owns it: the diagnostic surface
-        # (``paa doctor``) has to ask the sandbox what containment it would
-        # actually deliver, and reaching into the worker's private attribute
-        # to do that is how a diagnostic ends up lying.
-        sandbox = await _acquire_sandbox(settings)
+            backpressure = None
+            if queue is not None:
+                from paa.storage.queue.backpressure import BackpressureController
 
-        agents = await _build_agents(
-            settings=settings,
-            db=db,
-            model_adapter=model_adapter,
-            vector_store=vector_store,
-            graph_store=graph_store,
-            embedder=embedder,
-            sandbox=sandbox,
-        )
-        memory_creator = _build_memory_creator(
-            settings,
-            db,
-            model_adapter,
-            vector_store=vector_store,
-            embedder=embedder,
-            ledger=ledger,
-        )
+                backpressure = BackpressureController(settings.queue)
 
-        recovery = RecoveryEngine(
-            ledger,
-            db,
-            # WS-H5 / FX-12 follow-up: without a snapshotter the sweep's
-            # workspace reconciliation compared the filesystem against
-            # nothing and every recovery reported RESUMED with no drift
-            # detection. The adapter delegates to paa.validation.workspace
-            # and degrades to None below rather than failing the boot.
-            snapshotter=_try_snapshotter(settings),
-            requeuer=queue,
-            max_attempts=settings.queue.max_delivery_attempts,
-        )
+            # The observability wiring: one tracer for the whole runtime (the
+            # standalone ring by default, the OTLP bridge when an endpoint is
+            # configured), and the run-row repository on the same db the ledger
+            # uses — run rows are derived from what the run does, so they must
+            # land in the same store the ledger lands in.
+            tracer = Tracer(settings)
+            runs = ExecutionRunRepository(db)
 
-        backpressure = None
-        if queue is not None:
-            from paa.storage.queue.backpressure import BackpressureController
+            orchestrator = ChiefOrchestrator(
+                ledger,
+                context_builder=agents["context_builder_planner"],
+                worker_context_builder=agents["context_builder_worker"],
+                planner=agents["strategic_planner"],
+                policy=agents["policy_risk"],
+                worker=agents["worker"],
+                critic=agents["critic"],
+                router=agents.get("router"),
+                coding=agents.get("coding"),
+                queue=queue,
+                backpressure=backpressure,
+                recovery=recovery,
+                permission_mode=settings.policy.mode,
+                tracer=tracer,
+            )
 
-            backpressure = BackpressureController(settings.queue)
+            runtime = cls(
+                settings=settings,
+                db=db,
+                ledger=ledger,
+                orchestrator=orchestrator,
+                recovery=recovery,
+                model_router=model_router,
+                vector_store=vector_store,
+                graph_store=graph_store,
+                queue=queue,
+                embedder=embedder,
+                agents=agents,
+                sandbox=sandbox,
+                memory_creator=memory_creator,
+                tracer=tracer,
+                runs=runs,
+            )
 
-        # The observability wiring: one tracer for the whole runtime (the
-        # standalone ring by default, the OTLP bridge when an endpoint is
-        # configured), and the run-row repository on the same db the ledger
-        # uses — run rows are derived from what the run does, so they must
-        # land in the same store the ledger lands in.
-        tracer = Tracer(settings)
-        runs = ExecutionRunRepository(db)
+            if run_recovery:
+                await runtime.boot_recovery()
 
-        orchestrator = ChiefOrchestrator(
-            ledger,
-            context_builder=agents["context_builder_planner"],
-            worker_context_builder=agents["context_builder_worker"],
-            planner=agents["strategic_planner"],
-            policy=agents["policy_risk"],
-            worker=agents["worker"],
-            critic=agents["critic"],
-            router=agents.get("router"),
-            coding=agents.get("coding"),
-            queue=queue,
-            backpressure=backpressure,
-            recovery=recovery,
-            permission_mode=settings.policy.mode,
-            tracer=tracer,
-        )
-
-        runtime = cls(
-            settings=settings,
-            db=db,
-            ledger=ledger,
-            orchestrator=orchestrator,
-            recovery=recovery,
-            model_router=model_router,
-            vector_store=vector_store,
-            graph_store=graph_store,
-            queue=queue,
-            embedder=embedder,
-            agents=agents,
-            sandbox=sandbox,
-            memory_creator=memory_creator,
-            tracer=tracer,
-            runs=runs,
-        )
-
-        if run_recovery:
-            await runtime.boot_recovery()
-
-        log.info(
-            "runtime.built",
-            vector=type(vector_store).__name__ if vector_store else None,
-            graph=type(graph_store).__name__ if graph_store else None,
-            queue=type(queue).__name__ if queue else None,
-            mode=settings.policy.mode.value,
-        )
-        return runtime
+            log.info(
+                "runtime.built",
+                vector=type(vector_store).__name__ if vector_store else None,
+                graph=type(graph_store).__name__ if graph_store else None,
+                queue=type(queue).__name__ if queue else None,
+                mode=settings.policy.mode.value,
+            )
+            return runtime
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await db.close()
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -1047,7 +1092,21 @@ def _build_memory_creator(
     if embedding_sink is not None:
         embedder_name = getattr(embedder, "model_name", type(embedder).__name__)
         log.info("memory.embedding_sink", status="wired", embedder=embedder_name)
-    return MemoryCreator(db, extractor=extractor, embedding_sink=embedding_sink, ledger=ledger)
+    # F13: forward the runtime's own drain cap. The creator resolves the cap
+    # from the process-wide ``get_settings()`` singleton when the kwarg is
+    # absent, which silently mixed settings sources whenever a runtime's
+    # Settings differ from the cached global (a real path: the chat CLI and
+    # the coder forward caller Settings) — the same settings-source discipline
+    # as the daemon's DecaySweeper forward (FINAL-02) and curator.py. Default
+    # deployments pass the same value from both sources, so they are
+    # byte-identical.
+    return MemoryCreator(
+        db,
+        extractor=extractor,
+        embedding_sink=embedding_sink,
+        ledger=ledger,
+        drain_max_per_second=settings.memory.drain_max_per_second,
+    )
 
 
 async def _acquire_sandbox(settings: Settings) -> Any:
@@ -1172,14 +1231,21 @@ def _load_anti_goals(settings: Settings) -> list[str]:
     """Read anti-goal lines from the vault, if the file exists.
 
     Missing file is not an error — a fresh install has no anti-goals yet, and
-    the policy agent simply has nothing extra to refuse.
+    the policy agent simply has nothing extra to refuse. The read is
+    ``errors="replace"`` (F14): an operator-saved file in a legacy encoding
+    (cp1252 is the default Notepad ANSI code page on the documented Windows
+    target) decodes lossily — U+FFFD on the bad bytes — instead of raising
+    ``UnicodeDecodeError`` out of ``_build_agents`` → ``Runtime.build`` and
+    aborting boot over a policy-supplement file. Fence behaviour is
+    deliberately untouched: this stays the fence-unaware line reader the
+    WS-15 anti-goals tests pin.
     """
     path = settings.storage.vault_path / "anti_goals.md"
     if not path.exists():
         return []
     lines = [
         line.strip().lstrip("-* ").strip()
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
     return [line for line in lines if line]

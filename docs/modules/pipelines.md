@@ -63,7 +63,7 @@ sides of every execution. `PipelineStatus` (`:284`) is the closed terminal
 vocabulary (`completed`/`failed`/`needs_human`).
 
 ### `pipelines/builtin.py` — the in-process host
-`BuiltinPipelineFacade` (`pipelines/builtin.py:210`) grants, journals and
+`BuiltinPipelineFacade` (`pipelines/builtin.py:237`) grants, journals and
 gates for the in-process builtins; `BuiltinPlanExecuteCritique` (`:570`) is
 the reference pipeline the RFC's core loop runs.
 
@@ -109,7 +109,7 @@ grace, budget exhaustion, no secrets in journal. Each vocabulary instantiates
 the checks in its own terms and may mark a check `n/a` with a pointer to
 where the property is pinned — a masked green is the thing the standard
 exists to stop. `every_builtin_conformance` (`:2558`) is the CI entry.
-`installed_conformance` (`:2250`) drives the six checks through the sandboxed
+`installed_conformance` (`:2290`) drives the six checks through the sandboxed
 adapter against an installed package's own bytes; its no-secrets row states
 the honest split — the goal rides the args file and the PROPOSED fingerprint,
 never a host-written payload text, while the child's own answer rides the
@@ -226,9 +226,9 @@ One install action, one fresh lineage, seven stages
    `CapabilityReview` artifact (`pipelines/packages.py:246`) listing the
    declaration's ask, the conformance verdict and the content hash; a human
    approves or refuses through the `ReviewApprover` seam. An unwired seam
-   refuses (`refuse_review`, `:284`); the rendered review states the v1
+   refuses (`refuse_review`, `:285`); the rendered review states the v1
    limit honestly — the ask is recorded, not minted (`render_review`,
-   `:300`).
+   `:301`).
 7. **stage** — the gated bytes (and the review artifact,
    `REVIEW_ARTIFACT_NAME`, `:153`) land under
    `PAA_HOME/pipelines/installed/<name>/<version>/` (`_stage`, `:1308`),
@@ -305,7 +305,7 @@ order bought:
   pipeline's staged bytes (minus the local review artifact) become a
   `pipeline`-kind `.paapkg` — the declaration parsed by the same closed
   contract, the manifest built by the same `_build_manifest`
-  (`pipelines/packages.py:1550`), carrying `requires_paa` and `protocol`
+  (`pipelines/packages.py:1607`), carrying `requires_paa` and `protocol`
   inside `signing_bytes` so the signed manifest is the copy an install
   refuses against. Publisher keys live under `PAA_HOME/keys`
   (`load_or_generate_publisher_key`, `pipelines/publish.py:190`; mode 0600,

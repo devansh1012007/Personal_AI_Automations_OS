@@ -24,6 +24,12 @@ __all__ = ["CommandRegistry", "CommandResult", "SlashCommand", "parse_command_li
 
 log = structlog.get_logger(__name__)
 
+#: The command-name grammar :func:`parse_command_line` dispatches. A custom
+#: command whose stem falls outside it would register and count as loaded yet
+#: forever answer "Unknown command" — the loader skips such stems instead so
+#: the loaded count matches dispatchable reality.
+_COMMAND_NAME_RE = re.compile(r"[a-zA-Z0-9_\-:]+")
+
 
 @dataclass(slots=True)
 class CommandResult:
@@ -90,7 +96,10 @@ class CommandRegistry:
 
         The filename (without extension) is the command name; the body is the
         prompt template. Returns how many were loaded. A missing directory is
-        not an error — a fresh install simply has no custom commands.
+        not an error — a fresh install simply has no custom commands, and a
+        file that cannot be read (or whose stem the dispatch grammar can
+        never match) is skipped with a warning rather than dropping every
+        other custom command.
         """
         path = Path(directory)
         if not path.exists():
@@ -98,7 +107,20 @@ class CommandRegistry:
         loaded = 0
         for md in sorted(path.glob("*.md")):
             name = md.stem
-            body = md.read_text(encoding="utf-8")
+            if not _COMMAND_NAME_RE.fullmatch(name):
+                # A stem like ``my cmd`` or ``v1.2`` can never match
+                # ``parse_command_line``'s grammar, so registering it would
+                # count it as loaded while it silently answered "Unknown
+                # command" forever.
+                log.warning("commands.undispatchable_name_skipped", file=md.name, name=name)
+                continue
+            try:
+                body = md.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                # One unreadable or non-UTF-8 file must not abort the loader
+                # and drop every other custom command; skip it and carry on.
+                log.warning("commands.unreadable_file_skipped", file=md.name, error=str(exc))
+                continue
             description = _first_line(body) or f"custom command {name}"
             self.register(
                 SlashCommand(
@@ -144,12 +166,19 @@ class CommandRegistry:
 
 
 def _expand_template(template: str, args: str) -> str:
-    """Substitute ``$ARGUMENTS`` and positional ``$1..$9`` into a template."""
+    """Substitute ``$ARGUMENTS`` and positional ``$1..$9`` into a template.
+
+    Positionals expand against the template first and ``$ARGUMENTS`` is
+    spliced last: a positional token the user typed inside their own
+    arguments (a shell snippet quoting ``$2``) must survive verbatim, the
+    same way an ``$ARGUMENTS`` occurring inside the arguments is left
+    literal rather than expanded a second time.
+    """
     parts = args.split()
-    out = template.replace("$ARGUMENTS", args)
+    out = template
     for i in range(9, 0, -1):
         out = out.replace(f"${i}", parts[i - 1] if i <= len(parts) else "")
-    return out
+    return out.replace("$ARGUMENTS", args)
 
 
 def _first_line(text: str) -> str:

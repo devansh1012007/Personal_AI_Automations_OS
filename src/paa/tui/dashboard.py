@@ -110,12 +110,17 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
         # `style=` argument, not a bracketed tag inside the string (which
         # would render as literal "[grey50]…[/grey50]" junk).
         empty = Text("no active tasks", justify="center", style=muted)
+        # ``type(x or 'n/a')`` would print the *string's* class name —
+        # "vector: str" — whenever no vector store is live, so the label
+        # takes the type off the object itself and falls back to "n/a".
+        vector = snapshot.runtime_info.get("vector_store")
+        vector_label = type(vector).__name__ if vector is not None else "n/a"
         summary = Text(
             # The builder supplies `policy_mode` (see runner._build_info);
             # there is no `mode` key, and a wrong key here would render
             # "mode: ?" on the default first screen forever.
             f"mode: {snapshot.runtime_info.get('policy_mode', '?')}   "
-            f"vector: {type(snapshot.runtime_info.get('vector_store') or 'n/a').__name__}",
+            f"vector: {vector_label}",
             justify="center",
             style=muted,
         )
@@ -386,8 +391,13 @@ def render_ledger(
         etype = getattr(e, "event_type", None)
         when = getattr(e, "recorded_at", None)
         when_s = when.strftime("%H:%M:%S") if isinstance(when, datetime) else "-"
-        agent = getattr(e, "agent_role", "-")
-        version = getattr(e, "state_version", "-")
+        # getattr only guards a *missing* attribute: LedgerEvent.agent_role
+        # is str | None and the store round-trips a NULL column as None, so a
+        # present-but-None value must be normalised too — formatting None
+        # with a format spec raises TypeError and kills the whole loop.
+        agent = getattr(e, "agent_role", None) or "-"
+        raw_version = getattr(e, "state_version", None)
+        version = "-" if raw_version is None else raw_version
         lines.append(
             f"{i:>2}. v{version:<4} [{etype.value if etype else '?'}] agent={agent:<18} {when_s}"
         )

@@ -75,7 +75,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: correctness
 - Component: agents/pipelines (orchestrator → WorkerCell)
-- Location: src/paa/agents/reasoning.py:459; src/paa/agents/orchestrator.py:538-546; src/paa/pipelines/builtin.py:792; src/paa/agents/base.py:247-265
+- Location: src/paa/agents/reasoning.py:459; src/paa/agents/orchestrator.py:538-546; src/paa/pipelines/builtin.py:792; src/paa/agents/base.py:256-274
 - Root cause: `WorkerCell.handle` builds its `SandboxSpec` with `workspace_path=str(ctx.metadata.get("workspace_path", "."))` (reasoning.py:459). Nothing in `src/` ever sets `AgentContext.metadata["workspace_path"]`: `_context_for` (orchestrator.py:538-546) constructs the run context with no metadata, `PipelineTask` (pipelines/base.py:362-380) has no workspace field, and even if the parent had metadata, `AgentContext.child()` (src/paa/agents/base.py:249-267) does not copy `metadata` into the child context used by `ctx.call_agent(WORKER, ..., agent_ctx.child())` (builtin.py:792). The task's declared `workspace_path` (recorded on TASK_REQUESTED, replayed into `TaskProjection.workspace_path`) is never propagated to execution.
 - Trigger: any production run where `WorkerCell` has a sandbox (runtime.py:944) — every sandboxed plan step.
 - Expected: the step's sandbox jail is the task's declared workspace (or the mandate's scope), the scope the mandate and policy were granted against.
@@ -103,7 +103,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: likely
 - Category: correctness (idempotency)
 - Component: pipelines/builtin `_execute_steps` + recovery/daemon
-- Location: src/paa/pipelines/builtin.py:782-828 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt` and `discriminator=f"step-{index}"`); re-entry via src/paa/daemon.py:150-166 → src/paa/agents/orchestrator.py:451-509
+- Location: src/paa/pipelines/builtin.py:782-828 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt` and `discriminator=f"step-{index}"`); re-entry via src/paa/daemon.py:150-166 → src/paa/agents/orchestrator.py:462-520
 - Root cause: `attempt` is the loop-local retry index, not a continuation of the lineage's attempt count (`TaskProjection.attempts` exists but is ignored here). After a crash mid-step (EXECUTION_STARTED rows already written), the boot sweep re-queues the resumable lineage and `_execute_steps` re-emits EXECUTION_STARTED/VALIDATION_FAILED with attempt 0… for the same `step-<index>` discriminator — the same idempotency keys the crashed run already used. The store suppresses them; the worker still re-executes.
 - Trigger: crash (or daemon restart) while a step is mid-retry; recovery re-queue re-runs the pipeline.
 - Expected: re-execution rows are distinguishable (fresh keys), so the audit trail shows every real execution.
@@ -131,7 +131,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: roadmap gap
 - Component: thread/engine + thread/record + cli/thread
-- Location: src/paa/thread/record.py:70-79 (`ThreadStatus`); src/paa/thread/engine.py:450-456 (`_refuse_closed` guards CLOSED); src/paa/cli/thread.py:209-458 (verbs: new/run/swap/show/list — no close); grep: `ThreadStatus.CLOSED` is set nowhere in `src/`
+- Location: src/paa/thread/record.py:71-80 (`ThreadStatus`); src/paa/thread/engine.py:450-456 (`_refuse_closed` guards CLOSED); src/paa/cli/thread.py:209-458 (verbs: new/run/swap/show/list — no close); grep: `ThreadStatus.CLOSED` is set nowhere in `src/`
 - Root cause: `closed` (and `paused`) exist in the vocabulary and the engine refuses segments on them, but nothing in the engine or CLI performs the transition; the only way to reach CLOSED is hand-editing the JSON file (as `tests/thread/test_engine.py:368-380` itself must do to test the guard). `PAUSED` is documented as unset by design (src/paa/thread/record.py:71-75); `CLOSED` is not — its docstring presents it as an enforced state.
 - Trigger: an operator who wants to retire a thread ("terminal tasks cannot acquire new work" — the invariant this package should own for threads).
 - Expected: a `paa thread close <id>` verb (ledger row + status flip) so the refusal is reachable.
@@ -172,7 +172,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: consistency
 - Component: agents/orchestrator
-- Location: src/paa/agents/orchestrator.py:620-636 (`STATE_ROLLBACK_TRIGGERED`, `attempt=0`, `discriminator=f"delegation-block:{sender}->{target}:depth{exc.depth}"`)
+- Location: src/paa/agents/orchestrator.py:646-662 (`STATE_ROLLBACK_TRIGGERED`, `attempt=0`, `discriminator=f"delegation-block:{sender}->{target}:depth{exc.depth}"`)
 - Root cause: the discriminator omits the guard reason and any occurrence counter, so two *different* refusal events for the same (sender, target, depth) — a cycle refusal, then after release a node-ceiling refusal; or the same refusal twice in one run — hash to the same ADR-0008 key and the store suppresses the second (src/paa/ledger/store.py:119-181). The payload carries `cycle` but the key does not.
 - Trigger: repeated delegations refused within one correlation.
 - Expected: each refusal decision is recorded (the event is the audit record of a guard firing).

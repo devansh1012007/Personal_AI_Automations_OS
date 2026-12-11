@@ -26,7 +26,7 @@ the provider classes are, and they need only httpx (`AGENTS.md:85`).
 
 ### `models/base.py` — contract
 - `CompletionRequest`/`CompletionResponse`/`Message` wire types; temperature
-  defaults 0.0 for replay determinism (`models/base.py:463`).
+  defaults 0.0 for replay determinism (`models/base.py:464`).
 - `ModelProvider` ABC: `complete()`, `healthcheck()` (must never raise,
   `models/base.py:897`), `complete_structured()` with validate-and-repair up to `max_retries`
   then `StructuredOutputError` (`src/paa/models/base.py:1052`).
@@ -111,7 +111,7 @@ resolution; the undocumented tolerance that fallback carried (a
 ## Runtime behavior
 
 - `temperature=0.0` default — sampling variance would break replay
-  determinism (`models/base.py:463`).
+  determinism (`models/base.py:464`).
 - `max_concurrent_streams=2` — prevents swap on 3.5 GB machines
   (`router.py:29`).
 - Escalation only when policy permits; local failure under LOCKDOWN raises
@@ -120,9 +120,9 @@ resolution; the undocumented tolerance that fallback carried (a
 ## Failure behavior
 
 - `ModelUnavailableError` — provider could not serve (routable; triggers
-  escalation consideration) (`models/base.py:107`).
+  escalation consideration) (`models/base.py:108`).
 - `StructuredOutputError` — answered but not schema-conformant (carries
-  `schema_errors`, redacted excerpt) (`models/base.py:140`).
+  `schema_errors`, redacted excerpt) (`models/base.py:141`).
 - Healthcheck failures return `False`, never raise (`models/base.py:897`).
 - Provider absent → `UnknownProviderError` lists valid names
   (`models/registry.py:59`).

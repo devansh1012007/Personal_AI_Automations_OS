@@ -414,7 +414,15 @@ class NumpyVectorStore(VectorStore):
                 meta = json.load(handle)
             with vectors_path.open("rb") as handle:
                 matrix = np.load(handle, allow_pickle=False)
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
+        except (EOFError, OSError, ValueError, json.JSONDecodeError) as exc:
+            # ``EOFError``: np.load on a zero-byte (or header-truncated) .npy
+            # raises "No data left in file" rather than ValueError, and an
+            # empty vectors file is a plausible on-disk state — external
+            # tooling, an interrupted manual copy, a flush race replacing the
+            # tmp file while momentarily truncated. Without it the loader's
+            # documented contract (a corrupt collection surfaces as
+            # StorageError) is broken by exactly the one parse failure that
+            # is not a ValueError.
             raise StorageError(
                 f"failed to read collection from disk: {exc}",
                 substrate=_SUBSTRATE,

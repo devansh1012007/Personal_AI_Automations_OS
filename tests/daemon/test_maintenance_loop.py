@@ -422,17 +422,24 @@ async def test_daemon_loop_survives_exploding_curator(runtime: Runtime) -> None:
         calls += 1
         raise RuntimeError("maintenance exploded")
 
-    monkeypatch_wait = daemon._run_curation_tick
     daemon._run_curation_tick = _exploding  # type: ignore[method-assign]
     task = asyncio.create_task(daemon._maintenance_loop())
     try:
-        await asyncio.sleep(0.15)
+        # F16: poll for liveness instead of sleeping one fixed window — a
+        # loaded runner could starve the loop past a fixed sleep and fail
+        # ``calls >= 2`` spuriously. ASYNC110 is deliberate: no Event exists
+        # to await (the counter is bumped by the supervised loop itself), so
+        # a bounded busy poll with a generous deadline is the only available
+        # liveness signal here.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while calls < 2 and loop.time() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
         assert calls >= 2
         assert not task.done()
     finally:
         daemon._stop.set()
         await asyncio.wait_for(task, timeout=1.0)
-    assert monkeypatch_wait is not None  # silence unused
 
 
 async def test_maintenance_tick_without_retain_only_skips_reconcile(
@@ -543,3 +550,61 @@ async def test_curator_forwards_injected_explicit_floor(
         runtime.db, settings=MemorySettings(prune_confidence_floor=0.9)
     )
     assert curator._sweeper._prune_floor == 0.9
+
+
+class TestDispatchReapsExpiredClaims:
+    """F01/F06/F07: the dispatch cycle reaps expired claims so a claim
+    stranded by a dead consumer is redelivered (not lost, not a phantom
+    ``depth()`` row), and a claimed message with a missing correlation_id is
+    nacked into the dead-letter store instead of silently acked.
+
+    Reversal: removing the ``reclaim_expired`` call from ``_claim_and_run``
+    strands the lapsed claim forever (pass 1 then claims nothing, attempts
+    stay 0); removing the no-cid nack turns pass 1 into a silent ack (status
+    ``done``, never ``dead``).
+    """
+
+    async def test_stranded_claim_is_reclaimed_and_dead_lettered(
+        self, runtime: Runtime
+    ) -> None:
+        from paa.storage.queue.base import StreamName
+        from paa.storage.queue.sqlite_backend import SqliteMessageQueue
+
+        queue = SqliteMessageQueue(runtime.db)
+        runtime.queue = queue
+        daemon = Daemon(runtime)
+
+        # A real message whose payload carries no correlation_id: the daemon
+        # cannot run it, so the dispatch loop must nack it into the DLQ.
+        msg = await queue.enqueue(StreamName.ORCHESTRATOR_CORE, {})
+
+        # Strand it as an expired claim — the state a crashed consumer leaves.
+        claimed = await queue.claim(StreamName.ORCHESTRATOR_CORE, "ghost")
+        assert [m.id for m in claimed] == [msg.id]
+        await runtime.db.execute(
+            "UPDATE queue_messages SET visible_after = ? WHERE id = ?",
+            (to_iso(utc_now() - timedelta(seconds=3600)), msg.id),
+        )
+
+        # Pass 1: the reap returns the lapsed claim to ready (attempts 1),
+        # the same pass re-claims it, and the missing correlation_id nacks it
+        # (attempts 2) — never a silent ack.
+        assert await daemon._claim_and_run() == 1
+        row = await runtime.db.fetch_one(
+            "SELECT status, attempts FROM queue_messages WHERE id = ?", (msg.id,)
+        )
+        assert row is not None
+        assert row["status"] == "ready"
+        assert row["attempts"] == 2
+
+        # Pass 2: re-claimed and nacked again — the attempt budget is
+        # exhausted and the message parks in the dead-letter store.
+        assert await daemon._claim_and_run() == 1
+        row = await runtime.db.fetch_one(
+            "SELECT status, attempts FROM queue_messages WHERE id = ?", (msg.id,)
+        )
+        assert row is not None
+        assert row["status"] == "dead"
+        assert row["attempts"] == 3
+        dead = await queue.dead_letters(StreamName.ORCHESTRATOR_CORE)
+        assert [m.id for m in dead] == [msg.id]

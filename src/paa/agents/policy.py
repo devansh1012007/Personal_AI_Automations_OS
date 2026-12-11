@@ -28,6 +28,12 @@ __all__ = ["PolicyRiskAgent", "PolicyVerdict"]
 
 log = structlog.get_logger(__name__)
 
+#: Operator-authored rules come from a table named
+#: ``hot_serving_policy_rules`` — "hot" means edits must land without a
+#: process restart, so the in-memory read expires on this monotonic clock
+#: instead of being pinned for the agent's lifetime (an empty read at
+#: startup once pinned the empty set forever).
+_RULE_CACHE_TTL_SECONDS = 30.0
 
 #: Operations that destroy data or are otherwise unrecoverable. Blocked
 #: outright under SAFE; gated elsewhere. Written as explicit patterns rather
@@ -101,6 +107,35 @@ _FORBIDDEN_ROOT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 _NET_PATTERNS = re.compile(
     r"\b(requests\.|urllib|httpx\.|socket\.|curl\s|wget\s|aiohttp)", re.IGNORECASE
 )
+
+#: Same-line shell stop tokens, as the renderer can emit them: an argv list
+#: is space-joined onto one line (``psql -c DELETE FROM users && echo done``),
+#: so ``&&``/``||``/``|`` end a statement exactly as surely as the newline the
+#: renderer itself writes between parts. The delete rule's terminator is
+#: anchored on the renderer's own ``(;|\n|$)`` — a same-line operator defeats
+#: it and the unqualified-delete rule is bypassed by any trailing operator.
+#: The statement view below normalises these into newlines before the
+#: irreversible patterns run.
+_SHELL_STOP = re.compile(r"&&|\|\||\|")
+
+
+def _render_statement(blob: str) -> str:
+    """The statement view: one shell statement per line of the rendered plan.
+
+    ``_render`` ends every statement with a newline, but a same-line shell
+    operator is a statement boundary too — ``DELETE FROM users && echo done``
+    is two statements, only the first of which deletes anything. This view
+    rewrites those operators into the newlines the renderer already ends
+    statements with, so the irreversible patterns' terminators cannot be
+    defeated by what follows the operator on the same line.
+
+    Scanned by :meth:`_check_irreversible` and :meth:`_risk_score` only.
+    Every string-content check — paths, operator rules, anti-goals,
+    LOCKDOWN — keeps the raw blob: they match *content*, and rewriting it
+    would change what they see.
+    """
+    return _SHELL_STOP.sub("\n", blob)
+
 
 #: Path-shaped candidates the traversal scan reads from a rendered plan.
 #:
@@ -200,7 +235,9 @@ class PolicyRiskAgent(Agent):
         self._settings = settings or get_settings().policy
         self._workspace_root = workspace_root
         self._anti_goals = anti_goals or []
-        self._rule_cache: list[dict[str, Any]] | None = None
+        # (rows, monotonic stamp) — see ``_load_rules`` and
+        # ``_RULE_CACHE_TTL_SECONDS``. A ``None`` cache is "never read".
+        self._rule_cache: tuple[list[dict[str, Any]], float] | None = None
 
     async def handle(self, message: AgentMessage, ctx: AgentContext) -> AgentResult[PolicyVerdict]:
         started = time.perf_counter()
@@ -284,11 +321,17 @@ class PolicyRiskAgent(Agent):
         return None
 
     def _check_irreversible(self, blob: str, ctx: AgentContext) -> PolicyVerdict | None:
-        """SAFE mode hard-blocks anything unrecoverable."""
+        """SAFE mode hard-blocks anything unrecoverable.
+
+        Scans the statement view (:func:`_render_statement`), not the raw
+        blob: a terminator anchored on the renderer's own newline must not
+        be defeated by a same-line shell operator after the statement.
+        """
         if ctx.permission_mode is not PermissionMode.SAFE:
             return None
+        statement_blob = _render_statement(blob)
         for pattern, label in _IRREVERSIBLE_PATTERNS:
-            if _matches(pattern, blob):
+            if _matches(pattern, statement_blob):
                 return PolicyVerdict.blocked(f"irreversible operation under SAFE mode: {label}")
         return None
 
@@ -352,17 +395,29 @@ class PolicyRiskAgent(Agent):
         return None, gate_rule
 
     async def _load_rules(self) -> list[dict[str, Any]]:
+        """Fetch the operator rule table, honouring a short TTL.
+
+        The cache is ``(rows, monotonic stamp)`` and expires after
+        :data:`_RULE_CACHE_TTL_SECONDS`, so an operator's edit to
+        ``hot_serving_policy_rules`` takes effect without a restart and an
+        empty read at startup no longer pins the empty set for the agent's
+        lifetime. The clock is ``time.perf_counter`` (monotonic), not the
+        wall clock, so a system clock jump cannot extend or zero the TTL.
+        """
+        now = time.perf_counter()
         if self._rule_cache is not None:
-            return self._rule_cache
+            rows, cached_at = self._rule_cache
+            if now - cached_at < _RULE_CACHE_TTL_SECONDS:
+                return rows
         if self._db is None:
-            self._rule_cache = []
-            return self._rule_cache
-        rows = await self._db.fetch_all(
+            self._rule_cache = ([], now)
+            return self._rule_cache[0]
+        fetched = await self._db.fetch_all(
             "SELECT rule_name, rule_kind, pattern, severity, threshold, is_active "
             "FROM hot_serving_policy_rules WHERE is_active = 1"
         )
-        self._rule_cache = [dict(r) for r in rows]
-        return self._rule_cache
+        self._rule_cache = ([dict(r) for r in fetched], now)
+        return self._rule_cache[0]
 
     async def _check_anti_goals(self, blob: str) -> PolicyVerdict | None:
         """Semantic match against the user's declared anti-goals. RFC §2.1(4).
@@ -408,10 +463,19 @@ class PolicyRiskAgent(Agent):
     # -- scoring -----------------------------------------------------------
 
     def _risk_score(self, steps: list[dict[str, Any]], blob: str) -> float:
-        """Coarse risk in [0,1]. Used only to decide gating, never to block."""
+        """Coarse risk in [0,1]. Used only to decide gating, never to block.
+
+        The irreversible half scans the statement view
+        (:func:`_render_statement`), matching :meth:`_check_irreversible`, so
+        the score and the SAFE block can never disagree about what a pattern
+        means — including whether a same-line shell operator after the
+        statement hides it. Network patterns and everything else read the
+        raw blob.
+        """
+        statement_blob = _render_statement(blob)
         score = 0.0
         for _pattern, _label in _IRREVERSIBLE_PATTERNS:
-            if _matches(_pattern, blob):
+            if _matches(_pattern, statement_blob):
                 score = max(score, 0.8)
         if _NET_PATTERNS.search(blob):
             score = max(score, 0.5)
@@ -450,6 +514,24 @@ class PolicyRiskAgent(Agent):
             if confidence < self._settings.auto_confidence_floor:
                 return True, (
                     f"confidence {confidence:.2f} below AUTO floor "
+                    f"{self._settings.auto_confidence_floor}"
+                )
+            return False, ""
+
+        if mode is PermissionMode.LOCKDOWN:
+            # The strictest mode must not be the one mode a destructive plan
+            # slips through: SAFE blocks irreversible ops, ASK/AUTO gate on
+            # the computed risk, and falling through to ``return False``
+            # here let LOCKDOWN auto-approve the very plans the weaker modes
+            # gated (``_check_irreversible`` fires under SAFE only, and an
+            # undeclared command also passes ``_check_permissions`` — so
+            # without this branch a LOCKDOWN ``rm -rf`` had no block and no
+            # gate). Mirrors AUTO's confidence floor, for the same reason:
+            # a computed risk this high needs a human regardless of mode.
+            confidence = 1.0 - risk
+            if confidence < self._settings.auto_confidence_floor:
+                return True, (
+                    f"confidence {confidence:.2f} below LOCKDOWN floor "
                     f"{self._settings.auto_confidence_floor}"
                 )
             return False, ""
