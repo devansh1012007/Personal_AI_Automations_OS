@@ -30,7 +30,7 @@ its local: the host's failure path must read the same (deliberately stale)
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -54,6 +54,7 @@ from paa.pipelines.base import (
     CapabilityNotGrantedError,
     CapabilitySet,
     GateQuestion,
+    PipelineError,
     PipelineResult,
     PipelineStatus,
     PipelineTask,
@@ -64,6 +65,7 @@ from paa.pipelines.base import CapabilityFacade as _FacadeProtocol
 __all__ = [
     "BuiltinPipelineFacade",
     "BuiltinPlanExecuteCritique",
+    "CapabilityNotServedError",
     "PipelineHost",
     "StageAgents",
     "SubRunExecutor",
@@ -207,6 +209,31 @@ class StageAgents:
     critic: Agent | None = None
 
 
+class CapabilityNotServedError(PipelineError):
+    """A capability the grant set covers but this facade does not serve (-32017).
+
+    The facade's stub doors (``think``/``use_skill``/``recall``/
+    ``remember``) raise this after :meth:`CapabilitySet.require` passes:
+    a host may mint a facade whose declaration legitimately asks for a
+    capability this facade carries no implementation for, and that
+    refusal has to say *unserved* — not impersonate
+    :class:`CapabilityNotGrantedError` (-32006), which would misreport a
+    granted capability as an absent one. The refusal names the capability
+    and the full granted set, the same shape -32006 carries, so the
+    caller can adapt (or report) rather than guess.
+    """
+
+    wire_code = -32017
+
+    def __init__(self, capability: str, granted: Iterable[str]) -> None:
+        super().__init__(
+            "capability is granted to this run but not served by this facade",
+            capability=capability,
+            granted=sorted(granted),
+        )
+        self.capability = capability
+
+
 class BuiltinPipelineFacade:
     """The facade the host mints for one built-in run — ADR-0051's door.
 
@@ -296,7 +323,9 @@ class BuiltinPipelineFacade:
     ) -> dict[str, Any]:
         """The built-in asks for no model access: its agents own their models."""
         self._grants.require(Capability.THINK)
-        raise CapabilityNotGrantedError(Capability.THINK.value)  # pragma: no cover
+        raise CapabilityNotServedError(
+            Capability.THINK.value, (capability.value for capability in self._grants)
+        )
 
     async def call_agent(
         self, role: AgentRole, message: AgentMessage, agent_ctx: AgentContext
@@ -311,15 +340,21 @@ class BuiltinPipelineFacade:
     async def use_skill(self, name: str, args: Mapping[str, Any]) -> str:
         """The built-in asks for no skills: its worker's tools are the worker's own."""
         self._grants.require(Capability.USE_SKILL)
-        raise CapabilityNotGrantedError(Capability.USE_SKILL.value)  # pragma: no cover
+        raise CapabilityNotServedError(
+            Capability.USE_SKILL.value, (capability.value for capability in self._grants)
+        )
 
     async def recall(self, query: str, *, k: int = 10) -> list[dict[str, Any]]:
         self._grants.require(Capability.RECALL)
-        raise CapabilityNotGrantedError(Capability.RECALL.value)  # pragma: no cover
+        raise CapabilityNotServedError(
+            Capability.RECALL.value, (capability.value for capability in self._grants)
+        )
 
     async def remember(self, fact: Mapping[str, Any]) -> None:
         self._grants.require(Capability.REMEMBER)
-        raise CapabilityNotGrantedError(Capability.REMEMBER.value)  # pragma: no cover
+        raise CapabilityNotServedError(
+            Capability.REMEMBER.value, (capability.value for capability in self._grants)
+        )
 
     async def gate(self, role: AgentRole, payload: Mapping[str, Any]) -> TaskProjection:
         """Ask a human; parks the run and returns the parked projection."""
@@ -483,14 +518,19 @@ class BuiltinPipelineFacade:
                 gate_payload["risk_score"] = score
             return await self.gate(AgentRole.POLICY_RISK, gate_payload)
 
+        clearance: dict[str, Any] = {"decision": "STATUS_APPROVED"}
+        # The same rule the gate-open path above and the human-attested
+        # path before it follow: the payload carries **the number the
+        # policy computed**, and omits the key entirely when the policy
+        # recorded none — an unmeasured score is not a zero, and a
+        # record with an invented number in it is worse.
+        if (score := risk_score_of(verdict)) is not None:
+            clearance["risk_score"] = score
         await self._host.emit(
             self._agent_ctx.correlation_id,
             EventType.POLICY_CLEARED,
             session_id=self._agent_ctx.session_id,
-            payload={
-                "decision": "STATUS_APPROVED",
-                "risk_score": verdict.get("risk_score", 0.0),
-            },
+            payload=clearance,
             modality=self._agent_ctx.modality,
             role=AgentRole.POLICY_RISK,
         )
@@ -796,7 +836,7 @@ class BuiltinPlanExecuteCritique:
                 )
                 result = await ctx.call_agent(AgentRole.WORKER, message, agent_ctx.child())
 
-                if result.ok and await self._critique(state, ctx, index, result):
+                if result.ok and await self._critique(state, ctx, index, result, attempt):
                     await self._host.emit(
                         agent_ctx.correlation_id,
                         EventType.EXECUTION_COMPLETED,
@@ -838,9 +878,21 @@ class BuiltinPlanExecuteCritique:
         return state
 
     async def _critique(
-        self, state: TaskProjection, ctx: _FacadeProtocol, index: int, result: AgentResult[Any]
+        self,
+        state: TaskProjection,
+        ctx: _FacadeProtocol,
+        index: int,
+        result: AgentResult[Any],
+        attempt: int,
     ) -> bool:
-        """Run the critic over a step's output. Returns whether it passed."""
+        """Run the critic over a step's output. Returns whether it passed.
+
+        The verdict carries the ``attempt`` it concluded, the same way the
+        sibling ``EXECUTION_STARTED``/``VALIDATION_FAILED`` emits do: the
+        idempotency key is ``correlation|event_type|attempt|discriminator``,
+        so a retry's PASS collapsing onto attempt 0's FAIL row would
+        silently drop the verdict the ledger exists to keep.
+        """
         agent_ctx = ctx.agent_ctx
         if self.stages.critic is None:
             return True
@@ -862,6 +914,7 @@ class BuiltinPlanExecuteCritique:
             payload={"step_index": index, "verdict": verdict or "FAIL_REJECT_RETRY"},
             modality=agent_ctx.modality,
             role=AgentRole.CRITIC,
+            attempt=attempt,
             discriminator=f"step-{index}",
         )
         return passed

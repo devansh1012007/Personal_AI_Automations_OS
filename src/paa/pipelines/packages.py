@@ -31,8 +31,9 @@ The flow, one install action, one fresh lineage::
      |         the entrypoint is ``pipeline.py`` at the package root)
      v
     compatibility (the manifest's ``requires_paa`` range against the
-     |         RUNNING version — a package that excludes this runtime
-     |         refuses pre-gates, named)
+     |         FACADE version this runtime serves (ADR-0052's axis — the
+     |         same one the RPC host enforces at run time) — a package
+     |         that excludes it refuses pre-gates, named)
      v
     the gates  (the five-gate installer, unmodified in its order:
      |         SIGNATURE, CONTENT_HASH, AST_SCAN, PERMISSIONS,
@@ -81,12 +82,11 @@ import shutil
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from paa import __version__
 from paa.core.errors import PaaError
 from paa.core.types import EventType, PermissionMode
 from paa.improve.gate import (
@@ -104,6 +104,7 @@ from paa.marketplace.registry_client import (
     RegistryEntry,
 )
 from paa.marketplace.signing import signing_is_secure, verify
+from paa.pipelines.base import FACADE_RUNTIME_VERSION
 from paa.pipelines.registry import (
     PIPELINE_PROTOCOL,
     LocalManifestError,
@@ -800,10 +801,14 @@ async def _resolve_hub_source(
         # Newest satisfiable: the index entry's own compatibility
         # restatement is the first filter (it is the hub's word — the
         # definitive check runs one stage later, on the signed manifest).
+        # The axis is the facade's, the same one the install floor below
+        # checks: a product-version filter here would make a package
+        # published from a pre-bump runtime silently vanish from
+        # resolution.
         satisfiable = [
             entry
             for entry in candidates
-            if compatibility_refusal(entry.requires_paa, __version__) is None
+            if compatibility_refusal(entry.requires_paa, FACADE_RUNTIME_VERSION) is None
         ]
         if not satisfiable:
             ranges = ", ".join(
@@ -812,8 +817,8 @@ async def _resolve_hub_source(
                 for entry in candidates[:5]
             )
             raise PipelinePackageError(
-                f"no version of {name!r} in the hub satisfies the running "
-                f"version {__version__} (candidates: {ranges})",
+                f"no version of {name!r} in the hub satisfies the facade "
+                f"version {FACADE_RUNTIME_VERSION} (candidates: {ranges})",
                 stage=STAGE_SOURCE,
             )
         orderable = [
@@ -953,6 +958,7 @@ class PipelinePackageInstaller:
         from paa.marketplace.installer import PackageInstaller
 
         self._ledger = ledger
+        self._db = db
         self._home = Path(home) if home is not None else _default_home()
         self._sandbox = sandbox
         self._permission_mode = permission_mode
@@ -988,6 +994,22 @@ class PipelinePackageInstaller:
     def staged_dir(self, name: str, version: str) -> Path:
         """The staged location for one ``(name, version)``."""
         return self.installed_root / name / version
+
+    async def _marketplace_row_exists(self, name: str, version: str) -> bool:
+        """Whether the marketplace already holds this ``(name, version)``.
+
+        Read BEFORE the gates run, so a late refusal can roll back only
+        what *this attempt* changed: the gates' upsert rewrites an
+        incumbent row in place, and a refusal that then deleted it would
+        leave the previously installed pipeline runnable with its
+        marketplace record destroyed — an inconsistency, not zero trace.
+        A row this attempt created is this attempt's to remove.
+        """
+        row = await self._db.fetch_one(
+            "SELECT 1 FROM marketplace_packages WHERE package_name = ? AND version = ?",
+            (name, version),
+        )
+        return row is not None
 
     # -- the flow -------------------------------------------------------------
 
@@ -1115,12 +1137,16 @@ class PipelinePackageInstaller:
             package = SkillPackage(manifest, _read_files(resolved.directory))
 
         # -- stage 3: the compatibility floor, pre-gates -------------------------
-        # A package that excludes the running version refuses before any
-        # gate runs — the same cheap failure the declaration itself gets.
+        # A package that excludes the FACADE this runtime serves refuses
+        # before any gate runs — the same cheap failure the declaration
+        # itself gets, and the axis ADR-0052 pins ("the facade's version,
+        # never the product's", the one rpc_host enforces at run time):
+        # a range checked against the product version would accept a
+        # package the facade cannot serve and refuse one it could.
         # Checked on the manifest (the signed copy for a ``.paapkg``/hub
         # source, this flow's own for a directory/git source, which
         # carries the declaration's range verbatim).
-        problem = compatibility_refusal(manifest.requires_paa, __version__)
+        problem = compatibility_refusal(manifest.requires_paa, FACADE_RUNTIME_VERSION)
         if problem is not None:
             return await self._refuse(
                 journal,
@@ -1131,6 +1157,14 @@ class PipelinePackageInstaller:
                 reason=problem,
                 lineage=lineage,
             )
+
+        # Whether the marketplace already holds this (name, version) —
+        # read BEFORE the gates run, so the post-gates refusals below can
+        # roll back only what this attempt changed (a re-install's
+        # incumbent row is not this attempt's to destroy).
+        row_pre_existed = await self._marketplace_row_exists(
+            declaration.name, declaration.version
+        )
 
         # -- stage 4: the five gates, unmodified in their order -----------------
         report = await self._installer.install(package, mode=mode)
@@ -1151,10 +1185,15 @@ class PipelinePackageInstaller:
         # -- stage 5: conformance, driven against the gated bytes ---------------
         # No sandbox, no conformance: the pipeline kind's contract is that
         # the bytes RUN sandboxed, and an install that cannot verify that
-        # is an install that cannot verify its own loading contract. The
-        # smoke gate's "skip when unhealthy" rule does not apply one stage
-        # later — here the runner itself is what is being verified.
+        # is an install that cannot verify its own loading contract. Kept
+        # defensive even though the smoke gate refuses fail-closed when no
+        # sandbox is wired (so ``report.installed`` can never be True
+        # here): a branch that would leave a marketplace row behind a
+        # refusal breaks the zero-trace rule the whole flow pins, so it
+        # uninstalls the gates' row first, like its sibling post-gates
+        # refusals below.
         if self._sandbox is None:
+            await self._installer.uninstall(declaration.name, declaration.version)
             return await self._refuse(
                 journal,
                 package_name=declaration.name,
@@ -1177,10 +1216,16 @@ class PipelinePackageInstaller:
         )
         if not conformance.passed:
             # The gates passed and their marketplace row landed; a RED
-            # conformance report refuses the install AFTER them, so the
-            # row is unregistered again — the zero-trace rule is the
-            # whole flow's, not just the gates' own span of it.
-            await self._installer.uninstall(declaration.name, declaration.version)
+            # conformance report refuses the install AFTER them, so a row
+            # THIS attempt created is unregistered again — the zero-trace
+            # rule is the whole flow's, not just the gates' own span of
+            # it. An incumbent row (a re-install of an already-installed
+            # version) stays: this attempt did not create it, and its
+            # staged bytes and registry row are still whole — deleting it
+            # would leave the installed pipeline runnable with its
+            # marketplace record destroyed.
+            if not row_pre_existed:
+                await self._installer.uninstall(declaration.name, declaration.version)
             failed = [
                 f"{check.name}: {check.status}"
                 for check in conformance.checks
@@ -1214,10 +1259,15 @@ class PipelinePackageInstaller:
         approver = self._approver if self._approver is not None else refuse_review
         decision = await approver(review)
         if decision.decision != DECISION_APPROVED:
-            # The review refuses after the gates passed: unregister their
-            # row, exactly as a RED conformance report does — a human's
-            # "no" leaves as little trace as a scanner's.
-            await self._installer.uninstall(declaration.name, declaration.version)
+            # The review refuses after the gates passed: a row THIS
+            # attempt created is unregistered, exactly as a RED
+            # conformance report does — a human's "no" leaves as little
+            # trace as a scanner's. An incumbent row (a re-install of an
+            # already-installed version) stays: this attempt did not
+            # create it, and its staged bytes and registry row are still
+            # whole.
+            if not row_pre_existed:
+                await self._installer.uninstall(declaration.name, declaration.version)
             return await self._refuse(
                 journal,
                 package_name=declaration.name,
@@ -1498,10 +1548,11 @@ def _version_tuple(text: str) -> tuple[int, ...] | None:
 def _leading_version_tuple(text: str) -> tuple[int, ...]:
     """The leading numeric dot-parts of a version string.
 
-    The running version comes from the project's own ``__version__``
-    (e.g. ``"4.1.0"``); a pre-release suffix on some future version would
-    make the whole string unorderable, and the honest reading is to
-    compare the numeric prefix and ignore the rest.
+    The compared version is the caller's axis string — the facade runtime
+    version (:data:`~paa.pipelines.base.FACADE_RUNTIME_VERSION`) in this
+    module's install and hub flows. A pre-release suffix on some future
+    version would make the whole string unorderable, and the honest
+    reading is to compare the numeric prefix and ignore the rest.
     """
     parts: list[int] = []
     for part in text.strip().split("."):
@@ -1515,23 +1566,29 @@ def _pad(a: tuple[int, ...], b: tuple[int, ...]) -> tuple[tuple[int, ...], tuple
     """Two tuples padded to a common length with zeroes.
 
     A declared bound of ``4.1`` means ``4.1.*`` — the reading an operator
-    writes down — so ``==4.1`` matches a running ``4.1.0``. Padding both
-    sides to the longer shape makes every operator see that reading
-    without a special case per operator.
+    writes down. The magnitude operators (``>=``, ``>``, ``<=``, ``<``)
+    read it through this zero padding: ``>=4.1`` accepts ``4.1.0`` because
+    ``(4, 1)`` padded to ``(4, 1, 0)`` compares as written. ``==`` does
+    NOT flow through here — it is a prefix match on the bound's own
+    components (``==4.1`` accepts ``4.1.5``, refuses ``4.2.0``), applied
+    by :func:`compatibility_refusal` before the padded comparison, because
+    zero-padding an equality would read ``==4.1`` as "equals 4.1.0" and
+    refuse the first patch release.
     """
     size = max(len(a), len(b))
     return (a + (0,) * (size - len(a)), b + (0,) * (size - len(b)))
 
 
 def compatibility_refusal(requires_paa: str, running_version: str) -> str | None:
-    """The named refusal when a ``requires_paa`` range excludes the running
+    """The named refusal when a ``requires_paa`` range excludes the compared
     version — or ``None`` when the range is satisfied (or absent).
 
     One comparison, used by both ends of the economy: the publish flow
     refuses to publish a package its own range excludes (the publisher's
     runtime IS the running version), and the install flow refuses a
-    package whose range excludes the machine it would land on, before
-    any gate runs. An unparseable range is a refusal in itself — a
+    package whose range excludes the FACADE version it would run under,
+    before any gate runs. ``running_version`` is whichever axis the
+    caller checks. An unparseable range is a refusal in itself — a
     version nobody can compare is a contract nobody can honour (the
     registry's own rule for ``requires_runtime``, restated here for the
     field a remote manifest carries).
@@ -1551,11 +1608,22 @@ def compatibility_refusal(requires_paa: str, running_version: str) -> str | None
         op, bound = match.group(1), _version_tuple(match.group(2))
         if bound is None:  # unreachable: the shape already demands numerics
             return f"requires_paa {quoted} is not a parseable range"
+        if op == "==":
+            # ``==`` is a prefix match on the bound's own components — the
+            # "4.1 means 4.1.*" reading _pad documents — so the bound is
+            # compared un-padded against the running version's leading
+            # components of the same count: ``==4.1`` accepts ``4.1.5``
+            # and refuses ``4.2.0``.
+            if running[: len(bound)] != bound:
+                return (
+                    f"requires_paa {quoted} excludes the running version "
+                    f"{running_version}"
+                )
+            continue
         left, right = _pad(running, bound)
         if (
             (op == ">=" and left < right)
             or (op == "<=" and left > right)
-            or (op == "==" and left != right)
             or (op == ">" and left <= right)
             or (op == "<" and left >= right)
         ):
@@ -1680,18 +1748,87 @@ def _best_name(source: str) -> str:
     return Path(trimmed).name or trimmed
 
 
+#: The drive-component shape the sink's member rule refuses, per
+#: ``/``-separated segment (not only at the name's start — ``sub/C:x.py``
+#: is drive-relative and resets a ``Path`` join just as hard).
+_SINK_DRIVE_COMPONENT_RE = re.compile(r"^[A-Za-z]:")
+
+
 def _write_files(directory: Path, files: Mapping[str, bytes]) -> None:
     """Write a package's members under ``directory`` (in-member paths only).
 
-    The members came through :class:`SkillPackage`, whose loader already
-    refused zip-slip paths — this writer keeps the same promise by
-    construction: a member that escaped would have to have escaped the
-    loader first.
+    The member names are untrusted remote data at every call site — a
+    hub payload, a ``.paapkg``'s archive, a published listing — and this
+    writer holds the string-level member contract itself: a sink that
+    trusts an upstream guard inherits exactly the holes that guard has
+    not closed yet. Every name is validated BEFORE the first byte is
+    written (a refusing member leaves the target tree untouched) and a
+    name that cannot be contained raises
+    :class:`PipelinePackageError` at the ``source`` stage — the same
+    refusal stage, message shape and bounded quoting the loaders use.
     """
+    for name in files:
+        if (why := _unsafe_member_reason(name)) is not None:
+            raise PipelinePackageError(
+                f"unsafe path in package: {name[:_MAX_REMOTE_CHARS]!r} ({why})",
+                stage=STAGE_SOURCE,
+            )
     for name, data in files.items():
         target = directory / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+
+
+def _unsafe_member_reason(name: str) -> str | None:
+    """Why a package member name cannot be written under the target root.
+
+    Restated here, where the bytes are written, rather than imported:
+    the loader's and the smoke gate's rule tables are their modules'
+    own, and the writer's promise must hold even for members that never
+    crossed either. The check is on the *string*, before any
+    platform-dependent ``Path`` arithmetic, because ``Path`` is
+    platform-dependent and the danger is exactly the path another
+    operating system would see in the same name. The rules, and what
+    each closes:
+
+    * an empty name is nothing the loop could write;
+    * a NUL byte truncates a name at ``open`` — the host would write a
+      different file than the one this check validated;
+    * any backslash: ``\\`` is a separator on Windows, so ``dir\\main.py``
+      is two directories there, ``dir\\..\\..\\x`` climbs without any
+      ``/``-separated ``..``, ``C:\\evil`` is drive-absolute and
+      ``\\\\srv\\share\\x`` is a UNC path to another host. One rule closes
+      the whole class — a backslash in a cross-platform package member
+      is never legitimate;
+    * a leading ``/`` is rooted on POSIX;
+    * a ``..`` segment climbs out of the target root on every platform;
+    * a Windows drive component in *any* ``/``-separated segment —
+      ``C:/evil.py`` is absolute, ``sub/C:evil.py`` is drive-relative and
+      both reset a ``Path`` join on the Windows hosts this tree runs on;
+    * anything ``PureWindowsPath`` sees as absolute or anchored — a belt
+      for the exotic forms (device paths, reserved anchors) the segment
+      rules cannot spell.
+    """
+    if not name:
+        return "the member name is empty"
+    if "\x00" in name:
+        return "the member name contains a NUL byte"
+    if "\\" in name:
+        # A separator on Windows and UNC's root marker: interior climbs,
+        # ``C:\evil`` and ``\\srv\share`` are all this one failure. Refused
+        # before the ``..``/drive checks so the rule boundary stays whole.
+        return "the member name contains a backslash separator"
+    if name.startswith("/"):
+        return "the member name is absolute"
+    segments = name.split("/")
+    if any(part == ".." for part in segments):
+        return "the member name climbs out of the target root"
+    if any(_SINK_DRIVE_COMPONENT_RE.match(part) for part in segments):
+        return "the member name contains a Windows drive component"
+    pure = PureWindowsPath(name)
+    if pure.is_absolute() or pure.drive or pure.root:
+        return "the member name is anchored outside the package"
+    return None
 
 
 def _read_files(directory: Path) -> dict[str, bytes]:

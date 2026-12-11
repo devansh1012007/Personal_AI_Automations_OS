@@ -41,6 +41,7 @@ from paa.ledger.store import LedgerStore
 from paa.pipelines.base import (
     Capability,
     CapabilityNotGrantedError,
+    InvalidCallParamsError,
     PipelineDivergedError,
     PipelineResult,
     PipelineStatus,
@@ -49,9 +50,9 @@ from paa.pipelines.base import (
 )
 from paa.pipelines.builtin import (
     BuiltinPipelineFacade,
+    CapabilityNotServedError,
     PipelineHost,
     StageAgents,
-    SubRunExecutor,
 )
 from paa.pipelines.compose import (
     MAX_COMPOSITION_DEPTH,
@@ -485,12 +486,6 @@ class TestCapabilityDiscipline:
         class _Host(PipelineHost):
             pass
 
-        class _Executor(SubRunExecutor):
-            async def run_child(
-                self, name: str, task_input: Mapping[str, Any]
-            ) -> PipelineResult:  # pragma: no cover - never reached
-                raise AssertionError("must not be called")
-
         facade = BuiltinPipelineFacade(
             _Host(),
             StageAgents(),
@@ -525,6 +520,69 @@ class TestCapabilityDiscipline:
         assert Capability.USE_SKILL in declared_capabilities(asks_everything)
         assert Capability.COMMIT in declared_capabilities(asks_everything)
         assert declared_capabilities(asks_empty_sub_run) == frozenset()
+
+
+# ---------------------------------------------------------------------------
+# 3b. Granted-but-unserved doors: -32017, never -32006
+# ---------------------------------------------------------------------------
+
+
+class TestGrantedButUnservedDoors:
+    """A capability the grant set covers but the facade does not serve.
+
+    The four stub doors refuse with ``CapabilityNotServedError``
+    (wire code -32017) AFTER ``require()`` passes — never with -32006,
+    which would misreport a granted capability as an absent one — and
+    the refusal names the capability and the real granted set, the same
+    shape the grant refusal carries.
+    """
+
+    def _facade(self, *capabilities: Capability) -> BuiltinPipelineFacade:
+        from paa.agents.base import AgentContext
+
+        class _Host(PipelineHost):
+            pass
+
+        return BuiltinPipelineFacade(
+            _Host(),
+            StageAgents(),
+            AgentContext(correlation_id=uuid.uuid4()),
+            capabilities=frozenset(capabilities),
+        )
+
+    async def test_think_refuses_as_unserved_with_the_real_granted_set(self) -> None:
+        facade = self._facade(Capability.THINK, Capability.SUB_RUN)
+        with pytest.raises(CapabilityNotServedError) as excinfo:
+            await facade.think("hello")
+        assert excinfo.value.wire_code == -32017
+        assert excinfo.value.capability == "think"
+        # The refusal carries the real granted set, sorted — never the
+        # empty default an unconditional raise would report.
+        assert excinfo.value.details["granted"] == ["sub_run", "think"]
+
+    async def test_use_skill_refuses_as_unserved_with_the_real_granted_set(self) -> None:
+        facade = self._facade(Capability.USE_SKILL, Capability.CALL_AGENT)
+        with pytest.raises(CapabilityNotServedError) as excinfo:
+            await facade.use_skill("read_file", {})
+        assert excinfo.value.wire_code == -32017
+        assert excinfo.value.capability == "use_skill"
+        assert excinfo.value.details["granted"] == ["call_agent", "use_skill"]
+
+    async def test_recall_refuses_as_unserved_with_the_real_granted_set(self) -> None:
+        facade = self._facade(Capability.RECALL)
+        with pytest.raises(CapabilityNotServedError) as excinfo:
+            await facade.recall("needle")
+        assert excinfo.value.wire_code == -32017
+        assert excinfo.value.capability == "recall"
+        assert excinfo.value.details["granted"] == ["recall"]
+
+    async def test_remember_refuses_as_unserved_with_the_real_granted_set(self) -> None:
+        facade = self._facade(Capability.REMEMBER)
+        with pytest.raises(CapabilityNotServedError) as excinfo:
+            await facade.remember({"fact": True})
+        assert excinfo.value.wire_code == -32017
+        assert excinfo.value.capability == "remember"
+        assert excinfo.value.details["granted"] == ["remember"]
 
 
 # ---------------------------------------------------------------------------
@@ -678,6 +736,11 @@ class TestTheManagerDemo:
 
     async def test_malformed_decomposition_fails_by_result(self, ledger: LedgerStore) -> None:
         runner = _Runner()
+        # A real worker behind the refusal: the malformed decomposition
+        # must fail BY RESULT without ever dispatching to the runner it
+        # was handed — the zero-execution guard below is meaningful only
+        # against a runner that could have run.
+        runner.add("builtin.chat", ScriptedWorker())
         _, result = await run_composition(
             ledger,
             _task({"delegations": "not-a-list"}),
@@ -733,6 +796,53 @@ class TestDefaultHostRunners:
         assert served["metrics"]["stub"] is True
         assert served["metrics"]["worker"] == "builtin.chat"
         assert "not executed" in served["summary"]
+
+
+# ---------------------------------------------------------------------------
+# 5c. Guards before the ledger: a refused delegation spends nothing
+# ---------------------------------------------------------------------------
+
+
+class TestGuardsBeforeTheLedger:
+    async def test_a_refused_delegation_halves_nothing(self, ledger: LedgerStore) -> None:
+        """A delegation refused by a parameter guard spends no budget.
+
+        The canonical-JSON serialisability guard is a parameter guard like
+        the cycle and budget ones — it runs before the halving and the
+        sub-run decrement, so a call refused with no journal row leaves
+        the wallet and the count exactly as it found them, and the next
+        valid delegation halves the FULL wallet (500 of 1000, not 250 of
+        an already-halved rest).
+        """
+        from paa.pipelines.compose import _CompositionState
+
+        seen: list[ChildRun] = []
+
+        async def recording(run: ChildRun) -> PipelineResult:
+            seen.append(run)
+            return PipelineResult(status=PipelineStatus.COMPLETED, summary="ok")
+
+        state = _CompositionState(
+            journal=CallJournal(ledger, uuid.uuid4()),
+            registry=PipelineRegistry(local_dir=None),
+            runners={"builtin.chat": recording},
+        )
+        composer = SubRunComposer(
+            state,
+            name="builtin.manager",
+            stack=("builtin.manager",),
+            limits=RunLimits(max_tokens=1000, max_sub_runs=4),
+            sub_runs_left=4,
+        )
+        with pytest.raises(InvalidCallParamsError, match="canonical-JSON"):
+            # A bare ``object()`` is not JSON-serialisable under any
+            # fallback the ledger's canonical_json carries.
+            await composer.run_child("builtin.chat", {"goal": object()})
+        # The refused call never reached a runner and never journalled a
+        # row; the wallet never halved.
+        assert seen == []
+        await composer.run_child("builtin.chat", {"goal": "valid"})
+        assert seen[0].limits.max_tokens == 500
 
 
 # ---------------------------------------------------------------------------
@@ -809,6 +919,122 @@ class TestReplay:
         assert all(w.executions == 0 for w in fresh.workers.values())
         rows = await ledger.read_correlation(run_id)
         assert any(e.event_type.value == "PIPELINE_RUN_DIVERGED" for e in rows)
+
+    async def test_a_served_subtree_does_not_shift_a_sibling_seq(
+        self, ledger: LedgerStore
+    ) -> None:
+        """Per-frame seq namespaces: a SERVEd composing child cannot shift
+        its sibling's replay alignment.
+
+        The manager delegates to a composing ``middle``, then to ``chat``.
+        The first run records middle at seq 1 (the root frame's first
+        call), the nested grandchild at seq 4 (the middle frame's own
+        namespace: base 1 x radix 3 + local 1), and chat at seq 2 — the
+        sibling is numbered by the ROOT's frame, not by global call
+        order. On the re-run, middle is SERVEd at seq 1 and its subtree
+        never runs, so seq 4 is never issued — and chat still aligns at
+        seq 2, because 2 is chat's number in the root frame's namespace
+        either way. Under a single global counter this exact shape
+        diverged an unchanged call: the served subtree skipped its nested
+        seq, and the sibling was proposed at the grandchild's recorded
+        seq.
+        """
+        from paa.pipelines import registry as registry_module
+
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(
+            registry_module,
+            "BUILTIN_DECLARATIONS",
+            {
+                **registry_module.BUILTIN_DECLARATIONS,
+                "builtin.middle": _declaration(
+                    "builtin.middle", limits=RunLimits(max_sub_runs=2)
+                ),
+                "builtin.grandchild": _declaration("builtin.grandchild"),
+            },
+        )
+        try:
+            grandchild = ScriptedWorker("grandchild done")
+            middle_runs = 0
+
+            async def middle_runner(run: ChildRun) -> PipelineResult:
+                nonlocal middle_runs
+                middle_runs += 1
+                return await run.composer.run_child("builtin.grandchild", {"goal": "deep"})
+
+            chat = ScriptedWorker("chat done")
+            runners: dict[str, Any] = {
+                "builtin.middle": middle_runner,
+                "builtin.grandchild": grandchild,
+                "builtin.chat": chat,
+            }
+            request = {
+                "delegations": [
+                    {"pipeline": "builtin.middle", "goal": "compose"},
+                    {"pipeline": "builtin.chat", "goal": "sibling"},
+                ]
+            }
+            run_id, first = await run_composition(
+                ledger, _task(request), runners=runners,
+                registry=PipelineRegistry(local_dir=None),
+            )
+            assert first.status is PipelineStatus.COMPLETED
+            # The first run's call rows, in execution order: middle (the
+            # root frame's local 1), grandchild (the middle frame's local
+            # 1), chat (the root frame's local 2). Root radix is 3 (the
+            # manager's max_sub_runs 2 + 1), so the grandchild lands at
+            # 1*3+1 = 4 and the recorded seqs are {1, 2, 4} — the nested
+            # call did NOT consume the sibling's slot.
+            rows = await ledger.read_correlation(run_id)
+            proposed = [
+                e for e in rows if e.event_type.value == "PIPELINE_CALL_PROPOSED"
+            ]
+            assert [e.payload["seq"] for e in proposed] == [1, 4, 2]
+            assert sorted(e.payload["seq"] for e in proposed) == [1, 2, 4]
+
+            # The re-run over the SAME lineage: middle is SERVEd at seq 1
+            # with zero re-execution, its nested grandchild never runs,
+            # and chat is SERVEd at its own recorded seq 2 — no
+            # divergence, no new call rows.
+            fresh_grandchild = ScriptedWorker("would re-execute")
+            fresh_middle_runs = 0
+
+            async def fresh_middle(run: ChildRun) -> PipelineResult:
+                nonlocal fresh_middle_runs
+                fresh_middle_runs += 1
+                return await run.composer.run_child("builtin.grandchild", {"goal": "deep"})
+
+            fresh_chat = ScriptedWorker("would re-execute")
+            fresh_runners: dict[str, Any] = {
+                "builtin.middle": fresh_middle,
+                "builtin.grandchild": fresh_grandchild,
+                "builtin.chat": fresh_chat,
+            }
+            replay_task = PipelineTask(correlation_id=run_id, session_id=None, goal="compose")
+            replay_task.request.update(request)
+            _, second = await run_composition(
+                ledger,
+                replay_task,
+                runners=fresh_runners,
+                registry=PipelineRegistry(local_dir=None),
+                replay=await ReplayView.load(ledger, run_id),
+            )
+            assert second.status is PipelineStatus.COMPLETED
+            assert middle_runs == 1  # only the first run ever executed it
+            assert fresh_middle_runs == 0 and fresh_grandchild.executions == 0
+            assert fresh_chat.executions == 0
+            rows_after = await ledger.read_correlation(run_id)
+            assert not any(
+                e.event_type.value == "PIPELINE_RUN_DIVERGED" for e in rows_after
+            )
+            call_rows = [
+                e
+                for e in rows_after
+                if e.event_type.value.startswith("PIPELINE_CALL_")
+            ]
+            assert len(call_rows) == 2 * len(proposed)
+        finally:
+            monkeypatch.undo()
 
 
 # ---------------------------------------------------------------------------
