@@ -111,7 +111,10 @@ def acp(tmp_path: Path, db: Database, ledger: LedgerStore) -> Callable[..., AcpH
         extensions: ChatExtensionSurface | None = None,
     ) -> AcpHarness:
         workspace = tmp_path / "workspace"
-        workspace.mkdir()
+        # exist_ok: the factory shape exists so a test can build a second
+        # harness (a different model/extensions per call) — the second
+        # build() must not die on the first build's directory.
+        workspace.mkdir(exist_ok=True)
         service = ChatService(
             ledger=ledger,
             db=db,

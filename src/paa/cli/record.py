@@ -28,6 +28,7 @@ import json
 import sys
 from pathlib import Path
 
+import rich.markup
 import typer
 from rich.console import Console
 
@@ -91,7 +92,10 @@ def record_run(
         3600, "--timeout-s", help="Lifetime budget for the whole recorded session."
     ),
     memory_mb: int = typer.Option(
-        1024, "--memory-mb", help="Memory ceiling for the harness tree (MB)."
+        1024,
+        "--memory-mb",
+        min=1,
+        help="Memory ceiling for the harness tree (MB).",
     ),
     transcript_cap_kb: int = typer.Option(
         2048, "--transcript-cap-kb", help="Per-stream transcript cap (KiB)."
@@ -176,7 +180,7 @@ def record_run(
     try:
         outcome = asyncio.run(_run())
     except PaaError as exc:
-        console.print(f"[red]record refused:[/red] {exc.message}")
+        console.print(f"[red]record refused:[/red] {rich.markup.escape(exc.message)}")
         raise typer.Exit(2) from exc
 
     if as_json:

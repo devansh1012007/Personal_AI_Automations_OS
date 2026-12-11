@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import rich.markup
 import typer
 from rich.console import Console
 
@@ -235,13 +236,23 @@ def _render_update(out: Console, update: dict[str, Any]) -> None:
         text = content.get("text") if isinstance(content, dict) else None
         if isinstance(text, str) and text:
             out.print(text, end="", markup=False, highlight=False)
-            if text.endswith(("\n", " ")):
+            # Only a trailing space needs the flush: rich already emits the
+            # chunk's own trailing newline even with ``end=""``, so breaking
+            # on "\n" too double-spaced every prose chunk.
+            if text.endswith(" "):
                 out.print()
         return
     if kind in ("tool_call", "tool_call_update"):
         title = inner.get("title") or inner.get("toolCallId") or kind
         status = inner.get("status")
-        suffix = f" [dim]({status})[/dim]" if status else ""
+        # title/status/kind are agent-controlled bytes: escaped before they
+        # are interpolated into markup, so a bracketed title renders verbatim
+        # and a ``[/x]``-shaped one cannot turn the row into a MarkupError —
+        # which the update sink would swallow as silence.
+        title = rich.markup.escape(str(title))
+        suffix = (
+            f" [dim]({rich.markup.escape(str(status))})[/dim]" if status else ""
+        )
         out.print(f"[cyan]tool:[/cyan] {title}{suffix}", markup=True)
         return
-    out.print(f"[dim]{kind}[/dim]", markup=True)
+    out.print(f"[dim]{rich.markup.escape(str(kind))}[/dim]", markup=True)

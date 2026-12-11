@@ -82,9 +82,13 @@ def _patch_offline_plan(monkeypatch: pytest.MonkeyPatch) -> None:
 #: The serve-bind-host tests drive ``paa serve``, which needs the API stack
 #: (fastapi + uvicorn) — the ``paa[api]`` extra. A minimal install has neither,
 #: and the point of the gate is that the extra's absence is a *skip*, not a
-#: failure: the test that asserts on the bind is only meaningful with the
-#: server that owns the bind.
-HAS_UVICORN = importlib.util.find_spec("uvicorn") is not None
+#: failure: the serve path imports both distributions (uvicorn directly, and
+#: fastapi via ``paa.api.app``), so either one missing alone is the ImportError
+#: this gate exists to turn into a skip.
+HAS_API_EXTRA = (
+    importlib.util.find_spec("uvicorn") is not None
+    and importlib.util.find_spec("fastapi") is not None
+)
 
 
 @pytest.fixture(autouse=True)
@@ -363,7 +367,8 @@ class TestCorrelationIdSpelling:
 
 @pytest.mark.requires_api
 @pytest.mark.skipif(
-    not HAS_UVICORN, reason="fastapi/uvicorn is not installed (needs the api extra)"
+    not HAS_API_EXTRA,
+    reason="fastapi/uvicorn is not installed (needs the api extra)",
 )
 class TestServeBindHost:
     """``paa serve`` may not open a public listener by accident.
