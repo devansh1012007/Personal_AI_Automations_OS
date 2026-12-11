@@ -194,7 +194,6 @@ TYPE_CHECKING_CLASSES: dict[str, str] = {
     "paa.improve.gate": "E",
     "paa.improvement.reflection": "C",
     "paa.memory.creator": "E",
-    "paa.memory.world_model": "D",
     "paa.models": "E",
     "paa.models.embeddings": "C",
     "paa.models.registry": "E",
@@ -338,7 +337,6 @@ TYPE_CHECKING_NOTES: dict[str, str] = {
     "paa.memory.creator": (
         "names paa.memory.contradiction, which it already imports at runtime: -0.5 ms"
     ),
-    "paa.memory.world_model": "names only datetime.datetime",
     "paa.models": "names paa.config and paa.ledger.store: +15.1 ms",
     "paa.models.embeddings": "names paa.storage.vector.embeddings: +48.0 ms",
     "paa.models.registry": "names paa.config.ModelSettings: +0.2 ms",
@@ -1233,6 +1231,49 @@ def test_every_tolerated_module_really_needs_its_extra() -> None:
             f"{module} is listed as needing {sorted(packages)}, but it imports "
             f"cleanly without them — the entry describes a constraint the module "
             "does not have, and has to go"
+        )
+
+
+def test_every_tolerated_module_fails_for_the_extras_own_reason() -> None:
+    """A tolerated module's probe fails *because of* the blocked extra.
+
+    ``_probe_without`` reports a failure for **any** import error, so the
+    lock above is satisfied vacuously by an entry that has gone stale: a
+    module that was deleted or renamed fails its probe with
+    ``ModuleNotFoundError: No module named 'paa.<stale>'`` — for a reason
+    that has nothing to do with the extra the entry names. This companion
+    reads the failure. It must be a missing third-party package, named as
+    one of the entry's OWN blocked top-levels (or the guarded ImportError
+    whose message names the extra), and never a missing first-party module
+    — that one is the stale-entry signature, and it goes red with a
+    message that says so.
+    """
+    for module, packages in OPTIONAL_EXTRA_MODULES.items():
+        probe = _probe_without(module, packages)
+        assert not probe.ok, (
+            f"{module} is listed as needing {sorted(packages)}, but it imports "
+            f"cleanly without them — the entry describes a constraint the module "
+            "does not have, and has to go"
+        )
+        assert not _MISSING_FIRST_PARTY.search(probe.error_message), (
+            f"{module} failed its blocked probe as a MISSING FIRST-PARTY module "
+            f"({probe.describe()}) — the tolerance entry names a module the tree "
+            "no longer has. Delete the entry, or re-point it at the renamed module."
+        )
+        failed_on_a_blocked_top_level = (
+            probe.error_type == "ModuleNotFoundError"
+            and any(
+                f"No module named '{top_level}'" in probe.error_message
+                for top_level in packages
+            )
+        )
+        failed_on_the_extra_guard = (
+            probe.error_type == "ImportError" and "extra" in probe.error_message
+        )
+        assert failed_on_a_blocked_top_level or failed_on_the_extra_guard, (
+            f"{module} failed its blocked probe for a reason that is not the "
+            f"blocked extra ({probe.describe()}) — the entry describes a "
+            "constraint the module does not have, and has to go"
         )
 
 

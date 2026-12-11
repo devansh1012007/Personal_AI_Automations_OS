@@ -314,10 +314,6 @@ _FORBIDDEN_WORDS = frozenset(
 #: row — the row is the action, the image and the service.
 _LIST_ROW = re.compile(r"^(pull|build|skip)\s+(\S+)\s+\(([^)]+)\)(?:\s+\[.*\])?$")
 
-#: A service in the compose file: a key at two-space indent under
-#: ``services:``, with no value of its own.
-_SERVICE = re.compile(r"^  [^ #\t][^:]*:[ \t]*(#.*)?$")
-
 #: A key at two-space indent under ``services:``. The reader decides what a
 #: line means by its KEY, and a service with an inline value is a line it
 #: has to look at: ``postgres: &pg`` is a shape the script refuses.
@@ -790,9 +786,14 @@ def _coreutils_timeout() -> str:
             )
         except (OSError, subprocess.SubprocessError):
             continue
-        first = (probe.stdout or probe.stderr).strip().splitlines()
+        banner_text = probe.stdout or probe.stderr
+        first = banner_text.strip().splitlines()
         banners.append(f"{candidate} -> {first[0] if first else '(no output)'}")
-        if re.search(r"(GNU|uutils) coreutils", probe.stdout):
+        # Accept the banner from the SAME text it was read from above: a
+        # timeout implementation that prints its --version banner to stderr
+        # is compatible, and rejecting it here would fail the stub PATH with
+        # a message that shows the compatible banner on stderr.
+        if re.search(r"(GNU|uutils) coreutils", banner_text):
             return candidate
     raise AssertionError(
         "no coreutils timeout found for the stub PATH; the candidates "
@@ -2130,7 +2131,15 @@ def test_an_image_present_under_the_full_reference_is_skipped(tmp_path: Path) ->
     assert stub.pulls() == [], "the script pulled an image the daemon already had"
     calls = stub.calls()
     assert any(call.startswith("image inspect postgres:16@sha256:") for call in calls), calls
-    assert "image inspect postgres" not in calls, (
+    # Element-or-prefix, not `not in`: `calls` holds whole logged command
+    # lines, so a short-name presence check carrying extra argv (e.g.
+    # ``image inspect postgres --format ...``) is a DIFFERENT element and a
+    # bare `not in` would wave it through — the exact regression the
+    # message names.
+    assert not any(
+        call == "image inspect postgres" or call.startswith("image inspect postgres ")
+        for call in calls
+    ), (
         "the presence check asked for the short name, which resolves to "
         "postgres:latest — a name the daemon does not have"
     )
@@ -2597,3 +2606,61 @@ def test_the_script_never_touches_a_running_container(tmp_path: Path) -> None:
     for call in calls:
         words = set(call.split())
         assert not words & _FORBIDDEN_WORDS, f"the script issued {call!r}"
+
+
+def test_a_non_numeric_knob_is_a_usage_error_naming_the_variable(tmp_path: Path) -> None:
+    """A junk ``PAA_FETCH_*`` value is exit 2 naming the knob, before anything runs.
+
+    The retry loop does arithmetic on the knobs (``[ "$attempt" -le
+    "$MAX_ATTEMPTS" ]``, ``delay=$(( BASE_DELAY * attempt ))``, the "after N
+    attempts" report), so a non-numeric value used to die there — mid-fetch,
+    after a docker pull had already run — with a cryptic arithmetic error.
+    The knobs are validated up front, as a usage error (exit 2, the header's
+    documented code) whose message names the offending variable, and the
+    stub docker log stays empty.
+    """
+    for knob in ("PAA_FETCH_MAX_ATTEMPTS", "PAA_FETCH_BASE_DELAY", "PAA_FETCH_TIMEOUT"):
+        root = tmp_path / knob
+        stub = _Stub(root)
+        path = f"{_tool_path(root)}:{stub.bin}"
+        result = _run([], path=path, env={**stub.env(), knob: "abc"})
+        assert result.returncode == 2, (knob, result.stdout, result.stderr)
+        assert knob in result.stderr, (knob, result.stderr)
+        assert stub.calls() == [], f"{knob}: docker ran before the knobs were validated"
+
+
+def test_a_tagless_digest_reference_is_never_tagged(tmp_path: Path) -> None:
+    """A digest-only reference is pulled through the mirror, and never tagged.
+
+    ``split_ref`` leaves ``TAG`` empty exactly for a digest-only reference
+    (``postgres@sha256:X``), and the mirror-tag path compared repository
+    paths only — so ``docker tag <mirror target> postgres`` aliased the
+    pinned pull as the MUTABLE ``postgres:latest``, the one alias the
+    header refuses to create. The tag is issued only for a reference that
+    carries a tag.
+    """
+    compose = _write_compose(
+        tmp_path,
+        "services:\n  postgres:\n    image: postgres@sha256:" + _DIGEST + "\n",
+    )
+    stub = _Stub(tmp_path)
+    path = f"{_tool_path(tmp_path)}:{stub.bin}"
+    result = _run(
+        [],
+        path=path,
+        env={
+            **stub.env("pulled"),
+            "PAA_COMPOSE_FILE": str(compose),
+            "PAA_IMAGE_MIRROR": "registry.example.com",
+            "PAA_FETCH_MAX_ATTEMPTS": "1",
+            "PAA_FETCH_BASE_DELAY": "0",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert stub.pulls() == [
+        "pull registry.example.com/library/postgres@sha256:" + _DIGEST
+    ], stub.calls()
+    assert stub.tags() == [], (
+        f"the script tagged {stub.tags()} — a digest-only reference has no tag "
+        "to alias, and the alias would be the mutable :latest"
+    )

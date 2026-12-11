@@ -58,6 +58,8 @@ import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 # The allowlist's two constants are shared data from the citation graph
 # (:mod:`paa.docsgraph`), imported under the names this lock was written
 # against — the lock and the docs site sanction the same index-only rows
@@ -573,7 +575,7 @@ def test_the_lock_is_not_vacuous() -> None:
     assert any(link.document == "docs/VISION.md" for link in links)
 
 
-def test_the_lock_catches_a_broken_link(tmp_path: Path) -> None:
+def test_the_lock_catches_a_broken_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A link that rots inside the scope turns the lock red.
 
     Mirrors the ``path:line`` lock's self-test: build a synthetic tree —
@@ -591,7 +593,19 @@ def test_the_lock_catches_a_broken_link(tmp_path: Path) -> None:
     file, both malformed destinations, and the fragmented allowlist
     name — and nothing else — so the malformed and fragmented classes
     fail the real suite, not just :func:`_violations`.
+
+    The allowlist is pinned to a controlled set for the duration: the
+    synthetic tree is built around an allowlisted name, and the live
+    ``INDEX_ONLY_ADR_FILES`` shrinks the day ADR-0001's record body is
+    written — which would turn this self-test red without the lock's
+    behaviour having changed. The self-test must not depend on live
+    repo data.
     """
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "ALLOWLISTED_INDEX_ONLY_ADR_FILES",
+        frozenset({"0001-sqlite-over-postgres.md"}),
+    )
     root = tmp_path / "repo"
     (root / "docs" / "adr").mkdir(parents=True)
     (root / "README.md").write_text(

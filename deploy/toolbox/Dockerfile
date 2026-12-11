@@ -102,14 +102,21 @@ ENV NPM_CONFIG_CACHE=/run/npm-cache \
 # owner, so the container runs as whoever owns the directory it was given
 # rather than as root.
 #
-# /run is NOT created here: the sandbox backend mounts it as a tmpfs (see the
-# header), and a tmpfs mount shadows whatever the image put at the path.
-# npm recreates its cache directory inside the mount, because the mount is
-# mode=1777.
+# /run/npm-cache is created here, in the user-creation RUN (root context,
+# before `USER paa`), so a hand run (`docker run --rm paa/toolbox:v1 npx
+# <server>` — the image's core purpose outside the backend) and any toolbox
+# spec whose operator forgot the documented `exec_tmpfs=("/run",)` contract
+# do not die on EACCES (`mkdir '/run/npm-cache'`) before the documented
+# exit-126 failure signature the header teaches operators to diagnose. On
+# the backend path the directory is inert: the mode=1777 tmpfs mounted at
+# /run shadows whatever the image put at the path wholesale, and npm
+# recreates its cache directory inside the mount.
 RUN groupadd --system --gid 10001 paa \
     && useradd --system --uid 10001 --gid paa --home-dir /home/paa --create-home paa \
     && mkdir -p /workspace \
-    && chown paa:paa /workspace
+    && chown paa:paa /workspace \
+    && mkdir -p /run/npm-cache \
+    && chown paa:paa /run/npm-cache
 
 WORKDIR /workspace
 

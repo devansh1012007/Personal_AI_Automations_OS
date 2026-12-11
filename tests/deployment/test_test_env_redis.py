@@ -35,6 +35,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import textwrap
 import time
 from pathlib import Path
@@ -133,19 +134,30 @@ class TestTheLiveRoundTrip:
             subprocess.run(["pkill", "-f", "redis-keeper.py"], check=False)
 
     def _run_up_redis(self, section: Path, run: Path) -> str:
+        # The section references $PYBIN (``redis_ping``'s raw-socket
+        # fallback and the keeper-probe loop) but defines it *outside* the
+        # ``# ---- Redis`` seam, so the harness has to satisfy it the way
+        # the script does — and the PATH is seeded with the interpreter
+        # ``importorskip("redislite")`` just proved has redislite, so
+        # ``command -v python`` cannot land on a bare interpreter whose
+        # keeper would die on ``import redislite``.
         harness = textwrap.dedent(
             """
             set -euo pipefail
             RUN="{run}"
+            PYBIN="$(command -v python || command -v python3 || true)"
             source "{section}"
             up_redis
             """
         ).format(run=run, section=section)
+        env = dict(os.environ)
+        env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
         result = subprocess.run(
             ["bash", "-c", harness],
             capture_output=True,
             text=True,
             timeout=60,
+            env=env,
         )
         assert result.returncode == 0, result.stderr
         return result.stdout

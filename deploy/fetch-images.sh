@@ -206,6 +206,29 @@ log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m warn\033[0m %s\n' "$*" >&2; }
 err()  { printf '\033[1;31m fail\033[0m %s\n' "$*" >&2; }
 
+# A non-numeric knob is a usage error, not an arithmetic crash.
+#
+# The retry loop does arithmetic on these values (`[ "$attempt" -le
+# "$MAX_ATTEMPTS" ]`, `delay=$(( BASE_DELAY * attempt ))`, the "after N
+# attempts" report), so a junk value used to surface there — mid-fetch,
+# after a docker pull had already run — as a cryptic arithmetic error that
+# named none of the variables. Validated up front instead, as exit 2 (the
+# header's documented usage-error code), naming the knob that was set
+# wrong, before anything is fetched or inspected.
+_require_number() {
+  local name="$1" value="$2"
+  case "$value" in
+    ''|*[!0-9]*)
+      err "${name} must be a non-negative integer, got: '${value}'"
+      err "Set it to a number (e.g. ${name}=60) or unset it for the default."
+      exit 2
+      ;;
+  esac
+}
+_require_number PAA_FETCH_MAX_ATTEMPTS "$MAX_ATTEMPTS"
+_require_number PAA_FETCH_BASE_DELAY "$BASE_DELAY"
+_require_number PAA_FETCH_TIMEOUT "$PULL_TIMEOUT"
+
 # --- the compose files, read as text ---------------------------------------
 # PyYAML is not a dependency of this project, and adding one for a shell
 # script would be a worse trade than reading the two blocks directly — the
@@ -1211,7 +1234,13 @@ fetch_images() {
       # both sides: `target` and the compose reference differ by the digest
       # in the ordinary case, so comparing them whole would fire the tag on
       # every pulled image.
-      if [ -n "$MIRROR" ] && [ "${target%@*}" != "$name" ]; then
+      #
+      # And the tag requires a TAG: `split_ref` leaves TAG empty exactly
+      # for a digest-only reference (`postgres@sha256:X`), and `docker tag
+      # <target> <repo>` would then create the mutable `repo:latest` — the
+      # unadvertised alias the header refuses to create. A digest-only
+      # reference is pulled through the mirror and left untagged.
+      if [ -n "$MIRROR" ] && [ -n "$TAG" ] && [ "${target%@*}" != "$name" ]; then
         # The pulled image carries the mirror's repository path; give it the
         # name the compose file expects so compose does not try to pull it
         # again.
