@@ -42,6 +42,7 @@ import contextlib
 import hashlib
 import os
 import shutil
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -83,6 +84,17 @@ _ZSTD_SIZE_UNKNOWN: Final = -1
 #: 1 MiB. Large enough that syscall overhead is negligible, small enough that a
 #: dozen concurrent streams cost megabytes rather than gigabytes.
 DEFAULT_CHUNK_SIZE: Final = 1024 * 1024
+
+#: Age (seconds) a staging ``.part`` file must reach before
+#: :meth:`ContentAddressedStore.clear_staging` will remove it. The sweep's
+#: contract is "partial writes abandoned by a crash", and an in-flight
+#: ``put_stream`` also has a ``.part`` open right now: on POSIX the unlink
+#: would succeed under the open handle and the writer's subsequent ``stat``
+#: of the scratch file would fail, turning a healthy write into
+#: ``NotFound("blob not found")``; on Windows the unlink itself would raise a
+#: sharing violation. An hour is far beyond any real streaming write and far
+#: below any operator's idea of "abandoned".
+STAGING_GRACE_SECONDS: Final = 3600
 
 _HASH_LENGTH: Final = 64
 _COMPRESSED_SUFFIX: Final = ".zst"
@@ -293,17 +305,23 @@ class ContentAddressedStore:
                         with compressor.stream_writer(
                             sink, size=declared_size, closefd=False
                         ) as encoder:
-                            for chunk in _iter_chunks(source, self._chunk_size):
+                            for chunk in _source_chunks(source, self._chunk_size):
                                 hasher.update(chunk)
                                 raw_bytes += len(chunk)
                                 encoder.write(chunk)
                     except zstandard.ZstdError as exc:
                         # A declared size that disagrees with the stream is
                         # caught by zstd *during* the write, before the
-                        # explicit check below can run. Translate it here so
-                        # callers get the same structured error either way,
-                        # rather than an opaque "Src size is incorrect".
-                        if size is not None:
+                        # explicit check below can run. But the hint only
+                        # makes the failure the caller's mistake when the
+                        # bytes actually read disagree with it: with a hint
+                        # supplied, any *other* codec failure (an allocation
+                        # failure inside the codec, say) is the substrate
+                        # failing, and reporting it as a malformed request
+                        # would point the caller at their own ``size`` for
+                        # something that is not theirs and does not fail
+                        # identically on a retry.
+                        if size is not None and raw_bytes != size:
                             raise MalformedRequest(
                                 "declared size does not match the bytes read",
                                 substrate=_SUBSTRATE,
@@ -316,7 +334,7 @@ class ContentAddressedStore:
                             driver_error="ZstdError",
                         ) from exc
                 else:
-                    for chunk in _iter_chunks(source, self._chunk_size):
+                    for chunk in _source_chunks(source, self._chunk_size):
                         hasher.update(chunk)
                         raw_bytes += len(chunk)
                         sink.write(chunk)
@@ -359,9 +377,12 @@ class ContentAddressedStore:
                 sha256=digest, size_bytes=raw_bytes, compressed_bytes=compressed_bytes
             )
         except OSError as exc:
-            # The staging write, the rename, or the read from the caller's
-            # stream: all three are the substrate failing to take the payload,
-            # and all three used to escape as a raw ``OSError``.
+            # The staging write or the rename: the substrate failing to take
+            # the payload. (The caller's *source* stream is read through
+            # :func:`_source_chunks`, which attributes its own failures to
+            # the payload read — an ENOENT from the source must not surface
+            # here as NotFound("blob not found") with the staging path
+            # blamed.)
             raise_blob_error(exc, substrate=_SUBSTRATE, path=str(scratch), op="write")
         finally:
             # The cleanup must not replace the failure that brought us here:
@@ -605,6 +626,14 @@ class ContentAddressedStore:
             return False
         try:
             path.unlink()
+        except FileNotFoundError:
+            # Benign already-deleted race: a concurrent delete() or GC sweep
+            # removed the blob between the lookup and the unlink. The
+            # contract — "a blob that is not there is not an error; the
+            # answer is False" — makes that a False, not the
+            # NotFound("blob not found") the OSError translation would raise
+            # for an unlink that, in effect, succeeded (someone else did it).
+            return False
         except OSError as exc:
             raise_blob_error(
                 exc, substrate=_SUBSTRATE, path=str(path), sha256=digest, op="delete"
@@ -613,11 +642,27 @@ class ContentAddressedStore:
         return True
 
     def clear_staging(self) -> int:
-        """Sweep partial writes abandoned by a crash. Returns how many were removed."""
+        """Sweep partial writes abandoned by a crash. Returns how many were removed.
+
+        Only ``.part`` files older than :data:`STAGING_GRACE_SECONDS` are
+        removed: the contract is "abandoned by a crash", and a ``.part``
+        younger than the grace period may belong to a ``put_stream`` running
+        right now — deleting it under the writer breaks that write rather
+        than cleaning up after a crash (see the constant's rationale). A file
+        that vanishes between the listing and the unlink — another sweep, or
+        the writer's own finally-block — is a benign race, not an error.
+        """
         removed = 0
+        cutoff = time.time() - STAGING_GRACE_SECONDS
         for leftover in self._staging.glob("*.part"):
             try:
+                if leftover.stat().st_mtime > cutoff:
+                    continue
                 leftover.unlink(missing_ok=True)
+            except FileNotFoundError:
+                # Vanished between the glob and here: someone else swept it
+                # (or the writer finished and cleaned up). Nothing to do.
+                continue
             except OSError as exc:
                 raise_blob_error(
                     exc, substrate=_SUBSTRATE, path=str(leftover), op="delete"
@@ -706,6 +751,35 @@ def _iter_chunks(source: IO[bytes], chunk_size: int) -> Iterator[bytes]:
     """Read a stream in fixed-size pieces until it is exhausted."""
     while True:
         chunk = source.read(chunk_size)
+        if not chunk:
+            return
+        yield chunk
+
+
+def _source_chunks(source: IO[bytes], chunk_size: int) -> Iterator[bytes]:
+    """The caller's stream in fixed-size pieces, with its failures attributed.
+
+    An ``OSError`` raised by the *caller's* stream during :meth:`put_stream`
+    (an ENOENT on the host file, a closed pipe) used to fall into
+    ``put_stream``'s staging-write handler and be reported as the blob
+    substrate failing to *write*, with the staging ``.part`` path blamed —
+    and, via ``_translate_os_error``, an ENOENT from the source became
+    ``NotFound("blob not found")``, the vocabulary's judgement that the
+    *archive* is missing a blob. Reading through this generator keeps
+    ``put_stream``'s handler for the staging write and the rename only, and
+    reports a source-read failure as the payload-read failure it is — the
+    same classification :func:`copy_file_into` gives the missing-host-file
+    case.
+    """
+    while True:
+        try:
+            chunk = source.read(chunk_size)
+        except OSError as exc:
+            raise BlobFailure(
+                "the payload source could not be read",
+                substrate=_SUBSTRATE,
+                op="read",
+            ) from exc
         if not chunk:
             return
         yield chunk

@@ -581,6 +581,9 @@ class S3BlobStore:
         self._prefix = prefix.strip("/")
         self._zstd_level = zstd_level
         self._chunk_size = chunk_size
+        # Kept for _ensure_bucket: AWS S3 refuses create_bucket outside
+        # us-east-1 without a LocationConstraint naming the region.
+        self._region = region
         self._owns_client = client is None
 
         if client is not None:
@@ -833,7 +836,21 @@ class S3BlobStore:
             # missing fails on its first write with an opaque NoSuchBucket,
             # long after the deployment was declared healthy.
             try:
-                self._client.create_bucket(Bucket=self._bucket)
+                if self._region and self._region != "us-east-1":
+                    # AWS S3 requires CreateBucketConfiguration with the
+                    # region for any bucket created outside us-east-1 —
+                    # without it create_bucket fails with
+                    # IllegalLocationConstraintException, i.e. the exact
+                    # boot-time failure _ensure_bucket exists to prevent.
+                    # us-east-1 (and SeaweedFS/MinIO, which ignore the field)
+                    # must omit it: sending one *for* us-east-1 is itself an
+                    # error on AWS.
+                    self._client.create_bucket(
+                        Bucket=self._bucket,
+                        CreateBucketConfiguration={"LocationConstraint": self._region},
+                    )
+                else:
+                    self._client.create_bucket(Bucket=self._bucket)
             except Exception as create_exc:
                 raise_blob_error(
                     create_exc,

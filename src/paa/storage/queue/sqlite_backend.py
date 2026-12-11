@@ -76,7 +76,8 @@ LIMIT ?
 _MARK_CLAIMED_SQL = """
 UPDATE queue_messages
 SET status = 'claimed', claimed_by = ?, claimed_at = ?, visible_after = ?
-WHERE id = ?
+WHERE id = ? AND status = 'ready'
+RETURNING id
 """
 
 _SELECT_EXPIRED_SQL = """
@@ -172,7 +173,16 @@ class SqliteMessageQueue(MessageQueue):
             priority=priority,
             payload=dict(payload),
             attempts=0,
-            max_attempts=max_attempts or self._settings.max_delivery_attempts,
+            # ``is not None``, not ``or``: the contract is "``None`` means
+            # default", and ``or`` would additionally map an explicit 0 — out
+            # of contract (``QueueMessage.max_attempts`` is ``Field(ge=1)``)
+            # — onto a plausible-looking 3, silently converting a caller
+            # mistake into normal-looking behaviour. Passing it through lets
+            # the model's own validation refuse it where the mistake is
+            # visible, at the enqueue call site.
+            max_attempts=(
+                max_attempts if max_attempts is not None else self._settings.max_delivery_attempts
+            ),
             enqueued_at=now,
             visible_after=visible_after,
         )
@@ -214,11 +224,20 @@ class SqliteMessageQueue(MessageQueue):
     ) -> list[QueueMessage]:
         """Take up to ``limit`` messages, atomically.
 
-        The select and the mark-claimed update share one transaction. That is
-        the entire concurrency guarantee: ``Database.transaction`` holds an
-        in-process asyncio lock *and* opens ``BEGIN IMMEDIATE``, so neither a
-        sibling coroutine nor a second process can observe a row between it
-        being chosen and it being marked.
+        The select and the mark-claimed update share one transaction. On the
+        SQLite substrate that is the entire concurrency guarantee:
+        ``Database.transaction`` holds an in-process asyncio lock *and* opens
+        ``BEGIN IMMEDIATE``, so neither a sibling coroutine nor a second
+        process can observe a row between it being chosen and it being marked.
+
+        The server substrate makes no such promise — its transaction is READ
+        COMMITTED with no application-side lock, so two claimers can both
+        *select* the same ``ready`` rows. The mark is therefore conditional
+        (``AND status = 'ready' ... RETURNING id``) and the result is built
+        from the ids that statement actually returned: the status itself is
+        the arbiter, and the loser of a race returns fewer messages instead
+        of silently duplicating the winner's — the same guard the cold-lake
+        claim carries in its WHERE clause.
         """
         if limit <= 0:
             return []
@@ -228,23 +247,43 @@ class SqliteMessageQueue(MessageQueue):
             if visibility_timeout is not None
             else self._settings.visibility_timeout_seconds
         )
-        now = utc_now()
-        now_iso = to_iso(now)
-        deadline = now + timedelta(seconds=timeout)
-        deadline_iso = to_iso(deadline)
 
         async with self._db.transaction() as conn:
+            # Sampled after the lock is held, not before. The dispatch
+            # threshold and the visibility deadline must be measured from the
+            # actual claim instant: ``Database.transaction`` can wait on the
+            # process-wide asyncio lock and (on SQLite) ``BEGIN IMMEDIATE``'s
+            # busy timeout, and a ``now`` sampled before that wait would
+            # shorten every window by the wait — with a caller-chosen small
+            # visibility_timeout, the deadline could already be in the past
+            # when the message is handed over, so ``reclaim_expired`` would
+            # immediately requeue in-flight work.
+            now = utc_now()
+            now_iso = to_iso(now)
+            deadline = now + timedelta(seconds=timeout)
+            deadline_iso = to_iso(deadline)
             async with conn.execute(_SELECT_READY_SQL, (stream.value, now_iso, limit)) as cur:
                 rows = list(await cur.fetchall())
             if not rows:
                 return []
-            await conn.executemany(
-                _MARK_CLAIMED_SQL,
-                [(consumer, now_iso, deadline_iso, row["id"]) for row in rows],
-            )
+            # Per-row mark via execute(), not executemany: executemany cannot
+            # RETURNING, and the returned ids are the claim's authority — on
+            # the server substrate a row another claimer already flipped
+            # fails the ``status = 'ready'`` predicate and is not reported
+            # as ours (on SQLite, inside BEGIN IMMEDIATE, the predicate is
+            # trivially true and every returned id is ours).
+            claimed_ids: set[str] = set()
+            for row in rows:
+                async with conn.execute(
+                    _MARK_CLAIMED_SQL,
+                    (consumer, now_iso, deadline_iso, row["id"]),
+                ) as cur:
+                    claimed_ids.update(as_text(marked["id"]) for marked in await cur.fetchall())
 
         claimed = [
-            _row_to_message(row).model_copy(update={"visible_after": deadline}) for row in rows
+            _row_to_message(row).model_copy(update={"visible_after": deadline})
+            for row in rows
+            if as_text(row["id"]) in claimed_ids
         ]
         log.debug(
             "queue.claimed",

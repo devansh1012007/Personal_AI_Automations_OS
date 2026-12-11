@@ -31,13 +31,29 @@ History stays queryable in SQLite, which is where history belongs.
 Upsert identity
 ---------------
 The ABC keys ``upsert_edge`` on ``(from, to, rel_type, valid_from)`` — the
-identity of the relational record. Kuzu honours the same key: the MERGE
-pattern carries ``valid_from`` in its property map, so re-upserting the same
-identity updates the incumbent in place (retaining its ``edge_id`` via
-``coalesce``), and a live upsert with a fresh ``valid_from`` files a *new*
+identity of the relational record. Kuzu honours the same key, but with a
+match-then-write choreography rather than a ``MERGE`` on the relationship's
+property map: kuzu 0.11's ``MERGE`` re-creates the pattern's endpoint nodes
+when it files a new relationship, which trips their primary keys on nodes
+that already exist. :meth:`upsert_edge` therefore checks both endpoints,
+finds the incumbent by the 4-tuple, and either ``SET``s the incumbent in
+place — never touching its ``edge_id``, which is the ABC's id-retention
+contract — or issues an explicit ``CREATE`` carrying the caller's id. A live
+upsert with a fresh ``valid_from`` matches no incumbent and files a *new*
 parallel edge rather than mutating the incumbent — exactly what the SQLite
 backend's ``ON CONFLICT(from_entity_id, to_entity_id, rel_type, valid_from)``
 does, so the two backends return identical results for identical histories.
+
+Retraction (a ``valid_to`` set) is likewise scoped to the 4-tuple: the
+incumbent's ``edge_id`` is read back before the delete and carried on the
+returned edge, mirroring SQLite's tombstone-revive result. The one
+documented divergence: across a *retract-then-re-assert* cycle SQLite
+revives the tombstoned row under its original id, while kuzu — which holds
+only the live slice — physically deletes the row and mints a fresh id on
+the re-assertion. Edge ids on this backend are stable within a live cycle,
+not across one; anything recording them (evidence links, ledger payloads)
+must treat the deviation as intrinsic to the live-edge projection above,
+and resolve historical ids against SQLite, which is where history belongs.
 
 CONCURRENCY — read this before adding a call site
 --------------------------------------------------
@@ -205,7 +221,6 @@ class KuzuGraphStore(GraphStore):
                 max_num_threads=1,
                 read_only=self._read_only,
             )
-            self._conn = kuzu.Connection(self._db)
         except Exception as exc:
             raise StorageError(
                 f"could not open the kuzu database: {exc}",
@@ -213,8 +228,35 @@ class KuzuGraphStore(GraphStore):
                 path=str(self._path),
             ) from exc
 
+        try:
+            self._conn = kuzu.Connection(self._db)
+        except Exception as exc:
+            # Tear the engine down before re-raising: a leaked ``_db`` keeps
+            # the database directory's file lock, so every later re-open
+            # attempt would fail on kuzu.Database() until someone called
+            # close() — the store would be permanently unusable with no
+            # handle left to close and no trace of why.
+            self._close_sync()
+            raise StorageError(
+                f"could not open the kuzu database: {exc}",
+                substrate=_SUBSTRATE,
+                path=str(self._path),
+            ) from exc
+
         if not self._read_only:
-            self._apply_ddl_sync()
+            try:
+                self._apply_ddl_sync()
+            except Exception:
+                # A half-built schema is worse than none: ``_conn`` is already
+                # set, so a retried ensure_schema() would early-return on it
+                # and never re-run the DDL — the store would report itself
+                # connected with no Entity table, and the first traversal
+                # would die with a confusing engine error instead of the
+                # original connect failure. Tearing both handles down makes
+                # the retry re-open and re-apply the DDL from scratch, which
+                # is the idempotency ensure_schema() documents.
+                self._close_sync()
+                raise
         log.info(
             "graph.connected",
             backend=_SUBSTRATE,
@@ -296,79 +338,37 @@ class KuzuGraphStore(GraphStore):
     async def upsert_edge(self, edge: GraphEdge) -> GraphEdge:
         rel_type = _checked_rel_type(edge.rel_type)
 
-        # A retracted edge leaves the live projection entirely. See the
-        # live-edge deviation in the module docstring. The delete is scoped
-        # to the retracted edge's own valid_from — the 4-tuple the ABC names
-        # as the identity — because parallel live edges are legal here, and
-        # a pair-wide delete would stamp out versions the relational record
-        # still keeps.
-        if edge.valid_to is not None:
-            await self._delete_matching_valid_from(
-                edge.from_entity_id, edge.to_entity_id, rel_type, to_iso(edge.valid_from)
-            )
-            return edge
+        # One lock, one thread hop for the whole choreography — see the module
+        # docstring's concurrency section: the helpers below are plain sync
+        # code that runs _connect_sync()/_run_sync() only and never re-take
+        # the lock (asyncio.Lock is not reentrant).
+        async with self._lock:
+            if edge.valid_to is not None:
+                return await asyncio.to_thread(self._retract_edge_sync, edge, rel_type)
+            return await asyncio.to_thread(self._upsert_edge_live_sync, edge, rel_type)
+
+    def _upsert_edge_live_sync(self, edge: GraphEdge, rel_type: str) -> GraphEdge:
+        """Store one live edge, keyed on the contract's 4-tuple identity.
+
+        Match-then-write rather than a ``MERGE`` on the relationship's
+        property map: kuzu 0.11's ``MERGE`` re-creates the pattern's endpoint
+        nodes when it files a new relationship, which trips their primary
+        keys on nodes that already exist. Each statement is handed exactly
+        the bindings it names (the engine rejects unreferenced parameters),
+        which is why the update path omits ``edge_id`` — the incumbent's id
+        must not be touched — and the create path includes it.
+        """
+        self._connect_sync()
 
         endpoints_query = (
             f"MATCH (n:{_NODE_TABLE}) WHERE n.id = $from_id OR n.id = $to_id RETURN n.id"
         )
-        # ``valid_from`` sits in the MERGE's own property map: the merge is
-        # keyed on the contract's 4-tuple, not on the pair alone. A differing
-        # ``valid_from`` therefore matches nothing and the MERGE files a new
-        # parallel edge, while the same ``valid_from`` matches the incumbent
-        # and keeps its ``edge_id`` — the SQLite backend's
-        # ``ON CONFLICT(from_entity_id, to_entity_id, rel_type, valid_from)``
-        # in Cypher form.
-        merge_query = f"""
-            MATCH (a:{_NODE_TABLE} {{id: $from_id}}), (b:{_NODE_TABLE} {{id: $to_id}})
-            MERGE (a)-[e:{rel_type} {{valid_from: $valid_from}}]->(b)
-            SET e.edge_id = coalesce(e.edge_id, $edge_id),
-                e.weight = $weight,
-                e.confidence_decay = $confidence_decay,
-                e.evidence_count = $evidence_count,
-                e.contradiction_score = $contradiction_score,
-                e.source_memory_id = $source_memory_id,
-                e.origin_signal_id = $origin_signal_id,
-                e.created_by_agent = $created_by_agent,
-                e.valid_from = $valid_from,
-                e.valid_to = NULL
-        """
-        readback_query = (
-            f"MATCH (a:{_NODE_TABLE} {{id: $from_id}})-[e:{rel_type}]->"
-            f"(b:{_NODE_TABLE} {{id: $to_id}}) "
-            # Scoped to the identity, not the pair: with parallel live edges
-            # the pair can hold several rows and the readback must return the
-            # one this upsert addressed.
-            "WHERE e.valid_from = $valid_from "
-            f"RETURN {_EDGE_RETURN}"
-        )
-        # Kuzu rejects a parameter the query does not reference, so each
-        # statement is handed exactly the bindings it names.
         endpoint_params = {"from_id": edge.from_entity_id, "to_id": edge.to_entity_id}
-        valid_from_params = {**endpoint_params, "valid_from": to_iso(edge.valid_from)}
-        merge_params = {
-            **valid_from_params,
-            "edge_id": edge.id,
-            "weight": edge.weight,
-            "confidence_decay": edge.confidence_decay,
-            "evidence_count": edge.evidence_count,
-            "contradiction_score": edge.contradiction_score,
-            "source_memory_id": edge.source_memory_id,
-            "origin_signal_id": edge.origin_signal_id,
-            "created_by_agent": edge.created_by_agent,
-            "valid_from": to_iso(edge.valid_from),
-        }
-        endpoints, _, readback = await self._batch(
-            [
-                (endpoints_query, endpoint_params),
-                (merge_query, merge_params),
-                (readback_query, valid_from_params),
-            ]
-        )
-
-        # The MERGE is a no-op when an endpoint is missing (its MATCH binds
-        # nothing), so checking afterwards is safe and keeps the batch atomic.
-        # SQLite raises a FOREIGN KEY error on the same input; both refuse.
-        present = {row[0] for row in endpoints}
+        present = {row[0] for row in self._run_sync(endpoints_query, endpoint_params)}
+        # Checked before any write, mirroring the SQLite backend's FOREIGN KEY
+        # refusal on the same input. (The MERGE this replaces was a no-op on a
+        # missing endpoint, so the check used to run after the write; the
+        # explicit CREATE must not run against ghosts at all.)
         missing = sorted({edge.from_entity_id, edge.to_entity_id} - present)
         if missing:
             raise StorageError(
@@ -377,15 +377,129 @@ class KuzuGraphStore(GraphStore):
                 missing=missing,
                 rel_type=rel_type,
             )
-        if not readback:  # pragma: no cover - implies MERGE silently did nothing
+
+        valid_from = to_iso(edge.valid_from)
+        identity_pattern = (
+            f"MATCH (a:{_NODE_TABLE} {{id: $from_id}})-[e:{rel_type}]->"
+            f"(b:{_NODE_TABLE} {{id: $to_id}}) "
+            "WHERE e.valid_from = $valid_from"
+        )
+        identity_params = {**endpoint_params, "valid_from": valid_from}
+
+        incumbent = self._run_sync(
+            f"{identity_pattern} RETURN {_EDGE_RETURN}", identity_params
+        )
+        if incumbent:
+            # In-place update of the incumbent. ``edge_id`` is deliberately
+            # absent from the SET — retaining the stored id across a
+            # re-upsert of the same identity is the ABC's documented
+            # contract, and a re-created id would strand everything that
+            # recorded the old one.
+            update_query = (
+                f"{identity_pattern} "
+                "SET e.weight = $weight, "
+                "e.confidence_decay = $confidence_decay, "
+                "e.evidence_count = $evidence_count, "
+                "e.contradiction_score = $contradiction_score, "
+                "e.source_memory_id = $source_memory_id, "
+                "e.origin_signal_id = $origin_signal_id, "
+                "e.created_by_agent = $created_by_agent, "
+                "e.valid_to = NULL "
+                f"RETURN {_EDGE_RETURN}"
+            )
+            rows = self._run_sync(
+                update_query,
+                {
+                    **identity_params,
+                    "weight": edge.weight,
+                    "confidence_decay": edge.confidence_decay,
+                    "evidence_count": edge.evidence_count,
+                    "contradiction_score": edge.contradiction_score,
+                    "source_memory_id": edge.source_memory_id,
+                    "origin_signal_id": edge.origin_signal_id,
+                    "created_by_agent": edge.created_by_agent,
+                },
+            )
+        else:
+            # Explicit CREATE carrying the caller's edge_id: a fresh
+            # ``valid_from`` matched no incumbent, so this files a new
+            # parallel edge rather than mutating the incumbent — the SQLite
+            # backend's ``ON CONFLICT(from_entity_id, to_entity_id,
+            # rel_type, valid_from)`` in Cypher form.
+            create_query = f"""
+                MATCH (a:{_NODE_TABLE} {{id: $from_id}}), (b:{_NODE_TABLE} {{id: $to_id}})
+                CREATE (a)-[e:{rel_type} {{
+                    edge_id: $edge_id,
+                    weight: $weight,
+                    confidence_decay: $confidence_decay,
+                    evidence_count: $evidence_count,
+                    contradiction_score: $contradiction_score,
+                    source_memory_id: $source_memory_id,
+                    origin_signal_id: $origin_signal_id,
+                    created_by_agent: $created_by_agent,
+                    valid_from: $valid_from
+                }}]->(b)
+                RETURN {_EDGE_RETURN}
+            """
+            rows = self._run_sync(
+                create_query,
+                {
+                    **identity_params,
+                    "edge_id": edge.id,
+                    "weight": edge.weight,
+                    "confidence_decay": edge.confidence_decay,
+                    "evidence_count": edge.evidence_count,
+                    "contradiction_score": edge.contradiction_score,
+                    "source_memory_id": edge.source_memory_id,
+                    "origin_signal_id": edge.origin_signal_id,
+                    "created_by_agent": edge.created_by_agent,
+                },
+            )
+        if not rows:  # pragma: no cover - implies the write silently did nothing
             raise StorageError(
                 "edge disappeared immediately after upsert",
                 substrate=_SUBSTRATE,
                 rel_type=rel_type,
             )
         return _edge_from_row(
-            readback[0], rel_type, edge.from_entity_id, edge.to_entity_id
+            rows[0], rel_type, edge.from_entity_id, edge.to_entity_id
         )
+
+    def _retract_edge_sync(self, edge: GraphEdge, rel_type: str) -> GraphEdge:
+        """Remove the one live edge this identity names from the projection.
+
+        The retraction half of :meth:`upsert_edge`: the identity is the
+        contract's 4-tuple, so only the live edge whose ``valid_from`` matches
+        leaves the projection — the SQLite backend stamps ``valid_to`` on that
+        one row and leaves its parallel versions alone, and this must agree.
+
+        The incumbent's ``edge_id`` is read back *before* the DELETE and
+        carried on the returned edge, mirroring SQLite: there the retraction
+        tombstones the row and a later re-assertion revives it under the
+        original id, so the retraction result must name that same id. Kuzu
+        physically deletes, so this readback is the only place the id
+        survives the retraction; the re-assertion afterwards mints a fresh
+        id (see the module docstring's upsert-identity section). With no
+        incumbent there is nothing to retract and the caller's edge is
+        returned unchanged.
+        """
+        self._connect_sync()
+        identity_pattern = (
+            f"MATCH (a:{_NODE_TABLE} {{id: $from_id}})-[e:{rel_type}]->"
+            f"(b:{_NODE_TABLE} {{id: $to_id}}) "
+            "WHERE e.valid_from = $valid_from"
+        )
+        params = {
+            "from_id": edge.from_entity_id,
+            "to_id": edge.to_entity_id,
+            "valid_from": to_iso(edge.valid_from),
+        }
+        incumbent = self._run_sync(f"{identity_pattern} RETURN e.edge_id", params)
+        stored = edge
+        if incumbent:
+            stored = edge.model_copy(update={"id": incumbent[0][0]})
+        self._run_sync(f"{identity_pattern} DELETE e", params)
+        return stored
 
     async def delete_edge(self, from_id: str, to_id: str, rel_type: str) -> int:
         """Delete and report the count.
@@ -403,8 +517,8 @@ class KuzuGraphStore(GraphStore):
         not reentrant, and one public method awaiting another is how that
         invariant gets broken by accident later. This is the *pair-wide*
         delete ``delete_edge`` promises; retraction in :meth:`upsert_edge`
-        uses :meth:`_delete_matching_valid_from` instead, which is scoped to
-        one identity.
+        uses :meth:`_retract_edge_sync` instead, which is scoped to one
+        identity.
         """
         checked = _checked_rel_type(rel_type)
         pattern = (
@@ -412,28 +526,6 @@ class KuzuGraphStore(GraphStore):
             f"(b:{_NODE_TABLE} {{id: $to_id}})"
         )
         params = {"from_id": from_id, "to_id": to_id}
-        counted, _ = await self._batch(
-            [(f"{pattern} RETURN count(e)", params), (f"{pattern} DELETE e", params)]
-        )
-        return int(counted[0][0]) if counted else 0
-
-    async def _delete_matching_valid_from(
-        self, from_id: str, to_id: str, rel_type: str, valid_from: str
-    ) -> int:
-        """Delete the one live edge this identity names, and count it.
-
-        The retraction half of :meth:`upsert_edge`: the identity is the
-        contract's 4-tuple, so only the live edge whose ``valid_from`` matches
-        leaves the projection — the SQLite backend stamps ``valid_to`` on that
-        one row and leaves its parallel versions alone, and this must agree.
-        """
-        checked = _checked_rel_type(rel_type)
-        pattern = (
-            f"MATCH (a:{_NODE_TABLE} {{id: $from_id}})-[e:{checked}]->"
-            f"(b:{_NODE_TABLE} {{id: $to_id}}) "
-            "WHERE e.valid_from = $valid_from"
-        )
-        params = {"from_id": from_id, "to_id": to_id, "valid_from": valid_from}
         counted, _ = await self._batch(
             [(f"{pattern} RETURN count(e)", params), (f"{pattern} DELETE e", params)]
         )

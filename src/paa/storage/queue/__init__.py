@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from paa.config import Settings
 from paa.core.errors import StorageError
-from paa.storage.queue.backpressure import BackpressureController, BackpressureState
+from paa.storage.queue.backpressure import BackpressureController, BackpressureState, Verdict
 from paa.storage.queue.base import (
     CONTROL_PLANE_STREAMS,
     DEFAULT_PRIORITY,
@@ -50,6 +50,7 @@ __all__ = [
     "SqliteDistributedLock",
     "SqliteMessageQueue",
     "StreamName",
+    "Verdict",
     "get_lock",
     "get_queue",
 ]
