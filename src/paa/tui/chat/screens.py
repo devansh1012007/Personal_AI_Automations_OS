@@ -46,6 +46,7 @@ from paa.tui.chat.console import (
     SkillPanelRow,
 )
 from paa.tui.chat.widgets import (
+    ROLE_USER,
     ChatHeader,
     MemoryRail,
     MessageStream,
@@ -177,16 +178,40 @@ class ChatScreen(Screen[None]):
         self.run_worker(_chat_app(self).setup_session(), exclusive=True)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        """Enter on the prompt: slash command or one chat turn."""
+        """Enter on the prompt: slash command or one chat turn.
+
+        Empty and slash lines clear at once (a slash command is dispatched,
+        never dropped). A *turn's* text is not cleared here: :meth:`_submit`
+        clears it only once the app accepted the turn, so a refusal — the
+        setup window, 'already streaming', breaker open — keeps the message
+        in the prompt and in the crash-safety draft instead of destroying
+        it before anyone saw it.
+        """
         event.stop()
         text = event.value.strip()
-        event.input.value = ""
-        if not text:
-            return
+        if not text or text.startswith("/"):
+            event.input.value = ""
+            if not text:
+                return
         self.run_worker(self._submit(text), exclusive=False)
 
     async def _submit(self, text: str) -> None:
+        """One submitted line through the app; clear the prompt on acceptance.
+
+        ``send_turn`` appends the user block (and the streaming assistant
+        block) to the stream *before* returning, so "the stream grew a user
+        block" is exactly the accepted-turn signal — the stream growing at
+        all would not be, because the refusals write a system line first.
+        """
+        user_blocks_before = sum(
+            1 for role, _ in self.stream.messages() if role == ROLE_USER
+        )
         await _chat_app(self).handle_input(text)
+        user_blocks_after = sum(
+            1 for role, _ in self.stream.messages() if role == ROLE_USER
+        )
+        if user_blocks_after > user_blocks_before:
+            self.prompt.value = ""
 
     def on_input_changed(self, event: Input.Changed) -> None:
         """Debounced draft journaling (spec §3.2 crash-safety, 250 ms)."""
@@ -863,6 +888,7 @@ class ConsoleScreen(Screen[None]):
         self._pipeline_rows: dict[str, RegisteredPipeline] = {}
         self._skill_rows: dict[str, SkillPanelRow] = {}
         self._discovered: list[DiscoveredSkill] = []
+        self._installing = False
 
     def compose(self) -> ComposeResult:
         yield Static(
@@ -1140,9 +1166,26 @@ class ConsoleScreen(Screen[None]):
         )
 
     def _install_requested(self, modal: InstallSourceModal, index: int) -> None:
+        if self._installing:
+            # Textual's ``exclusive=True`` would cancel the in-flight worker —
+            # the opted-in install — at an arbitrary await point (mid-gates,
+            # mid-stage, between the marketplace row and the activation). The
+            # modal blocks this screen's bindings, so a guarded Enter is the
+            # reachable re-trigger; refuse it instead of killing the install.
+            modal.note("an install is already running — one at a time")
+            return
+        self._installing = True
         self.run_worker(self._install(modal, index), exclusive=True)
 
     async def _install(self, modal: InstallSourceModal, index: int) -> None:
+        try:
+            await self._install_gated(modal, index)
+        finally:
+            # Whatever the outcome — installed, refused, or raised — the next
+            # Enter must be able to start a new install.
+            self._installing = False
+
+    async def _install_gated(self, modal: InstallSourceModal, index: int) -> None:
         if not self._discovered:
             return
         skill = self._discovered[index]
