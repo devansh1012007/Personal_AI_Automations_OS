@@ -169,7 +169,25 @@ async def _append(store: LedgerStore, cid: Any, etype: EventType, **kw: Any) -> 
 
 class TestCatalogue:
     def test_names_are_unique(self, tools: dict[str, Any]) -> None:
-        assert len(tools) == len(set(tools))
+        """The exact nine-name catalogue, pinned.
+
+        ``build_runtime_tools`` builds ``{t.name: t ...}`` with no collision
+        check, so a second tool class reusing a name would silently collapse
+        to last-wins and the loop would advertise a name that dispatches to
+        the wrong tool. The former tautology (``len(d) == len(set(d))`` over
+        a dict) could never see it; a collision changes this set and fails.
+        """
+        assert set(tools) == {
+            "check_runtime",
+            "list_tasks",
+            "task_status",
+            "submit_task",
+            "run_task",
+            "read_ledger",
+            "verify_ledger",
+            "remember_fact",
+            "recall_facts",
+        }
 
     def test_every_tool_advertises_a_name_description_and_schema(
         self, tools: dict[str, Any]
@@ -221,6 +239,22 @@ class TestTaskStatus:
 
         assert result["error"] == "invalid correlation id"
         assert "not-a-uuid" in result["received"]
+
+    async def test_well_formed_unknown_id_is_a_value_not_an_exception(
+        self, tools: dict[str, Any]
+    ) -> None:
+        """A valid UUID with no lineage must not raise either: ``project()``
+        refuses an empty history, and this is the one bad-id shape that
+        would otherwise escape the tool as an exception instead of the
+        errors-as-values payload the module contract promises."""
+
+        result = json.loads(
+            await tools["task_status"].run({"correlation_id": str(uuid.uuid4())})
+        )
+
+        assert result["error"] == "unknown correlation id"
+        assert result["correlation_id"]
+        assert "no events" in result["note"]
 
 
 class TestReadLedger:
@@ -277,6 +311,25 @@ class TestVerifyLedger:
         assert result["chain_ok"] is True
         assert result["problems"] == []
 
+    async def test_a_lineage_that_does_not_exist_is_not_blessed(
+        self, tools: dict[str, Any]
+    ) -> None:
+        """A hallucinated-but-valid UUID must not get the clean verdict.
+
+        ``verify_chain``'s loop body never runs on an empty lineage, so its
+        bare return is a vacuous ``chain_ok: true`` for a history that does
+        not exist — the same verdict a real, intact lineage earns. The tool
+        reports the missing lineage instead: an integrity check that cannot
+        tell "altered" from "never happened" is a false positive by
+        construction."""
+
+        result = json.loads(
+            await tools["verify_ledger"].run({"correlation_id": str(uuid.uuid4())})
+        )
+
+        assert result["chain_ok"] is False
+        assert result["problems"] == ["no events for this correlation id"]
+
 
 class TestListTasks:
     async def test_lists_open_lineages(
@@ -301,10 +354,36 @@ class TestListTasks:
 
         assert result["count"] == 0
 
-    async def test_limit_is_clamped(self, tools: dict[str, Any]) -> None:
-        # 0 would mean "unbounded" to a naive caller; the clamp keeps it at 1.
+    async def test_limit_is_clamped(
+        self, tools: dict[str, Any], ledger: LedgerStore
+    ) -> None:
+        """0 would mean "unbounded" to a naive caller; the clamp keeps it at 1.
+
+        Two open lineages make the assertion discriminate: an unclamped
+        ``limit=0`` reaches ``open_correlations`` as ``LIMIT 0``, returns
+        zero rows, and fails here — with an empty ledger this test passed
+        even with the clamp removed, because a clamped empty page and zero
+        rows are indistinguishable.
+        """
+        await _append(ledger, new_correlation_id(), EventType.TASK_REQUESTED)
+        await _append(ledger, new_correlation_id(), EventType.TASK_REQUESTED)
+
         result = json.loads(await tools["list_tasks"].run({"limit": 0}))
 
+        assert result["count"] == 1
+        assert len(result["tasks"]) == 1
+
+    async def test_infinity_limit_falls_back_to_the_default_not_a_crash(
+        self, tools: dict[str, Any]
+    ) -> None:
+        """``json.loads`` accepts ``Infinity``/``1e400`` and ``int(inf)``
+        raises OverflowError, which is outside the old except tuple — the
+        one numeric input the clamp crashed on. The clamp normalises rather
+        than trusts, so the tool answers with the default instead."""
+
+        result = json.loads(await tools["list_tasks"].run({"limit": float("inf")}))
+
+        assert "error" not in result
         assert "tasks" in result
 
 
@@ -553,7 +632,10 @@ class TestRememberAndRecall:
         )
 
         assert "facts" in result
-        assert result["count"] <= 1
+        # The discriminating value: the clamp keeps limit=1, so the one
+        # remembered fact comes back. An unclamped 0 slices the result to
+        # zero — ``count <= 1`` passed either way and could not see it.
+        assert result["count"] == 1
 
 
 class TestRememberFactColdLake:
@@ -717,6 +799,40 @@ class TestRememberFactColdLake:
         assert result["facts_written"] == 0
         assert result["provenance"]["sync_status"] == "processing"
         assert await FactRepository(db).query_facts() == []
+
+    async def test_the_sweeps_lease_spares_the_tools_in_flight_claim(
+        self, tools: dict[str, Any], db: Database
+    ) -> None:
+        """The tool's claim must carry the lease stamp the sweep respects.
+
+        ``requeue_stranded`` — the sweep that opens every daemon batch —
+        requeues any ``processing`` row whose ``processed_at`` is missing or
+        older than ``STRANDED_CLAIM_LEASE`` (5 minutes): a stamp-less claim
+        can never age past a lease, so under the standard deployment (daemon
+        + coder agent on one DB) the next ~1 Hz batch would steal the tool's
+        in-flight claim mid-turn and the same assertion would land in memory
+        twice. The claim stamps ``processed_at`` exactly like
+        :meth:`MemoryCreator._claim`, so the sweep spares it. Reverting the
+        stamp fails both assertions below: the sweep requeues 1 and the
+        stamp reads NULL.
+        """
+        from paa.coder.runtime_tools import _external_id
+
+        tool = tools["remember_fact"]
+        repo = tool._signal_repo()
+        text = "Project Alpha is active"
+        signal = await repo.record("coder", dumps(text), external_id=_external_id(text))
+
+        assert await tool._claim(signal.id) is True
+
+        assert await MemoryCreator(db).requeue_stranded() == 0
+        row = await db.fetch_one(
+            "SELECT sync_status, processed_at FROM cold_lake_signals WHERE id = ?",
+            (signal.id,),
+        )
+        assert row is not None
+        assert row["sync_status"] == "processing"
+        assert row["processed_at"] is not None
 
 
 class TestSearchFactsByText:

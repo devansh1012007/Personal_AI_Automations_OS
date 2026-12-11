@@ -537,9 +537,16 @@ class TestBashEchoCanary:
         with structlog.testing.capture_logs() as logs:
             raw = await tool.run({"command": dump})
 
+        payload = _payload(raw)
+        # Positive control, mirroring the sibling echo test: a refused or
+        # failed dump returns an empty stdout, and the hygiene assertions
+        # below would then pass vacuously while proving nothing about the
+        # one scenario this test exists for — a canary-carrying env dump.
+        assert payload["ok"] is True
+        assert payload["exit_code"] == 0
         assert_canary_absent(raw, label="bash env-dump payload")
         assert_canary_absent(logs, label="bash env-dump logs")
-        assert CANARY_VAR not in str(_payload(raw)["stdout"])
+        assert CANARY_VAR not in str(payload["stdout"])
 
 
 # ---------------------------------------------------------------------------
@@ -610,13 +617,14 @@ class TestJournalRedaction:
         copies an env secret into a shell ``command``) must not survive the
         preview either.
 
-        The preview helper's contract (``journal.py`` docstring) is to run
-        every value through ``redact`` — literal secrets plus generic
-        patterns. The shape of the helper matters: it only gets the args
-        mapping, and an opaque value matches no generic pattern, so without
-        the literal secret handed over this value survives. The pin below
-        is the ``ToolCtx`` field contract — "Never contains a raw secret
-        (N2.5 canary test)" — in executable form.
+        The mechanism is shape summarisation, not ``redact``: every string
+        value renders as a shape summary — ``<str len=N sha256=…>`` — and
+        never verbatim, so no value, opaque or credential-shaped, survives
+        the preview regardless of shape. Keyed ``***`` masking is applied
+        only to secret-named keys (``api_key=***``), which is the spelling
+        the sibling keyed test pins. The assertion below is the ``ToolCtx``
+        field contract — "Never contains a raw secret (N2.5 canary test)" —
+        in executable form.
         """
         preview = args_preview_redacted(
             "bash", {"command": f"echo {CANARY}"}

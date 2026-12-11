@@ -259,7 +259,13 @@ def assert_inside_workspace(ws: Workspace, target: Path) -> Path:
     resolved_ws = _canonicalise(
         ws.root, path=target_str, workspace_path=str(ws.root), reason=reason
     )
-    if not target_str or not target_str.strip():
+    # ``str(Path(""))`` is ``"."`` — pathlib normalises the empty path — so
+    # neither string arm below can fire for a caller that hands a bare
+    # ``Path("")``, and the blank input would ``resolve()`` against the
+    # process CWD and pass the jail whenever the process happens to run
+    # inside the workspace. ``parts`` is empty exactly when no component was
+    # named, which is the blank-input case the string arms exist to refuse.
+    if not target_str or not target_str.strip() or not target.parts:
         raise _violation(
             reason, path=target_str, workspace_path=str(resolved_ws), reason=reason
         )

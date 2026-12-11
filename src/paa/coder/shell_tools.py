@@ -344,7 +344,10 @@ class BashTool:
                     "description": (
                         "Refuse unless allow_network=False can actually be "
                         "enforced (NAMESPACE or better). Default False: run "
-                        "and report network_severed=False instead."
+                        "and report network_severed=False instead. Cannot be "
+                        "combined with allow_network=true: that grants the "
+                        "network severance is meant to deny, so the request "
+                        "is refused as contradictory."
                     ),
                 },
             },
@@ -491,6 +494,19 @@ class BashTool:
             assert require_error is not None
             return located_error(require_error, None, timeout=timeout)
 
+        if require_severance and allow_network:
+            # The contradictory request: severance exists to deny the network,
+            # and allow_network=true grants it. Refused up front instead of
+            # silently running with full network access (the result would
+            # honestly report network_severed=False, but the call would run).
+            return located_error(
+                "network severance required but allow_network=true grants the "
+                "network; set allow_network=false",
+                None,
+                timeout=timeout,
+                allow_network=allow_network,
+            )
+
         # Jail-then-protect the cwd, in the frozen order. The child runs
         # with the workspace root as its cwd; this is the workspace-root
         # check, not a check of any path inside the script, which the shell
@@ -531,7 +547,7 @@ class BashTool:
             return located_error(
                 f"network severance required but backend {backend!r} "
                 f"({isolation.name}) cannot enforce allow_network=False; "
-                "use a NAMESPACE or better backend, or set allow_network=True",
+                "use a NAMESPACE or better backend",
                 resolved,
                 timeout=timeout,
                 allow_network=allow_network,

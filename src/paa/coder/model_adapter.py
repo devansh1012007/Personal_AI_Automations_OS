@@ -81,7 +81,9 @@ def turn_schema(tool_names: list[str]) -> dict[str, Any]:
 
     ``tool_names`` becomes an ``enum`` so the provider's constrained decoding
     physically cannot emit a name the loop would not find. An empty catalogue
-    degenerates to the no-tools case: return ``tool_calls: []`` and answer.
+    degenerates to the no-tools case: ``tool_calls`` is constrained to
+    ``maxItems: 0``, so the schema itself enforces the ``tool_calls: []``
+    answer instead of leaving the no-tools contract to the docstring.
     """
 
     name_field: dict[str, Any] = {"type": "string"}
@@ -96,7 +98,10 @@ def turn_schema(tool_names: list[str]) -> dict[str, Any]:
             },
             "tool_calls": {
                 "type": "array",
-                "maxItems": 8,
+                # A non-empty catalogue caps a turn at eight calls; an empty
+                # one is the no-tools case, and ``maxItems: 0`` is what makes
+                # ``tool_calls: []`` a schema constraint rather than a wish.
+                "maxItems": 8 if tool_names else 0,
                 "description": "Tools to run before your next turn. Empty to finish.",
                 "items": {
                     "type": "object",
