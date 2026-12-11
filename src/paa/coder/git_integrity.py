@@ -11,6 +11,13 @@ host's privileges. This module is the refusal: before any host-side git
 call, the repository's *local* config is probed (read-only) against a deny
 table, and the root attributes files are scanned for ``filter=``.
 
+The deny table also fails the *worktree* config scope closed: git loads
+``$GIT_DIR/config.worktree`` only while ``extensions.worktreeConfig`` is
+on, and that ``--local`` probe cannot list a per-worktree scope — so the
+switch key itself is denied exactly, and an armed repo is refused rather
+than silently probed blind (the ``protocol.*`` wholesale-denial
+precedent).
+
 The probe (run by :func:`repo_config_gate`, invoked from
 ``git_tools._preflight``) is ``git config --local --list -z --no-includes``
 under the same hardened child environment every other git call gets:
@@ -49,6 +56,12 @@ _DENY_EXACT: frozenset[str] = frozenset(
         "gpg.program",
         "diff.external",
         "core.attributesfile",
+        # The worktree-config switch: git reads $GIT_DIR/config.worktree
+        # (and the per-worktree variant) only while this extension is on,
+        # and that scope is invisible to the ``--local`` probe below —
+        # so the switch is denied exactly and the whole scope fails
+        # closed instead of being probed blind.
+        "extensions.worktreeconfig",
     }
 )
 
@@ -89,6 +102,19 @@ _URL_DENY_SUFFIXES: frozenset[str] = frozenset({"insteadof", "pushinsteadof"})
 #: How many offending keys the refusal lists before switching to a count.
 #: The message must stay bounded whatever the adversary wrote.
 _MAX_REPORTED_KEYS = 5
+
+#: Each displayed key is bounded too: git subsection names are case-
+#: sensitive free text, so an unbounded echo of the *spelling* re-opens
+#: exactly the reflection channel the module refuses for values. Count
+#: x 64 chars bounds the whole refusal whatever the adversary wrote.
+_MAX_REPORTED_KEY_CHARS = 64
+
+
+def _bounded_key(key: str) -> str:
+    """One displayed key, cut to :data:`_MAX_REPORTED_KEY_CHARS` + ellipsis."""
+    if len(key) <= _MAX_REPORTED_KEY_CHARS:
+        return key
+    return key[:_MAX_REPORTED_KEY_CHARS] + "…"
 
 
 class _ProbeResult(Protocol):
@@ -139,17 +165,68 @@ def classify_config_key(key: str) -> str | None:
     return None
 
 
+def _linked_worktree_info_attributes(ws_root: Path) -> tuple[Path, ...]:
+    """The real ``info/attributes`` candidates when ``ws_root`` is a linked
+    worktree.
+
+    In a linked worktree ``<ws>/.git`` is a *file* (``gitdir: <path>``), so
+    the naive ``<ws>/.git/info/attributes`` read raises
+    ``NotADirectoryError`` and the attributes file git actually applies —
+    the common dir's, outside the workspace — is never scanned. This
+    parses the pointer file (relative gitdir spells resolve against the
+    worktree root) and the worktree's ``commondir`` link (relative spells
+    resolve against the gitdir), returning the worktree-scoped and common
+    ``info/attributes`` paths. Pure file reads: no extra subprocess, so
+    the probe count the integrity suite pins stays exactly one.
+    """
+    pointer = ws_root / ".git"
+    try:
+        if not pointer.is_file():
+            return ()  # a plain repository: the directory candidates apply
+        text = pointer.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ()
+    if not text.startswith("gitdir:"):
+        return ()
+    raw = text[len("gitdir:") :].strip()
+    if not raw:
+        return ()
+    gitdir = Path(raw)
+    if not gitdir.is_absolute():
+        gitdir = ws_root / gitdir
+    candidates = [gitdir / "info" / "attributes"]
+    try:
+        common = Path(
+            (gitdir / "commondir").read_text(encoding="utf-8", errors="replace").strip()
+        )
+    except OSError:
+        common = None
+    if common is not None:
+        if not common.is_absolute():
+            common = gitdir / common
+        candidates.append(common / "info" / "attributes")
+    return tuple(candidates)
+
+
 def attributes_refusal(ws_root: Path) -> str | None:
     """The ``filter=`` scan of the root attributes files.
 
     Checks ``<root>/.gitattributes`` and ``<root>/.git/info/attributes`` —
-    the two files that apply to the whole tree. A subdirectory
+    the two files that apply to the whole tree. When ``<root>/.git`` is a
+    gitdir pointer file (a linked worktree), the real worktree-scoped and
+    common ``info/attributes`` are added to the scan, so the
+    defence-in-depth layer cannot silently vanish for worktrees (see
+    :func:`_linked_worktree_info_attributes`). A subdirectory
     ``.gitattributes`` can only *select* a driver; the driver's program is
     defined in config, which :func:`repo_config_gate` denies, so the root
     scan is defence in depth rather than the only barrier (ADR-0047).
     Returns a bounded human refusal naming file and line, or ``None``.
     """
-    candidates = (ws_root / ".gitattributes", ws_root / ".git" / "info" / "attributes")
+    candidates = (
+        ws_root / ".gitattributes",
+        ws_root / ".git" / "info" / "attributes",
+        *_linked_worktree_info_attributes(ws_root),
+    )
     for path in candidates:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -184,6 +261,13 @@ async def repo_config_gate(ws_root: Path, run_git: _ProbeRunner) -> None:
     ``runtime_tools.py`` convention), so the tamper answer stays a raised,
     named, explicit no for direct callers while the loop-level contract
     ("errors as values") survives.
+
+    The probe's read surface is ``--local`` only. The one scope it cannot
+    see — ``$GIT_DIR/config.worktree``, loaded while
+    ``extensions.worktreeConfig`` is on — is closed by the deny table
+    itself: the switch key is denied exactly, so a repo that enables the
+    worktree scope is refused outright rather than probed blind. No
+    second probe is needed (and the probe stays exactly one call).
 
     Exit-code semantics of the probe: 0 = listed (possibly empty), 1 = no
     matches (tolerated for symmetry with ``--get``), anything else = a
@@ -231,7 +315,7 @@ async def repo_config_gate(ws_root: Path, run_git: _ProbeRunner) -> None:
         if classify_config_key(key) is not None:
             denied.append(key)
     if denied:
-        shown = ", ".join(denied[:_MAX_REPORTED_KEYS])
+        shown = ", ".join(_bounded_key(key) for key in denied[:_MAX_REPORTED_KEYS])
         overflow = len(denied) - _MAX_REPORTED_KEYS
         more = f" (+{overflow} more)" if overflow > 0 else ""
         raise PaaError(

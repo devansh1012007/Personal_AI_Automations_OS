@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -397,6 +398,12 @@ class ImproveFacade:
                 ],
             },
         )
+        # The scratch copy's lifetime is the caller's (validation.copy_repo
+        # never cleans up, so a direct call's scratch outlives the call by
+        # design). Verdict and evidence are now written — the evidence tree
+        # is a sibling of ``validation/``, untouched — so the per-cycle
+        # disk growth ends here: the facade removes its copy at stage end.
+        shutil.rmtree(self.run_dir / "validation", ignore_errors=True)
         return verdict
 
     async def ask_human(self, proposal: PatchProposal, verdict: ValidationVerdict) -> HumanDecision:
@@ -502,6 +509,16 @@ class ImproveFacade:
                 )
                 payload = _load_json_object(path)
                 outcome = payload.get("command") or {}
+                if not outcome.get("argv"):
+                    # An unreadable/truncated/stray evidence file must not
+                    # become an empty observed row: ``build_bundle`` would
+                    # refuse only after ``proposal.apply`` has already
+                    # mutated the working tree, naming no file. Refuse at
+                    # the read seam instead, naming the evidence file.
+                    raise PaaError(
+                        f"the validation evidence file {path.name} is not a "
+                        "readable command record"
+                    )
                 observed_command_rows.append(
                     {
                         "command": [str(part) for part in (outcome.get("argv") or [])],

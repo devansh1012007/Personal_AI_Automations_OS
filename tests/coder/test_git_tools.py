@@ -5,13 +5,13 @@ Execution tests drive a real ``git`` in a ``tmp_path`` repository (marked
 repo because the tools under test are never their own fixture. The tools
 themselves only ever call the four fixed tuples in ``paa.coder.git_tools``.
 
-The PLAN/ASK matrix is written against the policy N1.5 will build:
-``mutating_tools=(*DEFAULT_MUTATING_TOOLS, "git_stage*")`` — the owner fix
-additive on top of today's literal (``git_commit`` already matches the
-existing ``*_commit*`` glob [VERIFIED src/paa/coder/permissions.py:137]).
-Until that literal gains ``git_stage*``, ``git_stage`` alone is PLAN-exempt
-under the bare default policy; that gap is N1.5's, not this suite's — the
-suite proves the *name* is designed for the pattern.
+The PLAN/ASK matrix is written against the landed policy literal:
+``git_stage*`` is in ``DEFAULT_MUTATING_TOOLS`` itself (alongside
+``*_commit*``, which covers ``git_commit``) [VERIFIED
+src/paa/coder/permissions.py:190], so both mutating git tools are
+PLAN-refused and ASK-prompted under the bare default policy. The
+"PLAN-exempt gap" an earlier draft of this suite documented no longer
+exists; the matrix below pins the landed behaviour.
 """
 
 from __future__ import annotations
@@ -102,9 +102,10 @@ class TestSurface:
 
 
 def _policy(mode: PermissionMode, **kw: Any) -> ToolPermissionPolicy:
-    """The policy shape N1.5's agent builds once the ``git_stage*`` glob
-    lands in the literal: standing-allow the read-only half, extended
-    mutating set."""
+    """The policy shape the coder agent builds: standing-allow the
+    read-only half, and the landed default mutating set — ``git_stage*``
+    is already in ``DEFAULT_MUTATING_TOOLS``, so the explicit ``git_stage*``
+    tail here is a redundant restatement, not a needed extension."""
     return ToolPermissionPolicy(
         mode=mode,
         allow=[*GIT_READ_ONLY_TOOLS, *(kw.pop("allow", []) or [])],
@@ -145,12 +146,14 @@ class TestPermissions:
         assert not any(fnmatch.fnmatch("git_status", pat) for pat in DEFAULT_MUTATING_TOOLS)
         assert not any(fnmatch.fnmatch("git_diff", pat) for pat in DEFAULT_MUTATING_TOOLS)
 
-    def test_git_stage_name_matches_the_proposed_pattern(self) -> None:
-        """The owner fix is one glob: ``git_stage*``. The tool name is
-        spelled for it (never ``git_add``, which matches zero patterns)."""
+    def test_git_stage_name_matches_the_default_pattern(self) -> None:
+        """``git_stage*`` is in the landed ``DEFAULT_MUTATING_TOOLS``
+        literal itself [VERIFIED src/paa/coder/permissions.py:190]: the
+        PLAN refusal for ``git_stage`` holds under the bare default
+        policy, with no owner extension."""
         import fnmatch
 
-        assert fnmatch.fnmatch("git_stage", "git_stage*")
+        assert any(fnmatch.fnmatch("git_stage", pat) for pat in DEFAULT_MUTATING_TOOLS)
 
 
 class TestPermissionGateEndToEnd:
@@ -610,6 +613,40 @@ class TestArgumentValidation:
         payload = _payload(await tools["git_commit"].run({"message": "x" * 2049}))
         assert "error" in payload
 
+    async def test_commit_message_with_nul_is_refused_as_a_value(
+        self, tmp_path: Path
+    ) -> None:
+        """A NUL in the message would die inside the spawn
+        (``ValueError: embedded null byte``) and escape ``run()``
+        unhandled — the one exception path the frozen errors-are-values
+        convention forbids. The message is refused as a value before git
+        runs, and nothing is committed."""
+        ws = _make_repo(tmp_path)
+        tools = build_git_tools(ws)
+        head_before = _head(ws)
+        (ws.root / "x.txt").write_text("x\n", encoding="utf-8")
+        await tools["git_stage"].run({"paths": ["x.txt"]})
+
+        payload = _payload(await tools["git_commit"].run({"message": "bad\x00msg"}))
+        assert "error" in payload
+        assert _head(ws) == head_before  # no commit happened
+
+    async def test_commit_message_with_subject_and_body_still_commits(
+        self, tmp_path: Path
+    ) -> None:
+        """A real subject-plus-body message legitimately carries ``\n``
+        and ``\t``: exactly those two are legal, so the commit goes
+        through with the multi-line message intact."""
+        ws = _make_repo(tmp_path)
+        tools = build_git_tools(ws)
+        (ws.root / "x.txt").write_text("x\n", encoding="utf-8")
+        await tools["git_stage"].run({"paths": ["x.txt"]})
+
+        payload = _payload(await tools["git_commit"].run({"message": "subject\n\tbody"}))
+        assert payload["exit_code"] == 0
+        body = _git(ws.root, "log", "-1", "--format=%B").stdout
+        assert "subject" in body and "\tbody" in body
+
 
 # ---------------------------------------------------------------------------
 # The git-config gate: a commit the host cannot author is refused as a
@@ -749,4 +786,207 @@ class TestConfigGate:
 
         staged = _payload(await tools["git_stage"].run({"paths": ["a.txt"]}))
         assert staged["exit_code"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Integrity-gate scope closure (CRITICAL): extensions.worktreeConfig is
+# denied exactly, so the --local probe's one blind spot —
+# $GIT_DIR/config.worktree, which git loads only while the switch is on —
+# fails closed. The armed repo is the audit's exact reproduction; the
+# payload command is `touch`, so a regression that stops refusing shows
+# up as the marker file on disk.
+# ---------------------------------------------------------------------------
+
+
+def _arm_worktree_config(ws: Workspace) -> Path:
+    """Arm the audit's worktree-config bypass on ``ws``'s repository and
+    return the marker path the payload creates when git runs the filter."""
+    config = ws.root / ".git" / "config"
+    with config.open("a", encoding="utf-8") as fh:
+        fh.write("[extensions]\n\tworktreeConfig = true\n")
+    marker = ws.root.parent / "WORKTREE_FILTER_RAN"
+    (ws.root / ".git" / "config.worktree").write_text(
+        f'[filter "evil"]\n\tclean = touch {marker.as_posix()}\n\trequired = true\n',
+        encoding="utf-8",
+    )
+    (ws.root / "sub").mkdir()
+    (ws.root / "sub" / ".gitattributes").write_text("* filter=evil\n", encoding="utf-8")
+    (ws.root / "sub" / "x.txt").write_text("payload me\n", encoding="utf-8")
+    return marker
+
+
+class TestWorktreeConfigScope:
+    """The bypass: with ``extensions.worktreeConfig = true``, a
+    clean-filter payload in ``.git/config.worktree`` (invisible to the
+    ``--local`` probe) executed on the host at ``git add sub/x.txt``
+    before the switch key was denied. Post-fix all three surfaces refuse
+    naming ``extensions.worktreeconfig``, with nothing staged or
+    committed and the payload never run."""
+
+    async def test_stage_refuses_the_armed_repo(self, tmp_path: Path) -> None:
+        ws = _make_repo(tmp_path)
+        marker = _arm_worktree_config(ws)
+        tools = build_git_tools(ws)
+
+        payload = _payload(await tools["git_stage"].run({"paths": ["sub/x.txt"]}))
+        assert "error" in payload
+        assert "extensions.worktreeconfig" in payload["error"]
+        assert _git(ws.root, "diff", "--cached", "--name-only").stdout == ""
+        assert not marker.exists()  # the clean filter never executed
+
+    async def test_status_refuses_the_armed_repo(self, tmp_path: Path) -> None:
+        ws = _make_repo(tmp_path)
+        marker = _arm_worktree_config(ws)
+        tools = build_git_tools(ws)
+
+        payload = _payload(await tools["git_status"].run({}))
+        assert "error" in payload
+        assert "extensions.worktreeconfig" in payload["error"]
+        assert not marker.exists()
+
+    async def test_guarded_commit_refuses_the_armed_repo(self, tmp_path: Path) -> None:
+        from paa.core.errors import PaaError
+        from paa.improve.gitcommit import guarded_git_commit
+
+        ws = _make_repo(tmp_path)
+        marker = _arm_worktree_config(ws)
+
+        with pytest.raises(PaaError) as excinfo:
+            await guarded_git_commit(ws.root, ["sub/x.txt"], "bypass attempt")
+        assert "extensions.worktreeconfig" in str(excinfo.value)
+        assert _git(ws.root, "diff", "--cached", "--name-only").stdout == ""
+        assert not marker.exists()
+
+    async def test_clean_repo_still_passes_the_gate(self, tmp_path: Path) -> None:
+        """No ``extensions.worktreeConfig`` set: a plain repository still
+        stages and commits exactly as before — the denial is exact, not a
+        prefix, so no normal workflow is refused."""
+        ws = _make_repo(tmp_path)
+        tools = build_git_tools(ws)
+        (ws.root / "x.txt").write_text("x\n", encoding="utf-8")
+
+        staged = _payload(await tools["git_stage"].run({"paths": ["x.txt"]}))
+        assert staged["exit_code"] == 0
+        committed = _payload(await tools["git_commit"].run({"message": "clean repo"}))
+        assert committed["exit_code"] == 0
+        assert committed["commit"] == _head(ws)
+
+
+# ---------------------------------------------------------------------------
+# The shared jail contract: guarded_git_commit (the improve consumer of
+# the coder's jail) holds the same refusals the stage tool holds.
+# ---------------------------------------------------------------------------
+
+
+class TestTheSharedJailContract:
+    """``guarded_git_commit`` must hold the coder stage tool's jail on
+    the shared surface: directories and ``.`` expand to files the loop
+    never approved (the directory refusal), and pathspec magic
+    (``:(top)``, ``:/``) sails past a glob-only scan as a "literal
+    non-existent file" while git names the whole tree (the ``:`` member
+    of the frozen meta-char set). Each refusal leaves an empty index and
+    an unchanged HEAD; a named file still stages and commits."""
+
+    def _seed(self, tmp_path: Path) -> Workspace:
+        ws = _make_repo(tmp_path)
+        (ws.root / "docs").mkdir()
+        (ws.root / "docs" / "plan.md").write_text("plan\n", encoding="utf-8")
+        (ws.root / "app.py").write_text("print('hi')\n", encoding="utf-8")
+        (ws.root / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        return ws
+
+    async def test_directory_path_refuses_and_stages_nothing(self, tmp_path: Path) -> None:
+        from paa.core.errors import PaaError
+        from paa.improve.gitcommit import guarded_git_commit
+
+        ws = self._seed(tmp_path)
+        head_before = _head(ws)
+
+        with pytest.raises(PaaError) as excinfo:
+            await guarded_git_commit(ws.root, ["docs"], "unapproved sweep")
+        assert "directory" in str(excinfo.value)
+        assert _git(ws.root, "diff", "--cached", "--name-only").stdout == ""
+        assert _head(ws) == head_before
+
+    async def test_root_dot_refuses_and_stages_nothing(self, tmp_path: Path) -> None:
+        from paa.core.errors import PaaError
+        from paa.improve.gitcommit import guarded_git_commit
+
+        ws = self._seed(tmp_path)
+        head_before = _head(ws)
+
+        with pytest.raises(PaaError):
+            await guarded_git_commit(ws.root, ["."], "whole tree")
+        assert _git(ws.root, "diff", "--cached", "--name-only").stdout == ""
+        assert _head(ws) == head_before
+
+    async def test_top_magic_pathspec_refuses_and_stages_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        from paa.core.errors import PaaError
+        from paa.improve.gitcommit import guarded_git_commit
+
+        ws = self._seed(tmp_path)
+        head_before = _head(ws)
+
+        with pytest.raises(PaaError):
+            await guarded_git_commit(ws.root, [":(top)"], "magic top")
+        assert _git(ws.root, "diff", "--cached", "--name-only").stdout == ""
+        assert _head(ws) == head_before
+
+    async def test_root_slash_magic_pathspec_refuses_and_stages_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        from paa.core.errors import PaaError
+        from paa.improve.gitcommit import guarded_git_commit
+
+        ws = self._seed(tmp_path)
+        head_before = _head(ws)
+
+        with pytest.raises(PaaError):
+            await guarded_git_commit(ws.root, [":/"], "magic root")
+        assert _git(ws.root, "diff", "--cached", "--name-only").stdout == ""
+        assert _head(ws) == head_before
+
+    async def test_named_file_still_stages_and_commits(self, tmp_path: Path) -> None:
+        """The control case: the jail refuses shapes, not content — a
+        named file passes and the commit lands exactly on it."""
+        from paa.improve.gitcommit import guarded_git_commit
+
+        ws = self._seed(tmp_path)
+        head_before = _head(ws)
+
+        result = await guarded_git_commit(ws.root, ["app.py"], "control case")
+        assert result.staged == ("app.py",)
+        assert _head(ws) != head_before
+        committed = _git(ws.root, "show", "--name-only", "--format=", "HEAD").stdout
+        assert committed.strip() == "app.py"
+
+
+# ---------------------------------------------------------------------------
+# Bounded refusals: the gate names keys, never values — and a key's
+# *spelling* is attacker-writable free text, so it is bounded too.
+# ---------------------------------------------------------------------------
+
+
+class TestBoundedRefusal:
+    """A git subsection name is case-sensitive free text, so an unbounded
+    echo of the key *spelling* re-opens the reflection channel the module
+    refuses for values. Each displayed key is cut to 64 chars + ``…``:
+    a 300-char ``credential.<A x 300>.helper`` spelling is truncated out
+    of the refusal."""
+
+    async def test_overlong_key_is_truncated_out_of_the_refusal(
+        self, tmp_path: Path
+    ) -> None:
+        ws = _make_repo(tmp_path)
+        _git(ws.root, "config", f"credential.{'A' * 300}.helper", "x")
+        tools = build_git_tools(ws)
+
+        payload = _payload(await tools["git_status"].run({}))
+        assert "error" in payload
+        assert "credential." in payload["error"]  # the key class is named
+        assert "A" * 300 not in payload["error"]  # the spelling is not echoed
+        assert "…" in payload["error"]  # the cut is marked
+        assert len(payload["error"]) < 400  # the whole refusal stays bounded
 
