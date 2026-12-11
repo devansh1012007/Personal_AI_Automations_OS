@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import tempfile
 from pathlib import Path
 from typing import Any, Protocol
@@ -178,6 +179,39 @@ class StrategicPlanner(Agent):
         {"index", "action", "agent", "requires", "mutates", "risk_profile"}
     )
 
+    @staticmethod
+    def _requires_list(value: Any) -> list[str]:
+        """Validate ``requires`` instead of coercing it.
+
+        The old coercion, ``list(step.get("requires", []))``, turned the
+        string ``"db"`` into ``['d', 'b']`` — two garbage slot names the
+        context builder then matched against, silently corrupting which
+        primitives a step is judged to need (and a policy-gate-relevant
+        semantic change nobody notices). Only a real list of strings passes;
+        anything else is dropped with a named warning, the same posture the
+        schema's own type declaration claims but a best-effort provider does
+        not guarantee.
+        """
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            log.warning("planner.step_requires_wrong_type", value=repr(value))
+            return []
+        return list(value)
+
+    @staticmethod
+    def _mutates_flag(value: Any) -> bool:
+        """Validate ``mutates`` instead of coercing it; fail safe True.
+
+        ``bool("false")`` is ``True`` — the safe direction by luck, but a
+        policy-gate semantics change nobody notices, and ``bool(0)`` is the
+        *unsafe* direction. Only a real bool passes; anything else logs a
+        named warning and the fail-safe ``True`` (treat the step as
+        mutating) wins.
+        """
+        if not isinstance(value, bool):
+            log.warning("planner.step_mutates_wrong_type", value=repr(value))
+            return True
+        return value
+
     def _normalise(self, steps: list[Any]) -> list[dict[str, Any]]:
         """Coerce the known fields to their types, and **preserve everything else**.
 
@@ -187,6 +221,11 @@ class StrategicPlanner(Agent):
         keys here (as an earlier version did) meant a dangerous ``command``
         never reached the policy gate *or* the sandbox — the plan looked benign
         because the teeth had been filed off between planning and review.
+
+        ``requires`` and ``mutates`` are **validated**, not coerced: the
+        model emits them into policy-gate and context-builder semantics, and
+        a silently mis-typed value flips that meaning instead of failing.
+        See :meth:`_requires_list` / :meth:`_mutates_flag`.
         """
         out: list[dict[str, Any]] = []
         for i, step in enumerate(steps):
@@ -199,8 +238,8 @@ class StrategicPlanner(Agent):
                     "index": int(step.get("index", i)),
                     "action": str(step["action"]),
                     "agent": str(step.get("agent", "worker")),
-                    "requires": list(step.get("requires", [])),
-                    "mutates": bool(step.get("mutates", True)),
+                    "requires": self._requires_list(step.get("requires", [])),
+                    "mutates": self._mutates_flag(step.get("mutates", True)),
                     "risk_profile": float(step.get("risk_profile", 0.0)),
                 }
             )
@@ -339,11 +378,18 @@ class TaskRouter(Agent):
     * With fewer than ``min_agents`` eligible, routing is overhead — there is
       no meaningful choice to make.
 
-    When it does run it uses an LLM rather than a small classifier. The user's
-    reasoning is right: a compact intent classifier sees the request string but
-    not the surrounding project state, so it cannot tell "fix the login bug"
-    (one file) from "fix the login bug" (an auth rewrite). A model given the
-    context packet can.
+    **Constructed, registered, and not yet invoked.** No in-tree caller names
+    this agent: the orchestrator dispatches stages explicitly and no
+    delegation targets ``router``, so the deterministic ``_classify``
+    heuristic is the only classifier that ever runs. Tuning ``_min_agents``
+    or the prompts below changes nothing until a call site is wired; the
+    runtime's construction site is the seam to add one at.
+
+    When it *is* wired it uses an LLM rather than a small classifier. The
+    user's reasoning is right: a compact intent classifier sees the request
+    string but not the surrounding project state, so it cannot tell "fix the
+    login bug" (one file) from "fix the login bug" (an auth rewrite). A model
+    given the context packet can.
     """
 
     role = AgentRole.ROUTER
@@ -477,6 +523,24 @@ class WorkerCell(Agent):
         index = message.payload.get("index", 0)
 
         if self._sandbox is None:
+            # Posture: this is a *fabricated* success — no step ran. The
+            # fail-closed flip (return a structured failure here) is pinned
+            # as contract by the unowned
+            # tests/agents/test_reasoning.py::test_worker_without_sandbox_returns_dry_run
+            # (asserts ``result.ok`` and ``dry_run is True``), and the
+            # alternative fix site — the pipeline refusing to dispatch a
+            # worker stage with no sandbox — is pipelines/builtin.py. Both
+            # are outside this file's ownership, so the flip is theirs to
+            # make; until then the fabrication is at least loud, and the
+            # downstream ``dry_run`` flag records it for the validator.
+            log.warning(
+                "worker.no_sandbox_configured_step_not_executed",
+                step_index=index,
+                detail=(
+                    "no sandbox is configured; the step was NOT executed and "
+                    "this success is a dry-run placeholder, not work performed"
+                ),
+            )
             return AgentResult.success(
                 {"step_index": index, "patch": "", "stdout": "", "dry_run": True},
                 telemetry={"no_sandbox_configured": True},
@@ -485,14 +549,15 @@ class WorkerCell(Agent):
         from paa.sandbox.base import SandboxSpec
 
         profile = ctx.profile
+        workspace = self._workspace_for(ctx)
         spec = SandboxSpec(
             # ``python`` is not guaranteed on modern Linux (PEP 394); ``python3``
             # is the reliable name and already lives in the sandbox's minimal,
             # non-widened PATH (``/usr/local/bin:/usr/bin:/bin``). Using it keeps
             # the security property of ``build_child_env`` intact while letting a
             # host that only ships ``python3`` run sandboxed steps.
-            command=list(step.get("command", [])) or ["python3", "-c", "pass"],
-            workspace_path=self._workspace_for(ctx),
+            command=self._command_for(step) or ["python3", "-c", "pass"],
+            workspace_path=workspace,
             env={},  # never inherit the host environment
             memory_mb=profile.memory_mb,
             cpu_cores=profile.cpu_cores,
@@ -527,10 +592,40 @@ class WorkerCell(Agent):
                 "patch": result.stdout,
                 "stdout": result.stdout,
                 "exit_code": result.exit_code,
+                # The jail the step actually ran in. The declared-workspace
+                # contract is wired producer-side (metadata → child() →
+                # SandboxSpec); carrying the resolved path back out closes
+                # the loop for a validator that must diff against the tree
+                # the step ran in, and makes "which jail was used?"
+                # answerable from the result alone.
+                "workspace_path": workspace,
             },
             latency_ms=result.duration_ms,
             telemetry={"peak_rss_mb": result.peak_rss_mb},
         )
+
+    def _command_for(self, step: dict[str, Any]) -> list[str]:
+        """Normalise a step's ``command`` into an argv list.
+
+        A list is taken as-is. A **string** is ``shlex.split`` by design, and
+        loudly: the policy scanner's own contract is to see the same command
+        whether the plan carried it as a string or a list, so the worker
+        must not mangle what the gate already scanned. The bare ``list(str)``
+        char-split this replaces turned ``"rm -rf /"`` into eight
+        single-character argv tokens — exit 127 garbage in the sandbox, or
+        worse, whatever single-character binary the PATH happened to hold.
+        An empty string falls through to the caller's no-op default.
+        """
+        raw = step.get("command", [])
+        if isinstance(raw, str):
+            argv = shlex.split(raw)
+            log.warning(
+                "worker.command_was_a_string_splitting_on_shell_syntax",
+                step_index=step.get("index"),
+                argv=argv,
+            )
+            return argv
+        return list(raw)
 
     def _workspace_for(self, ctx: AgentContext) -> str:
         """Resolve the jail a step runs in — never the process CWD.

@@ -166,7 +166,12 @@ class AgentMessage(BaseModel):
     def is_expired(self, *, now: datetime | None = None) -> bool:
         if self.deadline is None:
             return False
-        return (now or datetime.now(UTC)) > self.deadline
+        # Pydantic parses a zone-less ISO string (ledger/replay payloads) into
+        # a *naive* datetime, and comparing it with the aware clock raises
+        # TypeError — normalise before comparing, because the call site in
+        # ``run`` sits in front of that method's error net.
+        deadline = self.deadline if self.deadline.tzinfo else self.deadline.replace(tzinfo=UTC)
+        return (now or datetime.now(UTC)) > deadline
 
 
 T = TypeVar("T")
@@ -186,7 +191,11 @@ class AgentResult(BaseModel, Generic[T]):
     value: T | None = None
     error: dict[str, Any] | None = None
 
-    tokens_consumed: int = 0
+    # ge=0 on purpose, like confidence/recursion_depth: a mis-reporting agent
+    # must not be able to *increase* its remaining budget (a negative charge
+    # here raised ``tokens_remaining`` and could push ``tokens_spent`` below
+    # zero), so pydantic rejects the report inside run()'s error net instead.
+    tokens_consumed: int = Field(default=0, ge=0)
     latency_ms: float = 0.0
     model_used: str | None = None
     escalated: bool = False
@@ -263,6 +272,12 @@ class AgentContext(BaseModel):
             "recursion_depth": depth,
             "tokens_budget": self.profile.token_quota_at_depth(depth),
             "deadline": self.deadline,
+            # Producer-set metadata (e.g. the declared workspace under
+            # WORKSPACE_METADATA_KEY) must survive derivation: the only agent
+            # that reads ``ctx.metadata`` is invoked on a child context, so a
+            # child that dropped metadata would silently defeat any producer
+            # that set it.
+            "metadata": dict(self.metadata),
         }
         return AgentContext(**{**base, **overrides})
 
@@ -299,8 +314,10 @@ class Agent(abc.ABC):
     """Base class for every agent in the hierarchy.
 
     Subclasses implement :meth:`handle`. The base class owns the cross-cutting
-    concerns — permission checks, budget accounting, timing, ledger emission —
-    so that no agent can accidentally skip them by forgetting boilerplate.
+    concerns — permission checks, budget accounting, timing — so that no agent
+    can accidentally skip them by forgetting boilerplate. Ledger emission is
+    the orchestrator's job, not the base's: the ``ledger`` constructor
+    argument is an injectable handle that is never written through here.
     """
 
     role: AgentRole
@@ -345,6 +362,19 @@ class Agent(abc.ABC):
 
         if message.is_expired():
             return AgentResult.failure(f"{self.name}: message deadline already passed")
+
+        # The context deadline is inherited by every child (``child()``
+        # copies it), so it is the natural place for a caller to set a
+        # wall-clock bound on delegated work — but it was never enforced,
+        # which made it dead configuration. Enforced here, outside the try
+        # block and with the same naive-datetime normalisation as
+        # ``AgentMessage.is_expired`` (a replayed payload can carry a
+        # zone-less deadline), so an expired context yields a structured
+        # failure rather than dead config.
+        if ctx.deadline is not None:
+            deadline = ctx.deadline if ctx.deadline.tzinfo else ctx.deadline.replace(tzinfo=UTC)
+            if datetime.now(UTC) > deadline:
+                return AgentResult.failure(f"{self.name}: context deadline already passed")
 
         started = time.perf_counter()
         try:

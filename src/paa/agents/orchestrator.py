@@ -337,10 +337,18 @@ class ChiefOrchestrator:
 
         payload: dict[str, Any] = {
             "request": {
+                # Caller metadata is spread **first** and the canonical
+                # fields written after it, so a metadata entry can never
+                # silently replace a reserved key: ``run`` executes the goal
+                # back out of this payload (``state.request.get("goal")``)
+                # and the policy gate evaluates it — if metadata overwrote
+                # ``goal`` here, the executed task would diverge from the
+                # one the caller submitted while the ledger still looked
+                # consistent with the ``orchestrator.submitted`` log line.
+                **(request.metadata or {}),
                 "goal": request.goal,
                 "target_agent": request.target_agent,
                 "required_slots": request.required_slots or [],
-                **(request.metadata or {}),
             }
         }
         if request.workspace_path:
@@ -393,8 +401,11 @@ class ChiefOrchestrator:
 
         A deliberately crude heuristic. The RFC gives no classification rule,
         and a wrong guess is cheap to correct — the planner can escalate — so
-        spending a model call here would be poor value. When a router agent is
-        configured it can override this via delegation.
+        spending a model call here would be poor value. A registered
+        TaskRouter *could* be delegated to at this site, but no in-tree caller
+        names one: wiring a router into task intake is a composition-root
+        decision (the runtime's construction site is the seam), not something
+        this heuristic performs.
         """
         goal = request.goal.lower()
         if request.target_agent and len(goal) < 80:
@@ -537,12 +548,27 @@ class ChiefOrchestrator:
 
     def _context_for(self, state: TaskProjection) -> AgentContext:
         profile = MODALITY_PROFILES[state.modality]
+        metadata: dict[str, Any] = {}
+        if state.workspace_path:
+            # The declared-workspace contract's missing producer half: the
+            # task's workspace (journaled by ``submit`` in the TASK_REQUESTED
+            # payload, projected here) reaches the worker through
+            # ``AgentContext.metadata`` under WORKSPACE_METADATA_KEY, which
+            # ``AgentContext.child()`` copies and ``WorkerCell`` reads.
+            # Inline import on purpose: this module does not otherwise
+            # import reasoning.py, and a module-level import would add an
+            # orchestrator→reasoning edge for one constant; this runs once
+            # per run, not per step.
+            from paa.agents.reasoning import WORKSPACE_METADATA_KEY
+
+            metadata[WORKSPACE_METADATA_KEY] = state.workspace_path
         return AgentContext(
             correlation_id=uuid.UUID(state.correlation_id),
             session_id=uuid.UUID(state.session_id) if state.session_id else None,
             modality=state.modality,
             permission_mode=self._mode,
             tokens_budget=profile.token_ceiling,
+            metadata=metadata,
         )
 
     def message(
