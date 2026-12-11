@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -503,6 +504,11 @@ def _domain_from_request(payload: dict[str, Any]) -> str:
             return _strip_fence_openers(str(request["domain"]))
         goal = str(request.get("goal", "")).lower()
         for kw in ("deploy", "docker", "refactor", "test", "database", "auth", "api"):
-            if kw in goal:
+            # F11: whole-word match. The plain substring test made
+            # "rapid prototype" -> "api", "the latest build" -> "test" and
+            # "author bios" -> "auth", attributing friction to a phantom
+            # domain. Word boundaries also mean plurals ("add tests") abstain
+            # — the deliberate consequence of the whole-word rule.
+            if re.search(rf"\b{re.escape(kw)}\b", goal):
                 return kw
     return "unknown"

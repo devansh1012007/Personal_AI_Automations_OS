@@ -49,6 +49,13 @@ __all__ = ["Daemon"]
 
 log = structlog.get_logger(__name__)
 
+# F05: the cooperative-drain grace for ``stop()``. In-flight ``run(cid)``
+# work gets this long to finish after the stop event is set before any
+# straggler is cancelled; a module constant (not a settings field) because
+# it is a shutdown-liveness bound, not policy, and tests can monkeypatch it
+# short.
+_DRAIN_GRACE_SECONDS = 30.0
+
 
 class Daemon:
     """Runs the runtime's background loops until stopped."""
@@ -104,11 +111,24 @@ class Daemon:
     async def stop(self) -> None:
         """Signal shutdown and wait for the loops to drain."""
         self._stop.set()
-        for task in self._tasks:
-            task.cancel()
-        for task in self._tasks:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        # F05: cooperative drain — give in-flight work (a multi-step
+        # ``self._rt.run(cid)``) the grace period to finish instead of tearing
+        # it off mid-flight with an immediate cancel (a CancelledError inside
+        # an in-flight run is exactly the tear the module docstring says does
+        # not happen, and ``_claim_and_run``'s ``except Exception`` cannot
+        # catch it). Loops between cycles exit immediately (``_sleep`` wakes
+        # on the stop event), so the grace only ever delays shutdown when real
+        # work is in flight; only stragglers still running after the grace are
+        # cancelled, so ``stop()`` always returns. A torn-off straggler's
+        # claim lapses and the dispatch-cycle reap + boot sweep redeliver it
+        # (F01/F02).
+        if self._tasks:
+            done, pending = await asyncio.wait(self._tasks, timeout=_DRAIN_GRACE_SECONDS)
+            for task in pending:
+                task.cancel()
+            for task in (*done, *pending):
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
         self._tasks = []
         log.info("daemon.stopped")
 
@@ -156,18 +176,54 @@ class Daemon:
 
         from paa.storage.queue.base import StreamName
 
+        # F01/F02: reap expired claims at the top of every dispatch pass,
+        # before the claim. Reaping is a single cheap conditional UPDATE that
+        # returns lapsed claims to ``ready`` with their attempts bump, so a
+        # claim stranded by a crash (or a double failure) is redelivered and
+        # poison messages can actually reach the dead-letter ceiling instead
+        # of inflating the ``depth()`` that feeds backpressure and
+        # load-shedding forever. Defensive: a reap failure is logged and the
+        # claim attempt still runs — the supervisor would otherwise restart
+        # the loop and re-lose the cycle.
+        try:
+            await self._rt.queue.reclaim_expired()
+        except Exception as exc:
+            log.warning("daemon.reclaim_failed", error=redact(str(exc)))
+
         messages = await self._rt.queue.claim(
             StreamName.ORCHESTRATOR_CORE, "daemon", limit=self._claim_batch
         )
         for msg in messages:
             cid = msg.payload.get("correlation_id")
             try:
-                if cid:
-                    await self._rt.run(cid)
+                if not cid:
+                    # F06: a claimed message without a correlation_id can
+                    # never be run — log it and nack it so the queue's
+                    # delivery-attempt budget parks it in the inspectable
+                    # dead-letter store instead of silently acking it away
+                    # (the only silent drop path in this loop, firing exactly
+                    # on payload corruption, which is when a trace matters).
+                    log.warning(
+                        "daemon.message_dropped", message_id=msg.id, stream=msg.stream
+                    )
+                    await self._rt.queue.nack(msg.id, "missing correlation_id")
+                    continue
+                await self._rt.run(cid)
                 await self._rt.queue.ack(msg.id)
             except Exception as exc:
                 log.error("daemon.task_failed", correlation_id=cid, error=redact(str(exc)))
-                await self._rt.queue.nack(msg.id, redact(str(exc)))
+                # F07: growing backoff from the claim snapshot's attempts
+                # field (1s -> 2s -> 4s ..., capped at 60s) so a
+                # deterministically failing task is no longer re-claimed and
+                # fully re-run back-to-back at zero delay until the ceiling.
+                # The missing-cid nack above keeps the default 0: it never
+                # re-runs anything, so its only cost is the bounded attempt
+                # bookkeeping on the way to the DLQ.
+                await self._rt.queue.nack(
+                    msg.id,
+                    redact(str(exc)),
+                    retry_delay_seconds=min(60.0, 2.0 ** min(msg.attempts, 6)),
+                )
         return len(messages)
 
     async def _ingestion_loop(self) -> None:
