@@ -164,6 +164,18 @@ class TestSearch:
 
 
 class TestDrain:
+    @pytest.fixture(autouse=True)
+    def _wide_console(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Pin the render width for the drain batch report.
+
+        The report is a seven-column rich table; at a narrow console (an
+        80-column fallback on a host without COLUMNS set) the trailing
+        ``facts_written`` header truncates and the literal-counter
+        assertions below fail — a machine-dependent render, not a product
+        behavior. Pinning the width makes the report deterministic.
+        """
+        monkeypatch.setenv("COLUMNS", "120")
+
     def test_prints_all_counters_on_empty_backlog(self, paa_home: Path) -> None:
         result = _invoke(["drain"])
         assert result.exit_code == 0, result.output

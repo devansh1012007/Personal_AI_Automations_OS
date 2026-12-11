@@ -2727,7 +2727,13 @@ async def run_named_conformance(
     """
     from paa.pipelines.registry import PipelineRegistry
 
-    registry = PipelineRegistry(local_dir=None)
+    # The consult must see the same registry view the caller's own door
+    # pre-check used (the CLI consults ``PipelineRegistry.default()``,
+    # which includes the operator's local pipelines) — a narrower view
+    # here would turn a registered-but-runnerless local name, which owes
+    # the caller a RED no-runner report, into a spurious unknown-name
+    # raise. Unknown names still raise, message naming the registered set.
+    registry = PipelineRegistry.default()
     if registry.get(pipeline_name) is None:
         known = ", ".join(sorted(row.name for row in registry.list())) or "(none)"
         raise PaaError(

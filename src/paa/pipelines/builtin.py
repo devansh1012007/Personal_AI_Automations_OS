@@ -445,19 +445,19 @@ class BuiltinPipelineFacade:
                 # is read out of the *question* — the policy agent is not
                 # consulted again, by design — so it is the lineage's own
                 # number and not a number invented here.
-                clearance: dict[str, Any] = {
+                attested_clearance: dict[str, Any] = {
                     "decision": "STATUS_APPROVED",
                     "reason": "human attestation granted",
                     "released_by": "human",
                     "gate": gate.discriminator,
                 }
                 if (score := risk_score_of(gate.payload)) is not None:
-                    clearance["risk_score"] = score
+                    attested_clearance["risk_score"] = score
                 await self._host.emit(
                     self._agent_ctx.correlation_id,
                     EventType.POLICY_CLEARED,
                     session_id=self._agent_ctx.session_id,
-                    payload=clearance,
+                    payload=attested_clearance,
                     modality=self._agent_ctx.modality,
                     role=AgentRole.POLICY_RISK,
                     discriminator=gate.discriminator,

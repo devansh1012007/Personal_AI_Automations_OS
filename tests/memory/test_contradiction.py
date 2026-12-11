@@ -110,7 +110,10 @@ class TestResolveMaterialises:
             "WHERE id = ?",
             (incumbent_id,),
         )
-        assert row["initial_confidence"] == pytest.approx(0.9)
+        # The restore writes the confidence the incumbent was recorded with
+        # (0.95), not a blanket 0.9 — the quarantine degraded copy is not the
+        # number the resolve puts back.
+        assert row["initial_confidence"] == pytest.approx(0.95)
         assert row["superseded_by"] is None
         live = {f.object_value for f in await repo.query_facts(entity_id=eid)}
         assert live == {"blue", "red"}
@@ -124,7 +127,7 @@ class TestResolveMaterialises:
 
         fact = await repo.get_fact(incumbent_id)
         assert fact is not None
-        assert fact.initial_confidence == pytest.approx(0.9)
+        assert fact.initial_confidence == pytest.approx(0.95)
         assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_active_facts") == 1
 
     async def test_neither_resolution_deletes_incumbent_and_writes_no_challenger(
