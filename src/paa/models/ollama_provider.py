@@ -19,6 +19,7 @@ model, whose failure mode is otherwise confidently-malformed JSON.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
@@ -191,8 +192,17 @@ def _as_count(value: Any) -> int:
     """Coerce a reported token count, treating anything odd as "not reported".
 
     Never estimates. See :class:`~paa.models.base.CompletionResponse`.
+
+    Bare ``NaN``/``±Infinity`` are accepted by Python's ``json.loads`` and
+    ``int()`` raises ``ValueError`` (or overflows) on them, so non-finite
+    floats become 0 like every other odd value. The guard is float-scoped
+    deliberately: ``math.isfinite`` on an astronomically large *int* raises
+    ``OverflowError`` itself, and huge ints coerce fine — so only floats are
+    finiteness-checked.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if isinstance(value, float) and not math.isfinite(value):
         return 0
     return max(0, int(value))
 

@@ -66,7 +66,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 __all__ = [
     "ANNOTATION_KEYWORDS",
@@ -365,6 +365,15 @@ def _sub_schemas(spec: KeywordSpec, value: Any, path: str) -> list[tuple[str, An
 # Walking a schema
 # ---------------------------------------------------------------------------
 
+#: The deepest ``_walk_schema_shape`` may descend. The walk recurses once per
+#: nesting level, so a pathological (or self-referential) mapping would hit the
+#: interpreter's recursion limit — a ``RecursionError``, i.e. a crash rather
+#: than a report — long before it produced a useful verdict. 200 sits far above
+#: every schema this runtime authors (they nest a handful of levels) and far
+#: below the interpreter's ~1000-frame limit, so honest schemas never notice
+#: the cap and dishonest ones get a bounded refusal instead of a crash.
+_MAX_SCHEMA_DEPTH: Final[int] = 200
+
 
 def schema_shape_errors(schema: Any, path: str = "$") -> list[SchemaError]:
     """Every way ``schema`` breaks the shape the supported keywords require.
@@ -378,14 +387,28 @@ def schema_shape_errors(schema: Any, path: str = "$") -> list[SchemaError]:
 
     Every defect it returns carries ``schema_error=True`` and is located by
     the path of the **schema** node it sits at (``$.properties.a.minLength``).
+
+    The descent is bounded by :data:`_MAX_SCHEMA_DEPTH`: past the cap the walk
+    reports one ``schema_error`` at the node it refused to enter and stops —
+    the fail-closed answer for a schema nested (or cyclic) beyond the cap.
     """
     errors: list[SchemaError] = []
-    _walk_schema_shape(schema, path, errors)
+    _walk_schema_shape(schema, path, errors, depth=0)
     return errors
 
 
-def _walk_schema_shape(node: Any, path: str, errors: list[SchemaError]) -> None:
+def _walk_schema_shape(
+    node: Any, path: str, errors: list[SchemaError], *, depth: int
+) -> None:
     if not isinstance(node, dict):
+        return
+    if depth >= _MAX_SCHEMA_DEPTH:
+        # One bounded error instead of an unbounded descent: honest schemas
+        # never get here, and a self-referential mapping would otherwise
+        # recurse to ``RecursionError`` — a crash the shape gate cannot report.
+        errors.append(
+            SchemaError(path, "schema nests deeper than 200 levels", schema_error=True)
+        )
         return
     for keyword, value in node.items():
         if not isinstance(keyword, str):
@@ -418,4 +441,4 @@ def _walk_schema_shape(node: Any, path: str, errors: list[SchemaError]) -> None:
                 )
             )
         for child_path, child in _sub_schemas(spec, value, keyword_path):
-            _walk_schema_shape(child, child_path, errors)
+            _walk_schema_shape(child, child_path, errors, depth=depth + 1)

@@ -17,6 +17,7 @@ the router's privacy accounting wrong, so it is not guessed at.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
@@ -59,6 +60,8 @@ class OpenAICompatibleProvider(HttpModelProvider):
         auth_header: str = "authorization",
         auth_scheme: str = "Bearer",
         extra_query: str | None = None,
+        strict_json_schema: bool = False,
+        no_models_listing: bool = False,
     ) -> None:
         """Construct a provider for any OpenAI-shaped endpoint.
 
@@ -79,6 +82,25 @@ class OpenAICompatibleProvider(HttpModelProvider):
         arguments rather than settings because they are not operational
         choices, and tests set them to ~0 so retry coverage runs instantly
         instead of sleeping half a second per attempt.
+
+        ``strict_json_schema`` controls whether ``response_format`` carries
+        ``strict: true``. The default is deliberately off: OpenAI's Structured
+        Outputs (and Azure, which mirrors its validation) *enforce* the strict
+        subset — every property in ``required`` plus
+        ``additionalProperties: false`` — and reject a non-conforming request
+        with HTTP 400 before generating, while PAA's schemas treat optional
+        properties as first-class (the planner's schema, for one, leaves half
+        its properties out of ``required``). ``json_schema`` alone still
+        engages grammar-constrained decoding on llama.cpp/LM Studio/vLLM, and
+        the validate-and-retry loop in
+        :meth:`paa.models.base.ModelProvider.complete_structured` remains the
+        safety net either way; a deployment whose schemas meet the strict
+        subset opts back in per provider. No registry row passes it, so the
+        default path is never strict.
+
+        ``no_models_listing`` marks platforms that expose no ``/models``
+        listing (Perplexity): the healthcheck then reads a 405 from the GET on
+        the POST-only chat path as "reachable" rather than "down".
         """
         super().__init__(
             base_url=base_url,
@@ -99,6 +121,8 @@ class OpenAICompatibleProvider(HttpModelProvider):
         self._auth_header = auth_header
         self._auth_scheme = auth_scheme
         self._extra_query = extra_query
+        self._strict_json_schema = strict_json_schema
+        self._no_models_listing = no_models_listing
 
     @property
     def name(self) -> str:
@@ -193,11 +217,16 @@ class OpenAICompatibleProvider(HttpModelProvider):
                 "json_schema": {
                     "name": self._schema_name,
                     "schema": request.json_schema,
-                    # `strict` engages the server's grammar constraint where it
-                    # is supported. Servers that do not know the key ignore it,
-                    # which is why the generic validate-and-retry loop in
-                    # ModelProvider.complete_structured is still the safety net.
-                    "strict": True,
+                    # ``strict`` defaults off (see ``strict_json_schema`` in
+                    # ``__init__``): servers that *enforce* it — OpenAI, Azure
+                    # — reject a request whose schema has optional properties
+                    # with HTTP 400 before generating, which would turn every
+                    # structured call into a deterministic 400. Servers that
+                    # do not know the key ignore it, and the generic
+                    # validate-and-retry loop in
+                    # ModelProvider.complete_structured is still the safety
+                    # net for malformed *answers* either way.
+                    "strict": self._strict_json_schema,
                 },
             }
         return body
@@ -209,6 +238,12 @@ class OpenAICompatibleProvider(HttpModelProvider):
         server answered; it is reported as ``False`` because a provider that
         will reject every generation is not usable, and the router needs the
         actionable answer rather than the technically-accurate one.
+
+        A 405 is an affirmative signal for a platform that exposes no
+        ``/models`` listing and pins ``models_path`` to its POST-only chat
+        path (Perplexity): the endpoint exists and the server routes it — only
+        the method is "wrong" — so with ``no_models_listing`` set, 405 reports
+        healthy. Without the flag a 405 stays ``False``.
         """
         try:
             client = await self._http()
@@ -225,11 +260,26 @@ class OpenAICompatibleProvider(HttpModelProvider):
                 provider=self.name,
             )
             return False
-        return response.status_code == 200
+        return response.status_code == 200 or (
+            self._no_models_listing and response.status_code == 405
+        )
 
 
 def _as_count(value: Any) -> int:
+    """Coerce a reported token count, treating anything odd as "not reported".
+
+    Never estimates. Same contract as
+    :func:`paa.models.ollama_provider._as_count` — kept a duplicate rather
+    than shared so each provider stays import-light — including the
+    finiteness guard: bare ``NaN``/``±Infinity`` are accepted by Python's
+    ``json.loads`` and crash ``int()`` (``ValueError``/``OverflowError``), so
+    they become 0 too. The guard is float-scoped deliberately:
+    ``math.isfinite`` on an astronomically large *int* raises
+    ``OverflowError`` itself, and huge ints coerce fine.
+    """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if isinstance(value, float) and not math.isfinite(value):
         return 0
     return max(0, int(value))
 

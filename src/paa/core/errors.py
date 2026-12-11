@@ -64,11 +64,16 @@ class LedgerError(PaaError):
 
 
 class IdempotencyViolation(LedgerError):
-    """A duplicate event was suppressed by the idempotency constraint.
+    """Reserved vocabulary. No runtime path raises this today.
 
-    This is frequently *benign* — it is exactly how at-least-once delivery is
-    made effectively-once. Callers that retry should catch it and treat the
-    existing event as authoritative.
+    A duplicate idempotency key never surfaces as this exception:
+    :meth:`~paa.ledger.store.LedgerStore.append` detects the duplicate inside
+    its transaction and returns the *existing* event, which is how at-least-once
+    delivery is made effectively-once without an error round-trip. The class is
+    kept as reserved vocabulary for a future caller that wants the duplicate
+    signalled, and the guidance stands for it: the condition is frequently
+    *benign*, and a caller that catches it should treat the existing event as
+    authoritative.
     """
 
     def __init__(self, idempotency_key: str, existing_sequence_id: int | None = None) -> None:
@@ -162,10 +167,15 @@ class RecursionGuardError(PaaError):
         ceiling: int | None = None,
         cycle: list[str] | None = None,
     ) -> None:
+        # Normalised *before* the base call so the details dict — and with it
+        # ``__str__`` and ``to_payload()`` — renders ``cycle=[]``, agreeing
+        # with ``.cycle``, instead of a ``None`` that reads as "not applicable"
+        # in one rendering and "empty" in another.
+        cycle = cycle or []
         super().__init__(reason, depth=depth, ceiling=ceiling, cycle=cycle)
         self.depth = depth
         self.ceiling = ceiling
-        self.cycle = cycle or []
+        self.cycle = cycle
 
 
 # ---------------------------------------------------------------------------
@@ -198,9 +208,13 @@ class PermissionDeniedError(PolicyViolation):
     """A required permission is not granted by the active permission mode."""
 
     def __init__(self, missing: list[str], mode: str) -> None:
+        # ``rule`` rides in the details (not just the attribute) so
+        # ``to_payload()`` records *which* rule refused, the same way
+        # :class:`PolicyViolation` does for its own refusals.
         PaaError.__init__(
             self,
             "required permissions are not granted in the active mode",
+            rule="permission_grant",
             missing=missing,
             mode=mode,
         )
@@ -213,8 +227,14 @@ class SecurityScanError(PolicyViolation):
     """Static analysis found a forbidden construct before execution."""
 
     def __init__(self, findings: list[dict[str, Any]]) -> None:
+        # ``rule`` rides in the details (not just the attribute) so
+        # ``to_payload()`` records *which* rule refused, the same way
+        # :class:`PolicyViolation` does for its own refusals.
         PaaError.__init__(
-            self, "static security scan rejected the payload", finding_count=len(findings)
+            self,
+            "static security scan rejected the payload",
+            rule="ast_security_scan",
+            finding_count=len(findings),
         )
         self.rule = "ast_security_scan"
         self.findings = findings
@@ -234,7 +254,15 @@ class SandboxError(PaaError):
 
 
 class SandboxTimeout(SandboxError):
-    """Execution exceeded its wall-clock budget and was killed."""
+    """Reserved vocabulary. No runtime path raises this today.
+
+    A wall-clock overrun never surfaces as this exception: the sandbox
+    backends report it on ``timed_out`` of the returned
+    :class:`~paa.sandbox.base.SandboxResult` (with ``killed_reason`` saying
+    why), and the caller decides what an overrun means. The class is kept as
+    reserved vocabulary for a future caller that wants the overrun raised
+    instead of returned.
+    """
 
     def __init__(self, timeout_seconds: float) -> None:
         super().__init__("sandbox exceeded wall-clock budget", timeout_seconds=timeout_seconds)
@@ -286,10 +314,16 @@ class ContextInsufficientError(PaaError):
 
 
 class ContradictionError(PaaError):
-    """Two facts conflict above the resolution threshold and need a human.
+    """Reserved vocabulary. No runtime path raises this today.
 
-    Per RFC §4.2 the runtime never auto-resolves; both records are quarantined
-    and the task is parked on ``AWAITING_HUMAN_ATTESTATION``.
+    Two facts conflicting above the resolution threshold never surface as
+    this exception: the memory layer's contradiction detector
+    (:class:`~paa.memory.contradiction.ContradictionDetector`) quarantines
+    both records in a :class:`~paa.memory.contradiction.ConflictAssessment`
+    and parks the task on ``AWAITING_HUMAN_ATTESTATION`` — per RFC §4.2 the
+    runtime never auto-resolves, and the quarantine, not an exception, is how
+    the human is asked. The class is kept as reserved vocabulary for a future
+    caller that wants the conflict raised instead of quarantined.
     """
 
     def __init__(self, entity_id: str, predicate: str, conflict_score: float) -> None:

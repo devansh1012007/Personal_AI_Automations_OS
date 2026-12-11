@@ -259,9 +259,17 @@ async def test_a_timeout_that_consumes_its_attempt_is_still_retried() -> None:
     advertised as retryable while being unreachable. The handler below
     deliberately overruns the per-attempt timeout, which is what a real read
     timeout does.
+
+    The pair is ``timeout=0.4, burn=0.42``. The loop's wall-clock budget is
+    ``timeout * attempts`` = 1.2 s; two burnt attempts cost 0.84 s, leaving
+    ~360 ms of headroom for the third attempt and for ``time.sleep``
+    overshoot on a loaded runner — the original ``timeout=0.1, burn=0.12``
+    pair left only ~60 ms and flaked exactly there. ``burn > timeout`` is
+    preserved: the pinned regression is an attempt that consumes its
+    per-attempt budget and is *still* retried.
     """
-    timeout = 0.1
-    burn = 0.12
+    timeout = 0.4
+    burn = 0.42
     attempts = 3  # max_transport_retries + 1
 
     def slow_timeout(_req: httpx.Request) -> httpx.Response:
@@ -620,3 +628,49 @@ async def test_a_request_whose_budget_is_already_spent_is_never_sent() -> None:
     assert excinfo.value.message == "request to the model endpoint timed out"
     assert excinfo.value.details["timeout_seconds"] == 0.0
     assert excinfo.value.__cause__ is None
+
+
+async def test_structured_body_leaves_strict_off_by_default() -> None:
+    """The structured body sends ``strict: false`` by default; opt-in flips it.
+
+    The regression this pins: ``strict`` used to be hardcoded ``True``, which
+    reads the request-shaping contract backwards. OpenAI's Structured Outputs
+    (and Azure, which mirrors its validation) *enforce* the strict subset —
+    every property in ``required`` plus ``additionalProperties: false`` — and
+    reject anything else with HTTP 400 before generating. PAA's schemas treat
+    optional properties as first-class (the planner's schema leaves half its
+    properties out of ``required``), so on those platforms every structured
+    call failed deterministically; the validate-and-retry "safety net" never
+    ran because the failure was a 400, not a malformed answer. ``json_schema``
+    alone still engages grammar-constrained decoding on llama.cpp/LM
+    Studio/vLLM; a deployment whose schemas meet the strict subset opts back
+    in per provider with ``strict_json_schema=True``.
+    """
+    schema = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}, "confidence": {"type": "number"}},
+        # ``confidence`` is optional — exactly the shape strict mode refuses.
+        "required": ["answer"],
+    }
+    request = CompletionRequest(messages=(Message.user("plan"),), json_schema=schema)
+
+    default_recorder = CountingRecorder(lambda _r: openai_chat_response("{}"))
+    provider = provider_for(default_recorder)
+    await provider.complete(request)
+
+    response_format = default_recorder.body["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["schema"] == schema
+    assert response_format["json_schema"]["strict"] is False
+
+    opt_in_recorder = CountingRecorder(lambda _r: openai_chat_response("{}"))
+    opt_in = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        strict_json_schema=True,
+        client=mock_client(opt_in_recorder),
+    )
+    await opt_in.complete(request)
+
+    assert opt_in_recorder.body["response_format"]["json_schema"]["strict"] is True

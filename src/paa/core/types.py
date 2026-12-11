@@ -520,11 +520,6 @@ class PermissionMode(str, enum.Enum):
         """Permissions this mode grants without a human gate."""
         return _MODE_GRANTS[self]
 
-    @property
-    def requires_human_gate_for_mutations(self) -> bool:
-        """Whether every mutating call needs explicit human confirmation."""
-        return self in (PermissionMode.SUPERVISED, PermissionMode.ASK)
-
     def grants(self, permission: Permission) -> bool:
         return permission in _MODE_GRANTS[self]
 
