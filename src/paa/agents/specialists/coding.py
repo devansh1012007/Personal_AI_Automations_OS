@@ -135,7 +135,16 @@ class CodingSpecialist(Agent):
                 correlation_id=ctx.correlation_id,
                 reason="coding delegation",
             )
-            text = str(raw.get("text", text))
+            # A provider that ignores ``response_format`` can return an
+            # explicit ``{"text": null}``: ``dict.get``'s default only fires
+            # on a *missing* key, so ``str(raw.get("text", text))`` would
+            # narrate the literal "None". Only a real string replaces the
+            # deterministic acceptance text — the same defensive posture the
+            # seam adapter takes (``model_adapter._to_turn`` degrades
+            # non-string text to "").
+            model_text = raw.get("text")
+            if isinstance(model_text, str):
+                text = model_text
             calls = raw.get("tool_calls", [])
             if isinstance(calls, list):
                 tool_calls = [c for c in calls if isinstance(c, dict)]

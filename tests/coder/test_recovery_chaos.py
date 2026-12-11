@@ -32,13 +32,17 @@ same shape as ``tests/ledger/test_recovery.py``.
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import os
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-from paa.coder.agent import CoderAgent
+from paa.coder.agent import CoderAgent, _resume_entry
 from paa.coder.journal import args_sha256_of
 from paa.coder.loop import ModelTurn
 from paa.coder.permissions import PermissionMode
@@ -48,6 +52,7 @@ from paa.config import Settings
 from paa.core.types import EventType, new_correlation_id
 from paa.ledger.events import LedgerEvent
 from paa.ledger.recovery import (
+    InterruptedCall,
     RecoveryEngine,
     RecoveryOutcome,
     classify_interrupted,
@@ -614,13 +619,15 @@ class TestKillSimulation:
 
         db1 = Database(db_path)
         await db1.connect()
-        ledger1 = LedgerStore(db1)
-        await _proposed(ledger1, cid, "sess-1", "call-keep", "read_file")
-        await _outcome(ledger1, cid, "sess-1", "call-keep", EventType.TOOL_CALL_COMPLETED)
-        await _proposed(
-            ledger1, cid, "sess-1", "call-open", "write_file", pre="b" * 64, post="c" * 64
-        )
-        await db1.close()  # <-- the "crash": committed rows survive
+        try:
+            ledger1 = LedgerStore(db1)
+            await _proposed(ledger1, cid, "sess-1", "call-keep", "read_file")
+            await _outcome(ledger1, cid, "sess-1", "call-keep", EventType.TOOL_CALL_COMPLETED)
+            await _proposed(
+                ledger1, cid, "sess-1", "call-open", "write_file", pre="b" * 64, post="c" * 64
+            )
+        finally:
+            await db1.close()  # <-- the "crash": committed rows survive
 
         db2 = Database(db_path)
         await db2.connect()
@@ -867,3 +874,68 @@ class TestResumeRecovery:
             assert "do not re-run" in notes[0].content
         finally:
             await agent2.close()
+
+
+class TestResumeEntryStatFailure:
+    """A stat failure on an existing target is never a "checked absence".
+
+    ``Path.is_file()`` swallows the ENOENT/ENOTDIR/ELOOP/EBADF errno family
+    into ``False`` and lets every other ``OSError`` propagate, so the pre-fix
+    ``_resume_entry`` either read a landed-but-unstatable creation as
+    ``NOT_APPLIED`` — "safe to retry", the audit's exact misclassification,
+    triggered here with ELOOP — or aborted the whole resume note with an
+    uncaught EACCES. With the explicit guarded stat, both read ``UNKNOWN``
+    ("do not re-run"), while a confirmed absence still reads ``NOT_APPLIED``
+    ("safe to retry") exactly as before.
+    """
+
+    @pytest.mark.parametrize("errno_code", [errno.ELOOP, errno.EACCES])
+    def test_unstatable_creation_reads_unknown_never_safe_to_retry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, errno_code: int
+    ) -> None:
+        workspace = Workspace(root=tmp_path)
+        target = tmp_path / "note.txt"
+        target.write_bytes(b"after")  # the write landed; the crash preceded COMPLETED
+        real_stat = Path.stat
+
+        def denied_stat(path: Path, **kwargs: Any) -> os.stat_result:
+            # Deny only the target, only while it exists: after the unlink
+            # below, the twin's stat must pass through and raise the real
+            # FileNotFoundError that marks a checked absence.
+            if path == target and os.path.lexists(path):
+                raise OSError(errno_code, os.strerror(errno_code), str(path))
+            return real_stat(path, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", denied_stat)
+
+        args = {"path": "note.txt", "content": "after"}
+
+        def fresh_transcript() -> dict[tuple[str, str], list[dict[str, Any]]]:
+            # A new mapping per call: _resume_entry consumes the candidate
+            # list, so the twin must not inherit an emptied one.
+            return {("write_file", args_sha256_of(args)): [dict(args)]}
+
+        call = InterruptedCall(
+            correlation_id=new_correlation_id(),
+            session_id="sess-1",
+            call_id="call-1",
+            tool="write_file",
+            args_sha256=args_sha256_of(args),
+            pre_sha256=None,  # a creation: nothing existed at PROPOSED time
+            post_sha256=_sha_text("after"),
+            patch_sha256=None,
+        )
+
+        entry = _resume_entry(call, fresh_transcript(), workspace)
+        # The landed-but-unstatable creation must read UNKNOWN — never the
+        # "safe to retry" a checked absence would claim.
+        assert "unknown" in entry
+        assert "do not re-run" in entry
+        assert "safe to retry" not in entry
+
+        # The confirmed-absence twin: same creation, file genuinely gone.
+        target.unlink()
+        twin = _resume_entry(call, fresh_transcript(), workspace)
+        assert "not_applied" in twin
+        assert "safe to retry" in twin
+        assert "do not re-run" not in twin

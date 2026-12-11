@@ -30,6 +30,7 @@ way, exactly as a human collaborator would on being told "no".
 from __future__ import annotations
 
 import asyncio
+import enum
 import hashlib
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -46,6 +47,7 @@ from paa.sandbox.base import IsolationLevel
 
 __all__ = [
     "AgentLoop",
+    "CallOutcome",
     "LoopResult",
     "ModelTurn",
     "Tool",
@@ -90,6 +92,27 @@ class ToolCallingModel(Protocol):
         ...
 
 
+class CallOutcome(enum.Enum):
+    """How one gated tool call ended — what ``AgentLoop._handle_call`` returns.
+
+    ``EXECUTED``: the tool ran and its result was observed. ``DENIED``: the
+    call never executed because a gate refused it — a hook block, a
+    permission deny, an ASK decline — or because it named no known tool.
+    ``FAILED``: the call was allowed but the tool itself raised.
+
+    ``LoopResult.denied_calls`` deliberately keeps its aggregate meaning —
+    every call that did not execute, ``DENIED`` or ``FAILED`` alike — because
+    the pipeline facade computes the identical aggregate independently and
+    existing consumers pin it; ``LoopResult.failed_calls`` splits the
+    crash/refusal pair out so an operator reading the counters can tell a
+    tool crash from a permission refusal.
+    """
+
+    EXECUTED = enum.auto()
+    DENIED = enum.auto()
+    FAILED = enum.auto()
+
+
 class Tool(Protocol):
     """An executable tool. The USA skill registry adapts onto this."""
 
@@ -119,6 +142,11 @@ class LoopResult:
     denied_calls: int
     stopped_reason: str
     tokens: int = 0
+    #: Calls that were permitted but whose tool raised — the split the
+    #: aggregate ``denied_calls`` (every call that did not execute) cannot
+    #: show. An operator reading ``denied_calls=1`` after a crash should
+    #: look here before diagnosing a permission refusal.
+    failed_calls: int = 0
 
 
 class AgentLoop:
@@ -202,7 +230,7 @@ class AgentLoop:
             {"name": t.name, "description": t.description, "input_schema": t.schema()}
             for t in self._tools.values()
         ]
-        tool_calls = denied = 0
+        tool_calls = denied = failed = 0
 
         for step in range(self._max_steps):
             turn = await self._model.propose(self._to_window(), tool_schemas)
@@ -216,15 +244,21 @@ class AgentLoop:
                     steps=step + 1,
                     tool_calls=tool_calls,
                     denied_calls=denied,
+                    failed_calls=failed,
                     stopped_reason="model_finished",
                     tokens=self._session.total_tokens(),
                 )
 
             for call in turn.tool_calls:
                 tool_calls += 1
-                executed = await self._handle_call(call)
-                if not executed:
+                outcome = await self._handle_call(call)
+                # ``denied`` keeps its aggregate meaning — every call that
+                # did not execute, whether refused or crashed — exactly as
+                # before; ``failed`` splits the crash arm out of it.
+                if outcome is not CallOutcome.EXECUTED:
                     denied += 1
+                if outcome is CallOutcome.FAILED:
+                    failed += 1
 
             if self._max_tokens and self._session.total_tokens() >= self._max_tokens:
                 return LoopResult(
@@ -232,6 +266,7 @@ class AgentLoop:
                     steps=step + 1,
                     tool_calls=tool_calls,
                     denied_calls=denied,
+                    failed_calls=failed,
                     stopped_reason="token_budget_exhausted",
                     tokens=self._session.total_tokens(),
                 )
@@ -241,12 +276,13 @@ class AgentLoop:
             steps=self._max_steps,
             tool_calls=tool_calls,
             denied_calls=denied,
+            failed_calls=failed,
             stopped_reason="max_steps_reached",
             tokens=self._session.total_tokens(),
         )
 
-    async def _handle_call(self, call: ToolCall) -> bool:
-        """Run one tool call through the full gate. Returns whether it executed."""
+    async def _handle_call(self, call: ToolCall) -> CallOutcome:
+        """Run one tool call through the full gate; report its :class:`CallOutcome`."""
         tool = self._tools.get(call.name)
         if tool is None:
             # No hook ever sees an unknown tool, so the raw args carry no
@@ -254,7 +290,10 @@ class AgentLoop:
             # pair is recorded exactly as before the record moved below.
             self._session.tool_call(call.name, call.arguments)
             self._session.tool_result(call.name, f"error: no such tool '{call.name}'")
-            return False
+            # An unknown tool is a refusal, not a crash: it counts in the
+            # aggregate ``denied_calls`` (it did not execute) but not in
+            # ``failed_calls``.
+            return CallOutcome.DENIED
 
         # 1. PRE hook — may modify args or block.
         ctx = HookContext(
@@ -289,7 +328,7 @@ class AgentLoop:
                     journal_ctx, hook_result.reason or "blocked by hook"
                 )
             self._session.tool_result(call.name, f"blocked by hook: {hook_result.reason}")
-            return False
+            return CallOutcome.DENIED
 
         # 2. Journal PROPOSED (post-hook args + persisted intent), before
         #    any permission decision or execution. If the journal refuses
@@ -298,14 +337,16 @@ class AgentLoop:
         if self._journal is not None and journal_ctx is not None:
             await self._journal.before(journal_ctx)
 
-        # 3. Permission check. Steps 3-5 sit inside one CancelledError arm:
+        # 3. Permission check. Steps 3-6 sit inside one CancelledError arm:
         #    a cancel anywhere after PROPOSED exists must close the call as
         #    FAILED before propagating, or the recovery sweep later records
         #    the outcome-less PROPOSED as a crash ("interrupted") rather than
         #    the operator's cancel. The FAILED row is the frozen-vocabulary
         #    cancel record — ADR-0046 names no cancel event type, and the
         #    FAILED discriminator distinctness is what excludes this call
-        #    from the sweep's interrupted set.
+        #    from the sweep's interrupted set. Step 6 — the COMPLETED write —
+        #    is inside the arm for the same reason: a cancel torn mid-write
+        #    would otherwise leave the PROPOSED row outcome-less after all.
         try:
             decision = self._perms.evaluate(call.name, arguments)
             if decision.outcome is PermissionOutcome.DENY:
@@ -314,7 +355,7 @@ class AgentLoop:
                         journal_ctx, decision.reason or "permission denied"
                     )
                 self._session.tool_result(call.name, f"permission denied: {decision.reason}")
-                return False
+                return CallOutcome.DENIED
 
             # 4. Human prompt on ASK.
             if decision.outcome is PermissionOutcome.ASK:
@@ -323,7 +364,7 @@ class AgentLoop:
                     if self._journal is not None and journal_ctx is not None:
                         await self._journal.denied(journal_ctx, "declined by user")
                     self._session.tool_result(call.name, "declined by user")
-                    return False
+                    return CallOutcome.DENIED
 
             # 5. Execute.
             try:
@@ -332,7 +373,20 @@ class AgentLoop:
                 if self._journal is not None and journal_ctx is not None:
                     await self._journal.after(journal_ctx, False, None)
                 self._session.tool_result(call.name, f"error: {exc}")
-                return False
+                # A permitted call whose tool raised is a failure, not a
+                # refusal: it counts in the aggregate ``denied_calls`` (it
+                # did not execute) and in ``failed_calls``.
+                return CallOutcome.FAILED
+
+            # 6. Journal COMPLETED. Inside the arm (see step 3): a cancel
+            #    torn mid-write must fall into the shielded FAILED close
+            #    below instead of leaving the PROPOSED row outcome-less.
+            if self._journal is not None and journal_ctx is not None:
+                await self._journal.after(
+                    journal_ctx,
+                    True,
+                    hashlib.sha256(result.encode("utf-8")).hexdigest(),
+                )
         except asyncio.CancelledError:
             # The journal write is shielded: the task is already unwinding,
             # and a second cancel (a second Ctrl-C) mid-write must not drop
@@ -344,15 +398,11 @@ class AgentLoop:
             self._session.tool_result(call.name, "cancelled by user")
             raise
 
-        # 6. Journal COMPLETED, then the POST hook observes.
-        if self._journal is not None and journal_ctx is not None:
-            await self._journal.after(
-                journal_ctx, True, hashlib.sha256(result.encode("utf-8")).hexdigest()
-            )
-
         self._session.tool_result(call.name, result)
 
-        # 7. POST hook — observe.
+        # 7. POST hook — observe. The one await that stays outside the
+        #    CancelledError arm: by this point the COMPLETED row has already
+        #    landed, so the call can never be left outcome-less here.
         await self._hooks.fire(
             HookContext(
                 event=HookEvent.POST_TOOL_USE,
@@ -362,7 +412,7 @@ class AgentLoop:
                 result=result,
             )
         )
-        return True
+        return CallOutcome.EXECUTED
 
     def _build_journal_ctx(
         self, tool: Tool, call: ToolCall, arguments: Mapping[str, Any]
