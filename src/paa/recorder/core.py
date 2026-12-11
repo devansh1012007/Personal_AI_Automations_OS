@@ -41,8 +41,11 @@ the state a crash leaves behind and stops there (``resume="none"``).
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import hashlib
+import re
+import select
 import shlex
 import sys
 import threading
@@ -81,6 +84,13 @@ RECORDER_VERSION = f"paa-recorder/{__version__}"
 #: The modes the CLI accepts, mirrored from the permission engine so the
 #: refusal can name the whole vocabulary.
 POLICY_MODES = ("ask", "accept_edits", "plan", "bypass")
+
+#: A caller-supplied ``run_id`` becomes filesystem paths (the record dir,
+#: the attest dir) and a name inside the evidence chain, so it is
+#: validated: letters, digits, dots, underscores and hyphens, starting
+#: with a letter or digit — no traversal, no separators, no leading dot,
+#: no whitespace.
+_RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 #: The honesty block, verbatim in every record summary. One string, not
 #: a per-call decision, because it is a fact about the *format*: what
@@ -220,6 +230,18 @@ class RecorderCore:
         """
         if not command:
             raise SandboxError("record needs a non-empty command")
+        if run_id is not None and _RUN_ID_PATTERN.fullmatch(run_id) is None:
+            # The id names filesystem paths before anything is created
+            # (the record dir, the attest dir), so a traversal, a
+            # separator, a leading dot or whitespace is refused up front
+            # rather than escaping the PAA home or colliding with a
+            # sibling run's signed bundle.
+            raise PaaError(
+                "run_id must match ^[A-Za-z0-9][A-Za-z0-9._-]*$ — it names "
+                "the run's filesystem paths (the record dir, the attest "
+                "dir), so traversal, separators, a leading dot and "
+                "whitespace are refused"
+            )
         rid = run_id or uuid.uuid4().hex
         spec = policy or PolicySpec()
         run_dir = self.run_dir_for(rid)
@@ -274,14 +296,33 @@ class RecorderCore:
             # The relay: harness stdout -> operator stdout, live. The
             # artifacts' transcripts come from the session's capture at
             # close; this loop is the operator's window, not the record's.
+            # The text-only window decodes through a per-run incremental
+            # UTF-8 decoder, so a multi-byte character split across two
+            # pipe reads stays one character instead of two U+FFFDs.
+            stdout_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
             stdin_task = self._relay_stdin_if_tty(session, asyncio.get_running_loop())
+            if stdin_task is None:
+                # Non-TTY run (tests, pipes, CI): nothing will ever write
+                # the session's stdin, and the backend keeps that pipe
+                # open for its whole lifetime — so a harness that reads
+                # stdin would block until the wall clock killed it and be
+                # misclassified as ``timed_out``. The backend's private
+                # ``_seal_stdin`` is the EOF hand-off, reached by name
+                # because no public session API exposes it and the sandbox
+                # files are outside this module's ownership; a backend
+                # without a seal keeps today's behaviour.
+                seal = getattr(session, "_seal_stdin", None)
+                if callable(seal):
+                    seal()
             try:
                 while True:
                     chunk = await session.read()
                     if not chunk:
                         break
                     if not quiet:
-                        self._write_stdout(chunk)
+                        self._write_stdout(chunk, stdout_decoder)
+                if not quiet:
+                    self._flush_stdout(stdout_decoder)
             finally:
                 if stdin_task is not None:
                     stdin_task.stop()
@@ -471,7 +512,7 @@ class RecorderCore:
                 }
             )
 
-        attest_dir = self._home / "attest" / f"record-{run_id[:16]}"
+        attest_dir = self._home / "attest" / f"record-{run_id}"
         built = build_bundle(
             out_dir=attest_dir,
             workspace=workspace,
@@ -504,19 +545,41 @@ class RecorderCore:
     # -- the operator's window ---------------------------------------------------
 
     @staticmethod
-    def _write_stdout(chunk: bytes) -> None:
+    def _write_stdout(chunk: bytes, decoder: codecs.IncrementalDecoder) -> None:
         import contextlib
 
         stream = getattr(sys.stdout, "buffer", None)
         if stream is None:
+            # Text-only stdout: the chunk decodes through the run's
+            # incremental decoder, so a multi-byte character split across
+            # two pipe reads is one character in the operator's window;
+            # the buffered tail lands at EOF via ``_flush_stdout``.
             with contextlib.suppress(ValueError, OSError):
-                sys.stdout.write(chunk.decode("utf-8", errors="replace"))
+                sys.stdout.write(decoder.decode(chunk))
             return
         # A closed pipe (``paa record run … | head``) must not take the
         # run down: the artifacts carry the transcript either way.
         with contextlib.suppress(ValueError, OSError):
             stream.write(chunk)
             stream.flush()
+
+    @staticmethod
+    def _flush_stdout(decoder: codecs.IncrementalDecoder) -> None:
+        """The relay's EOF: flush the decoder's buffered partial sequence.
+
+        Only the text-only path buffers anything (the raw-byte path
+        writes chunks as they arrive); a decoder fed nothing still
+        answers an empty final decode, so the flush is a no-op there.
+        """
+        import contextlib
+
+        text = decoder.decode(b"", final=True)
+        if not text:
+            return
+        if getattr(sys.stdout, "buffer", None) is not None:
+            return
+        with contextlib.suppress(ValueError, OSError):
+            sys.stdout.write(text)
 
     @staticmethod
     def _relay_stdin_if_tty(session: Any, loop: Any) -> _StdinRelay | None:
@@ -566,6 +629,21 @@ class _StdinRelay:
         if stdin is None or not hasattr(stdin, "read1"):
             return
         while not self._stopped.is_set():
+            # A blocking ``read1`` parks this thread past ``stop()``: the
+            # run ends, the relay lingers, and the operator's next
+            # keystroke is pumped into a closed session and swallowed.
+            # Polling keeps the wake-up within one tick; a handle select
+            # cannot watch (a Windows console, some pipes) degrades to
+            # the parked ``read1`` — the pre-fix behaviour, honest about
+            # its wake-up boundary.
+            try:
+                readable = bool(select.select([stdin], [], [], 0.1)[0])
+            except (OSError, TypeError, ValueError):
+                # Degrade: park in the read1 — the pre-fix wake-up
+                # boundary, honest about what this handle can do.
+                readable = True
+            if not readable:
+                continue
             try:
                 data = stdin.read1(4096)
             except (ValueError, OSError, EOFError):

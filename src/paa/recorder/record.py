@@ -34,12 +34,14 @@ Three properties the format holds by construction:
   policy proxy are two processes appending to one chain, and the
   handoff is the design: the core writes before the harness spawns and
   after it exits; the proxy writes in between. Each append takes an
-  exclusive ``flock``, re-reads the on-disk tail, *verifies that tail's
-  own digest*, and extends it — so a second writer's events extend the
-  same chain instead of splicing a parallel one, and a tail that does
-  not verify (a tampered or corrupt last line) is refused, loudly.
-  (On hosts without ``fcntl`` the lock degrades to that tail check
-  alone, and the tail check still holds the line.)
+  exclusive cross-writer lock — ``fcntl.flock`` on POSIX,
+  ``msvcrt.locking`` over the file's first byte on Windows (the
+  ``_lock_events_file`` seam; both are platforms this project targets)
+  — re-reads the on-disk tail, *verifies that tail's own digest*, and
+  extends it — so a second writer's events extend the same chain
+  instead of splicing a parallel one, and a tail that does not verify
+  (a tampered or corrupt last line) is refused, loudly. The tail check
+  is the gate behind the lock, not a substitute for it.
 * **It never claims mediation it did not do.** The summary's
   ``honesty`` block states what was mediated (tool calls through the
   proxy) and what was merely observed (everything the harness did
@@ -66,6 +68,7 @@ readers treat them as optional.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import sys
@@ -78,10 +81,17 @@ from typing import Any
 from paa.core.errors import PaaError
 from paa.ledger.events import canonical_json
 
-try:  # POSIX only; the tail check below holds the line where it is absent.
+try:  # POSIX file locking; Windows hosts take the msvcrt branch of the seam.
     import fcntl
 except ImportError:  # pragma: no cover - Windows hosts
     fcntl = None  # type: ignore[assignment]
+
+#: Whether this host is Windows. A ``: bool``-annotated constant, not a
+#: bare ``sys.platform`` comparison at the branch: mypy folds the
+#: comparison against the platform it checks for and would read the
+#: Windows lock branch as dead code (the ``paa.sandbox._win32``
+#: lesson). The annotation keeps the branch visible to the checker.
+_IS_WINDOWS: bool = sys.platform == "win32"
 
 __all__ = [
     "EVENT_KINDS",
@@ -145,6 +155,16 @@ def policy_digest(policy: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(dict(policy)).encode("utf-8")).hexdigest()
 
 
+#: The refusal for extending a finalised record: the summary's
+#: ``chain_root`` and event count are pinned, and an event past them is
+#: exactly the "honest run verifies as broken" corruption the phase
+#: guard exists to prevent.
+_FINAL_APPEND_REFUSED = (
+    "the record is finalised — its summary pins the chain root, and no "
+    "event may extend it; start a new run or verify it (paa record verify)"
+)
+
+
 def _event_digest(envelope: Mapping[str, Any]) -> str:
     """The SHA-256 over the event's canonical JSON, sans the digest field.
 
@@ -181,6 +201,42 @@ def _encodable(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_encodable(item) for item in value]
     return value
+
+
+def _lock_events_file(handle: Any) -> None:
+    """Take the events file's cross-writer exclusion lock.
+
+    POSIX holds ``fcntl.flock`` on the append handle — the same fd and
+    scope the append has always locked, so POSIX behaviour is unchanged.
+    Windows — the project's stated target — holds ``msvcrt.locking``
+    over the file's first byte: a byte every writer's handle shares, so
+    two honest writers can no longer both read the same tail and splice
+    a duplicate-``seq`` line. ``msvcrt`` is reached through
+    ``importlib`` behind :data:`_IS_WINDOWS` — a POSIX checker folds
+    ``sys.platform`` comparisons and would call the branch dead; this
+    way the branch stays visible to it (the ``paa.sandbox._win32``
+    lesson). LK_LOCK retries for a bounded window and raises on a
+    contention that outlasts it — an honest loud failure, like every
+    other refusal in this module.
+    """
+    if _IS_WINDOWS:  # pragma: no cover - Windows hosts
+        msvcrt: Any = importlib.import_module("msvcrt")
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        return
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+
+
+def _unlock_events_file(handle: Any) -> None:
+    """Release the lock :func:`_lock_events_file` took, same byte, same fd."""
+    if _IS_WINDOWS:  # pragma: no cover - Windows hosts
+        msvcrt: Any = importlib.import_module("msvcrt")
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def read_summary(run_dir: Path) -> dict[str, Any]:
@@ -221,6 +277,12 @@ def _envelope_defect(
     for key in _ENVELOPE:
         if key not in event:
             return ("missing", f"line {index} is missing the {key!r} field")
+    if "sha256" not in event:
+        # The digest field rides the wire envelope but not the digest's
+        # own payload, so the loop above never covers it — and the
+        # compare below would index it. A line missing ``sha256`` is
+        # the same defect class: missing, and a chain break.
+        return ("missing", f"line {index} is missing the 'sha256' field")
     if event["schema"] != RECORD_SCHEMA:
         return (
             "schema",
@@ -358,7 +420,11 @@ def _tail_sha256(handle: Any) -> str | None:
         raise RecordError(
             f"the events file's last complete line is not a readable event: {exc}"
         ) from exc
-    if not isinstance(event, dict) or _event_digest(event) != event.get("sha256"):
+    if (
+        not isinstance(event, dict)
+        or any(key not in event for key in _ENVELOPE)
+        or _event_digest(event) != event.get("sha256")
+    ):
         raise RecordError(
             "the events file's last complete line does not verify against "
             "its own digest — a tampered or corrupt tail; refusing to "
@@ -519,6 +585,12 @@ class RunRecord:
                 "vocabulary is closed so a reader never meets a kind it "
                 "cannot interpret"
             )
+        if self._phase == "final":
+            # The in-memory phase is one door; the on-disk summary is
+            # re-checked under the lock below, because this writer's
+            # view can be stale (a proxy that joined the run before the
+            # core finalised still says ``started``).
+            raise RecordError(_FINAL_APPEND_REFUSED)
 
         self.events_path.parent.mkdir(parents=True, exist_ok=True)
         # The policy digest is a recorded fact (P0.1): the writer appends
@@ -530,11 +602,12 @@ class RunRecord:
         if kind == "policy_config" and "policy_digest" not in data:
             data = {**data, "policy_digest": policy_digest(data)}
         # ``a+b``: atomic-append writes with a readable position for the
-        # tail check. One fd for both, so the flock covers the pair.
+        # tail check. One fd for both, so the lock covers the pair.
         with self.events_path.open("a+b") as handle:
-            if fcntl is not None:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            _lock_events_file(handle)
             try:
+                if self._summary_says_final():
+                    raise RecordError(_FINAL_APPEND_REFUSED)
                 on_disk_tail = _tail_sha256(handle)
                 if on_disk_tail is not None and on_disk_tail != self._tail:
                     # Another writer extended the chain since we last
@@ -556,10 +629,26 @@ class RunRecord:
                 handle.flush()
                 os.fsync(handle.fileno())
             finally:
-                if fcntl is not None:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _unlock_events_file(handle)
         self._adopt(envelope)
         return envelope
+
+    def _summary_says_final(self) -> bool:
+        """The on-disk summary's phase, read under the append lock.
+
+        The in-memory ``_phase`` is this writer's own view and can be
+        stale — a proxy that loaded the record before the core
+        finalised still says ``started``. The summary on disk is the
+        authority. It is read from ``read_bytes()``: an unreadable or
+        absent summary is never misread as a finalise signal — only a
+        summary that visibly says ``final`` refuses — and a patched
+        ``Path.read_text`` cannot masquerade as one either.
+        """
+        try:
+            raw = json.loads(self.summary_path.read_bytes())
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        return isinstance(raw, dict) and raw.get("phase") == "final"
 
     def _resync_from_tail(self) -> None:
         """Re-load counts and sequence from the verified on-disk chain.

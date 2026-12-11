@@ -57,6 +57,8 @@ import json
 from pathlib import Path
 from typing import Any, Final
 
+import structlog
+
 from paa.coder.permissions import (
     PermissionMode,
     PermissionOutcome,
@@ -77,6 +79,7 @@ from paa.mcp.protocol import (
     read_frame,
     result_response,
 )
+from paa.models.base import redact
 from paa.recorder.record import RecordError, RunRecord, read_summary
 from paa.recorder.tools import TOOL_SPECS, execute_tool, validate_arguments
 from paa.sandbox.base import Sandbox
@@ -88,6 +91,11 @@ __all__ = [
     "RecordProxy",
     "policy_from_summary",
 ]
+
+#: The proxy's own log: the dispatch path's unexpected exceptions reach
+#: the (stderr) log with their traceback — never the client frame — and
+#: the reply names the exception class, the C4.5 server's own rule.
+log = structlog.get_logger(__name__)
 
 #: How the proxy renders in the initialize handshake.
 PROXY_NAME = "paa-record-proxy"
@@ -306,14 +314,20 @@ class RecordProxy:
             # exists to prevent — the honest move is to stop serving.
             raise
         except PaaError as exc:
-            from paa.models.base import redact
-
             return error_response(request_id, PERMISSION_DENIED, redact(str(exc)), None)
-        except Exception:  # the loop's total-over-input rule
+        except Exception as exc:  # the loop's total-over-input rule
+            # Unexpected: classify internal, keep the message bounded, and
+            # let the traceback reach the (stderr) log — never the client
+            # frame — the C4.5 server's own discipline; without it a
+            # genuine bug behind this ``except`` is invisible and
+            # unreproducible from the artifacts.
+            log.exception(
+                "record_proxy.unhandled_error", method=method, error=redact(str(exc))
+            )
             return error_response(
                 request_id,
                 -32603,
-                "internal error",
+                f"internal error: {type(exc).__name__}",
             )
         return result_response(request_id, result)
 
@@ -460,10 +474,13 @@ class RecordProxy:
 def _journal_args(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """The journalable rendering of a call's arguments.
 
-    ``bash`` argv is joined for the journal exactly the way the policy
-    renders it for matching (``git status``, not ``["git", "status"]``)
-    — the representation-independence rule — with the raw argv kept
-    beside it, capped: the record is evidence, not a dump.
+    Each value renders individually and capped. ``bash`` argv — the one
+    list the policy matches on — additionally carries ``argv_joined``:
+    the joined rendering, exactly the way the policy renders it for
+    matching (``git status``, not ``["git", "status"]``) — the
+    representation-independence rule — with the capped raw ``argv``
+    kept beside it. The joined form is computed over the call's own
+    argv, so a caller-supplied ``argv_joined`` key cannot forge the row.
     """
     rendered: dict[str, Any] = {}
     for key, value in arguments.items():
@@ -475,6 +492,10 @@ def _journal_args(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
             except (TypeError, ValueError):
                 text = str(value)
             rendered[key] = _cap(text)
+    if tool == "bash":
+        argv = arguments.get("argv")
+        if isinstance(argv, list):
+            rendered["argv_joined"] = _cap(" ".join(str(part) for part in argv))
     return rendered
 
 
@@ -521,7 +542,12 @@ def _render_execution(tool: str, execution: Any) -> str:
             if stream.get("text"):
                 parts.append(str(stream["text"]))
                 if stream.get("truncated"):
-                    parts.append(f"… [stdout truncated at {stream.get('bytes')} bytes]")
+                    # The stream's own name, not a hardcoded one: a
+                    # truncated stderr row is labelled "stderr", or the
+                    # harness reasons over a mislabelled marker.
+                    parts.append(
+                        f"… [{stream.get('stream')} truncated at {stream.get('bytes')} bytes]"
+                    )
         if execution.error:
             parts.append(str(execution.error))
         if not parts:
@@ -530,7 +556,18 @@ def _render_execution(tool: str, execution: Any) -> str:
     if tool == "read_file":
         if execution.error:
             return str(execution.error)
-        return str(execution.streams[0]["text"]) if execution.streams else ""
+        if not execution.streams:
+            return ""
+        stream = execution.streams[0]
+        text = str(stream.get("text", ""))
+        if stream.get("truncated"):
+            # Unreachable from read_file today — the tool's read path is
+            # whole-or-refused at READ_CAP_BYTES — but the renderer can
+            # never again emit a silent prefix: the marker names what was
+            # kept against the full measured size.
+            kept = len(text.encode("utf-8", errors="replace"))
+            text += f"… [truncated: kept {kept} of {stream.get('bytes')} bytes]"
+        return text
     # write_file
     if execution.error:
         return str(execution.error)

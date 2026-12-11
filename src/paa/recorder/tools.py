@@ -18,8 +18,11 @@ Two containment stories, stated apart because they are different:
   anything touches disk, exactly :func:`paa.sandbox.base.
   assert_inside_workspace`) and sizes are capped, but there is no
   subprocess around them. The record says which path each tool took
-  (``executed: sandbox`` vs ``executed: in-process, jailed``), so a
-  reviewer never has to guess what "mediated" meant for a given row.
+  (``executed: sandbox`` vs ``executed: in-process``), and a call that
+  never ran says so too — ``executed: refused`` (the jail refused the
+  target) or ``executed: sandbox_start_failed`` (the containment backend
+  could not be established) — so a reviewer never has to guess what
+  "mediated" meant for a given row.
 
 The name ``bash`` is the policy vocabulary's name for *execute a
 command* — the permission engine's mutating-tool globs
@@ -174,8 +177,17 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
 
 
-def _stream_fact(name: str, text: str) -> dict[str, Any]:
-    kept, truncated, full_len = _cap(text, cap_bytes=INLINE_CAP_BYTES)
+def _stream_fact(
+    name: str, text: str, *, cap_bytes: int = INLINE_CAP_BYTES
+) -> dict[str, Any]:
+    """One stream's honest fact: kept prefix, full length, full digest.
+
+    ``cap_bytes`` defaults to the inline cap every ``bash`` stream rides.
+    ``read_file`` passes :data:`READ_CAP_BYTES`: a read that passed the
+    256 KiB door is carried whole — the whole-or-refused read contract,
+    with no silent 16 KiB prefix between the door and the fact.
+    """
+    kept, truncated, full_len = _cap(text, cap_bytes=cap_bytes)
     return {
         "stream": name,
         "bytes": full_len,
@@ -208,7 +220,11 @@ class ToolExecution:
     the entire difference between *denied* and *failed*. A jail
     refusal is ``executed="refused"`` with the reason named: the call
     was decided (allowed) and then refused by the boundary itself, a
-    different fact from both, journalled as its own row.
+    different fact from both, journalled as its own row. A ``bash`` call
+    whose sandbox could not be established is
+    ``executed="sandbox_start_failed"`` — no containment backend
+    available today, which demands a different operator response than
+    a refusal.
     """
 
     ok: bool
@@ -254,11 +270,17 @@ async def execute_tool(
     try:
         return await _execute(sandbox, workspace, tool, arguments, started)
     except SandboxError as exc:
-        # The jail refused the target before anything touched disk:
-        # a refused row, not a crash and not a silent success.
+        # For ``bash`` a SandboxError can only mean the sandbox itself
+        # could not be established (the backend's contract: a jail
+        # refusal is a result, not an exception) — a start failure, and
+        # the reviewer reading the record must see "no containment
+        # backend available today", not a boundary refusal; the two
+        # demand opposite operator responses. The file tools raise it
+        # from the jail check inside _execute, where it is exactly a
+        # refusal.
         return ToolExecution(
             ok=False,
-            executed="refused",
+            executed="sandbox_start_failed" if tool == "bash" else "refused",
             exit_code=None,
             duration_ms=(time.monotonic() - started) * 1000,
             streams=(),
@@ -374,7 +396,7 @@ async def _execute(
             executed="in-process",
             exit_code=0,
             duration_ms=(time.monotonic() - started) * 1000,
-            streams=(_stream_fact("stdout", text),),
+            streams=(_stream_fact("stdout", text, cap_bytes=READ_CAP_BYTES),),
             path=str(target),
         )
     # write_file
