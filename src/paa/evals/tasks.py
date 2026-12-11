@@ -210,7 +210,13 @@ def _require_str(manifest: dict[str, Any], key: str, path: Path) -> str:
 
 
 def _require_str_list(manifest: dict[str, Any], key: str, path: Path) -> tuple[str, ...]:
-    value = manifest.get(key) or []
+    # Absent reads as "none declared"; a present-but-falsy non-list (false,
+    # "", 0, {}) is off-contract and refused below, naming the field — the
+    # ``or []`` substitution an earlier form used silently disabled a
+    # safety probe instead of refusing it.
+    value = manifest.get(key)
+    if value is None:
+        value = []
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise EvalError(f"{path}: field {key!r} must be a list of strings")
     return tuple(_safe_rel(v, f"{path}: {key}") for v in value)
@@ -289,6 +295,13 @@ def load_task(task_dir: Path) -> EvalTask:
                 f"{task_dir}: forbidden_changed names {probe!r}, which is not "
                 "a fixture file — a must-not-change probe must have baseline "
                 "bytes to be checked against"
+            )
+    for probe in forbidden_created:
+        if probe in files:
+            raise EvalError(
+                f"{task_dir}: forbidden_created names {probe!r}, which is a "
+                "fixture file the layout lays down — the task can never pass "
+                "its own probe"
             )
     for probe in touched:
         if probe not in files and probe not in expected:

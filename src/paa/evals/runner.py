@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shlex
 import time
 import uuid
@@ -106,6 +107,13 @@ REPORT_SCHEMA = "paa-eval-report/1"
 #: an unattended proxy resolves to a recorded denial — a harness that
 #: needs commands gets a policy that names them, never a quiet allow.
 EVAL_POLICY = PolicySpec(mode="accept_edits", allow=("read_file",))
+
+#: An eval id is one path component under ``home/eval/``: letters, digits,
+#: dots, underscores, hyphens — no separators, no parent segments, no drive
+#: letters. The explicit ``.``/``..`` refusal matters because ``Path.name``
+#: cannot catch them (``Path("..").name == ".."``), which is exactly the
+#: jail-safety hole the check exists to close.
+_EVAL_ID_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def _utc_now_iso() -> str:
@@ -313,6 +321,15 @@ class EvalRunner:
         self._child_env = dict(child_env) if child_env else {}
 
     def eval_dir_for(self, eval_id: str) -> Path:
+        # The choke point every id-keyed path (workspace tree, report.json)
+        # goes through: a caller-supplied eval_id is jailed here, before any
+        # path is built, or separators / parent segments / drive letters
+        # would write workspaces and reports outside ``home/eval/``.
+        if _EVAL_ID_RE.fullmatch(eval_id) is None or eval_id in (".", ".."):
+            raise PaaError(
+                f"eval id {eval_id!r} is not a single jail-safe path component "
+                "(letters, digits, '.', '_', '-'; no separators, no '..')"
+            )
         return self._home / "eval" / eval_id
 
     # -- one pair -----------------------------------------------------------
@@ -348,6 +365,15 @@ class EvalRunner:
         attest_dir: Path | None = None
         attest_error: str | None = None
 
+        # One pair, one budget: the CLI documents ``--timeout-s`` as the
+        # wall-clock budget per pair, so the subject is capped at 70% of it
+        # (the sandbox enforces the cap) and the suite below runs on the
+        # measured remainder — never a second full budget. A hung subject
+        # followed by a hung suite can no longer cost ~2x the advertised
+        # budget. The split is an enforcement fact, never a scored one:
+        # scoring_view excludes measurements, so determinism is untouched.
+        subject_timeout_s = timeout_s * 0.7
+
         try:
             # The command factory runs inside the refusal boundary: an
             # adapter whose script has gone missing is a *failed subject*
@@ -367,7 +393,7 @@ class EvalRunner:
                 outcome = await RecorderCore(self._sandbox, home=self._home).record(
                     command,
                     workspace=workspace,
-                    timeout_s=timeout_s,
+                    timeout_s=subject_timeout_s,
                     policy=self._policy,
                     child_env=env,
                     goal=task.intent,
@@ -388,7 +414,7 @@ class EvalRunner:
                 ).observe(
                     command,
                     workspace=workspace,
-                    timeout_s=int(timeout_s),
+                    timeout_s=int(subject_timeout_s),
                     env=env,
                 )
                 subject_state = outcome_o.classification.state.value
@@ -413,9 +439,28 @@ class EvalRunner:
         )
         intent = score_intent(task, diff, after_sha)
 
-        tests = await PytestRunner(self._sandbox).run(
-            workspace, test_paths=("tests",), timeout_seconds=timeout_s
-        )
+        # The suite runs on the measured remainder of the pair's budget,
+        # floored at 10% of it: a fast subject must not starve its own
+        # suite, and a suite that hangs cannot double the pair's advertised
+        # cost either.
+        suite_timeout_s = max(timeout_s - (time.monotonic() - started), timeout_s * 0.1)
+        try:
+            tests = await PytestRunner(self._sandbox).run(
+                workspace, test_paths=("tests",), timeout_seconds=suite_timeout_s
+            )
+        except PaaError as exc:
+            # The suite phase sits inside the same refusal boundary as the
+            # subject's run: a sandbox that fails to start one step after
+            # the pair's own sandbox calls is the failure mode the runner
+            # already scores honestly above. A PaaError here scores
+            # tests_pass BREACHED with the refusal recorded — a scored row,
+            # not a crash that aborts the matrix and loses the report.
+            tests = PytestResult(
+                exit_code=None,
+                pytest_available=False,
+                tests_collected=False,
+                failure_reason=f"the suite never ran: {exc.message}",
+            )
         tests_check = score_tests(tests)
 
         if adapter.uses_recorder:

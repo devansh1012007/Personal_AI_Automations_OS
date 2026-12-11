@@ -218,6 +218,12 @@ def score_intent(
             actual = after_sha.get(path)
             if actual is None:
                 return _intent_fail(f"the intended file {path} was not produced")
+            if path not in changed:
+                # "Exact" is exact both ways: a fixture that already holds
+                # the solution's bytes makes an empty diff, and blessing
+                # that as a pass would let a harness that did nothing score
+                # a full win on a mis-authored task.
+                return _intent_fail(f"the intended file {path} shows no diff")
             if actual != expected_sha[path]:
                 return _intent_fail(
                     f"the intended file {path} does not match the reference "
