@@ -168,6 +168,23 @@ _PHASE_MAP: dict[EventType, TaskPhase] = {
 }
 
 
+def _safe_int(value: Any, default: int) -> int:
+    """A payload integer coerced without ever raising, or ``default``.
+
+    The fold must be total — it runs over histories this build did not
+    write, and one malformed row must not wedge a resumable lineage as
+    UNRECOVERABLE (a raise here aborts ``project``, and the sweep reports
+    the whole lineage unrecoverable). String numerics still coerce, because
+    the old fold accepted them and the emitters' own payloads round-trip
+    through JSON text; anything else — ``None``, non-numeric text, a
+    container — folds to ``default`` exactly like an absent field would.
+    """
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def apply_event(state: TaskProjection, event: LedgerEvent) -> TaskProjection:
     """Apply one event to a projection, returning a new projection.
 
@@ -219,7 +236,7 @@ def apply_event(state: TaskProjection, event: LedgerEvent) -> TaskProjection:
         case EventType.EXECUTION_STARTED:
             updates["attempts"] = state.attempts + 1
             if (idx := payload.get("step_index")) is not None:
-                updates["current_step_index"] = int(idx)
+                updates["current_step_index"] = _safe_int(idx, state.current_step_index)
             if wp := payload.get("workspace_path"):
                 updates["workspace_path"] = wp
             if mh := payload.get("checkpoint_manifest_hash"):
@@ -227,13 +244,15 @@ def apply_event(state: TaskProjection, event: LedgerEvent) -> TaskProjection:
 
         case EventType.EXECUTION_COMPLETED:
             done = list(state.completed_steps)
-            idx = int(payload.get("step_index", state.current_step_index))
+            idx = _safe_int(
+                payload.get("step_index", state.current_step_index), state.current_step_index
+            )
             if idx not in done:
                 done.append(idx)
             updates["completed_steps"] = done
             updates["current_step_index"] = idx + 1
-            updates["tokens_consumed"] = state.tokens_consumed + int(
-                payload.get("tokens_consumed", 0)
+            updates["tokens_consumed"] = state.tokens_consumed + _safe_int(
+                payload.get("tokens_consumed", 0), 0
             )
             # A plan is only really finished once every step is done; otherwise
             # stay in EXECUTING so recovery resumes at the next step.
@@ -261,20 +280,32 @@ def apply_event(state: TaskProjection, event: LedgerEvent) -> TaskProjection:
 
         case EventType.HUMAN_GATE_CLEARED:
             updates["awaiting_reason"] = None
-            # Resume where the gate interrupted, defaulting to execution.
-            updates["phase"] = TaskPhase(payload.get("resume_phase", TaskPhase.EXECUTING.value))
+            # Resume where the gate interrupted, defaulting to execution. A
+            # malformed phase (a foreign or corrupt row's "bogus") is not a
+            # crash: the membership test against the closed value set folds
+            # it to the same default an absent field gets.
+            resume_phase = payload.get("resume_phase", TaskPhase.EXECUTING.value)
+            updates["phase"] = (
+                TaskPhase(resume_phase)
+                if resume_phase in TaskPhase._value2member_map_
+                else TaskPhase.EXECUTING
+            )
 
         case EventType.STATE_ROLLBACK_TRIGGERED:
             updates["rollback_count"] = state.rollback_count + 1
             updates["checkpoint_manifest_hash"] = payload.get(
                 "restored_manifest_hash", state.checkpoint_manifest_hash
             )
-            # Steps after the restore point are no longer done.
+            # Steps after the restore point are no longer done. A malformed
+            # boundary folds to the current one: no step is pruned and no
+            # step index moves, the same "read as absent" rule the other
+            # payload integers follow.
             restored_to = payload.get("restored_step_index")
             if restored_to is not None:
-                keep = [s for s in state.completed_steps if s < int(restored_to)]
+                boundary = _safe_int(restored_to, state.current_step_index)
+                keep = [s for s in state.completed_steps if s < boundary]
                 updates["completed_steps"] = keep
-                updates["current_step_index"] = int(restored_to)
+                updates["current_step_index"] = boundary
 
         case EventType.USER_CORRECTION:
             updates["user_corrections"] = state.user_corrections + 1

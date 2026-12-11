@@ -375,7 +375,12 @@ class LedgerStore:
         return CorrelationHead(row) if row else None
 
     async def open_correlations(
-        self, *, limit: int = 1000, newest_first: bool = False
+        self,
+        *,
+        limit: int = 1000,
+        newest_first: bool = False,
+        before: str | None = None,
+        after: tuple[str, str] | None = None,
     ) -> list[CorrelationHead]:
         """Lineages that have not reached a terminal event.
 
@@ -393,23 +398,42 @@ class LedgerStore:
         rescue — while the budget is spent replaying the ancient ones.
         Newest-first, the cut spends the budget on the freshest lineages.
 
-        A cut that engaged is logged either way: a lineage silently dropped
-        from the sweep is a recovery hole nobody can see. The count that
-        proves it is paid only on this rare path (the page came back full).
+        The ordering carries ``correlation_id`` as a deterministic
+        tiebreaker on *every* query — single-window and paginated alike.
+        Heads can share one ``updated_at`` (a burst of appends inside the
+        clock's resolution, or a frozen audit lineage written in bulk), and
+        an order that rotates between queries would skip or re-serve rows
+        across pages.
+
+        ``before`` (an ISO ``updated_at`` upper bound) and ``after`` (a
+        strict ``(updated_at, correlation_id)`` keyset cursor, read in the
+        page's own direction) turn this from a one-shot window into a paged
+        walk: the sweep pins ``before`` to its own start time and then walks
+        pages until the open set is exhausted, so ``limit`` sizes a page
+        instead of capping the scan. A call that passes ``after`` is a
+        continuation and suppresses the window-cut warning — a paged walk
+        has no cut to warn about. Callers that pass neither keep the exact
+        single-window behaviour and warnings they had before.
         """
-        if newest_first:
-            rows = await self._db.fetch_all(
-                "SELECT * FROM system_state_correlation_head "
-                "WHERE is_terminal = 0 ORDER BY updated_at DESC LIMIT ?",
-                (limit,),
-            )
-        else:
-            rows = await self._db.fetch_all(
-                "SELECT * FROM system_state_correlation_head "
-                "WHERE is_terminal = 0 ORDER BY updated_at ASC LIMIT ?",
-                (limit,),
-            )
-        if len(rows) == limit:
+        order = "DESC" if newest_first else "ASC"
+        sql = "SELECT * FROM system_state_correlation_head WHERE is_terminal = 0"
+        params: list[Any] = []
+        if before is not None:
+            sql += " AND updated_at < ?"
+            params.append(before)
+        if after is not None:
+            cursor_updated_at, cursor_correlation_id = after
+            if newest_first:
+                # Strictly *after* the cursor in DESC page order: younger
+                # timestamps first, and on a shared timestamp the greater id.
+                sql += " AND (updated_at < ? OR (updated_at = ? AND correlation_id < ?))"
+            else:
+                sql += " AND (updated_at > ? OR (updated_at = ? AND correlation_id > ?))"
+            params.extend([cursor_updated_at, cursor_updated_at, cursor_correlation_id])
+        sql += f" ORDER BY updated_at {order}, correlation_id {order} LIMIT ?"
+        params.append(limit)
+        rows = await self._db.fetch_all(sql, params)
+        if after is None and len(rows) == limit:
             total = await self._db.fetch_value(
                 "SELECT COUNT(*) FROM system_state_correlation_head WHERE is_terminal = 0"
             )
@@ -535,7 +559,20 @@ class LedgerStore:
         state_version: int,
         projection: dict[str, Any],
     ) -> None:
-        """Checkpoint a projection so replay can skip earlier events."""
+        """Checkpoint a projection so replay can skip earlier events.
+
+        The write supersedes the lineage's older snapshot rows: the table
+        holds exactly one row per lineage — the tip the caller just wrote —
+        so the optimisation cannot grow a second unbounded table beside the
+        ledger. ``load_snapshot`` reads only the newest row anyway, but a
+        superseded row it would never read again is dead weight, and the
+        sweep checkpoints long lineages on every boot.
+        """
+        await self._db.execute(
+            "DELETE FROM system_state_snapshots "
+            "WHERE correlation_id = ? AND state_version < ?",
+            (str(correlation_id), state_version),
+        )
         await self._db.execute(
             "INSERT INTO system_state_snapshots "
             "(correlation_id, state_version, projection, created_at) VALUES (?, ?, ?, ?) "

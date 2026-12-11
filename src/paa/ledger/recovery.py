@@ -19,6 +19,16 @@ The sequence is:
 
 Design rule: recovery is **idempotent**. Running the sweep twice must produce
 the same end state, because a crash *during* recovery is entirely possible.
+
+Scope note (the Sad Path's filesystem half): steps 3-4 — the drift compare and
+the rollback — run only when the host wires a :class:`WorkspaceSnapshotter`.
+The shipped runtime does (``runtime.py`` builds one over
+``paa.validation.workspace.WorkspaceSnapshot``); an engine constructed
+without one cannot check the filesystem at all, and it says so instead of
+pretending: a resume of a workspace-carrying lineage carries
+``detail="workspace not checked: no snapshotter configured"`` in its
+recovery record, so a report never presents an unchecked resume as a
+verified one.
 """
 
 from __future__ import annotations
@@ -29,7 +39,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, runtime_checkable
 
 import structlog
 
@@ -1021,6 +1031,11 @@ def _session_uuid_of(value: str | None) -> uuid.UUID | None:
 class RecoveryEngine:
     """Rebuilds runtime state from the ledger after an unclean shutdown."""
 
+    #: The lineage length at which the sweep checkpoints the projection so
+    #: the next sweep can skip the replay from genesis. Short lineages are
+    #: cheaper to fold than to store, so they write nothing.
+    _SNAPSHOT_MIN_VERSION: Final = 50
+
     def __init__(
         self,
         store: LedgerStore,
@@ -1129,32 +1144,60 @@ class RecoveryEngine:
                     detail={k[:8]: v[:2] for k, v in list(report.chain_problems.items())[:5]},
                 )
 
-        heads = await self._store.open_correlations(limit=limit, newest_first=True)
-        # ``newest_first`` is the sweep's half of the open-head contract: the
-        # audit vocabularies are never terminal, so forever-open lineages grow
-        # with ordinary use, and once they exceed ``limit`` an oldest-first cut
-        # would evict exactly the lineages a crash just interrupted — the ones
-        # this sweep exists to rescue (RFC §17.4) — while the budget replayed
-        # the ancient audit lineages. The cut, when it engages, is logged by
-        # the store.
-        report.scanned = len(heads)
-        log.info("recovery.sweep_started", open_correlations=len(heads))
-
-        for head in heads:
-            try:
-                report.recoveries.append(await self.recover_correlation(head))
-            except Exception as exc:  # one bad lineage must not abort the sweep
-                log.exception(
-                    "recovery.correlation_failed", correlation_id=str(head.correlation_id)
-                )
-                report.recoveries.append(
-                    CorrelationRecovery(
-                        correlation_id=head.correlation_id,
-                        outcome=RecoveryOutcome.UNRECOVERABLE,
-                        phase=TaskPhase.FAILED,
-                        detail=f"{type(exc).__name__}: {exc}",
+        # Keyset pagination over the *whole* open set (RFC §17.4): none of
+        # the audit vocabularies is terminal, and every SKIPPED_* branch
+        # writes no ledger event, so a skipped lineage freezes at its last
+        # append and keeps its position in the ordering forever. A single
+        # ``limit``-bounded window is therefore permanently occupied by
+        # lineages the sweep skips, and any task lineage created after them
+        # would never be scanned, never re-queued, never rolled back, never
+        # abandoned — silently, on every boot. Paging with the
+        # ``(updated_at, correlation_id)`` cursor walks past them all:
+        # ``limit`` sizes a page, it does not cap the scan.
+        before = to_iso(started)
+        seen: set[uuid.UUID] = set()
+        page = await self._store.open_correlations(
+            limit=limit, newest_first=True, before=before
+        )
+        while page:
+            report.scanned += len(page)
+            log.info("recovery.sweep_started", open_correlations=len(page))
+            for head in page:
+                # Belt-and-braces double-visit guard: the ordering is now
+                # deterministic (the store tie-breaks on correlation_id), but
+                # a clock with zero resolution could otherwise re-serve a
+                # bumped head on the next page, and one lineage recovered
+                # twice is one lineage whose report lies.
+                if head.correlation_id in seen:
+                    continue
+                seen.add(head.correlation_id)
+                try:
+                    report.recoveries.append(await self.recover_correlation(head))
+                except Exception as exc:  # one bad lineage must not abort the sweep
+                    log.exception(
+                        "recovery.correlation_failed", correlation_id=str(head.correlation_id)
                     )
-                )
+                    report.recoveries.append(
+                        CorrelationRecovery(
+                            correlation_id=head.correlation_id,
+                            outcome=RecoveryOutcome.UNRECOVERABLE,
+                            phase=TaskPhase.FAILED,
+                            detail=f"{type(exc).__name__}: {exc}",
+                        )
+                    )
+            if len(page) < limit:
+                break
+            last = page[-1]
+            # ``before`` stays pinned to the sweep's own start, so a lineage
+            # the live system touches mid-sweep (its ``updated_at`` moves to
+            # the tip, beyond the bound) drops out of the remaining pages and
+            # becomes the next boot's work instead of being swept twice.
+            page = await self._store.open_correlations(
+                limit=limit,
+                newest_first=True,
+                before=before,
+                after=(to_iso(last.updated_at), str(last.correlation_id)),
+            )
 
         report.finished_at = utc_now()
         log.info("recovery.sweep_completed", **report.summary())
@@ -1175,6 +1218,29 @@ class RecoveryEngine:
         """
         cid = head.correlation_id
         projection = await project(self._store, cid)
+
+        if projection.state_version >= self._SNAPSHOT_MIN_VERSION:
+            # The replay-snapshot path finally has a writer: a lineage this
+            # long cost the sweep a full fold from genesis, and every later
+            # sweep would pay it again. Checkpoint the projection at the
+            # current tip so the next sweep's replay skips the history below
+            # it (``project(use_snapshot=True)`` treats a missing or
+            # incompatible snapshot as a cache miss, so the write is a pure
+            # optimisation — a failure here is a warning, never a sweep
+            # abort).
+            try:
+                await self._store.save_snapshot(
+                    cid,
+                    projection.state_version,
+                    projection.model_dump(mode="json"),
+                )
+            except Exception as exc:
+                log.warning(
+                    "recovery.snapshot_save_failed",
+                    correlation_id=str(cid),
+                    state_version=projection.state_version,
+                    error=str(exc),
+                )
 
         if projection.is_terminal:
             # The head projection can lag if a crash landed between the ledger
@@ -1349,8 +1415,27 @@ class RecoveryEngine:
         await self._checkpoint_for_resume(projection)
         await self._requeue(projection)
         await self._record_sweep(projection, outcome, drifted)
+        detail: str | None = None
+        if (
+            outcome is RecoveryOutcome.RESUMED
+            and projection.workspace_path
+            and self._snapshotter is None
+        ):
+            # The workspace was not checked — ``_reconcile_workspace``
+            # returned empty by construction, because there is no snapshotter
+            # to compare against — so this resume is not a verified one.
+            # Carrying the fact in the record (rather than minting a new
+            # outcome, which would break every consumer of ``RESUMED``) keeps
+            # the sweep's report from asserting a check that did not run.
+            detail = "workspace not checked: no snapshotter configured"
         return CorrelationRecovery(
-            cid, outcome, projection.phase, drifted, restored, interrupted=interrupted
+            cid,
+            outcome,
+            projection.phase,
+            drifted,
+            restored,
+            detail=detail,
+            interrupted=interrupted,
         )
 
     async def _record_sweep(
@@ -1578,10 +1663,6 @@ class RecoveryEngine:
                 correlation_id=projection.correlation_id,
                 error=str(exc),
             )
-
-
-def _utc(dt: datetime) -> datetime:
-    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
 async def _is_system_tier_lineage(store: LedgerStore, cid: uuid.UUID) -> bool:

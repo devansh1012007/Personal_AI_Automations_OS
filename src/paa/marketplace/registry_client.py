@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import abc
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -127,7 +128,35 @@ _MESSAGES: dict[str, str] = {
     "not_json": "the marketplace registry returned a body that is not JSON",
     "unexpected_shape": "the marketplace registry returned a body of an unexpected shape",
     "malformed_package": "the marketplace registry returned a malformed package",
+    "bad_identity": "the fetch request names an identity no registry here serves",
 }
+
+
+#: The closed identity shapes a fetch may address — the same closed shapes
+#: the manifest's constructor enforces (package.py's
+#: ``_PACKAGE_NAME_SHAPE`` / ``_VERSION_SHAPE``): start with a letter or
+#: digit, then only letters, digits, ``.``, ``_``, ``-`` (plus ``+``/``~``
+#: in a version), at most 64 characters. Both become filename material (a
+#: local glob, a path join) and URL material, so an identity shaped like a
+#: path (``../evil``, ``a/b``), a glob that widens (``*``, ``?``, ``[``) or
+#: a query that alters the request (``a?b=1``) must be refused before it
+#: touches any of them. No separator or metacharacter can appear inside the
+#: shape, so nothing that passes can traverse or widen.
+_IDENTITY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,63}$")
+
+
+def _bad_identity(package_name: str, version: str | None) -> bool:
+    """Whether a fetch request names an identity this client will not fetch.
+
+    Checked in both backends' ``fetch`` before the identity reaches a glob,
+    a path join or a URL — the shape is the manifest's own closed rule, so
+    everything a legitimate publish could have written passes and nothing
+    that could traverse, widen a glob or alter a request does.
+    """
+    if not _IDENTITY_RE.match(package_name):
+        return True
+    return version is not None and not _VERSION_RE.match(version)
 
 
 #: A sentinel for "this did not parse". A JSON document can legitimately be
@@ -151,7 +180,11 @@ def _parse_json(body: bytes) -> Any:
         return _NOT_JSON
     try:
         return json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
+        # ``json.JSONDecodeError`` is a ``ValueError``; a JSON integer past
+        # CPython's digit cap and a document past the recursion budget raise
+        # the plain parent types. The server does not choose the exception
+        # type: a parse failure is "not JSON", whatever its face.
         return _NOT_JSON
 
 
@@ -160,15 +193,19 @@ def _has_identity(entry: dict[Any, Any]) -> bool:
     return all(isinstance(entry.get(key), str) for key in _REQUIRED_ENTRY_KEYS)
 
 
-def _str_field(entry: dict[str, Any], key: str) -> str:
-    """An index entry's optional string field, or ``""`` when absent.
+def _str_field(entry: dict[str, Any], key: str, *, default: str = "") -> str:
+    """An index entry's optional string field, or ``default`` when absent
+    or not a string.
 
     The index is untrusted on both backends: a field that is present but
     not a string is dropped rather than stringified — ``str({})`` would
-    turn a hostile mapping into text a caller might echo.
+    turn a hostile mapping into text a caller might echo. ``default`` lets
+    a caller keep its documented fallback for the *absent* case (the local
+    search's "skill"/"unknown" kinds) while a present-but-non-string value
+    still drops instead of flowing into a ``RegistryEntry`` typed ``str``.
     """
     value = entry.get(key)
-    return value if isinstance(value, str) else ""
+    return value if isinstance(value, str) else default
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,17 +451,25 @@ class LocalDirectoryRegistry(MarketplaceRegistry):
             # ``_load_index`` has already established that ``entry`` carries
             # ``package_name`` and ``version`` as strings, so the subscripts
             # below cannot fail. The remaining fields are optional and are
-            # read defensively.
+            # read defensively — through the same shape rules the HTTP
+            # backend's ``_entry`` enforces with an error, because a hostile
+            # or half-written index must not flow a mapping into a field
+            # typed ``str`` (or a string into the price mapping). This
+            # backend has no error channel, so a wrong-shaped value drops to
+            # its documented default instead of refusing the lookup.
             haystack = f"{entry.get('package_name','')} {entry.get('description','')}".lower()
             if not q or q in haystack:
+                price = entry.get("price")
+                if not isinstance(price, dict):
+                    price = None
                 hits.append(
                     RegistryEntry(
                         package_name=entry["package_name"],
                         version=entry["version"],
-                        kind=entry.get("kind", "skill"),
-                        publisher=entry.get("publisher", "unknown"),
-                        description=entry.get("description", ""),
-                        price=entry.get("price"),
+                        kind=_str_field(entry, "kind", default="skill"),
+                        publisher=_str_field(entry, "publisher", default="unknown"),
+                        description=_str_field(entry, "description"),
+                        price=price,
                         publisher_key=_str_field(entry, "publisher_key"),
                         signature=_str_field(entry, "signature"),
                         requires_paa=_str_field(entry, "requires_paa"),
@@ -448,7 +493,16 @@ class LocalDirectoryRegistry(MarketplaceRegistry):
         every archive about to be served is checked against the request — a
         manifest that disagrees with what was asked for is an error, never a
         silent substitute.
+
+        The request's identity is validated before it reaches a glob, a path
+        join or any filename arithmetic: the shape is the manifest's own
+        closed rule (``_IDENTITY_RE`` / ``_VERSION_RE``), so a name like
+        ``../evil`` or ``de mo`` — which a hostile index entry or a hand
+        typed URL could carry — is refused as the registry's one error (a
+        ``FileNotFoundError``) instead of widening what the glob touches.
         """
+        if _bad_identity(package_name, version):
+            raise self._missing(package_name, version)
         if version is not None:
             return self._fetch_pinned(package_name, version)
         return self._fetch_latest(package_name)
@@ -845,6 +899,22 @@ class HttpRegistry(MarketplaceRegistry):
         return entries[: max(limit, 0)]
 
     async def fetch(self, package_name: str, version: str | None = None) -> SkillPackage:
+        """Fetch by pinned identity, and verify what comes back.
+
+        The identity is validated *before* it reaches the URL: the shape is
+        the manifest's own closed rule (``_IDENTITY_RE`` /
+        ``_VERSION_RE``), so a name like ``a?b=1`` — which would alter the
+        request path — or a version outside the published shapes is refused
+        here, with no request made at all. The refusal carries no remote
+        text: the identity is the *client's* word, but a message is a
+        format, and the closed-vocabulary reason is what the caller gets.
+        """
+        if _bad_identity(package_name, version):
+            self._reject(
+                operation="fetch",
+                reason="bad_identity",
+                excerpt=_Excerpt("", False),
+            )
         path = f"{self._base}/packages/{package_name}"
         if version:
             path += f"/{version}"

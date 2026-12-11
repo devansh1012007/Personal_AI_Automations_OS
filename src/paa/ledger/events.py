@@ -137,6 +137,14 @@ def compute_idempotency_key(
     """
     if attempt < 0:
         raise ValueError(f"attempt must be non-negative, got {attempt}")
+    if discriminator == "":
+        # None and "" would otherwise map to the same key material
+        # (``discriminator or ''``), so two distinct logical events — the
+        # discriminator-less event and the explicitly-empty one — would dedupe
+        # into one and the second would be silently swallowed as a redelivery.
+        # Rejecting "" closes that collision without changing the key material
+        # of any row already stored.
+        raise ValueError(f"discriminator must be None or a non-empty string, got {discriminator!r}")
     material = f"{correlation_id}|{event_type.value}|{attempt}|{discriminator or ''}"
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 

@@ -277,8 +277,10 @@ class PackageManifest:
 
         A manifest is untrusted input: it comes out of a package a remote
         registry served, so every failure here is the project's own error
-        and never a ``json.JSONDecodeError`` or a ``TypeError`` about a
-        missing argument.
+        and never a ``json.JSONDecodeError``, a ``ValueError`` from an
+        untrusted document (CPython refuses an integer literal past its
+        digit cap and a document past its recursion budget with exactly
+        those), or a ``TypeError`` about a missing argument.
 
         The JSON error is not chained, and that is deliberate. A
         ``json.JSONDecodeError`` carries the whole document in its ``doc``
@@ -289,7 +291,10 @@ class PackageManifest:
         """
         try:
             data = json.loads(text)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # ``json.JSONDecodeError`` is a ``ValueError``; the huge-integer
+            # and deep-nesting failure modes raise the plain parent types,
+            # and the server does not get to choose the exception type.
             data = _NOT_JSON
         if data is _NOT_JSON:
             raise PackageError("package manifest is not valid JSON")
