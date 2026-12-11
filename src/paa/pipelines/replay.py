@@ -13,7 +13,11 @@ time::
 
     seq not in the record            -> EXECUTE      (a new call)
     fingerprint differs              -> DIVERGED     (PIPELINE_RUN_DIVERGED, stop)
-    outcome COMPLETED                -> SERVE        (the recorded result, no execution)
+    outcome COMPLETED                -> SERVE        (the recorded result, no execution;
+                                                       a present result_sha256 the folded
+                                                       value cannot reproduce is a corrupt
+                                                       or hand-edited row -> OUTCOME_UNKNOWN,
+                                                       never a forged null)
     outcome FAILED, reason interrupted
       and the method is pure         -> EXECUTE      (a model call has no effect
                                                        outside the journal; re-invoking
@@ -50,11 +54,13 @@ served.
 from __future__ import annotations
 
 import enum
+import hashlib
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from paa.ledger.events import canonical_json
 from paa.pipelines.base import PipelineError
 from paa.pipelines.journal import (
     CallOutcome,
@@ -88,6 +94,16 @@ INTERRUPTED_REASON = "interrupted"
 #: commit, a sub-run), so its unknown outcome is the pipeline's to
 #: decide, never the host's to repeat.
 PURE_METHODS = frozenset({"think"})
+
+
+def _recorded_result_digest(result: Any) -> str:
+    """The attestation ``CallJournal.call_completed`` wrote for ``result``.
+
+    SHA-256 over the canonical JSON — the exact digest the journal's own
+    COMPLETED row carries, so a value the fold returns must reproduce it
+    or the row is not the record the run wrote.
+    """
+    return hashlib.sha256(canonical_json(result).encode("utf-8")).hexdigest()
 
 
 class ReplayAction(enum.Enum):
@@ -176,6 +192,21 @@ class ReplayView:
                     action=ReplayAction.OUTCOME_UNKNOWN,
                     seq=seq,
                     reason="recorded result unavailable",
+                )
+            if (
+                record.result_sha256 is not None
+                and record.result_sha256 != _recorded_result_digest(record.result)
+            ):
+                # A present attestation the folded value cannot reproduce:
+                # the row was corrupted or hand-edited after the fact (an
+                # undecodable result_json folds to None while the sha
+                # survives). Serving it would forge a null; the pipeline
+                # decides instead. A genuinely attested null still serves —
+                # the digest of canonical "null" matches.
+                return ReplayDecision(
+                    action=ReplayAction.OUTCOME_UNKNOWN,
+                    seq=seq,
+                    reason="recorded result does not match its attestation",
                 )
             return ReplayDecision(
                 action=ReplayAction.SERVE, seq=seq, result=record.result

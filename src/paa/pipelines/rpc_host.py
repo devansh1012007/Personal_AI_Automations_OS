@@ -284,7 +284,17 @@ class RpcCapabilityFacade(Protocol):
         budget: int | None = None,
     ) -> dict[str, Any]: ...
 
-    async def use_skill(self, name: str, args: Mapping[str, Any]) -> str: ...
+    async def use_skill(self, name: str, args: Mapping[str, Any]) -> str:
+        """Execute one skill — the ADR-0051 classification exception.
+
+        The transport journals no ``PIPELINE_CALL_*`` row for this call
+        and consults no replay table for it: the implementation's
+        ``TOOL_CALL_*`` vocabulary and its fold own both the record and
+        the recovery classification (replay.py's purity statement agrees).
+        The body stays ``...`` — the protocol's return contract is what
+        the strict-mypy gate pins.
+        """
+        ...
 
     async def recall(self, query: str, *, k: int = 10) -> list[dict[str, Any]]: ...
 
@@ -952,8 +962,13 @@ class RpcPipelineHost:
                     continue
                 try:
                     await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
-                except (TimeoutError, asyncio.CancelledError):
+                except TimeoutError:
                     task.cancel()
+                except asyncio.CancelledError:
+                    # Reaping the child task is not permission to absorb
+                    # the close's own cancellation: it propagates.
+                    task.cancel()
+                    raise
             return result
 
     # -- serving the child's calls -----------------------------------------
@@ -1037,7 +1052,13 @@ class RpcPipelineHost:
                 for key, value in params.items()
                 if key not in _TRANSPORT_PARAMS
             }
-            if self._replay is not None:
+            if self._replay is not None and spec.journalled:
+                # The replay table answers PIPELINE_CALL_* rows, which this
+                # transport writes only for journalled methods (ADR-0051's
+                # classification: use_skill journals TOOL_CALL_* through
+                # the facade implementation instead). A use_skill check
+                # against this table could only ever answer EXECUTE —
+                # silently re-running a mutating call it owes nothing to.
                 decision = self._replay.check(seq, spec.method, journal_params)
                 if decision.action is ReplayAction.SERVE:
                     await self._send(result_response(request_id, decision.result))
@@ -1087,7 +1108,17 @@ class RpcPipelineHost:
                 # EXECUTE: a new call, or a pure call whose interrupted
                 # outcome is safe to resolve by re-execution. Fall through.
             if spec.journalled:
-                await self._journal.call_proposed(seq, spec.method, journal_params)
+                try:
+                    await self._journal.call_proposed(seq, spec.method, journal_params)
+                except BaseException:
+                    # The PROPOSED append failed before it landed: the seq
+                    # burn is rolled back (safe under the call lock — the
+                    # monotonicity check above proved _last_seq was seq - 1
+                    # on entry) so the child's retry of the same seq
+                    # re-passes instead of dying on a burned, unjournalled
+                    # gap. Replay-answered paths never reach this append.
+                    self._last_seq = seq - 1
+                    raise
             try:
                 if spec.capability is not None:
                     self._require_token(spec.capability, params.get("token"))

@@ -466,11 +466,14 @@ async def run_mcp_host_session(
         )
         result = await McpHostPipeline().run(task, facade)
     except asyncio.CancelledError:
-        await journal.run_failed("cancelled")
+        # Shielded: a cancel must not eat the run's own FAILED row — the
+        # same reason serve_session shields its per-call FAILED row.
+        await asyncio.shield(journal.run_failed("cancelled"))
         raise
     except Exception as exc:
-        reason = exc.message if isinstance(exc, PaaError) else type(exc).__name__
-        await journal.run_failed(reason)
+        # The fault's type only, never its message — frame text is the
+        # client's words (the per-call row's redaction rule, host.py above).
+        await asyncio.shield(journal.run_failed(type(exc).__name__))
         raise
     await journal.run_completed(result.status.value, metrics=dict(result.metrics))
     return run_id, result

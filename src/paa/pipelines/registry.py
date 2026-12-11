@@ -474,6 +474,16 @@ class PipelineRegistry:
                     f"directory {entry.name!r}"
                 )
                 continue
+            if declaration.name in BUILTIN_DECLARATIONS:
+                # A builtin's name can never be re-selected by get() (the
+                # builtins answer first), so a local row wearing one is
+                # refused by name, not silently shadowed — the same rule
+                # as the mismatch refusals above.
+                self._local_errors[entry.name] = (
+                    "collides with a built-in pipeline; local pipelines keep "
+                    "their own names"
+                )
+                continue
             self._local[declaration.name] = RegisteredPipeline(
                 declaration=declaration,
                 source=str(manifest),
@@ -540,6 +550,16 @@ class PipelineRegistry:
                     self._local_errors[key] = (
                         f"manifest version {declaration.version!r} does not match "
                         f"its directory {version_dir.name!r}"
+                    )
+                    continue
+                if declaration.name in BUILTIN_DECLARATIONS:
+                    # A builtin's name can never be re-selected by get() (the
+                    # builtins answer first), so an installed row wearing one
+                    # is refused by name, not silently shadowed — the same
+                    # rule as the mismatch refusals above.
+                    self._local_errors[key] = (
+                        "collides with a built-in pipeline; installed pipelines "
+                        "keep their own names"
                     )
                     continue
                 displaced = self._installed.get(declaration.name)

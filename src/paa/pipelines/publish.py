@@ -50,6 +50,7 @@ it possible, not a workflow that makes it convenient.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from dataclasses import dataclass
@@ -167,24 +168,27 @@ def _key_path(home: Path, key: Path | str | None) -> Path:
 def _write_keypair(path: Path, pair: KeyPair) -> None:
     """Write a keypair, readable by its owner alone.
 
-    The file carries the private half, so it gets mode ``0600`` and its
-    parent is created with the default umask — the key lives under
-    ``PAA_HOME`` and nowhere else, and the mode is the filesystem's half
-    of that promise.
+    The file carries the private half, so it is created with mode ``0600``
+    from the first byte — ``os.open`` with the mode, the umask able only
+    to tighten it further — and its parent is created with the default
+    umask. A write-then-chmod would leave a world-readable window under a
+    permissive umask; creating the fd restrictive closes it. The key lives
+    under ``PAA_HOME`` and nowhere else, and the mode is the filesystem's
+    half of that promise.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "v": 1,
-                "private_b64": pair.private_b64,
-                "public_b64": pair.public_b64,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    os.chmod(path, 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                {
+                    "v": 1,
+                    "private_b64": pair.private_b64,
+                    "public_b64": pair.public_b64,
+                },
+                indent=2,
+            )
+        )
 
 
 def load_or_generate_publisher_key(
@@ -386,16 +390,21 @@ async def publish_pipeline_package(
         manifest.signature = sign(manifest.signing_bytes(), pair.private_b64)
         public_key = pair.public_b64
 
+    package_path = hub_path / f"{declaration.name}-{declaration.version}.paapkg"
     try:
         await LocalDirectoryRegistry(hub_path).publish(SkillPackage(manifest, files))
     except OSError as exc:
+        # The registry may have written the archive before it failed; the
+        # refusal promises "no package file, no index entry", so the
+        # orphaned archive is removed best-effort — a failing cleanup must
+        # never mask the refusal.
+        with contextlib.suppress(OSError):
+            package_path.unlink(missing_ok=True)
         return _refused(
             declaration.name,
             declaration.version,
             f"the hub directory could not be written ({type(exc).__name__})",
         )
-
-    package_path = hub_path / f"{declaration.name}-{declaration.version}.paapkg"
     log.info(
         "pipeline.publish.published",
         package=declaration.name,
