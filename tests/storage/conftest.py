@@ -349,10 +349,18 @@ def s3_bucket(request: pytest.FixtureRequest) -> Iterator[S3Target]:
         access_key=server.access_key,
         secret_key=server.secret_key,
     )
+    target = S3Target(server=server, bucket=bucket, store=store, raw=raw)
     try:
-        yield S3Target(server=server, bucket=bucket, store=store, raw=raw)
+        yield target
     finally:
         try:
+            # The auto-created buckets a test may have registered are
+            # dropped first, idempotently: a test that requested the
+            # session bucket directly never goes through the
+            # function-scoped ``s3_target`` whose teardown clears the
+            # list, so this is the only pass that sees them.
+            for name in target.extra_buckets:
+                drop_bucket_if_present(raw, name)
             _drop_bucket(raw, bucket)
         finally:
             store.close()

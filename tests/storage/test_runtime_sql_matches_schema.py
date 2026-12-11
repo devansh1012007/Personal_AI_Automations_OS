@@ -60,6 +60,14 @@ _RELATIONAL: Final = _SRC / "storage" / "relational"
 #: A bare SQL identifier.
 _IDENT: Final = r"[A-Za-z_][A-Za-z0-9_]*"
 
+#: The ``INSERT`` head, with the conflict clause SQLite allows between the
+#: keywords. The version log is written ``INSERT OR IGNORE INTO``
+#: (migrations.py:266) — the one write the runner makes on both engines —
+#: and a pattern that stopped at ``INSERT\s+INTO`` would drop that
+#: statement out of the scan entirely, so its column list would never be
+#: checked against the log the schema declares.
+_INSERT_HEAD: Final = r"INSERT(?:\s+OR\s+(?:IGNORE|REPLACE))?\s+INTO"
+
 #: The marker an interpolation that cannot be resolved is replaced with.
 #:
 #: It has no identifier characters in it, so a name next to it is a name
@@ -277,7 +285,7 @@ def _looks_like_sql(text: str) -> bool:
     schema.
     """
     return bool(
-        re.search(r"\bINSERT\s+INTO\s+", text)
+        re.search(r"\b" + _INSERT_HEAD + r"\s+", text)
         or re.search(r"\bUPDATE\s+" + _IDENT + r"\s+SET\b", text)
         or re.search(r"\bDELETE\s+FROM\s+", text)
         or (re.search(r"\bSELECT\b", text) and re.search(r"\bFROM\b", text))
@@ -427,16 +435,60 @@ def _name_at(code: str, offset: int) -> tuple[str, int] | None:
     return match.group(0), offset + len(match.group(0))
 
 
+def _unreadable_name(code: str, offset: int) -> tuple[str, int] | None:
+    """The token at ``offset`` when it is not a plain identifier, and its end.
+
+    PostgreSQL statements carry the schema placeholder (``$schema$``)
+    where the schema goes, and an unresolved interpolation arrives as the
+    marker (``@@@``) — neither is something ``_name_at`` can read. A
+    reader that returned nothing here would make the whole statement
+    invisible, so the token itself is what comes back: the placeholder is
+    recorded as a name the reader cannot read past, and the skip it
+    causes is *reported* rather than silent.
+    """
+    while offset < len(code) and code[offset].isspace():
+        offset += 1
+    match = re.match(r"[^\s(),;]+", code[offset:])
+    if match is None:
+        return None
+    token = match.group(0)
+    # The placeholder rides in front of a dotted name
+    # ("$schema$.schema_migrations"); the placeholder alone is what the
+    # reader cannot read past, and it is what gets reported.
+    head = token.split(".", 1)[0]
+    if not head:
+        return None
+    return head, offset + len(head)
+
+
 def _sources(code: str, depths: list[int], start: int, end: int) -> list[str]:
     """The tables a clause reads, by name.
 
     Only the names: the clause's own first table is named by the
-    ``FROM`` that introduces it, and the rest are the joins and the
-    subqueries inside it.
+    ``FROM`` that introduces it, and the rest are the joins, the
+    subqueries inside it, and the comma-separated sources a ``FROM a,
+    b`` spelling introduces. The comma scan splits only on commas at the
+    clause's own depth — a comma inside a nested expression belongs to
+    that expression, and a comma inside a literal is a space by the time
+    the text gets here — and each segment's head token is a source, read
+    as an identifier when it is one and recorded as the unreadable token
+    when it is not, so a segment is never silently dropped.
     """
     found: list[str] = []
     for match in re.finditer(r"\b(?:FROM|JOIN)\s+(" + _IDENT + r")", code[start:end]):
         found.append(match.group(1))
+    for item_start, _item_stop in _split_items(code, depths, start, end):
+        if item_start == start:
+            # The first item is the clause's own table, named by the
+            # ``FROM`` — the caller has already appended it.
+            continue
+        head = _name_at(code, item_start)
+        if head is not None:
+            found.append(head[0])
+            continue
+        token = _unreadable_name(code, item_start)
+        if token is not None:
+            found.append(token[0])
     return found
 
 
@@ -447,11 +499,18 @@ class TableUse:
     ``after`` is the offset just past the name, so the caller can ask
     what comes next — and whether what comes next is the marker that
     stands in for a name the runtime built.
+
+    ``readable`` says whether the name could be read as an identifier at
+    all. A statement that carries the schema placeholder (``$schema$``)
+    where the schema goes names a table the reader cannot read past, and
+    recording the placeholder — unreadable — is what keeps that skip
+    *visible* instead of dropping the statement out of the scan.
     """
 
     name: str
     after: int
     kind: str
+    readable: bool = True
 
 
 def _tables_in(statement: Statement) -> list[TableUse]:
@@ -459,10 +518,22 @@ def _tables_in(statement: Statement) -> list[TableUse]:
     code = _code(statement.text)
     ctes = _cte_names(code)
     found: dict[str, TableUse] = {}
-    for match in re.finditer(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|FROM|JOIN)\s+", code):
+    for match in re.finditer(
+        r"\b(" + _INSERT_HEAD + r"|UPDATE|DELETE\s+FROM|FROM|JOIN)\s+", code
+    ):
         keyword = match.group(1)
         head = _name_at(code, match.end())
         if head is None:
+            # The name is not an identifier — the schema placeholder or
+            # the marker. Record the token itself, unreadable, so the
+            # skip is reported rather than silent.
+            token = _unreadable_name(code, match.end())
+            if token is None:
+                continue
+            name, name_at = token
+            found[name] = TableUse(
+                name=name, after=name_at, kind=keyword, readable=False
+            )
             continue
         name, name_at = head
         if keyword == "UPDATE" and not re.match(r"\s+SET\b", code[name_at:]):
@@ -499,7 +570,7 @@ def _columns_in(statement: Statement, table: str) -> list[tuple[str, str]]:
     depths = _depths(code)
     found: list[tuple[str, str]] = []
 
-    for match in re.finditer(r"\bINSERT\s+INTO\s+" + re.escape(table) + r"\b", code):
+    for match in re.finditer(r"\b" + _INSERT_HEAD + r"\s+" + re.escape(table) + r"\b", code):
         after = match.end()
         while after < len(code) and code[after].isspace():
             after += 1
@@ -526,7 +597,7 @@ def _columns_in(statement: Statement, table: str) -> list[tuple[str, str]]:
 
 def _inserts_into(code: str) -> str | None:
     """The table an ``INSERT`` writes to, when the statement has one."""
-    match = re.search(r"\bINSERT\s+INTO\s+(" + _IDENT + r")", code)
+    match = re.search(r"\b" + _INSERT_HEAD + r"\s+(" + _IDENT + r")", code)
     return match.group(1) if match is not None else None
 
 
@@ -646,6 +717,10 @@ def _unknown_tables(
     unknown: list[str] = []
     for statement in statements:
         for use in _tables_in(statement):
+            if not use.readable:
+                # The placeholder is a decision, not a finding — and it
+                # is reported, with a reason, by ``_skipped_tables``.
+                continue
             if use.name in schema or use.name in virtual:
                 continue
             if use.name in _NOT_RUNTIME_TABLES:
@@ -665,11 +740,12 @@ def _skipped_tables(
 ) -> list[tuple[str, str]]:
     """The tables the scan skipped, and why it skipped them.
 
-    Every skip carries a reason, and the reason is one of three kinds:
+    Every skip carries a reason, and the reason is one of four kinds:
     the name is a catalog the runtime *reads* rather than a table it
     owns; the name is a virtual table the schema declares in a form the
-    reader does not report; or the name is one the runtime built at
-    runtime and the reader cannot see.
+    reader does not report; the name is one the runtime built at
+    runtime and the reader cannot see; or the name is a placeholder
+    (``$schema$``, the marker) the reader cannot read as a name at all.
     """
     skipped: list[tuple[str, str]] = []
     for statement in statements:
@@ -682,6 +758,8 @@ def _skipped_tables(
                 skipped.append((use.name, _NOT_RUNTIME_TABLES[use.name]))
             elif _is_unresolvable(statement, use):
                 skipped.append((use.name, "the runtime built the rest of the name at runtime"))
+            elif not use.readable:
+                skipped.append((use.name, "a placeholder the reader cannot read as a name"))
     return skipped
 
 
@@ -868,3 +946,110 @@ def test_the_scan_skips_what_it_cannot_resolve() -> None:
     assert unresolved, "no statement was left unresolved, so the skip path is untested"
     for statement in unresolved:
         assert _MARKER in statement.text
+
+
+def test_an_insert_with_a_conflict_clause_is_checked_too() -> None:
+    """``INSERT OR IGNORE INTO`` is a statement the reader reads.
+
+    The version log is written with SQLite's conflict clause
+    (migrations.py:266 — ``INSERT OR IGNORE INTO schema_migrations``), and a
+    pattern that stopped at ``INSERT\\s+INTO`` would silently drop the one
+    write the runner makes on both engines out of the scan. The statement
+    is read here the way the scan reads it, and its column list is real:
+    the schema's version log declares exactly those three columns, so the
+    newly-visible statement checks clean rather than being skipped.
+    """
+    statement = Statement(
+        path=_SRC / "probe.py",
+        line=1,
+        text=(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) "
+            "VALUES (?, ?, ?)"
+        ),
+        resolved=True,
+    )
+    assert _looks_like_sql(statement.text)
+    assert _inserts_into(_code(statement.text)) == "schema_migrations"
+    uses = _tables_in(statement)
+    assert [use.name for use in uses] == ["schema_migrations"]
+    assert not _unknown_tables([statement], _schema(), _virtual_tables())
+    assert not _unknown_columns([statement], _schema())
+
+    # The clause is accepted on every spelling the runtime could use, and
+    # the plain head still matches.
+    assert _looks_like_sql("INSERT OR REPLACE INTO schema_migrations(version) VALUES (?)")
+    assert _looks_like_sql("INSERT INTO schema_migrations(version) VALUES (?)")
+
+
+def test_an_unreadable_name_is_a_reported_skip() -> None:
+    """A name the reader cannot read is a *reported* skip, not an invisible one.
+
+    The PostgreSQL version-log write carries the schema placeholder
+    (``$schema$.schema_migrations``), and a reader that stopped at the
+    ``$`` would drop the whole statement out of the scan. The placeholder
+    is recorded instead — unreadable — so ``_unknown_tables`` ignores it
+    and ``_skipped_tables`` reports it with a reason, which is what keeps
+    the skip visible to ``test_every_skip_has_a_reason``.
+    """
+    statement = Statement(
+        path=_SRC / "probe.py",
+        line=1,
+        text="INSERT INTO $schema$.schema_migrations(version) VALUES (?)",
+        resolved=True,
+    )
+    uses = _tables_in(statement)
+    assert [use.name for use in uses] == ["$schema$"]
+    assert not uses[0].readable
+    assert not _unknown_tables([statement], _schema(), _virtual_tables())
+    assert _skipped_tables([statement], _schema(), _virtual_tables()) == [
+        ("$schema$", "a placeholder the reader cannot read as a name")
+    ]
+
+
+def test_a_comma_join_is_not_checked_against_its_first_table() -> None:
+    """A ``FROM a, b`` clause names two sources, and two sources are skipped.
+
+    The alias rung reads ``FROM hot_serving_entity_index e, <expansion> a``
+    (facts.py:671 — the expansion is dialect SQL the reader cannot
+    resolve), and the reader used to see only the first name: the select
+    list was then checked against ``hot_serving_entity_index`` alone, as
+    if the second source could not hold a column the statement names. The
+    comma scan now collects the second source at the clause's own depth —
+    the marker here, an unreadable token — so the query names two sources
+    and its select list is skipped, not checked against the wrong table.
+    A nested comma does not split anything: one inside a function call
+    belongs to that call, and one inside a literal is a space by the time
+    the text gets here.
+    """
+    comma_join = (
+        "SELECT e.id, e.canonical_name FROM hot_serving_entity_index e, "
+        f"{_MARKER} a WHERE a.value = ? ORDER BY e.id ASC"
+    )
+    code = _code(comma_join)
+    depths = _depths(code)
+    named = ["hot_serving_entity_index"]
+    from_match = re.compile(r"\bFROM\b").search(code)
+    assert from_match is not None
+    clause_end = _clause_end(code, depths, from_match.end())
+    named.extend(_sources(code, depths, from_match.end(), clause_end))
+    assert named == ["hot_serving_entity_index", _MARKER], named
+    assert _select_columns(code, depths, "hot_serving_entity_index") == []
+
+    # The negative: nested commas stay invisible. The subquery's own
+    # select-list commas sit at a deeper depth than the clause, the
+    # literal's comma is a space by the time the text gets here, and the
+    # subquery's parenthesised head yields no name — so the clause still
+    # resolves to exactly one readable source, and its select list is
+    # still checked against that one table.
+    single = (
+        "SELECT id FROM cold_lake_signals, (SELECT 'a,b' AS lit, 1, 2) pair LIMIT 1"
+    )
+    code = _code(single)
+    depths = _depths(code)
+    from_match = re.compile(r"\bFROM\b").search(code)
+    assert from_match is not None
+    clause_end = _clause_end(code, depths, from_match.end())
+    assert _sources(code, depths, from_match.end(), clause_end) == []
+    assert _select_columns(code, depths, "cold_lake_signals") == [
+        ("id", "the select list")
+    ]

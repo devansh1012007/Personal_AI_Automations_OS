@@ -525,6 +525,12 @@ async def _candidates(
     seam, so this runs the *engine's own* candidate query — the same one the
     repository runs — rather than a paraphrase of it.
     """
+    # The repository collapses the term before it resolves
+    # (facts.py:535 — ``term = " ".join(name_or_alias.split())``), so the
+    # oracle issues the same collapsed text: the grams and the statement
+    # here are the ones the repository actually issues for a term like
+    # "Double  Space", not the raw-spacing ones.
+    term = " ".join(term.split())
     grams = tuple(sorted(_trigrams(term)))
     sql, params = db.dialect.entity_candidates_sql(
         mode=mode, term=term, grams=grams, limit=_CANDIDATE_LIMIT

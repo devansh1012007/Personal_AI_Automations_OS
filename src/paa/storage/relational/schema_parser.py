@@ -336,7 +336,10 @@ def _statement_spans(sql: str, source: str) -> list[tuple[int, int]]:
     trigger is ended by the ``;`` that follows its ``END``. A trigger
     body is opened by ``BEGIN`` and closed by ``END``, and a ``CASE …
     END`` inside it opens and closes a pair of its own, so the reader
-    counts them.
+    counts them. A stream that ends while a body is still open is an
+    error, not a statement: every later statement in the file would
+    otherwise be read as part of the unterminated trigger and silently
+    swallowed.
 
     The offsets are into ``sql``, and the statement text is
     ``sql[start:end]`` — the terminating semicolon included, because that
@@ -387,6 +390,17 @@ def _statement_spans(sql: str, source: str) -> list[tuple[int, int]]:
         if create_seen and upper == "TRIGGER":
             awaiting_trigger = True
         create_seen = False
+    if awaiting_trigger or in_body:
+        # The token stream ended inside a CREATE TRIGGER's header or body.
+        # A BEGIN or CASE that never reaches its END is refused here rather
+        # than swallowed: without the guard, the rest of the file would be
+        # read as the trigger's body and every later statement would
+        # silently disappear from the parse.
+        line = sql.count("\n", 0, start) + 1
+        raise SchemaParseError(
+            f"{source}: line {line}: a CREATE TRIGGER's body that never "
+            "closes (a BEGIN or CASE without its END)"
+        )
     tail = sql[start:]
     if tail.strip():
         spans.append((start, len(sql)))

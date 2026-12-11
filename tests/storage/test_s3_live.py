@@ -768,19 +768,26 @@ def test_wrong_credentials_are_access_denied(s3_target: S3Target) -> None:
         access_key="not-the-access-key",
         secret_key="not-the-secret-key",
     )
+    # This store built its own boto3 client (no ``client=`` was handed
+    # in), so it is the one that has to close it — the file's
+    # whoever-builds-it-closes-it rule.
+    try:
+        with pytest.raises(AccessDenied) as excinfo:
+            wrong.exists("a" * 64)
 
-    with pytest.raises(AccessDenied) as excinfo:
-        wrong.exists("a" * 64)
+        assert not isinstance(excinfo.value, Unreachable)
+        assert excinfo.value.substrate == "s3"
+        assert (
+            "s3_code" in excinfo.value.details or "http_status" in excinfo.value.details
+        ), (
+            "the refusal has to carry the driver's own answer, so that the "
+            "operator can tell a wrong key from a wrong policy"
+        )
 
-    assert not isinstance(excinfo.value, Unreachable)
-    assert excinfo.value.substrate == "s3"
-    assert "s3_code" in excinfo.value.details or "http_status" in excinfo.value.details, (
-        "the refusal has to carry the driver's own answer, so that the "
-        "operator can tell a wrong key from a wrong policy"
-    )
-
-    with pytest.raises(AccessDenied):
-        wrong.put(b"payload")
+        with pytest.raises(AccessDenied):
+            wrong.put(b"payload")
+    finally:
+        wrong.close()
 
 
 def test_an_unreachable_endpoint_is_unreachable(s3_target: S3Target) -> None:
@@ -798,12 +805,17 @@ def test_an_unreachable_endpoint_is_unreachable(s3_target: S3Target) -> None:
         access_key=s3_target.server.access_key,
         secret_key=s3_target.server.secret_key,
     )
+    # A store that built its own client closes it — whoever builds it
+    # closes it, even when the only thing the store ever saw was a
+    # connection failure.
+    try:
+        with pytest.raises(Unreachable) as excinfo:
+            unreachable.exists("a" * 64)
 
-    with pytest.raises(Unreachable) as excinfo:
-        unreachable.exists("a" * 64)
-
-    assert not isinstance(excinfo.value, AccessDenied)
-    assert not isinstance(excinfo.value, NotFound)
+        assert not isinstance(excinfo.value, AccessDenied)
+        assert not isinstance(excinfo.value, NotFound)
+    finally:
+        unreachable.close()
 
 
 def test_content_corrupted_out_of_band_is_corrupt(s3_target: S3Target) -> None:
@@ -900,44 +912,50 @@ def test_both_write_paths_agree_about_a_missing_bucket(s3_target: S3Target) -> N
     payload = b"a payload written into a bucket that was not there"
     absent_put = s3_target.absent_store()
     absent_stream = s3_target.absent_store()
-    writes = (
-        ("put", absent_put, lambda: absent_put.put(payload)),
-        (
-            "put_stream",
-            absent_stream,
-            lambda: absent_stream.put_stream(io.BytesIO(payload)),
-        ),
-    )
+    # Both stores built their own boto3 clients, so both are closed here
+    # — whoever builds it closes it, whichever way the writes answer.
+    try:
+        writes = (
+            ("put", absent_put, lambda: absent_put.put(payload)),
+            (
+                "put_stream",
+                absent_stream,
+                lambda: absent_stream.put_stream(io.BytesIO(payload)),
+            ),
+        )
 
-    outcomes: list[str] = []
-    for name, store, write in writes:
-        try:
-            ref = write()
-        except NotFound as exc:
-            assert exc.details.get("namespace") == "bucket", (
-                f"{name}: a server that refuses the write must name the namespace "
-                "it refused"
-            )
-            assert not isinstance(exc, AccessDenied), (
-                f"{name}: a missing bucket is an absence, not a refusal"
-            )
-            outcomes.append("refused")
-        except Exception as exc:
-            pytest.fail(
-                f"{name}: a missing bucket must be one of the vocabulary's names, "
-                f"not {type(exc).__name__}: {exc}"
-            )
-        else:
-            # A server that *created* the namespace must leave the store's
-            # answers true: the blob is there, and the store says it is.
-            assert store.exists(ref.sha256) is True
-            assert store.get(ref.sha256) == payload
-            outcomes.append("written")
+        outcomes: list[str] = []
+        for name, store, write in writes:
+            try:
+                ref = write()
+            except NotFound as exc:
+                assert exc.details.get("namespace") == "bucket", (
+                    f"{name}: a server that refuses the write must name the namespace "
+                    "it refused"
+                )
+                assert not isinstance(exc, AccessDenied), (
+                    f"{name}: a missing bucket is an absence, not a refusal"
+                )
+                outcomes.append("refused")
+            except Exception as exc:
+                pytest.fail(
+                    f"{name}: a missing bucket must be one of the vocabulary's names, "
+                    f"not {type(exc).__name__}: {exc}"
+                )
+            else:
+                # A server that *created* the namespace must leave the store's
+                # answers true: the blob is there, and the store says it is.
+                assert store.exists(ref.sha256) is True
+                assert store.get(ref.sha256) == payload
+                outcomes.append("written")
 
-    assert outcomes[0] == outcomes[1], (
-        "the two write paths must answer alike about a missing bucket: "
-        f"{outcomes[0]} against {outcomes[1]}"
-    )
+        assert outcomes[0] == outcomes[1], (
+            "the two write paths must answer alike about a missing bucket: "
+            f"{outcomes[0]} against {outcomes[1]}"
+        )
+    finally:
+        absent_put.close()
+        absent_stream.close()
 
 
 # ---------------------------------------------------------------------------

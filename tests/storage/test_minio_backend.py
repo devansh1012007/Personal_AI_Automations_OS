@@ -432,13 +432,16 @@ def test_put_stream_uncompressed_roundtrip(store: S3BlobStore) -> None:
 def test_a_missing_bucket_is_the_same_error_from_put_and_put_stream(
     client: StubS3Client,
 ) -> None:
-    """The divergence this task exists to close.
+    """Both entry points report the same failure the same way.
 
-    ``put`` writes through ``put_object`` and ``put_stream`` through
-    ``upload_fileobj``, and boto3's transfer manager wraps the driver's error
-    in an ``S3UploadFailedError``. Before the translation, ``put`` raised a
-    raw ``ClientError`` and ``put_stream`` a generic storage error — the same
-    condition, two answers, and no way for a caller to catch either.
+    The blanket ``client.failure`` knob fails at the HEAD every method
+    issues first, so the divergence between the two write paths is never
+    reached here — what this test proves is that ``put`` and ``put_stream``
+    answer the same condition with the same class and the same details. The
+    write paths themselves are proved to agree in
+    ``test_the_two_write_paths_report_the_same_failure``, which fails the
+    stub's ``put_object`` and ``upload_fileobj`` separately and counts the
+    calls, so the store actually reaches both writes.
     """
     client.failure = ClientError("NoSuchBucket", status=404)
     store = S3BlobStore("paa-test", client=client, chunk_size=16)

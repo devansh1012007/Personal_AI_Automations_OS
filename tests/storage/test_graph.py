@@ -111,11 +111,28 @@ async def build_cycle(store: GraphStore) -> None:
 
 
 async def test_upsert_entity_is_idempotent(store: GraphStore) -> None:
+    """A second upsert updates in place, and the store reads back the rename.
+
+    The object the second call returns proves nothing about *persistence*: a
+    backend whose MERGE only inserts would hand back the renamed entity while
+    the stored row kept the original values. So the rename is verified
+    through a store read — ``b``'s in-neighbours join the source entity's
+    stored row (both backends do), so the neighbour carries the stored
+    ``class_`` and ``canonical_name``, and a MERGE regression can no longer
+    pass this test by returning the right object from the upsert.
+    """
     first = await store.upsert_entity("a", "task", "alpha")
+    await store.upsert_entity("b", "task", "beta")
+    await _edge(store, "a", "b")
     second = await store.upsert_entity("a", "project", "alpha-renamed")
     assert first.id == second.id == "a"
     assert second.class_ == "project"
     assert second.canonical_name == "alpha-renamed"
+
+    found = await store.neighbors("b", direction="in")
+    assert [n.entity.id for n in found] == ["a"]
+    assert found[0].entity.class_ == "project"
+    assert found[0].entity.canonical_name == "alpha-renamed"
 
 
 async def test_upsert_edge_roundtrip(store: GraphStore) -> None:
