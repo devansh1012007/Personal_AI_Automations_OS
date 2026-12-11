@@ -9,7 +9,12 @@ operator sees. Four categories, one function each:
   retries inline with backoff and opens a circuit breaker after three
   consecutive failures.
 * ``model_permanent`` — configuration (unknown model name, credential shape).
-  A doctor hint, never a retry.
+  A doctor hint, never a retry. It is assigned by the explicit call sites
+  (``/model`` and its kin) and never derived from :func:`classify`: the
+  substrate folds permanent credential failures into the same
+  :class:`~paa.models.base.ModelUnavailableError` as transient ones, so no
+  structural rule can separate them — and the classification is structural,
+  never string sniffing.
 * ``policy`` — a named rule refused the action. The microcopy carries the
   rule name and how clearance is granted.
 * ``storage`` / ``session`` — substrate trouble and unknown-session trouble.
@@ -50,7 +55,12 @@ class ErrorKind(str, enum.Enum):
 
 
 def classify(exc: BaseException) -> ErrorKind:
-    """Map one exception onto the taxonomy. Total over any exception."""
+    """Map one exception onto the taxonomy. Total over any exception.
+
+    The map never yields :attr:`ErrorKind.MODEL_PERMANENT`: that kind is
+    assigned by the explicit call sites only, never derived here — the
+    module docstring has the reason.
+    """
     if isinstance(exc, asyncio.CancelledError):
         return ErrorKind.CANCELLED
     if isinstance(exc, (PolicyViolation, CapabilityNotGrantedError)):
@@ -98,9 +108,10 @@ def microcopy(kind: ErrorKind, exc: BaseException) -> str:
         )
     if kind is ErrorKind.MODEL_RETRYABLE:
         return (
-            f"model error, retrying — {reason}. The model seam retries with "
-            "backoff; after 3 straight failures it opens a circuit and asks "
-            "you to run /doctor"
+            f"model error, turn failed — {reason}. Retries with backoff run "
+            "inside the model seam before this line, and none are left for "
+            "this turn. 3 straight failed turns open a circuit — /doctor "
+            "resets it"
         )
     if kind is ErrorKind.MODEL_PERMANENT:
         return (
