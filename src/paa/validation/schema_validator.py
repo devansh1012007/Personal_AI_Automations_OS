@@ -404,8 +404,11 @@ def _validate_instance(
             for item in payload:
                 # Linear scan rather than a set: JSON values include dicts and
                 # lists, which are unhashable. Correctness over speed on
-                # payloads that are small by construction.
-                if item in seen:
+                # payloads that are small by construction. The comparison is
+                # the type-strict ``json_equal`` — Python equality calls
+                # ``1 == True``, but they are distinct JSON values, and
+                # uniqueItems must not fail a valid ``[1, true]`` (F14).
+                if any(json_equal(item, prior) for prior in seen):
                     errors.append(SchemaError(path, "array items must be unique"))
                     break
                 seen.append(item)

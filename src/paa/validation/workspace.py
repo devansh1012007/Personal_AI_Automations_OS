@@ -40,6 +40,8 @@ from typing import Any
 
 import structlog
 
+from paa.core.errors import ValidationError
+
 __all__ = [
     "DEFAULT_EXCLUDES",
     "ManifestDiff",
@@ -161,11 +163,17 @@ class RestoreReport:
     deleted: tuple[str, ...] = ()
     missing_from_backup: tuple[str, ...] = ()
     hash_mismatches: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()
+    """Paths whose restore copy or verification read raised — recorded, not
+    raised: a mid-restore ``OSError`` used to abort the whole restore with no
+    report at all (F17), inconsistent with the structured-outcome contract."""
 
     @property
     def ok(self) -> bool:
         """A restore is only clean if every file came back byte-identical."""
-        return not self.missing_from_backup and not self.hash_mismatches
+        return (
+            not self.missing_from_backup and not self.hash_mismatches and not self.failed
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,6 +345,7 @@ class WorkspaceSnapshot:
         """
         target = Path(backup_dir).expanduser().resolve()
         target.mkdir(parents=True, exist_ok=True)
+        failed: list[str] = []
         for relative in sorted(self.entries):
             source = self.root / relative
             destination = target / relative
@@ -345,15 +354,36 @@ class WorkspaceSnapshot:
                 shutil.copy2(source, destination)
             except OSError as exc:
                 log.warning(
-                    "validation.workspace.backup_failed", path=relative, error=str(exc)
+                    "validation.workspace.backup_failed",
+                    path=relative,
+                    error=str(exc),
                 )
-        (target / MANIFEST_HASH_MARKER).write_text(self.manifest_hash, encoding="utf-8")
+                failed.append(relative)
+        marker_error: str | None = None
+        try:
+            (target / MANIFEST_HASH_MARKER).write_text(self.manifest_hash, encoding="utf-8")
+        except OSError as exc:
+            marker_error = str(exc)
         log.info(
             "validation.workspace.backed_up",
             files=len(self.entries),
             manifest_hash=self.manifest_hash[:12],
             backup_dir=str(target),
         )
+        if failed or marker_error:
+            # A partial mirror returned as success is worse than no backup:
+            # the caller relies on it at restore time, discovers the gap only
+            # via missing_from_backup/hash_mismatches, and a truncated copy2
+            # (ENOSPC) may not be discoverable at all until then (F16). The
+            # marker is still written first so the partial mirror is
+            # diagnosable on disk; the raise after it is the API-level signal.
+            raise ValidationError(
+                "workspace backup is incomplete; the mirror must not be trusted for restore",
+                failed=failed,
+                failed_count=len(failed),
+                backup_dir=str(target),
+                marker_error=marker_error,
+            )
         return target
 
     @staticmethod
@@ -386,6 +416,7 @@ class WorkspaceSnapshot:
         missing: list[str] = []
         mismatched: list[str] = []
         deleted: list[str] = []
+        failed: list[str] = []
 
         for relative, expected_hash in sorted(entries.items()):
             # An escaped key is recorded and skipped, never turned into a
@@ -411,12 +442,37 @@ class WorkspaceSnapshot:
             # recoverable problem into committed data loss. A mismatched file
             # is skipped and reported; the post-copy re-verification below
             # stays as the check on what actually landed.
-            if hash_file(source) != expected_hash:
+            try:
+                source_hash = hash_file(source)
+            except OSError as exc:
+                # The pre-copy read is part of the same race the copy below
+                # is guarded against (F17): a source that turned unreadable
+                # between is_file() and the hash must be recorded and the
+                # walk continued, not propagate out of restore() and abort
+                # the whole report.
+                log.warning(
+                    "validation.workspace.restore_source_read_failed",
+                    path=relative,
+                    error=str(exc),
+                )
+                failed.append(relative)
+                continue
+            if source_hash != expected_hash:
                 mismatched.append(relative)
                 continue
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
-            if hash_file(destination) != expected_hash:
+            try:
+                shutil.copy2(source, destination)
+                restored_hash = hash_file(destination)
+            except OSError as exc:
+                log.warning(
+                    "validation.workspace.restore_copy_failed",
+                    path=relative,
+                    error=str(exc),
+                )
+                failed.append(relative)
+                continue
+            if restored_hash != expected_hash:
                 mismatched.append(relative)
             else:
                 restored.append(relative)
@@ -438,6 +494,7 @@ class WorkspaceSnapshot:
             deleted=tuple(deleted),
             missing_from_backup=tuple(missing),
             hash_mismatches=tuple(mismatched),
+            failed=tuple(failed),
         )
         log.info(
             "validation.workspace.restored",
@@ -445,6 +502,7 @@ class WorkspaceSnapshot:
             deleted=len(deleted),
             missing=len(missing),
             mismatched=len(mismatched),
+            failed=len(failed),
             ok=report.ok,
         )
         return report

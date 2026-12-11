@@ -563,7 +563,11 @@ class UnifiedDiffValidator:
             if normalised.endswith("\n"):
                 original_lines.pop()
             try:
-                _, offset, applied = self._apply_hunks(original_lines, file_patch.hunks)
+                # A delete is never rebuilt, so the endings ride along only
+                # for the shared hunk walk and are discarded.
+                _, _, offset, applied = self._apply_hunks(
+                    original_lines, file_patch.hunks, self._split_line_endings(text)[1]
+                )
             except _HunkMismatch as exc:
                 return PatchPlanEntry(
                     relative_path=posix,
@@ -616,13 +620,15 @@ class UnifiedDiffValidator:
         had_trailing_newline = normalised.endswith("\n")
         # An empty prior file has no lines, not one empty line: ''.split('\n')
         # is [''], and keeping that phantom line made a created file gain a
-        # blank line the diff never described (TASK-2, the strict xfail).
-        original_lines = normalised.split("\n") if normalised else []
-        if had_trailing_newline:
-            original_lines.pop()  # drop the phantom element after the last \n
+        # blank line the diff never described (TASK-2, the strict xfail). Each
+        # line also carries the terminator it arrived with (F11), so lines the
+        # diff never touches survive the rebuild byte-exactly.
+        original_lines, endings = self._split_line_endings(text)
 
         try:
-            new_lines, offset, applied = self._apply_hunks(original_lines, file_patch.hunks)
+            new_lines, new_endings, offset, applied = self._apply_hunks(
+                original_lines, file_patch.hunks, endings
+            )
         except _HunkMismatch as exc:
             return PatchPlanEntry(
                 relative_path=posix,
@@ -654,7 +660,7 @@ class UnifiedDiffValidator:
         else:
             wants_trailing = had_trailing_newline
 
-        rebuilt = newline.join(new_lines) + (newline if wants_trailing and new_lines else "")
+        rebuilt = self._rebuild_with_endings(new_lines, new_endings, newline, wants_trailing)
         new_content = rebuilt.encode("utf-8")
 
         return PatchPlanEntry(
@@ -669,15 +675,23 @@ class UnifiedDiffValidator:
         )
 
     def _apply_hunks(
-        self, original: list[str], hunks: tuple[Hunk, ...]
-    ) -> tuple[list[str], int, int]:
-        """Apply hunks in order, returning ``(lines, max_offset, applied)``.
+        self, original: list[str], hunks: tuple[Hunk, ...], endings: list[str]
+    ) -> tuple[list[str], list[str], int, int]:
+        """Apply hunks in order, returning ``(lines, endings, max_offset, applied)``.
 
         ``drift`` accumulates the net line-count change of applied hunks, so a
         later hunk's declared position is interpreted relative to the file as
         it now stands rather than as the diff author saw it.
+
+        ``endings`` is spliced in lockstep with ``lines``: the lines a hunk
+        writes take the dominant terminator of the file as it was read, and
+        lines outside every hunk keep the exact terminator they arrived with
+        (F11) — a mixed-CRLF/LF file patched on one line must not renormalise
+        the lines the diff never described.
         """
         result = list(original)
+        spliced = list(endings)
+        replacement = "\r\n" if "\r\n" in spliced else "\n"
         drift = 0
         max_offset = 0
         applied = 0
@@ -698,10 +712,69 @@ class UnifiedDiffValidator:
 
             max_offset = max(max_offset, abs(position - expected))
             result[position : position + len(source)] = target
+            spliced[position : position + len(source)] = [replacement] * len(target)
             drift += len(target) - len(source)
             applied += 1
 
-        return result, max_offset, applied
+        return result, spliced, max_offset, applied
+
+    @staticmethod
+    def _split_line_endings(text: str) -> tuple[list[str], list[str]]:
+        """Split ``text`` into content lines and their original terminators.
+
+        Returns ``(lines, endings)`` where ``endings[i]`` is the terminator
+        that followed ``lines[i]`` in ``text`` — ``"\n"``, ``"\r\n"`` or
+        ``""`` for a final line with no trailing newline. The terminator is
+        kept per line so a rebuild can emit untouched lines byte-exactly
+        (F11), and the phantom empty element ``''.split('\n')`` produces is
+        dropped, so an empty file has no lines at all (TASK-2).
+        """
+        if not text:
+            return ([], [])
+        parts = text.split("\n")
+        last_index = len(parts) - 1
+        if text.endswith("\n"):
+            parts.pop()  # drop the phantom element after the last \n
+        lines: list[str] = []
+        endings: list[str] = []
+        for index, part in enumerate(parts):
+            if index < last_index:
+                # A "\n" follows this line in the text; a trailing "\r"
+                # upgrades its terminator to "\r\n".
+                if part.endswith("\r"):
+                    lines.append(part[:-1])
+                    endings.append("\r\n")
+                else:
+                    lines.append(part)
+                    endings.append("\n")
+            else:
+                lines.append(part)
+                endings.append("")
+        return (lines, endings)
+
+    @staticmethod
+    def _rebuild_with_endings(
+        lines: list[str], endings: list[str], newline: str, wants_trailing: bool
+    ) -> str:
+        """Join content lines with their per-line terminators (F11).
+
+        Lines the patch never described are emitted with the terminator they
+        were read with, so untouched lines are byte-identical. The final
+        terminator is the one exception: whether the file ends with a newline
+        is decided by the new side (MAJOR-1), so ``wants_trailing`` overrides
+        the spliced ending — kept when it already agrees, supplied from the
+        dominant ``newline`` when the line has none, stripped when the new
+        side says the file must not end with a newline.
+        """
+        if not lines:
+            return ""
+        rebuilt = [line + ending for line, ending in zip(lines, endings, strict=True)]
+        if wants_trailing:
+            if not rebuilt[-1].endswith("\n"):
+                rebuilt[-1] = lines[-1] + newline
+        else:
+            rebuilt[-1] = lines[-1]
+        return "".join(rebuilt)
 
     def _locate(self, haystack: list[str], needle: list[str], expected: int) -> int | None:
         """Find ``needle`` at or near ``expected``. Exact content match only."""
@@ -753,6 +826,13 @@ class PatchApplier:
         plan never saw. Hand-built plans that carry no ``prior_sha256``
         for a modify/delete skip the comparison (there is nothing to
         compare against); dry-run plans always carry it.
+
+        Each entry's path containment is also re-asserted here (the F12
+        plan→apply TOCTOU fix): ``safe_relative_path`` ran at planning time
+        only, so an ancestor directory swapped to a symlink pointing outside
+        the workspace between ``dry_run`` and ``apply`` would otherwise be
+        followed by ``os.replace`` and land the write outside — exactly the
+        race class the prior-hash check addresses for file *bytes*.
         """
         if not plan.ok:
             reasons = plan.rejected + [
@@ -768,6 +848,27 @@ class PatchApplier:
         try:
             for entry in plan.entries:
                 target = plan.workspace / entry.relative_path
+                # Re-assert the containment ``safe_relative_path`` checked at
+                # planning time (F12): the same realpath comparison, per
+                # entry, on the path that is about to be written. Re-running
+                # the planner's string-level validation here would re-strip
+                # git prefixes and validate a different path than the write,
+                # so only the resolved-path check is repeated. The raise is
+                # inside this try so it routes through the same rollback
+                # unwind as a write failure: nothing lands outside the
+                # workspace, and everything written before the refusal is
+                # undone.
+                workspace_real = Path(os.path.realpath(plan.workspace))
+                target_real = Path(os.path.realpath(target))
+                if target_real != workspace_real and not target_real.is_relative_to(
+                    workspace_real
+                ):
+                    raise ValidationError(
+                        "patch path escapes the workspace after symlink resolution",
+                        path=entry.relative_path,
+                        resolved=str(target_real),
+                        workspace=str(workspace_real),
+                    )
                 existed = target.is_file()
                 prior = target.read_bytes() if existed else None
                 journal.entries.append(
@@ -889,6 +990,14 @@ def _atomic_write(target: Path, data: bytes) -> None:
             # fsync before replace: without it the rename can be durable while
             # the data is not, leaving an empty file after a power loss.
             os.fsync(stream.fileno())
+        # Carry the prior file's mode through the replace (F13): mkstemp
+        # creates the temp file 0600, and without this every patched file —
+        # and every rolled-back one, rollback writing through the same
+        # helper — loses its exec bit and group/world read bits. GNU patch
+        # preserves mode. A target that vanished mid-write keeps the temp
+        # file's own mode via the suppressed OSError.
+        with contextlib.suppress(OSError):
+            os.chmod(temp_name, target.stat().st_mode & 0o7777)
         os.replace(temp_name, target)
     except BaseException:
         # Leaving a stray .paa_patch_* file behind would pollute the very

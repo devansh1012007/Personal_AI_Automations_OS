@@ -167,6 +167,11 @@ _DEFAULT_DENIED_MODULES: frozenset[str] = frozenset(
         "runpy",
         "code",
         "codeop",
+        # ``builtins`` is the same re-entry point one level down: it hands out
+        # ``__import__`` and ``compile`` as plain attributes of an allowed
+        # module, so leaving the module itself importable reinstates the whole
+        # machinery through ``import builtins`` (F01).
+        "builtins",
         # misc escape hatches
         "multiprocessing",
         "webbrowser",
@@ -218,7 +223,24 @@ _DEFAULT_DENIED_ATTRIBUTES: frozenset[str] = frozenset(
         "importlib.import_module",
         "builtins.eval",
         "builtins.exec",
+        # The builtins-module re-entry routes (F01): reachable as attributes
+        # of an allowed ``builtins`` even though the bare names are denied.
+        "builtins.__import__",
+        "builtins.compile",
+        "builtins.breakpoint",
+        # ``sys.modules`` is the textbook route back to every denied module
+        # from a module (``sys``) that is deliberately not denied itself (F03).
+        "sys.modules",
     }
+)
+
+#: Dunder attributes that are ordinary Python plumbing, not escape hatches.
+#: Everything else — ``__globals__``, ``__dict__``, ``__class__``,
+#: ``__subclasses__`` — is the standard route from any object to the
+#: interpreter's internals, so it is flagged wherever it is spelled directly
+#: rather than through ``getattr`` (F04).
+_BENIGN_DUNDERS: frozenset[str] = frozenset(
+    {"__name__", "__doc__", "__file__", "__version__", "__all__"}
 )
 
 #: Builtins the scanner denies outright.
@@ -561,8 +583,14 @@ class _SecurityVisitor(ast.NodeVisitor):
 
         #: alias -> real module, so ``import os as o; o.system(...)`` resolves.
         self.aliases: dict[str, str] = {}
-        #: Names bound by ``from x import y``, mapped to their dotted origin.
+        #: Names bound by ``from x import y`` — and by one-level assignment
+        #: aliasing (``f = os.system``) — mapped to their dotted origin, so a
+        #: re-bound denied callable is still answered at call position (F04).
         self.imported_names: dict[str, str] = {}
+        #: id()s of ``ast.Attribute`` nodes that are the ``func`` of a seen
+        #: ``ast.Call``: their denial is answered at call position, so the
+        #: reference-level walk must not answer them a second time.
+        self._call_funcs: set[int] = set()
 
         self.saw_decoder = False
         self.saw_dynamic_exec = False
@@ -675,6 +703,22 @@ class _SecurityVisitor(ast.NodeVisitor):
             dotted = f"{module}.{alias.name}" if module else alias.name
             bound = alias.asname or alias.name
             self.imported_names[bound] = dotted
+            # A from-import can bind a *module* — ``from asyncio import
+            # subprocess as sp`` — so the alias map records the dotted origin
+            # as well: a later ``sp.create_subprocess_shell(...)`` then
+            # resolves through the denied path instead of an opaque local
+            # name that no rule matches (F02).
+            self.aliases[bound] = dotted
+            # The parent module check above sees only ``module``; the child
+            # this alias actually binds is denied in its own right (the
+            # deny list names ``asyncio.subprocess``, not ``asyncio``).
+            if self.policy.is_module_denied(dotted):
+                self._add(
+                    node,
+                    "denied_import",
+                    Severity.CRITICAL,
+                    f"import of denied module {dotted!r}",
+                )
             if dotted in self.policy.denied_attributes:
                 self._add(
                     node,
@@ -687,10 +731,131 @@ class _SecurityVisitor(ast.NodeVisitor):
                 self._decoder_node = node
         self.generic_visit(node)
 
+    # -- bindings and references -------------------------------------------
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        """Record one-level aliasing so a denied callable stays denied (F04).
+
+        ``f = os.system`` then ``f('id')`` must answer to the same denial as
+        the original name: assignment aliasing is static, trivially visible,
+        and defeats every attribute/module denial if the denial is consulted
+        only at call-func position. The RHS is resolved through the same alias
+        map imports populate, so chains (``g = h`` after ``h = os.system``)
+        resolve too, and the reflectors follow their binding (``g = getattr``
+        is still a reflector, whatever it is called).
+        """
+        bound = self._dotted_name(node.value)
+        if bound is not None:
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self.aliases[target.id] = bound
+                    self.imported_names[target.id] = bound
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        """Answer the deny lists at *reference* level (F03/F04).
+
+        Denial used to be consulted only when the denied callable was the
+        ``func`` of a :class:`ast.Call` rooted in a name chain, so one-level
+        rebinding, reference passing (``map(shutil.rmtree, dirs)``) and
+        ``sys.modules`` retrieval all sailed through. A reference to a denied
+        attribute is flagged here instead — except a call's own ``func``
+        node, which the call-position checks already answered, so a single
+        ``os.system('ls')`` stays exactly one ``denied_call`` — and a direct
+        dunder load (``f.__globals__``, the standard route from any function
+        object to ``__builtins__``) is flagged wherever it appears.
+
+        The depth guard is applied here rather than delegated to
+        ``generic_visit`` on purpose: a custom visit method that delegated
+        would add one interpreter frame per AST level, and a hostile chain
+        deep enough to reach the policy limit would exhaust the interpreter's
+        recursion budget a level or two *before* the policy guard could fire
+        — answering a 2000-deep chain with a ``RecursionError`` instead of
+        the ``ast_depth_exceeded`` finding the module promises. Inlining the
+        child walk keeps the guard ahead of the stack.
+        """
+        if self._depth >= self.policy.max_ast_depth:
+            raise _AstDepthExceeded(node, self._depth + 1)
+        self._depth += 1
+        try:
+            dotted = self._dotted_name(node)
+            if (
+                dotted is not None
+                and id(node) not in self._call_funcs
+                and dotted in self.policy.denied_attributes
+            ):
+                self._add(
+                    node,
+                    "denied_reference",
+                    Severity.CRITICAL,
+                    f"reference to denied callable {dotted!r}",
+                )
+            if node.attr.startswith("__") and node.attr not in _BENIGN_DUNDERS:
+                self._add(
+                    node,
+                    "reflective_dunder_access",
+                    Severity.HIGH,
+                    f"direct dunder attribute access {node.attr!r} is a standard "
+                    "sandbox-escape primitive",
+                )
+            for child in ast.iter_child_nodes(node):
+                self.visit(child)
+        finally:
+            self._depth -= 1
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        """Flag dunder-literal subscript keys (F04).
+
+        ``globals()['__builtins__']`` is the same escape as
+        ``getattr(x, "__globals__")`` spelled with brackets, and a string
+        literal key is exactly as visible statically — so it answers to the
+        same rule, with the same benign allowlist.
+        """
+        if self._depth >= self.policy.max_ast_depth:
+            raise _AstDepthExceeded(node, self._depth + 1)
+        self._depth += 1
+        try:
+            key = node.slice
+            if (
+                isinstance(key, ast.Constant)
+                and isinstance(key.value, str)
+                and key.value.startswith("__")
+                and key.value not in _BENIGN_DUNDERS
+            ):
+                self._add(
+                    node,
+                    "reflective_dunder_access",
+                    Severity.HIGH,
+                    f"dunder-keyed subscript {key.value!r} reaches interpreter "
+                    "internals by name",
+                )
+            for child in ast.iter_child_nodes(node):
+                self.visit(child)
+        finally:
+            self._depth -= 1
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        """Skip bare-string statements — docstrings carry no execution semantics (F07).
+
+        A module/function docstring is an ``Expr(Constant(str))`` statement,
+        and prose that mentions ``../bin`` or ``id_rsa`` is documentation,
+        not a constructed path: scanning it as a literal made legitimate
+        artifacts fail the gate for comments-by-another-name. The same text
+        as a *value* still reaches ``visit_Constant`` and still fails.
+        """
+        value = node.value
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            return
+        self.generic_visit(node)
+
     # -- calls -------------------------------------------------------------
 
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
+        # The func is answered at call position by the checks below; the
+        # reference-level walk must not answer it again.
+        if isinstance(func, ast.Attribute):
+            self._call_funcs.add(id(func))
 
         if isinstance(func, ast.Name):
             self._check_name_call(node, func)
@@ -739,6 +904,11 @@ class _SecurityVisitor(ast.NodeVisitor):
 
         if name in {"getattr", "setattr", "delattr"}:
             self._check_reflection(node, name)
+        elif resolved in {"getattr", "setattr", "delattr"}:
+            # The reflector follows the binding (F04): ``g = getattr`` then
+            # ``g(os, 'system')`` must answer to the same rule as spelling
+            # ``getattr(os, 'system')`` directly.
+            self._check_reflection(node, resolved)
 
         if name in _OBFUSCATION_DECODERS:
             self.saw_decoder = True
@@ -798,6 +968,22 @@ class _SecurityVisitor(ast.NodeVisitor):
                     f"{name}() reaching a dunder attribute {target.value!r} "
                     "is a standard sandbox-escape primitive",
                 )
+                return
+            # A literal *denied* attribute name is the case the rule exists
+            # for (F05): ``getattr(os, 'system')`` reconstructs the denied
+            # call out of fragments the scanner sees separately, and the
+            # fragments resolve statically. Benign literals like
+            # ``getattr(box, 'width')`` stay legal.
+            base = self._dotted_name(node.args[0])
+            if base is not None:
+                dotted = f"{base}.{target.value}"
+                if dotted in self.policy.denied_attributes:
+                    self._add(
+                        node,
+                        "reflective_denied_access",
+                        Severity.CRITICAL,
+                        f"{name}() resolving denied callable {dotted!r}",
+                    )
             return
         self._add(
             node,
@@ -913,8 +1099,13 @@ class _SecurityVisitor(ast.NodeVisitor):
         root = self.policy.workspace_root
         if not root:
             return False
+        bounded = root.replace("\\", "/").rstrip("/").lower()
         normalised = value.replace("\\", "/").lower()
-        return normalised.startswith(root.replace("\\", "/").lower())
+        # Separator-bounded (F08): a sibling whose name merely shares the
+        # root as a string prefix — ``/home/u/ws-evil`` under a ``/home/u/ws``
+        # workspace — is *outside* it, and the match must end at a path
+        # separator to know that.
+        return normalised == bounded or normalised.startswith(bounded + "/")
 
     def _is_sensitive(self, value: str) -> bool:
         return any(pattern.search(value) for pattern in self.sensitive)
