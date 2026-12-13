@@ -917,3 +917,11 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   the host's uncommitted-by-design copy is superseded by this landed history).
 
 ### Archive (finished rows)
+
+### Campaign: EVRT — evidence-runtime resume (2026-12-13, in progress)
+
+- Run dir: `docs/agent-ops/20261204-evidence-runtime/` (resumed in place; plan: `docs/plans/2026-12-13-evidence-runtime-implementation.md`; spec: `NEW_PRODUCT_SPEC.md`).
+- Baseline at resume: 574ed36 — ruff 0, mypy 0 (255 files), pytest 6,527 passed / 250 skipped / 2 xfailed / 0 failed; skip reasons recorded in the run mission (extras/servers/host guards only).
+- Wave 1R CLOSED 2026-12-13 (T-000 reconciliation + T-002R hardening; PR #12; reviews: code + test + delta, 0 BLOCKER / 0 MAJOR).
+- Waves 2 (T-005 profiles ∥ T-006 harness adapter, then T-007 eval pinning), 3 (T-008 run summary, T-009 paa-report/1), 4 (T-010 review stage, T-011 GitHub Action ∥ T-012 tail metrics), 5 (T-013 repo policy, operator go-ahead received) follow; sole cli/main.py writer per wave.
+- Board discipline: this row is appended at file end (no line shifts); the run ledger is the source of truth for resume.
