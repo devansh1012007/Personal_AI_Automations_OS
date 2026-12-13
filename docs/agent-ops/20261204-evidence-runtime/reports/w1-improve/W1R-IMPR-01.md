@@ -2,7 +2,7 @@
 agent: W1R-IMPR-01 | scope: wave 1R improvement pass on T-002R review findings (E-1..E-6, R-W1R-07, R-W1R-101; R-W1R-102/104/105 deferred) | status: DONE (with one DEFERRED-DEPENDENCY surfaced)
 findings: FIXED 9 | REJECTED 0 | DEFERRED 4 (R-W1R-102 writer-side stamp, R-W1R-104 README status, R-W1R-105 sparse-file variant, P3 E-7..E-12 as a group)
 blockers_major_open: test_record.py:398-401 vocabulary fixture needs a one-line producer-invariant alignment (outside write-set; NEED posted)
-code_commits: 70571bd (recorder digest door + digest tests), e213e58 (attest pins + spec exit-2 row) | report_commit: <pending>
+code_commits: 70571bd (recorder digest door + digest tests), e213e58 (attest pins + spec exit-2 row) | report_commit: 80bd2bc
 tests_added_or_strengthened: 12 (E-1, E-2, E-4 fail-before-proven; E-3 ×3, E-5 ×2, E-6 ×4 shapes + backward-compat quick check pin today)
 ownership_violations: none
 confidence: high (every behavior change fail-before proven by [RAN]; pins pass today and were run twice; the one cross-file conflict is reproduced, root-caused, and routed)
