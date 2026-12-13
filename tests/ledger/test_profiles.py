@@ -25,6 +25,7 @@ fifth label unshippable.
 from __future__ import annotations
 
 import hashlib
+from typing import ClassVar
 
 import pytest
 
@@ -196,3 +197,89 @@ class TestTheProfileDigest:
 
     def test_ci_verify_only_payload_names_the_absent_harness(self) -> None:
         assert profile_payload(PolicyProfile.CI_VERIFY_ONLY)["recorder_mode"] is None
+
+    #: The four payloads, frozen byte-complete — one row per profile, every
+    #: key the digest is taken over (W2-TREV-01 §6 P1-2 / §3 M4). The rows
+    #: below were captured from the shipped implementation and hand-checked
+    #: field by field against PROFILE_SPECS and the mode matrix rows; a
+    #: mismatch would have failed this comment's claim, not the golden.
+    EXPECTED_PAYLOADS: ClassVar[dict[PolicyProfile, dict[str, object]]] = {
+        PolicyProfile.READ_ONLY: {
+            "v": 1,
+            "profile": "read_only",
+            "permission_mode": "READ_ONLY",
+            "grants": ["PERM_SANDBOX_RUN", "PERM_SECRET_READ"],
+            "recorder_mode": "plan",
+            "allow_network": False,
+            "allow_agent_exec": True,
+            "sensitive_permissions": None,
+        },
+        PolicyProfile.WORKSPACE_WRITE: {
+            "v": 1,
+            "profile": "workspace_write",
+            "permission_mode": "SAFE",
+            "grants": [
+                "PERM_CROSS_SESSION_READ",
+                "PERM_MODEL_ESCALATE",
+                "PERM_NET_EGRESS",
+                "PERM_SANDBOX_RUN",
+                "PERM_SECRET_READ",
+                "PERM_WRITE_COLD",
+                "PERM_WRITE_HOT",
+            ],
+            "recorder_mode": "accept_edits",
+            "allow_network": False,
+            "allow_agent_exec": True,
+            "sensitive_permissions": None,
+        },
+        PolicyProfile.ASK_ON_SENSITIVE: {
+            "v": 1,
+            "profile": "ask_on_sensitive",
+            "permission_mode": "ASK",
+            "grants": [
+                "PERM_CROSS_SESSION_READ",
+                "PERM_EXTERNAL_WRITE",
+                "PERM_FILE_DELETE",
+                "PERM_MODEL_ESCALATE",
+                "PERM_NET_EGRESS",
+                "PERM_SANDBOX_RUN",
+                "PERM_SECRET_READ",
+                "PERM_WRITE_COLD",
+                "PERM_WRITE_HOT",
+            ],
+            "recorder_mode": "ask",
+            "allow_network": False,
+            "allow_agent_exec": True,
+            "sensitive_permissions": [
+                "PERM_EXTERNAL_WRITE",
+                "PERM_FILE_DELETE",
+                "PERM_NET_EGRESS",
+                "PERM_SCHEMA_MIGRATE",
+            ],
+        },
+        PolicyProfile.CI_VERIFY_ONLY: {
+            "v": 1,
+            "profile": "ci_verify_only",
+            "permission_mode": "LOCKDOWN",
+            "grants": ["PERM_SANDBOX_RUN"],
+            "recorder_mode": None,
+            "allow_network": False,
+            "allow_agent_exec": False,
+            "sensitive_permissions": None,
+        },
+    }
+
+    def test_payload_golden_is_complete(self) -> None:
+        """Each profile's payload is exactly this dict — no key more, no key less.
+
+        ``test_digest_is_deterministic_and_distinct`` above is self-consistent
+        by construction (PROFILE_DIGESTS is recomputed from the same dict), so
+        a dropped or added payload field drifts every stored digest between
+        builds without failing anything. This golden is the deliberate edit:
+        any digest-visible payload change — a field added, dropped, renamed,
+        or a matrix row moved under a profile — forces a byte-level edit here
+        and, with it, a PROFILE_VERSION decision.
+        """
+        assert set(self.EXPECTED_PAYLOADS) == set(PolicyProfile)
+        for profile, expected in self.EXPECTED_PAYLOADS.items():
+            assert profile_payload(profile) == expected, profile
