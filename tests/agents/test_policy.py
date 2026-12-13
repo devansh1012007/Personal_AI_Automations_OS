@@ -1365,6 +1365,11 @@ class TestReadOnlyProfileTeeth:
             [">>", "log"],
             ["x>file"],
             ["2>err.txt"],
+            # bash's "&>file" spelling (== ">file 2>&1"): a real file-writing
+            # redirect, not an fd-dup — R-W2-001. The fd-dup rows below prove
+            # the "&"-lookbehind that lets "2>&1" through does not swallow it.
+            ["echo", "x", "&>", "/tmp/evil"],
+            ["cmd", "&>log.txt"],
         ]
         for command in blocked:
             result = await agent.run(_msg([{"action": "danger", "command": command}]), ctx)

@@ -357,6 +357,12 @@ class PolicyRiskAgent(Agent):
          "filesystem mutation"),
         (r"\bsed\s+(?:\S+\s+)*-i\b", "in-place edit"),
         (r"\btee\b", "file write via tee"),
+        # bash's "&>file" spelling (== ">file 2>&1") is a real file-writing
+        # redirect, not an fd-dup — the one accidental false negative the
+        # wave-2 review found (R-W2-001). "2>&1" contains no "&>" substring
+        # (it is ">&" then "&1"), so the fd-dups stay allowed; ">&file" is
+        # already caught by the generic row below.
+        (r"&>", "output redirection"),
         # Output redirection that is not an fd-dup: "2>&1"/">&2" pass, "->"
         # in prose passes (lookbehind excludes a preceding '-'), every real
         # redirect ("x>file", "> f", ">>log", "2>err") matches.
