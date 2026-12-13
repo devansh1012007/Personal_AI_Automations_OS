@@ -44,15 +44,20 @@ The report's determinism boundary, stated once: every scoring fact —
 task, harness, mediation, check verdicts, overall, both content hashes,
 the reproduction argv — is a pure function of the inputs, pinned by
 ``scoring_sha256`` and byte-identical across re-runs. The measured
-facts (wall time, run ids, evidence paths) ride beside them under each
+facts (wall time, run ids, evidence paths, and the declared pin block:
+harness version, model/provider/system) ride beside them under each
 row's ``measured`` key and are excluded from the hash, because a
-measurement that could not vary would not be one.
+measurement that could not vary would not be one — and the same is
+true of *declared* provenance: the same inputs must score identically
+whether the operator ran them on one machine or another, so the pins
+ride ``measured.pin`` and never enter the scored half.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import time
@@ -66,7 +71,7 @@ from typing import Any
 from paa.attest.verify import verify_bundle
 from paa.core.errors import PaaError
 from paa.core.types import EventType, new_correlation_id
-from paa.evals.harnesses import HarnessAdapter
+from paa.evals.harnesses import HarnessAdapter, version_in_range
 from paa.evals.scoring import (
     CHECK_BUNDLE,
     CheckStatus,
@@ -79,7 +84,7 @@ from paa.evals.scoring import (
     score_intent,
     score_tests,
 )
-from paa.evals.tasks import EvalTask
+from paa.evals.tasks import EvalError, EvalTask
 from paa.ledger.events import LedgerEvent, canonical_json
 from paa.ledger.store import LedgerStore
 from paa.observe.bundle import ManifestDiff, snapshot_manifest
@@ -115,6 +120,67 @@ EVAL_POLICY = PolicySpec(mode="accept_edits", allow=("read_file",))
 #: jail-safety hole the check exists to close.
 _EVAL_ID_RE = re.compile(r"[A-Za-z0-9._-]+")
 
+#: The declared provenance a pair records, and the operator env each fact
+#: is read from (repo-owned names, the ``PAA_EVAL_HARNESS_BIN`` precedent):
+#: which harness version, model, provider and system actually ran. The
+#: runner is the wrong place to *know* these — the operator/CI is the only
+#: party that does — so the runner records what is declared, verbatim,
+#: into the measured half. An unset variable is an empty string: honestly
+#: unrecorded, never omitted, never faked.
+_PIN_ENV_KEYS: dict[str, str] = {
+    "harness_version": "PAA_EVAL_PIN_HARNESS_VERSION",
+    "model": "PAA_EVAL_PIN_MODEL",
+    "provider": "PAA_EVAL_PIN_PROVIDER",
+    "system": "PAA_EVAL_PIN_SYSTEM",
+}
+
+
+def _read_pin(adapter: HarnessAdapter) -> dict[str, str]:
+    """The pair's declared pin block, read fresh per pair.
+
+    The adapter's declared version range rides beside the declared facts
+    so the row self-documents the contract it ran under. The block lands
+    in ``measured.pin`` and nowhere near the scored half — see the
+    module docstring's determinism boundary.
+    """
+    pin = {key: os.environ.get(env, "") for key, env in _PIN_ENV_KEYS.items()}
+    pin["harness_version_range"] = adapter.version_range
+    return pin
+
+
+def _check_pinned_version(pin: dict[str, str], adapter: HarnessAdapter) -> None:
+    """Refuse a pinned harness version the adapter never promised.
+
+    The one scored fact the pins carry is the *contract*: an operator who
+    declares a harness version on an adapter that declares a supported
+    range gets the registry's own parser applied (one grammar, two call
+    sites, no drift), and a version outside the range — or one the
+    grammar cannot read at all — refuses the pair *before any spawn*. The
+    refusal is the runner's existing scored-refusal semantics (a row, a
+    recorded reason, never a crash), which is exactly right: a run
+    outside the declared contract is a refusal, not a row wearing
+    provenance its adapter never promised.
+    """
+    declared = pin.get("harness_version", "")
+    if not declared or not adapter.claims_version_support:
+        # Nothing declared, or no declared contract: no gate to apply.
+        return
+    try:
+        supported = version_in_range(declared, adapter.version_range)
+    except ValueError as exc:
+        raise EvalError(
+            f"the pinned harness version {declared!r} could not be parsed as an "
+            f"X.Y.Z version ({exc}) — the adapter's contract is "
+            f"{adapter.version_range!r}, and the gate refuses rather than guesses"
+        ) from exc
+    if not supported:
+        raise EvalError(
+            f"the pinned harness version {declared!r} is outside the adapter's "
+            f"declared supported range {adapter.version_range!r} — a run outside "
+            "the declared contract is a refusal, not a row wearing provenance "
+            "its adapter never promised"
+        )
+
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
@@ -132,6 +198,7 @@ class PairResult:
     tests: PytestResult
     evidence: dict[str, str] = field(default_factory=dict)
     refusal: str | None = None
+    pin: dict[str, str] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -151,6 +218,13 @@ class PairResult:
                     "collected": self.tests.collected,
                 },
                 "evidence": dict(self.evidence),
+                # The declared pin block: P0.5's harness-version and
+                # model/provider/system provenance, recorded verbatim.
+                # It lives in the measured half by construction —
+                # scoring_view drops ``measured`` wholesale, so the same
+                # inputs score identically under different pins and the
+                # exclusion needs zero new exclusion logic.
+                "pin": dict(self.pin),
             },
         }
 
@@ -357,6 +431,11 @@ class EvalRunner:
         baseline = snapshot_manifest(workspace)
         baseline_sha = {f.path: f.sha256 for f in baseline.files}
 
+        # The declared pin block, read fresh per pair from the operator
+        # env (and the adapter's own declared range). Read before the
+        # refusal boundary so a refused row still carries its provenance.
+        pin = _read_pin(adapter)
+
         evidence: dict[str, str] = {}
         subject_state = "refused"
         exit_code: int | None = None
@@ -375,6 +454,10 @@ class EvalRunner:
         subject_timeout_s = timeout_s * 0.7
 
         try:
+            # The hostile pin gate, before any spawn: a declared harness
+            # version outside the adapter's declared range (or one the
+            # grammar cannot read) is a scored refusal, not a row.
+            _check_pinned_version(pin, adapter)
             # The command factory runs inside the refusal boundary: an
             # adapter whose script has gone missing is a *failed subject*
             # (a scored row, a recorded refusal), not a crash that costs
@@ -498,6 +581,7 @@ class EvalRunner:
             tests=tests,
             evidence=evidence,
             refusal=refusal,
+            pin=pin,
         )
 
         if self._ledger is not None:
