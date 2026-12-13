@@ -68,10 +68,15 @@ Reconciled against git at `574ed36` by Wave 0R (evidence: reports/w0r-investigat
 - Landed via checkpoint `bcc030c` (122 files) + `1abefe2`/`a887bf5`; the session was cut before the ledger/reports were updated (reconciled by T-000, 2026-12-13).
 - Write-sets were disjoint; sole cli/main.py writer = T-004.
 
-### Wave 1R — reconcile + harden (T-000 ORCH, T-002R W1-IMPL-01) — IN PROGRESS
-- Branch: `evrt/w1r-reconcile-harden` (base 574ed36; plan committed 574ed36; wave-0R docs e9ab96c).
-- Write-sets: T-002R = tests/attest, tests/recorder, recorder/record.py (verify_record only), attested-bundle-spec.md (exit table), docs/modules/eval.md (new). T-000 = ledger/mission/W1-report postscripts (ORCH-owned docs).
-- Pre-mortem: the INCOMPLETE producer path may be unreachable from honest bundles (bundle.py:835) — A-007 decides the honest pin; the spec doc is a versioned contract (additive table only); verify_record change must stay offline and never execute content; docs/modules/eval.md enters the docssite corpus (crosslink/render tests must pass).
+### Wave 1R — reconcile + harden (T-000 ORCH, T-002R W1-IMPL-05/05R/IMPR-01) — CLOSED (2026-12-13)
+- Branch: `evrt/w1r-reconcile-harden` (base 574ed36).
+- Commits: 574ed36 (plan), e9ab96c (wave-0R docs), 6bb746b (T-000 reconciliation), fa173e3/a99b011/4fafd34/11d2715 (T-002R impl), 1645fad (gate-1 + reviews + status), 70571bd/e213e58 (improvement), 942d430 (NEED resolution), 937bc67 (delta fixes + status regen).
+- T-002R delivered: exits 4/5/6 + state-precedence pins through the real `paa verify` door; consistency-drift branch pins (workspace/head/file-count); 4 hostile classes (traversal/symlink/duplicate-field/oversized) + hostile digest shapes; `verify_record` policy_digest recompute incl. cross-surface coherence, null-digest refusal, non-object grading (fail-before proven: 5F/3P at pre-fix tree, re-proven independently twice); exit-code table in `attested-bundle-spec.md`; `docs/modules/eval.md` (29 citations verified).
+- T-000 delivered: ledger/mission/W1-reports reconciled to landed reality (postscripts; W1-IMPL-02 test claims marked FALSE).
+- Gates: w1r-1 (pre-improve): ruff 0 / mypy 0 / pytest exit 0 / status 1 (stale block, regenerated green); w1r-2 (final, at 942d430): ruff 0 / mypy 0 / pytest exit 0 / status 1 (stale at collection, regenerated green at 937bc67 — CI re-verifies the merged tree).
+- Reviews: W1R-REV-01 APPROVE-WITH-CHANGES (0B/0M/4MIN/2NIT), W1R-TREV-01 APPROVE-WITH-CHANGES (fail-before re-proven; 5/8 mutation survivors), W1R-REV-02 delta APPROVE-WITH-CHANGES (0B/0M/1MIN/2NIT). Cycle used: 1/2.
+- Dispositions: 9 FIXED (E-1..E-6, R-W1R-07, R-W1R-101, R-W1R-106); DEFERRED: R-W1R-102 (writer-side stamp canonicalization — fail-closed, next-wave ticket), R-W1R-105, P3 E-7..E-12 (nice-to-have sketches preserved in W1R-TREV-01 §6).
+- Out-of-plan findings recorded: INCOMPLETE/exit-5 is defensive-only (no honest producer; A-007 seam pinned); click 8.1.8 (stale interpreter) fails `test_usage_is_exit_2`, current click 8.5.1 passes; the repo `.venv` was rebuilt 2026-12-13 (uv + `--python` flag required; see A-008).
 
 ### Wave 2 — DEEP authority + harness (T-005, T-006, T-007)
 - Sole cli/main.py writer = T-005. evals/ split T-006 (harnesses) vs T-007 (tasks/runner/scoring).
