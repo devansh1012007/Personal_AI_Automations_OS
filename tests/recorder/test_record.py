@@ -398,7 +398,13 @@ class TestTheVocabulary:
         for kind in EVENT_KINDS:
             if kind in ("run_started", "record_finalised"):
                 continue
-            record.append(kind, {"probe": kind})
+            # A real producer appends its own summary policy for the
+            # policy_config kind (core.py producer invariant); the cross-surface
+            # digest door in verify_record rightly refuses incoherent probes.
+            if kind == "policy_config":
+                record.append(kind, {"mode": "ask", "allow": [], "deny": [], "ask": []})
+            else:
+                record.append(kind, {"probe": kind})
         record.finalise()
         verdict = verify_record(record.run_dir)
         assert verdict.ok
