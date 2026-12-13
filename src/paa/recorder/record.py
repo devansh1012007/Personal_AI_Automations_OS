@@ -822,6 +822,52 @@ def verify_record(run_dir: Path) -> RecordVerdict:
                 "last word (phase=started is the crash marker)"
             )
 
+        # -- the policy digest door (P0.1): recompute, never trust ----------
+        # The record-format doc's own promise: a reviewer recomputes
+        # ``sha256(canonical_json(summary.policy)) == summary.policy_digest``
+        # without walking the chain, and the same stamp rides the
+        # ``policy_config`` event data. The summary is the one part of a
+        # record the chain does not cover — only the events ride the hash
+        # links — so without this recompute a summary whose policy was
+        # edited in place verified green with a stale digest, and a
+        # ``policy_config`` payload swapped under a coherent re-chain
+        # verified green whenever the old stamp was left in the data.
+        # Presence is what is verified: the keys are additive inside /1,
+        # so a record that never carried them is not graded on them
+        # (the format doc's compatibility rule).
+        stamped = summary.get("policy_digest")
+        if stamped is not None:
+            policy = summary.get("policy")
+            if not isinstance(policy, dict):
+                summary_ok = False
+                problems.append(
+                    "the summary's policy is not a JSON object, so its "
+                    "policy_digest cannot be recomputed"
+                )
+            elif policy_digest(policy) != stamped:
+                summary_ok = False
+                problems.append(
+                    "the summary's policy_digest does not match the recorded "
+                    "policy — sha256(canonical_json(summary.policy)) "
+                    "recomputes differently"
+                )
+        for event in scan.events:
+            if str(event.get("kind")) != "policy_config":
+                continue
+            data = event.get("data")
+            if not isinstance(data, dict) or "policy_digest" not in data:
+                # Old record: the stamp is additive, absence is honest.
+                continue
+            payload = {key: item for key, item in data.items()
+                       if key != "policy_digest"}
+            if data["policy_digest"] != policy_digest(payload):
+                summary_ok = False
+                problems.append(
+                    "the policy_config event's policy_digest does not "
+                    "recompute over its recorded policy — the stamp is "
+                    "stale or forged"
+                )
+
     return RecordVerdict(
         run_dir=run_dir,
         schema_ok=schema_ok,
