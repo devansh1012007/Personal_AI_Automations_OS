@@ -395,6 +395,9 @@ class TestTheStatePrecedenceOrder:
         assert result.exit_code == 6, result.output
         assert "UNKNOWN_OUTCOME" in result.output
         assert verdict.state == "UNKNOWN_OUTCOME"
+
+
+class TestTheConsistencyDoor:
     """Evidence bound to the attested identity: a test bundle that
     witnessed a different final tree fails the door, and the failure
     grades the verdict INVALID through the CLI (exit 1)."""
