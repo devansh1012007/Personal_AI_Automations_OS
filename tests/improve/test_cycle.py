@@ -413,3 +413,61 @@ def _served_verdict() -> Any:
             ),
         )
     )
+
+
+class TestTheProfileCeiling:
+    """R-W2-002 (T-005 D1.8): the improve facade mint consumes the profile leg.
+
+    ``paa improve`` has no orchestrator admission refusal in front of it —
+    the host mint *is* the door — so under a ``ci_verify_only`` operator
+    posture the mint must be the ask intersected with the profile ceiling
+    (the empty set). No git or subprocess is needed: the ceiling binds at
+    mint time, before any stage runs.
+    """
+
+    def test_ci_verify_only_mints_the_facade_empty(
+        self, paa_home, ledger: LedgerStore, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from paa.config import reset_settings_cache
+        from paa.ledger.profiles import PolicyProfile
+        from paa.pipelines.base import Capability, CapabilityNotGrantedError
+
+        monkeypatch.setenv("PAA_POLICY__PROFILE", PolicyProfile.CI_VERIFY_ONLY.value)
+        reset_settings_cache()
+        try:
+            facade = ImproveFacade(
+                ledger=ledger,
+                repo_root=tmp_path,
+                artifact_home=tmp_path / "artifacts",
+                journal=CallJournal(ledger, uuid.uuid4()),
+                validators=(),
+            )
+        finally:
+            reset_settings_cache()
+        with pytest.raises(CapabilityNotGrantedError) as excinfo:
+            facade._grants.require(Capability.COMMIT)
+        assert excinfo.value.wire_code == -32006
+        assert excinfo.value.capability == Capability.COMMIT.value
+
+    def test_no_profile_keeps_the_full_ask(
+        self, paa_home, ledger: LedgerStore, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Tighten-only: with no profile the mint is exactly what it was."""
+        from paa.config import reset_settings_cache
+        from paa.pipelines.base import Capability
+
+        monkeypatch.delenv("PAA_POLICY__PROFILE", raising=False)
+        reset_settings_cache()
+        try:
+            facade = ImproveFacade(
+                ledger=ledger,
+                repo_root=tmp_path,
+                artifact_home=tmp_path / "artifacts",
+                journal=CallJournal(ledger, uuid.uuid4()),
+                validators=(),
+            )
+        finally:
+            reset_settings_cache()
+        assert facade._grants.require(Capability.COMMIT) is not None

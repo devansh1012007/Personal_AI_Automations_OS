@@ -27,10 +27,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from paa.config import get_settings
 from paa.core.errors import PaaError
 from paa.core.types import ComplexityModality, Permission, PermissionMode
 from paa.observe.observer import ObserveOutcome, ObserverCore
 from paa.pipelines.base import (
+    PROFILE_CAPABILITY_CEILING,
     Capability,
     CapabilityFacade,
     CapabilityNotGrantedError,
@@ -40,6 +42,7 @@ from paa.pipelines.base import (
     PipelineStatus,
     PipelineTask,
     RunLimits,
+    compute_grants,
 )
 from paa.pipelines.journal import CallJournal
 from paa.sandbox.base import Sandbox
@@ -98,9 +101,20 @@ class ObserveFacade:
         self._child_env = dict(child_env) if child_env else None
         self._core = ObserverCore(sandbox, bundle_home=self._bundle_home)
         # The empty ask, minted: every capability door below is closed by
-        # this set, exactly as ADR-0051's only door demands.
+        # this set, exactly as ADR-0051's only door demands. The profile
+        # leg of the intersection (T-005, ADR-0056 D1.8) is a second lock
+        # on this already-closed door: a ci_verify_only posture computes
+        # the mint through the ceiling, so a future widening of
+        # ``OBSERVE_CAPABILITIES`` cannot silently re-open the door under
+        # it (tighten-only — the ceiling can only shrink; every other
+        # profile's ``.get`` is None and this mint is what it was before).
+        profile = get_settings().policy.profile
+        profile_ceiling = (
+            PROFILE_CAPABILITY_CEILING.get(profile) if profile is not None else None
+        )
         self._grants = CapabilitySet.mint(
-            OBSERVE_CAPABILITIES, run_id=journal.run_id
+            compute_grants(OBSERVE_CAPABILITIES, profile_ceiling),
+            run_id=journal.run_id,
         )
         # Seeded from the run id (see ``random``): per-run determinism, the
         # coder facade's own discipline, at zero cost to the observer.

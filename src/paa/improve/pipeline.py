@@ -59,6 +59,7 @@ from typing import Any
 
 import structlog
 
+from paa.config import get_settings
 from paa.core.errors import PaaError
 from paa.core.types import ComplexityModality, Permission, PermissionMode
 from paa.improve.gate import (
@@ -81,6 +82,7 @@ from paa.improvement.reflection import (
     ReflectionReport,
 )
 from paa.pipelines.base import (
+    PROFILE_CAPABILITY_CEILING,
     Capability,
     CapabilityFacade,
     CapabilityNotGrantedError,
@@ -92,6 +94,7 @@ from paa.pipelines.base import (
     PipelineStatus,
     PipelineTask,
     RunLimits,
+    compute_grants,
 )
 from paa.pipelines.journal import CallJournal
 from paa.pipelines.replay import ReplayAction, ReplayedCallFailedError, ReplayView
@@ -159,7 +162,23 @@ class ImproveFacade:
         self._replay = replay
         self._target_file = target_file
         self._allow_insecure_signing = allow_insecure_signing
-        self._grants = CapabilitySet.mint(IMPROVE_CAPABILITIES, run_id=journal.run_id)
+        # The profile leg of the grant intersection (T-005, ADR-0056 D1.8):
+        # a ci_verify_only run's ceiling is the empty set, so every require()
+        # below fails closed (tighten-only — the ceiling can only shrink).
+        # Every other profile imposes no capability constraint of its own
+        # (its teeth are the mode it selects), so ``.get`` is None and this
+        # mint is exactly what it was before. The profile is the process
+        # posture (settings are lru-cached once per process, so mint time
+        # and construction time see the same value); ``paa improve`` has no
+        # admission refusal in front of it — this mint is the door.
+        profile = get_settings().policy.profile
+        profile_ceiling = (
+            PROFILE_CAPABILITY_CEILING.get(profile) if profile is not None else None
+        )
+        self._grants = CapabilitySet.mint(
+            compute_grants(IMPROVE_CAPABILITIES, profile_ceiling),
+            run_id=journal.run_id,
+        )
         self._rng_state = int(journal.run_id.hex[:16], 16)
         self._seq = 0
         # The gate's decision, carried to the commit stage between the
