@@ -253,6 +253,30 @@ class TestTheVersionRange:
         assert parse_version_range("<=1.0.0,>2.0.0") == (("<=", 1, 0, 0), (">", 2, 0, 0))
         assert version_in_range("1.5.0", "<=1.0.0,>2.0.0") is False
 
+    @pytest.mark.parametrize(
+        ("ver", "rng", "want"),
+        [
+            ("1.0.0", "<=1.0.0", True),  # <= satisfying boundary
+            ("1.0.1", "<=1.0.0", False),  # <= one past it
+            ("2.0.0", ">1.0.0", True),  # > satisfying side
+            ("1.0.0", ">1.0.0", False),  # > exact boundary excluded
+            ("1.2.3", "==1.2.3", True),  # == exact hit
+            ("1.2.4", "==1.2.3", False),  # == one past it
+            ("1.0.0", ">=1.0.0", True),  # >= exact boundary included
+        ],
+    )
+    def test_comparator_boundaries_are_exact(self, ver: str, rng: str, want: bool) -> None:
+        """The comparator table's arithmetic, both sides of every boundary.
+
+        W2-TREV-01 §6 P1-3 / §3 M5: the pre-existing rows exercise ``>=`` and
+        ``<`` satisfyingly but hit ``<=``/``>``/``==`` only through an
+        unsatisfiable conjunction ("<=", ">2.0.0" both arms negative), so an
+        off-by-one comparator swap ("<="->"<", ">"->">=", a mis-armed "==")
+        ships green. Each row here flips exactly under one comparator
+        mutation and no other: the boundary itself is the assertion.
+        """
+        assert version_in_range(ver, rng) is want
+
 
 class TestTheEnvJail:
     """The child env is built from scratch; only allowlisted names cross."""
