@@ -353,6 +353,13 @@ class PolicyRiskAgent(Agent):
     # beside the only check that reads it instead.
     _READ_ONLY_MUTATION_PATTERNS: tuple[tuple[str, str], ...] = (
         (r"\brm\b", "file removal"),  # any rm, recursive or not
+        # `find -delete` deletes matched files with no rm, no redirect, and no
+        # declared permission — none of the rows around it fired, so a
+        # "read-only" plan could remove a tree through it (the review's hole,
+        # W2-TREV-01 §6 P1-4). Read forms (`find . -name x`, `-print`) carry
+        # no `-delete` and stay allowed; `-exec rm ...` already trips the rm
+        # row above.
+        (r"\bfind\b.*\s-delete\b", "file removal via find"),
         (r"\b(rmdir|mv|cp|touch|mkdir|chmod|chown|ln|truncate|dd|shred)\b",
          "filesystem mutation"),
         (r"\bsed\s+(?:\S+\s+)*-i\b", "in-place edit"),

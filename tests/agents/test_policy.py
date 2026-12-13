@@ -1389,6 +1389,44 @@ class TestReadOnlyProfileTeeth:
             assert result.ok
             assert result.value["decision"] == "STATUS_APPROVED", command
 
+    @pytest.mark.parametrize(
+        ("command", "label"),
+        [
+            (["tee", "out.txt"], "file write via tee"),
+            (["sed", "-i", "s/a/b/", "f.txt"], "in-place edit"),
+            (["mkdir", "d"], "filesystem mutation"),
+            (["mv", "a", "b"], "filesystem mutation"),
+            (["npm", "install", "x"], "package installation"),
+            (["apt-get", "install", "-y", "x"], "system package mutation"),
+            # The hole the review named (W2-TREV-01 §6 P1-4 / §3 M7):
+            # `find -delete` removes files while matching none of the rows
+            # above — the pattern row lives beside it in
+            # _READ_ONLY_MUTATION_PATTERNS and this vector is its pin.
+            (["find", ".", "-delete"], "file removal via find"),
+        ],
+    )
+    async def test_read_only_refuses_the_pattern_table_row(
+        self, command: list[str], label: str
+    ) -> None:
+        """Every row of _READ_ONLY_MUTATION_PATTERNS carries its vector.
+
+        The table's own comment promises "every pattern carries a test
+        vector"; until this test, six of its ten rows had none, so a
+        pattern-row regression (a dropped alternation, a broken regex)
+        shipped green (W2-TREV-01 §3 M7). One parametrized row per pattern
+        row, through the gate's real verdict: STATUS_BLOCKED naming that
+        row's exact label.
+        """
+        from paa.ledger.profiles import PolicyProfile
+
+        agent = PolicyRiskAgent()
+        ctx = _profile_ctx(PermissionMode.READ_ONLY, PolicyProfile.READ_ONLY)
+        result = await agent.run(_msg([{"action": "danger", "command": command}]), ctx)
+        assert result.ok
+        verdict = result.value
+        assert verdict["decision"] == "STATUS_BLOCKED", command
+        assert verdict["reason"] == f"mutating operation under READ_ONLY: {label}"
+
     async def test_read_only_never_gates_clean_plans(self) -> None:
         """A clean read-only plan is approved without a human gate."""
         from paa.ledger.profiles import PolicyProfile

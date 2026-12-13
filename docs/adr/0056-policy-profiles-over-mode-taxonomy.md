@@ -85,18 +85,19 @@ table at `src/paa/ledger/profiles.py:125`.
    replacing the taxonomy.
 
 3. **Undeclared mutation teeth.** `_check_read_only`
-   (`src/paa/agents/policy.py:375`, table at
+   (`src/paa/agents/policy.py:388`, table at
    `src/paa/agents/policy.py:354`) scans the statement view for mutating
-   command shapes — `rm`, filesystem mutation, in-place edit, `tee`,
-   output redirection (fd-dups excluded), Git mutation (list forms
-   excluded), branch/tag mutation, package installation — refuse-first:
-   a legitimate read-only need that trips a pattern uses another profile.
+   command shapes — `rm`, `find -delete`, filesystem mutation, in-place
+   edit, `tee`, output redirection (fd-dups excluded), Git mutation (list
+   forms excluded), branch/tag mutation, package installation —
+   refuse-first: a legitimate read-only need that trips a pattern uses
+   another profile.
 
 4. **The sensitive set gates before the risk threshold.** Under
    `ask_on_sensitive`, a plan step declaring any of {NET_EGRESS,
    EXTERNAL_WRITE, FILE_DELETE, SCHEMA_MIGRATE}
    (`src/paa/ledger/profiles.py:93`) gates a human in `_needs_gate`
-   (`src/paa/agents/policy.py:561`) regardless of computed risk —
+   (`src/paa/agents/policy.py:574`) regardless of computed risk —
    "configured high-impact capabilities" is a property of the capability,
    not of a score. An unanswered gate parks the lineage AWAITING_HUMAN
    (ADR-0034 semantics); on the mediated surface the unattended ask
