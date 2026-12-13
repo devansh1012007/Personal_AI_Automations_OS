@@ -35,6 +35,15 @@
 | T-012 | P1.5 tail | evals | DEEP | false_blocks (needs P0.4) + review_time (needs P1.4) absent | evals/scoring.py, tests | summary.quality additive | T-005, T-010 | evals | 4 |
 | T-013 | P1.2 | policy | DEEP (DEFERRED) | no .paa/policy.yaml loader; spec gates on P0.4 | ledger/repo_policy.py(new), .paa/policy.yaml, docs | strict schema extra=forbid | T-005 | none | 5 |
 
+## Task status (T-000 reconciliation, 2026-12-13)
+Reconciled against git at `574ed36` by Wave 0R (evidence: reports/w0r-investigation/W0R-INV-capture.md §T-000):
+- **T-001 DONE** — landed via checkpoint `bcc030c` (2026-12-07); report postscripted.
+- **T-002 DONE (code) / PARTIAL (tests)** — landed via `bcc030c`; Wave 0R proved its traversal/symlink/exit-4-5-6 test claims FALSE → residuals closed by **T-002R (W1R)**.
+- **T-003 DONE** — computation via `1abefe2`, runner wire via `a887bf5`; the W1 NEED is SATISFIED; tail metrics are T-012 (W4).
+- **T-004 DONE** — landed via `bcc030c`; report postscripted.
+- **T-005/T-006/T-007/T-008/T-009/T-010/T-011/T-012 NOT-LANDED** — verified still open at `574ed36` (profiles 0 enforcement; adapter fields absent; no report module; no review module; no Action).
+- Audit campaign PRs #8–#11 (2026-12-09..12) landed 98 commits of hardening in between (plan §C said "78 commits" — corrected here).
+
 ## Conflict analysis (Phase 2)
 - **C2 write-contract (keystone):** exit-code + §6.3 state vocabulary produced by T-002, consumed by T-008/T-009/T-010/T-011. Resolution: T-002 lands Wave 1 and DEFINES it; downstream consumes. No in-wave C2.
 - **C1/C6 hotspot cli/main.py:** T-004 (W1 doctor), T-005 (W2 mode/profile), T-008 (W3 summary/first-run), T-010 (W4 review door). Resolution: **exactly one cli/main.py writer per wave**, sequenced across waves. Others build logic in NEW modules, post NEED for wiring.
@@ -48,11 +57,26 @@
 ### Wave 0 (investigation) — COMPLETE
 - Agents: INV-capture DONE, INV-policy DONE, INV-harness DONE, INV-cli DONE
 - Reports: reports/w0-investigation/{INV-capture,INV-policy,INV-harness,INV-cli}.md
-- Baseline: ruff 0, mypy 0 (255 files); pytest baseline pending (full suite running)
+- NOTE: ran at `474d457`, BEFORE the audit campaign — superseded for current facts by Wave 0R.
 
-### Wave 1 — keystone + SURFACE (T-001, T-002, T-003, T-004)
-- Write-sets disjoint; sole cli/main.py writer = T-004.
-- Pre-mortem: T-002 exit-code contract must be internally consistent before downstream waves; T-004 doctor must not crash on a raising backend (collect_sandbox_facts guards).
+### Wave 0R (re-investigation at 574ed36) — COMPLETE (2026-12-13)
+- Agents: W0R-INV-capture DONE, W0R-INV-policy DONE, W0R-INV-evals DONE, W0R-INV-cli DONE (read-only, parallel)
+- Reports: reports/w0r-investigation/{W0R-INV-capture,W0R-INV-policy,W0R-INV-evals,W0R-INV-cli}.md
+- Result: all plan claims verified; two claim corrections (audit = 98 commits not 78; W1-IMPL-02 test claims false); two ORCH decisions taken (A-006 exit-contract scope on the attest door; A-007 INCOMPLETE producer path).
+
+### Wave 1 — keystone + SURFACE (T-001, T-002, T-003, T-004) — EXECUTED (2026-12-07)
+- Landed via checkpoint `bcc030c` (122 files) + `1abefe2`/`a887bf5`; the session was cut before the ledger/reports were updated (reconciled by T-000, 2026-12-13).
+- Write-sets were disjoint; sole cli/main.py writer = T-004.
+
+### Wave 1R — reconcile + harden (T-000 ORCH, T-002R W1-IMPL-05/05R/IMPR-01) — CLOSED (2026-12-13)
+- Branch: `evrt/w1r-reconcile-harden` (base 574ed36).
+- Commits: 574ed36 (plan), e9ab96c (wave-0R docs), 6bb746b (T-000 reconciliation), fa173e3/a99b011/4fafd34/11d2715 (T-002R impl), 1645fad (gate-1 + reviews + status), 70571bd/e213e58 (improvement), 942d430 (NEED resolution), 937bc67 (delta fixes + status regen).
+- T-002R delivered: exits 4/5/6 + state-precedence pins through the real `paa verify` door; consistency-drift branch pins (workspace/head/file-count); 4 hostile classes (traversal/symlink/duplicate-field/oversized) + hostile digest shapes; `verify_record` policy_digest recompute incl. cross-surface coherence, null-digest refusal, non-object grading (fail-before proven: 5F/3P at pre-fix tree, re-proven independently twice); exit-code table in `attested-bundle-spec.md`; `docs/modules/eval.md` (29 citations verified).
+- T-000 delivered: ledger/mission/W1-reports reconciled to landed reality (postscripts; W1-IMPL-02 test claims marked FALSE).
+- Gates: w1r-1 (pre-improve): ruff 0 / mypy 0 / pytest exit 0 / status 1 (stale block, regenerated green); w1r-2 (final, at 942d430): ruff 0 / mypy 0 / pytest exit 0 / status 1 (stale at collection, regenerated green at 937bc67 — CI re-verifies the merged tree).
+- Reviews: W1R-REV-01 APPROVE-WITH-CHANGES (0B/0M/4MIN/2NIT), W1R-TREV-01 APPROVE-WITH-CHANGES (fail-before re-proven; 5/8 mutation survivors), W1R-REV-02 delta APPROVE-WITH-CHANGES (0B/0M/1MIN/2NIT). Cycle used: 1/2.
+- Dispositions: 9 FIXED (E-1..E-6, R-W1R-07, R-W1R-101, R-W1R-106); DEFERRED: R-W1R-102 (writer-side stamp canonicalization — fail-closed, next-wave ticket), R-W1R-105, P3 E-7..E-12 (nice-to-have sketches preserved in W1R-TREV-01 §6).
+- Out-of-plan findings recorded: INCOMPLETE/exit-5 is defensive-only (no honest producer; A-007 seam pinned); click 8.1.8 (stale interpreter) fails `test_usage_is_exit_2`, current click 8.5.1 passes; the repo `.venv` was rebuilt 2026-12-13 (uv + `--python` flag required; see A-008).
 
 ### Wave 2 — DEEP authority + harness (T-005, T-006, T-007)
 - Sole cli/main.py writer = T-005. evals/ split T-006 (harnesses) vs T-007 (tasks/runner/scoring).
@@ -63,7 +87,7 @@
 ### Wave 4 — review + CI + tail (T-010, T-011, T-012)
 - Sole cli/main.py writer = T-010. T-011 = .github/actions. T-012 = evals.
 
-### Wave 5 — repo policy (T-013) — DEFERRED pending P0.4 stabilization + user go-ahead.
+### Wave 5 — repo policy (T-013) — GO-AHEAD RECEIVED (operator, 2026-12-13: "don't stop until all 5 gates are done"); executes after W4 once P0.4 semantics are stable. Format default per Wave 0R: TOML via stdlib `tomllib` (ADR-0030 no-PyYAML), schema strict `extra=forbid`.
 
 ## Deep dives
 | Task | Agent | Design approved by | Report | Reviewers |
@@ -75,9 +99,10 @@
 | T-013 | — | — | — | — |
 
 ## Deferred / open items
-- T-013 (P1.2 repo policy) — deferred until P0.4 profile semantics stabilize (spec P1.2:296).
+- T-013 (P1.2 repo policy) — W5 scheduled (operator go-ahead 2026-12-13); still gated on P0.4 stabilizing in W2.
 - §10 pilot acceptance criteria + §11 open decisions — operator-gated.
 - P1.5 tail (T-012) false_blocks/review_time — need T-005+T-010 first.
+- F-17-07 (record door lacks the reserved-child-env refusal `observe` has) — out-of-plan discovery, NOT scheduled; cite with evidence if picked up (Wave 0R note: the VISION_GAP_REGISTER.md citation in the original ledger row does not exist — the finding itself is real, per reports/w0r-investigation/W0R-INV-evals.md).
 
 ## Out-of-plan discoveries
 - INV-capture: `docs/Audit/VISION_GAP_REGISTER.md` F-19-03/05/08, F-17-07 (`paa record run --env` lacks the reserved-key refusal `observe` has) — NOT re-verified this run.

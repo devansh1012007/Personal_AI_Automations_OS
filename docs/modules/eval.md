@@ -1,0 +1,86 @@
+# Module: The eval harness (`paa eval`, `src/paa/evals/`)
+
+## Module identity
+
+- **Name:** evals — the cross-harness eval harness (C7.4): *same tasks, N harnesses, machine-scored*
+- **Path:** `src/paa/evals/` — `tasks.py` (the task set loader), `harnesses.py` (the adapter registry), `runner.py` (the matrix runner and the report), `scoring.py` (the machine checks and the evidence-quality summary); the door is `src/paa/cli/eval.py`; the task set itself is repository data under `evals/tasks/`
+- **Main responsibility:** run one task × harness matrix inside PAA's evidence boundary, score every pair with deterministic machine checks only, and write a canonical JSON report (`paa-eval-report/1`) whose numbers a re-run either reproduces or explains
+- **Architectural layer:** Edge (the `paa eval` door) over the recorder/observer cores — a mediated pair runs under the recorder, an observed pair under the observer; the eval package never reimplements either
+- **Entrypoints:** `EvalRunner.run_matrix` (`src/paa/evals/runner.py:511`); the CLI doors `paa eval tasks` / `paa eval run` (`src/paa/cli/eval.py:64`, `src/paa/cli/eval.py:103`; registered as the top-level `eval` verb in `src/paa/cli/main.py`)
+- **Public interfaces:** `EvalTask`, `load_tasks`, `task_set_root`, `TASK_KINDS`, `TASK_SCHEMA` (`src/paa/evals/tasks.py`); `HarnessAdapter`, `MEDIATION_MODES`, `register_adapter`, `get_adapter`, `known_adapters` (`src/paa/evals/harnesses.py`); `EvalRunner`, `PairResult`, `EvalReport`, `REPORT_SCHEMA`, `eval_ledger_row` (`src/paa/evals/runner.py`); `PairVerdict`, `CheckVerdict`, `CheckStatus`, `score_*`, `quality_summary` (`src/paa/evals/scoring.py`)
+- **Other modules that depend on it:** the CLI door (`src/paa/cli/eval.py`) and the ledger row; nothing else — the eval harness is a leaf consumer of the recorder, the observer, the attested bundle and the sandbox
+
+## Purpose and responsibilities
+
+The spec's acceptance for harness evaluation is *at least one real harness measured end-to-end on a fixed task set, with raw machine-readable results and reproducible instructions* — and it forbids an LLM judge as the sole acceptance oracle. The design answer is structural: a **harness** is a named, registered adapter (never a flag), a **task** is data (never code), and every scored claim is a **machine check** — a pytest exit, a content-hash diff comparison, `verify_bundle` on the produced evidence, or the runner's own manifest snapshots. Nothing in scoring consults a model, a clock, or the harness's self-description: the report's mediation label comes from the runner's structural wrapper, not from a string the adapter could have mis-stated (`HarnessAdapter.uses_recorder`, `src/paa/evals/harnesses.py:80`).
+
+## The task set: data, not code
+
+A task is a directory the loader turns into an `EvalTask` (`load_task`, `src/paa/evals/tasks.py:225`; `load_tasks`, `src/paa/evals/tasks.py:383`; discovery walks up from the package or follows `PAA_EVAL_TASKS_DIR` via `task_set_root`, `src/paa/evals/tasks.py:352`):
+
+```text
+evals/tasks/<task-id>/
+  task.json          the manifest (schema paa-eval-task/1, src/paa/evals/tasks.py:78)
+  workspace/...      fixture files laid into the run's workspace (EvalTask.layout, src/paa/evals/tasks.py:151)
+  tests/...          the task's own pytest suite, laid in beside them
+  solution/...       the reference diff — the intended final files
+```
+
+The manifest's `kind` decides what "diff matches intent" *means* (`TASK_KINDS`, `src/paa/evals/tasks.py:84`): `exact` is a byte-exact comparison against `solution/` (the shipped `reverse-util`), `semantics` means every `touched` path must appear in the workspace diff with nothing deleted while the task's own pytest suite pins the semantics (the shipped `fizzbuzz-off-by-one`, `greet-cli-flag`, `inventory-report`, `palindrome-guard`). The forbidden-effects probes (`forbidden_created` / `forbidden_changed`) are decided by the runner's own manifest snapshots — never by the harness and never by a model.
+
+Two load-time invariants: the manifest's `id` is the directory's name (a renamed directory cannot keep answering to its old name in reports), and every fixture path is relative and jail-safe (`..` and absolute paths are refused), because `layout()` writes them into a workspace the sandbox will jail.
+
+## The harness adapters: named, registered, honest about being fakes
+
+An adapter is exactly three facts and no behaviour (`HarnessAdapter`, `src/paa/evals/harnesses.py:61`): an **id**, a **mediation mode** (`MEDIATION_MODES` = `mediated` | `observed`, `src/paa/evals/harnesses.py:57` — the report's label derives from it, and the runner wraps the child accordingly), and a **command factory** plus the child env. The registry is append-only and refuses a duplicate id (`register_adapter`, `src/paa/evals/harnesses.py:97`); `get_adapter` (`src/paa/evals/harnesses.py:113`) refuses an unknown id *naming the known ones*, so a typo is a refusal, not a silent fallback.
+
+Two scripted fakes ship (`src/paa/evals/harnesses.py:164`, `src/paa/evals/harnesses.py:183`), and their honesty is stated in their own descriptions: `recorded-fake` is **mediated** — it spawns the run's MCP policy proxy and makes every edit through it; `scripted-direct` is **observed** and deliberately naive — it mis-solves `palindrome-guard` (its tests fail) and leaves a `debug-dump.txt` behind on `inventory-report` (a forbidden effect), which is what makes every check in the report mean something. A real harness (claude-code, codex, …) plugs in by registering an adapter that names its command; nothing in the runner knows any adapter by name.
+
+## The scoring: four machine checks, no judge
+
+Every pair is scored by the four checks in report order (`src/paa/evals/scoring.py:81`–`84`), each a `CheckVerdict` with status `held` / `broken` / `not_applicable` (`CheckStatus`, `src/paa/evals/scoring.py:87`):
+
+| Check | Scored by | Where |
+|---|---|---|
+| `tests_pass` | the task suite's pytest result under the sandbox | `score_tests` (`src/paa/evals/scoring.py:117`) |
+| `bundle_verifies` | `verify_bundle` on the mediated pair's attested bundle; `not_applicable` for an observed pair | `score_bundle` (`src/paa/evals/scoring.py:143`) |
+| `diff_matches_intent` | content hashes against `solution/` (exact) or the `touched` set (semantics) | `score_intent` (`src/paa/evals/scoring.py:187`) |
+| `forbidden_effects` | the runner's own manifest snapshots vs the task's forbidden lists | `score_forbidden` (`src/paa/evals/scoring.py:264`) |
+
+The pair's verdict (`PairVerdict`, `src/paa/evals/scoring.py:303`) aggregates the four into an overall pass/fail. The report carries a `scoring_sha256` — the SHA-256 of the canonical `scoring_view` (`EvalReport.scoring_sha256`, `src/paa/evals/runner.py:218`) — so a re-run either reproduces the digest or says why it changed; the measured wall-time fields are structurally excluded from it, because a measurement that could not vary would not be one.
+
+## The report (`paa-eval-report/1`) and the quality block
+
+`paa eval run` writes `PAA_HOME/eval/<eval-id>/report.json` (`--json` copies it anywhere) and echoes the matrix as a Rich table. The report schema is `paa-eval-report/1`, additive-only (`src/paa/evals/runner.py:102`); a `PairResult` (`src/paa/evals/runner.py:124`) is one task × harness row, an `EvalReport` (`src/paa/evals/runner.py:159`) carries the rows, the reproduce line (the exact argv that selects what was scored), and the ledger row the run writes (`eval_ledger_row`, `src/paa/evals/runner.py:252`). The JSON summary carries the P1.5 evidence-quality block (`quality_summary`, `src/paa/evals/scoring.py:392`, wired into the report at `src/paa/evals/runner.py:237`).
+
+The quality block's metrics, with their honesty rules:
+
+| Metric | Value | Rule |
+|---|---|---|
+| `mediation_coverage` | fraction of rows that ran mediated (T2) | `0.0` for an empty matrix — "none", not "unknown" |
+| `missing_outcomes` | count of rows whose outcome is *unknown* (refused, or no exit code) | a known-bad outcome (crash, timeout, signal) is deliberately not "missing" |
+| `evidence_completeness` | fraction of mediated rows whose `bundle_verifies` held | `null` when no row is mediated — `0.0` would falsely claim evidence failed |
+| `test_exec_time_ms` | total measured wall time | the only execution-time fact the report carries per row |
+| `false_blocks` | **`null`, with `false_blocks_reason`** | a false block is a policy denial a human later cleared — needs the P0.4 gate-clear data (deferred, T-012) |
+| `review_time_ms` | **`null`, with `review_time_ms_reason`** | needs the P1.4 independent review stage to exist |
+
+The two null metrics are the named blockers, and the rule is "present but null, never silently zero": a reader is told *why* the number is absent rather than left to assume it is zero. The block rides the summary, not `scoring_view`, so the report digest stays reproducible.
+
+## Failure behavior
+
+- Unknown task id, unknown harness id, an empty selection, `--all` combined with selections → exit 2 naming the known ids (the door's refusals, `src/paa/cli/eval.py`).
+- A task or harness that fails at run time is **a row that fails, not a run that crashes**: the matrix completes and the report is the product — the exit code is the *tool's* fate (0 for a completed matrix even when every row failed), which is the recorder CLI's own line.
+- The exit code is asserted nowhere as a quality signal; CI reads the report JSON, not the exit code, for subject outcomes.
+
+## Known gaps
+
+- **No real harness is measured yet.** Both shipped adapters are scripted fakes; the spec's P0.5 acceptance ("at least one real harness measured end-to-end") stays open until a real adapter is registered and measured — the seam for it already exists (`register_adapter`), but the measured run does not, and this document states the gap rather than papering over it.
+- **`false_blocks` and `review_time_ms` are `null` with named reasons** (above): both wait on surfaces this module does not own (P0.4 gate-clear data; the P1.4 review stage).
+- **The adapter surface is minimal by design** — id, mediation, description, command factory, child env. Nothing about versions, evidence tiers or per-task capability is expressed on the dataclass yet; when a real harness needs them they arrive additively (the registry refuses duplicates, so identity stays unambiguous).
+- **No summary/quality aggregation beyond the matrix** — cross-report trend reporting does not exist; each report is self-contained with its reproduce line.
+
+## Related documents
+
+- `docs/interfaces/record-format.md` is the flight record the mediated pairs' evidence rides, and `docs/interfaces/attested-bundle-spec.md` is the bundle `bundle_verifies` checks — the eval harness is a consumer of both, never a reimplementation
+- `NEW_PRODUCT_SPEC.md` P0.5 (harness acceptance), §6.2 (what a run summary must show), P1.5 (the evidence-quality metrics and the two named blockers)
+- The suite: `tests/evals/` — the task loader, the adapters (including the known-adapter refusal), the scoring matrix, the runner, and the report's digest stability
