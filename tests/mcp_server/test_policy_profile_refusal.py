@@ -49,6 +49,40 @@ class TestTheCeilingRefusal:
         assert len(denied) == 1
 
 
+class TestTheModeProfileDisambiguation:
+    """The ceiling is keyed on the *profile*, never on the mode it implies.
+
+    W2-TREV-01 §3 M3: ``ci_verify_only`` implies LOCKDOWN, so a test that
+    sets both (as ``TestTheCeilingRefusal`` above does) survives a mutation
+    that keys the ceiling on the *mode* — the conflation the sketch calls a
+    mode-keyed mutation. This row discriminates: ASK mode with a
+    ``ci_verify_only`` profile must still refuse every call (the profile arm
+    of ``_policy_ceiling`` fires; its mode is not LOCKDOWN), and — the other
+    half of the same discrimination — a LOCKDOWN mode with *no* profile
+    keeps its read ceiling (the air-gap row, already pinned by
+    ``test_tools.py::test_lockdown_refuses_writes_and_model_calls`` and
+    ``test_protocol.py::test_denial_never_executes_the_tool``). Two keys,
+    two refusal rows, neither implies the other.
+    """
+
+    async def test_ask_mode_with_ci_verify_only_profile_still_refuses(self, mcp) -> None:
+        """Profile-keyed: ci_verify_only refuses under a non-LOCKDOWN mode."""
+        h = mcp(
+            permission_mode=PermissionMode.ASK,
+            policy_profile=PolicyProfile.CI_VERIFY_ONLY,
+        )
+        await h.initialize()
+        sid = await h.service.create_session(scope="mcp")
+        response = await h.call(
+            "tools/call",
+            {
+                "name": "memory_remember",
+                "arguments": {"statement": "x", "session_id": str(sid)},
+            },
+        )
+        assert error_code(response) == PERMISSION_DENIED
+
+
 class TestTheAuthRefusalStamp:
     async def test_auth_refusal_gains_source_and_profile_keys(self, mcp) -> None:
         """Emitter 5: source always; the profile keys iff configured."""
