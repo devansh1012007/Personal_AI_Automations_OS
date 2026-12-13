@@ -169,7 +169,7 @@ checks and warnings at read time; it is never a bundle field.
 |---|---|---|
 | `0` | `VERIFIED` | Every door held and no caveat applies — no missing optional evidence, not T1-only. |
 | `1` | `INVALID` | A signature, schema, chain, digest or consistency check fails — including the hostile-input refusals: a malformed artifact gets a structured verdict, never a traceback. |
-| `2` | — (not a §6.3 state) | Usage refusal: a malformed command line at the attest/verify doors, and `paa attest pr` refusing to render a bundle that does not verify. |
+| `2` | — (not a §6.3 state) | Usage/refusal exit at the attest doors: a malformed command line, an `attest build` refusal (the signing key cannot load, or the build refuses the material — secrets, an unreadable or hostile workspace, unusable evidence — printed as `attest refused`), and `paa attest pr` refusing to render a bundle that does not verify. |
 | `3` | `VERIFIED_WITH_WARNINGS` | Integrity holds but a caveat applies: a T1-only run, tests that are all asserted, a forgeable dev-fallback signature, or a signed git honesty caveat. Non-zero on purpose — a T1-only capture must never read as a plain green success. |
 | `4` | `POLICY_REJECTED` | The bundle is intact and a recorded approval decision is `rejected` — the format records rejections, never refuses them, and the state grades them. |
 | `5` | `INCOMPLETE` | Required evidence is missing: the signed diff section says the workspace manifest was truncated. |

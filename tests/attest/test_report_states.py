@@ -52,11 +52,17 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from paa.attest.bundle import load_or_generate_key, read_manifest
+from paa.attest.bundle import (
+    Approval,
+    build_bundle,
+    load_or_generate_key,
+    read_manifest,
+)
 from paa.attest.format import chain_steps, sign_attestation
 from paa.attest.verify import read_section, verify_bundle
 from paa.cli.main import app
 from paa.ledger.events import canonical_json
+from paa.observe.bundle import ObserveBundle
 
 pytestmark = pytest.mark.requires_attest
 
@@ -134,6 +140,33 @@ def _observe_a_signalled_run(ws: Path, home: Path) -> Path:
     bundles = list((home / "observe").rglob("bundle.json"))
     assert len(bundles) == 1
     return bundles[0]
+
+
+def _observe_bundle_with_classification(
+    ws: Path,
+    classification: dict[str, object],
+    *,
+    run_id: str = "run-arms",
+) -> Path:
+    """A T1 observe bundle carrying the given classification — the
+    producer-side shape the state derivation reads. ``timed_out`` and
+    ``resource_killed`` are real ``CrashClass`` vocabulary the observer
+    emits (``src/paa/observe/observer.py``), but no fast deterministic
+    harness produces them on demand, so the fixture plays the producer
+    exactly as the hostile suite's ObserveBundle-direct pattern does:
+    the builder embeds the bundle, the verifier and the CLI run unmocked
+    on the resulting signed bytes."""
+    bundle = ObserveBundle(
+        run_id=run_id,
+        command=("pytest", "-q"),
+        workspace=str(ws),
+        child={"exit_code": None},
+        classification=classification,
+    )
+    bundle.finalise()
+    path = ws.parent / f"observe-{run_id}" / "bundle.json"
+    bundle.write(path)
+    return path
 
 
 def _attest(
@@ -300,7 +333,68 @@ def _resign_with_truncated_diff(bundle_dir: Path, key_path: Path) -> None:
     )
 
 
-class TestTheConsistencyDoor:
+class TestTheStatePrecedenceOrder:
+    """The documented precedence of the §6.3 states, pinned pairwise:
+    ``INVALID`` outranks everything, then ``POLICY_REJECTED`` (a definite
+    negative), then ``UNKNOWN_OUTCOME`` (uncertainty), then
+    ``INCOMPLETE`` (a gap). No earlier test combined two signals, so a
+    reordering of the three middle branches flipped no existing
+    assertion — each pair here is pinned through the real door, with the
+    bundle's integrity asserted intact so the state is the precedence's
+    verdict, not a hidden ``INVALID``. All three pass today: they pin
+    shipped behavior, they change only if the precedence regresses."""
+
+    def test_a_rejected_bundle_that_also_ran_signalled_grades_the_rejection(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """A signalled run with unreconciled effects, attested under a
+        recorded rejection: the definite negative outranks the uncertainty
+        — POLICY_REJECTED, exit 4."""
+        test_bundle = _observe_a_signalled_run(git_ws, home)
+        bundle_dir = _attest(
+            git_ws, home, test_bundle, approval="cli:operator:rejected:vetoed"
+        )
+        verdict = verify_bundle(bundle_dir)
+        assert verdict.ok, [c.detail for c in verdict.checks]
+        result = runner.invoke(app, ["verify", str(bundle_dir)])
+        assert result.exit_code == 4, result.output
+        assert "POLICY_REJECTED" in result.output
+        assert verdict.state == "POLICY_REJECTED"
+
+    def test_a_rejected_bundle_with_a_truncated_manifest_grades_the_rejection(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """A recorded rejection on a bundle whose signed diff says the
+        manifest was truncated: the rejection outranks the gap —
+        POLICY_REJECTED, exit 4, even though the INCOMPLETE trigger also
+        fires."""
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(
+            git_ws, home, test_bundle, approval="cli:operator:rejected:vetoed"
+        )
+        _resign_with_truncated_diff(bundle_dir, home / "attest" / "attest-key.json")
+        verdict = verify_bundle(bundle_dir)
+        assert verdict.ok, [c.detail for c in verdict.checks]
+        result = runner.invoke(app, ["verify", str(bundle_dir)])
+        assert result.exit_code == 4, result.output
+        assert "POLICY_REJECTED" in result.output
+        assert verdict.state == "POLICY_REJECTED"
+
+    def test_a_signalled_run_with_a_truncated_manifest_is_still_unknown(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """A signalled run whose signed diff says the manifest was
+        truncated: uncertainty outranks the gap — UNKNOWN_OUTCOME, exit 6,
+        even though the INCOMPLETE trigger also fires."""
+        test_bundle = _observe_a_signalled_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        _resign_with_truncated_diff(bundle_dir, home / "attest" / "attest-key.json")
+        verdict = verify_bundle(bundle_dir)
+        assert verdict.ok, [c.detail for c in verdict.checks]
+        result = runner.invoke(app, ["verify", str(bundle_dir)])
+        assert result.exit_code == 6, result.output
+        assert "UNKNOWN_OUTCOME" in result.output
+        assert verdict.state == "UNKNOWN_OUTCOME"
     """Evidence bound to the attested identity: a test bundle that
     witnessed a different final tree fails the door, and the failure
     grades the verdict INVALID through the CLI (exit 1)."""
@@ -359,3 +453,69 @@ class TestTheConsistencyDoor:
         assert result.exit_code == 1, result.output
         assert "INVALID" in result.output
         assert "consistency" in result.output
+
+
+class TestTheUnknownOutcomeArms:
+    """Every arm of the UNKNOWN_OUTCOME trigger is a graded state: the
+    derivation reads ``classification.state in ("signalled", "timed_out",
+    "resource_killed")`` with the workspace changed, and only the
+    ``signalled`` arm was driven by an earlier test — dropping either
+    other arm from the tuple would have survived the suite. Both arms
+    here are real ``CrashClass`` vocabulary played through the producer
+    shape (see ``_observe_bundle_with_classification``), built and signed
+    honestly, and verified through the door. Both pass today: they pin
+    shipped behavior."""
+
+    def _unknown_arm_bundle(
+        self, git_ws: Path, home: Path, tmp_path: Path, state: str
+    ) -> Path:
+        test_bundle = _observe_bundle_with_classification(
+            git_ws, {"state": state, "workspace_changed": True}
+        )
+        out = tmp_path / f"bundle-{state}"
+        build_bundle(
+            out_dir=out,
+            workspace=git_ws,
+            goal="ship the feature",
+            test_bundles=[test_bundle],
+            approvals=[
+                Approval(
+                    approver_kind="cli",
+                    approver_id="operator",
+                    decision="approved",
+                    recorded_at="2026-11-25T00:00:00+00:00",
+                )
+            ],
+            key=load_or_generate_key(home / "attest" / "attest-key.json"),
+        )
+        return out
+
+    def test_a_timed_out_run_with_unreconciled_effects_is_unknown(
+        self, git_ws: Path, home: Path, tmp_path: Path
+    ) -> None:
+        """A run the clock killed, leaving workspace effects it could not
+        reconcile: UNKNOWN_OUTCOME — exit 6, same grade as a signalled
+        run."""
+        bundle_dir = self._unknown_arm_bundle(git_ws, home, tmp_path, "timed_out")
+        verdict = verify_bundle(bundle_dir)
+        assert verdict.ok, [c.detail for c in verdict.checks]
+        result = runner.invoke(app, ["verify", str(bundle_dir)])
+        assert result.exit_code == 6, result.output
+        assert "UNKNOWN_OUTCOME" in result.output
+        assert verdict.state == "UNKNOWN_OUTCOME"
+
+    def test_a_resource_killed_run_with_unreconciled_effects_is_unknown(
+        self, git_ws: Path, home: Path, tmp_path: Path
+    ) -> None:
+        """A run the resource guard killed, leaving workspace effects it
+        could not reconcile: UNKNOWN_OUTCOME — exit 6, same grade as a
+        signalled run."""
+        bundle_dir = self._unknown_arm_bundle(
+            git_ws, home, tmp_path, "resource_killed"
+        )
+        verdict = verify_bundle(bundle_dir)
+        assert verdict.ok, [c.detail for c in verdict.checks]
+        result = runner.invoke(app, ["verify", str(bundle_dir)])
+        assert result.exit_code == 6, result.output
+        assert "UNKNOWN_OUTCOME" in result.output
+        assert verdict.state == "UNKNOWN_OUTCOME"

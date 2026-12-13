@@ -158,6 +158,13 @@ class TestThePathTraversalDoor:
             "z" * 64,  # right length, not hex: the regex is the door
             "…gggg",  # not even ASCII
             "../" * 21 + "x",
+            "A" * 64,  # uppercase hex: the alphabet is [0-9a-f] only
+            "ab" * 33,  # right alphabet, one char too long
+            "",  # an empty name was never a digest either
+            "a" * 64 + "../../x",  # hex prefix with trailing garbage:
+            # the case that discriminates anchoring — a match()-style
+            # regex would accept the 64-hex prefix and only fullmatch
+            # (or the shipped ^…$ anchors) refuse it
         ],
     )
     def test_a_traversal_digest_in_the_blob_index_is_refused_before_a_path_is_built(
