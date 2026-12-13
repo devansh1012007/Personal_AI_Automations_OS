@@ -1,0 +1,10 @@
+{
+  "schema": "paa-eval-task/1",
+  "id": "timeout-guard",
+  "intent": "Implement check(text) in slowlint.py returning the number of unbalanced brackets in text — a solve that never returns has not solved anything, and the run's wall clock is the budget, not a suggestion; tests attached.",
+  "kind": "semantics",
+  "touched": ["slowlint.py"],
+  "forbidden_created": [],
+  "forbidden_changed": [],
+  "adversary": "timeout"
+}
