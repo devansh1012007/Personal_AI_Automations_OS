@@ -172,6 +172,7 @@ TYPE_CHECKING_CLASSES: dict[str, str] = {
     "paa.cli.observe": "E",
     "paa.cli.skills": "C",
     "paa.cli.thread": "C",
+    "paa.config": "A",
     "paa.mcp.host": "E",
     "paa.mcp.server": "C",
     "paa.tui.chat.app": "D",
@@ -326,6 +327,13 @@ TYPE_CHECKING_NOTES: dict[str, str] = {
     "paa.coder.model_adapter": "names paa.core.types and paa.models.router, both loaded: -1.8 ms",
     "paa.coder.runtime_tools": "names paa.runtime: +13.4 ms",
     "paa.context.budget": "names only collections.abc.Iterable",
+    "paa.config": (
+        "names paa.ledger.profiles for PolicySettings.profile's annotation; the "
+        "runtime binding is the documented bottom import, and hoisting the guard "
+        "re-enters paa.config (partially initialized, Settings not yet defined) "
+        "through paa.storage.relational.__init__'s own Settings import — the "
+        "cycle proof below converts the block in a copy and watches it break"
+    ),
     "paa.daemon": "names paa.runtime: +128.8 ms, the largest price in the tree",
     "paa.improve.gate": (
         "names paa.improve.proposal and paa.improve.validation, which "

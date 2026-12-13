@@ -59,8 +59,9 @@ operator LOCKDOWN would be a widening path.
 the mode taxonomy** — not a new authority system, not a facade-only filter.
 The vocabulary is exactly four names (`read_only`, `workspace_write`,
 `ask_on_sensitive`, `ci_verify_only`), byte-equal to the spec strings,
-never normalized, frozen in `src/paa/ledger/profiles.py:58` with the spec
-table at `src/paa/ledger/profiles.py:126`.
+never normalized, frozen in `src/paa/core/types.py:743` (the enum;
+re-exported unchanged by the profiles module) with the spec
+table at `src/paa/ledger/profiles.py:125`.
 
 1. **The four bindings** (each profile implies exactly one mode, total and
    injective, pinned by test):
@@ -94,7 +95,7 @@ table at `src/paa/ledger/profiles.py:126`.
 4. **The sensitive set gates before the risk threshold.** Under
    `ask_on_sensitive`, a plan step declaring any of {NET_EGRESS,
    EXTERNAL_WRITE, FILE_DELETE, SCHEMA_MIGRATE}
-   (`src/paa/ledger/profiles.py:94`) gates a human in `_needs_gate`
+   (`src/paa/ledger/profiles.py:93`) gates a human in `_needs_gate`
    (`src/paa/agents/policy.py:561`) regardless of computed risk —
    "configured high-impact capabilities" is a property of the capability,
    not of a score. An unanswered gate parks the lineage AWAITING_HUMAN
@@ -151,6 +152,20 @@ table at `src/paa/ledger/profiles.py:126`.
 
 ## Consequences
 
+- **The `PolicyProfile` enum lives in the core vocabulary module.**
+  SPEC DEVIATION from the original placement (this ADR's Decision said
+  "frozen in `src/paa/ledger/profiles.py`"): the enum moved to
+  `src/paa/core/types.py` and is re-exported unchanged by the profiles
+  module, so importers, digests and payloads are byte-identical. The
+  original placement forced `paa.agents.base` to import the ledger at
+  import time; the ledger's init chain (`replay` → `paa.memory` →
+  `creator`) re-enters `paa.agents.reasoning` while it is only partially
+  initialized — a cycle invisible to a warm interpreter and fatal to a
+  fresh one (`test_every_module_under_src_paa_imports_in_a_fresh_interpreter`
+  is the lock that caught it). A vocabulary type that config, agents,
+  ledger, pipelines, MCP and the CLI all name belongs in the vocabulary
+  module; the spec rows, resolution and digests stay in
+  `paa/ledger/profiles.py`.
 - **READ_ONLY is not an RFC §9.1 mode.** `paa mode read_only` now
   resolves, and the mode verb's help names it. LOCKDOWN-specific
   enforcement does not auto-apply to READ_ONLY — READ_ONLY is a *write*

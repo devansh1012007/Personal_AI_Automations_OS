@@ -69,10 +69,11 @@ on every new emission (ADR-0056):
 
 The digest is the profile's content address over its *effective* spec —
 the grants column is read from the mode's matrix row, so the digest cannot
-drift from enforcement (`profile_digest()`, `src/paa/ledger/profiles.py:183`;
-the frozen table `src/paa/ledger/profiles.py:126`; precomputed at import,
-`src/paa/ledger/profiles.py:200`). The vocabulary is the four NPS strings
-(`src/paa/ledger/profiles.py:58`); nothing normalizes a label (NPS:252).
+drift from enforcement (`profile_digest()`, `src/paa/ledger/profiles.py:182`;
+the frozen table `src/paa/ledger/profiles.py:125`; precomputed at import,
+`src/paa/ledger/profiles.py:199`). The vocabulary is the four NPS strings
+(the `PolicyProfile` enum, `src/paa/core/types.py:743`, re-exported by the
+profiles module); nothing normalizes a label (NPS:252).
 The golden file is `tests/ledger/test_policy_events.py:53` — a version bump
 updates those rows in the same commit (ADR-0046's rule).
 

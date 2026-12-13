@@ -24,17 +24,25 @@ SPEC DEVIATION (docs/adr/0056): profiles are a vocabulary *over* the RFC
 mode but the grant-matrix row the profile layer selects. This module is
 data, frozen at import: ``PROFILE_SPECS`` and ``PROFILE_DIGESTS`` are
 module-level constants, resolution and digesting cost no I/O and no locks.
+
+SPEC DEVIATION (docs/adr/0056, wave-2 fix): the ``PolicyProfile`` enum
+itself lives in :mod:`paa.core.types` — the leaf every subsystem imports
+without cycles — and is re-exported here unchanged, so every existing
+``from paa.ledger.profiles import PolicyProfile`` keeps working and the
+digests are untouched. It was defined here first; that placement forced
+``paa.agents.base`` to import the ledger at import time, whose init chain
+re-enters ``paa.agents.reasoning`` mid-initialization (a cycle invisible to
+a warm interpreter, fatal to a fresh one).
 """
 
 from __future__ import annotations
 
-import enum
 import hashlib
 from dataclasses import dataclass
 from typing import Any, Final
 
 from paa.core.errors import PaaError
-from paa.core.types import Permission, PermissionMode
+from paa.core.types import Permission, PermissionMode, PolicyProfile
 from paa.ledger.events import canonical_json
 
 __all__ = [
@@ -53,15 +61,6 @@ __all__ = [
 #: (NPS:255-260's "rule/profile version and digest" — version is the
 #: schema's name, digest is its content address).
 PROFILE_VERSION: Final[str] = "paa-profile/1"
-
-
-class PolicyProfile(str, enum.Enum):
-    """The four shipped profiles. Values are EXACTLY the NPS strings."""
-
-    READ_ONLY = "read_only"
-    WORKSPACE_WRITE = "workspace_write"
-    ASK_ON_SENSITIVE = "ask_on_sensitive"
-    CI_VERIFY_ONLY = "ci_verify_only"
 
 
 #: The refusal text names the whole vocabulary — a labeller that refuses

@@ -50,11 +50,11 @@ from paa.core.types import (
     ModalityProfile,
     Permission,
     PermissionMode,
+    PolicyProfile,
 )
 
 if TYPE_CHECKING:
-    from paa.ledger.profiles import PolicyProfile  # annotation-only; see bottom
-    from paa.ledger.store import LedgerStore
+    from paa.ledger.store import LedgerStore  # classified C in the import lock
 
 __all__ = [
     "Agent",
@@ -453,23 +453,3 @@ class Agent(abc.ABC):
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} name={self.name!r} role={self.role.value}>"
-
-
-# ---------------------------------------------------------------------------
-# The policy-profile vocabulary, imported at the BOTTOM of this module —
-# deliberately not at the top. Importing anything under ``paa.ledger`` from
-# the top of ``agents.base`` closes an import cycle through
-# ``paa/ledger/__init__.py`` (which eagerly imports ``replay`` →
-# ``paa.memory`` → ``creator`` → ``agents.reasoning`` → back into this
-# module while it is only partially initialized). At this point every class
-# above is defined, so the ledger-first order finds this module complete and
-# the agents-first order finds ``paa.ledger`` already (even partially) in
-# ``sys.modules``. Pydantic resolves the ``AgentContext.policy_profile``
-# annotation (declared under TYPE_CHECKING above) from these module globals
-# at the rebuild below.
-# ---------------------------------------------------------------------------
-from paa.ledger.profiles import PolicyProfile  # noqa: E402
-
-AgentContext.model_rebuild()
-
-globals()["PolicyProfile"] = PolicyProfile  # re-exported for type resolution
