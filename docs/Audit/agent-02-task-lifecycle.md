@@ -75,7 +75,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: correctness
 - Component: agents/pipelines (orchestrator → WorkerCell)
-- Location: src/paa/agents/reasoning.py:459; src/paa/agents/orchestrator.py:538-546; src/paa/pipelines/builtin.py:884; src/paa/agents/base.py:265-284
+- Location: src/paa/agents/reasoning.py:650 [re-anchored 2026-12-13 — the mechanism was reworked at HEAD, the declared workspace now rides metadata via WORKSPACE_METADATA_KEY]; src/paa/agents/orchestrator.py:595-603 [re-anchored — _context_for]; src/paa/pipelines/builtin.py:929 [re-anchored]; src/paa/agents/base.py:267-286 [re-anchored — AgentContext.child] (original audit lines: reasoning.py:459, orchestrator.py:538-546, builtin.py:884, base.py:265-284 at 474d457)
 - Root cause: `WorkerCell.handle` builds its `SandboxSpec` with `workspace_path=str(ctx.metadata.get("workspace_path", "."))` (reasoning.py:459). Nothing in `src/` ever sets `AgentContext.metadata["workspace_path"]`: `_context_for` (orchestrator.py:538-546) constructs the run context with no metadata, `PipelineTask` (pipelines/base.py:362-380) has no workspace field, and even if the parent had metadata, `AgentContext.child()` (src/paa/agents/base.py:249-267) does not copy `metadata` into the child context used by `ctx.call_agent(WORKER, ..., agent_ctx.child())` (builtin.py:884). The task's declared `workspace_path` (recorded on TASK_REQUESTED, replayed into `TaskProjection.workspace_path`) is never propagated to execution.
 - Trigger: any production run where `WorkerCell` has a sandbox (runtime.py:953) — every sandboxed plan step.
 - Expected: the step's sandbox jail is the task's declared workspace (or the mandate's scope), the scope the mandate and policy were granted against.
@@ -96,7 +96,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Actual: the only `CRITIQUE_CONCLUDED` row says FAIL; the committed projection carries `validation_verdict="FAIL_REJECT_RETRY"` with `phase=COMMITTED`. That verdict is operator-visible (src/paa/coder/runtime_tools.py:283 `task_status`, src/paa/tui/dashboard.py:350).
 - Impact: the audit trail — the repo's stated source of truth — contradicts the commit decision for every retried-then-passed step. Known trap: `tests/agents/test_orchestrator.py:281` (`test_a_retried_step_records_one_critique_not_three`) pins the suppression and names the loss, but the committed-with-FAIL-verdict consequence is pinned nowhere and never fixed.
 - Recommended fix: pass `attempt=attempt` (and/or a critique ordinal discriminator) in `_critique`'s emit so each attempt's verdict is its own row; keep the store's dedupe for true redeliveries.
-- Missing test: a critic-fails-then-passes test asserting the committed projection's `validation_verdict == "PASS"` (today it asserts only `COMMITTED` + presence of `VALIDATION_FAILED`, tests/agents/test_orchestrator.py:979-989).
+- Missing test: a critic-fails-then-passes test asserting the committed projection's `validation_verdict == "PASS"` (today it asserts only `COMMITTED` + presence of `VALIDATION_FAILED`, tests/agents/test_orchestrator.py:997-999 [re-anchored 2026-12-13]).
 
 ### [F-02-03] A resumed run restarts the per-step attempt counter at 0, so post-crash retries collide with the original run's ledger keys
 - Severity: Medium
