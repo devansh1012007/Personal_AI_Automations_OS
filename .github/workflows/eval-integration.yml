@@ -1,0 +1,56 @@
+name: eval-integration
+
+# `"on":` quoted for the YAML 1.1 boolean quirk — same reason as ci.yml.
+"on":
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "comma-separated task ids (default: the exact-diff task)"
+        required: false
+        default: "reverse-util"
+
+# An opt-in job never fires on push/PR: this file has no other trigger, so
+# the gate's behavior is untouched by construction (not by `if:`).
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-integration-${{ github.ref }}
+  cancel-in-progress: false   # a dispatched evidence run's value survives supersession
+
+jobs:
+  claude-code:
+    name: claude-code (opt-in integration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # No job-level env for the binary path: a job-level `env:` cannot read a
+    # value a step writes to GITHUB_ENV (job-level env is evaluated before any
+    # step runs), so the install step below exports PAA_EVAL_HARNESS_BIN itself.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the harness binary (vendor step — ASSUMED VF-8)
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          echo "PAA_EVAL_HARNESS_BIN=$(command -v claude)" >> "$GITHUB_ENV"
+      - name: Install paa with the extras the evidence boundary needs
+        run: python -m pip install -e ".[dev]"
+      - name: Run the opt-in integration suite (named skip if the binary/key are absent)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.PAA_TEST_ANTHROPIC_API_KEY }}
+          PAA_HOME: ${{ github.workspace }}/.paa-eval-home
+        run: |
+          python -m pytest tests/evals/test_claude_code_integration.py -q -p no:cacheprovider
+      - name: Print the report (bounded; the report is the product)
+        if: always()
+        env:
+          # Step-level env does not persist across steps (same reason the
+          # binary path rides GITHUB_ENV above), so the print step re-declares
+          # the home directory instead of reading an unset variable.
+          PAA_HOME: ${{ github.workspace }}/.paa-eval-home
+        run: |
+          for f in "$PAA_HOME"/eval/*/report.json; do
+            [ -f "$f" ] && cat "$f"
+          done

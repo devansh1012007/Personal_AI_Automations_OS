@@ -302,3 +302,39 @@ class TestRecoveryRefusesTheObserveLineage:
         assert report.count(RecoveryOutcome.SKIPPED_PIPELINE_LINEAGE) == 1
         records = await read_call_journal(ledger, run)
         assert [r.outcome for r in records] == [CallOutcome.FAILED]
+
+
+class TestTheProfileCeiling:
+    """R-W2-002 (T-005 D1.8): the observe mint consumes the profile leg.
+
+    The observe ask is already the empty set ("the empty ask, minted"), so
+    this door was closed before the profile existed — the wiring keeps the
+    D1.8 invariant uniform across the five mint sites, so a future widening
+    of ``OBSERVE_CAPABILITIES`` cannot silently re-open the door under a
+    ``ci_verify_only`` posture. The pin below holds the door closed *and*
+    names the profile leg as one of its locks.
+    """
+
+    def test_ci_verify_only_keeps_the_observe_door_closed(
+        self, paa_home, ledger: LedgerStore, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from paa.config import reset_settings_cache
+        from paa.ledger.profiles import PolicyProfile
+        from paa.pipelines.base import Capability, CapabilityNotGrantedError
+
+        monkeypatch.setenv("PAA_POLICY__PROFILE", PolicyProfile.CI_VERIFY_ONLY.value)
+        reset_settings_cache()
+        try:
+            facade = ObserveFacade(
+                sandbox=SubprocessSandbox(),
+                journal=CallJournal(ledger, uuid.uuid4()),
+                workspace=tmp_path / "ws",
+                bundle_home=tmp_path / "bundles",
+            )
+        finally:
+            reset_settings_cache()
+        assert list(facade._grants) == []
+        with pytest.raises(CapabilityNotGrantedError) as excinfo:
+            facade._grants.require(Capability.THINK)
+        assert excinfo.value.wire_code == -32006

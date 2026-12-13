@@ -229,3 +229,52 @@ class TestClampEdges:
             assert decision.outcome is PermissionOutcome.ASK, name
         for name in sorted(READ_ONLY_TOOLS):
             assert gate.evaluate(name, {}).allowed, name
+
+
+class TestTheProfileCeiling:
+    """R-W2-002 (T-005 D1.8): the facade mint consumes the profile leg.
+
+    ``paa coder`` has no orchestrator admission refusal in front of it —
+    the host mint *is* the door — so under a ``ci_verify_only`` operator
+    posture the mint must be the ask intersected with the profile ceiling
+    (the empty set), exactly as the builtin facade's mint is. Every other
+    profile has no ceiling row, so its mint is byte-identical to before
+    (tighten-only).
+    """
+
+    def test_ci_verify_only_mints_the_facade_empty(
+        self, paa_home, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from paa.config import reset_settings_cache
+        from paa.ledger.profiles import PolicyProfile
+        from paa.pipelines.base import Capability, CapabilityNotGrantedError
+
+        monkeypatch.setenv("PAA_POLICY__PROFILE", PolicyProfile.CI_VERIFY_ONLY.value)
+        reset_settings_cache()
+        try:
+            facade = CoderLoopFacade(
+                model=_ScriptedModel([]), tools={}, session=Session()
+            )
+        finally:
+            reset_settings_cache()
+        with pytest.raises(CapabilityNotGrantedError) as excinfo:
+            facade._grants.require(Capability.THINK)
+        assert excinfo.value.wire_code == -32006
+        assert excinfo.value.capability == Capability.THINK.value
+
+    def test_no_profile_keeps_the_full_ask(
+        self, paa_home, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Tighten-only: with no profile the mint is exactly what it was."""
+        from paa.config import reset_settings_cache
+        from paa.pipelines.base import Capability
+
+        monkeypatch.delenv("PAA_POLICY__PROFILE", raising=False)
+        reset_settings_cache()
+        try:
+            facade = CoderLoopFacade(
+                model=_ScriptedModel([]), tools={}, session=Session()
+            )
+        finally:
+            reset_settings_cache()
+        assert facade._grants.require(Capability.THINK) is not None

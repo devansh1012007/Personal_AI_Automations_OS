@@ -80,7 +80,7 @@ from paa.mcp.protocol import (
     result_response,
 )
 from paa.models.base import redact
-from paa.recorder.record import RecordError, RunRecord, read_summary
+from paa.recorder.record import RecordError, RunRecord, policy_digest, read_summary
 from paa.recorder.tools import TOOL_SPECS, execute_tool, validate_arguments
 from paa.sandbox.base import Sandbox
 
@@ -427,17 +427,26 @@ class RecordProxy:
                 resolution = "denied"
                 reason = decision.reason
             self._denied += 1
-            self._record.append(
-                "policy_denied",
-                {
-                    "tool": name,
-                    "decision": decision.outcome.value,
-                    "resolution": resolution,
-                    "reason": reason,
-                    "rule": decision.rule,
-                    "call_id": request_id,
-                },
-            )
+            denial_payload: dict[str, Any] = {
+                "tool": name,
+                "decision": decision.outcome.value,
+                "resolution": resolution,
+                "reason": reason,
+                "rule": decision.rule,
+                "call_id": request_id,
+            }
+            # T-005 (ADR-0056 D1.5): a run spawned under a policy profile
+            # names it — and its digest — on every denial row, read from
+            # the retained summary's policy dict. The digest is recomputed
+            # with the same ``record.policy_digest`` over that dict, so the
+            # denial row and the summary's stamped digest can never
+            # disagree. Additive keys inside /1 (the ``policy_digest``
+            # precedent): absent keys mean a mode-only run.
+            raw_policy = self._summary.get("policy") or {}
+            if (profile_name := raw_policy.get("profile")) is not None:
+                denial_payload["profile"] = profile_name
+                denial_payload["profile_digest"] = policy_digest(raw_policy)
+            self._record.append("policy_denied", denial_payload)
             raise McpError(PERMISSION_DENIED, reason, tool=name, resolution=resolution)
 
         # 4. Execute, journal, answer. The normalised argv rides the

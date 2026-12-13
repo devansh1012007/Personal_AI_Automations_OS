@@ -86,7 +86,7 @@ Tests inspected: see "Tests inspected" below.
 - Confidence: confirmed (math/code); production impact depends on workload language
 - Category: correctness / robustness
 - Component: src/paa/context/budget.py, src/paa/config.py
-- Location: src/paa/context/budget.py:73-97 (`CharEstimator`, `math.ceil(len(text)/4.0)`), src/paa/context/budget.py:17 (docstring: "always correct in *direction*"); src/paa/config.py:213-215 (`chars_per_token: float = Field(default=4.0, gt=0)`); src/paa/context/budget.py:117 (`TiktokenEstimator` pinned `cl100k_base`).
+- Location: src/paa/context/budget.py:73-97 (`CharEstimator`, `math.ceil(len(text)/4.0)`), src/paa/context/budget.py:17 (docstring: "always correct in *direction*"); src/paa/config.py:218-220 (`chars_per_token: float = Field(default=4.0, gt=0)`); src/paa/context/budget.py:117 (`TiktokenEstimator` pinned `cl100k_base`).
 - Root cause: `len()` counts code points. For English, ~4 chars/token is fair; for CJK, cl100k and Anthropic/Gemini tokenizers spend ≈1 token per character (often more), so the heuristic under-estimates by roughly 4×. Nothing in code, settings, or docs adjusts or warns per script/provider; the only "exact" estimator is OpenAI-cl100k and is never used by default (deliberately, gatherer.py:310-319).
 - Trigger: Any packet whose elements are CJK (or emoji-dense) content — e.g. a chat session in Japanese; recalled facts in Chinese.
 - Expected: "Token ceiling cannot be exceeded" (skill invariant) should hold against the provider tokenizer that will actually consume the prompt, or the docs should scope the invariant to the estimator's own accounting.

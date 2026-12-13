@@ -29,6 +29,8 @@ from typing import TYPE_CHECKING, Any
 import typer
 from rich.console import Console
 
+from paa.sandbox.base import RESERVED_CHILD_ENV
+
 if TYPE_CHECKING:
     from paa.pipelines.base import PipelineResult
 
@@ -38,33 +40,12 @@ console = Console()
 #: deliberately short PATH and no host toolchain. An ``--env`` value may
 #: add ordinary variables, but it must never be able to put a writable
 #: directory ahead of that PATH or preload a library into the child.
-_RESERVED_CHILD_ENV = frozenset(
-    {
-        "PATH",
-        "HOME",
-        "TMPDIR",
-        "TEMP",
-        "TMP",
-        # Loader injection and redirect vectors, Linux and macOS: LD_AUDIT
-        # is the dynamic loader's audit-library hook; the DYLD_LIBRARY_PATH
-        # / DYLD_FRAMEWORK_PATH pair is the macOS library-path form beside
-        # DYLD_INSERT_LIBRARIES.
-        "LD_PRELOAD",
-        "LD_AUDIT",
-        "LD_LIBRARY_PATH",
-        "DYLD_INSERT_LIBRARIES",
-        "DYLD_LIBRARY_PATH",
-        "DYLD_FRAMEWORK_PATH",
-        "PYTHONPATH",
-        "PYTHONHOME",
-        "PYTHONSTARTUP",
-        "SYSTEMROOT",
-        "COMSPEC",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-    }
-)
+#:
+#: The reserved set itself is promoted to :func:`paa.sandbox.base` (T-006,
+#: design record D1-B1) so every allowlist door shares one canonical set;
+#: this name stays a private alias, byte-identical object, identical
+#: refusal behavior below.
+_RESERVED_CHILD_ENV = RESERVED_CHILD_ENV
 
 
 def _run(coro: Any) -> Any:

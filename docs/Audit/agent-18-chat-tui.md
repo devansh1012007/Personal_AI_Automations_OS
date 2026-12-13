@@ -7,7 +7,7 @@ Audit of W4-18 under /tmp/paa-full-audit/skills/agent-18-chat-tui/SKILL.md. Repo
 - `src/paa/chat/` (6 files, 3,423 LOC) — chat engine
 - `src/paa/tui/` (18 files, 7,016 LOC) — Textual chat TUI + rich dashboard TUI
 - `tests/chat/`, `tests/tui/` — test coverage inspection
-- Cross-references: wave-2 agent-08 ("deliberate floor bypass" on token budgets), agent-13 (router bypass / locality at chat/loop.py:370-382)
+- Cross-references: wave-2 agent-08 ("deliberate floor bypass" on token budgets), agent-13 (router bypass / locality at chat/loop.py:372-384)
 
 ## Files actually reviewed (exact list, with LOC)
 
@@ -54,10 +54,10 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 3. **Cancellation**: Esc (src/paa/tui/chat/app.py:1147-1151) -> task.cancel() -> src/paa/chat/loop.py:1105-1114 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:569-578 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:226-283 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
 4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:436-463, channel-wide scan limit 1000 rows); plain mode deliberately does not replay (plain.py:207-212).
 5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:591-601, MEMORY_RECALL_CONSULTED), episodic_turns fence (667-711), remember (602-665, user extracted / assistant episodic-only), _consult_semantic probes (745-773), quarantine exclusion (805-826; context_bundle.py:258-260).
-6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:268-292) -> bounded rounds (1040-1062) -> dispatch_skill (extensions.py:807-878: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
+6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:270-294) -> bounded rounds (1040-1062) -> dispatch_skill (extensions.py:807-878: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
 7. **Console install/activate**: screens.py:990-1086 -> ConsoleService.install (console.py:448-465) -> ChatExtensionSurface.install (extensions.py:515-616, five gates, zero-trace refusal).
 8. **Dashboard TUI (`paa tui`)**: run_tui loop (src/paa/tui/runner.py:605-692) -> dispatch (dispatcher.py:38-125) -> _execute gate/new/drive (415-459) -> clear_human_gate (orchestrator.py:820-852).
-9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1005-1019); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:130-136 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
+9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1024-1038); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:130-136 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
 
 ## Findings
 
@@ -164,12 +164,12 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness / policy
 - Component: paa.chat.loop
-- Location: src/paa/chat/loop.py:586 (`del role, budget` — `facade.think(prompt, budget=facade.tokens_budget)` at 1023-1027/1056-1060 discards it), src/paa/chat/loop.py:349-357 (`ProviderChatModel` hardcodes `max_tokens=1024`), src/paa/chat/loop.py:370-382 (`build_chat_model` resolves a provider straight from the registry — never `rt.model_router`), src/paa/tui/chat/wiring.py:104-106 (same construction on the product path)
-- Root cause: The ceiling (ChatSettings.token_budget, config.py:852) is consumed only by `build_context_bundle` (src/paa/chat/loop.py:454-456, 994-999). Nothing enforces it on `think`, and no routing/fallback/budget policy of the runtime's model router applies to chat turns.
+- Location: src/paa/chat/loop.py:586 (`del role, budget` — `facade.think(prompt, budget=facade.tokens_budget)` at 1023-1027/1056-1060 discards it), src/paa/chat/loop.py:349-357 (`ProviderChatModel` hardcodes `max_tokens=1024`), src/paa/chat/loop.py:372-384 (`build_chat_model` resolves a provider straight from the registry — never `rt.model_router`), src/paa/tui/chat/wiring.py:104-106 (same construction on the product path)
+- Root cause: The ceiling (ChatSettings.token_budget, config.py:905) is consumed only by `build_context_bundle` (src/paa/chat/loop.py:454-456, 994-999). Nothing enforces it on `think`, and no routing/fallback/budget policy of the runtime's model router applies to chat turns.
 - Trigger: A provider whose completion exceeds the ceiling, or an operator who assumes the chat budget caps spend.
 - Expected: The budget line the UI advertises ("budget {used}/{ceiling} tokens", src/paa/tui/chat/app.py:589-593) to mean something about the turn's spend.
 - Actual: The gauge reports bundle packing only; output tokens are whatever the provider's fixed 1024 cap yields; no router-level retry/fallback.
-- Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:833-839 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
+- Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:886-892 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
 - Recommended fix: Either honor `budget` in `think` (derive the provider max_tokens from the ceiling) or stop accepting it; state the router bypass in one place.
 - Missing test: A facade test asserting the model call's max_tokens is derived from the ceiling (or that passing budget raises).
 
@@ -332,7 +332,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: robustness
 - Component: paa.chat.loop / service
-- Location: src/paa/chat/service.py:258-259 (only an empty-check), src/paa/chat/loop.py:1005-1019 (explicitly: "The user's message rides outside the budget"), src/paa/tui/chat/render.py:28 (MAX_TEXT_CHARS=100_000 bounds the *render* only)
+- Location: src/paa/chat/service.py:258-259 (only an empty-check), src/paa/chat/loop.py:1024-1038 (explicitly: "The user's message rides outside the budget"), src/paa/tui/chat/render.py:28 (MAX_TEXT_CHARS=100_000 bounds the *render* only)
 - Root cause: Deliberate design (the message is the input, not assembled context) with no size validation anywhere on the send path.
 - Trigger: Pasting a multi-megabyte log into the prompt.
 - Expected: A stated maximum (the ledger already attests `text_chars`; a bound would make replay payloads predictable) with a friendly refusal.

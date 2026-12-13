@@ -662,6 +662,44 @@ def assert_inside_workspace(candidate: Path | str, workspace: Path) -> Path:
 #: case-insensitively, so the child sees the same variable either way.
 _WINDOWS_BOOTSTRAP_KEYS = ("SYSTEMROOT", "WINDIR", "PATHEXT", "NUMBER_OF_PROCESSORS")
 
+#: The child-environment keys no allowlist door may set: the sandbox owns
+#: PATH, HOME, temp and loader variables, and a child env is built from
+#: scratch (:func:`build_child_env`) — an allowlist can only ADD ordinary
+#: names, never recover these. One canonical set, one home (T-006, design
+#: record D1-B1): the observe door refuses these names on ``--env``
+#: (:mod:`paa.cli.observe` holds ``_RESERVED_CHILD_ENV`` as an alias of this
+#: set, byte-identical to the literal it carried before the promotion), and
+#: the eval harness adapters refuse them in a declared ``env_allowlist`` at
+#: registration (:mod:`paa.evals.harnesses`) — so a fourth divergent env door
+#: cannot grow its own idea of "reserved".
+RESERVED_CHILD_ENV: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        # Loader injection and redirect vectors, Linux and macOS: LD_AUDIT
+        # is the dynamic loader's audit-library hook; the DYLD_LIBRARY_PATH
+        # / DYLD_FRAMEWORK_PATH pair is the macOS library-path form beside
+        # DYLD_INSERT_LIBRARIES.
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FRAMEWORK_PATH",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTHONSTARTUP",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+    }
+)
+
 
 def build_child_env(spec: SandboxSpec, *, workspace: Path | None = None) -> dict[str, str]:
     """Construct the child environment from scratch.

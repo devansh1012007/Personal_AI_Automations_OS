@@ -40,10 +40,12 @@ from paa.cli.improve import improve as improve_command
 from paa.cli.mcp import app as mcp_app
 from paa.cli.observe import observe as observe_command
 from paa.cli.pipeline import app as pipeline_app
+from paa.cli.profile import profile_app
 from paa.cli.record import record_app
 from paa.cli.skills import app as skills_app
 from paa.cli.thread import thread_app
 from paa.core.types import ComplexityModality, EventType, PermissionMode
+from paa.ledger.profiles import PROFILE_DIGESTS
 from paa.memory.touch import touch_recalled
 from paa.models.base import redact
 from paa.sandbox.base import collect_sandbox_facts, sandbox_report_rows
@@ -459,6 +461,21 @@ def doctor() -> None:
             table.add_row("version", __version__)
             table.add_row("home", str(settings.home))
             table.add_row("permission mode", settings.policy.mode.value)
+            # The configured profile beside the mode it implies (T-005,
+            # ADR-0056): the operator sees the effective posture on the same
+            # table that already shows the live substrate. The validator at
+            # settings load guarantees the pair is consistent, so this row
+            # can never contradict the one above.
+            configured_profile = settings.policy.profile
+            table.add_row(
+                "policy profile",
+                (
+                    f"{configured_profile.value} "
+                    f"(sha256:{PROFILE_DIGESTS[configured_profile][:12]})"
+                    if configured_profile
+                    else "none (mode-only)"
+                ),
+            )
             # The live substrate, not the configured one. This row used to
             # print ``settings.storage.backend_relational`` — the *setting* —
             # so a deployment configured for Postgres reported "postgres"
@@ -724,7 +741,9 @@ def serve(
 
 @app.command()
 def mode(
-    new_mode: str = typer.Argument(..., help="ask|auto|supervised|lockdown|safe|high_risk"),
+    new_mode: str = typer.Argument(
+        ..., help="ask|auto|supervised|lockdown|safe|high_risk|read_only"
+    ),
 ) -> None:
     """Show how to set the permission mode (persisted via env/.env)."""
     try:
@@ -1452,6 +1471,14 @@ app.add_typer(acp_app, name="acp")
 # sees, ``activate`` re-activates by name, and ``mcp`` exposes a
 # self-hosted MCP server's tools as chat capabilities.
 app.add_typer(skills_app, name="skills")
+
+# ``paa profile`` is a group because P0.4 has three doors over one
+# vocabulary (C7 convention): ``list`` shows the shipped set, ``show``
+# resolves one profile (or the configured one) to its enforcement facts,
+# and ``set`` prints the env line — the same print-don't-write contract
+# ``paa mode`` uses, because persistence is the operator's .env, not a
+# hidden state mutation by a read verb.
+app.add_typer(profile_app, name="profile")
 
 
 # ---------------------------------------------------------------------------

@@ -57,6 +57,7 @@ from typing import Any
 
 from paa import __version__
 from paa.core.errors import PaaError, SandboxError
+from paa.ledger.profiles import resolve
 from paa.observe.bundle import (
     ObserveBundle,
     capped_stream,
@@ -125,21 +126,39 @@ class PolicySpec:
     allow: tuple[str, ...] = ()
     deny: tuple[str, ...] = ()
     ask: tuple[str, ...] = ()
+    # The P0.4 profile the run runs under (T-005, ADR-0056), as the
+    # vocabulary's exact string; ``None`` = mode-only run. An additive key
+    # inside /1: ``to_json`` stamps it only when set, so the digest choke
+    # point (``record.policy_digest``) covers it with zero changes to the
+    # digest itself, and ``policy_from_summary`` (which reads four keys)
+    # rebuilds old and new records alike.
+    profile: str | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        spec: dict[str, Any] = {
             "mode": self.mode,
             "allow": list(self.allow),
             "deny": list(self.deny),
             "ask": list(self.ask),
             "ask_resolution": "denied_unattended",
         }
+        if self.profile is not None:
+            spec["profile"] = self.profile
+        return spec
 
     def __post_init__(self) -> None:
         if self.mode not in POLICY_MODES:
             raise PaaError(
                 f"policy mode {self.mode!r} is not one of {POLICY_MODES}"
             )
+        if self.profile is not None:
+            # Validated against the profile vocabulary itself — not a local
+            # copy of the names — so the recorder cannot drift from the
+            # ledger's four-name contract (resolve refuses, never
+            # normalizes; NPS:252). The reverse import is forbidden by
+            # design: the vocabulary mirrors the recorder via a test, not
+            # an import.
+            resolve(self.profile)
 
 
 def child_env_for_run(run_id: str, run_dir: Path, workspace: Path) -> dict[str, str]:

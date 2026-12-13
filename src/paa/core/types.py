@@ -22,8 +22,8 @@ __all__ = [
     "CorrelationId",
     "EventType",
     "ModalityProfile",
-    "Permission",
-    "PermissionMode",
+    "Permission", "PermissionMode",
+    "PolicyProfile",
     "SessionId",
     "TaskId",
     "as_text",
@@ -514,6 +514,10 @@ class PermissionMode(str, enum.Enum):
     LOCKDOWN = "LOCKDOWN"
     SAFE = "SAFE"
     HIGH_RISK = "HIGH_RISK"
+    # SPEC DEVIATION (docs/adr/0056): READ_ONLY is not an RFC §9.1 mode; it
+    # is the grant-matrix row the P0.4 profile vocabulary selects (profile
+    # ``read_only`` implies it — see paa/ledger/profiles.py).
+    READ_ONLY = "READ_ONLY"
 
     @property
     def granted(self) -> frozenset[Permission]:
@@ -546,6 +550,14 @@ _MODE_GRANTS: Final[dict[PermissionMode, frozenset[Permission]]] = {
     PermissionMode.SAFE: _ALL_PERMS
     - {Permission.FILE_DELETE, Permission.SCHEMA_MIGRATE, Permission.EXTERNAL_WRITE},
     PermissionMode.HIGH_RISK: _ALL_PERMS,
+    # READ_ONLY serves the ``read_only`` profile (ADR-0056): runs inspect in
+    # a sandbox and may read the vault; every write, egress, delete, DDL,
+    # escalation and cross-session read is denied. SECRET_READ cannot
+    # exfiltrate — the sandbox network is default-deny — which is what keeps
+    # this row one readable delta from LOCKDOWN's, not a second air-gap.
+    PermissionMode.READ_ONLY: frozenset(
+        {Permission.SANDBOX_RUN, Permission.SECRET_READ}
+    ),
 }
 
 
@@ -721,3 +733,29 @@ class AgentRole(str, enum.Enum):
     MEMORY_CREATOR = "memory_creator"
     MEMORY_CURATOR = "memory_curator"
     CODING_SPECIALIST = "coding_specialist"  # pilot specialist, ADR-0041
+
+
+# ---------------------------------------------------------------------------
+# Policy profiles
+# ---------------------------------------------------------------------------
+
+
+class PolicyProfile(str, enum.Enum):
+    """The four shipped operator postures (P0.4, ADR-0056). Values are
+    EXACTLY the NPS strings.
+
+    Home note: the enum lives here — the leaf every subsystem imports
+    without cycles — while its spec rows, resolution and digests stay in
+    :mod:`paa.ledger.profiles`. Wave 2 originally defined it beside the
+    specs; that placement made ``paa.agents.base`` import the ledger at
+    import time, and the ledger's init chain (``replay`` → ``paa.memory``
+    → ``creator``) re-enters ``paa.agents.reasoning`` while it is only
+    partially initialized — a cycle invisible to a warm interpreter and
+    fatal to a fresh one. A vocabulary type that config, agents, ledger,
+    pipelines, MCP and the CLI all name belongs in the vocabulary module.
+    """
+
+    READ_ONLY = "read_only"
+    WORKSPACE_WRITE = "workspace_write"
+    ASK_ON_SENSITIVE = "ask_on_sensitive"
+    CI_VERIFY_ONLY = "ci_verify_only"

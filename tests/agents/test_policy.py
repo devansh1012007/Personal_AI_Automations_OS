@@ -1272,3 +1272,212 @@ class TestTheHumanGrantedClearance:
         ]
         assert len(clearances) == 1
         assert "risk_score" not in clearances[0].payload
+
+
+# ---------------------------------------------------------------------------
+# T-005 policy profiles (P0.4, ADR-0056): the read_only teeth and the
+# ask_on_sensitive gate. The profile names are a public contract
+# (NEW_PRODUCT_SPEC.md:245-252) — these tests are what makes the labels
+# reach real enforcement points, declared writes through the matrix row and
+# undeclared mutation shapes through the statement-view scan.
+# ---------------------------------------------------------------------------
+
+
+def _profile_ctx(mode: PermissionMode, policy_profile: Any) -> AgentContext:
+    """A context carrying a configured profile (D1.6's `ctx.profile` leg)."""
+    from paa.agents.base import AgentContext as _Ctx
+    from paa.core.types import ComplexityModality as _Modality
+
+    return _Ctx(
+        correlation_id=uuid.uuid4(),
+        modality=_Modality.STANDARD,
+        permission_mode=mode,
+        policy_profile=policy_profile,
+    )
+
+
+class TestReadOnlyProfileTeeth:
+    """`read_only` reaches enforcement: matrix row + undeclared-shape scan."""
+
+    async def test_read_only_blocks_declared_writes(self) -> None:
+        """A declared WRITE_HOT step is refused by the matrix row."""
+        from paa.ledger.profiles import PolicyProfile
+
+        agent = PolicyRiskAgent()
+        steps = [
+            {"action": "edit", "required_permissions": ["PERM_WRITE_HOT"], "mutates": True}
+        ]
+        ctx = _profile_ctx(PermissionMode.READ_ONLY, PolicyProfile.READ_ONLY)
+        result = await agent.run(_msg(steps), ctx)
+        assert result.ok
+        verdict = result.value
+        assert verdict["decision"] == "STATUS_BLOCKED"
+        assert "READ_ONLY" in verdict["reason"]
+
+    async def test_read_only_blocks_undeclared_rm(self) -> None:
+        """An undeclared `rm -rf` carries no permission ask — the scan refuses it."""
+        from paa.ledger.profiles import PolicyProfile
+
+        agent = PolicyRiskAgent()
+        steps = [{"action": "danger", "command": ["rm", "-rf", "build/"]}]
+        ctx = _profile_ctx(PermissionMode.READ_ONLY, PolicyProfile.READ_ONLY)
+        result = await agent.run(_msg(steps), ctx)
+        assert result.ok
+        verdict = result.value
+        assert verdict["decision"] == "STATUS_BLOCKED"
+        assert verdict["reason"] == "mutating operation under READ_ONLY: file removal"
+
+    async def test_read_only_blocks_git_mutation_allows_git_read(self) -> None:
+        from paa.ledger.profiles import PolicyProfile
+
+        agent = PolicyRiskAgent()
+        ctx = _profile_ctx(PermissionMode.READ_ONLY, PolicyProfile.READ_ONLY)
+
+        blocked = [
+            (["git", "commit", "-m", "x"], "git mutation"),
+            (["git", "branch", "tmp"], "git branch/tag mutation"),
+        ]
+        for command, label in blocked:
+            result = await agent.run(_msg([{"action": "danger", "command": command}]), ctx)
+            assert result.ok
+            assert result.value["decision"] == "STATUS_BLOCKED", command
+            assert result.value["reason"] == f"mutating operation under READ_ONLY: {label}"
+
+        allowed = [
+            ["git", "status", "--short"],
+            ["git", "branch", "--list"],
+            ["git", "log", "--oneline", "-3"],
+        ]
+        for command in allowed:
+            result = await agent.run(_msg([{"action": "inspect", "command": command}]), ctx)
+            assert result.ok
+            assert result.value["decision"] == "STATUS_APPROVED", command
+
+    async def test_read_only_blocks_redirection_but_not_fd_dup(self) -> None:
+        """The D1.6 vector set: real redirects block, fd-dups and prose pass."""
+        from paa.ledger.profiles import PolicyProfile
+
+        agent = PolicyRiskAgent()
+        ctx = _profile_ctx(PermissionMode.READ_ONLY, PolicyProfile.READ_ONLY)
+
+        blocked = [
+            ["echo", "hi", ">", "out.txt"],
+            [">>", "log"],
+            ["x>file"],
+            ["2>err.txt"],
+            # bash's "&>file" spelling (== ">file 2>&1"): a real file-writing
+            # redirect, not an fd-dup — R-W2-001. The fd-dup rows below prove
+            # the "&"-lookbehind that lets "2>&1" through does not swallow it.
+            ["echo", "x", "&>", "/tmp/evil"],
+            ["cmd", "&>log.txt"],
+        ]
+        for command in blocked:
+            result = await agent.run(_msg([{"action": "danger", "command": command}]), ctx)
+            assert result.ok
+            assert result.value["decision"] == "STATUS_BLOCKED", command
+            expected = "mutating operation under READ_ONLY: output redirection"
+            assert result.value["reason"] == expected
+
+        allowed = [
+            ["cmd", "2>&1"],
+            ["cmd", ">&2"],
+            ["a", "->", "b"],
+            ["sort", "<", "in.txt"],
+        ]
+        for command in allowed:
+            result = await agent.run(_msg([{"action": "inspect", "command": command}]), ctx)
+            assert result.ok
+            assert result.value["decision"] == "STATUS_APPROVED", command
+
+    @pytest.mark.parametrize(
+        ("command", "label"),
+        [
+            (["tee", "out.txt"], "file write via tee"),
+            (["sed", "-i", "s/a/b/", "f.txt"], "in-place edit"),
+            (["mkdir", "d"], "filesystem mutation"),
+            (["mv", "a", "b"], "filesystem mutation"),
+            (["npm", "install", "x"], "package installation"),
+            (["apt-get", "install", "-y", "x"], "system package mutation"),
+            # The hole the review named (W2-TREV-01 §6 P1-4 / §3 M7):
+            # `find -delete` removes files while matching none of the rows
+            # above — the pattern row lives beside it in
+            # _READ_ONLY_MUTATION_PATTERNS and this vector is its pin.
+            (["find", ".", "-delete"], "file removal via find"),
+        ],
+    )
+    async def test_read_only_refuses_the_pattern_table_row(
+        self, command: list[str], label: str
+    ) -> None:
+        """Every row of _READ_ONLY_MUTATION_PATTERNS carries its vector.
+
+        The table's own comment promises "every pattern carries a test
+        vector"; until this test, six of its ten rows had none, so a
+        pattern-row regression (a dropped alternation, a broken regex)
+        shipped green (W2-TREV-01 §3 M7). One parametrized row per pattern
+        row, through the gate's real verdict: STATUS_BLOCKED naming that
+        row's exact label.
+        """
+        from paa.ledger.profiles import PolicyProfile
+
+        agent = PolicyRiskAgent()
+        ctx = _profile_ctx(PermissionMode.READ_ONLY, PolicyProfile.READ_ONLY)
+        result = await agent.run(_msg([{"action": "danger", "command": command}]), ctx)
+        assert result.ok
+        verdict = result.value
+        assert verdict["decision"] == "STATUS_BLOCKED", command
+        assert verdict["reason"] == f"mutating operation under READ_ONLY: {label}"
+
+    async def test_read_only_never_gates_clean_plans(self) -> None:
+        """A clean read-only plan is approved without a human gate."""
+        from paa.ledger.profiles import PolicyProfile
+
+        agent = PolicyRiskAgent()
+        steps = [
+            {"action": "inspect", "command": ["grep", "-r", "TODO", "src/"], "risk_profile": 0.1}
+        ]
+        ctx = _profile_ctx(PermissionMode.READ_ONLY, PolicyProfile.READ_ONLY)
+        result = await agent.run(_msg(steps), ctx)
+        assert result.ok
+        verdict = result.value
+        assert verdict["decision"] == "STATUS_APPROVED"
+        assert verdict["requires_human_gate"] is False
+
+
+class TestAskOnSensitiveGate:
+    """`ask_on_sensitive` gates declared sensitive capabilities deterministically."""
+
+    async def test_ask_on_sensitive_gates_declared_sensitive_capability(self) -> None:
+        """A NET_EGRESS-declaring step gates even at low computed risk."""
+        from paa.ledger.profiles import PolicyProfile
+
+        agent = PolicyRiskAgent()
+        steps = [
+            {
+                "action": "publish",
+                "required_permissions": ["PERM_NET_EGRESS"],
+                "risk_profile": 0.1,  # far below the ASK threshold (0.5) and the always-gate (0.9)
+            }
+        ]
+        result = await agent.run(
+            _msg(steps),
+            _profile_ctx(PermissionMode.ASK, PolicyProfile.ASK_ON_SENSITIVE),
+        )
+        assert result.ok
+        verdict = result.value
+        assert verdict["decision"] == "STATUS_APPROVED"
+        assert verdict["requires_human_gate"] is True
+        assert "NET_EGRESS" in verdict["reason"], verdict["reason"]
+        assert "sensitive" in verdict["reason"]
+
+    async def test_ask_on_sensitive_leaves_benign_plans_ungated(self) -> None:
+        from paa.ledger.profiles import PolicyProfile
+
+        agent = PolicyRiskAgent()
+        steps = [{"action": "inspect", "command": ["ls", "src"], "risk_profile": 0.1}]
+        result = await agent.run(
+            _msg(steps),
+            _profile_ctx(PermissionMode.ASK, PolicyProfile.ASK_ON_SENSITIVE),
+        )
+        assert result.ok
+        verdict = result.value
+        assert verdict["requires_human_gate"] is False

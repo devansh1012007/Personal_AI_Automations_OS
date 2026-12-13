@@ -14,7 +14,7 @@ that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:990`).
 
 `.env` is read by **two** layers:
 1. **pydantic-settings** for `PAA_*` settings fields (`config.py:390`).
-2. **`dotenv_value(name)`** (`config.py:896`) for variables that are *not*
+2. **`dotenv_value(name)`** (`config.py:949`) for variables that are *not*
    settings fields — chiefly each provider's API key, named per registry row
    (`registry.ProviderSpec.api_key_env`). It parses `.env` **without** writing
    to `os.environ` (which would inject every `PAA_*` line into the process,
@@ -63,7 +63,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `mcp` | `MCPSettings()` | SPEC 2 W4 MCP server |
 
 `_propagate_home` re-roots storage paths when `home` is overridden directly
-(`config.py:425`). `ensure_directories()` creates all state dirs
+(`config.py:442`). `ensure_directories()` creates all state dirs
 (`config.py:886`).
 
 ### `StorageSettings`
@@ -91,7 +91,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `vault_path` | `~/.paa/vault` | World model |
 | `workspace_root` | `~/.paa/workspaces` | Sandbox jail root |
 | `zstd_level` | `3` (1–22) | CAS compression |
-| `zstd_level` validator | ge=1, le=22 | `config.py:133` |
+| `zstd_level` validator | ge=1, le=22 | `config.py:138` |
 | `all_paths()` | — | Directories that must exist before boot |
 
 The pre-ADR-0026 names — `minio_endpoint`, `minio_bucket`, `minio_secure`,

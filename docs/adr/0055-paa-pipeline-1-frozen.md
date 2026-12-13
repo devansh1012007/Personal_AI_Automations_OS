@@ -57,7 +57,7 @@ exists at all.
 
 1. **The protocol is frozen at `paa-pipeline/1`.** The constant is
    `PIPELINE_PROTOCOL` in `src/paa/pipelines/base.py:97`, and the freeze
-   comment above it (`src/paa/pipelines/base.py:82`) is this record's
+   comment above it (`src/paa/pipelines/base.py:83`) is this record's
    one-line form. The constant is the single source on the host side: the
    manifest parser refuses any `pipeline.toml` whose `[pipeline].protocol`
    is not this string (`src/paa/pipelines/registry.py:281`), and the RPC

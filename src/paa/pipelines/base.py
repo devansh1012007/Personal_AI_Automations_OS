@@ -45,11 +45,12 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from paa.agents.base import AgentContext, AgentMessage, AgentResult
 from paa.core.errors import PaaError
 from paa.core.types import AgentRole, ComplexityModality, Permission, PermissionMode
+from paa.ledger.profiles import PolicyProfile
 from paa.ledger.replay import TaskProjection
 
 __all__ = [
@@ -292,6 +293,21 @@ def compute_grants(
         if constraint is not None:
             granted &= frozenset(constraint)
     return granted
+
+
+#: The profile leg of the grant intersection (T-005, ADR-0056).
+#: ``ci_verify_only`` refuses agent execution, so its ceiling is the empty
+#: set — every require() at the only door (ADR-0051) fails closed. Every
+#: other profile imposes no capability constraint of its own (its teeth are
+#: the mode it selects), so its key is absent: ``.get(profile)`` is ``None``,
+#: the same convention :func:`compute_grants` documents for ``None``. A
+#: constant, not a method, so the facade mint stays a pure data lookup; the
+#: layering note: this lives in the capability layer (which reads the spine)
+#: rather than in ``paa.ledger.profiles`` (which must stay free of
+#: ``Capability`` imports — platform reads spine, never the reverse).
+PROFILE_CAPABILITY_CEILING: Final[dict[PolicyProfile, frozenset[Capability]]] = {
+    PolicyProfile.CI_VERIFY_ONLY: frozenset(),
+}
 
 
 # ---------------------------------------------------------------------------

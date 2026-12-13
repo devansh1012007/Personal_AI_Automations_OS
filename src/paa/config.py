@@ -14,13 +14,18 @@ import os
 import warnings
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from dotenv import dotenv_values
 from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from paa.core.types import ComplexityModality, PermissionMode
+
+if TYPE_CHECKING:
+    # Annotation-only: the runtime import lives at the bottom of this module
+    # (see the note there) — config must not import the ledger eagerly.
+    from paa.ledger.profiles import PolicyProfile
 
 __all__ = [
     "AllocatorSettings",
@@ -420,6 +425,18 @@ class PolicySettings(BaseModel):
 
     mode: PermissionMode = PermissionMode.ASK
 
+    #: The P0.4 policy profile (ADR-0056) — a reviewed bundle of posture
+    #: choices over the mode taxonomy. ``None`` = no profile (today's
+    #: behavior, bit for bit): the field is *absent*, never a fake
+    #: vocabulary member. A set profile **implies** its mode: an operator
+    #: mode that conflicts with it is refused at load by the validator
+    #: below, never precedence-resolved (profile-selected and
+    #: operator-selected modes can be incomparable — READ_ONLY's grants are
+    #: neither a subset nor a superset of LOCKDOWN's air-gap). Unknown
+    #: values fail enum validation here, fail-closed: the env var is real,
+    #: not an ``extra="ignore"`` no-op. Set via PAA_POLICY__PROFILE.
+    profile: PolicyProfile | None = None
+
     #: Cosine similarity against an anti-goal at or above which the task is
     #: killed outright (RFC §2.1 agent 4).
     anti_goal_threshold: Probability = 0.82
@@ -441,6 +458,42 @@ class PolicySettings(BaseModel):
     #: working; forced true under LOCKDOWN (see ledger/mandate.py). Set via
     #: PAA_POLICY__REQUIRE_EXPLICIT_MANDATE.
     require_explicit_mandate: bool = False
+
+    @model_validator(mode="after")
+    def _profile_implies_its_mode(self) -> PolicySettings:
+        """Bind the profile's mode; refuse an operator mode that conflicts.
+
+        Three cases (the profile IS the resolution — no consumer ever needs
+        a "profile overrides mode" branch):
+
+        * profile set, mode not explicitly given (``PAA_POLICY__PROFILE``
+        alone): the mode field's *default* is not an operator choice, so the
+        profile's mode is assigned — "profile implies its mode".
+        * profile set, mode explicitly set to the profile's own mode:
+        redundant but consistent — allowed.
+        * profile set, mode explicitly set to anything else: refused. The
+        two postures can be incomparable (READ_ONLY's grants are neither a
+        subset nor a superset of LOCKDOWN's air-gap), "the stricter one
+        wins" is not well-defined, and letting a profile silently override
+        an explicit LOCKDOWN would be a widening path. The distinction that
+        makes this decidable is ``model_fields_set``: an env/init-provided
+        mode is an operator choice, the field default is not.
+        """
+        if self.profile is not None:
+            implied = PROFILE_SPECS[self.profile].mode
+            if self.mode is not implied:
+                if "mode" in self.model_fields_set:
+                    raise ValueError(
+                        f"policy profile {self.profile.value!r} selects permission mode "
+                        f"{implied.value}; configured mode "
+                        f"{self.mode.value} conflicts with it — unset PAA_POLICY__MODE "
+                        f"or choose the matching profile"
+                    )
+                # Not an operator choice — the field default. The profile
+                # implies its mode; assign it (mutation in an after-validator
+                # is the documented way a derived value is bound).
+                self.mode = implied
+        return self
 
 
 class SandboxSettings(BaseModel):
@@ -1121,3 +1174,25 @@ def reset_dotenv_cache() -> None:
     """Forget the parsed ``.env``. Tests use this after changing directory."""
     global _DOTENV_CACHE
     _DOTENV_CACHE = None
+
+
+# ---------------------------------------------------------------------------
+# The policy-profile vocabulary, imported at the BOTTOM of this module —
+# deliberately not at the top. Importing anything under ``paa.ledger`` from
+# the top of ``paa.config`` would close an import cycle: ``paa/ledger/
+# __init__.py`` eagerly imports ``ledger.store``, which imports
+# ``paa.storage.relational``, whose package ``__init__`` imports THIS module
+# — and at that moment ``Settings`` does not exist yet. The house layering
+# (ledger/mandate.py already imports config) is: ledger modules may import
+# config; config imports the ledger only after every class above is defined.
+# At this point a config-first import is past ``Settings``' definition, so
+# the cycle's re-entry finds a complete-enough module; a ledger-first import
+# finds ``paa.ledger`` already in sys.modules and skips the re-init. Pydantic
+# resolves the ``PolicySettings.profile`` annotation (declared under
+# TYPE_CHECKING above) from these module globals at the rebuild below.
+# ---------------------------------------------------------------------------
+from paa.ledger.profiles import PROFILE_SPECS, PolicyProfile  # noqa: E402
+
+PolicySettings.model_rebuild()
+
+globals()["PolicyProfile"] = PolicyProfile  # re-exported for type resolution

@@ -78,8 +78,14 @@ Reconciled against git at `574ed36` by Wave 0R (evidence: reports/w0r-investigat
 - Dispositions: 9 FIXED (E-1..E-6, R-W1R-07, R-W1R-101, R-W1R-106); DEFERRED: R-W1R-102 (writer-side stamp canonicalization — fail-closed, next-wave ticket), R-W1R-105, P3 E-7..E-12 (nice-to-have sketches preserved in W1R-TREV-01 §6).
 - Out-of-plan findings recorded: INCOMPLETE/exit-5 is defensive-only (no honest producer; A-007 seam pinned); click 8.1.8 (stale interpreter) fails `test_usage_is_exit_2`, current click 8.5.1 passes; the repo `.venv` was rebuilt 2026-12-13 (uv + `--python` flag required; see A-008).
 
-### Wave 2 — DEEP authority + harness (T-005, T-006, T-007)
-- Sole cli/main.py writer = T-005. evals/ split T-006 (harnesses) vs T-007 (tasks/runner/scoring).
+### Wave 2 — DEEP authority + harness (T-005, T-006) — CLOSED (2026-12-13)
+- Branch: `evrt/w2-authority-harness` (base 454a400, the PR #12 merge).
+- Design-first: W2-DEEP-01 (T-005, Option A endorsed + amendments, ORCH blessed Tier A+B+C, Q2/Q3 deferred) + W2-DEEP-02 (T-006, Option A, sandbox promotion blessed, vendor facts ASSUMED-isolated) — both records committed a805da7.
+- Commits: T-005 = dbf7d13 (Tier A vocabulary+settings) → ec9751f (Tier B enforcement) → d5bd925 (Tier C `paa profile` verb + doctor row + record-door tail) → 7a5a66a (ADR-0056 + module doc); T-006 = 365b9f4 (env-jail promotion + observe alias) → 1fa4e91 (claude-code adapter + launcher + offline proof) → 3939363 (opt-in workflow); improvement = fb88235 (import-cycle break, structural) → 161848b (read_only `&>` fix) → 69859eb (profile ceiling at four facade mints) → c55e1e1 (citation remap, 54 files, PINNED_ANCHORS re-verified) → ed72609 (workflow env fix); hardening = b8d8cf0 (MCP profile-vs-mode discrimination) → 6893bb2 (4 payload goldens) → 203cb87 (comparator boundaries) → 0bec90b (`find -delete` CODE hole fixed refusal-first + 6 vectors) → e88c911 (3 stale audit citations re-anchored; F-02-01 RESOLVED-AT-HEAD).
+- Gate: w2-1 RED (import cycle + citations + stale status — exactly what the reviews found); w2-2 final: **ruff 0 / mypy 0 (257 files) / pytest 6,713 passed + 251 skipped + 2 xfailed / 0 failed / status --check green after regen**. +186 tests vs the W1R-close baseline.
+- Reviews: W2-REV-01 APPROVE-WITH-CHANGES (1 BLOCKER / 3 MAJOR / 3 MINOR / 5 NIT — the gate-RED findings), W2-TREV-01 APPROVE-WITH-CHANGES (51 tests; 4/10 mutation survivors → P1×4 all closed), W2-REV-02-delta **APPROVE** (0 BLOCKER / 1 doc-MAJOR fixed same-session / 1 MINOR / 2 NIT). Cycles used: 1/2.
+- Dispositions: 10 FIXED (BLOCKER import cycle; `&>` hole; 4 mint ceilings; workflow env; citations; P1×4; `find -delete`); DEFERRED: eval/coder-door profile refusals (Q2/Q3, ticket), remaining audit-register re-anchoring (historical trail, sampled only), IMPR-02 §7 out-of-scope F1/F2.
+- Session-deadline note: five agent runs were cut by tool deadlines; the green-unit commit discipline recovered every one (no work lost).
 
 ### Wave 3 — report layer (T-008, T-009)
 - Sole cli/main.py writer = T-008. T-009 builds schema/render library in new module.

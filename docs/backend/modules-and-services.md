@@ -19,7 +19,7 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Key behaviors:**
 - `dotenv_value` parses `.env` **without** writing to `os.environ` — provider
   API keys are named per registry row, not stored as settings fields
-  (`config.py:896`).
+  (`config.py:949`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
   `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:410`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
@@ -30,7 +30,7 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 `.env` file > defaults (`config.py:7`).
 
 **Consumers:** `Runtime.build()` (`runtime.py:575`), `PolicyRiskAgent`
-(`policy.py:140`), `BackpressureController` (`backpressure.py:86`), model router
+(`policy.py:141`), `BackpressureController` (`backpressure.py:86`), model router
 (`router.py:143`), and essentially every subsystem.
 
 **Failure behavior:** Settings validation errors (`ValueError` from pydantic)
@@ -103,7 +103,7 @@ orchestrator's `DelegationRegistry` (never peer-to-peer).
 **Failure behavior:** Missing permissions → `AgentResult.failure` with
 `PermissionDeniedError` (`agents/base.py:333`). Unexpected exceptions are caught and
 returned as structured failures (`agents/base.py:355`). Token overspend raises
-`BudgetExceededError` (`agents/base.py:245`).
+`BudgetExceededError` (`agents/base.py:254`).
 
 ### `orchestrator.py` — Chief Orchestrator
 **Responsibility:** Owns the task lifecycle. Emits ledger events before every

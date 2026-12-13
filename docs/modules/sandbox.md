@@ -62,7 +62,7 @@ subprocess backend (`sandbox/base.py:26`).
   a failed diagnostic is normalised identically by the CLI and the TUI.
 - `sandbox_report_rows(facts)`: the one renderer both surfaces use, so the
   two cannot drift into disagreeing about the same host.
-- `SandboxSession` (`sandbox/base.py:491`) + `Sandbox.open` (`:753`) / `Sandbox.run_within`
+- `SandboxSession` (`sandbox/base.py:491`) + `Sandbox.open` (:791) / `Sandbox.run_within`
   (`:767`): the **duplex, long-lived** execution contract (SPEC 2 C5.2) — `open(spec)`
   returns a session with `read` (`:544`, one chunk, `b""` = EOF, `TimeoutError`
   on an empty wait), `write` (`:564`) and `close` (`:577`, idempotent, returns
@@ -168,7 +168,7 @@ Pinned as measured in `tests/sandbox/test_auto_selection.py`: the probe
 *sequence* (not the constant alone), the degradation warning's fields, and
 the explicit-backend-returned-without-a-probe contract.
 
-### `_acquire_sandbox` (`runtime.py:1151`)
+### `_acquire_sandbox` (`runtime.py:1152`)
 A bounded probe (`asyncio.wait_for(..., timeout=_SANDBOX_PROBE_BOUND_SECONDS)`,
 30 s) then fallback to subprocess. The bound is deliberately **longer** than the
 Docker backend's own probe timeout (20 s), so the inner probe is what gives out
@@ -208,7 +208,7 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
 |---|---|---|---|
 | `WorkerCell` → `Sandbox` | `run(spec)` | Execute step | `reasoning.py:502` |
 | `PytestRunner` → `Sandbox` | `run(spec)` | Run tests | `validation/test_runner.py` |
-| `Runtime._acquire_sandbox` → `get_sandbox` | select backend | Compose runtime | `runtime.py:1151` |
+| `Runtime._acquire_sandbox` → `get_sandbox` | select backend | Compose runtime | `runtime.py:1152` |
 | `ClawHubAdapter` → `Sandbox` | `run(SandboxSpec)` | Run skill entrypoint | `skills/adapters/claw_hub.py:458` |
 | `RecursionGuard` → `MODALITY_PROFILES` | read ceilings | Depth/node bounds | `recursion.py:153` |
 
@@ -250,7 +250,7 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
   budget; that errs safe, but it must not read as a workload fault (ADR-0031).
 - `sample_rss_mb` returns `(None, ...)` when no tier works — memory ceiling
   not enforced, run proceeds (`watchdog.py`).
-- `_acquire_sandbox` probe timeout → subprocess fallback (`runtime.py:1151`).
+- `_acquire_sandbox` probe timeout → subprocess fallback (`runtime.py:1152`).
 
 ## Modification impact
 

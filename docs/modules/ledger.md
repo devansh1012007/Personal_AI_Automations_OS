@@ -51,6 +51,32 @@ made retries impossible under a UNIQUE constraint.
 `is_terminal` property (`events.py:219`): membership in `TERMINAL_EVENTS`
 (`core/types.py:273`).
 
+### Policy decision payloads (P0.4)
+The POLICY_*/gate emitters stamp the decision vocabulary NEW_PRODUCT_SPEC.md
+asks for ("Each policy decision includes: rule/profile version and digest;
+capability/action; target resource/path; decision and reason; whether the
+decision came from a deterministic rule or human gate"). The additive keys,
+on every new emission (ADR-0056):
+
+- `v` (1), `source` (`deterministic_rule` or `human_gate`), `action`,
+  `target` (`{"kind": "plan", "digest": …}`, the plan content address —
+  `plan_digest_of()`, `src/paa/pipelines/builtin.py:81`) — always;
+- `profile`, `profile_digest`, `profile_version` — present iff a policy
+  profile is configured on the run (`_profile_evidence_keys()`,
+  `src/paa/pipelines/builtin.py:95`); absent keys mean "no profile", and
+  the fold reads only `decision`/`reason` for these types, so old events
+  replay identically.
+
+The digest is the profile's content address over its *effective* spec —
+the grants column is read from the mode's matrix row, so the digest cannot
+drift from enforcement (`profile_digest()`, `src/paa/ledger/profiles.py:182`;
+the frozen table `src/paa/ledger/profiles.py:125`; precomputed at import,
+`src/paa/ledger/profiles.py:199`). The vocabulary is the four NPS strings
+(the `PolicyProfile` enum, `src/paa/core/types.py:743`, re-exported by the
+profiles module); nothing normalizes a label (NPS:252).
+The golden file is `tests/ledger/test_policy_events.py:53` — a version bump
+updates those rows in the same commit (ADR-0046's rule).
+
 ### `store.py` — append-only store
 `LedgerStore.append()` (`ledger/store.py:143`) inside one transaction:
 1. Suppress duplicates by idempotency key → return existing event (`ledger/store.py:173`).
@@ -175,3 +201,4 @@ from that version.
 - [`flows/workflow-03-crash-recovery.md`](../flows/workflow-03-crash-recovery.md) — recovery trace.
 - [`docs/adr/0008-idempotency-key-with-attempt.md`](../adr/0008-idempotency-key-with-attempt.md)
 - [`docs/adr/0010-head-projection-not-partial-index.md`](../adr/0010-head-projection-not-partial-index.md)
+- [`docs/adr/0056-policy-profiles-over-mode-taxonomy.md`](../adr/0056-policy-profiles-over-mode-taxonomy.md) — the POLICY payload vocabulary.

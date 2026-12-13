@@ -35,6 +35,7 @@ from paa.config import (
     get_settings,
     reset_settings_cache,
 )
+from paa.core.types import PermissionMode
 from paa.storage.graph.base import EDGE_TYPES
 
 # The ADR-0043 table: RFC §7.3's eleven plus MUTATES (RFC §1.3) = 12.
@@ -397,3 +398,140 @@ class TestDeadMemoryKnobs:
         deprecations = [w for w in seen if issubclass(w.category, DeprecationWarning)]
         assert deprecations == [], [str(w.message) for w in deprecations]
 
+
+
+class TestPolicyProfileSettings:
+    """T-005: the profile field, the conflict validator, the strict vocabulary.
+
+    ``PAA_POLICY__PROFILE`` becomes real (the investigator's UNKNOWN is
+    resolved: with the field present, an unknown value fails ``Settings()``
+    at load instead of silently no-oping through ``extra="ignore"``), and a
+    profile that implies one mode cannot coexist with an operator-set
+    different mode — the conflict is refused at load, never
+    precedence-resolved, because profile-selected and operator-selected
+    modes can be incomparable (READ_ONLY's grants vs LOCKDOWN's air-gap).
+    """
+
+    def test_profile_default_is_none(self, paa_home: Path) -> None:
+        s = Settings(_env_file=None)
+        assert s.policy.profile is None
+        # None is *absent*, never the string "none" — a fake vocabulary
+        # member is how NPS:252 violations are born.
+        assert s.policy.mode is PermissionMode.ASK
+
+    def test_profile_env_round_trips(self, paa_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from paa.ledger.profiles import PolicyProfile
+
+        monkeypatch.setenv("PAA_POLICY__PROFILE", "read_only")
+        reset_settings_cache()
+        try:
+            s = Settings()
+            assert s.policy.profile is PolicyProfile.READ_ONLY
+        finally:
+            reset_settings_cache()
+
+    def test_profile_with_matching_mode_parses(
+        self, paa_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Setting the profile's own mode is redundant but consistent."""
+        from paa.ledger.profiles import PolicyProfile
+
+        monkeypatch.setenv("PAA_POLICY__PROFILE", "read_only")
+        monkeypatch.setenv("PAA_POLICY__MODE", "READ_ONLY")
+        reset_settings_cache()
+        try:
+            s = Settings()
+            assert s.policy.profile is PolicyProfile.READ_ONLY
+            assert s.policy.mode is PermissionMode.READ_ONLY
+        finally:
+            reset_settings_cache()
+
+    @pytest.mark.parametrize(
+        ("profile", "mode"),
+        [
+            ("read_only", "LOCKDOWN"),
+            ("read_only", "SAFE"),
+            ("workspace_write", "LOCKDOWN"),
+            ("ci_verify_only", "ASK"),
+            ("ask_on_sensitive", "READ_ONLY"),
+        ],
+    )
+    def test_policy_profile_conflicting_mode_refused(
+        self, paa_home: Path, monkeypatch: pytest.MonkeyPatch, profile: str, mode: str
+    ) -> None:
+        """The conflict is a load-time refusal with the D1.4 message."""
+        monkeypatch.setenv("PAA_POLICY__PROFILE", profile)
+        monkeypatch.setenv("PAA_POLICY__MODE", mode)
+        reset_settings_cache()
+        try:
+            with pytest.raises(ValidationError) as excinfo:
+                Settings()
+        finally:
+            reset_settings_cache()
+        message = str(excinfo.value)
+        assert "selects permission mode" in message
+        assert "conflicts with it" in message
+        assert "PAA_POLICY__MODE" in message
+
+    @pytest.mark.parametrize(
+        "hostile", ["nonsense", "READ_ONLY", " read_only", "read-only", ""]
+    )
+    def test_unknown_profile_value_refused_at_settings(
+        self, paa_home: Path, monkeypatch: pytest.MonkeyPatch, hostile: str
+    ) -> None:
+        """The config door refuses, fail-closed (NPS:252)."""
+        monkeypatch.setenv("PAA_POLICY__PROFILE", hostile)
+        reset_settings_cache()
+        try:
+            with pytest.raises(ValidationError):
+                Settings()
+        finally:
+            reset_settings_cache()
+
+
+class TestPolicyProfileImpliesItsMode:
+    """Profile-only configuration binds the mode; explicit conflict refuses.
+
+    The design record's validator sketch refused *any* mode mismatch, but
+    ``mode`` has a default (ASK): profile-only configuration would then
+    always be refused, making ``PAA_POLICY__PROFILE`` unusable alone (the
+    CLI's ``paa profile set`` prints only the profile line). The decidable
+    rule — and what this file pins — is ``model_fields_set``: a mode the
+    operator actually set must match or the load is refused; the untouched
+    default is not a choice, and the profile's mode is assigned.
+    """
+
+    @pytest.mark.parametrize(
+        ("profile", "expected_mode"),
+        [
+            ("read_only", PermissionMode.READ_ONLY),
+            ("workspace_write", PermissionMode.SAFE),
+            ("ask_on_sensitive", PermissionMode.ASK),
+            ("ci_verify_only", PermissionMode.LOCKDOWN),
+        ],
+    )
+    def test_profile_only_binds_its_mode(
+        self,
+        paa_home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        profile: str,
+        expected_mode: PermissionMode,
+    ) -> None:
+        monkeypatch.setenv("PAA_POLICY__PROFILE", profile)
+        monkeypatch.delenv("PAA_POLICY__MODE", raising=False)
+        reset_settings_cache()
+        try:
+            s = Settings()
+            assert s.policy.mode is expected_mode
+        finally:
+            reset_settings_cache()
+
+    def test_an_explicit_untouched_default_is_not_an_operator_choice(
+        self, paa_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Programmatic PolicySettings(profile=...) binds the mode too."""
+        from paa.ledger.profiles import PolicyProfile
+
+        s = Settings(_env_file=None, policy={"profile": "read_only"})
+        assert s.policy.profile is PolicyProfile.READ_ONLY
+        assert s.policy.mode is PermissionMode.READ_ONLY

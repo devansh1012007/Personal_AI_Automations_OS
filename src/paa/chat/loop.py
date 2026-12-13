@@ -69,6 +69,7 @@ from paa.memory.creator import MemoryCreator, SignalEnvelope
 from paa.memory.facts import Fact, FactRepository
 from paa.models.base import CompletionRequest, Message, ModelProvider, redact
 from paa.pipelines.base import (
+    PROFILE_CAPABILITY_CEILING,
     Capability,
     CapabilityNotGrantedError,
     CapabilitySet,
@@ -79,6 +80,7 @@ from paa.pipelines.base import (
     PipelineStatus,
     PipelineTask,
     RunLimits,
+    compute_grants,
 )
 from paa.pipelines.base import CapabilityFacade as _FacadeProtocol
 from paa.storage.coldlake.signals import SignalRepository
@@ -445,9 +447,25 @@ class ChatTurnFacade:
         # journal on this path except through it.
         self._skill_dispatcher = skill_dispatcher
         self._capabilities: tuple[str, ...] = tuple(capabilities)
+        # The profile leg of the grant intersection (T-005, ADR-0056 D1.8):
+        # a ci_verify_only run's ceiling is the empty set, so every require()
+        # below fails closed (tighten-only — the ceiling can only shrink).
+        # Every other profile imposes no capability constraint of its own
+        # (its teeth are the mode it selects), so ``.get`` is None and this
+        # mint is exactly what it was before. The profile is the process
+        # posture (settings are lru-cached once per process, so mint time
+        # and construction time see the same value); ``paa chat`` has no
+        # admission refusal in front of it — this mint is the door.
+        profile = get_settings().policy.profile
+        profile_ceiling = (
+            PROFILE_CAPABILITY_CEILING.get(profile) if profile is not None else None
+        )
         self._grants = CapabilitySet.mint(
-            CHAT_EXTENSION_CAPABILITIES if skill_dispatcher is not None
-            else CHAT_CAPABILITIES,
+            compute_grants(
+                CHAT_EXTENSION_CAPABILITIES if skill_dispatcher is not None
+                else CHAT_CAPABILITIES,
+                profile_ceiling,
+            ),
             run_id=session_id,
         )
         # One budget line: the operator's chat override, else the context
@@ -460,6 +478,7 @@ class ChatTurnFacade:
             session_id=session_id,
             modality=ComplexityModality.STANDARD,
             permission_mode=permission_mode,
+            policy_profile=profile,
             tokens_budget=self._ceiling,
         )
         # This turn's memory writes, appended by ``remember`` and read back

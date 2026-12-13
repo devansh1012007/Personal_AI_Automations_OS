@@ -65,7 +65,7 @@ change process. The prototypical classifier the ADR speaks of lives in
 `ImproveReflectionLoop` (`improve/pipeline.py:847`) drives the five stages in the
 row's own order; `ImproveFacade` implements each one — `reflect`
 (`:248`), `propose` (`:291`), `validate` (`:339`), `ask_human` (`:402`),
-`commit_proposal` (`:430`). The gate's decision reaches the commit stage
+`commit_proposal` (:449). The gate's decision reaches the commit stage
 through `carry_approval` (`:549`), and the commit stage refuses without a
 carried *approval* — the guard runs before any effect, so an unguarded call
 leaves the repository byte-identical. Refusal paths are first-class

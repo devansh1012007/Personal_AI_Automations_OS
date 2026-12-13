@@ -68,6 +68,7 @@ from paa.coder.permissions import (
 from paa.coder.runtime_tools import READ_ONLY_TOOLS
 from paa.coder.session import Session, TurnRole
 from paa.coder.workspace import Workspace
+from paa.config import get_settings
 from paa.core.errors import PaaError
 from paa.core.types import (
     AgentRole,
@@ -77,6 +78,7 @@ from paa.core.types import (
 )
 from paa.ledger.replay import TaskProjection
 from paa.pipelines.base import (
+    PROFILE_CAPABILITY_CEILING,
     Capability,
     CapabilityNotGrantedError,
     CapabilitySet,
@@ -88,6 +90,7 @@ from paa.pipelines.base import (
     PipelineStatus,
     PipelineTask,
     RunLimits,
+    compute_grants,
 )
 from paa.pipelines.base import CapabilityFacade as _FacadeProtocol
 from paa.pipelines.journal import CallJournal
@@ -215,7 +218,22 @@ class CoderLoopFacade:
         self._replay = replay
         self._served_tools = served_tools
         self._run_id = run_id or uuid.uuid4()
-        self._grants = CapabilitySet.mint(CODER_CAPABILITIES, run_id=self._run_id)
+        # The profile leg of the grant intersection (T-005, ADR-0056 D1.8):
+        # a ci_verify_only run's ceiling is the empty set, so every require()
+        # below fails closed (tighten-only — the ceiling can only shrink).
+        # Every other profile imposes no capability constraint of its own
+        # (its teeth are the mode it selects), so ``.get`` is None and this
+        # mint is exactly what it was before. The profile is the process
+        # posture (settings are lru-cached once per process, so mint time
+        # and construction time see the same value); ``paa coder`` has no
+        # admission refusal in front of it — this mint is the door.
+        profile = get_settings().policy.profile
+        profile_ceiling = (
+            PROFILE_CAPABILITY_CEILING.get(profile) if profile is not None else None
+        )
+        self._grants = CapabilitySet.mint(
+            compute_grants(CODER_CAPABILITIES, profile_ceiling), run_id=self._run_id
+        )
         self._agent_ctx = AgentContext(
             correlation_id=self._run_id,
             session_id=None,

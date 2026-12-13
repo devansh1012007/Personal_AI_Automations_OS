@@ -50,10 +50,11 @@ from paa.core.types import (
     ModalityProfile,
     Permission,
     PermissionMode,
+    PolicyProfile,
 )
 
 if TYPE_CHECKING:
-    from paa.ledger.store import LedgerStore
+    from paa.ledger.store import LedgerStore  # classified C in the import lock
 
 __all__ = [
     "Agent",
@@ -232,6 +233,14 @@ class AgentContext(BaseModel):
 
     modality: ComplexityModality = ComplexityModality.STANDARD
     permission_mode: PermissionMode = PermissionMode.ASK
+    #: The P0.4 policy profile this run runs under (ADR-0056), when one is
+    #: configured. ``None`` = mode-only run. Note the name: the class already
+    #: exposes ``profile`` (the :class:`~paa.core.types.ModalityProfile` —
+    #: see below), so the policy profile cannot take that name. The field is
+    #: read by the policy gate's sensitive branch, the emitters' evidence
+    #: stamp, and the facade's capability ceiling; the *mode's* grant row is
+    #: still the one grant truth — this field never widens anything.
+    policy_profile: PolicyProfile | None = None
     recursion_depth: int = Field(default=0, ge=0)
 
     # None = not set, no enforcement; an explicit 0 is a real ceiling —
@@ -269,6 +278,7 @@ class AgentContext(BaseModel):
             "trace_id": self.trace_id,
             "modality": self.modality,
             "permission_mode": self.permission_mode,
+            "policy_profile": self.policy_profile,
             "recursion_depth": depth,
             "tokens_budget": self.profile.token_quota_at_depth(depth),
             "deadline": self.deadline,

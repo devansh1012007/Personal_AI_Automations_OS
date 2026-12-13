@@ -10,7 +10,7 @@ the CLI and API are both thin edges over the same `Runtime` object
 
 | Entry point | File | What it does |
 |---|---|---|
-| `paa submit "goal"` | `cli/main.py:135` | Builds a `Runtime`, submits a task, optionally runs it to completion, then closes |
+| `paa submit "goal"` | `cli/main.py:137` | Builds a `Runtime`, submits a task, optionally runs it to completion, then closes |
 | `paa run <id>` | `cli/main.py:178` | Drives an already-submitted task to a terminal state |
 | `paa status <id>` | `cli/main.py:194` | Shows the replayed projection of a task |
 | `paa ledger <id>` | `cli/main.py:220` | Walks a task's event chain (explainability) |
@@ -54,7 +54,7 @@ There is no HTTP "business" API surface beyond ingestion. The backend is driven
 by:
 
 1. **CLI one-shot commands** — each builds a `Runtime` (`Runtime.build()`),
-   performs one operation, prints, and closes (`cli/main.py:113`).
+   performs one operation, prints, and closes (`cli/main.py:115`).
 2. **`paa serve`** — builds one `Runtime`, starts a `Daemon` and a FastAPI app
    over it (`cli/main.py:477`). The API delegates to the same `Runtime`.
 3. **Programmatic `Runtime`** — `async with await Runtime.build() as rt:

@@ -105,10 +105,18 @@ def record_run(
         "--goal",
         help="The mandate's goal for the attested bundle (default: the command line).",
     ),
-    mode: str = typer.Option(
-        "ask",
+    mode: str | None = typer.Option(
+        None,
         "--mode",
-        help="Policy mode for mediated tool calls: ask, accept_edits, plan, bypass.",
+        help="Policy mode for mediated tool calls: ask, accept_edits, plan, "
+        "bypass. Default: the profile's mapped mode, else ask.",
+    ),
+    profile: str | None = typer.Option(
+        None,
+        "--profile",
+        help="Policy profile for the run (P0.4): read_only, workspace_write, "
+        "ask_on_sensitive. ci_verify_only is refused here — it allows no "
+        "agent execution.",
     ),
     allow: list[str] = typer.Option(
         None, "--allow", help="Pre-allow rule, e.g. 'bash(git *)' (repeatable)."
@@ -146,11 +154,55 @@ def record_run(
         key, _, val = item.partition("=")
         child_env[key] = val
 
-    if mode not in POLICY_MODES:
-        console.print(
-            f"[red]--mode must be one of {POLICY_MODES}, got {mode!r}[/red]"
-        )
-        raise typer.Exit(2)
+    from paa.ledger.profiles import PROFILE_SPECS, resolve
+
+    # The profile resolves first (T-005, ADR-0056 D1.5/D1.9 iii): an unknown
+    # label refuses with the full vocabulary, and the one profile that
+    # forbids agent execution refuses the wrap itself — mediating a harness
+    # is agent execution, whatever mode the taxonomy maps it to. The
+    # refusal keys off the spec's data (recorder_mode is None), not a name
+    # comparison, so the data table stays the single mapping truth.
+    profile_obj = None
+    if profile is not None:
+        try:
+            profile_obj = resolve(profile)
+        except PaaError:
+            console.print(f"[red]unknown profile {profile!r}[/red]")
+            console.print(
+                "[red]one of: read_only, workspace_write, ask_on_sensitive, "
+                "ci_verify_only[/red]"
+            )
+            raise typer.Exit(1) from None
+
+    # The profile implies its recorder mode (the second taxonomy's leg of
+    # the mapping, D1.5); an explicit conflicting --mode is a refusal, not
+    # a precedence puzzle — the same fail-closed rule the settings-load
+    # validator applies to PAA_POLICY__MODE vs PAA_POLICY__PROFILE.
+    if profile_obj is not None:
+        mapped = PROFILE_SPECS[profile_obj].recorder_mode
+        if mapped is None:
+            console.print(
+                "[red]profile ci_verify_only refuses agent execution — only "
+                "bundle and policy verification may run (paa verify)[/red]"
+            )
+            raise typer.Exit(1) from None
+        if mode is not None and mode != mapped:
+            console.print(
+                f"[red]--profile {profile_obj.value} maps to mediated mode "
+                f"{mapped!r}; --mode {mode!r} conflicts with it — pass only "
+                "one[/red]"
+            )
+            raise typer.Exit(2) from None
+        recorder_mode = mapped
+    else:
+        if mode is None:
+            mode = "ask"
+        if mode not in POLICY_MODES:
+            console.print(
+                f"[red]--mode must be one of {POLICY_MODES}, got {mode!r}[/red]"
+            )
+            raise typer.Exit(2)
+        recorder_mode = mode
 
     async def _run() -> RecordOutcome:
         settings = get_settings()
@@ -163,10 +215,11 @@ def record_run(
             memory_mb=memory_mb,
             transcript_cap_kb=transcript_cap_kb,
             policy=PolicySpec(
-                mode=mode,
+                mode=recorder_mode,
                 allow=tuple(allow or []),
                 deny=tuple(deny or []),
                 ask=tuple(ask or []),
+                profile=profile_obj.value if profile_obj is not None else None,
             ),
             child_env=child_env,
             goal=goal,

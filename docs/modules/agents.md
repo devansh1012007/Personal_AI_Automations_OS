@@ -28,15 +28,15 @@ model (`src/paa/agents/orchestrator.py:9`, `policy.py:7`).
 ### `base.py` — foundation
 - `Agent` ABC: `handle(message, ctx)` abstract; `run()` applies permission
   checks, expiry, timing, budget, exception→structured-failure conversion
-  (`agents/base.py:325`).
+  (`agents/base.py:335`).
 - `AgentContext`: correlation/session/task ids, modality, permission mode,
   recursion depth, token budget; `spend()` raises `BudgetExceededError` on
-  overspend (`agents/base.py:245`); `child()` halves token budget per depth
-  (`agents/base.py:256`).
+  overspend (`agents/base.py:254`); `child()` halves token budget per depth
+  (`agents/base.py:265`).
 - `AgentMessage`: frozen typed envelope with `MessageType` intent
-  (`agents/base.py:110`).
+  (`agents/base.py:111`).
 - `AgentResult`: ok, value, error, tokens_consumed, latency_ms, model_used,
-  escalated, confidence (`agents/base.py:180`).
+  escalated, confidence (`agents/base.py:181`).
 - `Agent.delegate(target, intent, payload, ctx)` routes through the
   orchestrator's `DelegationRegistry` — never peer-to-peer (`agents/base.py:373`).
 
@@ -45,7 +45,7 @@ model (`src/paa/agents/orchestrator.py:9`, `policy.py:7`).
 (`src/paa/agents/orchestrator.py:427`). Phases:
 - `_hydrate` (`src/paa/pipelines/builtin.py:656`) — context builder; parks on
   `AWAITING_HUMAN_ATTESTATION` if density insufficient (`src/paa/pipelines/builtin.py:716`).
-- `_plan` (`src/paa/pipelines/builtin.py:732`) — planner; SIMPLE bypasses model
+- `_plan` (`src/paa/pipelines/builtin.py:824`) — planner; SIMPLE bypasses model
   (`src/paa/pipelines/builtin.py:738`); validates `max_plan_nodes()`
   (`src/paa/pipelines/builtin.py:348`).
 - `_check_policy` (`src/paa/pipelines/builtin.py:371`) — policy agent; blocked → `POLICY_BLOCKED`/
@@ -75,9 +75,9 @@ recovery.
 
 ### `policy.py` — PolicyRiskAgent
 Deterministic risk gate, **no model consulted** (`policy.py:7`). Checks:
-permissions (`:217`), LOCKDOWN network (`:202`), irreversible ops under SAFE
+permissions (:218), LOCKDOWN network (`:202`), irreversible ops under SAFE
 (`:230`, `_IRREVERSIBLE_PATTERNS` at `:43`), paths (`:230`), operator rules
-from DB (`:242`), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
+from DB (:243), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 [0,1]; `_needs_gate()` (`:318`) decides human-gate need by mode.
 
 ### `delegation.py` — Delegation graph
@@ -106,7 +106,7 @@ from DB (`:242`), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk scor
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `ChiefOrchestrator` → all agents | calls `agent.run(message, ctx)` | Drive lifecycle phases | `src/paa/pipelines/builtin.py:701`, `:757`, `:444`, `:792`, `:849` |
+| `ChiefOrchestrator` → all agents | calls `agent.run(message, ctx)` | Drive lifecycle phases | `src/paa/pipelines/builtin.py:793`, `:757`, `:444`, :884, `:849` |
 | `Agent` → `DelegationRegistry` | `delegate()` | Orchestrator owns delegation graph | `agents/base.py:373`, `src/paa/agents/orchestrator.py:577` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:101`, `:246`, `:353` |
 | `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:101` |
@@ -147,7 +147,7 @@ from DB (`:242`), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk scor
 
 - `src/paa/agents/specialists/` is an empty package (`AGENTS.md:146`).
 - Router is optional; when absent, `_classify()` heuristic picks modality
-  (`src/paa/agents/orchestrator.py:391`).
+  (`src/paa/agents/orchestrator.py:398`).
 - Deterministic planner fallback is crude (splits on conjunctions).
 
 ## Related documents
