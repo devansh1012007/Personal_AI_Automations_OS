@@ -29,6 +29,7 @@ its local: the host's failure path must read the same (deliberately stale)
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -47,9 +48,11 @@ from paa.core.types import (
     Permission,
     PermissionMode,
 )
-from paa.ledger.events import LedgerEvent
+from paa.ledger.events import LedgerEvent, canonical_json
+from paa.ledger.profiles import PROFILE_VERSION, profile_digest
 from paa.ledger.replay import TaskPhase, TaskProjection
 from paa.pipelines.base import (
+    PROFILE_CAPABILITY_CEILING,
     Capability,
     CapabilityNotGrantedError,
     CapabilitySet,
@@ -59,6 +62,7 @@ from paa.pipelines.base import (
     PipelineStatus,
     PipelineTask,
     RunLimits,
+    compute_grants,
 )
 from paa.pipelines.base import CapabilityFacade as _FacadeProtocol
 
@@ -73,6 +77,38 @@ __all__ = [
 ]
 
 log = structlog.get_logger(__name__)
+
+def plan_digest_of(steps: Sequence[Mapping[str, Any]]) -> str:
+    """The content address of the plan a policy decision rules on (T-005).
+
+    ``sha256(canonical_json(steps))`` — canonical_json is the ledger chain's
+    own function, so the digest composes with the mandate's
+    ``effective_policy_version`` and the record's ``policy_digest``. ADR-0051
+    already demands "commit requires a POLICY_CLEARED covering the plan
+    hash"; stamping the digest at the policy decision is the evidence half
+    of that contract: every POLICY payload names the subject it decided
+    about, so an audit can pair a clearance with the exact plan.
+    """
+    return hashlib.sha256(canonical_json(list(steps)).encode("utf-8")).hexdigest()
+
+
+def _profile_evidence_keys(agent_ctx: AgentContext) -> dict[str, Any]:
+    """The three profile keys, present **iff** a profile is configured.
+
+    Absent keys mean "no profile": old events replay identically (the fold
+    reads only decision/reason for the POLICY types), and a payload never
+    carries a fake "none" profile. SPEC DEVIATION (docs/adr/0056): the
+    payload vocabulary carries rule/profile version and digest
+    (NEW_PRODUCT_SPEC.md:255-260) beside the decision.
+    """
+    if agent_ctx.policy_profile is None:
+        return {}
+    return {
+        "profile": agent_ctx.policy_profile.value,
+        "profile_digest": profile_digest(agent_ctx.policy_profile),
+        "profile_version": PROFILE_VERSION,
+    }
+
 
 #: What the built-in pipeline asks for. ``think``/``use_skill``/``recall``/
 #: ``remember``/``sub_run`` are absent on purpose: its agents own their models,
@@ -270,8 +306,22 @@ class BuiltinPipelineFacade:
         # manager, C8.2) passes its own set — ``sub_run`` plus whatever
         # else its declaration asked for — because the grant set is the
         # pipeline's declaration, never the host's generosity.
+        # The profile leg of the intersection (T-005, ADR-0056 D1.8): a
+        # ci_verify_only run's ceiling is the empty set, so every require()
+        # below fails closed (tighten-only — the ceiling can only shrink).
+        # Every other profile imposes no capability constraint of its own
+        # (its teeth are the mode it selects), so ``.get`` is None and this
+        # mint is exactly what it was before.
+        profile_ceiling = (
+            PROFILE_CAPABILITY_CEILING.get(agent_ctx.policy_profile)
+            if agent_ctx.policy_profile is not None
+            else None
+        )
         self._grants = CapabilitySet.mint(
-            capabilities if capabilities is not None else _BUILTIN_CAPABILITIES
+            compute_grants(
+                capabilities if capabilities is not None else _BUILTIN_CAPABILITIES,
+                profile_ceiling,
+            )
         )
         # The layer-4 executor: present exactly when the host minted a
         # composing facade. Absent, sub_run refuses by grant first (the
@@ -450,6 +500,18 @@ class BuiltinPipelineFacade:
                     "reason": "human attestation granted",
                     "released_by": "human",
                     "gate": gate.discriminator,
+                    # -- T-005 additions (ADR-0056), always on new emissions:
+                    #    the decision vocabulary NPS:255-260 asks for. The
+                    #    human ruled, so `source` is human_gate, NOT
+                    #    deterministic. --
+                    "v": 1,
+                    "source": "human_gate",
+                    "action": "plan.execute",
+                    "target": {
+                        "kind": "plan",
+                        "digest": plan_digest_of(state.plan_steps),
+                    },
+                    **_profile_evidence_keys(self._agent_ctx),
                 }
                 if (score := risk_score_of(gate.payload)) is not None:
                     attested_clearance["risk_score"] = score
@@ -498,6 +560,18 @@ class BuiltinPipelineFacade:
                     "decision": "STATUS_BLOCKED",
                     "reason": verdict.get("reason") or "policy refused the plan",
                     **(result.error or {}),
+                    # -- T-005 additions (ADR-0056), AFTER the error spread so
+                    #    the spread can never shadow a reserved key (the
+                    #    metadata-vs-reserved-key rule TASK_REQUESTED already
+                    #    follows). Both event types share this builder. --
+                    "v": 1,
+                    "source": "deterministic_rule",
+                    "action": "plan.execute",
+                    "target": {
+                        "kind": "plan",
+                        "digest": plan_digest_of(state.plan_steps),
+                    },
+                    **_profile_evidence_keys(self._agent_ctx),
                 },
                 modality=self._agent_ctx.modality,
                 role=AgentRole.POLICY_RISK,
@@ -512,13 +586,31 @@ class BuiltinPipelineFacade:
             # after the gate opens — this is the only place the lineage can
             # learn it.
             gate_payload: dict[str, Any] = {
-                "reason": verdict.get("reason", "human attestation required")
+                "reason": verdict.get("reason", "human attestation required"),
+                # -- T-005 additions (ADR-0056): stamped for evidence
+                #    symmetry; the phase carries the decision, so NO
+                #    `decision` key here (the fold must not learn to read
+                #    one on a gate row). --
+                "v": 1,
+                "source": "deterministic_rule",
+                **_profile_evidence_keys(self._agent_ctx),
             }
             if (score := risk_score_of(verdict)) is not None:
                 gate_payload["risk_score"] = score
             return await self.gate(AgentRole.POLICY_RISK, gate_payload)
 
-        clearance: dict[str, Any] = {"decision": "STATUS_APPROVED"}
+        clearance: dict[str, Any] = {
+            "decision": "STATUS_APPROVED",
+            # -- T-005 additions (ADR-0056), always on new emissions. The
+            #    agent ruled, so `source` is deterministic_rule; `released_by`
+            #    is deliberately NOT added here (the agent ruled; `source`
+            #    carries determinism — no second who-field invented). --
+            "v": 1,
+            "source": "deterministic_rule",
+            "action": "plan.execute",
+            "target": {"kind": "plan", "digest": plan_digest_of(state.plan_steps)},
+            **_profile_evidence_keys(self._agent_ctx),
+        }
         # The same rule the gate-open path above and the human-attested
         # path before it follow: the payload carries **the number the
         # policy computed**, and omits the key entirely when the policy

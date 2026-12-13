@@ -53,6 +53,7 @@ from paa.core.types import (
 )
 
 if TYPE_CHECKING:
+    from paa.ledger.profiles import PolicyProfile  # annotation-only; see bottom
     from paa.ledger.store import LedgerStore
 
 __all__ = [
@@ -232,6 +233,14 @@ class AgentContext(BaseModel):
 
     modality: ComplexityModality = ComplexityModality.STANDARD
     permission_mode: PermissionMode = PermissionMode.ASK
+    #: The P0.4 policy profile this run runs under (ADR-0056), when one is
+    #: configured. ``None`` = mode-only run. Note the name: the class already
+    #: exposes ``profile`` (the :class:`~paa.core.types.ModalityProfile` —
+    #: see below), so the policy profile cannot take that name. The field is
+    #: read by the policy gate's sensitive branch, the emitters' evidence
+    #: stamp, and the facade's capability ceiling; the *mode's* grant row is
+    #: still the one grant truth — this field never widens anything.
+    policy_profile: PolicyProfile | None = None
     recursion_depth: int = Field(default=0, ge=0)
 
     # None = not set, no enforcement; an explicit 0 is a real ceiling —
@@ -269,6 +278,7 @@ class AgentContext(BaseModel):
             "trace_id": self.trace_id,
             "modality": self.modality,
             "permission_mode": self.permission_mode,
+            "policy_profile": self.policy_profile,
             "recursion_depth": depth,
             "tokens_budget": self.profile.token_quota_at_depth(depth),
             "deadline": self.deadline,
@@ -443,3 +453,23 @@ class Agent(abc.ABC):
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} name={self.name!r} role={self.role.value}>"
+
+
+# ---------------------------------------------------------------------------
+# The policy-profile vocabulary, imported at the BOTTOM of this module —
+# deliberately not at the top. Importing anything under ``paa.ledger`` from
+# the top of ``agents.base`` closes an import cycle through
+# ``paa/ledger/__init__.py`` (which eagerly imports ``replay`` →
+# ``paa.memory`` → ``creator`` → ``agents.reasoning`` → back into this
+# module while it is only partially initialized). At this point every class
+# above is defined, so the ledger-first order finds this module complete and
+# the agents-first order finds ``paa.ledger`` already (even partially) in
+# ``sys.modules``. Pydantic resolves the ``AgentContext.policy_profile``
+# annotation (declared under TYPE_CHECKING above) from these module globals
+# at the rebuild below.
+# ---------------------------------------------------------------------------
+from paa.ledger.profiles import PolicyProfile  # noqa: E402
+
+AgentContext.model_rebuild()
+
+globals()["PolicyProfile"] = PolicyProfile  # re-exported for type resolution

@@ -26,6 +26,7 @@ from paa.chat.service import ChatService
 from paa.config import ChatSettings, ContextSettings, MCPSettings
 from paa.core.types import EventType, PermissionMode
 from paa.ledger.events import LedgerEvent
+from paa.ledger.profiles import PolicyProfile
 from paa.ledger.store import LedgerStore
 from paa.mcp.server import MCPServer
 from paa.memory.creator import MemoryCreator
@@ -111,6 +112,7 @@ def mcp(
         mcp_settings: MCPSettings | None = None,
         expected_token: str | None = None,
         mandate_capabilities: frozenset[Capability] | None = None,
+        policy_profile: PolicyProfile | None = None,
         signals: SignalRepository | None = None,
     ) -> McpHarness:
         resolved_chat = chat_settings if chat_settings is not None else ChatSettings()
@@ -142,6 +144,7 @@ def mcp(
             mcp_settings=mcp_settings if mcp_settings is not None else MCPSettings(),
             expected_token=expected_token,
             mandate_capabilities=mandate_capabilities,
+            policy_profile=policy_profile,
         )
         return McpHarness(
             server=server,

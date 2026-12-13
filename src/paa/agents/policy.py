@@ -22,6 +22,7 @@ import structlog
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult
 from paa.config import PolicySettings, get_settings
 from paa.core.types import AgentRole, Permission, PermissionMode
+from paa.ledger.profiles import SENSITIVE_PERMISSIONS, PolicyProfile
 from paa.storage.relational.base import RelationalBackend
 
 __all__ = ["PolicyRiskAgent", "PolicyVerdict"]
@@ -250,6 +251,7 @@ class PolicyRiskAgent(Agent):
             self._check_permissions(steps, ctx),
             self._check_lockdown(blob, steps, ctx),
             self._check_irreversible(blob, ctx),
+            self._check_read_only(blob, ctx),
             self._check_paths(blob),
             rule_block,
             await self._check_anti_goals(blob),
@@ -333,6 +335,63 @@ class PolicyRiskAgent(Agent):
         for pattern, label in _IRREVERSIBLE_PATTERNS:
             if _matches(pattern, statement_blob):
                 return PolicyVerdict.blocked(f"irreversible operation under SAFE mode: {label}")
+        return None
+
+    # REFUSAL-FIRST POLICY (ADR-0056): read_only prefers a false refusal over
+    # a false pass. A legitimate read-only need that trips a pattern here
+    # uses a different profile; an unsound pattern that misses here silently
+    # breaks the spec's "no shell mutation" promise (NEW_PRODUCT_SPEC.md:246).
+    # Every pattern carries a test vector in
+    # tests/agents/test_policy.py::TestReadOnlyProfileTeeth. Known false
+    # positives, accepted: inline `>` in python -c comparisons and quoted
+    # ">" text — the same stance _IRREVERSIBLE_PATTERNS takes (`dd if=`,
+    # bare `mkfs`).
+    #
+    # A class attribute, not a module constant like its siblings above:
+    # PINNED_ANCHORS pins ``policy.py:242`` to ``async def handle(``, so no
+    # module-level line may be inserted above the class — the table lives
+    # beside the only check that reads it instead.
+    _READ_ONLY_MUTATION_PATTERNS: tuple[tuple[str, str], ...] = (
+        (r"\brm\b", "file removal"),  # any rm, recursive or not
+        (r"\b(rmdir|mv|cp|touch|mkdir|chmod|chown|ln|truncate|dd|shred)\b",
+         "filesystem mutation"),
+        (r"\bsed\s+(?:\S+\s+)*-i\b", "in-place edit"),
+        (r"\btee\b", "file write via tee"),
+        # Output redirection that is not an fd-dup: "2>&1"/">&2" pass, "->"
+        # in prose passes (lookbehind excludes a preceding '-'), every real
+        # redirect ("x>file", "> f", ">>log", "2>err") matches.
+        (r"(?<![-&])>(?!&\d)", "output redirection"),
+        (r"\bgit\s+(add|apply|am|cherry-pick|clean|commit|merge|mv|pull|push|"
+         r"rebase|reset|restore|revert|rm|stash|switch|checkout)\b", "git mutation"),
+        # branch/tag LIST forms are read-only; everything else mutates.
+        (r"\bgit\s+(branch|tag)\s+"
+         r"(?!--list|-l\b|-a\b|-r\b|-v\b|-n\b|--all\b|--remotes\b|--contains\b|--points-at\b)",
+         "git branch/tag mutation"),
+        (r"\b(npm|yarn|pnpm|pip|pip3|uv|cargo)\s+install\b", "package installation"),
+        (r"\bapt(?:-get)?\s+(?:\S+\s+)*(install|remove|purge|upgrade)\b",
+         "system package mutation"),
+    )
+
+    def _check_read_only(self, blob: str, ctx: AgentContext) -> PolicyVerdict | None:
+        """READ_ONLY refuses undeclared mutating command shapes (ADR-0056).
+
+        The grant matrix denies *declared* permissions only — a plan step
+        that declares nothing and runs ``rm -rf build/`` passes every other
+        check under a write-denying mode. For ``read_only`` the spec names
+        shell and Git mutation (NEW_PRODUCT_SPEC.md:246), so the label must
+        have teeth against undeclared shapes; the scan runs on the statement
+        view (:func:`_render_statement`), like SAFE's, so a same-line shell
+        operator cannot defeat a pattern. SPEC DEVIATION
+        (docs/adr/0056): this scan is the read_only profile's second tooth;
+        LOCKDOWN deliberately does not inherit it — LOCKDOWN is an air-gap
+        promise, READ_ONLY is a write posture.
+        """
+        if ctx.permission_mode is not PermissionMode.READ_ONLY:
+            return None
+        statement_blob = _render_statement(blob)
+        for pattern, label in self._READ_ONLY_MUTATION_PATTERNS:
+            if _matches(pattern, statement_blob):
+                return PolicyVerdict.blocked(f"mutating operation under READ_ONLY: {label}")
         return None
 
     def _check_paths(self, blob: str) -> PolicyVerdict | None:
@@ -498,6 +557,36 @@ class PolicyRiskAgent(Agent):
 
         if any(s.get("always_human_gate") for s in steps):
             return True, "step is from an agent class that mandates human approval"
+
+        if ctx.policy_profile is PolicyProfile.ASK_ON_SENSITIVE:
+            # The profile's own gate set (profiles.SENSITIVE_PERMISSIONS, Q4):
+            # a declared sensitive capability gates deterministically, BEFORE
+            # the risk threshold below is even consulted — "require a human
+            # decision for configured high-impact capabilities" is a property
+            # of the capability, not of a computed score. Unknown permission
+            # names are skipped here defensively; _check_permissions already
+            # refused them earlier in the same handle, so by the time a step
+            # reaches this branch every name is valid.
+            for step in steps:
+                declared = {
+                    Permission(name)
+                    for name in step.get("required_permissions", [])
+                    if name in {p.value for p in Permission}
+                }
+                if hit := declared & SENSITIVE_PERMISSIONS:
+                    return True, (
+                        "step requests a sensitive capability under ask_on_sensitive: "
+                        f"{sorted(p.value for p in hit)}"
+                    )
+
+        if mode is PermissionMode.READ_ONLY:
+            # READ_ONLY plans are non-mutating by construction (grant matrix
+            # + _check_read_only); no gate — the always-gate risk checks
+            # above still fire for high-risk steps. Explicit rather than an
+            # unnamed fall-through: a security-relevant mode without a named
+            # branch is how SAFE's own hole was born (see the LOCKDOWN
+            # branch below).
+            return False, ""
 
         if mode is PermissionMode.SUPERVISED:
             if any(s.get("mutates", True) for s in steps):

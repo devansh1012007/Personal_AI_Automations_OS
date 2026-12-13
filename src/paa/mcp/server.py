@@ -135,6 +135,7 @@ from paa.config import ChatSettings, ContextSettings, MCPSettings
 from paa.core.errors import PaaError, PermissionDeniedError
 from paa.core.types import EventType, PermissionMode
 from paa.ledger.events import LedgerEvent, canonical_json
+from paa.ledger.profiles import PROFILE_VERSION, PolicyProfile, profile_digest
 from paa.ledger.store import LedgerStore
 from paa.mcp.protocol import (
     AUTH_REQUIRED,
@@ -470,6 +471,7 @@ class MCPServer:
         chat_settings: ChatSettings,
         context_settings: ContextSettings | None = None,
         permission_mode: PermissionMode = PermissionMode.ASK,
+        policy_profile: PolicyProfile | None = None,
         mcp_settings: MCPSettings | None = None,
         expected_token: str | None = None,
         mandate_capabilities: frozenset[Capability] | None = None,
@@ -483,6 +485,11 @@ class MCPServer:
         self._chat_settings = chat_settings
         self._context_settings = context_settings
         self._permission_mode = permission_mode
+        # The P0.4 profile (ADR-0056), when one is configured. ``None`` is
+        # today's payloads byte-identical: the profile keys ride the auth
+        # refusal only when set, and the ceiling arm only fires for
+        # ci_verify_only.
+        self._policy_profile = policy_profile
         self._mcp_settings = mcp_settings if mcp_settings is not None else MCPSettings()
         self._expected_token = expected_token
         # The mandate seam (P2/P4): ``None`` imposes no constraint — the same
@@ -531,6 +538,7 @@ class MCPServer:
             chat_settings=runtime.settings.chat,
             context_settings=runtime.settings.context,
             permission_mode=runtime.settings.policy.mode,
+            policy_profile=runtime.settings.policy.profile,
             mcp_settings=mcp_settings or runtime.settings.mcp,
             expected_token=expected_token,
         )
@@ -713,6 +721,21 @@ class MCPServer:
                     "method": method,
                     "reason": reason[:_MAX_REASON_CHARS],
                     "authenticated": False,
+                    # T-005 (ADR-0056): whether the decision came from a
+                    # deterministic rule — here, always. The three profile
+                    # keys ride only when the server was constructed with
+                    # one; absent keys mean "no profile", so existing
+                    # payloads replay and read identically.
+                    "source": "deterministic_rule",
+                    **(
+                        {
+                            "profile": self._policy_profile.value,
+                            "profile_digest": profile_digest(self._policy_profile),
+                            "profile_version": PROFILE_VERSION,
+                        }
+                        if self._policy_profile is not None
+                        else {}
+                    ),
                 },
             )
         )
@@ -806,13 +829,23 @@ class MCPServer:
         )
 
     def _policy_ceiling(self) -> frozenset[Capability] | None:
-        """The policy leg of the intersection, from the active mode.
+        """The policy leg of the intersection, from the active mode/profile.
 
-        ``LOCKDOWN`` is the air-gap promise: nothing that writes memory or
-        calls a model may run, so reads-only is its ceiling. Every other mode
-        constrains nothing here yet — the full policy agent arrives with P4,
-        and this seam is where its verdict plugs in.
+        ``ci_verify_only`` (ADR-0056 D1.9 ii') refuses agent execution
+        outright: its ceiling is the empty set, so EVERY tool call is
+        refused through the existing ceiling-difference branch below — a
+        ``PermissionDeniedError`` (-32002), the honest code here ("the
+        operator's posture refused this call"), not -32006 (which would tell
+        a caller their manifest was wrong when it was the profile). The
+        profile arm precedes the mode arm: the admission refusal is the
+        primary door, this is defence in depth for a context constructed
+        anyway. ``LOCKDOWN`` is the air-gap promise: nothing that writes
+        memory or calls a model may run, so reads-only is its ceiling. Every
+        other mode constrains nothing here yet — the full policy agent
+        arrives with P4, and this seam is where its verdict plugs in.
         """
+        if self._policy_profile is PolicyProfile.CI_VERIFY_ONLY:
+            return frozenset()  # no agent execution — every tool call is refused
         if self._permission_mode is PermissionMode.LOCKDOWN:
             return _READ_CAPS
         return None

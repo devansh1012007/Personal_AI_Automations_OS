@@ -931,6 +931,7 @@ class Runtime:
                 backpressure=backpressure,
                 recovery=recovery,
                 permission_mode=settings.policy.mode,
+                policy_profile=settings.policy.profile,
                 tracer=tracer,
             )
 

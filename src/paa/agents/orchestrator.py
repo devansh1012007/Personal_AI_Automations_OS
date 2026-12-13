@@ -43,6 +43,7 @@ from paa.core.types import (
 )
 from paa.ledger.events import LedgerEvent
 from paa.ledger.mandate import Mandate
+from paa.ledger.profiles import PROFILE_VERSION, PolicyProfile, profile_digest
 from paa.ledger.replay import TaskPhase, TaskProjection, project
 from paa.observability.tracing import Tracer
 from paa.pipelines.base import GateQuestion, PipelineTask
@@ -203,6 +204,7 @@ class ChiefOrchestrator:
         recovery: Any = None,
         metrics: Any = None,
         permission_mode: PermissionMode = PermissionMode.ASK,
+        policy_profile: PolicyProfile | None = None,
         max_step_retries: int = 2,
         tracer: Tracer | None = None,
     ) -> None:
@@ -212,6 +214,11 @@ class ChiefOrchestrator:
         self._recovery = recovery
         self._metrics = metrics
         self._mode = permission_mode
+        # The P0.4 profile (ADR-0056), when one is configured. The settings
+        # validator guarantees mode is the profile's own mode, so every
+        # mode-keyed consumer below is profile-consistent without a single
+        # "profile overrides mode" branch. None = mode-only run.
+        self._policy_profile = policy_profile
         self._max_step_retries = max_step_retries
         # Optional by injection rather than by import success: a test (or a
         # hand-wired host) that constructs the orchestrator directly gets no
@@ -482,6 +489,45 @@ class ChiefOrchestrator:
         if state.is_terminal:
             return TaskOutcome(uuid.UUID(str(correlation_id)), state.phase, state)
 
+        # T-005 admission refusal (ADR-0056 D1.9 i): ``ci_verify_only`` refuses
+        # agent execution at the task door — BEFORE any planner/model call or
+        # pipeline dispatch, after the durable submission the caller already
+        # holds. submit() deliberately does not refuse: its contract is "cheap
+        # and always succeed so the caller's request is durable before any
+        # work"; the refusal fires where work begins, and this terminal
+        # POLICY_BLOCKED is the visible, replayable record of it.
+        if self._policy_profile is PolicyProfile.CI_VERIFY_ONLY:
+            await self.emit(
+                uuid.UUID(str(correlation_id)),
+                EventType.POLICY_BLOCKED,
+                session_id=None,
+                payload={
+                    "decision": "STATUS_BLOCKED",
+                    "reason": (
+                        "profile ci_verify_only refuses agent execution; "
+                        "only bundle and policy verification may run"
+                    ),
+                    # -- T-005 additions: the D1.9.1 field vocabulary. The
+                    #    decision's subject is the task, not a plan (none
+                    #    was compiled). --
+                    "v": 1,
+                    "source": "deterministic_rule",
+                    "action": "task.run",
+                    "target": {
+                        "kind": "task",
+                        "correlation_id": str(correlation_id),
+                    },
+                    "profile": self._policy_profile.value,
+                    "profile_digest": profile_digest(self._policy_profile),
+                    "profile_version": PROFILE_VERSION,
+                },
+                modality=state.modality,
+                role=AgentRole.ORCHESTRATOR,
+                discriminator="profile-admission",
+            )
+            state = await project(self._ledger, correlation_id)
+            return TaskOutcome(uuid.UUID(str(correlation_id)), state.phase, state)
+
         agent_ctx = self._context_for(state)
         task = PipelineTask(
             correlation_id=agent_ctx.correlation_id,
@@ -567,6 +613,7 @@ class ChiefOrchestrator:
             session_id=uuid.UUID(state.session_id) if state.session_id else None,
             modality=state.modality,
             permission_mode=self._mode,
+            policy_profile=self._policy_profile,
             tokens_budget=profile.token_ceiling,
             metadata=metadata,
         )

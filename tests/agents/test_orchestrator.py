@@ -48,7 +48,12 @@ class _FakeAgent(Agent):
         return AgentResult.success(self._value)
 
 
-def _orchestrator(ledger: LedgerStore, **agent_overrides: Any) -> ChiefOrchestrator:
+def _orchestrator(
+    ledger: LedgerStore,
+    policy_profile: Any = None,
+    permission_mode: PermissionMode = PermissionMode.AUTO,
+    **agent_overrides: Any,
+) -> ChiefOrchestrator:
     agents: dict[str, Agent] = {
         "context_builder": _FakeAgent(
             AgentRole.CONTEXT_BUILDER_PLANNER, {"routing_directive": "PROCEED_TO_PLANNER"}
@@ -77,7 +82,8 @@ def _orchestrator(ledger: LedgerStore, **agent_overrides: Any) -> ChiefOrchestra
         worker=agents.get("worker"),
         critic=agents.get("critic"),
         router=agents.get("router"),
-        permission_mode=PermissionMode.AUTO,
+        permission_mode=permission_mode,
+        policy_profile=policy_profile,
     )
 
 
@@ -1367,3 +1373,67 @@ class TestTheRealPolicyGateVerdict:
         assert attestation, "the destructive plan must park for a human under LOCKDOWN"
         assert attestation[0].payload.get("reason") == "confidence 0.20 below LOCKDOWN floor 0.8"
         assert attestation[0].payload.get("risk_score") == 0.8
+
+
+class TestProfileAdmission:
+    """`ci_verify_only` refuses agent execution at the task door (T-005 D1.9 i).
+
+    submit() is deliberately not the refusal point — its contract is "cheap
+    and always succeed so the caller's request is durable before any work".
+    The refusal fires in run(), where work begins: the lineage (mandate +
+    request + queue) stays, and the terminal POLICY_BLOCKED is the visible,
+    replayable record of the refusal.
+    """
+
+    async def test_ci_verify_only_admission_emits_policy_blocked_before_planning(
+        self, ledger: LedgerStore
+    ) -> None:
+        from paa.ledger.profiles import PROFILE_DIGESTS, PROFILE_VERSION, PolicyProfile
+
+        orch = _orchestrator(ledger, policy_profile=PolicyProfile.CI_VERIFY_ONLY)
+        cid = await orch.submit(TaskRequest(goal="should never run"))
+        outcome = await orch.run(cid)
+
+        assert outcome.phase is TaskPhase.BLOCKED
+        events = await ledger.read_correlation(cid)
+        kinds = [e.event_type for e in events]
+
+        # The refusal precedes any planning/context work: the only events are
+        # the durable submission pair and the terminal refusal itself.
+        assert EventType.PLAN_COMPILED not in kinds
+        assert EventType.CONTEXT_HYDRATION_REQUESTED not in kinds
+        assert EventType.CONTEXT_HYDRATED not in kinds
+        non_submission = [e for e in events if e.event_type not in {
+            EventType.TASK_REQUESTED, EventType.TASK_QUEUED,
+        }]
+        assert [e.event_type for e in non_submission] == [EventType.POLICY_BLOCKED]
+
+        payload = non_submission[0].payload
+        assert payload["decision"] == "STATUS_BLOCKED"
+        assert payload["reason"] == (
+            "profile ci_verify_only refuses agent execution; "
+            "only bundle and policy verification may run"
+        )
+        assert payload["v"] == 1
+        assert payload["source"] == "deterministic_rule"
+        assert payload["action"] == "task.run"
+        assert payload["target"]["kind"] == "task"
+        assert payload["profile"] == "ci_verify_only"
+        assert payload["profile_digest"] == PROFILE_DIGESTS[PolicyProfile.CI_VERIFY_ONLY]
+        assert payload["profile_version"] == PROFILE_VERSION
+        # The refusal is terminal: the sweep settles it exactly once, never
+        # re-queued (POLICY_BLOCKED ∈ TERMINAL_EVENTS).
+        from paa.core.types import TERMINAL_EVENTS
+
+        assert EventType.POLICY_BLOCKED in TERMINAL_EVENTS
+
+    async def test_a_profiled_task_other_than_ci_verify_only_runs_normally(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The admission refusal is ci_verify_only's alone."""
+        from paa.ledger.profiles import PolicyProfile
+
+        orch = _orchestrator(ledger, policy_profile=PolicyProfile.READ_ONLY)
+        cid = await orch.submit(TaskRequest(goal="inspect only"))
+        outcome = await orch.run(cid)
+        assert outcome.phase is TaskPhase.COMMITTED
