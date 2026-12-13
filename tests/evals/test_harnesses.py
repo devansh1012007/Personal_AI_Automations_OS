@@ -34,7 +34,9 @@ def _scratch_adapter(harness_id: str, mediation: str = "observed") -> HarnessAda
 
 
 class TestTheRegistry:
-    def test_both_shipped_adapters_resolve_by_name(self) -> None:
+    def test_the_builtins_resolve_by_name(self) -> None:
+        # The two fakes' own resolutions; claude-code's row is pinned by
+        # tests/evals/test_claude_code_adapter.py (T-006).
         recorded = get_adapter("recorded-fake")
         direct = get_adapter("scripted-direct")
         assert recorded.mediation == "mediated"
@@ -43,8 +45,12 @@ class TestTheRegistry:
         assert direct.uses_recorder is False
 
     def test_the_refusal_names_the_known_harnesses(self) -> None:
-        with pytest.raises(EvalError, match=r"known harnesses:.*recorded-fake"):
-            get_adapter("claude-code")
+        # "codex" is deliberate: it is the spec's own candidate #2
+        # (NEW_PRODUCT_SPEC.md:215), so the probe cannot silently rot into a
+        # registered id — when a codex row lands, this test moves with it the
+        # same way (T-006 moved it off "claude-code" for exactly that reason).
+        with pytest.raises(EvalError, match=r"known harnesses:.*claude-code"):
+            get_adapter("codex")
 
     def test_a_duplicate_id_is_refused_not_repointed(self) -> None:
         with pytest.raises(EvalError, match="already registered"):
@@ -68,16 +74,24 @@ class TestTheShippedAdapters:
         ids = [a.harness_id for a in known_adapters()]
         assert ids[:2] == ["recorded-fake", "scripted-direct"]
 
-    def test_every_shipped_adapter_names_a_script_that_exists(self) -> None:
+    def test_every_shipped_adapter_names_a_script_that_exists(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # The command factory runs inside the runner's refusal boundary,
         # so a missing script is a scored refusal — but the fixtures ship
         # with the package, and a regression that loses one should fail
         # here rather than as a mysterious failed row. Only the shipped
-        # pair is checked by name: a plug-in registered by an earlier
-        # test in this session has its own contract, not this one.
+        # adapters are checked by name: a plug-in registered by an earlier
+        # test in this session has its own contract, not this one. The
+        # claude-code factory refuses a missing vendor binary before it
+        # ever names its script, so the seam gets an existing stand-in
+        # file — the pin is about the script, not the vendor.
+        bin_path = tmp_path / "vendor-bin"
+        bin_path.write_bytes(b"#!/bin/sh\nexit 0\n")
+        monkeypatch.setenv("PAA_EVAL_HARNESS_BIN", str(bin_path))
         tasks = load_tasks(task_set_root())
         root = task_set_root()
-        for harness_id in ("recorded-fake", "scripted-direct"):
+        for harness_id in ("recorded-fake", "scripted-direct", "claude-code"):
             adapter = get_adapter(harness_id)
             for task in tasks:
                 command = adapter.command(task, Path("/tmp/unused-ws"))
