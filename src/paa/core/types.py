@@ -514,6 +514,10 @@ class PermissionMode(str, enum.Enum):
     LOCKDOWN = "LOCKDOWN"
     SAFE = "SAFE"
     HIGH_RISK = "HIGH_RISK"
+    # SPEC DEVIATION (docs/adr/0056): READ_ONLY is not an RFC §9.1 mode; it
+    # is the grant-matrix row the P0.4 profile vocabulary selects (profile
+    # ``read_only`` implies it — see paa/ledger/profiles.py).
+    READ_ONLY = "READ_ONLY"
 
     @property
     def granted(self) -> frozenset[Permission]:
@@ -546,6 +550,14 @@ _MODE_GRANTS: Final[dict[PermissionMode, frozenset[Permission]]] = {
     PermissionMode.SAFE: _ALL_PERMS
     - {Permission.FILE_DELETE, Permission.SCHEMA_MIGRATE, Permission.EXTERNAL_WRITE},
     PermissionMode.HIGH_RISK: _ALL_PERMS,
+    # READ_ONLY serves the ``read_only`` profile (ADR-0056): runs inspect in
+    # a sandbox and may read the vault; every write, egress, delete, DDL,
+    # escalation and cross-session read is denied. SECRET_READ cannot
+    # exfiltrate — the sandbox network is default-deny — which is what keeps
+    # this row one readable delta from LOCKDOWN's, not a second air-gap.
+    PermissionMode.READ_ONLY: frozenset(
+        {Permission.SANDBOX_RUN, Permission.SECRET_READ}
+    ),
 }
 
 
