@@ -79,7 +79,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-06-04 | Medium | security / robustness (resource-limit by | paa.skills.adapters.mcp (SandboxedMcpCli | src/paa/skills/adapters/mcp.py:344 (`self._buffer += chunk`), 336–356 (read loop | confirmed | not individually verified | OPEN |
 | F-06-10 | Medium | testing | paa.sandbox.wsl_backend, tests/sandbox | tests/sandbox/test_wsl_backend.py:1-33 (whole file asserts `describe()` only); t | confirmed | not individually verified | OPEN |
 | F-06-12 | Medium | security / consistency (wave-1 cross-ref | paa.agents.policy, paa.agents.reasoning, | src/paa/sandbox/base.py:8-12 ("The policy layer is expected to refuse high-risk  | confirmed | not individually verified | OPEN |
-| F-07-02 | Medium | correctness | memory/creator.py (consumed by chat + mc | src/paa/chat/loop.py:624-631 and src/paa/mcp/server.py:933-938 call `process_sig | confirmed | not individually verified | OPEN |
+| F-07-02 | Medium | correctness | memory/creator.py (consumed by chat + mc | src/paa/chat/loop.py:643-650 and src/paa/mcp/server.py:933-938 call `process_sig | confirmed | not individually verified | OPEN |
 | F-07-03 | Medium | correctness / consistency | memory/contradiction.py + memory/facts.p | src/paa/memory/contradiction.py:137-145 (`find_incumbents` SELECT — selects `las | confirmed | not individually verified | OPEN |
 | F-07-04 | Medium | correctness / roadmap gap | memory/contradiction.py | src/paa/memory/contradiction.py:231-269 (`resolve`); buffer schema src/paa/stora | confirmed | not individually verified | OPEN |
 | F-07-05 | Medium | consistency (replayability) | memory/contradiction.py + memory/creator | src/paa/memory/contradiction.py:207-211 (in-place `UPDATE ... SET initial_confid | likely | not individually verified | OPEN |
@@ -286,7 +286,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-18-17 | Low | correctness | paa.chat.loop | src/paa/chat/loop.py:1040-1062 (`skill_results=(result_text,)` each iteration —  | confirmed | not individually verified | OPEN |
 | F-18-18 (merged alias — see canonical) | Low | performance | paa.tui.chat.app / widgets | src/paa/tui/chat/app.py:616-629 (`_stream_buf` is never cleared on flush; each f | confirmed | not individually verified | OPEN |
 | F-18-19 | Low | ux | paa.tui.runner | src/paa/tui/runner.py:67-96 (`_gather_rows` catches Exception, logs `tui.rows_fa | confirmed | not individually verified | OPEN |
-| F-18-20 | Low | robustness | paa.chat.loop / service | src/paa/chat/service.py:258-259 (only an empty-check), src/paa/chat/loop.py:1005 | confirmed | not individually verified | OPEN |
+| F-18-20 | Low | robustness | paa.chat.loop / service | src/paa/chat/service.py:258-259 (only an empty-check), src/paa/chat/loop.py:1024 | confirmed | not individually verified | OPEN |
 | F-18-21 | Low | consistency | paa.tui.runner | src/paa/tui/runner.py:567-570 (`rt = await Runtime.build(run_recovery=False)`) | confirmed | not individually verified | OPEN |
 | F-19-09 | Low | operations / log growth | src/paa/observability/runs.py; src/paa/c | src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, | confirmed | not individually verified | OPEN |
 | F-19-10 | Low | performance / robustness | src/paa/observe/bundle.py; src/paa/obser | src/paa/observe/bundle.py:182-190 (`ManifestDiff.to_json` — one full `FileFacts` | confirmed | not individually verified | OPEN |

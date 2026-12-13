@@ -43,7 +43,7 @@ Major subsystems:
 
 Primary entry points:
 
-* `paa submit "goal"` — submit and run one task to completion (`cli/main.py:135`)
+* `paa submit "goal"` — submit and run one task to completion (`cli/main.py:137`)
 * `paa serve` — FastAPI API + background daemon (`cli/main.py:477`)
 * `paa doctor` — report live backends/sandbox plus the chat model, MCP token env and TUI extra (`cli/main.py:311`)
 * `paa recover` — post-crash boot sweep (`cli/main.py:300`)

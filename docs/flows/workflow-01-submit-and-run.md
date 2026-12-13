@@ -7,7 +7,7 @@ to `MUTATION_COMMITTED`. All paths verified against `src/paa/agents/orchestrator
 
 | Trigger | Entry | File |
 |---|---|---|
-| CLI | `paa submit "fix the login bug"` | `cli/main.py:135` → `Runtime.submit()` |
+| CLI | `paa submit "fix the login bug"` | `cli/main.py:137` → `Runtime.submit()` |
 | API | `POST /tasks?run=true` | `api/app.py:107` → `Runtime.submit()` + `Runtime.run()` |
 | Programmatic | `rt.submit_and_run("...")` | `runtime.py:564` |
 
@@ -17,7 +17,7 @@ to `MUTATION_COMMITTED`. All paths verified against `src/paa/agents/orchestrator
 
 `ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:300`):
 1. Mint `CorrelationId` (`new_correlation_id()`, `core/types.py:50`).
-2. Classify modality (`_classify()`, `src/paa/agents/orchestrator.py:391`) — heuristic: keywords
+2. Classify modality (`_classify()`, `src/paa/agents/orchestrator.py:398`) — heuristic: keywords
    (`refactor`, `implement`, `build`, `debug`, `fix`) → `COMPLEX`; `migrate`/`redesign`
    → `MAX`; target agent + short goal → `SIMPLE`; else `STANDARD`.
 3. Emit `TASK_REQUESTED` (`emit()`, `src/paa/agents/orchestrator.py:274`) → `LedgerStore.append()`
@@ -57,10 +57,10 @@ is durable before any work (`orchestrator.py` docstring).
 
 ### 4. Plan — compile execution steps
 
-`_plan()` (`src/paa/pipelines/builtin.py:732`):
+`_plan()` (`src/paa/pipelines/builtin.py:824`):
 1. Skip if `plan_steps` already present (resume).
 2. SIMPLE: emit `PLAN_COMPILED` with one step (`{action: goal, agent: worker}`,
-   `bypassed_planner: true`) (`src/paa/pipelines/builtin.py:355`).
+   `bypassed_planner: true`) (`src/paa/pipelines/builtin.py:405`).
 3. Else `StrategicPlanner.run(message, ctx)` (`reasoning.py:78`):
    - Model `complete_structured` with `_PLAN_SCHEMA` (requires `execution_steps`)
      (`reasoning.py:101`); one retry on failure (`:93`); deterministic fallback
@@ -76,8 +76,8 @@ is durable before any work (`orchestrator.py` docstring).
 `_check_policy()` (`src/paa/pipelines/builtin.py:371`):
 1. Skip if `policy_decision` already present (resume).
 2. `PolicyRiskAgent.run(message, ctx)` (`policy.py:161`):
-   - Permissions check (`:217`), LOCKDOWN network (`:202`), irreversible ops
-     under SAFE (`:230`), paths (`:230`), operator rules from DB (`:242`),
+   - Permissions check (:218), LOCKDOWN network (`:202`), irreversible ops
+     under SAFE (`:230`), paths (`:230`), operator rules from DB (:243),
      anti-goals (cosine ≥ 0.82 or phrase match, `:270`).
    - Risk score [0,1]; `_needs_gate()` decides human-gate need by mode (`:318`).
 3. Blocked → `POLICY_BLOCKED` (or `SECURITY_VIOLATION` on anti-goal) → phase

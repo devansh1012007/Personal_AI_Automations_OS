@@ -37,13 +37,13 @@ Programmatic: `Runtime.build()` (`src/paa/runtime.py:772`):
    raise (`runtime.py:760`–`:780`).
 6. `_build_agents()` constructs planner, policy, worker, critic, context
    builders, router (`runtime.py:866`).
-7. `_acquire_sandbox()` — 5s probe, falls back to subprocess (`runtime.py:1151`).
+7. `_acquire_sandbox()` — 5s probe, falls back to subprocess (`runtime.py:1152`).
 8. `ChiefOrchestrator` assembled with all collaborators (`runtime.py:598`).
 9. `boot_recovery()` runs `RecoveryEngine.boot_sweep()` before accepting work
    (`runtime.py:742`).
 
 CLI one-shot commands build a `Runtime`, do one thing, print, and close
-(`cli/main.py:113`). `paa serve` builds one `Runtime`, starts the `Daemon` and
+(`cli/main.py:115`). `paa serve` builds one `Runtime`, starts the `Daemon` and
 FastAPI app over it (`cli/main.py:589`).
 
 ## Daemon loops

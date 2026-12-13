@@ -134,12 +134,12 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ("docs/architecture/component-interactions.md", "runtime.py:444", "async def run("),
     (
         "docs/architecture/component-interactions.md",
-        "src/paa/agents/orchestrator.py:309",
+        "src/paa/agents/orchestrator.py:316",
         "async def submit(",
     ),
     (
         "docs/architecture/component-interactions.md",
-        "src/paa/agents/orchestrator.py:462",
+        "src/paa/agents/orchestrator.py:469",
         "async def run(",
     ),
     ("docs/architecture/component-interactions.md", "ledger/store.py:145", "async def append("),
@@ -150,7 +150,7 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
         "class PlannerContextBuilder",
     ),
     ("docs/architecture/component-interactions.md", "reasoning.py:89", "class StrategicPlanner"),
-    ("docs/architecture/component-interactions.md", "policy.py:242", "async def handle("),
+    ("docs/architecture/component-interactions.md", "policy.py:243", "async def handle("),
     # The doors the module docs name.
     ("docs/modules/daemon.md", "runtime.py:742", "async def boot_recovery"),
     ("docs/modules/ledger.md", "runtime.py:772", "async def build("),

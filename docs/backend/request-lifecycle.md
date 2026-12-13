@@ -8,7 +8,7 @@ outcome through the backend. It reflects the actual execution order in
 
 | Trigger | File | Function |
 |---|---|---|
-| `paa submit "goal"` | `cli/main.py:135` | `submit` → `Runtime.submit()` |
+| `paa submit "goal"` | `cli/main.py:137` | `submit` → `Runtime.submit()` |
 | `paa run <id>` | `cli/main.py:178` | `run` → `Runtime.run()` |
 | API `POST /tasks` (`?run=true`) | `api/app.py:107` | `submit_task` → `Runtime.submit()` then `Runtime.run()` |
 | API `POST /tasks` (`?run=false`) | `api/app.py:107` | Submit + queue only; daemon drains later |
@@ -28,7 +28,7 @@ modality profile (`_context_for`, `src/paa/agents/orchestrator.py:485`).
 
 `_hydrate()` (`src/paa/pipelines/builtin.py:656`):
 - If a context packet already exists, skip.
-- Emits `CONTEXT_HYDRATION_REQUESTED` (`src/paa/pipelines/builtin.py:685`).
+- Emits `CONTEXT_HYDRATION_REQUESTED` (`src/paa/pipelines/builtin.py:777`).
 - Sends `CONTEXT_REQUEST` to the planner context builder
   (`context_agents.py:377`).
 - If the result is `HARD_STOP_ESCALATE_TO_USER` (insufficient density), emits
@@ -39,11 +39,11 @@ Every emit re-projects (`project()`) so the next phase reads current state.
 
 ## Phase 3 — Plan
 
-`_plan()` (`src/paa/pipelines/builtin.py:732`):
+`_plan()` (`src/paa/pipelines/builtin.py:824`):
 - If steps already exist or no planner, skip.
 - SIMPLE modality bypasses the model: emits `PLAN_COMPILED` with a single
   step (`execution_steps: [{action: goal, agent: worker}]`) and
-  `bypassed_planner: true` (`src/paa/pipelines/builtin.py:355`).
+  `bypassed_planner: true` (`src/paa/pipelines/builtin.py:405`).
 - Otherwise sends `PLAN_PROPOSAL` to the strategic planner
   (`reasoning.py:78`). The planner returns `execution_steps` (and
   `step_requirements`); each step may carry passthrough keys (`command`,

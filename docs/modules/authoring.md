@@ -92,18 +92,18 @@ and this branch drives one of the two:
 
 **The error codes** (spec `:320`; the classes are this branch's, the codes
 are what the RPC transport renders them as — `PipelineError`'s own
-docstring says so, `pipelines/base.py:129`):
+docstring says so, `pipelines/base.py:130`):
 
 | code | spec name | this branch's class |
 |---|---|---|
 | -32001 | `BudgetExceeded` | `BudgetExceededError` (`core/errors.py:130`) |
 | -32002 | `PermissionDenied` | `PermissionDeniedError` (`core/errors.py:198`) |
-| -32003 | `GateRejected` | `GateRejectedError` (`pipelines/base.py:142`) |
+| -32003 | `GateRejected` | `GateRejectedError` (`pipelines/base.py:143`) |
 | -32004 | `Diverged` | `PipelineDivergedError` (`:148`); `ToolSequenceDivergedError` (`pipelines/replay.py:224`) on the tool path |
-| -32005 | `Cancelled` | `PipelineCancelledError` (`pipelines/base.py:167`) |
-| -32006 | `CapabilityNotGranted` | `CapabilityNotGrantedError` (`:173`) |
-| -32007 | `InvalidParams` | `InvalidCallParamsError` (`:173`) |
-| -32008 | `OutcomeUnknown` | `OutcomeUnknownError` (`:197`) |
+| -32005 | `Cancelled` | `PipelineCancelledError` (`pipelines/base.py:168`) |
+| -32006 | `CapabilityNotGranted` | `CapabilityNotGrantedError` (:174) |
+| -32007 | `InvalidParams` | `InvalidCallParamsError` (:174) |
+| -32008 | `OutcomeUnknown` | `OutcomeUnknownError` (:198) |
 
 Beyond the spec's table, the same server-error band carries this branch's
 own surfaces — the overlay (`-32009`/`-32010`), the registry

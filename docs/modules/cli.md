@@ -46,7 +46,7 @@ the command is inherently long-running):
 | `paa chat` | `cli/chat.py:220` | The chat surface (SPEC 2 §3.1 C4.4): Textual TUI, or `--plain` for terminals without the `[tui]` extra; `--session`/`--resume` name a lineage; `--model` overrides `PAA_CHAT__MODEL`; `--theme <name>` picks the palette (W9B-4 — builtins or `PAA_HOME/themes/<name>.toml`; the plain loop refuses the flag, it has no palette) |
 | `paa mcp serve` | `cli/mcp.py:139` | The stdio MCP server (SPEC 2 §3.1 C4.5): JSON-RPC 2.0 over stdin/stdout, spawned by the MCP client; the session is journalled as a `builtin.mcp-host` pipeline run (W9-C9.4, see [`interfaces/mcp-server.md`](../interfaces/mcp-server.md)) |
 
-All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:113`) —
+All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:115`) —
 recovery is opt-in per command (an operator decision, `coder/agent.py:134`);
 `serve` also does not run recovery at build (daemon does it at start, `daemon.py:91`).
 
@@ -79,7 +79,7 @@ and writes nothing (`cli/init_wizard.py:424`). Exit codes: 0 configured,
 
 ## Runtime behavior
 
-- `submit` default `run=True` (`cli/main.py:135`).
+- `submit` default `run=True` (`cli/main.py:137`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
   construction (`config.py:901`).
 - Every command closes the `Runtime` in `finally` (`cli/main.py:168`, `:182`, etc.).
