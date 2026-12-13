@@ -45,6 +45,11 @@ jobs:
           python -m pytest tests/evals/test_claude_code_integration.py -q -p no:cacheprovider
       - name: Print the report (bounded; the report is the product)
         if: always()
+        env:
+          # Step-level env does not persist across steps (same reason the
+          # binary path rides GITHUB_ENV above), so the print step re-declares
+          # the home directory instead of reading an unset variable.
+          PAA_HOME: ${{ github.workspace }}/.paa-eval-home
         run: |
           for f in "$PAA_HOME"/eval/*/report.json; do
             [ -f "$f" ] && cat "$f"
