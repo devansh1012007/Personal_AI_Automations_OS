@@ -168,7 +168,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency
 - Component: cli (cross-command)
-- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:168-172,233–235; src/paa/cli/record.py:144-153,178–180; observe.py:176-185,201–203; attest.py:172-181,236–243; pipeline publish (main.py:1204-1211). refusal→1: main.py:160-162 (submit mandate), main.py:229-235 (ledger anomaly), skills.py:160-163; usage→1: coder.py:104-143 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
+- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:168-172,233–235; src/paa/cli/record.py:144-153,178–180; observe.py:176-185,201–203; attest.py:194-206,230–242; pipeline publish (main.py:1277-1278). refusal→1: main.py:160-162 (submit mandate), main.py:271-277 (ledger anomaly), skills.py:160-163; usage→1: coder.py:104-143 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
 - Root cause: each wave set its own local contract (some documented in docstrings and pinned by tests — rollback 0/1/2 in src/paa/cli/main.py:309-315; thread "observe/record rule" in thread.py:31-33), but no shared rule was ever stated for the whole CLI, and `paa agent` never states one.
 - Trigger: any script branching on exit codes across commands.
 - Expected: one stated convention (e.g. typer's 2=usage; 1=refused/failed subject) in the CLI's module docstring, honored everywhere.
@@ -207,7 +207,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: docs / ux
 - Component: README + cli/main.py
-- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:863-866 (`entity: str = typer.Argument(...)`).
+- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:973 (`entity: str = typer.Argument(...)`).
 - Trigger: a new user pastes the README line.
 - Expected: either the README shows `paa memory facts <entity>` or the command lists something useful with no argument.
 - Actual: typer usage error, exit 2.
@@ -283,7 +283,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: suspected
 - Category: correctness
 - Component: cli/init_wizard.py
-- Location: src/paa/cli/init_wizard.py:348-349 (`from_environment = os.environ.get(entry.key)` — falsy for `PAA_HOME=`), :351–377 (falls through to the `.env` check and writes).
+- Location: src/paa/cli/init_wizard.py:383 (`from_environment = os.environ.get(entry.key)` — falsy for `PAA_HOME=`), :398–438 (falls through to the `.env` check and writes).
 - Trigger: `PAA_HOME= paa init` (empty export, e.g. a broken shell profile).
 - Expected: an env-var that exists but is empty is a set-but-broken value worth naming.
 - Actual: the wizard writes `PAA_HOME=<default>` to `.env` and reports "configured", while pydantic-settings lets the (empty) environment value win over `.env` — the next `paa doctor` may then fail on a value the wizard just declared configured.

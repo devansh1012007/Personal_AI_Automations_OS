@@ -103,7 +103,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    summary with observed/asserted test counts and warnings (597-639). Builder side:
    observed rows must cite evidence bytes carried by the bundle
    (`bundle.py` observed-row validation, `verify.py:455-461` cites-undeclared-evidence check).
-   CLI prints warnings + observed/asserted split (cli/attest.py:301-363).
+   CLI prints warnings + observed/asserted split (cli/attest.py:478-491).
 9. **Git integrity gate** (ADR-0047): `_preflight` (git_tools.py:320-363: rev-parse root
    equality) → `repo_config_gate` (git_integrity.py:244-311: `git config --local --list -z
    --no-includes` probe, deny table `classify_config_key` 114-136, attributes scan 139-164,
@@ -674,7 +674,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   unsigned claims about nothing checkable.
 - Actual: reviewer must read warnings; any consumer keying on `ok` alone sees success.
 - Impact: honest gap, deliberately surfaced (warnings, observed/asserted split, CLI prints
-  both at cli/attest.py:356-363) — this is a roadmap gap toward "verification results
+  both at cli/attest.py:478-491) — this is a roadmap gap toward "verification results
   reflect what actually executed", not a defect.
 - Recommended fix: add a `tests_all_asserted` policy knob (fail or require `--allow-asserted`)
   and sign the runner environment (pytest/python versions, host fingerprint) into the

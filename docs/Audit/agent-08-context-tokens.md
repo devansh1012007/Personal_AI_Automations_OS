@@ -134,7 +134,7 @@ Tests inspected: see "Tests inspected" below.
 - Expected: Retrieved content distinguishable from operator/system instructions, with provenance (source domain, session, confidence) at least available to the model.
 - Actual: Instruction-shaped memory is indistinguishable from the goal text in the planner prompt (the goal is likewise raw, reasoning.py:189), and chat memory renders in `[facts]` without origin marking (origin_session is computed and then unused in the prompt).
 - Impact: Textbook prompt-injection surface through the memory substrate into the planning and chat loops; the ledger can't answer "which lines of the prompt were memory vs instruction" beyond the packet JSON.
-- Recommended fix: Render each element with its domain/id and wrap the memory block in an explicit data fence (the repo already does this pattern for attest CLI untrusted text, cli/attest.py:376-420); fix the "VERIFIED CONTEXT" label; carry `BundleProvenance.origin_session` into the chat prompt.
+- Recommended fix: Render each element with its domain/id and wrap the memory block in an explicit data fence (the repo already does this pattern for attest CLI untrusted text, cli/attest.py:453-491); fix the "VERIFIED CONTEXT" label; carry `BundleProvenance.origin_session` into the chat prompt.
 - Missing test: A prompt-render test asserting every memory line carries a provenance marker and is fenced off from the instruction sections.
 
 ### [F-08-06] The planner sees at most 40 of the packet's elements, and nothing measures the final dispatched prompt
