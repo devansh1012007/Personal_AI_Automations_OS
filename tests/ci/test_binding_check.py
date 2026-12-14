@@ -524,3 +524,96 @@ class TestTheCommandShape:
         )
         assert proc.returncode == 1
         assert "head mismatch" in proc.stdout
+
+
+class TestTheRealDoorContract:
+    """T-W4-003: the producer↔consumer seam, pinned with real bytes.
+
+    Every test above feeds hand-shaped fixtures: binding_check is
+    unit-perfect against a payload MIRRORED from the producer, but the real
+    ``paa verify --json`` item-2 rendering (``from_verification`` in
+    ``src/paa/report/model.py``) is pinned nowhere — a rendering drift
+    (a truncated sha, a renamed token) would refuse every real report in
+    production while every unit stays green. This test runs the real door
+    over a real attested bundle and binds the door's real bytes. Nothing is
+    mocked: the producer is the real CLI door, the report file is the
+    door's real stdout, the consumer is the real ``binding_check.py``
+    loaded from its repo path. (On FAIL BEFORE: the seam was unpinned — no
+    repo test read a real door payload before this commit; the mechanism is
+    that the hand fixture's item-2 shape is asserted against the real
+    bytes here, so any producer drift fails this test while the mirrors
+    above stay green.)
+    """
+
+    def test_the_real_verify_door_output_binds(
+        self, golden_bundle: Path, golden_ws: Path, key: Path, tmp_path: Path, capsys
+    ) -> None:
+        from typer.testing import CliRunner
+
+        from paa.cli.main import app
+        from paa.report.schema import REPORT_SCHEMA, REPORT_VERSION
+
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=golden_ws,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout.strip()
+
+        result = CliRunner().invoke(
+            app, ["verify", str(golden_bundle), "--trust", str(key), "--json"]
+        )
+        assert result.exit_code in (0, 3), result.output  # an honest bundle's states
+
+        # The door's real payload carries the report contract the loader
+        # requires — the pin the hand fixtures only mirrored.
+        payload_text = result.output[result.output.index("{") :]
+        payload = json.loads(payload_text)
+        assert payload["report"] == REPORT_SCHEMA == "paa-report/1"
+        assert payload["report_version"] == REPORT_VERSION
+        assert payload["state"] in ("VERIFIED", "VERIFIED_WITH_WARNINGS")
+
+        report = tmp_path / "paa-report.json"
+        report.write_text(payload_text, encoding="utf-8")
+        binding = _load_binding()
+        assert binding.main(
+            ["check", "--report", str(report), "--expected-head", head]
+        ) == 0
+        assert "binding ok" in capsys.readouterr().out
+
+    def test_the_real_item2_value_matches_the_fixture_shape(
+        self, golden_bundle: Path, golden_ws: Path, key: Path
+    ) -> None:
+        # The hand fixture asserts item 2 reads ``ws · head <sha> · N
+        # commits``; this is the assertion the real door must keep true —
+        # run against the real payload, not the mirror.
+        from typer.testing import CliRunner
+
+        from paa.cli.main import app
+
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=golden_ws,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout.strip()
+
+        result = CliRunner().invoke(
+            app, ["verify", str(golden_bundle), "--trust", str(key), "--json"]
+        )
+        assert result.exit_code in (0, 3), result.output
+        payload = json.loads(result.output[result.output.index("{") :])
+        item2 = next(e for e in payload["items"] if e["key"] == "2")
+        assert item2["provenance"] == "signed"
+        assert item2["present"] is True
+        # The model's rendering: ``<workspace> · head <sha> · N commits``.
+        assert item2["value"].startswith(f"{golden_ws} · head {head} · ")
+        assert " commits" in item2["value"]
+        # ...and the value feeds the loader's exact extraction regex.
+        binding = _load_binding()
+        matches = binding._HEAD_RE.findall(item2["value"])
+        assert matches == [head]
