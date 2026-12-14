@@ -732,6 +732,90 @@ class TestThePaaReportDoors:
         assert "report" not in payload
         assert "items" not in payload
 
+    def test_paa_verify_human_door_shows_the_eleven_item_block(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """Move 3 (W3-DEEP-01 §D1.4.3): the human door prints the same
+        eleven §6.2 lines the --json door emits — in spec order, after the
+        door's own check rows, state headline and warning lines, with the
+        door's trust fact stated in item 11. FAILS BEFORE on a verify
+        without the block (the review's R-W3-002)."""
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        result = runner.invoke(app, ["verify", str(bundle_dir)])
+        assert result.exit_code == 3, result.output
+
+        lines = result.output.splitlines()
+        labels = [
+            "Outcome and run ID",
+            "Repository and final commit/diff identity",
+            "Mandate basis and requester assurance",
+            "Policy profile/version",
+            "Harness name/version and sandbox backend/level",
+            "Capture tier and mediation coverage",
+            "Changes detected",
+            "Commands/tests and exact exit statuses",
+            "Approvals and policy denials",
+            "Unknown/missing evidence",
+            "Bundle location, digest and signer/trust status",
+        ]
+        marks: list[int] = []
+        for index, label in enumerate(labels, start=1):
+            prefix = f"{index}. {label}:"
+            matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+            assert matches, f"the block line {prefix!r} is missing"
+            marks.append(matches[0])
+        assert marks == sorted(marks), "the eleven items are out of spec order"
+
+        # The block is the door's last word: it comes after the check rows,
+        # the tests/approvals line and the warning lines (this T1-only
+        # bundle warns, hence VERIFIED_WITH_WARNINGS).
+        door_lines = [
+            i
+            for i, line in enumerate(lines)
+            if line.startswith(("✓", "✗", "warning:", "tests observed/asserted:"))
+        ]
+        assert door_lines, "the door's own verdict lines are missing"
+        assert marks[0] > max(door_lines), "the block must follow the door's own lines"
+
+        assert (
+            "1. Outcome and run ID: VERIFIED_WITH_WARNINGS · bundle " in result.output
+        )
+        assert "trust self-asserted" in result.output
+
+        # The same block under a pinned key states the trust fact the door
+        # was given — never a self-asserted line.
+        key_file = home / "attest" / "attest-key.json"
+        assert key_file.is_file()
+        pinned = runner.invoke(
+            app, ["verify", str(bundle_dir), "--trust", str(key_file)]
+        )
+        assert pinned.exit_code == 3, pinned.output
+        assert "trust trusted (pinned by --trust)" in pinned.output
+
+    def test_verify_human_door_without_a_report_on_a_failed_bundle(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """The human door shares the JSON door's posture: a failed
+        verification is the verdict door (the check rows name the tamper),
+        not a report of facts read from bytes that failed integrity."""
+        from paa.attest.bundle import read_manifest
+
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        manifest = read_manifest(bundle_dir / "manifest.json")
+        digest = str(manifest["sections"][0]["sha256"])
+        blob = bundle_dir / "blobs" / digest[:2] / digest[2:4] / f"{digest}.bin"
+        data = bytearray(blob.read_bytes())
+        data[len(data) // 2] ^= 0x01
+        blob.write_bytes(bytes(data))
+
+        result = runner.invoke(app, ["verify", str(bundle_dir)])
+        assert result.exit_code == 1
+        assert "section:mandate" in result.output
+        assert "1. Outcome and run ID:" not in result.output
+        assert "11. Bundle location" not in result.output
+
     def test_attest_pr_body_is_the_report_markdown(
         self, git_ws: Path, home: Path, tmp_path: Path
     ) -> None:

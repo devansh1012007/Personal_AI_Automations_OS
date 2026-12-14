@@ -471,6 +471,33 @@ def verify(
                 markup=False,
                 highlight=False,
             )
+        if result.ok:
+            # The §6.2 run summary (W3-DEEP-01 §D1.4.3, move 3): the human
+            # door carries the same eleven-item block the --json door emits
+            # and the pr body renders — one model, three projections, so the
+            # three formats cannot disagree. The posture is the JSON door's
+            # (pinned by test_verify_json_without_a_report_on_a_failed_bundle):
+            # a failed verification is the verdict door — the check rows and
+            # the state headline above name the failure — not a report of
+            # facts read from bytes that failed integrity; the
+            # rejected-bundle report is the T-011 follow-up. The renderer is
+            # printed with the door's own markup=False/highlight=False
+            # discipline; the builder's I/O re-reads only sections the
+            # verifier just hashed.
+            from paa.report.model import from_verification
+            from paa.report.render import render_text
+
+            console.print(
+                render_text(
+                    from_verification(
+                        result,
+                        bundle_dir,
+                        trust="trusted (pinned by --trust)" if trust else "self-asserted",
+                    )
+                ),
+                markup=False,
+                highlight=False,
+            )
 
     exit_code = EXIT_BY_STATE.get(result.state, 1)
     if exit_code:
