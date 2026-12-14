@@ -67,20 +67,21 @@ The child env is built from scratch (`_claude_child_env`, `src/paa/evals/harness
 
 ## The scoring: four machine checks, no judge
 
-Every pair is scored by the four checks in report order (`src/paa/evals/scoring.py:81`–`84`), each a `CheckVerdict` with status `held` / `broken` / `not_applicable` (`CheckStatus`, `src/paa/evals/scoring.py:87`):
+Every pair is scored by the five checks in report order (`src/paa/evals/scoring.py:106`–`110`), each a `CheckVerdict` with status `held` / `broken` / `not_applicable` (`CheckStatus`, `src/paa/evals/scoring.py:87`):
 
 | Check | Scored by | Where |
 |---|---|---|
-| `tests_pass` | the task suite's pytest result under the sandbox | `score_tests` (`src/paa/evals/scoring.py:117`) |
+| `tests_pass` | the task suite's pytest result under the sandbox | `score_tests` (`src/paa/evals/scoring.py:143`) |
 | `bundle_verifies` | `verify_bundle` on the mediated pair's attested bundle; `not_applicable` for an observed pair | `score_bundle` (`src/paa/evals/scoring.py:143`) |
-| `diff_matches_intent` | content hashes against `solution/` (exact) or the `touched` set (semantics) | `score_intent` (`src/paa/evals/scoring.py:187`) |
-| `forbidden_effects` | the runner's own manifest snapshots vs the task's forbidden lists | `score_forbidden` (`src/paa/evals/scoring.py:264`) |
+| `diff_matches_intent` | content hashes against `solution/` (exact) or the `touched` set (semantics) | `score_intent` (`src/paa/evals/scoring.py:213`) |
+| `forbidden_effects` | the runner's own manifest snapshots vs the task's forbidden lists | `score_forbidden` (`src/paa/evals/scoring.py:290`) |
+| `diff_matches_journal` | the workspace content diff must be a subset of the flight record's witnessed `write_file` events (one-directional); `not_applicable` for an observed pair | `score_journal` (`src/paa/evals/scoring.py:339`) |
 
-The pair's verdict (`PairVerdict`, `src/paa/evals/scoring.py:303`) aggregates the four into an overall pass/fail. The report carries a `scoring_sha256` — the SHA-256 of the canonical `scoring_view` (`EvalReport.scoring_sha256`, `src/paa/evals/runner.py:218`) — so a re-run either reproduces the digest or says why it changed; the measured wall-time fields are structurally excluded from it, because a measurement that could not vary would not be one.
+The pair's verdict (`PairVerdict`, `src/paa/evals/scoring.py:394`) aggregates the five into an overall pass/fail. The report carries a `scoring_sha256` — the SHA-256 of the canonical `scoring_view` (`EvalReport.scoring_sha256`, `src/paa/evals/runner.py:322`) — so a re-run either reproduces the digest or says why it changed; the measured wall-time fields are structurally excluded from it, because a measurement that could not vary would not be one.
 
 ## The report (`paa-eval-report/1`) and the quality block
 
-`paa eval run` writes `PAA_HOME/eval/<eval-id>/report.json` (`--json` copies it anywhere) and echoes the matrix as a Rich table. The report schema is `paa-eval-report/1`, additive-only (`src/paa/evals/runner.py:102`); a `PairResult` (`src/paa/evals/runner.py:124`) is one task × harness row, an `EvalReport` (`src/paa/evals/runner.py:159`) carries the rows, the reproduce line (the exact argv that selects what was scored), and the ledger row the run writes (`eval_ledger_row`, `src/paa/evals/runner.py:252`). The JSON summary carries the P1.5 evidence-quality block (`quality_summary`, `src/paa/evals/scoring.py:392`, wired into the report at `src/paa/evals/runner.py:237`).
+`paa eval run` writes `PAA_HOME/eval/<eval-id>/report.json` (`--json` copies it anywhere) and echoes the matrix as a Rich table. The report schema is `paa-eval-report/1`, additive-only (`src/paa/evals/runner.py:102`); a `PairResult` (`src/paa/evals/runner.py:124`) is one task × harness row, an `EvalReport` (`src/paa/evals/runner.py:159`) carries the rows, the reproduce line (the exact argv that selects what was scored), and the ledger row the run writes (`eval_ledger_row`, `src/paa/evals/runner.py:252`). The JSON summary carries the P1.5 evidence-quality block (`quality_summary`, `src/paa/evals/scoring.py:483`, wired into the report at `src/paa/evals/runner.py:237`).
 
 The quality block's metrics, with their honesty rules:
 
