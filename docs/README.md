@@ -49,7 +49,7 @@ Primary entry points:
 * `paa recover` — post-crash boot sweep (`cli/main.py:431`)
 * `paa ledger <id>` — walk a task's event chain (`cli/main.py:263`)
 * `paa memory <subcommand>` — facts/search/signals/drain/world-model (`cli/main.py:965`)
-* `paa observe -- <cmd>` — run any CLI under observation, leave the T1 evidence bundle (`src/paa/cli/observe.py:135`)
+* `paa observe -- <cmd>` — run any CLI under observation, leave the T1 evidence bundle (`src/paa/cli/observe.py:136`)
 * `paa record run -- <cmd>` — the flight recorder: the harness under the evidence boundary, tool calls through the MCP policy proxy, the attested bundle at close (`src/paa/cli/record.py:83`)
 * `paa record verify <run-dir>` — the flight record's own chain: schema, sequence, every link (`src/paa/cli/record.py:322`)
 * `paa attest build` / `paa verify` — the attested change bundle and its offline verifier (H3.1): mandate, diff, commands, tests, approvals, hash chain, Ed25519 signature (`src/paa/cli/attest.py:124`)

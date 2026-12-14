@@ -1,0 +1,240 @@
+# =====================================================================
+# The thin P1.1 workflow: verify the pull request's attested bundle.
+#
+# This file is deliberately thin -- every verdict mechanism lives in the
+# composite action (.github/actions/paa-verify/) and its unit-tested
+# binding script. What THIS file owns is the trust boundary, stated
+# honestly:
+#
+#   * triggers are `pull_request` + `workflow_dispatch` ONLY. There is
+#     no privileged-fork trigger anywhere -- that trigger would run this
+#     workflow with the base repository's secrets against PR-supplied
+#     artifacts, which is the grant the fail-closed design exists to
+#     withhold. (The gate in ci.yml holds the same line.)
+#
+#   * WHO RUNS THE GATES (R-W4-002): for a `pull_request` event GitHub
+#     runs the workflow file from the PR's merge ref, and a local
+#     `uses: ./path` action is resolved from the job workspace -- so
+#     without a countermeasure the verdict machinery (this action, its
+#     binding script) would be PR-authored code judging PR-authored
+#     evidence. The countermeasure here: the composite action is run
+#     out of a SECOND checkout of a trusted ref -- the event-time tip of
+#     the pull request's base branch (commit history of the base repo,
+#     authored and pushed only by its writers; a pull request author
+#     cannot rewrite it) -- falling back to `github.sha`, the commit an
+#     operator dispatched, on workflow_dispatch. The PR's own copy of
+#     the action files is never executed; a hostile PR rewriting
+#     binding_check.py to green its own bundle gains nothing.
+#
+#   * the honest residual, stated rather than hidden: on `pull_request`
+#     the workflow FILE itself is still PR-authored (the merge ref's
+#     version runs), so a pull request that edits THIS file can bypass
+#     every gate below -- the trigger is enforcement-grade against
+#     bundle tampering (the gates run trusted code) and advisory only
+#     against workflow tampering. workflow_dispatch from the trusted
+#     ref is enforcement-grade end to end. Every skip this workflow
+#     makes is NAMED (the vocabulary above); nothing skips silently.
+#     The designated follow-up for
+#     full trusted-ref enforcement on forks is the workflow_run /
+#     merge-queue pattern; verifier-side `paa verify --expect-head`
+#     stays recorded (A-009 follow-up).
+#
+#   * `permissions: contents: read` -- the verifier reads the checkout
+#     and nothing else. No pull-requests, issues, or write scopes: the
+#     verifier itself posts nothing, and the check summary rides
+#     $GITHUB_STEP_SUMMARY (part of the job's own reporting), not an API
+#     call.
+#
+#   * the only secret on the pull_request path is the trust material,
+#     ATTEST_SIGNER_PUBLIC_KEY_B64, wired INTO the action. On a fork
+#     pull request GitHub leaves it empty, and the action responds with
+#     a named "trust material unavailable" refusal -- a red step, never
+#     a skip, never a self-asserted pass. (On a same-repo pull request
+#     the secret IS available and rides into TRUSTED action code only --
+#     one more reason the gates run from the trusted checkout.) tests/ci
+#     pins this shape.
+#
+#   * the bundle delivery, stated honestly: the pull_request path reads
+#     the bundle from the PR's own tree at `attested-bundle/` (the
+#     producer commits the bundle `paa attest build` wrote, or adjusts
+#     the detection step's one line to point at its delivery). A PR
+#     without a bundle in its tree is NOT silently green and NOT a raw
+#     red: it is a NAMED, loud skip (A-010, below). "Fail closed" (P1.1)
+#     keeps binding EVIDENCE conditions the action actually grades -- a
+#     bundle that exists but does not verify is always a red step, on
+#     both triggers. Artifact-based delivery (download from the producer
+#     run) is a documented follow-up, not a silent absence.
+#
+#   * the named-skip vocabulary (A-010, live CI evidence: run 49365261397,
+#     job 151923072878): the shipped pull_request path failed raw in two
+#     real cases. (1) bootstrap -- the trusted checkout (base.sha) does
+#     not contain this action until the pull request that introduces it
+#     merges, so `uses:` dies with GitHub's "Can't find 'action.yml'
+#     ...under 'paa-verify-trusted/.github/actions/paa-verify'" error;
+#     (2) every ordinary PR of this bundle-less repo carries no
+#     `attested-bundle/` in its tree, and a check that is ALWAYS red is
+#     a dishonest signal (alarm fatigue), not a strict one. So BEFORE the
+#     verify step, a detection step checks (a) that the trusted gate
+#     exists on the trusted checkout and (b) that the bundle exists in
+#     the tree under test, and gates the verify step on BOTH. Each
+#     absent condition on a pull_request becomes a named, loud skip --
+#     the step name, a $GITHUB_STEP_SUMMARY line, and a job log line,
+#     never silent. A present bundle still gets the FULL fail-closed
+#     strict verification, byte-identical. workflow_dispatch is
+#     unchanged: nothing is ever skipped there, so a missing bundle
+#     stays a red step end to end.
+#
+#   * the expected head is `github.event.pull_request.head.sha` -- the
+#     commit the PR proposes, not the merge ref github.sha would name
+#     on a pull_request event. On workflow_dispatch it falls back to
+#     github.sha (the commit the run was dispatched on).
+#
+# No merge, no deploy, no release capability is present or reachable
+# from this workflow.
+# =====================================================================
+name: bundle-verify
+
+"on":
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      bundle:
+        description: "Path (in this repository's checkout) of the attested bundle directory"
+        required: true
+      paa_pin:
+        description: "Pinned paa to verify with (v<semver> tag or 40-hex commit digest)"
+        required: false
+        default: "v4.2.0"
+      strict:
+        description: "Fail on any state other than VERIFIED (true, default) or accept VERIFIED_WITH_WARNINGS (false)"
+        required: false
+        default: "true"
+
+# The verifier reads the repository and runs the pinned verifier. It needs
+# nothing else -- least privilege, same shape as ci.yml's gate.
+permissions:
+  contents: read
+
+# One run per ref, superseded runs cancelled -- the same convention the
+# gate holds (ci.yml).
+concurrency:
+  group: bundle-verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-bundle:
+    name: verify the attested bundle (pinned paa, fail closed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: check out the tree under test
+        # On pull_request this is the PR's merge ref: the tree whose
+        # attested-bundle/ is the evidence to grade. Pinned by digest (the
+        # house convention); persist-credentials is deliberately false: a
+        # verifier needs no token after checkout.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: check out the trusted gate checkout (R-W4-002)
+        # The gates must be trusted, not PR-authored. This SECOND checkout
+        # places the trusted ref's tree under paa-verify-trusted/, and the
+        # verify step below runs `uses: ./paa-verify-trusted/...` -- GitHub
+        # resolves a local action path against the job workspace, so the
+        # action.yml and binding_check.py that execute are the TRUSTED ref's
+        # files, never the merge ref's. ref is the event-time tip of the
+        # pull request's base branch (base-repo writer-authored history),
+        # or the dispatched commit on workflow_dispatch. fetch-depth 0 so
+        # that sha is reachable; persist-credentials false, least privilege.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: paa-verify-trusted
+
+      - name: detect the trusted gate and the bundle (named-skip vocabulary, A-010)
+        # Decides, BEFORE anything executes, whether the verify step can
+        # run at all -- the two conditions GitHub itself would die on or
+        # the shipped design would fail raw (see the header's named-skip
+        # bullet): the trusted gate file inside the trusted checkout, and
+        # the bundle inside the tree under test. The skip notes go to the
+        # job log (echo) AND $GITHUB_STEP_SUMMARY -- loud, named, never
+        # silent. On workflow_dispatch this step NEVER sets an output
+        # false: the else-branch forces both present, so dispatch keeps
+        # the shipped fail-closed shape (a missing bundle is the action's
+        # red refusal, not a skip). The bundle path is passed through
+        # env, never shell-interpolated; the gate path is the same one
+        # the verify step's `uses:` resolves.
+        id: detect
+        env:
+          PAA_BUNDLE_PATH: ${{ inputs.bundle || 'attested-bundle' }}
+        run: |
+          gate_file="paa-verify-trusted/.github/actions/paa-verify/action.yml"
+          gate_present="true"
+          if [ ! -f "$gate_file" ]; then
+            gate_present="false"
+          fi
+          bundle_present="true"
+          if [ ! -e "$PAA_BUNDLE_PATH" ]; then
+            bundle_present="false"
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if [ "$gate_present" = "false" ]; then
+              note="named skip: the trusted paa-verify gate is not on the base ref yet -- introduced by this branch; it enforces from the next pull request after merge"
+              echo "$note"
+              echo "**paa-verify**: $note" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if [ "$bundle_present" = "false" ]; then
+              note="named skip: no attested bundle at $PAA_BUNDLE_PATH -- the gate enforces when a producer commits one; workflow_dispatch enforces fail-closed"
+              echo "$note"
+              echo "**paa-verify**: $note" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            # workflow_dispatch (or any other event): never skip -- the
+            # shipped fail-closed shape, unchanged.
+            gate_present="true"
+            bundle_present="true"
+          fi
+          echo "paa-verify detection: gate=$gate_present bundle=$bundle_present path=$PAA_BUNDLE_PATH event=$GITHUB_EVENT_NAME"
+          echo "gate_present=$gate_present" >> "$GITHUB_OUTPUT"
+          echo "bundle_present=$bundle_present" >> "$GITHUB_OUTPUT"
+
+      - name: set up python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: verify the attested bundle
+        # Runs only when BOTH detect outputs are present (A-010): a full,
+        # byte-identical fail-closed verification -- never a partial one.
+        # A skipped verify means the detection step above already said
+        # exactly why, by name, in the log and the job summary.
+        if: steps.detect.outputs.gate_present == 'true' && steps.detect.outputs.bundle_present == 'true'
+        # Runs the TRUSTED checkout's composite action (see the checkout
+        # above): the verdict machinery is trusted code, the bundle under
+        # test stays the PR tree's. Relative bundle paths resolve against
+        # the workspace root -- the tree under test.
+        uses: ./paa-verify-trusted/.github/actions/paa-verify
+        with:
+          # The PR path reads the bundle from the PR tree; the dispatch path
+          # takes the operator's path. On dispatch, missing is a red step
+          # (fail closed, unchanged); on pull_request the detection step
+          # above has already named the absence as a loud skip.
+          bundle: ${{ inputs.bundle || 'attested-bundle' }}
+          # The documented trust naming. Fork PRs get an empty value here and
+          # the action refuses by name -- never self-asserted, never skipped.
+          signer_public_key_b64: ${{ secrets.ATTEST_SIGNER_PUBLIC_KEY_B64 }}
+          # Bind the bundle to the commit the PR proposes (the merge ref's
+          # github.sha would be the wrong identity on a pull_request event).
+          expected_head: ${{ github.event.pull_request.head.sha || github.sha }}
+          # P1.1 bullet 1: the verifier is a pinned release, never the code
+          # under test. Default = the tagged release; see the action's docs
+          # for the tag-vs-digest trust tradeoff.
+          paa_pin: ${{ inputs.paa_pin || 'v4.2.0' }}
+          # Strict default, pinned verbatim (T-W4-002): exit 3
+          # (VERIFIED_WITH_WARNINGS) is a red step. An operator may set
+          # strict: false on a dispatch to accept a warned pass; the summary
+          # then still names the warned state.
+          strict: ${{ inputs.strict || 'true' }}

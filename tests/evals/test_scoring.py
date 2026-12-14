@@ -456,6 +456,8 @@ class _StubRow:
 
     Satisfies :class:`paa.evals.scoring.QualityRow` structurally so the
     metrics can be pinned against hand-computed values without a matrix.
+    T-012 added the review-stage measurement the protocol now carries;
+    ``None`` is the stub's named absence (no review ran on the row).
     """
 
     verdict: PairVerdict
@@ -463,6 +465,7 @@ class _StubRow:
     exit_code: int | None
     refusal: str | None
     wall_time_ms: float
+    review_time_ms: float | None = None
 
 
 def _verdict(mediation: str, bundle: CheckStatus) -> PairVerdict:
@@ -486,6 +489,7 @@ def _row(
     exit_code: int | None = 0,
     refusal: str | None = None,
     wall_time_ms: float = 10.0,
+    review_time_ms: float | None = None,
 ) -> _StubRow:
     return _StubRow(
         verdict=_verdict(mediation, bundle),
@@ -493,11 +497,12 @@ def _row(
         exit_code=exit_code,
         refusal=refusal,
         wall_time_ms=wall_time_ms,
+        review_time_ms=review_time_ms,
     )
 
 
 class TestTheQualitySummary:
-    """Four pure-aggregation P1.5 metrics, hand-computed on a fixed matrix."""
+    """Six pure-aggregation P1.5 metrics, hand-computed on a fixed matrix."""
 
     def _fixed_matrix(self) -> list[_StubRow]:
         # mediated, evidence verifies, clean exit
@@ -533,11 +538,14 @@ class TestTheQualitySummary:
         assert q["evidence_completeness"] == 2 / 3
         # 100 + 50 + 25 + 5
         assert q["test_exec_time_ms"] == 180.0
-        # present-but-null, never silently zero
+        # no gate-clear data was handed in → the named absence, never a zero
         assert q["false_blocks"] is None
         assert "P0.4" in q["false_blocks_reason"]
+        # no row ran a review → the named absence, never a zero
         assert q["review_time_ms"] is None
-        assert "P1.4" in q["review_time_ms_reason"]
+        assert "P1.4" in q["review_time_ms_reason"] or "review" in q[
+            "review_time_ms_reason"
+        ]
 
     def test_an_empty_matrix_is_all_zero_or_null_never_a_crash(self) -> None:
         q = quality_summary([])
@@ -613,6 +621,7 @@ class TestQualitySummaryRanges:
         completeness = q["evidence_completeness"]
         assert completeness is None or 0.0 <= completeness <= 1.0
         assert q["test_exec_time_ms"] >= 0.0
-        # the deferred halves are always present and always null this task
+        # without gate-clear data or a review measurement, both are the
+        # named absences — present, null, and explained
         assert q["false_blocks"] is None
         assert q["review_time_ms"] is None

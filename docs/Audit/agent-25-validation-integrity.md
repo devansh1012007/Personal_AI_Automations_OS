@@ -344,7 +344,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   src/paa/validation/engine.py:212); src/paa/validation/engine.py:245-249 (`run_tests` branch), :377-398 (drift check)
 - Root cause: the adapter predates (or never grew) the two artifact fields; the engine's
   "check 5 runs the artifact" tier is therefore unreachable from the only production caller
-  (`PytestRunner` is exercised only by `evals/runner.py:409`).
+  (`PytestRunner` is exercised only by `evals/runner.py:750`).
 - Trigger: any runtime task.
 - Expected: `engine.py`'s docstring table (:13-26) presents tests as the last, expensive,
   load-bearing check of the pipeline; `docs/security` §9 repeats it.
