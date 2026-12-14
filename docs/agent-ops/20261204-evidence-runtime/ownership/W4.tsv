@@ -1,0 +1,9 @@
+W4-IMPL-01	src/paa/review
+W4-IMPL-01	src/paa/cli/main.py
+W4-IMPL-01	src/paa/cli/observe.py
+W4-IMPL-01	tests/review
+W4-IMPL-01	README.md
+W4-IMPL-02	.github/actions/paa-verify
+W4-IMPL-02	.github/workflows/bundle-verify.yml
+W4-IMPL-02	docs/interfaces/attested-bundle-spec.md
+W4-IMPL-02	tests/ci

@@ -106,8 +106,14 @@ Reconciled against git at `574ed36` by Wave 0R (evidence: reports/w0r-investigat
 - Review: W3-REV-01 APPROVE-WITH-CHANGES (2 MAJOR / 2 MINOR / 2 NIT; gate GREEN; claims-audit 3/3 true) → W3-IMPR-01: 5 FIXED, 1 DEFERRED (review's own MINOR/NIT dispositions). Cycles used: 1/2.
 - Session-deadline note: six runs cut; every green unit committed immediately — nothing lost.
 
-### Wave 4 — review + CI + tail (T-010, T-011, T-012)
-- Sole cli/main.py writer = T-010. T-011 = .github/actions. T-012 = evals.
+### Wave 4 — review + CI + tail (T-010, T-011, T-012) — DISPATCHED 2026-12-14
+- WAVE_BASE_SHA: `0669794` (branch `evrt/w4-review-ci`; code identical to main `271b9af`).
+- Baseline at 0669794 (repo venv rebuilt: ruff 0.17.7 / mypy 2.4.1 / pytest 9.2.0, dev shape): ruff **All checks passed!** (exit 0); mypy **Success: no issues found in 262 source files** (exit 0); pytest full suite RUNNING at dispatch (log `/tmp/baseline_w4.log`); status --check pending pytest. No source changes before baseline completes (skill §6.5).
+- Wave 4a (parallel): W4-IMPL-01 = T-010 review stage (P1.4, `src/paa/review/`, `paa-review/1` constant+golden, review door as SOLE cli/main.py writer) + the W3-deferred observe-tail wiring (cli/observe.py tail only, per COMMS 2026-12-14T02:28:44Z) + README status regen; W4-IMPL-02 = T-011 composite Action `.github/actions/paa-verify/` + thin `pull_request` workflow + `tests/ci/` + attested-bundle-spec.md template replacement, ZERO src edits (A-009).
+- A-009 (ORCH, 2026-12-14): T-011 head binding is REPORT-SIDE this wave; verifier-side `--expect-head` is the designated additive follow-up. Rationale: keeps the W4a citation-remap surface single-writer.
+- Planned in-wave: W4b T-012 (false_blocks + review_time_ms in evals/scoring.py, depends on T-005 landed + T-010 code); W4-TESTS-01 extra adversarial tests subagent (operator-mandated "add tests separately by a subagent for extra tightness"); REV + TREV reviews (read-only); improve pass (last change); re-gate; PR.
+- Pre-mortem: (1) citation-remap collision on shared docs — eliminated by A-009 (T-011 zero src edits; T-010 sole remapper); (2) review stage import-coupling to attest/report internals — brief pins read-only reuse, import-cycle gate watches; (3) Action YAML tests without a yaml dep — brief prescribes the house structural-grep pattern (verify pyproject first); (4) env contention — baseline finishes before dispatch; ≤2 implementers on the 2-core host; (5) `paa review` door exit contract must NOT become a verdict channel — reversal test mandated in brief.
+- Ownership file: ownership/W4.tsv (overlap check clean). Briefs: briefs/W4-IMPL-01.md, briefs/W4-IMPL-02.md.
 
 ### Wave 5 — repo policy (T-013) — GO-AHEAD RECEIVED (operator, 2026-12-13: "don't stop until all 5 gates are done"); executes after W4 once P0.4 semantics are stable. Format default per Wave 0R: TOML via stdlib `tomllib` (ADR-0030 no-PyYAML), schema strict `extra=forbid`.
 
