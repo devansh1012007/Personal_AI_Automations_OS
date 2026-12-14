@@ -138,4 +138,4 @@ Reconciled against git at `574ed36` by Wave 0R (evidence: reports/w0r-investigat
 - INV-cli/harness: forbidden green-badge failure present today (folded into T-002).
 
 ## Temporary mitigations (user-approved)
-## Assumptions → see 00-mission.md
+## Assumptions → see 00-mission.mdRecovery 2026-12-14: initial W4-IMPL-01/02 runs crashed before committing (dispatch-delivery fault); file work survived; W4-IMPL-01R/02R recover with audit-first instructions.
