@@ -224,6 +224,30 @@ class TestRefusalsAndLabels:
         assert "VERIFIED_WITH_WARNINGS" in verdict.output
         assert "tests observed/asserted: 0/1" in verdict.output
 
+    def test_the_build_success_path_prints_markup_paths_literally(
+        self, git_ws: Path, home: Path, tmp_path: Path
+    ) -> None:
+        """The success path keeps its [green]/[dim] decoration, so every
+        operator- or bundle-derived value beside it is markup-escaped and
+        control-flattened, never spoken as markup (R-W3-005). FAILS BEFORE
+        on a path like ``[dim]evil``: raw interpolation let rich consume
+        the tag, so the literal never reached the console."""
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        out = tmp_path / "[dim]evil"
+        result = runner.invoke(
+            app,
+            [
+                "attest", "build",
+                "--workspace", str(git_ws),
+                "--goal", "ship the feature",
+                "--test-bundle", str(test_bundle),
+                "--out", str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "[dim]evil" in result.output
+        assert f"paa verify {out}" in result.output
+
     def test_a_malformed_approval_is_refused(
         self, git_ws: Path
     ) -> None:

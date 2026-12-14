@@ -102,6 +102,24 @@ def _shlex_command(raw: str) -> list[str]:
     return argv
 
 
+def _safe_markup(value: object) -> str:
+    """One operator- or bundle-derived scalar inside a markup-on print.
+
+    The success path keeps its ``[green]``/``[dim]`` decoration, so a value
+    cannot be printed raw: rich markup is escaped first (a ``--out`` path
+    like ``[dim]x`` must not speak the console's language) and the
+    terminal/format controls are flattened through the canonical
+    :func:`paa.report.escape._console_text` — the same two halves every
+    markup-off door in this module applies, kept on the success surface
+    too (R-W3-005). Imports stay inside the body: this module imports no
+    ``paa.*`` machinery at module scope."""
+    import rich.markup
+
+    from paa.report.escape import _console_text
+
+    return _console_text(rich.markup.escape(str(value)))
+
+
 @attest_app.command("build")
 def attest_build(
     goal: str = typer.Option(..., "--goal", help="What this work was for."),
@@ -243,17 +261,17 @@ def attest_build(
         return
 
     console.print(
-        f"[green]attested[/green] {result.bundle_id} "
-        f"({result.algorithm}, key {result.key_id[:12]}…)"
+        f"[green]attested[/green] {_safe_markup(result.bundle_id)} "
+        f"({result.algorithm}, key {_safe_markup(result.key_id[:12])}…)"
     )
-    console.print(f"[dim]bundle: {result.bundle_dir}[/dim]")
-    console.print(f"[dim]chain root: {result.chain_root[:12]}…[/dim]")
+    console.print(f"[dim]bundle: {_safe_markup(result.bundle_dir)}[/dim]")
+    console.print(f"[dim]chain root: {_safe_markup(result.chain_root[:12])}…[/dim]")
     console.print(
-        f"sections: {', '.join(result.section_sizes)}; "
+        f"sections: {_safe_markup(', '.join(result.section_sizes))}; "
         f"evidence bundles: {result.evidence_count}; "
         f"tests observed/asserted: {result.observed_tests}/{result.asserted_tests}"
     )
-    console.print(f"verify with: paa verify {result.bundle_dir}")
+    console.print(f"verify with: paa verify {_safe_markup(result.bundle_dir)}")
     from paa.report.escape import _console_text
 
     for warning in result.warnings:
@@ -345,7 +363,7 @@ def attest_pr(
             # directory is needed, a read-only filesystem) must not
             # traceback after the verification work already completed.
             _refuse(f"pr refused: cannot write body ({type(exc).__name__})")
-        console.print(f"[green]wrote[/green] {out_file}")
+        console.print(f"[green]wrote[/green] {_safe_markup(out_file)}")
     else:
         console.print(body, markup=False, highlight=False)
 
