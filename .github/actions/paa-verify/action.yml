@@ -1,0 +1,297 @@
+# =====================================================================
+# The paa-verify composite action: P1.1's fail-closed bundle verifier.
+#
+# P1.1 (NEW_PRODUCT_SPEC.md:284-292) names seven requirements; this
+# action is where each one is a mechanism, not a sentence:
+#
+#   1. "pinned PAA version or digest"  -> the `paa_pin` input and the
+#      install step below. The verifier is NOT the code under test: a
+#      pull request (possibly from a fork) must never run its own code
+#      as the verifier, which is exactly what the old commented
+#      template's unpinned `pip install -e ".[attest]"` did. Pins are
+#      `v<semver>` (the tagged release) or a full 40-hex commit sha
+#      (the digest); any other shape is a named refusal, so `main` is
+#      not installable through this input. Trust tradeoff, stated
+#      plainly: a TAG is a mutable ref (a tag can be moved), so the
+#      40-hex commit digest is the stronger pin; the default is the
+#      tagged release per the P1.1 brief. (The strongest shape --
+#      installing a release wheel checked against a `sha256:<digest>`
+#      -- needs the release-asset plumbing and is recorded as the
+#      follow-up, not faked here.)
+#
+#   2. "explicit repository trust configuration" -> the
+#      `signer_public_key_b64` input, mirroring the documented
+#      ATTEST_SIGNER_PUBLIC_KEY_B64 naming, passed to
+#      `paa verify --trust`. Empty trust material is a REFUSAL, not a
+#      skip: on a fork pull request secrets are unavailable by
+#      GitHub's fork model, and the honest verdict there is a red step
+#      named "trust material unavailable" -- never a silently
+#      self-asserted green. There is no repo-level trust policy file
+#      in the runtime yet (the config module carries no trust keys);
+#      this action does not pretend to enforce one.
+#
+#   3. "check repository and commit binding" -> the `expected_head`
+#      input and binding_check.py's `check` subcommand (ORCH decision
+#      A-009: REPORT-SIDE this wave). The paa-report/1 payload's item 2
+#      -- the signed diff identity the verifier graded -- must carry
+#      exactly one full commit sha equal to the CI event's head. A
+#      mismatch, a missing identity, or a missing expected head all
+#      refuse by name. The signature over the bundle protects the head
+#      value; the verifier-side `paa verify --expect-head` option is
+#      the designated follow-up (backward-compatible when it lands).
+#      Deliberately NOT wired: `paa verify --workspace` -- the PR
+#      checkout is GitHub's merge ref, which legitimately differs from
+#      the producer's workspace; binding the HEAD SHA is the honest
+#      check, a workspace diff here would be a false red.
+#
+#   4. "render a concise PR comment/check summary" -> the summary step
+#      writes $GITHUB_STEP_SUMMARY via binding_check.py's `summary`
+#      subcommand: the verdict plus the §6.2 items that matter
+#      (outcome/run id, changes detected, bundle digest and signer
+#      status), every value an inert, bounded code span. The verifier
+#      itself posts nothing; this runtime has no network posting
+#      surface and the action adds none.
+#
+#   5. "fail closed for required policy/evidence conditions" -> every
+#      gate below refuses by name; strict mode (the default) treats
+#      ANY state other than VERIFIED as a failure -- including exit 3
+#      (VERIFIED_WITH_WARNINGS), which the verify door makes non-zero
+#      precisely so a T1-only bundle cannot read green here. Non-strict
+#      is the operator's explicit choice, never the default.
+#
+#   6. "no automatic merge/deploy" -> structural: a composite action
+#      has no merge capability and none is added; the steps hold only
+#      checkout/setup-python/pip/verify/verdict/binding/summary.
+#
+#   7. "test malicious artifacts and fork PRs" -> tests/ci/ holds the
+#      workflow-shape lint (no pull_request_target, no secrets on the
+#      fork path beyond the trust material the action refuses when it
+#      is empty), the binding-script units, and the malicious-report
+#      classes mirroring tests/attest's hostile suites.
+#
+# The exit contract this action consumes (docs/interfaces/
+# attested-bundle-spec.md §"The exit-code contract (§6.3)", EXIT_BY_STATE
+# in src/paa/cli/attest.py): VERIFIED 0, VERIFIED_WITH_WARNINGS 3,
+# INVALID 1, POLICY_REJECTED 4, INCOMPLETE 5, UNKNOWN_OUTCOME 6.
+# =====================================================================
+name: "paa-verify"
+description: >-
+  Verify an attested change bundle with a pinned paa release and bind it to
+  the CI event's commit. Consumes the `paa verify` door only; fails closed on
+  every missing, tampered, foreign or unbound condition. Posts nothing.
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  bundle:
+    description: >-
+      Path to the attested bundle directory to verify (the caller is
+      responsible for placing it there: committed in the PR, downloaded from
+      an artifact, or a workflow_dispatch input). A missing path is a named
+      refusal, never a skip.
+    required: true
+  signer_public_key_b64:
+    description: >-
+      The signer's base64 Ed25519 public key (the documented
+      ATTEST_SIGNER_PUBLIC_KEY_B64 naming), passed to `paa verify --trust`.
+      Empty is a refusal ("trust material unavailable") -- on fork pull
+      requests secrets are unavailable and this action must fail there, not
+      verify self-asserted.
+    required: false
+    default: ""
+  expected_head:
+    description: >-
+      The full commit sha the bundle's signed diff identity must carry. Wire
+      it from github.event.pull_request.head.sha (or github.sha on a
+      dispatch). Empty is a refusal: commit binding cannot be skipped.
+    required: false
+    default: ""
+  paa_pin:
+    description: >-
+      The pinned paa to install and verify with: a tagged release
+      (`v<semver>`) or a full 40-hex commit digest. Defaults to the tagged
+      release matching the product version. Anything else is a refusal.
+    required: false
+    default: "v4.2.0"
+  strict:
+    description: >-
+      "true" (default): any state other than VERIFIED fails, including the
+      deliberate exit 3 (VERIFIED_WITH_WARNINGS). "false": exit 3 is
+      accepted as a warned pass and the summary still says so.
+    required: false
+    default: "true"
+
+outputs:
+  verdict:
+    description: >-
+      The §6.3 state name the verify door graded (VERIFIED,
+      VERIFIED_WITH_WARNINGS, INVALID, POLICY_REJECTED, INCOMPLETE,
+      UNKNOWN_OUTCOME). Empty whenever the action refuses -- including the
+      verdict gate refusing a non-allowed door exit under the strict
+      default: a refused verdict sets no output, it is a red step.
+    value: ${{ steps.verdict.outputs.state }}
+  exit_code:
+    description: >-
+      The verify door's exit code (0/1/3/4/5/6). Empty whenever the action
+      refuses (see the verdict output): a refused verdict sets no output,
+      it is a red step.
+    value: ${{ steps.verdict.outputs.exit_code }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: refuse to run without trust material (fail closed)
+      # GitHub's fork model: secrets are unavailable on pull_request events
+      # from forks. The honest verdict there is this named refusal -- a red
+      # step, never a skip and never a self-asserted pass.
+      if: ${{ inputs.signer_public_key_b64 == '' }}
+      shell: bash
+      run: |
+        line="refused: trust material unavailable -- signer_public_key_b64 (ATTEST_SIGNER_PUBLIC_KEY_B64) is empty. Fork pull requests get no secrets; this action refuses rather than verify self-asserted."
+        echo "$line"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          printf '%s\n' "**paa-verify**: $line" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit 1
+
+    - name: refuse a missing bundle (fail closed)
+      env:
+        PAA_BUNDLE: ${{ inputs.bundle }}
+      shell: bash
+      run: |
+        path=$(printf '%s' "$PAA_BUNDLE" | tr '\n\r' '  ')
+        if [ -z "$path" ]; then
+          line="refused: no bundle path was provided -- a missing bundle is a red step, never a green one"
+          echo "$line"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' "**paa-verify**: $line" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 1
+        fi
+        if [ ! -d "$path" ]; then
+          line="refused: bundle path does not exist (expected a bundle directory): $path -- a missing bundle is a red step, never a green one"
+          echo "$line"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' "**paa-verify**: $line" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 1
+        fi
+
+    - name: resolve the pinned paa install (refuse unrecognized pins)
+      env:
+        PAA_PIN: ${{ inputs.paa_pin }}
+      shell: bash
+      run: |
+        pin=$(printf '%s' "$PAA_PIN" | tr -d '\n\r')
+        if printf '%s' "$pin" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+$'; then
+          # A tagged release. Trust tradeoff (stated, not hidden): a tag is
+          # a mutable ref; the 40-hex digest shape below is the stronger pin.
+          echo "paa pin: release $pin (tagged release; a movable ref -- prefer the 40-hex digest pin for a hardened verifier)"
+        elif printf '%s' "$pin" | grep -Eq '^[0-9a-f]{40}$'; then
+          echo "paa pin: commit digest $pin"
+        else
+          line="refused: paa_pin '$pin' is neither a tagged release (v<semver>) nor a full 40-hex commit digest -- a mutable ref (a branch, or 'main') is not an installable pin here"
+          echo "$line"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' "**paa-verify**: $line" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 1
+        fi
+        echo "PIN_REF=$pin" >> "$GITHUB_ENV"
+
+    - name: install the pinned paa release
+      # The verifier is the PINNED release, never the code under test. The
+      # pip budgets follow the house network-fragility convention (ci.yml).
+      env:
+        PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        PIP_RETRIES: "10"
+        PIP_TIMEOUT: "120"
+      shell: bash
+      run: |
+        python -m pip install --disable-pip-version-check \
+          "paa[attest] @ git+https://github.com/${{ github.repository }}@${PIN_REF}"
+        python - <<'PY'
+        import paa
+        print(f"pinned paa installed: {paa.__version__}")
+        PY
+
+    - name: run the paa verify JSON door (capture exit and report)
+      # ONE door, deliberately: `paa verify --json` is the owner of the §6.3
+      # exit contract. NEVER `paa record verify` -- that door exits 0/1/2
+      # with no §6.3 contract, and a warnings-graded verdict must never be
+      # derived from it. The exit code is captured (not failed on) so the
+      # verdict gate below owns the fail-closed decision with a named state.
+      env:
+        PAA_BUNDLE: ${{ inputs.bundle }}
+        PAA_TRUST: ${{ inputs.signer_public_key_b64 }}
+      shell: bash
+      run: |
+        report="$RUNNER_TEMP/paa-report.json"
+        err="$RUNNER_TEMP/paa-verify.err"
+        exit_file="$RUNNER_TEMP/paa-verify.exit"
+        set +e
+        paa verify "$PAA_BUNDLE" --trust "$PAA_TRUST" --json > "$report" 2> "$err"
+        code=$?
+        set -e
+        printf '%s' "$code" > "$exit_file"
+        if [ -s "$err" ]; then
+          sed 's/^/paa-verify stderr: /' "$err"
+        fi
+        echo "verify door exit: $code"
+        echo "PAA_REPORT=$report" >> "$GITHUB_ENV"
+        echo "PAA_EXIT_FILE=$exit_file" >> "$GITHUB_ENV"
+
+    - name: fail closed on the verify verdict (strict by default)
+      id: verdict
+      env:
+        PAA_EXIT_FILE: ${{ env.PAA_EXIT_FILE }}
+        PAA_STRICT: ${{ inputs.strict }}
+      shell: bash
+      run: |
+        flags=()
+        if [ "$PAA_STRICT" = "false" ]; then
+          flags+=(--allow-warnings)
+        elif [ "$PAA_STRICT" != "true" ]; then
+          echo "refused: strict must be 'true' or 'false', got '$PAA_STRICT'"
+          exit 1
+        fi
+        set +e
+        out=$(python3 "$GITHUB_ACTION_PATH/binding_check.py" verdict \
+          --exit-code-file "$PAA_EXIT_FILE" "${flags[@]}")
+        code=$?
+        set -e
+        echo "$out"
+        # The state name and exit code on the verdict line come from this
+        # action's own constant §6.3 vocabulary (binding_check.py's
+        # STATE_EXITS), never from report data -- safe to expose as outputs.
+        state=$(printf '%s\n' "$out" | sed -n 's/^verify verdict: exit=[0-9]\{1,\} state=\([A-Z_]\{1,\}\) .*/\1/p')
+        exitn=$(printf '%s\n' "$out" | sed -n 's/^verify verdict: exit=\([0-9]\{1,\}\) state=.*/\1/p')
+        if [ -n "$state" ] && [ -n "$exitn" ]; then
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "exit_code=$exitn" >> "$GITHUB_OUTPUT"
+        fi
+        exit "$code"
+
+    - name: bind the report to the CI event head (A-009, report-side)
+      env:
+        PAA_REPORT: ${{ env.PAA_REPORT }}
+        PAA_EXPECTED_HEAD: ${{ inputs.expected_head }}
+      shell: bash
+      run: |
+        python3 "$GITHUB_ACTION_PATH/binding_check.py" check \
+          --report "$PAA_REPORT" --expected-head "$PAA_EXPECTED_HEAD"
+
+    - name: write the check summary (verdict + §6.2 items, inert and bounded)
+      # The success path reaches this step by construction; `always()` keeps
+      # it best-effort on refusal paths too (each refusing gate already
+      # wrote its own named summary line). The summary is informational: it
+      # never changes the verdict.
+      if: ${{ always() }}
+      env:
+        PAA_REPORT: ${{ env.PAA_REPORT }}
+        PAA_EXIT_FILE: ${{ env.PAA_EXIT_FILE }}
+      shell: bash
+      run: |
+        python3 "$GITHUB_ACTION_PATH/binding_check.py" summary \
+          --report "${PAA_REPORT:-}" --exit-code-file "${PAA_EXIT_FILE:-}"
