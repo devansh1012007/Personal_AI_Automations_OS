@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     # Annotation-only: the producer module is imported inside the command
     # bodies so importing this CLI never executes paa.attest.__init__.
     from paa.attest.bundle import Approval
+    from paa.attest.verify import VerificationResult
 
 console = Console(emoji=False)  # no :shortcode: substitution in hostile details
 
@@ -310,7 +311,7 @@ def attest_pr(
         _refuse(f"pr refused: bundle failed verification ({failed or 'no check passed'})")
 
     try:
-        body = _pr_body(bundle_dir)
+        body = _pr_body(bundle_dir, result)
         # The renderer reads the manifest a second time; check the bytes
         # again so a local writer cannot swap them between the two reads.
         after = verify_bundle(bundle_dir)
@@ -389,28 +390,47 @@ def verify(
         raise typer.Exit(1) from exc
 
     if as_json:
-        console.print_json(
-            json.dumps(
-                {
-                    "ok": result.ok,
-                    "state": result.state,
-                    "bundle_id": result.bundle_id,
-                    "chain_root": result.chain_root,
-                    "key_id": result.key_id,
-                    "algorithm": result.algorithm,
-                    "created_at": result.created_at,
-                    "evidence_count": result.evidence_count,
-                    "observed_tests": result.observed_tests,
-                    "asserted_tests": result.asserted_tests,
-                    "approvals": result.approvals,
-                    "checks": [
-                        {"name": c.name, "ok": c.ok, "detail": c.detail}
-                        for c in result.checks
-                    ],
-                    "warnings": list(result.warnings),
-                }
-            )
-        )
+        payload: dict[str, Any] = {
+            "ok": result.ok,
+            "state": result.state,
+            "bundle_id": result.bundle_id,
+            "chain_root": result.chain_root,
+            "key_id": result.key_id,
+            "algorithm": result.algorithm,
+            "created_at": result.created_at,
+            "evidence_count": result.evidence_count,
+            "observed_tests": result.observed_tests,
+            "asserted_tests": result.asserted_tests,
+            "approvals": result.approvals,
+            "checks": [
+                {"name": c.name, "ok": c.ok, "detail": c.detail}
+                for c in result.checks
+            ],
+            "warnings": list(result.warnings),
+        }
+        if result.ok:
+            # The paa-report/1 contract rides the verified verdict
+            # additively (W3-DEEP-01 §D1.4.3, move 1): every key above
+            # keeps its name, shape and order — only the versioned report
+            # fields join it. The verdict stays the door's own: state is
+            # carried as data and the §6.3 exit contract is restated from
+            # EXIT_BY_STATE, never recomputed. A failed verification is
+            # the verdict door (the keys above, plus the exit code), not
+            # a report — the rejected-bundle report is T-011 follow-up.
+            from paa.report.model import from_verification
+            from paa.report.render import report_payload
+
+            for key, value in report_payload(
+                from_verification(
+                    result,
+                    bundle_dir,
+                    trust="trusted (pinned by --trust)" if trust else "self-asserted",
+                )
+            ).items():
+                if key not in payload:
+                    payload[key] = value
+            payload["exit_code"] = EXIT_BY_STATE.get(result.state, 1)
+        console.print_json(json.dumps(payload))
     else:
         for check in result.checks:
             mark = "✓" if check.ok else "✗"
@@ -470,57 +490,36 @@ def _md_command(bundle_dir: Path) -> str:
     )
 
 
-def _pr_body(bundle_dir: Path) -> str:
-    """The PR comment body: the bundle's summary, as markdown."""
-    from paa.attest.bundle import read_manifest
-    from paa.attest.verify import read_section
+def _pr_body(bundle_dir: Path, result: VerificationResult, *, trust: str = "self-asserted") -> str:
+    """The PR comment body: the ``paa-report/1`` Markdown projection plus
+    the door's own verification fence.
+
+    The §6.2 report is the renderer's (W3-DEEP-01 §D1.4.3, move 2): the
+    state headline, the eleven items with the diff identity and capture
+    tier the old hand-rolled body lacked, every untrusted value inert.
+    The check table and the verify fence stay door facts — they read the
+    ``VerificationResult`` and the operator-supplied path, which the
+    report model deliberately does not carry."""
     from paa.report.escape import _md_scalar
+    from paa.report.model import from_verification
+    from paa.report.render import render_markdown
 
-    manifest = read_manifest(bundle_dir / "manifest.json")
-    sections = {
-        str(s.get("name")): str(s.get("sha256"))
-        for s in manifest.get("sections") or []
-    }
-    signature = manifest.get("signature") or {}
-
-    def _section(name: str) -> dict[str, Any]:
-        sha = sections.get(name, "")
-        return read_section(bundle_dir, sha) or {} if sha else {}
-
-    mandate = _section("mandate")
-    tests = _section("tests")
-    approvals = _section("approvals")
-    evidence = _section("evidence")
-    test_entries = [e for e in tests.get("entries") or [] if isinstance(e, dict)]
-    observed = sum(1 for e in test_entries if e.get("source") == "observed")
-    asserted = len(test_entries) - observed
-    green = sum(
-        1 for e in test_entries if e.get("source") == "observed" and e.get("command_green")
+    report_md = render_markdown(from_verification(result, bundle_dir, trust=trust))
+    check_rows = "\n".join(
+        f"| {_md_scalar(check.name)} | {'ok' if check.ok else 'FAILED'} | "
+        f"{_md_scalar(check.detail)} |"
+        for check in result.checks
     )
-    requester = mandate.get("requester_asserted") or {}
-    if not isinstance(requester, dict):
-        requester = {}
-    identity = f"{requester.get('kind', '?')}:{requester.get('id', '?')}"
-    key_id = str(signature.get("key_id") or "")[:16] + "…"
-    approval_rows = [e for e in approvals.get("entries") or [] if isinstance(e, dict)]
-    evidence_rows = [e for e in evidence.get("bundles") or [] if isinstance(e, dict)]
-
     lines = [
         "## Attested change bundle",
         "",
-        f"- **Bundle**: {_md_scalar(manifest.get('bundle_id'))} "
-        f"(tool {_md_scalar(manifest.get('tool_version'))}, "
-        f"{_md_scalar(manifest.get('created_at'))})",
-        f"- **Goal**: {_md_scalar(mandate.get('goal', '-'))}",
-        f"- **Requested by** (asserted): {_md_scalar(identity)} under policy "
-        f"{_md_scalar(mandate.get('policy_label', '?'))}",
-        f"- **Chain root**: {_md_scalar(manifest.get('chain_root'))}",
-        f"- **Signed**: {_md_scalar(signature.get('algorithm'))} "
-        f"(key {_md_scalar(key_id)})",
-        f"- **Tests**: {observed} observed ({green} green) / {asserted} asserted",
-        f"- **Approvals**: {len(approval_rows)} recorded",
-        f"- **Evidence artifacts**: {len(evidence_rows)} "
-        "(content-addressed: observe bundles, and since C7.3 flight records)",
+        report_md,
+        "",
+        "### Verification checks",
+        "",
+        "| check | verdict | detail |",
+        "|---|---|---|",
+        check_rows,
         "",
         "### How to verify",
         "",
