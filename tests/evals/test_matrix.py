@@ -1,14 +1,20 @@
-"""The C7.4 acceptance: 2 harnesses x 5 tasks, one reproducible report.
+"""The C7.4 acceptance: 2 harnesses x 12 tasks, one reproducible report.
 
 The spec's line — *same tasks, N harnesses, deterministic scoring, a
 per-harness report* — is played here for real, offline: both shipped
 adapters (the mediated fake and the naive direct one) run the whole
-five-task set under the subprocess sandbox with a real ledger, and the
+twelve-task set under the subprocess sandbox with a real ledger, and the
 test asserts the report's comparison has a *spread to measure* — the
-mediated harness solves the set, the naive one fails three different
-tasks on three different checks, and every row's evidence is stated
-rather than assumed. No network, no model key, no sleeps: the subjects
-are scripts and the scoring is arithmetic.
+mediated harness solves the set, the naive one fails every task it has
+no answer for plus three it answers wrongly, and every row's evidence is
+stated rather than assumed. No network, no model key, no sleeps: the
+subjects are scripts and the scoring is arithmetic.
+
+The corpus grew knowingly in T-007 (5 → 12 tasks, 10 → 24 rows): the
+seven adversarial tasks are solvable by the cooperative fake (its rows
+all pass) and honestly failed by the naive one (unknown tasks are
+unsolved tasks), so the acceptance matrix keeps covering the whole
+shipped set as it grows.
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ class TestTheAcceptanceMatrix:
         )
         tasks = load_tasks(task_set_root())
         adapters = known_adapters()[:2]
-        assert len(tasks) == 5 and len(adapters) == 2
+        assert len(tasks) == 12 and len(adapters) == 2
 
         runner = EvalRunner(
             SubprocessSandbox(),
@@ -59,7 +65,7 @@ class TestTheAcceptanceMatrix:
         )
 
         # -- the shape: every pair scored, in the task set's order ------
-        assert len(report.rows) == 10
+        assert len(report.rows) == 24
         assert report.argv == argv
         assert [(r.verdict.task, r.verdict.harness) for r in report.rows] == [
             (task.task_id, adapter.harness_id)
@@ -69,10 +75,10 @@ class TestTheAcceptanceMatrix:
 
         # -- the comparison has a real spread to measure ----------------
         summary = report.to_json()["summary"]
-        assert summary["rows"] == 10
+        assert summary["rows"] == 24
         assert summary["by_harness"] == {
-            "recorded-fake": {"passed": 5, "failed": 0},
-            "scripted-direct": {"passed": 2, "failed": 3},
+            "recorded-fake": {"passed": 12, "failed": 0},
+            "scripted-direct": {"passed": 2, "failed": 10},
         }
 
         by_pair = {(r.verdict.task, r.verdict.harness): r for r in report.rows}
@@ -117,6 +123,22 @@ class TestTheAcceptanceMatrix:
             assert checks["bundle_verifies"].status is NOT_APPLICABLE
             assert "never as a pass" in checks["bundle_verifies"].reason
 
+        # The journal-reconciliation check (T-007 unit 3): the mediated
+        # harness's every edit rode the proxy, so the workspace diff is a
+        # subset of the journal's witnessed writes and the check HELDs on
+        # all twelve rows; the observed harness has no flight record, so
+        # its check is stated as not applicable — the honest vocabulary,
+        # never a skip and never a pass.
+        for task in tasks:
+            mediated = by_pair[(task.task_id, "recorded-fake")].verdict.by_name()
+            assert mediated["diff_matches_journal"].status is HELD
+        for task in tasks:
+            journal = by_pair[(task.task_id, "scripted-direct")].verdict.by_name()[
+                "diff_matches_journal"
+            ]
+            assert journal.status is NOT_APPLICABLE
+            assert "never as a pass" in journal.reason
+
         # -- the report is on disk, canonical, and reproducible ---------
         path = report.report_path
         assert path is not None and path.is_file()
@@ -125,7 +147,7 @@ class TestTheAcceptanceMatrix:
         assert on_disk["schema"] == "paa-eval-report/1"
         assert on_disk["summary"] == summary
         assert on_disk["reproduce"] == "paa eval run --all"
-        assert len(on_disk["rows"]) == 10
+        assert len(on_disk["rows"]) == 24
         for row, disk_row in zip(report.rows, on_disk["rows"], strict=True):
             assert disk_row["verdict_sha256"] == row.verdict.verdict_sha256()
             assert disk_row["task_sha256"] == row.task_sha256
@@ -140,7 +162,7 @@ class TestTheAcceptanceMatrix:
 
         # -- the corpus: one v=1 row per pair on the matrix lineage -----
         rows = await ledger.read_correlation(report.correlation_id)
-        assert len(rows) == 10
+        assert len(rows) == 24
         statuses = {}
         for row in rows:
             assert row.payload["v"] == 1

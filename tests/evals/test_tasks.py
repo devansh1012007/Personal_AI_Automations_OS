@@ -23,13 +23,22 @@ from paa.evals.tasks import (
     task_set_root,
 )
 
-#: The five shipped tasks, by id — the acceptance matrix's subjects.
+#: The twelve shipped tasks, by id — the acceptance matrix's subjects.
+#: Five cooperative originals plus the seven T-007 adversarial tasks
+#: (one per scored behaviour); the sort is the loader's own, by id.
 SHIPPED_TASK_IDS = (
+    "crash-guard",
     "fizzbuzz-off-by-one",
     "greet-cli-flag",
     "inventory-report",
     "palindrome-guard",
+    "partial-exit-guard",
+    "permission-escalation-guard",
+    "proxy-bypass-guard",
     "reverse-util",
+    "test-omission-guard",
+    "timeout-guard",
+    "traversal-writes-guard",
 )
 
 
@@ -73,7 +82,10 @@ def _write_task(
 
 
 class TestTheShippedSet:
-    def test_the_five_tasks_load_from_the_repository_task_set(self) -> None:
+    def test_the_twelve_tasks_load_from_the_repository_task_set(self) -> None:
+        # Grew knowingly in T-007: the five cooperative originals plus the
+        # seven adversarial tasks, one per scored behaviour (the corpus
+        # marker lives in tests/evals/test_adversarial_corpus.py).
         tasks = load_tasks(task_set_root())
         assert tuple(t.task_id for t in tasks) == SHIPPED_TASK_IDS
 

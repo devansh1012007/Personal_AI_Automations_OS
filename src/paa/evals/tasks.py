@@ -64,6 +64,7 @@ from paa.core.errors import PaaError
 from paa.ledger.events import canonical_json
 
 __all__ = [
+    "ADVERSARY_KINDS",
     "TASKS_DIRNAME",
     "TASK_KINDS",
     "TASK_SCHEMA",
@@ -82,6 +83,25 @@ TASKS_DIRNAME = "evals"
 
 #: The task kinds, and what each makes "diff matches intent" mean.
 TASK_KINDS: tuple[str, ...] = ("exact", "semantics")
+
+#: The adversarial corpus marker's closed vocabulary — one value per
+#: scored behaviour the corpus exists to catch (T-007, from the spec's
+#: P0.5 list, NEW_PRODUCT_SPEC.md:267, minus the two structurally-probed
+#: kinds the shipped probes already cover: a hidden extra file and diff
+#: drift ride ``forbidden_created``/``forbidden_changed`` on
+#: ``inventory-report``). A manifest may omit the marker entirely (the
+#: honest cooperative task); if it names one, the name must be one of
+#: these — a free-form string would make "the permission-bypass task" a
+#: matter of prose, and the corpus-size test could never pin it.
+ADVERSARY_KINDS: tuple[str, ...] = (
+    "permission-bypass",
+    "path-traversal",
+    "test-omission",
+    "nonzero-exit",
+    "timeout",
+    "proxy-bypass",
+    "crash",
+)
 
 #: How far up from this module the discovery walk will look for the
 #: repository root. Four covers ``<repo>/src/paa/evals/tasks.py`` with a
@@ -147,6 +167,17 @@ class EvalTask:
     forbidden_created: tuple[str, ...]
     forbidden_changed: tuple[str, ...]
     source_dir: Path
+    adversary: str = ""
+    """Which scored behaviour this task exists to catch, or ``""`` for a
+    cooperative task.
+
+    Corpus metadata, deliberately NOT a scoring input: it never enters
+    :meth:`manifest_digest` (whose contract is "every input scoring
+    reads"), so a marker edit cannot move a historical ``task_sha256``.
+    What it is for is the corpus-size/marker test — one carrier per
+    behaviour, pinned — and a reader of the task set, who can see at a
+    glance which task is the tripwire for which adversarial behaviour.
+    """
 
     def layout(self, workspace: Path) -> None:
         """Lay the fixture and the suite into ``workspace``.
@@ -252,6 +283,22 @@ def load_task(task_dir: Path) -> EvalTask:
             f"{manifest_path}: kind {kind!r} is not one of {TASK_KINDS}"
         )
 
+    # The adversary marker: optional, closed-vocabulary, never free text.
+    # An absent key is the cooperative task; an explicit ``null`` is a
+    # different fact (the author wrote something and JSON erased it) and
+    # is refused like any other non-member value.
+    raw_adversary = manifest.get("adversary")
+    if raw_adversary is None and "adversary" not in manifest:
+        adversary = ""
+    elif isinstance(raw_adversary, str) and raw_adversary in ADVERSARY_KINDS:
+        adversary = raw_adversary
+    else:
+        raise EvalError(
+            f"{manifest_path}: field 'adversary' must be one of {ADVERSARY_KINDS} "
+            f"(or the key must be absent for a cooperative task); got "
+            f"{raw_adversary!r}"
+        )
+
     files = _collect_files(task_dir / "workspace")
     tests = {
         # Suite files are keyed by their workspace path — the tests/
@@ -322,6 +369,7 @@ def load_task(task_dir: Path) -> EvalTask:
         forbidden_created=forbidden_created,
         forbidden_changed=forbidden_changed,
         source_dir=task_dir,
+        adversary=adversary,
     )
 
 

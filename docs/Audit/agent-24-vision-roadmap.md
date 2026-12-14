@@ -405,7 +405,7 @@ beyond existence.
 - `tests/conventions/` (37 tests): markdown links + import conventions — checks
   links, not status claims (relevant to F-24-01/02/03).
 - Overall judgment: the W7/W9 evidence-surface tests are unusually honest (refusals
-  scored as facts, `not_applicable` never scored as pass, `scoring.py:84-95`); the
+  scored as facts, `not_applicable` never scored as pass, `scoring.py:325-390` [re-anchored 2026-12-13 — the scored-check aggregation region; the checks vocabulary now lives at scoring.py:106-110]); the
   pervasive gap is *real-world subjects* (real model, real editor, real external
   agent), not test dishonesty.
 

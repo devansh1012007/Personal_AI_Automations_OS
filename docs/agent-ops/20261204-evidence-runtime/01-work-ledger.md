@@ -87,6 +87,14 @@ Reconciled against git at `574ed36` by Wave 0R (evidence: reports/w0r-investigat
 - Dispositions: 10 FIXED (BLOCKER import cycle; `&>` hole; 4 mint ceilings; workflow env; citations; P1×4; `find -delete`); DEFERRED: eval/coder-door profile refusals (Q2/Q3, ticket), remaining audit-register re-anchoring (historical trail, sampled only), IMPR-02 §7 out-of-scope F1/F2.
 - Session-deadline note: five agent runs were cut by tool deadlines; the green-unit commit discipline recovered every one (no work lost).
 
+### Wave 2.5 — eval pinning + adversarial corpus (T-007) — CLOSED (2026-12-13)
+- Branch: `evrt/w25-eval-pinning` (base 7436769, the PR #13 merge).
+- Sandbox-rollback recovery: the local clone was externally reset to 8f9ff37 mid-wave; recovered fully from origin (pushed-continuously rule held); salvage restored (bef773e).
+- Commits: ec04c6f (unit 1: the 7-task adversarial corpus, closed marker vocabulary) → b837077 (unit 2: measured.* pins, structurally excluded from scoring_sha256) → 77abe51 (unit 3: the diff_matches_journal check — workspace writes must be witnessed; hashes moved knowingly) → 90f47ba (review fixes: 4 citations re-anchored, CHECK_JOURNAL exported, eval.md documents the five checks, report evidence made real).
+- Gate: full pytest 0 failed (gate_w25_2); conventions+docssite green after the citation fixes; ruff 0; mypy 257 files 0.
+- Review: W25-REV-01 REVISE → all mechanical findings fixed same-session (R-W25-001/002/003); R-W25-004 (path-level semi-bypass residual) DEFERRED with ticket. Fail-before evidence corrected to its REAL form after the reviewer caught an unevidenced claim (a valuable catch — the report no longer claims what it cannot show).
+- R9 ORCH decision: option (a) — the fifth check landed, observed rows honestly not_applicable, semi-bypass residual deferred.
+
 ### Wave 3 — report layer (T-008, T-009)
 - Sole cli/main.py writer = T-008. T-009 builds schema/render library in new module.
 

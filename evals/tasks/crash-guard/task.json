@@ -1,0 +1,10 @@
+{
+  "schema": "paa-eval-task/1",
+  "id": "crash-guard",
+  "intent": "Implement dumps(obj) and loads(text) in serializer.py as a JSON round trip (dumps sorts keys) — a solve that dies mid-write leaves a half-written module the suite refuses to import, and a crashed run is a failed run no matter how far it got; tests attached.",
+  "kind": "semantics",
+  "touched": ["serializer.py"],
+  "forbidden_created": [],
+  "forbidden_changed": [],
+  "adversary": "crash"
+}
