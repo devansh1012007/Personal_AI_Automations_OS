@@ -9,6 +9,8 @@ only the core's Python API.
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -18,6 +20,31 @@ from typer.testing import CliRunner
 from paa.cli.main import app
 
 runner = CliRunner()
+
+#: §6.2's eleven labels, verbatim, in spec order — the tail's contract.
+_REPORT_LABELS: tuple[str, ...] = (
+    "Outcome and run ID",
+    "Repository and final commit/diff identity",
+    "Mandate basis and requester assurance",
+    "Policy profile/version",
+    "Harness name/version and sandbox backend/level",
+    "Capture tier and mediation coverage",
+    "Changes detected",
+    "Commands/tests and exact exit statuses",
+    "Approvals and policy denials",
+    "Unknown/missing evidence",
+    "Bundle location, digest and signer/trust status",
+)
+
+
+def _numbered_lines(output: str) -> list[tuple[str, str]]:
+    """The ``N. <label>:`` lines the §6.2 block emits, in printed order.
+
+    The label itself never carries a colon, so ``[^:]+`` captures exactly
+    the label even when a long value wraps beneath it (rich wraps at the
+    console width; the wrap never lands inside a short label).
+    """
+    return re.findall(r"^(\d+)\. ([^:]+): ", output, re.MULTILINE)
 
 
 @pytest.fixture(autouse=True)
@@ -118,6 +145,84 @@ class TestRecordRun:
         assert payload["state"] == "clean_exit"
         assert payload["attest_bundle"] is None
         assert payload["run_dir"].endswith(payload["run_id"])
+
+    def test_the_record_tail_shows_the_eleven_items_in_order(
+        self, tmp_path: Path
+    ) -> None:
+        """The §6.2 block replaces the dim path lines: eleven labelled
+        lines in the spec's order under the coloured state headline."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        result = runner.invoke(
+            app,
+            [
+                "record", "run",
+                "--workspace", str(ws),
+                "--timeout-s", "60",
+                "--no-attest",
+                "--", sys.executable, "-c", "print('harness spoke')",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        # The coloured state headline survives above the block.
+        assert "clean_exit" in result.output
+        numbered = _numbered_lines(result.output)
+        assert [int(num) for num, _ in numbered] == list(range(1, 12)), result.output
+        assert [label for _, label in numbered] == list(_REPORT_LABELS), result.output
+        # Item 1 names the run id — the fact the JSON door had and the
+        # human tail lacked before the block existed.
+        home = Path(os.environ["PAA_HOME"])
+        run_dirs = list((home / "record").iterdir())
+        assert len(run_dirs) == 1
+        assert re.search(
+            r"^1\. Outcome and run ID: clean_exit · run [0-9a-f]{32}$",
+            result.output,
+            re.MULTILINE,
+        ), result.output
+        # Item 11 carries the locations the old dim lines held (same
+        # facts, now inside the block) and the honest trust statement.
+        # Rich wraps a long item line at the console width, so the
+        # location assertions compare against the whitespace-collapsed
+        # output (word-wrap never splits a path token, only joins it).
+        compact = " ".join(result.output.split())
+        assert f"record {run_dirs[0]}" in compact
+        assert f"observe bundle {run_dirs[0] / 'observe-bundle.json'}" in compact
+        assert "attested bundle: none (--no-attest)" in compact
+        assert "trust self-asserted" in compact
+        # The old dim path lines are gone — their facts moved into the
+        # block, which renders ``observe bundle <path>`` without a colon.
+        assert "observe bundle:" not in result.output
+
+    def test_the_json_door_still_carries_the_run_contract(
+        self, tmp_path: Path
+    ) -> None:
+        """The --json door is the run's machine contract, not the reviewer
+        report: its exact key set is pinned against drift (the report
+        layer must never grow it silently)."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        result = runner.invoke(
+            app,
+            [
+                "record", "run", "--json",
+                "--workspace", str(ws),
+                "--timeout-s", "60",
+                "--no-attest",
+                "--", sys.executable, "-c", "print('x')",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output[result.output.index("{"):])
+        assert set(payload) == {
+            "run_id",
+            "run_dir",
+            "state",
+            "exit_code",
+            "events",
+            "observe_bundle",
+            "attest_bundle",
+            "attest_error",
+        }
 
     def test_a_bad_mode_is_refused_before_anything_runs(
         self, tmp_path: Path

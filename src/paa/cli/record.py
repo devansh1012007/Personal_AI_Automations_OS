@@ -262,15 +262,17 @@ def record_run(
             f"exit={outcome.result.exit_code} "
             f"{outcome.result.duration_ms:.0f} ms"
         )
-        console.print(f"[dim]record: {outcome.run_dir}[/dim]")
-        console.print(f"[dim]observe bundle: {outcome.observe_bundle_path}[/dim]")
-        if outcome.attest_bundle_dir is not None:
-            console.print(f"[dim]attested bundle: {outcome.attest_bundle_dir}[/dim]")
-            console.print(
-                f"[dim]verify: paa verify {outcome.attest_bundle_dir}[/dim]"
-            )
-        elif outcome.attest_error is not None:
-            console.print(f"[red]attest failed:[/red] {outcome.attest_error}")
+        # The §6.2 run-summary block replaces the dim path lines: the
+        # eleven items, in the spec's order, each a named fact or a named
+        # absence over "whatever exists" — the run id, the capture tier,
+        # the changes, the trust statement. The builder owns the I/O (it
+        # loads the observe bundle from the outcome, naming the absence
+        # when the file is missing or hostile); the renderer is pure
+        # text, printed markup=False so a hostile value in the record
+        # never speaks rich's markup language.
+        from paa.report import from_record_outcome, render_text
+
+        console.print(render_text(from_record_outcome(outcome)), markup=False)
 
     if outcome.state != "clean_exit":
         raise typer.Exit(1)
