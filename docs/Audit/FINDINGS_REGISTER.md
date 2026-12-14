@@ -272,11 +272,11 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-17-07 | Low | consistency / security (defense-in-depth | cli/observe.py vs cli/record.py | src/paa/cli/observe.py:41-60 + 174–186 (`_RESERVED_CHILD_ENV` refuses PATH/LD_PR | confirmed | not individually verified | OPEN |
 | F-17-08 | Low | consistency | cli (cross-command) | refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192– | confirmed | not individually verified | OPEN |
 | F-17-09 | Low | ux | cli/main.py | src/paa/cli/main.py:156 (`mod = ComplexityModality(modality.upper()) if modality else None`) | confirmed | not individually verified | OPEN |
-| F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:832-835 | confirmed | not individually verified | OPEN |
+| F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:973 | confirmed | not individually verified | OPEN |
 | F-17-12 | Low | correctness | cli/main.py + ledger/store.py | src/paa/cli/main.py:461-466 (`events_since(..., limit=100_000)`, ascending defau | likely | not individually verified | OPEN |
 | F-17-13 | Low | correctness / reliability | acp/server.py | src/paa/acp/server.py:357-394 (`on_delta` runs inside the turn's try; a `BrokenP | likely | not individually verified | OPEN |
 | F-17-15 | Low | security / ux | cli/main.py + api | src/paa/cli/main.py:603-606 (serving banner, no warning), config.py:917-932 (esc | confirmed | not individually verified | OPEN |
-| F-17-17 | Low | correctness | cli/init_wizard.py | src/paa/cli/init_wizard.py:340-341 (`from_environment = os.environ.get(entry.key | suspected | not individually verified | OPEN |
+| F-17-17 | Low | correctness | cli/init_wizard.py | src/paa/cli/init_wizard.py:348-349 (`from_environment = os.environ.get(entry.key | suspected | not individually verified | OPEN |
 | F-18-09 | Low | consistency | paa.chat.context_bundle | src/paa/chat/context_bundle.py:250-252 (`floorless = gatherer_settings.model_cop | confirmed | not individually verified | OPEN |
 | F-18-11 | Low | correctness / docs | paa.tui.dispatcher / runner | src/paa/tui/dispatcher.py:107-113 (`--note=`/`--note ` tokens are parsed then `p | confirmed | not individually verified | OPEN |
 | F-18-13 | Low | ux / consistency | paa.tui.chat.app | src/paa/tui/chat/app.py:580-584 (`except Exception` -> `chat.stream.mark_cancell | confirmed | not individually verified | OPEN |
@@ -335,7 +335,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-05-14 | Nit | consistency | coder/permissions.py | src/paa/coder/permissions.py:140 (`fnmatch.fnmatch(tool_name, self.tool)` — case | confirmed | not individually verified | OPEN |
 | F-06-13 | Nit | correctness | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:1024-1026 (`stem = f"paa-{spec.parent_task_id  | confirmed | not individually verified | OPEN |
 | F-06-14 | Nit | robustness | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:245-247, 570–573 (`_healthy` cached forever),  | confirmed | not individually verified | OPEN |
-| F-07-15 | Nit | ux | cli/main.py | src/paa/cli/main.py:821-834 (`resolve_entity(entity)` defaults `fuzzy=True`; `En | confirmed | not individually verified | OPEN |
+| F-07-15 | Nit | ux | cli/main.py | src/paa/cli/main.py:972-992 (`resolve_entity(entity)` defaults `fuzzy=True`; `En | confirmed | not individually verified | OPEN |
 | F-07-16 | Nit | docs | memory/creator.py | src/paa/memory/creator.py:1834 (caller passes `check_persistence=True`) and 1712 | confirmed | not individually verified | OPEN |
 | F-08-13 | Nit | docs / consistency | src/paa/context/allocator.py, src/paa/st | src/paa/context/allocator.py:53-55 ("``priority`` (task-request priority -> K, d | confirmed | not individually verified | OPEN |
 | F-08-14 | Nit | correctness / honesty | src/paa/improve/pipeline.py | src/paa/improve/pipeline.py:821-827 (`_dt_or` falls back to `datetime.now(UTC)`  | confirmed | not individually verified | OPEN |

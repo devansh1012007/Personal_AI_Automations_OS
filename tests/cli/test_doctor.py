@@ -205,6 +205,63 @@ class TestChatTuiRow:
 
 
 @pytest.mark.slow
+class TestCaptureTierRow:
+    """The capture-tier row (§6.2 item 6, host half): derived only from the
+    probes the doctor already ran, never a green badge.
+
+    The probe is monkeypatched both ways on the exact seam the doctor uses
+    (``importlib.util.find_spec``), so the row is deterministic regardless of
+    how this environment is installed — the ``_invoke`` pattern above.
+    """
+
+    def _invoke_with_proxy(
+        self, monkeypatch: pytest.MonkeyPatch, *, proxy: bool
+    ) -> str:
+        real_find_spec = importlib.util.find_spec
+
+        def fake_find_spec(name: str, *args: object, **kwargs: object) -> object:
+            if name == "paa.recorder.proxy":
+                return object() if proxy else None
+            return real_find_spec(name, *args, **kwargs)  # type: ignore[arg-type,misc]
+
+        monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
+        result = runner.invoke(app, ["doctor"])
+        assert result.exit_code == 0, result.output
+        return result.stdout
+
+    def test_the_doctor_reports_the_capture_tier_capability_proxy_present(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out = self._invoke_with_proxy(monkeypatch, proxy=True)
+        assert "capture tier" in out
+        assert "T2 mediation available (mcp proxy present)" in out
+
+    def test_the_doctor_reports_the_capture_tier_capability_proxy_absent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No proxy on the host: T1 observed only — the row never upgrades
+        a T1-only host to T2 (the glossary's own rule)."""
+        out = self._invoke_with_proxy(monkeypatch, proxy=False)
+        assert "T1 observed only (no proxy on this host)" in out
+        assert "T2 mediation available" not in out
+
+    def test_a_dry_run_host_appends_the_honest_suffix(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A host that executes nothing does not advertise a tier without
+        the suffix — the same honesty the adapter row already teaches."""
+        monkeypatch.setenv("PAA_SANDBOX__BACKEND", "dryrun")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+        out = self._invoke_with_proxy(monkeypatch, proxy=True)
+        assert (
+            "T2 mediation available (mcp proxy present); dry-run — nothing executes"
+            in out
+        )
+
+
+@pytest.mark.slow
 class TestInvalidConfigurationRefusal:
     """A configuration error is a named refusal, on every one-shot door.
 

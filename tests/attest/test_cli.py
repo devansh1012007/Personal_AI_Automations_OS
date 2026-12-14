@@ -224,6 +224,30 @@ class TestRefusalsAndLabels:
         assert "VERIFIED_WITH_WARNINGS" in verdict.output
         assert "tests observed/asserted: 0/1" in verdict.output
 
+    def test_the_build_success_path_prints_markup_paths_literally(
+        self, git_ws: Path, home: Path, tmp_path: Path
+    ) -> None:
+        """The success path keeps its [green]/[dim] decoration, so every
+        operator- or bundle-derived value beside it is markup-escaped and
+        control-flattened, never spoken as markup (R-W3-005). FAILS BEFORE
+        on a path like ``[dim]evil``: raw interpolation let rich consume
+        the tag, so the literal never reached the console."""
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        out = tmp_path / "[dim]evil"
+        result = runner.invoke(
+            app,
+            [
+                "attest", "build",
+                "--workspace", str(git_ws),
+                "--goal", "ship the feature",
+                "--test-bundle", str(test_bundle),
+                "--out", str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "[dim]evil" in result.output
+        assert f"paa verify {out}" in result.output
+
     def test_a_malformed_approval_is_refused(
         self, git_ws: Path
     ) -> None:
@@ -431,7 +455,12 @@ class TestThePrBody:
         self, git_ws: Path, home: Path, tmp_path: Path
     ) -> None:
         """The body is pasted into a PR, so goal and identity text must be
-        inert: one scalar may never turn into a heading, link or HTML block."""
+        inert: one scalar may never turn into a heading, link or HTML block.
+
+        Updated golden (T-009): the goal and requester now render inside
+        the §6.2 mandate item's code span (the ``paa-report/1`` Markdown
+        path), not the old ``- **Goal**`` bullet list — the payload stays
+        raw *inside* the span and inert everywhere else."""
         goal = (
             "ship [x](javascript:alert(1)) ![img](https://evil.invalid) "
             "<b>hi</b>\n# owned\nuse `fence` ~~strike~~"
@@ -448,19 +477,20 @@ class TestThePrBody:
         assert result.exit_code == 0, result.output
         body = out.read_text(encoding="utf-8")
         lines = body.splitlines()
-        goal_line = next(line for line in lines if line.startswith("- **Goal**:"))
-        requester_line = next(
-            line for line in lines if line.startswith("- **Requested by**")
+        mandate_line = next(
+            line for line in lines if line.startswith("3. **Mandate basis")
         )
 
         # The goal contains one backtick, so its fence grows to two; the
-        # raw payload is still present, but only inside that code span.
-        assert "`` " in goal_line
-        assert " ~~strike~~ ``" in goal_line
-        assert "[x](javascript:alert(1))" in goal_line
-        assert "<b>hi</b>" in goal_line
-        assert "ops [r](https://evil.invalid)" in requester_line
-        assert requester_line.count("`") >= 2
+        # raw payload is still present, but only inside that code span,
+        # which closes exactly once, after the whole item value.
+        assert "`` " in mandate_line
+        assert " ~~strike~~ · basis explicit ·" in mandate_line
+        assert mandate_line.endswith("``")
+        assert "[x](javascript:alert(1))" in mandate_line
+        assert "<b>hi</b>" in mandate_line
+        assert "ops [r](https://evil.invalid)" in mandate_line
+        assert mandate_line.count("``") == 2
         assert not any(line.startswith("# owned") for line in lines)
         assert not any(line.startswith("## injected") for line in lines)
         assert not any(line.startswith("![img]") for line in lines)
@@ -481,9 +511,19 @@ class TestThePrBody:
         )
         assert result.exit_code == 0, result.output
         body = out.read_text(encoding="utf-8")
+        # The command fence grew to four backticks — a path with a
+        # three-backtick run cannot close it. (Updated golden, T-009: the
+        # report item values quoting the same path also grow their code
+        # spans to four; the inertness property, not the occurrence count,
+        # is what is pinned.)
         assert "````bash" in body
-        assert body.count("````") == 2
+        assert "```bash" not in body.replace("````bash", "")
+        assert body.count("````bash") == 1
         assert f"paa verify {fenced_path} --trust <signer-public-key>" in body
+        # The report values quoting the hostile path are inert spans too:
+        # no bare path text outside a span, every span it appears in is
+        # four backticks and closed.
+        assert body.count("````") % 2 == 0
 
     def test_pr_refuses_a_tampered_bundle_before_emitting_a_body(
         self, git_ws: Path, home: Path, tmp_path: Path
@@ -623,3 +663,216 @@ class TestThePrBody:
     def test_pr_refuses_a_foreign_directory(self, tmp_path: Path) -> None:
         result = runner.invoke(app, ["attest", "pr", str(tmp_path)])
         assert result.exit_code == 2
+
+
+class TestThePaaReportDoors:
+    """T-009: the versioned ``paa-report/1`` contract rides the doors.
+
+    The additive pins: ``paa verify --json`` keeps every pre-existing key
+    (the old consumers' contract) and gains the report fields; ``attest
+    pr``'s body is the report Markdown projection plus the door's own
+    verification fence. Both FAIL BEFORE on the unversioned payload/body,
+    per the design's D7."""
+
+    #: The pre-T-009 ``verify --json`` keys, in their original order — the
+    #: byte-compatibility pin (W3-DEEP-01 D1.4.3: "every existing key keeps
+    #: its name and shape").
+    OLD_KEYS: tuple[str, ...] = (
+        "ok",
+        "state",
+        "bundle_id",
+        "chain_root",
+        "key_id",
+        "algorithm",
+        "created_at",
+        "evidence_count",
+        "observed_tests",
+        "asserted_tests",
+        "approvals",
+        "checks",
+        "warnings",
+    )
+
+    def test_paa_verify_json_is_paa_report_1_and_supersets_the_old_keys(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        from paa.report.schema import validate_report
+
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        result = runner.invoke(app, ["verify", "--json", str(bundle_dir)])
+        # The same T1-only bundle as the round trip: the §6.3 exit
+        # contract is unchanged by the report addition.
+        assert result.exit_code == 3
+        payload = json.loads(result.output[result.output.index("{"):])
+
+        # The old-keys pin: every pre-existing key, still first, still
+        # carrying its old value type/shape.
+        for key in self.OLD_KEYS:
+            assert key in payload, f"the pre-existing --json key {key!r} must survive"
+        assert list(payload)[: len(self.OLD_KEYS)] == list(self.OLD_KEYS)
+        assert payload["ok"] is True
+        assert isinstance(payload["checks"], list)
+        assert isinstance(payload["warnings"], list)
+
+        # The additive versioned fields.
+        assert payload["report"] == "paa-report/1"
+        assert payload["report_version"] == 1
+        items = payload["items"]
+        assert len(items) == 11
+        assert [entry["key"] for entry in items] == [str(i) for i in range(1, 12)]
+        assert items[0]["label"] == "Outcome and run ID."
+        assert items[0]["value"].startswith("VERIFIED_WITH_WARNINGS · bundle ")
+        assert payload["exit_code"] == 3  # restated from EXIT_BY_STATE
+        assert payload["state"] == "VERIFIED_WITH_WARNINGS"
+
+        # The emitted payload IS a valid paa-report/1 report.
+        ok, problems = validate_report(payload)
+        assert ok, problems
+
+    def test_verify_json_without_a_report_on_a_failed_bundle(
+        self, git_ws: Path, home: Path, tmp_path: Path
+    ) -> None:
+        """A failed verification is the verdict door, not a report: the
+        old keys are all there, no versioned fields join, and the exit
+        contract still answers (the tamper posture is unchanged)."""
+        from paa.attest.bundle import read_manifest
+
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        manifest = read_manifest(bundle_dir / "manifest.json")
+        digest = str(manifest["sections"][0]["sha256"])
+        blob = bundle_dir / "blobs" / digest[:2] / digest[2:4] / f"{digest}.bin"
+        data = bytearray(blob.read_bytes())
+        data[len(data) // 2] ^= 0x01
+        blob.write_bytes(bytes(data))
+
+        result = runner.invoke(app, ["verify", "--json", str(bundle_dir)])
+        assert result.exit_code == 1
+        payload = json.loads(result.output[result.output.index("{"):])
+        for key in self.OLD_KEYS:
+            assert key in payload
+        assert payload["ok"] is False
+        assert "report" not in payload
+        assert "items" not in payload
+
+    def test_paa_verify_human_door_shows_the_eleven_item_block(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """Move 3 (W3-DEEP-01 §D1.4.3): the human door prints the same
+        eleven §6.2 lines the --json door emits — in spec order, after the
+        door's own check rows, state headline and warning lines, with the
+        door's trust fact stated in item 11. FAILS BEFORE on a verify
+        without the block (the review's R-W3-002)."""
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        result = runner.invoke(app, ["verify", str(bundle_dir)])
+        assert result.exit_code == 3, result.output
+
+        lines = result.output.splitlines()
+        labels = [
+            "Outcome and run ID",
+            "Repository and final commit/diff identity",
+            "Mandate basis and requester assurance",
+            "Policy profile/version",
+            "Harness name/version and sandbox backend/level",
+            "Capture tier and mediation coverage",
+            "Changes detected",
+            "Commands/tests and exact exit statuses",
+            "Approvals and policy denials",
+            "Unknown/missing evidence",
+            "Bundle location, digest and signer/trust status",
+        ]
+        marks: list[int] = []
+        for index, label in enumerate(labels, start=1):
+            prefix = f"{index}. {label}:"
+            matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+            assert matches, f"the block line {prefix!r} is missing"
+            marks.append(matches[0])
+        assert marks == sorted(marks), "the eleven items are out of spec order"
+
+        # The block is the door's last word: it comes after the check rows,
+        # the tests/approvals line and the warning lines (this T1-only
+        # bundle warns, hence VERIFIED_WITH_WARNINGS).
+        door_lines = [
+            i
+            for i, line in enumerate(lines)
+            if line.startswith(("✓", "✗", "warning:", "tests observed/asserted:"))
+        ]
+        assert door_lines, "the door's own verdict lines are missing"
+        assert marks[0] > max(door_lines), "the block must follow the door's own lines"
+
+        assert (
+            "1. Outcome and run ID: VERIFIED_WITH_WARNINGS · bundle " in result.output
+        )
+        assert "trust self-asserted" in result.output
+
+        # The same block under a pinned key states the trust fact the door
+        # was given — never a self-asserted line.
+        key_file = home / "attest" / "attest-key.json"
+        assert key_file.is_file()
+        pinned = runner.invoke(
+            app, ["verify", str(bundle_dir), "--trust", str(key_file)]
+        )
+        assert pinned.exit_code == 3, pinned.output
+        assert "trust trusted (pinned by --trust)" in pinned.output
+
+    def test_verify_human_door_without_a_report_on_a_failed_bundle(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """The human door shares the JSON door's posture: a failed
+        verification is the verdict door (the check rows name the tamper),
+        not a report of facts read from bytes that failed integrity."""
+        from paa.attest.bundle import read_manifest
+
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        manifest = read_manifest(bundle_dir / "manifest.json")
+        digest = str(manifest["sections"][0]["sha256"])
+        blob = bundle_dir / "blobs" / digest[:2] / digest[2:4] / f"{digest}.bin"
+        data = bytearray(blob.read_bytes())
+        data[len(data) // 2] ^= 0x01
+        blob.write_bytes(bytes(data))
+
+        result = runner.invoke(app, ["verify", str(bundle_dir)])
+        assert result.exit_code == 1
+        assert "section:mandate" in result.output
+        assert "1. Outcome and run ID:" not in result.output
+        assert "11. Bundle location" not in result.output
+
+    def test_attest_pr_body_is_the_report_markdown(
+        self, git_ws: Path, home: Path, tmp_path: Path
+    ) -> None:
+        from paa.attest.verify import verify_bundle
+        from paa.report.model import from_verification
+        from paa.report.render import render_markdown
+
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        out = tmp_path / "pr-body.md"
+        result = runner.invoke(
+            app, ["attest", "pr", str(bundle_dir), "--out", str(out)]
+        )
+        assert result.exit_code == 0, result.output
+        body = out.read_text(encoding="utf-8")
+
+        # The body's core is exactly the report Markdown for the same
+        # bundle — rebuilt here from the same verified input (golden smoke).
+        rebuilt = render_markdown(
+            from_verification(verify_bundle(bundle_dir), bundle_dir)
+        )
+        assert rebuilt in body
+        assert body.startswith("## Attested change bundle")
+
+        # The door's own sections survive: the check table and the fence.
+        assert "### Verification checks" in body
+        assert "### How to verify" in body
+        assert f"paa verify {bundle_dir}" in body
+
+        # What the body GAINS (the W0R finding): the state headline, the
+        # diff identity, the capture tier, the approval decisions.
+        assert f"` {verify_bundle(bundle_dir).state} `" in body
+        assert "**Capture tier and mediation coverage**" in body
+        assert "**Repository and final commit/diff identity**" in body
+        assert "operator approved" in body
+        assert "trust self-asserted" in body

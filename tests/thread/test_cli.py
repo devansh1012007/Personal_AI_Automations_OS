@@ -11,6 +11,7 @@ what is pinned here is the wiring, not a mock of it.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,30 @@ from typer.testing import CliRunner, Result
 from paa.cli.main import app
 
 runner = CliRunner()
+
+#: §6.2's eleven labels, verbatim, in spec order — the show door's block.
+_REPORT_LABELS: tuple[str, ...] = (
+    "Outcome and run ID",
+    "Repository and final commit/diff identity",
+    "Mandate basis and requester assurance",
+    "Policy profile/version",
+    "Harness name/version and sandbox backend/level",
+    "Capture tier and mediation coverage",
+    "Changes detected",
+    "Commands/tests and exact exit statuses",
+    "Approvals and policy denials",
+    "Unknown/missing evidence",
+    "Bundle location, digest and signer/trust status",
+)
+
+
+def _numbered_lines(output: str) -> list[tuple[str, str]]:
+    """The ``N. <label>:`` lines the §6.2 block emits, in printed order.
+
+    The label never carries a colon, so ``[^:]+`` captures exactly the
+    label even when a long value wraps beneath it.
+    """
+    return re.findall(r"^(\d+)\. ([^:]+): ", output, re.MULTILINE)
 
 
 @pytest.fixture(autouse=True)
@@ -127,6 +152,32 @@ class TestListAndShow:
         result = runner.invoke(app, ["thread", "show", "nope"])
         assert result.exit_code == 2
         assert "refused" in result.stdout
+
+    def test_show_appends_the_summary_block_after_the_table(
+        self, tmp_path: Path
+    ) -> None:
+        """The §6.2 block lands after the segment table: eleven labelled
+        lines in the spec's order, thread-granular facts, named absences
+        for what a thread record does not carry."""
+        record = _new_thread(tmp_path)
+        result = runner.invoke(app, ["thread", "show", record["id"]])
+        assert result.exit_code == 0, result.output
+        # The door's own header and ledger line survive above the block.
+        assert "mandate:" in result.output
+        assert "paa ledger " in result.output
+        # The block: eleven numbered lines, exactly the spec's order.
+        numbered = _numbered_lines(result.output)
+        assert [int(num) for num, _ in numbered] == list(range(1, 12)), result.output
+        assert [label for _, label in numbered] == list(_REPORT_LABELS), result.output
+        # Item 1 is thread-granular: the status + the thread id.
+        assert f"active · thread {record['id']}" in result.output
+        # Item 3 is the mandate the header line omits: the assurance.
+        assert "assurance asserted" in result.output
+        # The block starts after the table (the table's header row names
+        # "segment"; the block's first line comes later in the output).
+        assert result.output.index("segment") < result.output.index(
+            "1. Outcome and run ID: active"
+        )
 
 
 class TestRunAndSwap:

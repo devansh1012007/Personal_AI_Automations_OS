@@ -649,6 +649,16 @@ def doctor() -> None:
             # isolation level is on the sandbox row above; this row says whether
             # the adapter is fit for real containment at all.
             table.add_row("sandbox adapter", _sandbox_adapter_status(sandbox, facts))
+            # The host's capture-tier capability — the doctor's half of §6.2
+            # item 6 ("capture tier and mediation coverage"), the fact that
+            # appeared on no operator surface before the report layer. Derived
+            # ONLY from the probes this doctor already ran (the mcp-proxy
+            # presence row above, the sandbox's own isolation report), so the
+            # row cannot disagree with them; a dry-run host appends the honest
+            # suffix the adapter row already teaches. This is the HOST's
+            # capability — a harness adapter's declared evidence_tier is a
+            # different fact and the two never merge into one number.
+            table.add_row("capture tier", _capture_tier_status(sandbox, facts))
             console.print(table)
         finally:
             await rt.close()
@@ -687,6 +697,27 @@ def _sandbox_adapter_status(sandbox: Any, facts: Mapping[str, Any]) -> str:
             "a confused agent is stopped, a hostile one is not)"
         )
     return f"supported ({level}: real containment)"
+
+
+def _capture_tier_status(sandbox: Any, facts: Mapping[str, Any]) -> str:
+    """The host's capture-tier capability row (§6.2 item 6, host half).
+
+    The same discipline as :func:`_sandbox_adapter_status`: derived only from
+    what the doctor's probes already reported — the mcp-proxy presence probe
+    and the sandbox's own isolation report — so the row can neither re-probe,
+    nor raise, nor disagree with the rows above it. Two named facts, never one
+    badge: the tier names its source (the proxy's presence or absence), and a
+    host that cannot execute anything says so instead of advertising a tier.
+    """
+    import importlib.util
+
+    if importlib.util.find_spec("paa.recorder.proxy") is not None:
+        tier = "T2 mediation available (mcp proxy present)"
+    else:
+        tier = "T1 observed only (no proxy on this host)"
+    if sandbox is None or str(facts.get("isolation_level", "?")) == "NONE":
+        return f"{tier}; dry-run — nothing executes"
+    return tier
 
 
 @app.command()
@@ -1508,8 +1539,10 @@ def init(
     model provider (the offline echo provider: a first loop that works
     with no key, and says so), permission mode — writing each unset key
     into the .env of the current directory with the why as a comment
-    beside it. A key that is already set is reported with its current
-    value and left untouched: an operator's configured runtime is
+    beside it. The sixth step, harness and repository, is a probe like the
+    sandbox step: it reports the supported harnesses and the repository,
+    and writes no key. A key that is already set is reported with its
+    current value and left untouched: an operator's configured runtime is
     production, not a setup artifact. Ends at the scaffold door,
     `paa pipeline new` — printed, not run. Exit codes: 0 configured,
     1 a step refused (named), 2 usage.

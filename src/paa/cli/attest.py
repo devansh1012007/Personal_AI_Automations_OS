@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     # Annotation-only: the producer module is imported inside the command
     # bodies so importing this CLI never executes paa.attest.__init__.
     from paa.attest.bundle import Approval
+    from paa.attest.verify import VerificationResult
 
 console = Console(emoji=False)  # no :shortcode: substitution in hostile details
 
@@ -99,6 +100,24 @@ def _shlex_command(raw: str) -> list[str]:
     if not argv:
         raise typer.BadParameter(f"{raw!r} splits to an empty command")
     return argv
+
+
+def _safe_markup(value: object) -> str:
+    """One operator- or bundle-derived scalar inside a markup-on print.
+
+    The success path keeps its ``[green]``/``[dim]`` decoration, so a value
+    cannot be printed raw: rich markup is escaped first (a ``--out`` path
+    like ``[dim]x`` must not speak the console's language) and the
+    terminal/format controls are flattened through the canonical
+    :func:`paa.report.escape._console_text` — the same two halves every
+    markup-off door in this module applies, kept on the success surface
+    too (R-W3-005). Imports stay inside the body: this module imports no
+    ``paa.*`` machinery at module scope."""
+    import rich.markup
+
+    from paa.report.escape import _console_text
+
+    return _console_text(rich.markup.escape(str(value)))
 
 
 @attest_app.command("build")
@@ -242,17 +261,19 @@ def attest_build(
         return
 
     console.print(
-        f"[green]attested[/green] {result.bundle_id} "
-        f"({result.algorithm}, key {result.key_id[:12]}…)"
+        f"[green]attested[/green] {_safe_markup(result.bundle_id)} "
+        f"({result.algorithm}, key {_safe_markup(result.key_id[:12])}…)"
     )
-    console.print(f"[dim]bundle: {result.bundle_dir}[/dim]")
-    console.print(f"[dim]chain root: {result.chain_root[:12]}…[/dim]")
+    console.print(f"[dim]bundle: {_safe_markup(result.bundle_dir)}[/dim]")
+    console.print(f"[dim]chain root: {_safe_markup(result.chain_root[:12])}…[/dim]")
     console.print(
-        f"sections: {', '.join(result.section_sizes)}; "
+        f"sections: {_safe_markup(', '.join(result.section_sizes))}; "
         f"evidence bundles: {result.evidence_count}; "
         f"tests observed/asserted: {result.observed_tests}/{result.asserted_tests}"
     )
-    console.print(f"verify with: paa verify {result.bundle_dir}")
+    console.print(f"verify with: paa verify {_safe_markup(result.bundle_dir)}")
+    from paa.report.escape import _console_text
+
     for warning in result.warnings:
         console.print(
             f"warning: {_console_text(warning)}",
@@ -274,6 +295,7 @@ def attest_pr(
     doc runs the verification for real."""
     from paa.attest.verify import verify_bundle
     from paa.core.errors import PaaError
+    from paa.report.escape import _console_text
 
     def _refuse(message: str) -> NoReturn:
         console.print(
@@ -307,7 +329,7 @@ def attest_pr(
         _refuse(f"pr refused: bundle failed verification ({failed or 'no check passed'})")
 
     try:
-        body = _pr_body(bundle_dir)
+        body = _pr_body(bundle_dir, result)
         # The renderer reads the manifest a second time; check the bytes
         # again so a local writer cannot swap them between the two reads.
         after = verify_bundle(bundle_dir)
@@ -341,7 +363,7 @@ def attest_pr(
             # directory is needed, a read-only filesystem) must not
             # traceback after the verification work already completed.
             _refuse(f"pr refused: cannot write body ({type(exc).__name__})")
-        console.print(f"[green]wrote[/green] {out_file}")
+        console.print(f"[green]wrote[/green] {_safe_markup(out_file)}")
     else:
         console.print(body, markup=False, highlight=False)
 
@@ -362,6 +384,7 @@ def verify(
     """Verify an attested change bundle offline: hashes, chain, signature,
     key. Exit 0 only when every check held."""
     from paa.attest.verify import verify_bundle
+    from paa.report.escape import _console_text
 
     try:
         result = verify_bundle(bundle_dir, trust_key=trust, workspace=workspace)
@@ -385,28 +408,47 @@ def verify(
         raise typer.Exit(1) from exc
 
     if as_json:
-        console.print_json(
-            json.dumps(
-                {
-                    "ok": result.ok,
-                    "state": result.state,
-                    "bundle_id": result.bundle_id,
-                    "chain_root": result.chain_root,
-                    "key_id": result.key_id,
-                    "algorithm": result.algorithm,
-                    "created_at": result.created_at,
-                    "evidence_count": result.evidence_count,
-                    "observed_tests": result.observed_tests,
-                    "asserted_tests": result.asserted_tests,
-                    "approvals": result.approvals,
-                    "checks": [
-                        {"name": c.name, "ok": c.ok, "detail": c.detail}
-                        for c in result.checks
-                    ],
-                    "warnings": list(result.warnings),
-                }
-            )
-        )
+        payload: dict[str, Any] = {
+            "ok": result.ok,
+            "state": result.state,
+            "bundle_id": result.bundle_id,
+            "chain_root": result.chain_root,
+            "key_id": result.key_id,
+            "algorithm": result.algorithm,
+            "created_at": result.created_at,
+            "evidence_count": result.evidence_count,
+            "observed_tests": result.observed_tests,
+            "asserted_tests": result.asserted_tests,
+            "approvals": result.approvals,
+            "checks": [
+                {"name": c.name, "ok": c.ok, "detail": c.detail}
+                for c in result.checks
+            ],
+            "warnings": list(result.warnings),
+        }
+        if result.ok:
+            # The paa-report/1 contract rides the verified verdict
+            # additively (W3-DEEP-01 §D1.4.3, move 1): every key above
+            # keeps its name, shape and order — only the versioned report
+            # fields join it. The verdict stays the door's own: state is
+            # carried as data and the §6.3 exit contract is restated from
+            # EXIT_BY_STATE, never recomputed. A failed verification is
+            # the verdict door (the keys above, plus the exit code), not
+            # a report — the rejected-bundle report is T-011 follow-up.
+            from paa.report.model import from_verification
+            from paa.report.render import report_payload
+
+            for key, value in report_payload(
+                from_verification(
+                    result,
+                    bundle_dir,
+                    trust="trusted (pinned by --trust)" if trust else "self-asserted",
+                )
+            ).items():
+                if key not in payload:
+                    payload[key] = value
+            payload["exit_code"] = EXIT_BY_STATE.get(result.state, 1)
+        console.print_json(json.dumps(payload))
     else:
         for check in result.checks:
             mark = "✓" if check.ok else "✗"
@@ -447,71 +489,43 @@ def verify(
                 markup=False,
                 highlight=False,
             )
+        if result.ok:
+            # The §6.2 run summary (W3-DEEP-01 §D1.4.3, move 3): the human
+            # door carries the same eleven-item block the --json door emits
+            # and the pr body renders — one model, three projections, so the
+            # three formats cannot disagree. The posture is the JSON door's
+            # (pinned by test_verify_json_without_a_report_on_a_failed_bundle):
+            # a failed verification is the verdict door — the check rows and
+            # the state headline above name the failure — not a report of
+            # facts read from bytes that failed integrity; the
+            # rejected-bundle report is the T-011 follow-up. The renderer is
+            # printed with the door's own markup=False/highlight=False
+            # discipline; the builder's I/O re-reads only sections the
+            # verifier just hashed.
+            from paa.report.model import from_verification
+            from paa.report.render import render_text
+
+            console.print(
+                render_text(
+                    from_verification(
+                        result,
+                        bundle_dir,
+                        trust="trusted (pinned by --trust)" if trust else "self-asserted",
+                    )
+                ),
+                markup=False,
+                highlight=False,
+            )
 
     exit_code = EXIT_BY_STATE.get(result.state, 1)
     if exit_code:
         raise typer.Exit(exit_code)
 
 
-def _console_text(value: object) -> str:
-    """Flatten terminal and format controls in untrusted CLI text."""
-    import unicodedata
-
-    text = "" if value is None else str(value)
-    # ANSI escapes, bidi overrides and Unicode line/paragraph separators
-    # are all format characters with no place in a refusal line: a hostile
-    # blob role must not clear the terminal or spoof a second verdict.
-    return "".join(
-        " " if unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} else char
-        for char in text
-    )
-
-
-def _plain_text(value: object) -> str:
-    """One untrusted scalar as one line of text, with no controls."""
-    text = "" if value is None else str(value)
-    # One scalar must never become a new markdown line, a reference
-    # definition or an HTML block: flatten every C0 control (including
-    # NUL and newlines), DEL and the C1 range before it reaches a
-    # template — the same Cc coverage _console_text applies, so the
-    # markdown-bound path is never the more permissive one.
-    text = "".join(
-        " " if ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F else char for char in text
-    )
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        # A lone surrogate can come out of a JSON escape; writing it to
-        # --out would fail with a traceback, so refuse it here instead.
-        raise ValueError("a bundle field is not UTF-8 encodable") from exc
-    return text
-
-
-def _longest_backtick_run(text: str) -> int:
-    longest = 0
-    run = 0
-    for char in text:
-        if char == "`":
-            run += 1
-            longest = max(longest, run)
-        else:
-            run = 0
-    return longest
-
-
-def _md_scalar(value: object) -> str:
-    """Render one untrusted value as an inert, single-line code span."""
-    text = _plain_text(value)
-    # A delimiter longer than any backtick run in the value cannot be
-    # closed by the value. CommonMark strips one space at each end, so
-    # padding keeps leading/trailing backticks inert without changing how
-    # ordinary text renders.
-    fence = "`" * (_longest_backtick_run(text) + 1)
-    return f"{fence} {text} {fence}"
-
-
 def _md_command(bundle_dir: Path) -> str:
     """The verification command as a fenced block the path cannot escape."""
+    from paa.report.escape import _longest_backtick_run, _plain_text
+
     text = _plain_text(str(bundle_dir))
     # The path is operator input, not bundle data, but a path containing a
     # backtick fence would still close the block when the body is pasted.
@@ -521,56 +535,36 @@ def _md_command(bundle_dir: Path) -> str:
     )
 
 
-def _pr_body(bundle_dir: Path) -> str:
-    """The PR comment body: the bundle's summary, as markdown."""
-    from paa.attest.bundle import read_manifest
-    from paa.attest.verify import read_section
+def _pr_body(bundle_dir: Path, result: VerificationResult, *, trust: str = "self-asserted") -> str:
+    """The PR comment body: the ``paa-report/1`` Markdown projection plus
+    the door's own verification fence.
 
-    manifest = read_manifest(bundle_dir / "manifest.json")
-    sections = {
-        str(s.get("name")): str(s.get("sha256"))
-        for s in manifest.get("sections") or []
-    }
-    signature = manifest.get("signature") or {}
+    The §6.2 report is the renderer's (W3-DEEP-01 §D1.4.3, move 2): the
+    state headline, the eleven items with the diff identity and capture
+    tier the old hand-rolled body lacked, every untrusted value inert.
+    The check table and the verify fence stay door facts — they read the
+    ``VerificationResult`` and the operator-supplied path, which the
+    report model deliberately does not carry."""
+    from paa.report.escape import _md_scalar
+    from paa.report.model import from_verification
+    from paa.report.render import render_markdown
 
-    def _section(name: str) -> dict[str, Any]:
-        sha = sections.get(name, "")
-        return read_section(bundle_dir, sha) or {} if sha else {}
-
-    mandate = _section("mandate")
-    tests = _section("tests")
-    approvals = _section("approvals")
-    evidence = _section("evidence")
-    test_entries = [e for e in tests.get("entries") or [] if isinstance(e, dict)]
-    observed = sum(1 for e in test_entries if e.get("source") == "observed")
-    asserted = len(test_entries) - observed
-    green = sum(
-        1 for e in test_entries if e.get("source") == "observed" and e.get("command_green")
+    report_md = render_markdown(from_verification(result, bundle_dir, trust=trust))
+    check_rows = "\n".join(
+        f"| {_md_scalar(check.name)} | {'ok' if check.ok else 'FAILED'} | "
+        f"{_md_scalar(check.detail)} |"
+        for check in result.checks
     )
-    requester = mandate.get("requester_asserted") or {}
-    if not isinstance(requester, dict):
-        requester = {}
-    identity = f"{requester.get('kind', '?')}:{requester.get('id', '?')}"
-    key_id = str(signature.get("key_id") or "")[:16] + "…"
-    approval_rows = [e for e in approvals.get("entries") or [] if isinstance(e, dict)]
-    evidence_rows = [e for e in evidence.get("bundles") or [] if isinstance(e, dict)]
-
     lines = [
         "## Attested change bundle",
         "",
-        f"- **Bundle**: {_md_scalar(manifest.get('bundle_id'))} "
-        f"(tool {_md_scalar(manifest.get('tool_version'))}, "
-        f"{_md_scalar(manifest.get('created_at'))})",
-        f"- **Goal**: {_md_scalar(mandate.get('goal', '-'))}",
-        f"- **Requested by** (asserted): {_md_scalar(identity)} under policy "
-        f"{_md_scalar(mandate.get('policy_label', '?'))}",
-        f"- **Chain root**: {_md_scalar(manifest.get('chain_root'))}",
-        f"- **Signed**: {_md_scalar(signature.get('algorithm'))} "
-        f"(key {_md_scalar(key_id)})",
-        f"- **Tests**: {observed} observed ({green} green) / {asserted} asserted",
-        f"- **Approvals**: {len(approval_rows)} recorded",
-        f"- **Evidence artifacts**: {len(evidence_rows)} "
-        "(content-addressed: observe bundles, and since C7.3 flight records)",
+        report_md,
+        "",
+        "### Verification checks",
+        "",
+        "| check | verdict | detail |",
+        "|---|---|---|",
+        check_rows,
         "",
         "### How to verify",
         "",

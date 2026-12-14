@@ -417,6 +417,15 @@ def thread_show(
             segment.record_run_dir or "-",
         )
     console.print(table)
+    # The §6.2 run-summary block, appended after the table per the
+    # report-layer design: thread-granular facts (the per-segment detail
+    # stays in the table above) — status + thread id, workspace, mandate
+    # basis/assurance, per-segment capture tiers, the evidence pointers.
+    # Pure text, markup=False: record-derived strings never speak rich's
+    # markup language.
+    from paa.report import from_thread_record, render_text
+
+    console.print(render_text(from_thread_record(record)), markup=False)
 
 
 @thread_app.command("list")

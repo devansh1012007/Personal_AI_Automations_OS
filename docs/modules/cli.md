@@ -7,7 +7,7 @@
 - **Main responsibility:** The `paa` Typer command line — the primary human entry point; every command except `serve` is one-shot (build Runtime, do one thing, print, close).
 - **Architectural layer:** Edge
 - **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`)
-- **Public interfaces:** `app` (`cli/main.py:53`), `register_agent` (`cli/coder.py:85`), `observe` (`cli/observe.py:147`), `record_app` (`cli/record.py:37`)
+- **Public interfaces:** `app` (`cli/main.py:58`), `register_agent` (`cli/coder.py:85`), `observe` (`cli/observe.py:135`), `record_app` (`cli/record.py:37`)
 - **Other modules that depend on it:** `runtime.py` (all commands build `Runtime`), `coder/agent.py` (`paa agent`)
 
 ## Purpose and responsibilities
@@ -21,47 +21,48 @@ never overstates backends or isolation (`cli/main.py:13`).
 
 | Command | Line | Behavior |
 |---|---|---|
-| `version` | 73 | Print `paa {__version__}` |
-| `submit` | 79 | Build Runtime; submit; optionally run to completion; print phase/outcome |
-| `run` | 123 | Drive a queued task to terminal |
-| `status` | 139 | Show replayed `TaskProjection` (phase, steps, attempts, tokens, awaiting/policy reason) |
-| `ledger` | 165 | Walk event chain; print chain integrity (verify_chain) |
-| `gate` | 211 | Clear a human gate (`--approve/--reject`) |
-| `recover` | 238 | Boot sweep; print JSON summary |
-| `doctor` | 256 | Report live backends + sandbox isolation level, plus chat model resolution, MCP token env and TUI-extra rows (SPEC 2 §3.1 C4.6) |
-| `serve` | 422 | Build Runtime + Daemon + FastAPI app; uvicorn on `api_host:api_port` |
-| `mode` | 469 | Show `PAA_POLICY__MODE=<value>` to set |
-| `tui` | 636 | Resolve `--theme <name>` (W9B-4) then run `run_tui(theme=…)`: the dashboard's every render reads the selected palette |
-| `init` | 1363 | The onboarding wizard: the doctor's own checklist, written to `.env` with the why beside each key (W9 C9.6) |
+| `version` | 137 | Print `paa {__version__}` |
+| `submit` | 143 | Build Runtime; submit; optionally run to completion; print phase/outcome |
+| `run` | 214 | Drive a queued task to terminal |
+| `status` | 236 | Show replayed `TaskProjection` (phase, steps, attempts, tokens, awaiting/policy reason) |
+| `ledger` | 262 | Walk event chain; print chain integrity (verify_chain) |
+| `gate` | 403 | Clear a human gate (`--approve/--reject`) |
+| `recover` | 430 | Boot sweep; print JSON summary |
+| `doctor` | 448 | Report live backends + sandbox isolation level, plus chat model resolution, MCP token env and TUI-extra rows (SPEC 2 §3.1 C4.6) |
+| `serve` | 723 | Build Runtime + Daemon + FastAPI app; uvicorn on `api_host:api_port` |
+| `mode` | 773 | Show `PAA_POLICY__MODE=<value>` to set |
+| `tui` | 791 | Resolve `--theme <name>` (W9B-4) then run `run_tui(theme=…)`: the dashboard's every render reads the selected palette |
+| `init` | 1526 | The onboarding wizard: the doctor's own checklist, written to `.env` with the why beside each key (W9 C9.6) |
 
 Sub-apps registered on the root app (same one-shot `Runtime` discipline unless
 the command is inherently long-running):
 
 | Command | Home | Behavior |
 |---|---|---|
-| `paa memory <sub>` | `memory_app` (`cli/main.py:823`) | `facts`/`search`/`signals`/`drain`/`world-model` reads over the memory subsystem |
-| `paa observe -- <cmd>` | `cli/observe.py:147` | The T1 observer: run one CLI in a workspace, leave a `paa-observe-bundle/1` with the manifest diff, git changes and transcript (SPEC 2 W7) |
+| `paa memory <sub>` | `memory_app` (`cli/main.py:965`) | `facts`/`search`/`signals`/`drain`/`world-model` reads over the memory subsystem |
+| `paa observe -- <cmd>` | `cli/observe.py:135` | The T1 observer: run one CLI in a workspace, leave a `paa-observe-bundle/1` with the manifest diff, git changes and transcript (SPEC 2 W7) |
 | `paa record run -- <cmd>` | `cli/record.py:83` | The flight recorder (SPEC 2 W7 C7.3): the harness under a real SandboxSession, tool calls through the MCP policy proxy, the attested bundle at close |
-| `paa record verify <run-dir>` | `cli/record.py:264` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
-| `paa chat` | `cli/chat.py:220` | The chat surface (SPEC 2 §3.1 C4.4): Textual TUI, or `--plain` for terminals without the `[tui]` extra; `--session`/`--resume` name a lineage; `--model` overrides `PAA_CHAT__MODEL`; `--theme <name>` picks the palette (W9B-4 — builtins or `PAA_HOME/themes/<name>.toml`; the plain loop refuses the flag, it has no palette) |
+| `paa record verify <run-dir>` | `cli/record.py:322` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
+| `paa chat` | `cli/chat.py:229` | The chat surface (SPEC 2 §3.1 C4.4): Textual TUI, or `--plain` for terminals without the `[tui]` extra; `--session`/`--resume` name a lineage; `--model` overrides `PAA_CHAT__MODEL`; `--theme <name>` picks the palette (W9B-4 — builtins or `PAA_HOME/themes/<name>.toml`; the plain loop refuses the flag, it has no palette) |
 | `paa mcp serve` | `cli/mcp.py:139` | The stdio MCP server (SPEC 2 §3.1 C4.5): JSON-RPC 2.0 over stdin/stdout, spawned by the MCP client; the session is journalled as a `builtin.mcp-host` pipeline run (W9-C9.4, see [`interfaces/mcp-server.md`](../interfaces/mcp-server.md)) |
 
 All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:115`) —
-recovery is opt-in per command (an operator decision, `coder/agent.py:134`);
-`serve` also does not run recovery at build (daemon does it at start, `daemon.py:91`).
+recovery is opt-in per command (an operator decision, `coder/agent.py:139`);
+`serve` also does not run recovery at build (daemon does it at start, `daemon.py:100`).
 
 ### `paa agent` (`coder.py`)
 `--mode ask|plan|accept_edits|bypass`, `--yes` (auto-approve), `--max-steps`,
 `--allow`/`--deny`, `--resume`, `--list-tools`. Confirm callback: `always_yes`
 under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
-(`cli/coder.py:85`–`:173`).
+(`cli/coder.py:233` — the callbacks at `:441`/`:447`).
 
 ### `paa init` — the onboarding wizard (`init_wizard.py`)
 
 Walks the doctor's own checklist in order — home directory, storage backend,
-sandbox backend probe, model provider, permission mode — writing each unset
+sandbox backend probe, model provider, permission mode, and a probes-only
+`harness and repository` sixth step that writes no key — writing each unset
 key into the `.env` of the current directory with the why as a comment beside
-it (`cli/init_wizard.py:134`); the file teaches while it configures. A key
+it (`cli/init_wizard.py:139`); the file teaches while it configures. A key
 that is already set, in the environment or in `.env`, is reported with its
 value, source and why and left untouched — an operator's configured runtime
 is production, not a setup artifact. The sandbox step reuses the doctor's own
@@ -73,23 +74,23 @@ a first loop that works with no key, and says so. The walk ends at the
 scaffold door — `paa pipeline new` is printed, never run. `--interactive` is
 the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
-and writes nothing (`cli/init_wizard.py:424`). Exit codes: 0 configured,
+and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:1360` with a lazy import, so no cited line above it moves.
+`cli/main.py:1526` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 
-- `submit` default `run=True` (`cli/main.py:137`).
+- `submit` default `run=True` (`cli/main.py:147`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
-  construction (`config.py:901`).
-- Every command closes the `Runtime` in `finally` (`cli/main.py:168`, `:182`, etc.).
+  construction (`config.py:1090`).
+- Every command closes the `Runtime` in `finally` (`cli/main.py:208`, `:230`, etc.).
 
 ## Failure behavior
 
-- Invalid correlation id → `typer.Exit(1)` (`cli/main.py:665`).
-- Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:283-285`).
-- `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:253`).
-- Unknown mode → printed red, exit 1 (`cli/main.py:528`, `cli/coder.py:108`).
+- Invalid correlation id → `typer.Exit(1)` (`cli/main.py:823`).
+- Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:421-423`).
+- `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:302-303`).
+- Unknown mode → printed red, exit 1 (`cli/main.py:783-784`, `cli/coder.py:138-142`).
 
 ## Modification impact
 
@@ -103,7 +104,7 @@ and writes nothing (`cli/init_wizard.py:424`). Exit codes: 0 configured,
 - Batch commands (`paa submit`/`paa run`) print phase lines rather than
   streaming tokens; the chat surface streams reply deltas (`paa chat`).
 - `paa doctor` isolation level reflects the backend's own declaration
-  (`isolation_level`, never aspirational — `sandbox/base.py:409`).
+  (`isolation_level`, never aspirational — `sandbox/base.py:782`).
 
 ## Related documents
 

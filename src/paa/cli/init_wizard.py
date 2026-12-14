@@ -8,7 +8,10 @@ backend probe, model provider, permission mode), writes each **unset** key
 into the ``.env`` of the current working directory with the why as a comment
 beside it — the file teaches while it configures — and ends by offering the
 scaffold door, ``paa pipeline new`` (printed, never run: the wizard
-configures, it does not author).
+configures, it does not author). The sixth step, "harness and repository",
+is a PROBE like the sandbox step: it reports the supported harnesses and the
+repository the run doors need, and writes no key — selection surfaces as
+reported facts plus the door that acts on them (§6.1 step 3).
 
 Three rules shape the module, and each is the design's own:
 
@@ -39,6 +42,8 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -240,12 +245,15 @@ class WizardStep:
 
     ``probes_sandbox`` marks the one step whose substance is a probe rather
     than a write: the doctor's own sandbox facts, re-rendered by the same
-    helper the doctor uses.
+    helper the doctor uses. ``probes_harness`` marks the other such step —
+    the §6.1 "select a supported harness and repository" facts, reported
+    and written nowhere.
     """
 
     label: str
     entries: tuple[SettingEntry, ...]
     probes_sandbox: bool = False
+    probes_harness: bool = False
 
 
 def _checklist(settings: Settings) -> list[WizardStep]:
@@ -339,6 +347,16 @@ def _checklist(settings: Settings) -> list[WizardStep]:
                 ),
             ),
         ),
+        # §6.1 step 3 ("Select a supported harness and repository") as a
+        # PROBES-ONLY step, appended last: it depends on nothing above and
+        # blocks nothing below, so the load-bearing dependency order of the
+        # first five is unchanged. A settings key for a default harness would
+        # make the wizard author a choice the run doors already take as an
+        # option (--harness); the step reports the supported harnesses and
+        # the repository instead, and the door line shows where selection
+        # actually happens. Writes no key — by construction here, and pinned
+        # by tests/cli/test_init.py's key-set pins, which survive untouched.
+        WizardStep(label="harness and repository", entries=(), probes_harness=True),
     ]
 
 
@@ -467,6 +485,108 @@ async def _report_sandbox_probe(console: Console, runtime: Runtime) -> None:
         )
 
 
+def _git_rev_parse(git: str, args: list[str]) -> tuple[int, str] | str:
+    """One bounded ``git rev-parse`` in the wizard's own cwd.
+
+    ``git`` is the absolute path ``shutil.which`` resolved (the caller
+    refuses its absence before this runs), so a later ``PATH`` change
+    cannot swap the binary mid-probe — the same discipline as the attest
+    bundle's git queries. Returns ``(returncode, stdout)`` on a completed
+    run, or the exception class name when the call could not be run or
+    finish within the bound. Both git calls of step 6 go through this one
+    guard so the named-failure rule holds for the whole probe: an
+    unguarded second call would let a ``TimeoutExpired`` — a
+    ``subprocess.SubprocessError``, *not* an ``OSError`` — escape the
+    walk's write-failure catch and replace the named line with a
+    traceback.
+    """
+    try:
+        proc = subprocess.run(  # noqa: S603 — argv is a literal, resolved above
+            [git, "rev-parse", *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return type(exc).__name__
+    return proc.returncode, proc.stdout
+
+
+def _repository_fact() -> str:
+    """The repository half of step 6, as one honest fact.
+
+    Two bounded ``git rev-parse`` calls in the wizard's own cwd: is this a
+    work tree, and which branch is checked out. A directory that is not a
+    repository is a *named* fact, never a swallowed failure — the run doors'
+    bundle diff evidence needs a repository, and an operator selecting one
+    for §6.1 step 3 must be told before the first run, not after. Git's own
+    absence on PATH is named the same way. A probe that cannot answer is a
+    named line, not a refusal: the walk's exit contract covers write
+    failures only.
+    """
+    git = shutil.which("git")
+    if git is None:
+        return (
+            "repository: git unavailable (no git on PATH) — bundle diff "
+            "evidence needs one"
+        )
+    inside = _git_rev_parse(git, ["--is-inside-work-tree"])
+    if isinstance(inside, str):
+        return (
+            f"repository: git probe failed ({inside}) — bundle "
+            "diff evidence needs a repository"
+        )
+    if inside[0] != 0 or inside[1].strip() != "true":
+        return "repository: not a git repository — bundle diff evidence needs one"
+    branch = _git_rev_parse(git, ["--abbrev-ref", "HEAD"])
+    branch_name = (
+        branch[1].strip()
+        if not isinstance(branch, str) and branch[0] == 0
+        else "unknown"
+    )
+    return f"repository: {Path.cwd()} (git, branch {branch_name})"
+
+
+def _report_harness_probe(console: Console) -> None:
+    """Step 6's substance: the supported harnesses and the repository.
+
+    PROBES-ONLY — nothing here writes a key. The harness rows are the
+    registry's *declared* facts (mediation, evidence tier, version range,
+    disclosed bypasses), escaped like every probe report in this module:
+    a backend's self-report is data, and rich reads brackets as markup.
+    The repository fact comes from the two bounded git probes in the
+    wizard's own cwd. The door lines show where selection actually
+    happens — the run doors take ``--harness``; the wizard reports, the
+    doors act (the same charter as the scaffold offer: the wizard
+    configures, it does not author).
+    """
+    from paa.evals.harnesses import known_adapters
+
+    adapters = known_adapters()
+    if adapters:
+        console.print("  registered harnesses (the registry's declared facts):")
+        for adapter in adapters:
+            line = (
+                f"{adapter.harness_id} · mediation {adapter.mediation} · "
+                f"tier {adapter.evidence_tier} · "
+                f"{adapter.version_range or 'version unclaimed'} · "
+                f"{len(adapter.known_bypasses)} known bypasses"
+            )
+            console.print(f"  {rich.markup.escape(line)}")
+    else:
+        console.print("  harness registry: no adapters registered")
+    console.print(f"  {rich.markup.escape(_repository_fact())}")
+    console.print(
+        "  start a run: paa record run -- <harness-cmd>  (--no-attest skips "
+        "the attested bundle)"
+    )
+    console.print(
+        "  start a thread: paa thread new <title> --harness <id>  (--record "
+        "adds the flight recorder)"
+    )
+
+
 async def run_wizard(console: Console, *, interactive: bool = False) -> int:
     """Walk the checklist and write the unset keys; returns the exit code.
 
@@ -520,6 +640,8 @@ async def run_wizard(console: Console, *, interactive: bool = False) -> int:
             console.print(f"[bold]{index}. {step.label}[/bold]")
             if step.probes_sandbox:
                 await _report_sandbox_probe(console, runtime)
+            if step.probes_harness:
+                _report_harness_probe(console)
             for entry in step.entries:
                 _apply_entry(console, env_path, entry, interactive=interactive)
     except (OSError, UnicodeDecodeError) as exc:
