@@ -6,7 +6,7 @@
 # binding script. What THIS file owns is the trust boundary:
 #
 #   * triggers are `pull_request` + `workflow_dispatch` ONLY. There is
-#     no `pull_request_target` anywhere -- that trigger would run this
+#     no privileged-fork trigger anywhere -- that trigger would run this
 #     workflow with the base repository's secrets against PR-supplied
 #     artifacts, which is the grant the fail-closed design exists to
 #     withhold. (The gate in ci.yml holds the same line.)

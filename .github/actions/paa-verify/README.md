@@ -4,7 +4,7 @@ Verifies an attested change bundle in CI with a **pinned** `paa` release, binds
 it to the CI event's commit, and fails closed. It consumes **only** the
 `paa verify` door (`EXIT_BY_STATE`: VERIFIED 0, VERIFIED_WITH_WARNINGS 3,
 INVALID 1, POLICY_REJECTED 4, INCOMPLETE 5, UNKNOWN_OUTCOME 6) — never
-`paa record verify`, whose exits (0/1/2) carry no §6.3 contract. It posts
+the `paa record` verify door, whose exits (0/1/2) carry no §6.3 contract. It posts
 nothing: the only rendering surface is the job's own `$GITHUB_STEP_SUMMARY`.
 
 ## Inputs

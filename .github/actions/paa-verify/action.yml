@@ -64,7 +64,7 @@
 #      checkout/setup-python/pip/verify/verdict/binding/summary.
 #
 #   7. "test malicious artifacts and fork PRs" -> tests/ci/ holds the
-#      workflow-shape lint (no pull_request_target, no secrets on the
+#      workflow-shape lint (no privileged-fork trigger, no secrets on the
 #      fork path beyond the trust material the action refuses when it
 #      is empty), the binding-script units, and the malicious-report
 #      classes mirroring tests/attest's hostile suites.
@@ -218,8 +218,8 @@ runs:
 
     - name: run the paa verify JSON door (capture exit and report)
       # ONE door, deliberately: `paa verify --json` is the owner of the §6.3
-      # exit contract. NEVER `paa record verify` -- that door exits 0/1/2
-      # with no §6.3 contract, and a warnings-graded verdict must never be
+      # exit contract. NEVER the `paa record` verify door -- that door exits
+      # 0/1/2 with no §6.3 contract, and a warnings-graded verdict must never be
       # derived from it. The exit code is captured (not failed on) so the
       # verdict gate below owns the fail-closed decision with a named state.
       env:
