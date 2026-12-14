@@ -11,7 +11,7 @@ nothing: the only rendering surface is the job's own `$GITHUB_STEP_SUMMARY`.
 
 | input | default | meaning |
 |---|---|---|
-| `bundle` | — (required) | Path to the attested bundle directory. Missing is a named refusal. |
+| `bundle` | — (required) | Path to the attested bundle directory. Missing is a named refusal — on `workflow_dispatch` always a red step; on `pull_request` the thin workflow's detection step may name a loud skip before this action is ever called (see Named skips below). |
 | `signer_public_key_b64` | `""` | The signer's base64 Ed25519 public key (the documented `ATTEST_SIGNER_PUBLIC_KEY_B64` naming), passed to `paa verify --trust`. **Empty is a refusal**, not a self-asserted pass — on fork pull requests secrets are unavailable and the step must go red. |
 | `expected_head` | `""` | Full commit sha the bundle's signed diff identity must carry. Wire `${{ github.event.pull_request.head.sha || github.sha }}`. **Empty is a refusal**: commit binding cannot be skipped. |
 | `paa_pin` | `v4.2.0` | The pinned verifier: `v<semver>` (tagged release) or a full 40-hex commit digest. Anything else (a branch, `main`) is refused. A tag is a mutable ref — the 40-hex digest is the stronger pin. |
@@ -62,6 +62,37 @@ Who runs the gates is a property of the **caller**, not the trigger:
   merge-queue pattern; verifier-side `paa verify --expect-head` stays
   recorded (A-009 follow-up).
 
+## Named skips on pull_request (A-010)
+
+The caller's `pull_request` path adds a **detection step before this action
+runs**. It checks (a) that the trusted gate exists on the trusted checkout
+(`paa-verify-trusted/.github/actions/paa-verify/action.yml`) and (b) that the
+bundle exists in the tree under test (the resolved `bundle` path), and gates
+the verify step on both. Each absent condition on a pull_request is a **named,
+loud skip** — the detection step's name, a line in `$GITHUB_STEP_SUMMARY`, and
+a job log line — never silent, never a fake green:
+
+- **Gate absent on the base ref (bootstrap).** The trusted checkout is the
+  event-time tip of the PR's base branch, so the pull request that INTRODUCES
+  this action cannot run it — its base predates it and GitHub's own error is
+  "Can't find 'action.yml' … under `paa-verify-trusted/.github/actions/
+  paa-verify`". The skip says so: *the trusted paa-verify gate is not on the
+  base ref yet — introduced by this branch; it enforces from the next pull
+  request after merge.*
+- **No bundle in the tree under test.** An ordinary pull request of this
+  bundle-less repo carries no `attested-bundle/`, and a check that is ALWAYS
+  red is a dishonest signal (alarm fatigue), not a strict one. The skip names
+  the path: *no attested bundle at <path> — the gate enforces when a producer
+  commits one; workflow_dispatch enforces fail-closed.*
+
+A bundle that IS present still gets the **full fail-closed strict
+verification**, byte-identical to the shipped shape — every refusal below is
+untouched. `workflow_dispatch` skips nothing: the detection step forces both
+conditions present there, so a missing bundle on a dispatch remains the red
+refusal this README describes. Fail closed (P1.1) keeps binding evidence
+conditions the action actually grades; "a bundle is required" is repo policy,
+which is the designated T-013/P1.2 role, not this action's.
+
 ## Tests
 
 `tests/ci/` holds the workflow-shape lint (triggers ⊆ {pull_request,
@@ -69,7 +100,9 @@ workflow_dispatch}, no privileged-fork trigger, `permissions: contents: read`,
 pinned actions, trusted-checkout gate wiring, no merge/deploy capability,
 `paa verify` only), the binding-script units (match → 0; every refusal class
 → non-zero with its named reason), the summary escaping/bounding units, the
-strict-default fail-closed pins, and the fork-PR shapes. Run them with:
+strict-default fail-closed pins, the named-skip pins (the detection step
+executed for real: skip outputs + summary lines on pull_request, forced-
+present outputs on dispatch), and the fork-PR shapes. Run them with:
 
 ```
 .venv/bin/python -m pytest tests/ci -q

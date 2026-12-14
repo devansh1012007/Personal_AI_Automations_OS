@@ -295,6 +295,27 @@ spec's P1.1 (NEW_PRODUCT_SPEC.md:284-292) as named mechanisms:
   report tag, duplicate JSON keys (never collapsed), oversized payloads,
   states outside the §6.3 vocabulary, an `exit_code`/`state` disagreement,
   and every refusal above go red with the reason printed and summarized.
+- **Named skips on `pull_request` (A-010), never silent.** The workflow owns
+  the call: before it invokes the action, a detection step checks (a) that
+  the trusted gate exists on the trusted checkout
+  (`paa-verify-trusted/.github/actions/paa-verify/action.yml`) and (b) that
+  the bundle exists in the tree under test (the resolved `bundle` path), and
+  gates the verify step on both. Each absent condition on a `pull_request`
+  becomes a NAMED, loud skip — the detection step's name, a
+  `$GITHUB_STEP_SUMMARY` line, and a job log line — rather than a raw error
+  or a permanently red check: the first live run (run 49365261397) showed
+  the bootstrap case failing raw with GitHub's "Can't find 'action.yml'
+  … under `paa-verify-trusted/.github/actions/paa-verify`" error, because
+  the base ref predates the very pull request that introduces the action;
+  and every ordinary PR of this bundle-less repo would otherwise be red
+  forever, which is a dishonest signal (alarm fatigue), not a strict one.
+  The gate-absent skip says the gate "is not on the base ref yet —
+  introduced by this branch; it enforces from the next pull request after
+  merge"; the bundle-absent skip names the path and that
+  "`workflow_dispatch` enforces fail-closed". A bundle that IS present still
+  gets the full fail-closed strict verification above, byte-identical.
+  `workflow_dispatch` skips nothing — a missing bundle there remains a red
+  step, end to end.
 - **No automatic merge/deploy.** Structural: a composite action has no
   merge capability and none is added; the steps are checkout, setup-python,
   pinned install, verify, verdict gate, binding check, summary.
@@ -303,9 +324,11 @@ spec's P1.1 (NEW_PRODUCT_SPEC.md:284-292) as named mechanisms:
   `permissions: contents: read`; digest-pinned actions; no
   merge/deploy capability), the binding-script units (match → 0, every
   hostile class → non-zero with its named reason, mirroring the malicious
-  classes in the attest suites), and the fork-PR shapes (the only secret on
-  the `pull_request` path is the trust material the action refuses when it
-  is empty).
+  classes in the attest suites), the named-skip pins (the detection step
+  executed for real: loud named skips with summary lines on `pull_request`,
+  forced-present outputs on `workflow_dispatch`), and the fork-PR shapes (the
+  only secret on the `pull_request` path is the trust material the action
+  refuses when it is empty).
 
 ## Consuming bundles programmatically
 

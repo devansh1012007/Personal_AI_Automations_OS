@@ -23,7 +23,9 @@ checkout pin refuses by name.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -344,3 +346,186 @@ class TestTheInterfaceDoc:
         assert "The exit-code contract (§6.3)" in doc
         assert "VERIFIED_WITH_WARNINGS" in doc
         assert "POLICY_REJECTED" in doc
+
+
+class TestTheNamedSkipVocabulary:
+    """A-010 (live CI evidence: run 49365261397, job 151923072878).
+
+    The shipped pull_request path failed raw in two real cases. (1) BOOTSTRAP:
+    the trusted checkout is the event-time tip of the base branch, so the pull
+    request that INTRODUCES the action cannot run it -- its base predates it
+    and GitHub dies with "Can't find 'action.yml' ... under
+    'paa-verify-trusted/.github/actions/paa-verify'". (2) EVERY ordinary PR of
+    this bundle-less repo carries no attested-bundle/ in its tree, and the
+    shipped design failed it closed -- a check that is ALWAYS red is a
+    dishonest signal (alarm fatigue), not a strict one. The fix: a detection
+    step BEFORE the verify step checks the trusted gate file and the bundle
+    path, and gates the verify step on both; each absent condition on
+    pull_request is a NAMED, loud skip (step name + $GITHUB_STEP_SUMMARY line
+    + job log line, never silent); a present bundle still gets the FULL
+    fail-closed strict verification; workflow_dispatch never skips (missing
+    bundle there stays the action's red refusal).
+
+    On FAIL BEFORE: the detection step, its outputs and its notes are NEW
+    (they did not exist in the shipped workflow), so this class fails against
+    the pre-fix file by construction. [RAN: pytest
+    tests/ci/test_workflow_shape.py::TestTheNamedSkipVocabulary against a
+    temporary hand-revert of the workflow to its pre-A-010 state → 2 failed /
+    1 error (the extraction anchor itself absent) of 3 collected structural
+    tests; the pre-fix file and quoted output are in the task report; the
+    revert was undone before commit.] The executed runs below are the
+    fail-before for the EXECUTED half: against the pre-fix workflow there was
+    no block to extract at all.
+    """
+
+    STEP = "detect the trusted gate and the bundle (named-skip vocabulary, A-010)"
+    VERIFY_IF = (
+        "if: steps.detect.outputs.gate_present == 'true' "
+        "&& steps.detect.outputs.bundle_present == 'true'"
+    )
+    GATE_NOTE = (
+        "named skip: the trusted paa-verify gate is not on the base ref yet "
+        "-- introduced by this branch; it enforces from the next pull "
+        "request after merge"
+    )
+    BUNDLE_NOTE = (
+        "named skip: no attested bundle at $PAA_BUNDLE_PATH -- the gate "
+        "enforces when a producer commits one; workflow_dispatch enforces "
+        "fail-closed"
+    )
+
+    # ------------------------------------------------------------------
+    # Structural pins (the raw-file lock the module is)
+    # ------------------------------------------------------------------
+
+    def test_the_detection_step_precedes_and_gates_the_verify_step(self):
+        text = _workflow_text()
+        detect_idx = text.index(f"- name: {self.STEP}")
+        uses_idx = text.index(TRUSTED_ACTION_USES)
+        assert detect_idx < uses_idx, "the detection step must run BEFORE the verify step"
+        assert self.VERIFY_IF in text, (
+            "the verify step must be gated on BOTH detect outputs "
+            "(gate-present AND bundle-present)"
+        )
+
+    def test_the_detection_step_checks_the_gate_file_and_the_bundle_path(self):
+        block = self._detect_block()
+        assert 'gate_file="paa-verify-trusted/.github/actions/paa-verify/action.yml"' in block
+        assert '[ ! -f "$gate_file" ]' in block
+        assert '[ ! -e "$PAA_BUNDLE_PATH" ]' in block
+        # outputs ride GITHUB_OUTPUT, never shell interpolation of inputs
+        # (the injection-safe env shape the action's own gates pin).
+        assert "gate_present=" in block and "bundle_present=" in block
+        assert "$GITHUB_OUTPUT" in block
+        assert "${{ inputs." not in block and "${{ secrets." not in block
+
+    def test_each_skip_case_writes_a_loud_named_line_to_log_and_summary(self):
+        block = self._detect_block()
+        for note in (self.GATE_NOTE, self.BUNDLE_NOTE):
+            assert note in block, f"missing named-skip note: {note!r}"
+        # loud = job log (echo) AND $GITHUB_STEP_SUMMARY, for each case
+        assert block.count('echo "$note"') == 2
+        assert block.count('>> "$GITHUB_STEP_SUMMARY"') == 2
+
+    def test_a_present_bundle_still_gets_the_full_fail_closed_verification(self):
+        text = _workflow_text()
+        assert TRUSTED_ACTION_USES in text, "the verify step still runs the trusted gate"
+        assert "strict: ${{ inputs.strict || 'true' }}" in text, (
+            "a present bundle keeps the byte-identical strict fail-closed call"
+        )
+        assert "bundle: ${{ inputs.bundle || 'attested-bundle' }}" in text
+
+    # ------------------------------------------------------------------
+    # Executed pins (the block runs under bash, the way the runner would)
+    # ------------------------------------------------------------------
+
+    def _detect_block(self) -> str:
+        # The extraction helper lives in test_action_steps (it anchors the
+        # ACTION's gates); the import is deferred because that module imports
+        # this one's ACTION constant -- a module-level import here would be a
+        # cycle. Same helper, same structural contract.
+        from tests.ci.test_action_steps import _step_run_block
+
+        return _step_run_block(_workflow_text(), self.STEP)
+
+    def _run_detect(
+        self, tmp_path: Path, *, event: str, gate: bool, bundle: bool
+    ) -> subprocess.CompletedProcess[str]:
+        workspace = tmp_path / "ws"
+        gate_dir = workspace / "paa-verify-trusted" / ".github" / "actions" / "paa-verify"
+        gate_dir.mkdir(parents=True)
+        if gate:
+            (gate_dir / "action.yml").write_text("name: 'paa-verify'\n", encoding="utf-8")
+        if bundle:
+            (workspace / "attested-bundle").mkdir()
+        summary = tmp_path / "step-summary.md"
+        outputs = tmp_path / "github-output.txt"
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(tmp_path),
+            "GITHUB_EVENT_NAME": event,
+            "PAA_BUNDLE_PATH": "attested-bundle",
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "GITHUB_OUTPUT": str(outputs),
+        }
+        script = tmp_path / "detect.sh"
+        script.write_text(self._detect_block(), encoding="utf-8")
+        proc = subprocess.run(
+            ["bash", str(script)],
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        proc.summary_text = summary.read_text(encoding="utf-8") if summary.exists() else ""
+        proc.outputs_text = outputs.read_text(encoding="utf-8") if outputs.exists() else ""
+        return proc
+
+    def test_bootstrap_pr_skips_by_name_with_summary_and_log_lines(self, tmp_path):
+        # The live-run shape (run 49365261397): the introducing PR's base
+        # predates the action. The gate is absent, the skip is named -- and
+        # the step still exits 0, because a named skip is not a failure.
+        proc = self._run_detect(tmp_path, event="pull_request", gate=False, bundle=False)
+        assert proc.returncode == 0, proc.stdout
+        assert self.GATE_NOTE in proc.stdout, "the job log must carry the named skip"
+        # the block's $PAA_BUNDLE_PATH expands: the log/summary name the RESOLVED path
+        assert "no attested bundle at attested-bundle" in proc.stdout
+        assert self.GATE_NOTE in proc.summary_text, "the step summary must name it"
+        assert "no attested bundle at attested-bundle" in proc.summary_text
+        assert "gate_present=false" in proc.outputs_text
+        assert "bundle_present=false" in proc.outputs_text
+
+    def test_bundleless_pr_skips_by_name_keeping_the_full_verify_arm(self, tmp_path):
+        # The every-ordinary-PR shape: gate present, no bundle in the tree.
+        proc = self._run_detect(tmp_path, event="pull_request", gate=True, bundle=False)
+        assert proc.returncode == 0, proc.stdout
+        assert self.GATE_NOTE not in proc.stdout
+        assert "no attested bundle at attested-bundle" in proc.stdout
+        assert "no attested bundle at attested-bundle" in proc.summary_text
+        assert "gate_present=true" in proc.outputs_text
+        assert "bundle_present=false" in proc.outputs_text
+
+    def test_a_present_bundle_and_gate_set_both_outputs_true(self, tmp_path):
+        proc = self._run_detect(tmp_path, event="pull_request", gate=True, bundle=True)
+        assert proc.returncode == 0, proc.stdout
+        assert "named skip" not in proc.stdout
+        assert "named skip" not in proc.summary_text
+        assert "gate_present=true" in proc.outputs_text
+        assert "bundle_present=true" in proc.outputs_text
+
+    def test_workflow_dispatch_never_skips_fail_closed_is_unchanged(self, tmp_path):
+        # The dispatch contract (A-010): nothing is skipped, so a missing
+        # bundle stays the action's red refusal -- the shipped shape. The
+        # detection block forces BOTH outputs present on a non-pull_request
+        # event even though the gate and the bundle are absent here.
+        proc = self._run_detect(tmp_path, event="workflow_dispatch", gate=False, bundle=False)
+        assert proc.returncode == 0, proc.stdout
+        assert "named skip" not in proc.stdout
+        assert "named skip" not in proc.summary_text
+        assert "gate_present=true" in proc.outputs_text
+        assert "bundle_present=true" in proc.outputs_text
+        # ...and the fail-closed arm the dispatch falls through to is still
+        # the action's own refusal gate, untouched (T-W4-002's posture).
+        assert "refuse a missing bundle (fail closed)" in _action_text()
