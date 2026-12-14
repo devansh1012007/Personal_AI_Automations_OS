@@ -253,6 +253,8 @@ def attest_build(
         f"tests observed/asserted: {result.observed_tests}/{result.asserted_tests}"
     )
     console.print(f"verify with: paa verify {result.bundle_dir}")
+    from paa.report.escape import _console_text
+
     for warning in result.warnings:
         console.print(
             f"warning: {_console_text(warning)}",
@@ -274,6 +276,7 @@ def attest_pr(
     doc runs the verification for real."""
     from paa.attest.verify import verify_bundle
     from paa.core.errors import PaaError
+    from paa.report.escape import _console_text
 
     def _refuse(message: str) -> NoReturn:
         console.print(
@@ -362,6 +365,7 @@ def verify(
     """Verify an attested change bundle offline: hashes, chain, signature,
     key. Exit 0 only when every check held."""
     from paa.attest.verify import verify_bundle
+    from paa.report.escape import _console_text
 
     try:
         result = verify_bundle(bundle_dir, trust_key=trust, workspace=workspace)
@@ -453,65 +457,10 @@ def verify(
         raise typer.Exit(exit_code)
 
 
-def _console_text(value: object) -> str:
-    """Flatten terminal and format controls in untrusted CLI text."""
-    import unicodedata
-
-    text = "" if value is None else str(value)
-    # ANSI escapes, bidi overrides and Unicode line/paragraph separators
-    # are all format characters with no place in a refusal line: a hostile
-    # blob role must not clear the terminal or spoof a second verdict.
-    return "".join(
-        " " if unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} else char
-        for char in text
-    )
-
-
-def _plain_text(value: object) -> str:
-    """One untrusted scalar as one line of text, with no controls."""
-    text = "" if value is None else str(value)
-    # One scalar must never become a new markdown line, a reference
-    # definition or an HTML block: flatten every C0 control (including
-    # NUL and newlines), DEL and the C1 range before it reaches a
-    # template — the same Cc coverage _console_text applies, so the
-    # markdown-bound path is never the more permissive one.
-    text = "".join(
-        " " if ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F else char for char in text
-    )
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        # A lone surrogate can come out of a JSON escape; writing it to
-        # --out would fail with a traceback, so refuse it here instead.
-        raise ValueError("a bundle field is not UTF-8 encodable") from exc
-    return text
-
-
-def _longest_backtick_run(text: str) -> int:
-    longest = 0
-    run = 0
-    for char in text:
-        if char == "`":
-            run += 1
-            longest = max(longest, run)
-        else:
-            run = 0
-    return longest
-
-
-def _md_scalar(value: object) -> str:
-    """Render one untrusted value as an inert, single-line code span."""
-    text = _plain_text(value)
-    # A delimiter longer than any backtick run in the value cannot be
-    # closed by the value. CommonMark strips one space at each end, so
-    # padding keeps leading/trailing backticks inert without changing how
-    # ordinary text renders.
-    fence = "`" * (_longest_backtick_run(text) + 1)
-    return f"{fence} {text} {fence}"
-
-
 def _md_command(bundle_dir: Path) -> str:
     """The verification command as a fenced block the path cannot escape."""
+    from paa.report.escape import _longest_backtick_run, _plain_text
+
     text = _plain_text(str(bundle_dir))
     # The path is operator input, not bundle data, but a path containing a
     # backtick fence would still close the block when the body is pasted.
@@ -525,6 +474,7 @@ def _pr_body(bundle_dir: Path) -> str:
     """The PR comment body: the bundle's summary, as markdown."""
     from paa.attest.bundle import read_manifest
     from paa.attest.verify import read_section
+    from paa.report.escape import _md_scalar
 
     manifest = read_manifest(bundle_dir / "manifest.json")
     sections = {

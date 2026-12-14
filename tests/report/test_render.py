@@ -291,24 +291,42 @@ class TestHostileInput:
         assert "boom  [2Jcleared reversed" in text.replace("\u202e", "")
 
     def test_the_flattener_matches_the_attest_escape_discipline(self) -> None:
-        """The local ``_flat_text`` duplicates ``cli/attest.py``'s
-        ``_console_text`` until T-009 lifts the canonical helpers — the
-        parity pin keeps the duplication from drifting."""
-        from paa.cli.attest import _console_text
-        from paa.report.render import _flat_text
+        """T-009 lifted the canonical escape helpers into
+        ``paa.report.escape`` (W3-DEEP-01 §D1.4.4): the report renderer
+        uses that one implementation, and the attest CLI imports it too —
+        neither module may grow its own copy again."""
+        import paa.cli.attest as attest_module
+        from paa.report import render
+        from paa.report.escape import _console_text
 
+        # The renderer binds the canonical function, not a re-imported copy.
+        assert render._console_text is _console_text
+
+        # The semantics themselves stay pinned (the parity corpus, now a
+        # behavior golden over the single canonical implementation):
         corpus = [
-            "",
-            "plain",
-            "\x1b[2J\x1b[1;31mclear and red\x1b[0m",
-            "‮bidi override‬",
-            "line\u2028sep\u2029para",
-            "nul\u0000byte\u007fdel\u009fc1",
-            "zero\u200bwidth",
-            "emoji 🚀 stays",
+            ("", ""),
+            ("plain", "plain"),
+            ("\x1b[2J\x1b[1;31mclear and red\x1b[0m", " [2J [1;31mclear and red [0m"),
+            ("‮bidi override‬", " bidi override "),
+            ("line\u2028sep\u2029para", "line sep para"),
+            ("nul\u0000byte\u007fdel\u009fc1", "nul byte del c1"),
+            ("zero\u200bwidth", "zero width"),  # Cf: flattened to a space
+            ("emoji 🚀 stays", "emoji 🚀 stays"),
         ]
-        for sample in corpus:
-            assert _flat_text(sample) == _console_text(sample), sample
+        for sample, expected in corpus:
+            assert _console_text(sample) == expected, sample
+
+        # The CLI module imports the canonical helpers; it defines no copy.
+        assert not any(
+            hasattr(attest_module, name)
+            for name in (
+                "_console_text",
+                "_plain_text",
+                "_longest_backtick_run",
+                "_md_scalar",
+            )
+        )
 
 
 # ---------------------------------------------------------------------------
