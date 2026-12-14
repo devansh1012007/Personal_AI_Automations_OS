@@ -5,10 +5,12 @@ package (the brief's write-set): T-010's task 2 wires
 ``paa.cli.observe``'s human tail to the landed report renderer, and the
 wiring's contract is pinned here. The contract: the existing
 state/exit/duration/bundle/correlation lines stay exactly as they were,
-*and* the eleven §6.2 items render below them from what the observe bundle
+*and* the eleven §6.2 items render on the tail from what the observe bundle
 actually carries — each a named fact or a named absence, never a blank,
 never a guessed value, and a hostile or unreadable bundle is a named
 absence, never a traceback. ``--json`` stays the metrics contract it was.
+The block renders *above* the pointer lines (W4-FIX-01): the pinned
+contract is that the correlation id stays the tail's last line.
 
 **On FAIL BEFORE**: the wiring itself has a true fail-before — before
 T-010, the human tail printed only the three dim lines, so any test here
@@ -126,6 +128,31 @@ class TestTheObserveTailBlock:
         assert "1. Outcome and run ID" in result.output
         assert "mediation none" in result.output
         assert "unsigned T1 observation" in result.output
+
+    def test_the_observe_tail_keeps_the_correlation_last_and_renders_the_summary(
+        self, tmp_path: Path
+    ) -> None:
+        """The invariant the pipeline-trace door leans on: the §6.2 summary
+        block renders on the tail *above* the pointer lines, so the
+        correlation id is still the last line of the whole output (the
+        W4-FIX-01 repair — ed708d5 briefly printed the block after it)."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        result = runner.invoke(
+            app,
+            ["observe", "--workspace", str(ws), *_harness("print('traced')")],
+        )
+        assert result.exit_code == 0, result.output
+        # (a) the eleven-item block renders on the tail:
+        numbered = re.findall(r"^(\d+)\. ", result.output, flags=re.MULTILINE)
+        assert [int(n) for n in numbered] == list(range(1, 12))
+        assert "mediation none" in result.output
+        assert "unsigned T1 observation" in result.output
+        # (b) the correlation id is still the last line — and it parses:
+        lines = [ln for ln in result.output.splitlines() if ln.strip()]
+        assert lines[-1].startswith("correlation: ")
+        correlation = lines[-1].split()[-1]
+        assert str(uuid.UUID(correlation)) == correlation
 
     def test_a_failed_subject_still_leaves_the_full_block(self, tmp_path: Path) -> None:
         """The observe door's own honesty, unchanged and extended: the

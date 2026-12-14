@@ -200,21 +200,24 @@ def observe(
             f"exit={result.metrics['exit_code']} "
             f"{result.metrics['duration_ms']:.0f} ms"
         )
-        console.print(f"[dim]bundle: {result.metrics['bundle_path']}[/dim]")
-        console.print(f"[dim]correlation: {run_id}[/dim]")
         # The §6.2 run-summary block (the W3-deferred tail wiring, T-010
         # task 2): the eleven items rendered from what the observe bundle
         # actually carries — each a named fact or a named absence, never a
         # blank or a guessed value, and a hostile or unreadable bundle is a
         # named absence, never a traceback. The builder owns the I/O; the
         # renderer is a pure function of the model. markup=False so a
-        # bundle string can never speak rich's markup language.
+        # bundle string can never speak rich's markup language. The block
+        # renders *above* the pointer lines (T-010 repair, W4-FIX-01): the
+        # pinned contract is that the correlation id is the tail's last
+        # line, and the pipeline-trace door parses exactly that.
         from paa.report import render_text
 
         console.print(
             render_text(_observe_summary_report(run_id, command, result.metrics)),
             markup=False,
         )
+        console.print(f"[dim]bundle: {result.metrics['bundle_path']}[/dim]")
+        console.print(f"[dim]correlation: {run_id}[/dim]")
     if result.status.value != "completed":
         raise typer.Exit(1)
 
