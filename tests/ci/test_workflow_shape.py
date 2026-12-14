@@ -179,6 +179,53 @@ class TestThePins:
         )
 
 
+class TestTheStrictDefaultIsFailClosed:
+    """T-W4-002: the fail-closed DEFAULT is pinned at the call level.
+
+    The unit tests pin binding_check's strict behaviour, but the DEFAULT
+    lives in three yaml lines the units never read: the workflow's
+    ``strict:`` fallback at the ``uses:`` call, the ``workflow_dispatch``
+    input default, and the composite action's input default. Flipping any
+    one of them to ``false`` greens exit 3 (VERIFIED_WITH_WARNINGS) —
+    precisely the T1-only capture §6.3's non-zero exit exists to prevent —
+    on every run, with no test failing. These pins make that flip fail the
+    lock. On FAIL BEFORE: the class is a new-file pin against files that
+    already carry the honest defaults; the failure mechanism is the
+    mutation, demonstrated in the task report [RAN: fallback flipped to
+    'false' → test_the_strict_fallback_is_fail_closed_at_the_uses_call
+    failed; action default flipped → test_the_action_strict_input_
+    defaults_to_true failed; both reverted].
+    """
+
+    def test_the_strict_fallback_is_fail_closed_at_the_uses_call(self):
+        text = _workflow_text()
+        assert "strict: ${{ inputs.strict || 'true' }}" in text, (
+            "the workflow must pin the strict fallback to 'true' verbatim: "
+            "a flipped fallback greens exit 3 on every pull_request"
+        )
+        assert "|| 'false'" not in text, "a loosened fallback must not appear"
+
+    def test_the_dispatch_strict_input_defaults_to_true(self):
+        text = _workflow_text()
+        match = re.search(
+            r'^      strict:\n(?:.*\n)*?        default: "([^"]+)"$', text, re.M
+        )
+        assert match is not None, "workflow_dispatch must declare a strict input default"
+        assert match.group(1) == "true", (
+            f"the dispatch input default must be fail-closed, got {match.group(1)!r}"
+        )
+
+    def test_the_action_strict_input_defaults_to_true(self):
+        text = _action_text()
+        match = re.search(
+            r'^  strict:\n(?:.*\n)*?    default: "([^"]+)"$', text, re.M
+        )
+        assert match is not None, "the action must declare a strict input default"
+        assert match.group(1) == "true", (
+            f"the action input default must be fail-closed, got {match.group(1)!r}"
+        )
+
+
 class TestTheActionSurface:
     def test_the_action_is_a_composite_action_with_the_five_inputs(self):
         text = _action_text()
