@@ -450,9 +450,9 @@ class QualityRow(Protocol):
     for one load-bearing reason: ``runner`` imports this module, so a runtime
     import back would be a cycle. The report's ``PairResult`` satisfies this
     shape structurally (``verdict``/``subject_state``/``exit_code``/
-    ``refusal``/``wall_time_ms``), and a test can satisfy it with a plain
-    stub — which is what lets the aggregation be tested without standing up a
-    whole matrix.
+    ``refusal``/``wall_time_ms``/``review_time_ms``), and a test can satisfy
+    it with a plain stub — which is what lets the aggregation be tested
+    without standing up a whole matrix.
     """
 
     verdict: PairVerdict
@@ -460,6 +460,11 @@ class QualityRow(Protocol):
     exit_code: int | None
     refusal: str | None
     wall_time_ms: float
+    # T-012: the review stage's own measured wall time over this row's
+    # diff, when a ``paa-review/1`` review ran on this row's attested
+    # bundle. ``None`` is the named absence — no review ran (no bundle,
+    # or the stage refused), never a zero standing in for one.
+    review_time_ms: float | None
 
 
 def _is_missing_outcome(row: QualityRow) -> bool:
@@ -480,17 +485,47 @@ def _is_missing_outcome(row: QualityRow) -> bool:
     )
 
 
-def quality_summary(rows: Sequence[QualityRow]) -> dict[str, Any]:
-    """The P1.5 evidence-quality block: four pure aggregations over the rows.
+#: The named absence a ``false_blocks`` count carries when the producer had
+#: no gate-clear data at all. A false block is a policy denial a human later
+#: cleared (the P0.4 ``POLICY_*`` vocabulary: a ``POLICY_BLOCKED`` target a
+#: later ``POLICY_CLEARED`` with ``released_by="human"`` releases); when no
+#: such rows exist — or no ledger was wired — the count does not exist, and
+#: this sentence says so instead of a zero standing in for it.
+_NO_FALSE_BLOCK_DATA = (
+    "not measured: this matrix carried no P0.4 gate-clear data, so there is "
+    "no count of policy denials a human later cleared — a false block is a "
+    "denial a human subsequently cleared, and an absent count is stated, "
+    "never zeroed"
+)
 
-    Every value is a deterministic function of the report's own rows — no
-    clock, no I/O, no model — so the same matrix yields the same block. The
-    block is **additive** to ``paa-eval-report/1`` and is deliberately
-    excluded from ``scoring_sha256`` (it rides ``to_json``'s summary, not
-    ``scoring_view``): :data:`QUALITY_TEST_EXEC_TIME_MS` is a *measured*
-    wall-time sum, and a measurement that could not vary would not be one.
+#: The named absence ``review_time_ms`` carries when no row ran the review
+#: stage. The P1.4 stage measures its own wall time at the seam and its
+#: ``paa-review/1`` artifact carries it; when no row has one, the metric is
+#: absent, and this sentence says so instead of a zero standing in for it.
+_NO_REVIEW_TIME = (
+    "not measured: no row in this matrix carries the P1.4 review stage's "
+    "measured wall time (the paa-review/1 artifact's review_time_ms) — no "
+    "review ran, and the absence is stated, never zeroed"
+)
 
-    The four metrics (spec P1.5):
+
+def quality_summary(
+    rows: Sequence[QualityRow],
+    *,
+    false_blocks: int | None = None,
+    false_blocks_note: str | None = None,
+) -> dict[str, Any]:
+    """The P1.5 evidence-quality block: pure aggregations over the rows.
+
+    Every value is a deterministic function of the report's own rows and
+    the gate-clear fact the producer measured beside them — no clock, no
+    I/O, no model — so the same matrix yields the same block. The block is
+    **additive** to ``paa-eval-report/1`` and is deliberately excluded from
+    ``scoring_sha256`` (it rides ``to_json``'s summary, not ``scoring_view``):
+    ``test_exec_time_ms`` and ``review_time_ms`` are *measured* wall-time
+    sums, and a measurement that could not vary would not be one.
+
+    The six metrics (spec P1.5, T-012 completing the last two):
 
     ``mediation_coverage``
         Fraction of rows that ran mediated (T2) rather than observed (T1),
@@ -511,15 +546,26 @@ def quality_summary(rows: Sequence[QualityRow]) -> dict[str, Any]:
 
     ``test_exec_time_ms``
         Total measured wall time across all rows, in milliseconds — the
-        spec's *test/analysis execution time*, the only execution-time fact
-        the report already carries per row. A non-negative float.
+        spec's *test/analysis execution time*. A non-negative float.
 
-    Two further P1.5 metrics are **present but null** this task, never
-    silently zero: ``false_blocks`` (a policy denial a human later cleared —
-    needs the P0.4 gate-clear data, T-012) and ``review_time_ms`` (needs the
-    P1.4 review stage). Each carries a ``*_reason`` string naming what it is
-    waiting on, so a reader is told why the number is absent rather than left
-    to assume it is zero.
+    ``false_blocks``
+        Count of policy denials a human subsequently cleared — the spec's
+        false-block cost — measured by the producer from the P0.4 gate-clear
+        data (the ledger's ``POLICY_BLOCKED`` / ``POLICY_CLEARED`` rows: a
+        block whose target digest a later human release carries again). The
+        producer hands the measured count in via ``false_blocks``: an
+        ``int`` — *including* ``0`` — is a real measurement (blocks were
+        observed and none was overturned, or N were), and it always rides
+        with a provenance ``*_reason``. ``None`` is the named absence: the
+        producer had no gate-clear data at all, and the reason says so.
+        Absent data is never scored as zero.
+
+    ``review_time_ms``
+        Sum of the per-row measured review wall times, in milliseconds —
+        the spec's *review time*, read from each row's ``paa-review/1``
+        artifact (``review_time_ms``, measured at the stage's own seam).
+        ``None`` when no row carries a measured review time, with the
+        reason naming the absence — never a zero pretending to be data.
     """
     total = len(rows)
     mediated = sum(1 for row in rows if row.verdict.mediation == "mediated")
@@ -533,19 +579,42 @@ def quality_summary(rows: Sequence[QualityRow]) -> dict[str, Any]:
         if check.name == CHECK_BUNDLE and check.status is CheckStatus.HELD
     )
 
+    # The review stage's measured cost, summed over the rows that ran one.
+    # A row without a measurement (no bundle, a refused review, an observed
+    # pair) contributes nothing — its absence is named in the reason below
+    # when it leaves the whole matrix without a number.
+    review_times = [
+        row.review_time_ms for row in rows if row.review_time_ms is not None
+    ]
+
+    if false_blocks is None:
+        blocks_value: int | None = None
+        blocks_reason = false_blocks_note or _NO_FALSE_BLOCK_DATA
+    else:
+        blocks_value = int(false_blocks)
+        blocks_reason = false_blocks_note or (
+            f"measured: {false_blocks} policy denial(s) were subsequently "
+            "cleared by a human"
+        )
+
+    if review_times:
+        review_value: float | None = round(sum(review_times), 1)
+        review_reason = (
+            f"measured: the P1.4 review stage ran on {len(review_times)} of "
+            f"{total} row(s); the metric sums each row's own "
+            "review_time_ms measurement"
+        )
+    else:
+        review_value = None
+        review_reason = _NO_REVIEW_TIME
+
     return {
         "mediation_coverage": (mediated / total) if total else 0.0,
         "missing_outcomes": missing,
         "evidence_completeness": (verified / mediated) if mediated else None,
         "test_exec_time_ms": round(sum(row.wall_time_ms for row in rows), 1),
-        "false_blocks": None,
-        "false_blocks_reason": (
-            "not yet measured: a false block is a policy denial a human later "
-            "cleared, which needs the P0.4 gate-clear data (deferred, T-012)"
-        ),
-        "review_time_ms": None,
-        "review_time_ms_reason": (
-            "not yet measured: review time needs the P1.4 independent review "
-            "stage to exist (deferred)"
-        ),
+        "false_blocks": blocks_value,
+        "false_blocks_reason": blocks_reason,
+        "review_time_ms": review_value,
+        "review_time_ms_reason": review_reason,
     }

@@ -96,6 +96,8 @@ from paa.observe.bundle import ManifestDiff, snapshot_manifest
 from paa.observe.observer import ObserverCore
 from paa.recorder.core import PolicySpec, RecorderCore
 from paa.recorder.record import RecordError, RunRecord, verify_record
+from paa.review.model import ReviewRefused, from_attested_bundle
+from paa.review.schema import REVIEW_SCHEMA
 from paa.sandbox.base import Sandbox
 from paa.validation.test_runner import PytestResult, PytestRunner
 
@@ -105,6 +107,7 @@ __all__ = [
     "EvalReport",
     "EvalRunner",
     "PairResult",
+    "count_false_blocks",
     "eval_ledger_row",
 ]
 
@@ -138,6 +141,121 @@ _PIN_ENV_KEYS: dict[str, str] = {
     "provider": "PAA_EVAL_PIN_PROVIDER",
     "system": "PAA_EVAL_PIN_SYSTEM",
 }
+
+
+# ---------------------------------------------------------------------------
+# The P1.5 false-block count, from the P0.4 gate-clear data (T-012)
+# ---------------------------------------------------------------------------
+
+
+#: The floor of the bounded ledger scan the false-block count runs over:
+#: ``events_since`` is a time-ranged scan, so "all history" is the epoch,
+#: timezone-attached (the store refuses naive datetimes).
+_SCAN_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+#: The scan's row budget. The count is a bounded read, not an unbounded
+#: one; a scan that hits the budget says so in its provenance note instead
+#: of presenting a truncated window as the whole truth.
+_FALSE_BLOCK_SCAN_LIMIT = 50_000
+
+
+def _target_digest(payload: Mapping[str, Any]) -> str | None:
+    """The digest a POLICY payload's ``target`` names, when it names one.
+
+    The P0.4 payload vocabulary carries the decision's subject as
+    ``target`` — a plan carries ``{kind: "plan", digest: …}``, a task
+    admission carries ``{kind: "task", correlation_id: …}``. Only a digest
+    can join a block to a later clearance (the digest is the content
+    address of the very plan that was refused), so digest-less targets
+    (task admissions, legacy rows) are observed but never joined.
+    """
+    target = payload.get("target")
+    if not isinstance(target, Mapping):
+        return None
+    digest = target.get("digest")
+    return digest if isinstance(digest, str) and digest else None
+
+
+async def count_false_blocks(ledger: LedgerStore | None) -> tuple[int | None, str]:
+    """The P1.5 false-block count, measured from the P0.4 gate-clear data.
+
+    A false block is a policy denial a human subsequently cleared: a
+    ``POLICY_BLOCKED`` row whose target digest a later ``POLICY_CLEARED``
+    row — in the same lineage, ``released_by="human"`` — carries again.
+    Both halves of that join ride the ledger vocabulary T-005 landed
+    (ADR-0056): the denial's payload names its subject
+    (``target.digest``), and the human's release names both the subject
+    and who released it (``released_by``). A clearance an *agent* ruled
+    (``source: "deterministic_rule"``, no ``released_by``) never counts:
+    the metric measures human overturns of machine denials, so a machine
+    re-approval of its own refusal would be the metric lying to itself.
+
+    Three honest outcomes:
+
+    * ``(None, <absence>)`` — no ledger was wired, or the ledger carries
+      no ``POLICY_*`` rows at all: there is no gate-clear data, and the
+      returned note says so. An absent count is never zeroed.
+    * ``(0, <provenance>)`` — gate-clear data exists and no blocked target
+      was released by a human: a real zero with its evidence counted.
+    * ``(N > 0, <provenance>)`` — N blocked targets were human-cleared.
+
+    The scan is bounded (:data:`_FALSE_BLOCK_SCAN_LIMIT`); a cut is named
+    in the note rather than presented as the whole truth.
+    """
+    if ledger is None:
+        return None, (
+            "not measured: this matrix ran without a ledger, so no P0.4 "
+            "gate-clear data exists to count — a false block is a policy "
+            "denial a human later cleared, and the absence is stated, "
+            "never zeroed"
+        )
+    events = await ledger.events_since(
+        _SCAN_EPOCH,
+        event_types=(EventType.POLICY_BLOCKED, EventType.POLICY_CLEARED),
+        limit=_FALSE_BLOCK_SCAN_LIMIT,
+    )
+    if not events:
+        return None, (
+            "not measured: this matrix's ledger carries no POLICY_BLOCKED or "
+            "POLICY_CLEARED rows, so there is no P0.4 gate-clear data to "
+            "count — a false block is a policy denial a human later "
+            "cleared, and the absence is stated, never zeroed"
+        )
+
+    # One ordered pass, ascending sequence (the scan's order): a blocked
+    # target digest is remembered per lineage, and a human release of that
+    # same digest releases it exactly once. The ``dict``-as-ordered-set
+    # keeps (lineage, digest) pairs distinct across redeliveries.
+    blocked: dict[tuple[str, str], None] = {}
+    blocked_targets = 0
+    human_releases = 0
+    false_blocks = 0
+    for event in events:
+        digest = _target_digest(event.payload)
+        if event.event_type is EventType.POLICY_BLOCKED:
+            if digest is not None:
+                blocked_targets += 1
+                blocked[(str(event.correlation_id), digest)] = None
+            continue
+        if event.payload.get("released_by") != "human":
+            continue
+        human_releases += 1
+        if digest is None:
+            continue
+        key = (str(event.correlation_id), digest)
+        if key in blocked:
+            false_blocks += 1
+            del blocked[key]
+
+    note = (
+        "measured from this matrix's ledger POLICY_* rows (P0.4 gate-clear "
+        f"data): {blocked_targets} blocked target(s), {human_releases} human "
+        "release(s); a false block is a POLICY_BLOCKED target digest a later "
+        "POLICY_CLEARED (released_by=human) released in the same lineage"
+    )
+    if len(events) >= _FALSE_BLOCK_SCAN_LIMIT:
+        note += f"; the scan was cut at {_FALSE_BLOCK_SCAN_LIMIT} rows"
+    return false_blocks, note
 
 
 def _read_pin(adapter: HarnessAdapter) -> dict[str, str]:
@@ -229,6 +347,11 @@ class PairResult:
     evidence: dict[str, str] = field(default_factory=dict)
     refusal: str | None = None
     pin: dict[str, str] = field(default_factory=dict)
+    # T-012: the P1.4 review stage's own measured wall time over this
+    # row's attested bundle, when a review ran on it. ``None`` is the
+    # named absence — no bundle, or the stage refused (the refusal is on
+    # the row's evidence) — never a zero standing in for a measurement.
+    review_time_ms: float | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -255,6 +378,14 @@ class PairResult:
                 # inputs score identically under different pins and the
                 # exclusion needs zero new exclusion logic.
                 "pin": dict(self.pin),
+                # T-012: the review stage's measured cost, when it ran.
+                # A measured fact rides the measured half, never the
+                # scored one — same boundary as ``wall_time_ms``.
+                "review_time_ms": (
+                    round(self.review_time_ms, 1)
+                    if self.review_time_ms is not None
+                    else None
+                ),
             },
         }
 
@@ -268,6 +399,13 @@ class EvalReport:
     argv: tuple[str, ...]
     rows: list[PairResult]
     report_dir: Path | None = None
+    # T-012: the matrix-level P1.5 false-block count, measured by the
+    # runner from the P0.4 gate-clear data (:func:`count_false_blocks`)
+    # and handed to ``quality_summary`` beside the rows — the rows carry
+    # per-pair facts, and this one is a fact about the ledger the matrix
+    # ran under. ``None`` is the named absence (no gate-clear data).
+    false_blocks: int | None = None
+    false_blocks_note: str | None = None
 
     @property
     def report_path(self) -> Path | None:
@@ -338,7 +476,14 @@ class EvalReport:
             # word "measured"), and a measurement inside the deterministic
             # half would make scoring_sha256 a function of the clock — the
             # boundary the T-003 report pinned when it deferred this wire.
-            "summary": {**self._summary(), "quality": quality_summary(self.rows)},
+            "summary": {
+                **self._summary(),
+                "quality": quality_summary(
+                    self.rows,
+                    false_blocks=self.false_blocks,
+                    false_blocks_note=self.false_blocks_note,
+                ),
+            },
             "scoring_sha256": self.scoring_sha256(),
         }
 
@@ -640,6 +785,24 @@ class EvalRunner:
         else:
             bundle = bundle_not_applicable(adapter.mediation)
 
+        # The P1.4 review stage over this row's attested bundle (T-012):
+        # the stage is a consumer here — it measures its own wall time at
+        # its read seam and the row carries that measurement, or the named
+        # refusal when the stage refused the bundle. Evidence, not a
+        # verdict: nothing the review returns can move any check above.
+        review_time_ms: float | None = None
+        if adapter.uses_recorder and attest_dir is not None:
+            try:
+                review = from_attested_bundle(attest_dir)
+            except ReviewRefused as exc:
+                # A refused review is a measured absence on the row's
+                # evidence — never a guessed time, never a crash that
+                # costs the matrix its other rows.
+                evidence["review_refusal"] = str(exc)
+            else:
+                review_time_ms = review.review_time_ms
+                evidence["review_artifact"] = REVIEW_SCHEMA
+
         verdict = PairVerdict(
             task=task.task_id,
             harness=adapter.harness_id,
@@ -656,6 +819,7 @@ class EvalRunner:
             evidence=evidence,
             refusal=refusal,
             pin=pin,
+            review_time_ms=review_time_ms,
         )
 
         if self._ledger is not None:
@@ -698,12 +862,19 @@ class EvalRunner:
                         timeout_s=timeout_s,
                     )
                 )
+        # The P1.5 false-block count (T-012): measured once per matrix,
+        # from the gate-clear data the matrix's own ledger carries (the
+        # operator's PAA_HOME — the same store the pilot workflows journal
+        # POLICY_* rows into), and handed to the summary beside the rows.
+        false_blocks, false_blocks_note = await count_false_blocks(self._ledger)
         report = EvalReport(
             eval_id=eval_id,
             correlation_id=correlation,
             argv=tuple(argv),
             rows=rows,
             report_dir=self.eval_dir_for(eval_id),
+            false_blocks=false_blocks,
+            false_blocks_note=false_blocks_note,
         )
         report.write(self.eval_dir_for(eval_id) / "report.json")
         return report
