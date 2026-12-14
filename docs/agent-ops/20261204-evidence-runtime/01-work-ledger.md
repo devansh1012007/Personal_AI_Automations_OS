@@ -98,6 +98,14 @@ Reconciled against git at `574ed36` by Wave 0R (evidence: reports/w0r-investigat
 ### Wave 3 — report layer (T-008, T-009)
 - Sole cli/main.py writer = T-008. T-009 builds schema/render library in new module.
 
+### Wave 3 — report layer (T-008, T-009) — CLOSED (2026-12-14)
+- Branch: `evrt/w3-report-layer` (base 84bbb2c, the PR #14 merge).
+- Design-first: W3-DEEP-01 (both tasks, one record; ORCH: observe-tail deferred to W4, A-006 stands, status.py implementer-owned).
+- Commits: T-008 = 9824a1b (module+renderer) → b951f8f (tail wiring) → a012b15 (doctor row) → 05db241 (wizard step 6 PROBES-ONLY) → 586dc4f (remap+status); T-009 = 12277bf (escape discipline) → 0e98411 (schema contract) → 66b4339 (doors) → b068258 (contract doc + improvement report); improvements = c7bf056 (move 3: verify door 11-item block) → 183e891 (markup fix) → 1352bae (content re-anchor).
+- Gate: full pytest 0 failed (gate_w3.log); ruff 0; mypy 262 files 0; conventions+docssite green after each remap unit.
+- Review: W3-REV-01 APPROVE-WITH-CHANGES (2 MAJOR / 2 MINOR / 2 NIT; gate GREEN; claims-audit 3/3 true) → W3-IMPR-01: 5 FIXED, 1 DEFERRED (review's own MINOR/NIT dispositions). Cycles used: 1/2.
+- Session-deadline note: six runs cut; every green unit committed immediately — nothing lost.
+
 ### Wave 4 — review + CI + tail (T-010, T-011, T-012)
 - Sole cli/main.py writer = T-010. T-011 = .github/actions. T-012 = evals.
 
