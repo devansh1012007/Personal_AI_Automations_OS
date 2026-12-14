@@ -1,0 +1,538 @@
+"""The repository policy file (T-013, P1.2): strict loader, named refusals, ceiling.
+
+What this file pins (NEW_PRODUCT_SPEC.md:294-307 verbatim constraints):
+
+* the golden load: the full nine-group example loads into an immutable
+  policy, field by field, and digests deterministically;
+* every refusal class named by the brief, each refusing *with the offending
+  token in the message*: missing vs broken file, unreadable/undecodable,
+  invalid TOML, wrong/missing version, unknown key (top-level and nested),
+  unsupported capability, type mismatch, traversal-shaped exclusion,
+  duplicate/shadowed harness;
+* the authority ceiling: every accepted vocabulary is pinned to the runtime
+  fact that bounds it (imported here, not re-declared), and a policy
+  demanding a capability the runtime lacks is refused — never ignored;
+* fail-before evidence: §11 of the task report records the permissive-loader
+  run in which the refusal classes below failed.
+
+The golden example is the documented example (ADR-0057 carries it verbatim);
+no ``.paa/policy.toml`` is committed at the repository root.
+"""
+
+from __future__ import annotations
+
+import os
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from paa.core.errors import PaaError
+from paa.core.types import Permission
+from paa.ledger.repo_policy import (
+    CAPTURE_BYTES_CEILING,
+    CAPTURE_BYTES_FLOOR,
+    MAX_TRUST_ROOTS,
+    REPO_POLICY_VERSION,
+    SUPPORTED_CAPTURE_TIERS,
+    SUPPORTED_HARNESS_MODES,
+    RepoPolicyMissing,
+    RepoPolicyRefusal,
+    load_repo_policy,
+    repo_policy_digest,
+    repo_policy_payload,
+)
+
+#: The documented example (ADR-0057 §Example, verbatim): all nine P1.2
+#: declaration groups (NEW_PRODUCT_SPEC.md:297-305), every value inside a
+#: runtime fact. This is a *fixture*, not a committed policy — the repo does
+#: not enforce a policy file on itself.
+GOLDEN_POLICY_TOML = """\
+# .paa/policy.toml — the documented repository policy example (P1.2).
+# NOT committed at a repository root: a repo-enforcing policy file changes
+# the repository's own runtime semantics (ADR-0057). Copy it, review every
+# value, own every line.
+
+policy_version = "paa-repo-policy/1"
+
+[[harness]]
+identity = "claude"
+versions = ["*"]
+mode = "plan"
+
+[[harness]]
+identity = "codex"
+versions = ["*"]
+
+[capture]
+tier = "T1"
+
+[trust]
+roots = ["fixture-signer-key-not-a-real-secret"]
+
+[tests]
+required = ["pytest tests/ledger -q"]
+
+[exclusions]
+paths = ["dist/", "coverage/", "*.pem"]
+
+[approvals]
+required = true
+permissions = ["PERM_SCHEMA_MIGRATE"]
+
+[budgets]
+max_capture_bytes = 8388608
+
+[retention]
+export = "manual"
+"""
+
+
+def _write(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "policy.toml"
+    path.write_text(textwrap.dedent(text), encoding="utf-8")
+    return path
+
+
+def _golden(tmp_path: Path) -> Path:
+    return _write(tmp_path, GOLDEN_POLICY_TOML)
+
+
+def _group(toml_block: str) -> str:
+    """The golden example with one declaration group replaced by ``toml_block``.
+
+    The block's first line is the group header to find (``[capture]``,
+    ``[[harness]]``, ...); everything from that header to the next group
+    header is replaced, the rest of the golden is kept intact.
+    """
+    header = toml_block.splitlines()[0].split(" ")[0]
+    lines = GOLDEN_POLICY_TOML.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(header))
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
+    return "\n".join(lines[:start] + toml_block.splitlines() + lines[end:])
+
+
+#: A minimal-but-complete valid document, section by section — the building
+#: block for "drop one group" cases and for tight refusal shapes.
+_MINIMAL_SECTIONS: dict[str, str] = {
+    "policy_version": 'policy_version = "paa-repo-policy/1"\n',
+    "harness": "[[harness]]\nidentity = 'claude'\nversions = ['*']\n",
+    "capture": "[capture]\ntier = 'T1'\n",
+    "trust": "[trust]\nroots = ['fixture-signer-key']\n",
+    "tests": "[tests]\nrequired = ['pytest -q']\n",
+    "exclusions": "[exclusions]\npaths = ['dist/']\n",
+    "approvals": "[approvals]\nrequired = true\n",
+    "budgets": "[budgets]\nmax_capture_bytes = 8388608\n",
+    "retention": "[retention]\nexport = 'manual'\n",
+}
+
+
+def _minimal_without(group: str) -> str:
+    return "\n".join(text for key, text in _MINIMAL_SECTIONS.items() if key != group)
+
+
+class TestTheGoldenLoad:
+    def test_the_full_example_loads_field_by_field(self, tmp_path: Path) -> None:
+        """All nine P1.2 groups load into exactly this immutable object."""
+        policy = load_repo_policy(_golden(tmp_path))
+        assert policy.policy_version == "paa-repo-policy/1"
+        assert [rule.identity for rule in policy.harness] == ["claude", "codex"]
+        assert policy.harness[0].versions == ("*",)
+        assert policy.harness[0].mode == "plan"
+        assert policy.harness[1].mode is None
+        assert policy.capture_tier == "T1"
+        assert policy.trust_root == "fixture-signer-key-not-a-real-secret"
+        assert policy.required_commands == ("pytest tests/ledger -q",)
+        assert policy.exclusions == ("dist/", "coverage/", "*.pem")
+        assert policy.approvals_required is True
+        assert policy.gated_permissions == frozenset({Permission.SCHEMA_MIGRATE})
+        assert policy.max_capture_bytes == CAPTURE_BYTES_CEILING
+        assert policy.retention_export == "manual"
+
+    def test_the_minimal_document_also_loads(self, tmp_path: Path) -> None:
+        policy = load_repo_policy(_write(tmp_path, _minimal_without("")))
+        assert policy.capture_tier == "T1"
+        assert policy.gated_permissions == frozenset()
+
+    def test_the_policy_object_is_immutable(self, tmp_path: Path) -> None:
+        policy = load_repo_policy(_golden(tmp_path))
+        with pytest.raises(AttributeError):
+            policy.capture_tier = "T2"  # type: ignore[misc]
+        with pytest.raises(AttributeError):
+            policy.gated_permissions.add(Permission.NET_EGRESS)  # type: ignore[attr-defined]
+
+    def test_the_digest_is_deterministic(self, tmp_path: Path) -> None:
+        first = load_repo_policy(_golden(tmp_path))
+        second = load_repo_policy(_golden(tmp_path))
+        assert repo_policy_digest(first) == repo_policy_digest(second)
+        assert repo_policy_payload(first) == repo_policy_payload(second)
+        assert set(repo_policy_payload(first)) == {
+            "v",
+            "policy_version",
+            "source",
+            "harness",
+            "capture_tier",
+            "trust_root",
+            "required_commands",
+            "exclusions",
+            "approvals_required",
+            "gated_permissions",
+            "max_capture_bytes",
+            "retention_export",
+        }
+
+
+class TestMissingVsBroken:
+    """'No policy file' and 'broken policy file' are distinct refusals."""
+
+    def test_missing_file_is_a_named_absence(self, tmp_path: Path) -> None:
+        path = tmp_path / "absent.toml"
+        with pytest.raises(RepoPolicyMissing) as excinfo:
+            load_repo_policy(path)
+        assert str(path) in str(excinfo.value)
+        assert excinfo.value.details["kind"] == "missing"
+
+    def test_a_directory_is_missing_not_broken(self, tmp_path: Path) -> None:
+        with pytest.raises(RepoPolicyMissing):
+            load_repo_policy(tmp_path)
+
+    def test_broken_file_is_refused_not_missing(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "policy_version = ")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert excinfo.value.details["kind"] == "refused"
+        assert "invalid TOML" in excinfo.value.reasons[0]
+
+    def test_both_refusals_are_paa_errors(self, tmp_path: Path) -> None:
+        assert issubclass(RepoPolicyMissing, PaaError)
+        assert issubclass(RepoPolicyRefusal, PaaError)
+        with pytest.raises(PaaError):
+            load_repo_policy(tmp_path / "nope.toml")
+
+
+class TestUnreadableAndUndecodable:
+    def test_invalid_utf8_is_refused_as_undecodable(self, tmp_path: Path) -> None:
+        path = tmp_path / "policy.toml"
+        path.write_bytes(b"policy_version = '\xff\xfe'\n")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert "invalid TOML" in excinfo.value.reasons[0]
+
+    @pytest.mark.skipif(
+        hasattr(os, "geteuid") and os.geteuid() == 0,
+        reason="the unreadable-file case needs a non-root runner (root reads anyway)",
+    )
+    def test_unreadable_file_is_refused(self, tmp_path: Path) -> None:
+        path = _golden(tmp_path)
+        path.chmod(0o000)
+        try:
+            with pytest.raises(RepoPolicyRefusal) as excinfo:
+                load_repo_policy(path)
+            assert "unreadable" in excinfo.value.reasons[0]
+        finally:
+            path.chmod(0o644)
+
+
+class TestVersionGating:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "",
+            "[capture]\ntier = 'T1'\n",
+            "policy_version = 'paa-repo-policy/2'\n",
+            "policy_version = 1\n",
+            "policy_version = 'PAA-REPO-POLICY/1'\n",
+        ],
+        ids=["empty", "no-version", "future-version", "int-version", "case-shift"],
+    )
+    def test_wrong_or_missing_version_refused(self, tmp_path: Path, text: str) -> None:
+        path = _write(tmp_path, text)
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any("policy_version" in reason for reason in excinfo.value.reasons)
+        # A wrong version is refused *with the supported constant named*; a
+        # missing one refuses with the key's name — naming a constant to an
+        # operator who declared nothing would teach nothing.
+        if "policy_version" in text:
+            assert any(REPO_POLICY_VERSION in reason for reason in excinfo.value.reasons)
+
+
+class TestUnknownKeysRefusedByName:
+    def test_unknown_top_level_key_is_named(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, GOLDEN_POLICY_TOML + "\n[hallucinated]\nkey = 1\n")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert "unknown top-level key(s): hallucinated" in excinfo.value.reasons
+
+    @pytest.mark.parametrize(
+        ("toml_block", "needle"),
+        [
+            ("[budgets]\nmax_capture_bytes = 1\nmax_tokens = 9\n", "max_tokens"),
+            ("[capture]\ntier = 'T1'\nmin_tier = 'T0'\n", "min_tier"),
+            ("[retention]\nexport = 'manual'\nauto_delete = true\n", "auto_delete"),
+            ("[trust]\nroots = ['k']\ncas = ['root']\n", "cas"),
+            ("[[harness]]\nidentity = 'x'\nnetwork = true\n", "network"),
+            ("[approvals]\nrequired = true\nwaive_after = 1\n", "waive_after"),
+            ("[tests]\nrequired = ['x']\noptional = ['y']\n", "optional"),
+            ("[exclusions]\npaths = []\nglobs = []\n", "globs"),
+        ],
+        ids=["budgets", "capture", "retention", "trust", "harness", "approvals", "tests", "excl"],
+    )
+    def test_unknown_nested_key_is_named(
+        self, tmp_path: Path, toml_block: str, needle: str
+    ) -> None:
+        path = _write(tmp_path, _group(toml_block))
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any(needle in reason for reason in excinfo.value.reasons)
+
+
+class TestTheAuthorityCeiling:
+    """'The file cannot grant more authority than the runtime possesses.'
+
+    Every case below demands a capability the runtime lacks; each refusal
+    names the demanded capability and the runtime fact that bounds it.
+    """
+
+    @pytest.mark.parametrize(
+        ("toml_block", "needle"),
+        [
+            ("[capture]\ntier = 'T2'\n", "tier 'T2'"),
+            ("[capture]\ntier = 'T0'\n", "tier 'T0'"),
+            ("[capture]\ntier = 'live'\n", "tier 'live'"),
+            ("[retention]\nexport = 'auto'\n", "export 'auto'"),
+            ("[retention]\nexport = 'sync'\n", "export 'sync'"),
+            ("[approvals]\nrequired = false\n", "cannot waive"),
+            ("[budgets]\nmax_capture_bytes = 999999999\n", "capture ceiling"),
+            ("[budgets]\nmax_capture_bytes = 100\n", "own floor"),
+        ],
+        ids=[
+            "tier-T2",
+            "tier-T0",
+            "tier-live",
+            "export-auto",
+            "export-sync",
+            "waive-approvals",
+            "budget-over",
+            "budget-under",
+        ],
+    )
+    def test_demanding_more_than_the_runtime_refuses(
+        self, tmp_path: Path, toml_block: str, needle: str
+    ) -> None:
+        path = _write(tmp_path, _group(toml_block))
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any(needle in reason for reason in excinfo.value.reasons)
+
+    def test_bypass_harness_mode_refused(self, tmp_path: Path) -> None:
+        """The recorder possesses 'bypass'; PAA's profile layer never grants it.
+
+        A repo policy file demanding it would elevate the harness above the
+        profile layer's ceiling — the loader cannot be used to reach it.
+        """
+        path = _write(
+            tmp_path,
+            "[[harness]]\nidentity = 'claude'\nmode = 'bypass'\nversions = ['*']\n",
+        )
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any(
+            "bypass" in reason and "profile layer" in reason for reason in excinfo.value.reasons
+        )
+
+    def test_pinned_harness_version_refused(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "[[harness]]\nidentity = 'claude'\nversions = ['1.2.3']\n")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any("versions: ['1.2.3']" in reason for reason in excinfo.value.reasons)
+
+    def test_multiple_trust_roots_refused(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "[trust]\nroots = ['key-a', 'key-b']\n")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any(
+            "2 roots" in reason and "one signer key" in reason for reason in excinfo.value.reasons
+        )
+
+    def test_unknown_permission_token_refused(self, tmp_path: Path) -> None:
+        path = _write(
+            tmp_path,
+            "[approvals]\nrequired = true\npermissions = ['PERM_LAUNCH_MISSILES']\n",
+        )
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any("PERM_LAUNCH_MISSILES" in reason for reason in excinfo.value.reasons)
+
+    def test_accepted_vocabularies_are_runtime_facts(self) -> None:
+        """The ceiling constants are pinned to the owning subsystems' truths.
+
+        Re-declaring the facts here would let them drift; importing them
+        makes any upstream change fail this file until the ceiling decision
+        is made on purpose.
+        """
+        from paa.config import SandboxSettings
+        from paa.observe.bundle import EVIDENCE_TIER
+        from paa.recorder.core import POLICY_MODES
+
+        assert SUPPORTED_CAPTURE_TIERS == (EVIDENCE_TIER,)
+        assert EVIDENCE_TIER == "T1"
+        assert set(POLICY_MODES) >= SUPPORTED_HARNESS_MODES
+        assert "bypass" not in SUPPORTED_HARNESS_MODES
+        assert MAX_TRUST_ROOTS == 1
+        capture_field = SandboxSettings.model_fields["max_capture_bytes"]
+        assert CAPTURE_BYTES_CEILING == capture_field.default == 8 * 1024 * 1024
+        assert capture_field.metadata[0].ge == CAPTURE_BYTES_FLOOR  # type: ignore[union-attr]
+
+
+class TestTypeMismatches:
+    @pytest.mark.parametrize(
+        ("toml_block", "needle"),
+        [
+            ("[capture]\ntier = 1\n", "tier must be a string (got int)"),
+            ("[trust]\nroots = 'key'\n", "roots must be a list of strings (got str)"),
+            ("[tests]\nrequired = 'pytest'\n", "required must be a list of strings (got str)"),
+            ("[exclusions]\npaths = [1, 2]\n", "paths must be a list of strings (got list)"),
+            ("[approvals]\nrequired = 'yes'\n", "required must be literal true"),
+            (
+                "[approvals]\nrequired = true\npermissions = 'all'\n",
+                "permissions must be a list of strings (got str)",
+            ),
+            (
+                "[budgets]\nmax_capture_bytes = '8MiB'\n",
+                "max_capture_bytes must be an integer (got str)",
+            ),
+            (
+                "[budgets]\nmax_capture_bytes = true\n",
+                "max_capture_bytes must be an integer (got bool)",
+            ),
+            ("[retention]\nexport = 1\n", "export must be a string (got int)"),
+            ("[[harness]]\nidentity = 7\n", "identity must be a non-empty string"),
+            ("[[harness]]\nidentity = 'claude'\nmode = 1\n", "mode must be a string (got int)"),
+        ],
+        ids=[
+            "tier-int",
+            "roots-str",
+            "required-str",
+            "paths-ints",
+            "required-str-bool",
+            "permissions-str",
+            "budget-str",
+            "budget-bool",
+            "export-int",
+            "identity-int",
+            "mode-int",
+        ],
+    )
+    def test_type_mismatch_refused(self, tmp_path: Path, toml_block: str, needle: str) -> None:
+        path = _write(tmp_path, _group(toml_block))
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any(needle in reason for reason in excinfo.value.reasons)
+
+
+class TestTraversalShapes:
+    @pytest.mark.parametrize(
+        "path_value",
+        [
+            "../secrets",
+            "../../etc/passwd",
+            "/etc/passwd",
+            "C:\\evil",
+            "~/.ssh/id_rsa",
+            "dist/../../vault",
+            "..\\windows\\system32",
+            "a/b/../../../x",
+        ],
+    )
+    def test_traversal_shaped_exclusion_refused(self, tmp_path: Path, path_value: str) -> None:
+        path = _write(tmp_path, f"[exclusions]\npaths = ['{path_value}']\n")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        # The refusal renders the path with repr(), so a backslash arrives
+        # doubled — match that rendering, not the raw literal.
+        needle = path_value.replace("\\", "\\\\")
+        assert any(
+            "traversal-shaped" in reason and needle in reason
+            for reason in excinfo.value.reasons
+        )
+
+    def test_toml_escapes_do_not_smuggle_traversal(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, '[exclusions]\npaths = ["..\\\\..\\\\vault"]\n')
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any("traversal-shaped" in reason for reason in excinfo.value.reasons)
+
+    def test_blank_and_empty_exclusions_refused(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "[exclusions]\npaths = ['']\n")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any("empty/blank" in reason for reason in excinfo.value.reasons)
+
+
+class TestDuplicateAndShadowing:
+    def test_duplicate_harness_identity_refused(self, tmp_path: Path) -> None:
+        path = _write(
+            tmp_path,
+            "[[harness]]\nidentity = 'claude'\nversions = ['*']\n\n"
+            "[[harness]]\nidentity = 'claude'\nversions = ['*']\n",
+        )
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any(
+            "duplicate [harness] identity: 'claude'" in reason
+            for reason in excinfo.value.reasons
+        )
+
+    def test_harness_as_single_table_refused(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "[harness]\nidentity = 'claude'\n")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any("array of tables" in reason for reason in excinfo.value.reasons)
+
+    def test_duplicate_toml_table_is_invalid_toml(self, tmp_path: Path) -> None:
+        path = _write(
+            tmp_path,
+            "[budgets]\nmax_capture_bytes = 8388608\n[budgets]\nmax_capture_bytes = 4096\n",
+        )
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any("invalid TOML" in reason for reason in excinfo.value.reasons)
+
+
+class TestAllNineGroupsRequired:
+    @pytest.mark.parametrize(
+        "group",
+        [
+            "harness",
+            "capture",
+            "trust",
+            "tests",
+            "exclusions",
+            "approvals",
+            "budgets",
+            "retention",
+        ],
+    )
+    def test_missing_group_refused_by_name(self, tmp_path: Path, group: str) -> None:
+        path = _write(tmp_path, _minimal_without(group))
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert f"missing required declaration group: [{group}]" in excinfo.value.reasons
+
+    def test_refusals_aggregate_every_problem_in_one_pass(self, tmp_path: Path) -> None:
+        """One load names the unknown key AND the bad tier AND the bad budget."""
+        path = _write(
+            tmp_path,
+            "policy_version = 'paa-repo-policy/1'\n"
+            "hallucinated = 1\n"
+            "[capture]\ntier = 'T9'\n"
+            "[budgets]\nmax_capture_bytes = 2\n",
+        )
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        reasons = excinfo.value.reasons
+        assert len(reasons) >= 9  # unknown key + 6 missing groups + tier + budget
+        assert any("hallucinated" in r for r in reasons)
+        assert any("tier 'T9'" in r for r in reasons)
+        assert any("own floor" in r for r in reasons)
