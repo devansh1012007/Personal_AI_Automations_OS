@@ -3,13 +3,39 @@
 #
 # This file is deliberately thin -- every verdict mechanism lives in the
 # composite action (.github/actions/paa-verify/) and its unit-tested
-# binding script. What THIS file owns is the trust boundary:
+# binding script. What THIS file owns is the trust boundary, stated
+# honestly:
 #
 #   * triggers are `pull_request` + `workflow_dispatch` ONLY. There is
 #     no privileged-fork trigger anywhere -- that trigger would run this
 #     workflow with the base repository's secrets against PR-supplied
 #     artifacts, which is the grant the fail-closed design exists to
 #     withhold. (The gate in ci.yml holds the same line.)
+#
+#   * WHO RUNS THE GATES (R-W4-002): for a `pull_request` event GitHub
+#     runs the workflow file from the PR's merge ref, and a local
+#     `uses: ./path` action is resolved from the job workspace -- so
+#     without a countermeasure the verdict machinery (this action, its
+#     binding script) would be PR-authored code judging PR-authored
+#     evidence. The countermeasure here: the composite action is run
+#     out of a SECOND checkout of a trusted ref -- the event-time tip of
+#     the pull request's base branch (commit history of the base repo,
+#     authored and pushed only by its writers; a pull request author
+#     cannot rewrite it) -- falling back to `github.sha`, the commit an
+#     operator dispatched, on workflow_dispatch. The PR's own copy of
+#     the action files is never executed; a hostile PR rewriting
+#     binding_check.py to green its own bundle gains nothing.
+#
+#   * the honest residual, stated rather than hidden: on `pull_request`
+#     the workflow FILE itself is still PR-authored (the merge ref's
+#     version runs), so a pull request that edits THIS file can bypass
+#     every gate below -- the trigger is enforcement-grade against
+#     bundle tampering (the gates run trusted code) and advisory only
+#     against workflow tampering. workflow_dispatch from the trusted
+#     ref is enforcement-grade end to end. The designated follow-up for
+#     full trusted-ref enforcement on forks is the workflow_run /
+#     merge-queue pattern; verifier-side `paa verify --expect-head`
+#     stays recorded (A-009 follow-up).
 #
 #   * `permissions: contents: read` -- the verifier reads the checkout
 #     and nothing else. No pull-requests, issues, or write scopes: the
@@ -21,7 +47,10 @@
 #     ATTEST_SIGNER_PUBLIC_KEY_B64, wired INTO the action. On a fork
 #     pull request GitHub leaves it empty, and the action responds with
 #     a named "trust material unavailable" refusal -- a red step, never
-#     a skip, never a self-asserted pass. tests/ci pins this shape.
+#     a skip, never a self-asserted pass. (On a same-repo pull request
+#     the secret IS available and rides into TRUSTED action code only --
+#     one more reason the gates run from the trusted checkout.) tests/ci
+#     pins this shape.
 #
 #   * the bundle delivery, stated honestly: the pull_request path reads
 #     the bundle from the PR's own tree at `attested-bundle/` (the
@@ -75,13 +104,32 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: check out the repository
-        # Pinned by digest (the house convention); persist-credentials is
-        # deliberately false: a verifier needs no token after checkout.
+      - name: check out the tree under test
+        # On pull_request this is the PR's merge ref: the tree whose
+        # attested-bundle/ is the evidence to grade. Pinned by digest (the
+        # house convention); persist-credentials is deliberately false: a
+        # verifier needs no token after checkout.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
+
+      - name: check out the trusted gate checkout (R-W4-002)
+        # The gates must be trusted, not PR-authored. This SECOND checkout
+        # places the trusted ref's tree under paa-verify-trusted/, and the
+        # verify step below runs `uses: ./paa-verify-trusted/...` -- GitHub
+        # resolves a local action path against the job workspace, so the
+        # action.yml and binding_check.py that execute are the TRUSTED ref's
+        # files, never the merge ref's. ref is the event-time tip of the
+        # pull request's base branch (base-repo writer-authored history),
+        # or the dispatched commit on workflow_dispatch. fetch-depth 0 so
+        # that sha is reachable; persist-credentials false, least privilege.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: paa-verify-trusted
 
       - name: set up python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -89,7 +137,11 @@ jobs:
           python-version: "3.12"
 
       - name: verify the attested bundle
-        uses: ./.github/actions/paa-verify
+        # Runs the TRUSTED checkout's composite action (see the checkout
+        # above): the verdict machinery is trusted code, the bundle under
+        # test stays the PR tree's. Relative bundle paths resolve against
+        # the workspace root -- the tree under test.
+        uses: ./paa-verify-trusted/.github/actions/paa-verify
         with:
           # The PR path reads the bundle from the PR tree; the dispatch path
           # takes the operator's path. Missing is a red step (fail closed).
@@ -104,7 +156,8 @@ jobs:
           # under test. Default = the tagged release; see the action's docs
           # for the tag-vs-digest trust tradeoff.
           paa_pin: ${{ inputs.paa_pin || 'v4.2.0' }}
-          # Strict default: exit 3 (VERIFIED_WITH_WARNINGS) is a red step.
-          # An operator may set strict: false on a dispatch to accept a
-          # warned pass; the summary then still names the warned state.
+          # Strict default, pinned verbatim (T-W4-002): exit 3
+          # (VERIFIED_WITH_WARNINGS) is a red step. An operator may set
+          # strict: false on a dispatch to accept a warned pass; the summary
+          # then still names the warned state.
           strict: ${{ inputs.strict || 'true' }}

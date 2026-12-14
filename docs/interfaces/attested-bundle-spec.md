@@ -246,8 +246,21 @@ spec's P1.1 (NEW_PRODUCT_SPEC.md:284-292) as named mechanisms:
   made: a tag is a mutable ref, so the digest pin is the stronger shape; the
   strongest form — a release wheel checked against a `sha256:` digest —
   needs the release-asset plumbing and stays a recorded follow-up, not a
-  fake. The verifier is never the code under test: a pull request must not
-  run its own checkout as the verifier.
+  fake. And the gates themselves are trusted by construction of the caller,
+  not by the trigger: for a `pull_request` event GitHub runs the workflow
+  file from the PR's merge ref and resolves a local `uses: ./path` action
+  from the job workspace, so the thin workflow checks out the trusted ref
+  (the event-time tip of the pull request's base branch, or the dispatched
+  commit) into `paa-verify-trusted/` and runs the composite action from that
+  checkout — the PR-authored copy of the action files never executes. The
+  honest residual is stated where the boundary lives
+  (`bundle-verify.yml`'s header and the action README): the workflow *file*
+  is still PR-authored on that trigger, so a pull request that edits the
+  workflow can bypass every gate — `pull_request` is enforcement-grade
+  against bundle tampering and advisory against workflow tampering, while
+  `workflow_dispatch` from the trusted ref is enforcement-grade end to end.
+  The `workflow_run` / merge-queue trusted-ref pattern is the designated
+  follow-up for full fork enforcement.
 - **Explicit trust configuration.** `signer_public_key_b64` mirrors the
   documented `ATTEST_SIGNER_PUBLIC_KEY_B64` naming and is passed to
   `paa verify --trust`. Empty trust material is a named refusal — on a fork

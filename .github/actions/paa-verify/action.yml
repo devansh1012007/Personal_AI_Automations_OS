@@ -5,19 +5,33 @@
 # action is where each one is a mechanism, not a sentence:
 #
 #   1. "pinned PAA version or digest"  -> the `paa_pin` input and the
-#      install step below. The verifier is NOT the code under test: a
-#      pull request (possibly from a fork) must never run its own code
-#      as the verifier, which is exactly what the old commented
-#      template's unpinned `pip install -e ".[attest]"` did. Pins are
-#      `v<semver>` (the tagged release) or a full 40-hex commit sha
-#      (the digest); any other shape is a named refusal, so `main` is
-#      not installable through this input. Trust tradeoff, stated
-#      plainly: a TAG is a mutable ref (a tag can be moved), so the
-#      40-hex commit digest is the stronger pin; the default is the
+#      install step below. The verifier PACKAGE is not the code under
+#      test: a pull request (possibly from a fork) must never grade its
+#      own bundle with an unpinned `pip install -e ".[attest]"` of
+#      itself, which is exactly what the old commented template did.
+#      Pins are `v<semver>` (the tagged release) or a full 40-hex
+#      commit sha (the digest); any other shape is a named refusal, so
+#      `main` is not installable through this input. Trust tradeoff,
+#      stated plainly: a TAG is a mutable ref (a tag can be moved), so
+#      the 40-hex commit digest is the stronger pin; the default is the
 #      tagged release per the P1.1 brief. (The strongest shape --
 #      installing a release wheel checked against a `sha256:<digest>`
 #      -- needs the release-asset plumbing and is recorded as the
 #      follow-up, not faked here.)
+#
+#      And the verdict machinery -- THIS action's own files -- is not
+#      code under test either, because of where the CALLER runs it from:
+#      the thin workflow checks out the trusted ref (the pull request's
+#      base, or the dispatched commit) into `paa-verify-trusted/` and
+#      invokes `uses: ./paa-verify-trusted/.github/actions/paa-verify`,
+#      so the action.yml and binding_check.py that execute are the
+#      trusted ref's, never the PR merge ref's. The honest residual is
+#      named where it lives (bundle-verify.yml's header): on
+#      `pull_request` the workflow FILE itself is PR-authored, so a pull
+#      request that edits the workflow bypasses every gate -- the
+#      trigger is enforcement-grade against bundle tampering, advisory
+#      against workflow tampering; `workflow_dispatch` is enforcement-
+#      grade end to end.
 #
 #   2. "explicit repository trust configuration" -> the
 #      `signer_public_key_b64` input, mirroring the documented

@@ -40,14 +40,36 @@ vocabulary, `exit_code`/`state` disagreement, an absent or non-`signed` diff
 identity, a short-prefix head, and — the point of the whole check — a head
 that differs from the CI event's commit.
 
+## Trust boundary (stated honestly)
+
+Who runs the gates is a property of the **caller**, not the trigger:
+
+- **`workflow_dispatch`** — the operator dispatched the run on a trusted
+  checkout; the workflow file, this action and its script are all trusted.
+  Enforcement-grade end to end.
+- **`pull_request`** — GitHub runs the workflow file from the PR's merge ref,
+  and a local `uses: ./path` action resolves from the job workspace, so a
+  naive wiring would execute PR-authored gate code against PR-authored
+  evidence. The thin workflow counters the main vector: it checks out the
+  trusted ref (the event-time tip of the PR's base branch, or `github.sha` on
+  a dispatch) into `paa-verify-trusted/` and runs
+  `uses: ./paa-verify-trusted/.github/actions/paa-verify` — this action's
+  PR-authored copy is never executed. The honest residual: the workflow *file*
+  itself is still PR-authored on that trigger, so a pull request that edits
+  the workflow can bypass every gate — the mode is enforcement-grade against
+  bundle tampering and advisory against workflow tampering. The designated
+  follow-up for full trusted-ref enforcement is the `workflow_run` /
+  merge-queue pattern; verifier-side `paa verify --expect-head` stays
+  recorded (A-009 follow-up).
+
 ## Tests
 
 `tests/ci/` holds the workflow-shape lint (triggers ⊆ {pull_request,
-workflow_dispatch}, no `pull_request_target`, `permissions: contents: read`,
-pinned actions, no merge/deploy capability, `paa verify` only), the
-binding-script units (match → 0; every refusal class → non-zero with its
-named reason), the summary escaping/bounding units, and the fork-PR shapes.
-Run them with:
+workflow_dispatch}, no privileged-fork trigger, `permissions: contents: read`,
+pinned actions, trusted-checkout gate wiring, no merge/deploy capability,
+`paa verify` only), the binding-script units (match → 0; every refusal class
+→ non-zero with its named reason), the summary escaping/bounding units, the
+strict-default fail-closed pins, and the fork-PR shapes. Run them with:
 
 ```
 .venv/bin/python -m pytest tests/ci -q

@@ -13,9 +13,12 @@ own new-file pins. The tests below instead HARD-CODE the contract's own
 literals — the trigger names, the permission floor, the digest pins, the
 door name — so any drift (a trigger added, a permission widened, an
 unpinned action, a second paa door, a merge/deploy capability) fails the
-lock. The one assertion that CAN fail before its fix is the interface-doc
-one: the old commented template (unpinned ``pip install -e ".[attest]"``)
-violates it by construction.
+lock. The assertions that CAN (and did) fail before their fixes: the
+interface-doc one (the old commented template, unpinned
+``pip install -e ".[attest]"``, violates it by construction) and the
+trusted-gate pins (``TestTheTrustedGate``): the pre-fix workflow ran the
+verify step from the PR-authored merge-ref checkout, which the trusted-
+checkout pin refuses by name.
 """
 
 from __future__ import annotations
@@ -26,9 +29,16 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "bundle-verify.yml"
 ACTION = REPO_ROOT / ".github" / "actions" / "paa-verify" / "action.yml"
+ACTION_README = REPO_ROOT / ".github" / "actions" / "paa-verify" / "README.md"
 BINDING = REPO_ROOT / ".github" / "actions" / "paa-verify" / "binding_check.py"
 INTERFACE_DOC = REPO_ROOT / "docs" / "interfaces" / "attested-bundle-spec.md"
 CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+# The trusted-checkout directory the workflow verifies FROM (R-W4-002): the
+# composite action that owns the verdict machinery is run out of this
+# checkout of the trusted ref, never out of the PR-authored merge ref.
+TRUSTED_CHECKOUT_DIR = "paa-verify-trusted"
+TRUSTED_ACTION_USES = f"uses: ./{TRUSTED_CHECKOUT_DIR}/.github/actions/paa-verify"
 
 # Capability tokens chosen precisely enough that prose in these files can
 # never carry them: each names an ACTION (a trigger, an API scope, a merge
@@ -111,7 +121,10 @@ class TestThePermissionFloor:
 
 class TestNoMergeOrDeployCapability:
     def test_no_forbidden_capability_token_in_either_file(self):
-        for path in (WORKFLOW, ACTION):
+        # The action's README is in the loop too (R-W4-005): the raw
+        # orchestrator guard greps all of .github/, so a verbatim capability
+        # token must not ride in prose any more than in a live line.
+        for path in (WORKFLOW, ACTION, ACTION_README):
             code = _code_text(path)
             for token in FORBIDDEN_TOKENS:
                 assert token not in code, f"forbidden capability token in {path.name}: {token!r}"
@@ -208,7 +221,56 @@ class TestTheForkPullRequestShape:
         ), "the binding must compare the PR head, not the merge ref's github.sha"
 
     def test_the_workflow_uses_the_local_composite_action(self):
-        assert "uses: ./.github/actions/paa-verify" in _workflow_text()
+        # The composite action still comes from this repository — but out of
+        # the trusted checkout, never the PR-authored merge-ref root
+        # (TestTheTrustedGate pins both directions; R-W4-002).
+        assert "uses: ./paa-verify-trusted/.github/actions/paa-verify" in _workflow_text()
+
+
+class TestTheTrustedGate:
+    """R-W4-002: on ``pull_request`` the merge-ref checkout is PR-authored,
+    so the gates must execute from a trusted checkout, not the PR's.
+
+    On FAIL BEFORE: this class failed against the shipped pre-fix workflow —
+    the verify step ran ``uses: ./.github/actions/paa-verify``, which GitHub
+    resolves from the PR-authored merge-ref checkout, and no trusted
+    checkout step existed. [RAN: pytest tests/ci/test_workflow_shape.py
+    ::TestTheTrustedGate → 3 failed, before any workflow edit landed.]
+    """
+
+    def test_the_verifier_action_runs_from_the_trusted_checkout(self):
+        text = _workflow_text()
+        assert TRUSTED_ACTION_USES in text, (
+            "the verify step must run the composite action out of the "
+            f"{TRUSTED_CHECKOUT_DIR}/ checkout of the trusted ref"
+        )
+        # ...and the PR-authored merge-ref copy must never execute: a hostile
+        # PR rewriting its own action.yml/binding_check.py stays inert.
+        assert "uses: ./.github/actions/paa-verify" not in text, (
+            "the merge-ref action copy must not be the one that executes"
+        )
+
+    def test_the_trusted_checkout_is_a_second_pinned_checkout_of_the_base_ref(
+        self,
+    ):
+        text = _workflow_text()
+        # The trusted ref: the event-time tip of the pull_request target
+        # branch (base-repo history, authored by writers only) — falling back
+        # to the dispatched commit on workflow_dispatch.
+        assert "ref: ${{ github.event.pull_request.base.sha || github.sha }}" in text
+        assert f"path: {TRUSTED_CHECKOUT_DIR}" in text
+        assert "persist-credentials: false" in text
+        # Full history so the base sha is reachable on a fork pull_request.
+        assert "fetch-depth: 0" in text
+
+    def test_the_trusted_checkout_holds_the_real_action_files(self):
+        # The trusted directory only gates if it IS a checkout: the action
+        # files it runs must be referenced through it and it must exist in
+        # the repository at .github/actions/paa-verify (the checkout of the
+        # trusted ref reproduces that path under the subdirectory).
+        assert (ACTION.parent / "action.yml").is_file()
+        assert BINDING.is_file()
+        assert f"{TRUSTED_CHECKOUT_DIR}/.github/actions/paa-verify" in _workflow_text()
 
 
 class TestTheInterfaceDoc:
