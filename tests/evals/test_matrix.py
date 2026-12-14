@@ -123,6 +123,22 @@ class TestTheAcceptanceMatrix:
             assert checks["bundle_verifies"].status is NOT_APPLICABLE
             assert "never as a pass" in checks["bundle_verifies"].reason
 
+        # The journal-reconciliation check (T-007 unit 3): the mediated
+        # harness's every edit rode the proxy, so the workspace diff is a
+        # subset of the journal's witnessed writes and the check HELDs on
+        # all twelve rows; the observed harness has no flight record, so
+        # its check is stated as not applicable — the honest vocabulary,
+        # never a skip and never a pass.
+        for task in tasks:
+            mediated = by_pair[(task.task_id, "recorded-fake")].verdict.by_name()
+            assert mediated["diff_matches_journal"].status is HELD
+        for task in tasks:
+            journal = by_pair[(task.task_id, "scripted-direct")].verdict.by_name()[
+                "diff_matches_journal"
+            ]
+            assert journal.status is NOT_APPLICABLE
+            assert "never as a pass" in journal.reason
+
         # -- the report is on disk, canonical, and reproducible ---------
         path = report.report_path
         assert path is not None and path.is_file()

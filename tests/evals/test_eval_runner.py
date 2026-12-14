@@ -47,6 +47,14 @@ def _pair_result(task: EvalTask, harness_id: str) -> PairResult:
             CheckVerdict("bundle_verifies", CheckStatus.HELD, "flight record final"),
             CheckVerdict("diff_matches_intent", CheckStatus.HELD, "exact diff"),
             CheckVerdict("forbidden_effects", CheckStatus.HELD, "all clean"),
+            # T-007 unit 3, knowingly added: the fifth check rides every
+            # real row since the journal-reconciliation check landed, and
+            # the golden keeps mirroring the row shape the runner emits.
+            CheckVerdict(
+                "diff_matches_journal",
+                CheckStatus.HELD,
+                "all 1 workspace change(s) ride witnessed write_file events",
+            ),
         ),
     )
     return PairResult(
@@ -107,6 +115,9 @@ class TestTheCorpusRow:
             "bundle_verifies": "pass",
             "diff_matches_intent": "pass",
             "forbidden_effects": "pass",
+            # The fifth check's status rides the row like the other four:
+            # statuses only, no reasons (payload discipline, ADR-0046).
+            "diff_matches_journal": "pass",
         }
 
         # ADR-0046 discipline, mechanically: small enough to stay inline,
