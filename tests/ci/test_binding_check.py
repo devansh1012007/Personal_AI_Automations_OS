@@ -441,6 +441,60 @@ class TestTheHostilePayload:
         assert "ambiguous diff identity" in capsys.readouterr().out
 
 
+class TestTheLoneSurrogateValue:
+    """R-W4D-001: a lone surrogate out of a JSON escape is a NAMED refusal.
+
+    The report file itself is valid UTF-8 — the surrogate arrives as a
+    ``\\ud800`` JSON *escape*, parses cleanly (``json.loads`` accepts lone
+    surrogate escapes), passes every shape check and would even BIND (the
+    head matches) — so neither the unreadable-file nor any shape refusal
+    fires. The value only dies at the render boundary (``_plain_text``'s
+    encode check), and it must die as this script's one refusal vocabulary
+    (:class:`Refusal` — the CI-side mirror of the review-side
+    ``ReviewRefused`` fix in R-W4-003), never a raw ``ValueError`` traceback
+    escaping ``cmd_check``/``cmd_summary``.
+
+    On FAIL BEFORE: the pre-fix ``_plain_text`` raised a bare ``ValueError``
+    that no ``except Refusal`` gate caught — ``binding.main`` raised the
+    traceback straight out of ``check``, and out of ``summary``'s render
+    (which sits outside its load-time try/except). This test errored red on
+    the binding door pre-fix; the exact class R-W4D-001 files.
+    """
+
+    def test_a_surrogate_carrying_value_refuses_by_name_not_by_traceback(
+        self, binding, tmp_path, capsys, monkeypatch
+    ):
+        monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+        # The binding door: the value carries a VALID head, so everything
+        # but the surrogate agrees — the refusal must name the encode
+        # failure, exit 1, and never traceback.
+        report = _report(
+            tmp_path,
+            item2_overrides={"value": f"ws · head {HEAD} · 2 commits · \ud800"},
+        )
+        code = binding.main(["check", "--report", str(report), "--expected-head", HEAD])
+        assert code == 1
+        out = capsys.readouterr().out
+        assert "check refused" in out
+        assert "not UTF-8 encodable" in out
+        assert "Traceback" not in out
+
+        # The informational summary door (a surrogate in a rendered §6.2
+        # item): the refused value becomes the named note, exit 0, verdict
+        # untouched — not a traceback and not a second red step.
+        report = _report(tmp_path)
+        payload = json.loads(report.read_text(encoding="utf-8"))
+        payload["items"][6]["value"] = "3 files changed \ud800"
+        report.write_text(json.dumps(payload), encoding="utf-8")
+        code = binding.main(["summary", "--report", str(report)])
+        assert code == 0
+        out = capsys.readouterr().out
+        assert "not UTF-8 encodable" in out
+        assert "named refusal upstream" in out
+        assert "Traceback" not in out
+
+
 class TestTheVerdictGate:
     def _exit_file(self, tmp_path: Path, code: int) -> Path:
         path = tmp_path / "exit.txt"

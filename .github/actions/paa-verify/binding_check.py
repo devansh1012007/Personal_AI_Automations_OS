@@ -36,7 +36,11 @@ Hostile input is refused by name, never reinterpreted: a missing or foreign
 ``report`` tag, a wrong version, duplicate JSON keys (python's ``json``
 silently collapses them -- here a duplicate key is a refusal), oversized
 payloads, wrong shapes, a diff identity that is absent or not ``signed``, and
-a head that disagrees with the CI event all refuse with the reason printed.
+a head that disagrees with the CI event all refuse with the reason printed. A
+value that cannot be UTF-8 encoded at all -- a lone surrogate parsed out of a
+``\\udXXX`` JSON escape (the file itself stays valid UTF-8) -- hits the same
+discipline at the render choke point: a named refusal on the binding door and
+a named note on the summary, never a raw traceback (R-W4D-001).
 """
 
 from __future__ import annotations
@@ -145,7 +149,21 @@ def _plain_text(value: object) -> str:
     try:
         text.encode("utf-8")
     except UnicodeEncodeError as exc:
-        raise ValueError("a report value is not UTF-8 encodable") from exc
+        # THE encode/escape choke point for every report-sourced string: the
+        # binding regex, the §6.2 identity fields and every summary value
+        # all pass through here. A lone surrogate parses cleanly out of a
+        # JSON ``\udXXX`` escape (the file itself is valid UTF-8), so the
+        # loader and the shape checks pass and the value only dies at this
+        # render boundary. Unlike the canonical original -- which raises a
+        # bare ``ValueError`` and relies on the engine's own gate to wrap it
+        # -- this self-contained script's one refusal vocabulary is
+        # ``Refusal``: raising it here routes every value path through the
+        # named-refusal discipline instead of a raw traceback (R-W4D-001;
+        # the deliberate, commented divergence from the copied body).
+        raise Refusal(
+            "a report value is not UTF-8 encodable (a lone surrogate, likely "
+            "from a \\udXXX JSON escape, cannot be rendered)"
+        ) from exc
     return text
 
 
@@ -465,7 +483,17 @@ def cmd_summary(report_path: str, exit_code_file: str | None, note: str | None) 
             code_note = f"verify exit code file unreadable ({type(exc).__name__})"
 
     target = os.environ.get("GITHUB_STEP_SUMMARY") or ""
-    text = "\n".join(_summary_lines(payload, refusal, code, note)) + "\n"
+    try:
+        text = "\n".join(_summary_lines(payload, refusal, code, note)) + "\n"
+    except Refusal as exc:
+        # A shape-valid report whose value cannot even be rendered (a lone
+        # surrogate out of a JSON escape) is hostile like any other refused
+        # report: the summary stays informational -- it renders the named
+        # refusal as its note, exit 0, the verdict untouched -- instead of a
+        # traceback or a second red step. The --note line is dropped in the
+        # fallback so a note that itself refused cannot re-refuse the render.
+        refusal = exc.reason
+        text = "\n".join(_summary_lines(None, refusal, code, None)) + "\n"
     if code_note:
         text += f"- {_md_scalar(code_note)}\n"
     if not target:
