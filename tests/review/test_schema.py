@@ -366,3 +366,20 @@ class TestTheReader:
         path.write_text(json.dumps(payload), encoding="utf-8")
         with pytest.raises(ValueError, match="path traversal"):
             read_review(path)
+
+    def test_a_review_file_with_duplicate_keys_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """The T-W4-004 class: plain ``json.loads`` silently keeps the LAST
+        value for a duplicated key — a payload whose bytes disagree with
+        its parse is exactly the shape a tamperer wants — so the reader
+        refuses duplicates by name (the same ``object_pairs_hook`` posture
+        the CI binding script holds)."""
+        text = json.dumps(_payload())
+        doctored = text[:-1] + ', "findings": []}'
+        assert doctored.count('"findings"') == 2
+        path = tmp_path / "dupkey.json"
+        path.write_text(doctored, encoding="utf-8")
+        with pytest.raises(ValueError, match="duplicate JSON key") as excinfo:
+            read_review(path)
+        assert "'findings'" in str(excinfo.value)

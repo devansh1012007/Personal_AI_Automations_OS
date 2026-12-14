@@ -24,7 +24,11 @@ Three pieces:
   by name, never reinterpreted.
 * :func:`read_review` — the file reader with the ``read_summary`` sentence
   shape: a document that is not a ``paa-review/1`` review is refused, not
-  loaded anyway.
+  loaded anyway, and a document with duplicate JSON keys is refused, not
+  collapsed (plain ``json.loads`` silently keeps the last value for a
+  duplicated key — a payload whose bytes disagree with its parse is
+  exactly the shape a tamperer wants, so the reader holds the same
+  ``object_pairs_hook`` posture as the CI binding script).
 """
 
 from __future__ import annotations
@@ -414,19 +418,42 @@ def review_from_payload(payload: dict[str, Any]) -> ReviewResult:
     )
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An ``object_pairs_hook`` that refuses duplicates instead of collapsing.
+
+    ``json.loads`` silently keeps the LAST value for a duplicated key; a
+    review whose bytes disagree with its parse is exactly the shape a
+    tamperer wants, so the reader refuses it by name (the same posture the
+    CI binding script's loader holds — one tamper stance per artifact
+    family, not two).
+    """
+    seen: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in seen:
+            raise ValueError(
+                f"duplicate JSON key: {key!r} (a review with duplicate keys "
+                "is refused, not collapsed)"
+            )
+        seen[key] = value
+    return seen
+
+
 def read_review(path: Path) -> ReviewResult:
     """Read ``path`` as a ``paa-review/1`` review; refuse anything else.
 
     A file that is not a ``paa-review/1`` review must not be silently
     reinterpreted — the tag is the format's identity (the ``read_summary``
     invariant, the cited schema-pin pattern). A non-UTF-8 file is a named
-    refusal (the hostile class the tests pin), never a ``UnicodeDecodeError``
-    traceback.
+    refusal (the hostile byte class the tests pin), never a
+    ``UnicodeDecodeError`` traceback, and duplicate JSON keys are refused
+    by name, never collapsed.
     """
     path = Path(path)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeError) as exc:
+        raw = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicate_keys
+        )
+    except (OSError, ValueError) as exc:
         raise ValueError(f"{path} is not a readable review: {exc}") from exc
     if not isinstance(raw, dict) or raw.get("review") != REVIEW_SCHEMA:
         raise ValueError(

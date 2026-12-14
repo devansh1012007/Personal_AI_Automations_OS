@@ -1,14 +1,18 @@
 """``paa.review.model.from_attested_bundle`` — the builder under test (T-010).
 
 The contract under test: given a real attested bundle, the builder reads the
-**signed diff section** through ``paa.attest.verify.read_section`` (the exact
-final diff — never a live recompute), runs the deterministic analyzer over
+**signed diff section** through the verifier's own read seam and verifies the
+blob's bytes against the manifest-declared ``sha256`` before trusting the
+parsed JSON (the exact final diff — never a live recompute, never a
+tampered blob reviewed as if signed), runs the deterministic analyzer over
 the diff *text*, and returns the ``paa-review/1`` model with the diff
 identity it reviewed and its own wall time. Every foreseen hostile shape is
 a structured :class:`ReviewRefused` naming what is wrong — a missing or
 foreign manifest, a bundle that declares no diff section, an absent or
-non-UTF-8 section blob, a diff over the review budget — never a traceback,
-never a reinterpretation, and never a verdict about the reviewed change.
+non-UTF-8 section blob, a section whose bytes do not verify, a lone-
+surrogate escape in the section JSON, a diff over the review budget — never
+a traceback, never a reinterpretation, and never a verdict about the
+reviewed change.
 
 **On FAIL BEFORE**: the module tests NEW files, so a literal FAIL BEFORE is
 impossible; the pins (the golden diff's exact findings, the refusal
@@ -37,6 +41,37 @@ pytestmark = pytest.mark.requires_attest
 
 def _git(ws: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=ws, check=True, capture_output=True)
+
+
+def _diff_section_sha(bundle: Path) -> str:
+    manifest = read_manifest(bundle / "manifest.json")
+    return next(
+        entry["sha256"] for entry in manifest["sections"] if entry["name"] == "diff"
+    )
+
+
+def _rewrite_diff_section(bundle: Path, new_diff: str) -> None:
+    """Replace the diff section's text *and* re-address the bundle so its
+    integrity verifies again: the blob is rewritten at its own content
+    address and the manifest re-declares that digest. Whatever defect the
+    new text carries is then the ONLY one in the bundle — the class under
+    test, not a digest mismatch."""
+    old_sha = _diff_section_sha(bundle)
+    blob = bundle / "blobs" / old_sha[:2] / old_sha[2:4] / f"{old_sha}.bin"
+    section = json.loads(blob.read_text(encoding="utf-8"))
+    section["git"]["diff"] = new_diff
+    raw = json.dumps(section).encode("utf-8")
+    new_sha = hashlib.sha256(raw).hexdigest()
+    blob.unlink()
+    new_blob = bundle / "blobs" / new_sha[:2] / new_sha[2:4] / f"{new_sha}.bin"
+    new_blob.parent.mkdir(parents=True, exist_ok=True)
+    new_blob.write_bytes(raw)
+    manifest_path = bundle / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for entry in manifest["sections"]:
+        if entry.get("name") == "diff":
+            entry["sha256"] = new_sha
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -69,7 +104,12 @@ class TestTheGoldenReview:
             "Binary files /dev/null and b/blob.bin differ"
         )
         assert result.findings[2].excerpt == 'db_private_key = "0123456789abcdef0123"'
-        assert result.diff_stats == {"added": 2, "deleted": 0, "files": 3}
+        assert result.diff_stats == {
+            "added": 2,
+            "deleted": 0,
+            "files": 3,
+            "findings_total": 3,
+        }
         assert result.findings_truncated is False
         assert result.not_applicable == []
 
@@ -234,10 +274,7 @@ class TestTheStructuredRefusals:
             from_attested_bundle(bundle)
 
     def test_a_missing_section_blob_is_refused(self, golden_bundle: Path) -> None:
-        manifest = read_manifest(golden_bundle / "manifest.json")
-        diff_sha = next(
-            entry["sha256"] for entry in manifest["sections"] if entry["name"] == "diff"
-        )
+        diff_sha = _diff_section_sha(golden_bundle)
         blob = golden_bundle / "blobs" / diff_sha[:2] / diff_sha[2:4] / f"{diff_sha}.bin"
         blob.unlink()
         with pytest.raises(ReviewRefused, match="unreadable"):
@@ -245,13 +282,10 @@ class TestTheStructuredRefusals:
 
     def test_a_non_utf8_section_blob_is_refused(self, golden_bundle: Path) -> None:
         """The hostile byte class, through the real seam: the diff blob's
-        bytes are replaced with invalid UTF-8; ``read_section`` cannot
+        bytes are replaced with invalid UTF-8; the read seam cannot
         distinguish 'absent' from 'not UTF-8 JSON', and the refusal names
         exactly that ambiguity."""
-        manifest = read_manifest(golden_bundle / "manifest.json")
-        diff_sha = next(
-            entry["sha256"] for entry in manifest["sections"] if entry["name"] == "diff"
-        )
+        diff_sha = _diff_section_sha(golden_bundle)
         blob = golden_bundle / "blobs" / diff_sha[:2] / diff_sha[2:4] / f"{diff_sha}.bin"
         blob.write_bytes(b"\xff\xfe\x00 not json \x80")
         with pytest.raises(ReviewRefused, match="unreadable"):
@@ -291,6 +325,50 @@ class TestTheStructuredRefusals:
         with pytest.raises(ReviewRefused, match="review budget") as excinfo:
             from_attested_bundle(out)
         assert str(MAX_DIFF_BYTES) in str(excinfo.value)
+
+    def test_a_tampered_diff_section_is_refused_naming_the_digest_mismatch(
+        self, golden_bundle: Path
+    ) -> None:
+        """The T-W4-001 class: a JSON-preserving tamper — ``git.diff``
+        rewritten inside the blob at its content-addressed path — must
+        never be reviewed as if it were the signed section. The builder
+        verifies the blob's bytes against the manifest-declared ``sha256``
+        (the manifest's section digests are the signed chain, so bytes that
+        disagree with the declaration are a tamper) and refuses by name:
+        the artifact's ``diff_section_sha256`` identity claim stays true."""
+        declared = _diff_section_sha(golden_bundle)
+        blob = golden_bundle / "blobs" / declared[:2] / declared[2:4] / f"{declared}.bin"
+        section = json.loads(blob.read_text(encoding="utf-8"))
+        tampered = str(section["git"]["diff"]).replace("app.py", "evil.py")
+        assert tampered != str(section["git"]["diff"])
+        section["git"]["diff"] = tampered
+        blob.write_text(json.dumps(section), encoding="utf-8")
+        with pytest.raises(ReviewRefused, match="does not verify") as excinfo:
+            from_attested_bundle(golden_bundle)
+        message = str(excinfo.value)
+        assert declared[:12] in message
+        assert "sha256" in message
+
+    def test_a_lone_surrogate_escape_in_the_section_is_a_named_refusal(
+        self, golden_bundle: Path
+    ) -> None:
+        """The R-W4-003 class, isolated: a *valid* UTF-8 JSON section
+        carrying a lone-surrogate escape (``\\ud800``) parses cleanly
+        through the read seam and its integrity verifies — so neither the
+        unreadable-blob nor the digest refusal fires — and the stage must
+        still land as a structured :class:`ReviewRefused`, never the
+        raw ``UnicodeEncodeError`` traceback the unguarded
+        ``diff_text.encode('utf-8')`` used to raise."""
+        _rewrite_diff_section(
+            golden_bundle,
+            'diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n'
+            '@@ -0,0 +1 @@\n+token = "\ud800"\n',
+        )
+        with pytest.raises(ReviewRefused) as excinfo:
+            from_attested_bundle(golden_bundle)
+        message = str(excinfo.value)
+        assert "not UTF-8 encodable" in message
+        assert "surrogate" in message
 
 
 # ---------------------------------------------------------------------------

@@ -89,7 +89,7 @@ class TestThePatternVocabulary:
     def test_an_ordinary_diff_produces_no_findings(self) -> None:
         findings, stats = analyze_diff(_diff("print('hello')", "x = 1"))
         assert findings == []
-        assert stats == {"added": 2, "deleted": 0, "files": 1}
+        assert stats == {"added": 2, "deleted": 0, "files": 1, "findings_total": 0}
 
     def test_the_vocabulary_is_the_pinned_closed_set(self) -> None:
         """The pattern/severity pairs are literals — a new pattern is a
@@ -189,7 +189,12 @@ class TestTheVolumePatterns:
         )
         findings, stats = analyze_diff(diff)
         assert [f.pattern for f in findings] == ["mass-deletion"]
-        assert stats == {"added": 0, "deleted": MASS_DELETION_LINES + 1, "files": 1}
+        assert stats == {
+            "added": 0,
+            "deleted": MASS_DELETION_LINES + 1,
+            "files": 1,
+            "findings_total": 1,
+        }
 
     def test_deletions_at_the_cap_are_not_named(self) -> None:
         diff = (
@@ -207,7 +212,7 @@ class TestTheVolumePatterns:
         )
         findings, stats = analyze_diff(diff)
         assert findings == []
-        assert stats == {"added": 0, "deleted": 1, "files": 1}
+        assert stats == {"added": 0, "deleted": 1, "files": 1, "findings_total": 0}
 
 
 class TestTheDiffBudget:
@@ -269,14 +274,17 @@ class TestTheDiffBudget:
 
 
 class TestTheLoadAnswer:
-    def test_a_100x_diff_is_scanned_to_completion_with_truncation_named_later(
+    def test_a_100x_diff_stops_materializing_at_the_cap_and_counts_the_overflow(
         self,
     ) -> None:
-        """~100x a routine review diff (≈600k changed lines): the scan
-        completes deterministically; the 512-finding cap is the builder's
-        named truncation (``findings_truncated``), so the engine itself
-        must return every finding — this pins that the engine never
-        silently drops evidence at load."""
+        """~100x a routine review diff, hostile shape (every file trips a
+        pattern): the scan completes deterministically, the engine stops
+        *materializing* Finding objects at MAX_FINDINGS (the R-W4-001 fix —
+        a hostile 16 MiB diff once built ~640k objects, ~1 GB, before the
+        builder truncated), and the overflow is still COUNTED —
+        ``stats['findings_total']`` names every match, so nothing is
+        silently dropped: the builder turns that count into the named
+        ``findings_truncated`` fact."""
         file_blocks = []
         for file_index in range(600):
             file_blocks.append(
@@ -284,9 +292,29 @@ class TestTheLoadAnswer:
                 f"Binary files /dev/null and b/f{file_index}.bin differ\n"
             )
         findings, stats = analyze_diff("".join(file_blocks))
-        assert len(findings) == 600
+        assert len(findings) == MAX_FINDINGS
         assert stats["files"] == 600
+        assert stats["findings_total"] == 600
         assert all(f.pattern == "binary-blob" for f in findings)
+
+    def test_the_cap_counts_matches_not_materialized_objects(self) -> None:
+        """The counting is exact at the boundary: 512 matches → every one
+        materialized, none truncated; 513 → 512 objects and a counted
+        overflow of one."""
+
+        def blocks(count: int) -> str:
+            return "".join(
+                f"diff --git a/f{i}.bin b/f{i}.bin\n"
+                f"Binary files /dev/null and b/f{i}.bin differ\n"
+                for i in range(count)
+            )
+
+        at_cap_findings, at_cap_stats = analyze_diff(blocks(MAX_FINDINGS))
+        assert len(at_cap_findings) == MAX_FINDINGS
+        assert at_cap_stats["findings_total"] == MAX_FINDINGS
+        over_findings, over_stats = analyze_diff(blocks(MAX_FINDINGS + 1))
+        assert len(over_findings) == MAX_FINDINGS
+        assert over_stats["findings_total"] == MAX_FINDINGS + 1
 
     def test_the_builder_truncates_over_the_cap_and_says_so(self) -> None:
         """The truncation contract lives one seam up: 600 findings through

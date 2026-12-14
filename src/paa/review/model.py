@@ -24,11 +24,14 @@ Three invariants, one per class:
 * :class:`ReviewResult` — the artifact states what it reviewed (the bundle's
   diff identity), what it cost (``review_time_ms``), and what it did NOT
   review (:data:`not_applicable` — a named absence, never a silent skip).
-* :func:`from_attested_bundle` — the builder reads the bundle's **signed diff
-  section** through :func:`paa.attest.verify.read_section` and measures its
-  own wall time at that seam. Every foreseen hostile shape is a
-  :class:`ReviewRefused` — a structured refusal the CLI turns into exit 1 —
-  never a traceback.
+* :func:`from_attested_bundle` — the builder reads the bundle's **signed
+  diff section** through the verifier's own read seam and checks the blob's
+  bytes against the manifest-declared ``sha256`` before trusting the parsed
+  JSON (a JSON-preserving tamper — ``git.diff`` rewritten inside the blob —
+  is a refusal, so the artifact's identity claim is verified, not trusted).
+  It measures its own wall time at that seam. Every foreseen hostile shape
+  is a :class:`ReviewRefused` — a structured refusal the CLI turns into
+  exit 1 — never a traceback.
 
 The evidence-not-authorization rule is structural: nothing in this package
 writes into ``paa.cli.attest.EXIT_BY_STATE``, ``VerificationResult`` or any
@@ -95,10 +98,14 @@ PATTERNS: tuple[str, ...] = (
     "mass-deletion",
 )
 
-#: The artifact's findings cap. The analyzer stops naming findings here and
-#: sets ``findings_truncated`` (a named truncation, never a silent one); the
-#: wire schema's ``maxItems`` refuses a payload beyond it, so a hand-built
-#: million-finding artifact is a refusal, not a denial-of-service.
+#: The artifact's findings cap. The analyzer stops *materializing* findings
+#: here — matches past the cap are still counted (``stats["findings_total"]``)
+#: but their objects are never built, so a hostile flood of matches costs a
+#: linear scan, not a gigabyte of Finding objects — and the builder turns the
+#: counted overflow into ``findings_truncated`` (a named truncation, never a
+#: silent one). The wire schema's ``maxItems`` refuses a hand-built payload
+#: beyond the cap, so a million-finding artifact is a refusal, not a
+#: denial-of-service.
 MAX_FINDINGS = 512
 
 Severity = Literal["info", "warning", "critical"]
@@ -141,10 +148,12 @@ class Finding(BaseModel):
 class ReviewTarget(BaseModel):
     """The diff identity the stage reviewed.
 
-    ``diff_section_sha256`` is the digest the bundle's manifest declares for
-    its diff section (the signed identity a reviewer matches against a
-    verified manifest — tamper-evidence is the verify door's job, and this
-    field is what lets its verdict be cross-referenced to this artifact).
+    ``diff_section_sha256`` is the manifest-declared digest of the bundle's
+    diff section — and the builder has verified the section's bytes hash to
+    it (a blob whose bytes disagree with the declaration is refused, so
+    this identity claim is checked, not trusted; the signature over the
+    digest chain remains the verify door's job, and this field is what
+    lets its verdict be cross-referenced to this artifact).
     ``diff_sha256`` is the digest of the exact diff *text* the analyzer ran
     over, so two artifacts can be compared without the bundle.
     """
@@ -215,16 +224,20 @@ def from_attested_bundle(bundle_dir: Path) -> ReviewResult:
     The seam discipline: the manifest is read through
     :func:`paa.attest.bundle.read_manifest` (a foreign or unreadable
     manifest is a refusal, never a reinterpretation), the diff section is
-    read through :func:`paa.attest.verify.read_section` — the read-only
-    consumer seam, bounded by the verifier's own ``MAX_BLOB_BYTES`` — and
-    the analyzer is a pure function over the resulting diff *text*. Nothing
-    from the bundle is executed.
+    read through the verifier's own bounded, read-only blob seam with its
+    digest checked against the manifest-declared ``sha256`` — parsed JSON
+    is trusted only when the bytes verify — and the analyzer is a pure
+    function over the resulting diff *text*. Nothing from the bundle is
+    executed.
 
     Every foreseen hostile shape raises :class:`ReviewRefused` by name:
     a missing manifest, a foreign schema tag, a bundle that declares no
-    diff section, a section blob that is absent or not UTF-8 JSON, a diff
-    section without its git block, and a diff over the analyzer's review
-    budget. ``review_time_ms`` brackets the whole read+analyze seam.
+    diff section, a section blob that is absent or not UTF-8 JSON, a
+    section whose bytes do not hash to the manifest-declared digest (the
+    JSON-preserving tamper), a diff text that is not UTF-8 encodable (a
+    lone-surrogate escape), a diff section without its git block, and a
+    diff over the analyzer's review budget. ``review_time_ms`` brackets
+    the whole read+analyze seam.
     """
     started = time.perf_counter()
     refusals: list[str] = []
@@ -278,15 +291,18 @@ def from_attested_bundle(bundle_dir: Path) -> ReviewResult:
     # The analyzer is the one place a diff-size budget is enforced; keep the
     # import local so the model→analyzer edge stays acyclic (the analyzer
     # imports this module's Finding type).
-    from paa.review.analyzer import analyze_diff
+    from paa.review.analyzer import FINDINGS_TOTAL, analyze_diff
 
     findings, stats = analyze_diff(diff_text)
-    if len(findings) > MAX_FINDINGS:
-        findings = findings[:MAX_FINDINGS]
-        truncated = True
-    else:
-        truncated = False
+    # The engine materialized at most MAX_FINDINGS objects and counted every
+    # match; the counted overflow is the named truncation fact. The count
+    # itself stays on the wire (diff_stats) — honest evidence, not a silent
+    # drop.
+    findings_total = int(stats[FINDINGS_TOTAL])
+    truncated = findings_total > len(findings)
 
+    # analyze_diff guarantees diff_text is UTF-8 encodable (it refuses a
+    # lone-surrogate text by name), so this encode cannot raise.
     review_time_ms = (time.perf_counter() - started) * 1000.0
     return ReviewResult(
         generated_at=_utc_now_iso(),
@@ -353,19 +369,41 @@ def _diff_section_digest(manifest: dict[str, Any], refusals: list[str]) -> str |
 def _read_diff_section(
     bundle_dir: Path, section_sha: str, refusals: list[str]
 ) -> dict[str, Any] | None:
-    """The signed diff section's payload, via the verifier's read seam.
+    """The signed diff section's payload, integrity-checked.
 
-    :func:`paa.attest.verify.read_section` returns ``None`` for an absent
-    blob *or* a blob that is not UTF-8 JSON — it cannot distinguish them,
-    so the refusal names exactly that ambiguity instead of guessing one.
+    :func:`paa.attest.verify._load_section` is the verifier's own bounded,
+    read-only blob seam — the one that returns the raw bytes *for hashing*
+    alongside the parsed payload. ``read_section`` would hand back parsed
+    JSON only (its docstring: consumers needing certainty must call
+    ``verify_bundle`` first), so the builder checks the digest itself: the
+    blob's bytes must hash to the manifest-declared ``sha256`` — the
+    manifest's section digests are the signed chain — before the parsed
+    JSON is trusted. A JSON-preserving tamper (``git.diff`` rewritten
+    inside the blob at its content-addressed path) leaves bytes that
+    disagree with the declaration and is refused by name, so the artifact's
+    ``diff_section_sha256`` claim can never silently describe text the
+    stage did not review.
+
+    ``None`` with a named refusal when the blob is absent or not UTF-8 JSON
+    (the seam cannot distinguish the two — the refusal says exactly that)
+    or when its bytes do not verify.
     """
-    from paa.attest.verify import read_section
+    from paa.attest.verify import _load_section
 
-    section = read_section(Path(bundle_dir), section_sha)
-    if section is None:
+    data, section, _problem = _load_section(Path(bundle_dir), section_sha)
+    if data is None or section is None:
         refusals.append(
             f"the bundle's diff section ({section_sha[:12]}…) is unreadable: "
             "the blob is absent, or it is not UTF-8 JSON"
+        )
+        return None
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != section_sha:
+        refusals.append(
+            f"the bundle's diff section does not verify: its bytes hash to "
+            f"sha256:{actual[:12]}…, not the manifest-declared "
+            f"sha256:{section_sha[:12]}… — the section was tampered with "
+            "after signing, and it is not reviewed"
         )
         return None
     return section

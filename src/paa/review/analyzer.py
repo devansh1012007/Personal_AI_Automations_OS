@@ -33,11 +33,17 @@ can never carry a traversal vector (the contract gate in
 Resource discipline: a diff over :data:`MAX_DIFF_BYTES` is a structured
 refusal (:class:`~paa.review.model.ReviewRefused`), not a long hang —
 "review not performed: the diff is over the budget" is an honest answer,
-and the refusal names both numbers. Findings beyond :data:`MAX_FINDINGS`
-(the model's cap) are truncated by the builder and named via
-``findings_truncated``. The scan is one linear pass with linear regexes
-(no nested quantifiers, no ambiguous repetition), so no input can make it
-catastrophic.
+and the refusal names both numbers. Text that is not UTF-8 encodable (a
+JSON section can carry a lone-surrogate escape like ``\ud800``, which
+parses cleanly but has no UTF-8 bytes) is the same kind of structured
+refusal, never a traceback. Findings are materialized only up to
+:data:`MAX_FINDINGS` — matches past the cap are still *counted* (in
+``stats["findings_total"]``) but their objects are never built, so a
+hostile flood of matches costs one linear scan, not one object per match;
+the builder turns the counted overflow into the named
+``findings_truncated`` fact. The scan is one linear pass with linear
+regexes (no nested quantifiers, no ambiguous repetition), so no input can
+make it catastrophic.
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ from __future__ import annotations
 import re
 
 from paa.report.escape import _console_text
-from paa.review.model import Finding, ReviewRefused, Severity
+from paa.review.model import MAX_FINDINGS, Finding, ReviewRefused, Severity
 
 __all__ = [
     "MASS_DELETION_LINES",
@@ -55,6 +61,14 @@ __all__ = [
     "SECRET_PATTERNS",
     "analyze_diff",
 ]
+
+#: The stats key that carries the engine's counted findings total — every
+#: pattern match named by the scan, including the matches past
+#: :data:`MAX_FINDINGS` whose objects were deliberately not built. The
+#: builder consumes it (the named ``findings_truncated`` fact) and keeps
+#: the count in the artifact's ``diff_stats`` so the overflow is a number
+#: on the wire, not a silent drop.
+FINDINGS_TOTAL = "findings_total"
 
 #: The review budget. The verifier's own blob cap is 64 MiB; the analyzer's
 #: is deliberately stricter (16 MiB) so the budget is *reachable* through the
@@ -165,7 +179,7 @@ def analyze_diff(diff_text: str) -> tuple[list[Finding], dict[str, int]]:
     in scan order, and equal input yields equal output — the determinism the
     golden test pins.
     """
-    encoded = diff_text.encode("utf-8")
+    encoded = _utf8_bytes(diff_text)
     if len(encoded) > MAX_DIFF_BYTES:
         raise ReviewRefused(
             f"the diff is over the review budget: {len(encoded)} bytes > "
@@ -184,6 +198,13 @@ def analyze_diff(diff_text: str) -> tuple[list[Finding], dict[str, int]]:
         detail: str,
     ) -> None:
         counters[pattern] = counters.get(pattern, 0) + 1
+        if len(findings) >= MAX_FINDINGS:
+            # Bounded accumulation (the R-W4-001 fix): the match is counted
+            # above but its Finding object is never built, so a hostile
+            # flood of matches costs the linear scan and nothing more. The
+            # overflow rides stats["findings_total"] to the builder, which
+            # names it via findings_truncated — never a silent drop.
+            return
         findings.append(
             Finding(
                 id=f"{pattern}-{counters[pattern]}",
@@ -317,7 +338,31 @@ def analyze_diff(diff_text: str) -> tuple[list[Finding], dict[str, int]]:
             ),
         )
 
-    return findings, {"added": added, "deleted": deleted, "files": files_changed}
+    return findings, {
+        "added": added,
+        "deleted": deleted,
+        "files": files_changed,
+        FINDINGS_TOTAL: sum(counters.values()),
+    }
+
+
+def _utf8_bytes(text: str) -> bytes:
+    """The diff text as UTF-8 bytes, or a named refusal.
+
+    JSON allows lone-surrogate escapes (``\ud800``), so a section blob can
+    be perfectly valid UTF-8 *JSON* while its parsed ``git.diff`` string
+    has no UTF-8 encoding at all. Encoding is the first thing the engine
+    does (the byte budget needs it), and an unencodable diff is exactly the
+    hostile shape the stage refuses by name — a ``ReviewRefused``, never
+    the raw ``UnicodeEncodeError`` traceback.
+    """
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ReviewRefused(
+            "the diff text is not UTF-8 encodable (a lone-surrogate escape "
+            f"in the section JSON: {exc}); review not performed"
+        ) from exc
 
 
 def _scan_secrets(content: str) -> list[tuple[str, Severity, str]]:
