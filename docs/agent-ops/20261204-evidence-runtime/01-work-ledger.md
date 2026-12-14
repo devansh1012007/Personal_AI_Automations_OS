@@ -115,7 +115,7 @@ Reconciled against git at `574ed36` by Wave 0R (evidence: reports/w0r-investigat
 - Pre-mortem: (1) citation-remap collision on shared docs — eliminated by A-009 (T-011 zero src edits; T-010 sole remapper); (2) review stage import-coupling to attest/report internals — brief pins read-only reuse, import-cycle gate watches; (3) Action YAML tests without a yaml dep — brief prescribes the house structural-grep pattern (verify pyproject first); (4) env contention — baseline finishes before dispatch; ≤2 implementers on the 2-core host; (5) `paa review` door exit contract must NOT become a verdict channel — reversal test mandated in brief.
 - Ownership file: ownership/W4.tsv (overlap check clean). Briefs: briefs/W4-IMPL-01.md, briefs/W4-IMPL-02.md.
 
-### Wave 5 — repo policy (T-013) — GO-AHEAD RECEIVED (operator, 2026-12-13: "don't stop until all 5 gates are done"); executes after W4 once P0.4 semantics are stable. Format default per Wave 0R: TOML via stdlib `tomllib` (ADR-0030 no-PyYAML), schema strict `extra=forbid`.
+### Wave 5 — repo policy (T-013) — CLOSED (2026-12-14): branch evrt/w5-repo-policy (base b5dd53d) → PR #17 MERGED (CI 17/17); commits ee3fd13 (loader+70 tests, ADR-0057) → W5-IMPR-01 ef40649/bfc2173 (3 MAJORs fixed, +10 tests); local gate green (ruff 0 / mypy 0 (267) / pytest exit 0 / status green); reviews 0 BLOCKER; authority ceiling held under 8 live grant attempts; CAMPAIGN CLOSED — all 5 gates done.
 
 ## Deep dives
 | Task | Agent | Design approved by | Report | Reviewers |
