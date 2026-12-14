@@ -1,0 +1,5 @@
+W5-IMPL-01	src/paa/ledger/repo_policy.py
+W5-IMPL-01	tests/policy
+W5-IMPL-01	docs/adr
+W5-IMPL-01	docs/modules
+W5-IMPL-01	README.md

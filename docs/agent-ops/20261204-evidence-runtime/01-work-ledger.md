@@ -149,3 +149,14 @@ Reconciled against git at `574ed36` by Wave 0R (evidence: reports/w0r-investigat
   - Delta review W4-REV-02: **APPROVE** — 0B/0M/1MIN/2NIT; all five MAJOR fixes root-cause verified (cap measured live: 16 MiB hostile → 512 objects; trusted checkout fail-before re-verified live; round-trip no-mock). R-W4D-001 (MINOR) → FIXED by W4-IMPR-B2 (fcbdd54 code + ced3a30 report; _plain_text named-refusal choke point, fail-before quoted). R-W4D-002 NOTED (claims-audit precision; table correct). R-W4D-003 REJECT (bounded working set, reviewer-noted).
   - T-012 (W4-IMPL-03): f9e34fe code + 2938257 report — all 6 P1.5 metrics real: false_blocks (P0.4 gate-clear ledger join, human-released only, strict literal definition documented) + review_time_ms (consumed from the P1.4 stage's seam measurement); 15 new tests; additive; scoring_sha256 shape unchanged.
 - Gate w4a-3: first attempt at ced3a30 RED — 1 conventions failure (docs/Audit/agent-25-validation-integrity.md:347 cited evals/runner.py:409, blanked by the T-012 runner growth — T-012's brief omitted the conventions check, orchestrator gap) + stale status block; ORCH re-anchored to :750 + regen (4c4a084). Final attempt at 4c4a084: ruff 0 / mypy 0 (266) / **full pytest exit 0 (0 failed)** / status --check green → **GREEN**. Wave 4 CLOSED (pending CI+merge).
+
+### Wave 4 — CLOSED (2026-12-14)
+- **PR #16 MERGED** (b5dd53d): CI 17/17 green after two live-CI repair rounds (W4-FIX-02: A-010 named-skip vocabulary, bootstrap + no-bundle cases — bundle-verify now SUCCESS live; W4-FIX-03: minimal-shape cryptography importorskip guards, simulated locally then confirmed by CI). Final check set: gate minimal/dev/all, coverage, audit, packaging, embed, status, bundle-verify — all PASS.
+- Delivered: T-010 (P1.4 review stage + observe-tail), T-011 (P1.1 fail-closed Action), T-012 (P1.5 all-6 metrics). Waves 1R/2/2.5/3/4 = 4 of 5 gates done.
+- Local full-suite gate at 4c4a084: ruff 0 / mypy 0 (266 files) / pytest exit 0 / status green.
+
+### Wave 5 — repo policy (T-013) — DISPATCHED 2026-12-14
+- Branch: `evrt/w5-repo-policy` (base = b5dd53d, the PR #16 merge). Agent: W5-IMPL-01. Brief: briefs/W5-IMPL-01.md.
+- Binding format decision: TOML via stdlib tomllib (Wave 0R default; ADR-0030 no-PyYAML), strict refusal semantics, authority ceiling per NPS:294-307. No repo-enforcing .paa/policy.toml committed (documented in the ADR).
+- Pre-mortem: (1) policy vocabulary drift vs T-005's landed profiles — brief pins align-don't-edit; (2) loader scope creep into CLI wiring — brief forbids cli edits, DEFERRED-DEPENDENCY path defined; (3) citation lock — new module doc only if docssite requires; (4) single implementer, no in-wave conflicts possible; (5) green-unit commits (deadline-kill pattern).
+- Ownership file: ownership/W5.tsv. This is the 5th and final gate (operator: "don't stop until all 5 gates are done").
