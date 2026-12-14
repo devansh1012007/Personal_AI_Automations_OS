@@ -36,6 +36,8 @@ from paa.attest.verify import read_section
 from paa.review.model import ReviewRefused, from_attested_bundle, review_payload
 from paa.review.schema import validate_review
 
+pytest.importorskip("cryptography", reason="needs the attest extra (paa[attest])")
+
 pytestmark = pytest.mark.requires_attest
 
 

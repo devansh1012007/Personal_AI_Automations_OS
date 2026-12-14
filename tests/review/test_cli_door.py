@@ -26,6 +26,8 @@ from typer.testing import CliRunner
 
 from paa.cli.main import app
 
+pytest.importorskip("cryptography", reason="needs the attest extra (paa[attest])")
+
 pytestmark = pytest.mark.requires_attest
 
 runner = CliRunner()

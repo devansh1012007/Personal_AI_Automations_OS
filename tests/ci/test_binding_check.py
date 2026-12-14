@@ -36,6 +36,8 @@ import pytest
 from paa.report.model import REPORT_ITEMS
 from paa.report.schema import REPORT_ITEM_KEYS, REPORT_SCHEMA, REPORT_VERSION
 
+pytest.importorskip("cryptography", reason="needs the attest extra (paa[attest])")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BINDING = REPO_ROOT / ".github" / "actions" / "paa-verify" / "binding_check.py"
 

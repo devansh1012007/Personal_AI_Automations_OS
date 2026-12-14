@@ -44,6 +44,8 @@ from paa.review.schema import (
 )
 from paa.validation.schema_validator import SchemaValidator, validate_instance
 
+pytest.importorskip("cryptography", reason="needs the attest extra (paa[attest])")
+
 
 def _finding(**overrides: object) -> dict[str, object]:
     base: dict[str, object] = {
