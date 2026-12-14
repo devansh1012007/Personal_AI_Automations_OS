@@ -131,7 +131,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: roadmap gap
 - Component: thread/engine + thread/record + cli/thread
-- Location: src/paa/thread/record.py:71-80 (`ThreadStatus`); src/paa/thread/engine.py:450-456 (`_refuse_closed` guards CLOSED); src/paa/cli/thread.py:209-458 (verbs: new/run/swap/show/list — no close); grep: `ThreadStatus.CLOSED` is set nowhere in `src/`
+- Location: src/paa/thread/record.py:71-80 (`ThreadStatus`); src/paa/thread/engine.py:450-456 (`_refuse_closed` guards CLOSED); src/paa/cli/thread.py:209-467 (verbs: new/run/swap/show/list — no close); grep: `ThreadStatus.CLOSED` is set nowhere in `src/`
 - Root cause: `closed` (and `paused`) exist in the vocabulary and the engine refuses segments on them, but nothing in the engine or CLI performs the transition; the only way to reach CLOSED is hand-editing the JSON file (as `tests/thread/test_engine.py:368-380` itself must do to test the guard). `PAUSED` is documented as unset by design (src/paa/thread/record.py:71-75); `CLOSED` is not — its docstring presents it as an enforced state.
 - Trigger: an operator who wants to retire a thread ("terminal tasks cannot acquire new work" — the invariant this package should own for threads).
 - Expected: a `paa thread close <id>` verb (ledger row + status flip) so the refusal is reachable.

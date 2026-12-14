@@ -39,7 +39,7 @@ the command is inherently long-running):
 
 | Command | Home | Behavior |
 |---|---|---|
-| `paa memory <sub>` | `memory_app` (`cli/main.py:823`) | `facts`/`search`/`signals`/`drain`/`world-model` reads over the memory subsystem |
+| `paa memory <sub>` | `memory_app` (`cli/main.py:854`) | `facts`/`search`/`signals`/`drain`/`world-model` reads over the memory subsystem |
 | `paa observe -- <cmd>` | `cli/observe.py:147` | The T1 observer: run one CLI in a workspace, leave a `paa-observe-bundle/1` with the manifest diff, git changes and transcript (SPEC 2 W7) |
 | `paa record run -- <cmd>` | `cli/record.py:83` | The flight recorder (SPEC 2 W7 C7.3): the harness under a real SandboxSession, tool calls through the MCP policy proxy, the attested bundle at close |
 | `paa record verify <run-dir>` | `cli/record.py:264` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
@@ -61,7 +61,7 @@ under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
 Walks the doctor's own checklist in order — home directory, storage backend,
 sandbox backend probe, model provider, permission mode — writing each unset
 key into the `.env` of the current directory with the why as a comment beside
-it (`cli/init_wizard.py:134`); the file teaches while it configures. A key
+it (`cli/init_wizard.py:139`); the file teaches while it configures. A key
 that is already set, in the environment or in `.env`, is reported with its
 value, source and why and left untouched — an operator's configured runtime
 is production, not a setup artifact. The sandbox step reuses the doctor's own
@@ -73,9 +73,9 @@ a first loop that works with no key, and says so. The walk ends at the
 scaffold door — `paa pipeline new` is printed, never run. `--interactive` is
 the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
-and writes nothing (`cli/init_wizard.py:424`). Exit codes: 0 configured,
+and writes nothing (`cli/init_wizard.py:442`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:1360` with a lazy import, so no cited line above it moves.
+`cli/main.py:1391` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 
@@ -86,7 +86,7 @@ and writes nothing (`cli/init_wizard.py:424`). Exit codes: 0 configured,
 
 ## Failure behavior
 
-- Invalid correlation id → `typer.Exit(1)` (`cli/main.py:665`).
+- Invalid correlation id → `typer.Exit(1)` (`cli/main.py:675`).
 - Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:283-285`).
 - `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:253`).
 - Unknown mode → printed red, exit 1 (`cli/main.py:528`, `cli/coder.py:108`).

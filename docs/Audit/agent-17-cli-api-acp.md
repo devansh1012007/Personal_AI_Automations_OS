@@ -51,7 +51,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 ## Execution paths traced
 
 1. **README quick-start walk**: `uv pip install -e ".[dev]"` (dev extra includes api/tui/attest — chat/serve/verify all work; `paa` script entry pyproject.toml:104) → `paa init` (writes 6 keys; scaffold offer printed not run) → `paa doctor` (all rows traced) → `paa submit` → `paa ledger <id>` → `paa recover` → `paa serve`. Friction points recorded as F-17-01, F-17-03, F-17-11.
-2. **`paa serve`**: `_settings_or_refuse` (src/paa/cli/main.py:772-791) → `_resolve_bind_host` loopback double-door (src/paa/cli/main.py:772-811) → runtime build → `Daemon.start` (boot recovery then 5 supervised loops) → uvicorn config/serve → `finally: daemon.stop(); rt.close()`; KeyboardInterrupt → "shutting down". No pid/lock anywhere (F-17-05).
+2. **`paa serve`**: `_settings_or_refuse` (src/paa/cli/main.py:803-822) → `_resolve_bind_host` loopback double-door (src/paa/cli/main.py:803-842) → runtime build → `Daemon.start` (boot recovery then 5 supervised loops) → uvicorn config/serve → `finally: daemon.stop(); rt.close()`; KeyboardInterrupt → "shutting down". No pid/lock anywhere (F-17-05).
 3. **Daemon loops**: dispatch claim/ack/nack (daemon.py:150-171), ingestion + embedding drain (173–191), maintenance preview-then-delete discipline (351–483), reflection lock-serialized after prune (212–264), allocation gated default-off (266–311).
 4. **`paa init`**: settings refusal → runtime built *before* any write → checklist in roadmap order → per-entry env-vs-.env precedence → append/replace writers (`_format_value` quoting, header, blank-line rule) → OSError caught → scaffold offer. Exit contract 0/1/2.
 5. **`paa doctor`**: live substrate rows (type names of rt.db/vector/graph/queue/router), sandbox `diagnose()`-before-isolation ordering, mandate basis counts via `events_since(limit=100_000)`, chat-model registry lookup (env-or-dotenv key check — F-17-01), mcp token env, Textual presence probe with markup escape.
@@ -98,7 +98,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: ux / consistency
 - Component: cli/main.py (doctor et al.) vs serve/init
-- Location: src/paa/cli/main.py:422-423 (`doctor` calls `get_settings()` unguarded), src/paa/cli/main.py:772-791 (`_settings_or_refuse`, the only guard) and init_wizard.py:437-442; also unguarded at chat.py:100 (`_resolved_settings`), chat.py:152 (theme door), acp.py:91 (`Runtime.build`), src/paa/cli/mcp.py:148, eval.py:176, thread.py:126, skills.py:75 (`Runtime.build`).
+- Location: src/paa/cli/main.py:422-423 (`doctor` calls `get_settings()` unguarded), src/paa/cli/main.py:803-822 (`_settings_or_refuse`, the only guard) and init_wizard.py:455-460; also unguarded at chat.py:100 (`_resolved_settings`), chat.py:152 (theme door), acp.py:91 (`Runtime.build`), src/paa/cli/mcp.py:148, eval.py:176, thread.py:126, skills.py:75 (`Runtime.build`).
 - Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:934-949); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
 - Expected: the doctor's own charter — test_doctor.py:125 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
@@ -168,7 +168,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency
 - Component: cli (cross-command)
-- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:168-172,233–235; src/paa/cli/record.py:144-153,178–180; observe.py:176-185,201–203; attest.py:172-181,236–243; pipeline publish (main.py:1173-1180). refusal→1: main.py:160-162 (submit mandate), main.py:229-235 (ledger anomaly), skills.py:160-163; usage→1: coder.py:104-143 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
+- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:168-172,233–235; src/paa/cli/record.py:144-153,178–180; observe.py:176-185,201–203; attest.py:172-181,236–243; pipeline publish (main.py:1204-1211). refusal→1: main.py:160-162 (submit mandate), main.py:229-235 (ledger anomaly), skills.py:160-163; usage→1: coder.py:104-143 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
 - Root cause: each wave set its own local contract (some documented in docstrings and pinned by tests — rollback 0/1/2 in src/paa/cli/main.py:309-315; thread "observe/record rule" in thread.py:31-33), but no shared rule was ever stated for the whole CLI, and `paa agent` never states one.
 - Trigger: any script branching on exit codes across commands.
 - Expected: one stated convention (e.g. typer's 2=usage; 1=refused/failed subject) in the CLI's module docstring, honored everywhere.
@@ -196,18 +196,18 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: docs
 - Component: cli/pipeline.py
-- Location: src/paa/cli/pipeline.py:48 (`help="List, inspect, run and trace pipelines."`) vs the registered commands `new` (src/paa/cli/pipeline.py:873), `install`/`publish`/`test` (src/paa/cli/main.py:1063,1121,1230).
+- Location: src/paa/cli/pipeline.py:48 (`help="List, inspect, run and trace pipelines."`) vs the registered commands `new` (src/paa/cli/pipeline.py:873), `install`/`publish`/`test` (src/paa/cli/main.py:1094,1121,1230).
 - Trigger: `paa pipeline --help`.
 - Expected/Actual: the help names 4 of 7 verbs; a newcomer can miss the entire package platform (new/install/publish/test).
 - Recommended fix: "List, inspect, run, trace, author, install, publish and conformance-test pipelines."
-- Missing test: help-text assertion like tests/cli/test_init.py:424-440 does for init.
+- Missing test: help-text assertion like tests/cli/test_init.py:545-560 [re-anchored 2026-12-13 — the wizard help-text assertions moved with the step-6 insert] does for init.
 
 ### [F-17-11] README quick-start command `paa memory facts` fails without its required argument
 - Severity: Low
 - Confidence: confirmed
 - Category: docs / ux
 - Component: README + cli/main.py
-- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:832-835 (`entity: str = typer.Argument(...)`).
+- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:863-866 (`entity: str = typer.Argument(...)`).
 - Trigger: a new user pastes the README line.
 - Expected: either the README shows `paa memory facts <entity>` or the command lists something useful with no argument.
 - Actual: typer usage error, exit 2.
@@ -283,7 +283,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: suspected
 - Category: correctness
 - Component: cli/init_wizard.py
-- Location: src/paa/cli/init_wizard.py:340-341 (`from_environment = os.environ.get(entry.key)` — falsy for `PAA_HOME=`), :351–377 (falls through to the `.env` check and writes).
+- Location: src/paa/cli/init_wizard.py:348-349 (`from_environment = os.environ.get(entry.key)` — falsy for `PAA_HOME=`), :351–377 (falls through to the `.env` check and writes).
 - Trigger: `PAA_HOME= paa init` (empty export, e.g. a broken shell profile).
 - Expected: an env-var that exists but is empty is a set-but-broken value worth naming.
 - Actual: the wizard writes `PAA_HOME=<default>` to `.env` and reports "configured", while pydantic-settings lets the (empty) environment value win over `.env` — the next `paa doctor` may then fail on a value the wizard just declared configured.
@@ -309,7 +309,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Category: ux
 - Component: cli/main.py
 - Location: src/paa/cli/main.py:619-632 (validates, then prints "Set PAA_POLICY__MODE=… in your environment or .env").
-- Trigger: a new user types `paa mode auto` expecting the mode to change (the wizard's why-text at init_wizard.py:312 points them here with "shows how to graduate" — honest, but the verb reads as a setter).
+- Trigger: a new user types `paa mode auto` expecting the mode to change (the wizard's why-text at init_wizard.py:320 points them here with "shows how to graduate" — honest, but the verb reads as a setter).
 - Expected: either write the key (with the wizard's overwrite rules) or reword.
 - Actual: documented-in-help behavior; exit 0 with a printout.
 - Recommended fix: make `paa mode <m>` offer to update `.env` through `replace_setting` (interactive only), keeping the printout as `--show`.

@@ -28,7 +28,7 @@ storage backend, sandbox backend probe (the degradation stated, never
 silent), model provider (the offline echo pair: a first loop that works
 with no key), permission mode — and writes each **unset** key into the
 `.env` of the current working directory with the why as a comment beside
-it (`cli/init_wizard.py:134`); the file teaches while it configures.
+it (`cli/init_wizard.py:139`); the file teaches while it configures.
 
 A key that is already set, in the environment or in `.env`, is reported
 with its value, source and why and left untouched — the wizard never edits
@@ -37,7 +37,7 @@ an existing setting without naming the old value and asking
 and changes nothing that is set). The sandbox step reuses the doctor's own
 probe helpers, so the two commands cannot report different truths on the
 same host. Idempotent: a re-run reports what is already set and why, and
-writes nothing (`cli/init_wizard.py:424`). The walk ends by printing the
+writes nothing (`cli/init_wizard.py:442`). The walk ends by printing the
 scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 0 configured, 1 a step refused (named), 2 usage.
 
