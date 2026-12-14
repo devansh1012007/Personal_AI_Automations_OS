@@ -6,7 +6,10 @@ core, which builds a real Runtime against an isolated ``PAA_HOME`` — the
 same wiring every CLI test exercises:
 
 * the checklist walks the doctor's own order (home directory, storage
-  backend, sandbox backend probe, model provider, permission mode);
+  backend, sandbox backend probe, model provider, permission mode) and
+  ends at the harness-and-repository probe — §6.1 step 3, PROBES-ONLY:
+  it reports the supported harnesses and the repository and writes no
+  key;
 * the ``.env`` it writes teaches while it configures — every key carries its
   why as comments directly beside it, and the file parses for the layer that
   reads it (a real ``Settings`` resolves from it);
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import io
 import re
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TextIO
@@ -45,6 +49,10 @@ from paa.cli.main import app
 from paa.core.types import PermissionMode
 
 runner = CliRunner()
+
+#: The real ``shutil.which``, kept by the missing-git probe test so every
+#: other lookup keeps answering for real.
+_real_which = shutil.which
 
 #: Every key the wizard owns, in checklist order. A "fresh machine" is one
 #: where none of these is set anywhere — the first-run scenario the wizard
@@ -250,9 +258,69 @@ class TestTheChecklist:
             "3. sandbox backend probe",
             "4. model provider",
             "5. permission mode",
+            "6. harness and repository",
         ]
         positions = [out.index(label) for label in labels]
         assert positions == sorted(positions)  # every label present, in order
+
+    async def test_the_harness_step_reports_registered_adapters_and_the_repository(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """§6.1 step 3 as a PROBES-ONLY step: the registry's declared facts
+        (mediation, tier, version range, disclosed bypasses) per harness,
+        and the repository named — here, honestly, as not a repository."""
+        _fresh_environment(monkeypatch, tmp_path)
+        console, buf = _console()
+        assert await run_wizard(console) == 0
+        out = _plain(buf.getvalue())
+        assert "6. harness and repository" in out
+        # The registered adapter's declared facts, bypass count disclosed.
+        assert "claude-code" in out
+        assert "mediation" in out
+        assert "known bypasses" in out
+        # The repository fact: the wizard's cwd is a throwaway tmp dir.
+        assert "repository: not a git repository" in out
+        assert "bundle diff evidence needs one" in out
+        # The doors where selection actually happens, printed not run.
+        assert "paa record run --" in out
+        assert "paa thread new <title> --harness <id>" in out
+
+    async def test_the_harness_step_names_a_missing_git_and_still_exits_zero(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A probe that cannot answer is a named line, not a refusal: git
+        absent on PATH names the fact and the walk still exits 0 — the
+        exit contract covers write failures only."""
+        _fresh_environment(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            shutil, "which", lambda name: None if name == "git" else _real_which(name)
+        )
+        console, buf = _console()
+        assert await run_wizard(console) == 0
+        out = _plain(buf.getvalue())
+        assert "repository: git unavailable (no git on PATH)" in out
+
+    async def test_the_harness_step_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The probe step writes no key — the exact written key set is the
+        wizard's own six, unchanged, and no harness/repository knob exists
+        for the step to write."""
+        real_home = _fresh_environment(monkeypatch, tmp_path)
+        console, buf = _console()
+        assert await run_wizard(console) == 0
+        target = tmp_path / ".env"
+        expected = {
+            "PAA_HOME": str((real_home / ".paa").resolve()),
+            "PAA_STORAGE__BACKEND_RELATIONAL": "sqlite",
+            "PAA_SANDBOX__BACKEND": "auto",
+            "PAA_MODELS__LOCAL_PROVIDER": "echo",
+            "PAA_MODELS__ESCALATION_PROVIDER": "none",
+            "PAA_POLICY__MODE": "ASK",
+        }
+        assert env_file_values(target) == expected
+        assert "wrote" in _plain(buf.getvalue())  # the six keys, written
+        assert env_file_values(target).keys() == set(_WIZARD_KEYS)
 
     async def test_the_sandbox_step_states_the_degradation_warning(
         self, monkeypatch: pytest.MonkeyPatch

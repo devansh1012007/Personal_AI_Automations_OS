@@ -1539,8 +1539,10 @@ def init(
     model provider (the offline echo provider: a first loop that works
     with no key, and says so), permission mode — writing each unset key
     into the .env of the current directory with the why as a comment
-    beside it. A key that is already set is reported with its current
-    value and left untouched: an operator's configured runtime is
+    beside it. The sixth step, harness and repository, is a probe like the
+    sandbox step: it reports the supported harnesses and the repository,
+    and writes no key. A key that is already set is reported with its
+    current value and left untouched: an operator's configured runtime is
     production, not a setup artifact. Ends at the scaffold door,
     `paa pipeline new` — printed, not run. Exit codes: 0 configured,
     1 a step refused (named), 2 usage.
