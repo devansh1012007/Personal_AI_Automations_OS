@@ -124,7 +124,7 @@ responsibility and the files it contains. All paths are repository-relative.
 | `paa agent` | `src/paa/cli/coder.py:85` | `register_agent` → `agent` |
 | `paa tui` | `cli/main.py:792` | `tui` |
 | `paa memory` | `cli/main.py:965` | `memory_app`: facts/search/signals/drain/world-model |
-| `paa observe` | `src/paa/cli/observe.py:135` | `observe`: run a CLI under observation, leave a T1 bundle (SPEC 2 W7) |
+| `paa observe` | `src/paa/cli/observe.py:136` | `observe`: run a CLI under observation, leave a T1 bundle (SPEC 2 W7) |
 | `paa chat` | `src/paa/cli/chat.py:229` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:139` | stdio MCP server (SPEC 2 W4) |
 | Programmatic runtime | `src/paa/runtime.py:772` | `Runtime.build()` |

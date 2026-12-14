@@ -1513,6 +1513,138 @@ app.add_typer(profile_app, name="profile")
 
 
 # ---------------------------------------------------------------------------
+# ``paa review`` — the P1.4 independent review stage's front door (T-010,
+# wave 4). One verb over one attested bundle: read the bundle's signed diff
+# section, run the deterministic analyzer over the diff text, print the
+# findings as evidence. The door's exit contract is only about *its own
+# execution* — 0 when a paa-review/1 artifact was produced (however damning
+# its findings), 1 when the stage refused or its artifact failed its own
+# contract, 2 for usage — and never a verdict on the reviewed change:
+# findings are evidence, not authorization, and nothing the verify door
+# consumes (``EXIT_BY_STATE``, ``VerificationResult``, any state) is
+# reachable from here, so findings cannot become a pass. The command is
+# defined here, above ``paa init``, with its module import lazy so no line
+# above it moves (the documentation cites this file by line number, and the
+# init block below stays pinned last). It prints through its own
+# emoji-off, highlight-off console because a finding's excerpt is untrusted
+# text — the same rule that makes ``paa verify``'s console ``emoji=False``
+# (no :shortcode: substitution in hostile details).
+# ---------------------------------------------------------------------------
+
+review_console = Console(emoji=False, highlight=False)
+
+_SEVERITY_STYLES = {
+    "critical": "bold red",
+    "warning": "yellow",
+    "info": "dim",
+}
+
+
+@app.command()
+def review(
+    bundle: Path = typer.Argument(
+        ..., help="The attested bundle directory (the one with manifest.json)."
+    ),
+    as_json: bool = typer.Option(
+        False, "--json", help="Print the paa-review/1 artifact as JSON."
+    ),
+) -> None:
+    """Inspect a bundle's exact final diff; report structured findings.
+
+    Reads the bundle's signed diff section (the exact final diff, not a
+    live recompute) and runs the deterministic analyzer over the diff
+    text — a pure scan that names patterns (credential shapes, binary
+    blobs, traversal-shaped paths, oversized hunks, mass deletions), never
+    judges correctness, and never executes bundle content. Findings are
+    evidence, not authorization to merge: the exit code is 0 whenever an
+    artifact was produced, whatever the findings say, and 1 only when the
+    stage itself refused (an unreadable manifest, a missing or unreadable
+    diff section, a diff over the review budget) or its own artifact
+    failed its contract. ``--json`` prints the validated ``paa-review/1``
+    payload for CI and tooling.
+    """
+    from paa.review.model import (
+        EVIDENCE_NOTE,
+        ReviewRefused,
+        from_attested_bundle,
+        review_payload,
+    )
+    from paa.review.schema import validate_review
+
+    try:
+        result = from_attested_bundle(bundle)
+    except ReviewRefused as exc:
+        review_console.print(f"review refused: {exc}", markup=False, style="red")
+        raise typer.Exit(1) from exc
+
+    payload = review_payload(result)
+    ok, problems = validate_review(payload)
+    if not ok:
+        # A producer that emits an artifact its own contract refuses is a
+        # bug to fail loudly on — and still says nothing about the change.
+        review_console.print(
+            "review artifact failed its own contract: " + "; ".join(problems),
+            markup=False,
+            style="red",
+        )
+        raise typer.Exit(1)
+
+    if as_json:
+        review_console.print_json(json.dumps(payload))
+        raise typer.Exit(0)
+
+    target = result.target
+    review_console.print(
+        f"review of bundle {target.bundle_id[:12] or 'unknown'}… — "
+        "findings are evidence, not authorization",
+        markup=False,
+        style="bold",
+    )
+    review_console.print(f"evidence note: {EVIDENCE_NOTE}", markup=False, style="dim")
+    review_console.print(
+        f"reviewed diff section {target.diff_section_sha256[:12]}… "
+        f"(text sha256 {target.diff_sha256[:12]}…) · head "
+        f"{target.head[:12] or 'unknown'} · "
+        f"{result.diff_stats.get('added', 0)} added / "
+        f"{result.diff_stats.get('deleted', 0)} deleted lines across "
+        f"{result.diff_stats.get('files', 0)} files",
+        markup=False,
+        style="dim",
+    )
+    if result.findings:
+        review_console.print(
+            f"{len(result.findings)} finding(s)"
+            + (" (truncated at the artifact budget)" if result.findings_truncated else "")
+            + ":",
+            markup=False,
+        )
+        for finding in result.findings:
+            line = f"{finding.severity.upper():<8} {finding.id}: {finding.detail}"
+            if finding.excerpt:
+                line += f" · excerpt: {finding.excerpt}"
+            review_console.print(
+                line,
+                markup=False,
+                style=_SEVERITY_STYLES.get(finding.severity, "white"),
+            )
+    else:
+        review_console.print(
+            "no findings emitted (the analyzer matched no pattern in this "
+            "diff — that is a fact about the patterns, not a verdict)",
+            markup=False,
+        )
+    for note in result.not_applicable:
+        review_console.print(f"not applicable: {note}", markup=False, style="yellow")
+    review_console.print(
+        f"review produced a paa-review/1 artifact in {result.review_time_ms:.1f} ms "
+        "(exit 0 — the findings are evidence; `paa verify` owns the verdict)",
+        markup=False,
+        style="dim",
+    )
+    raise typer.Exit(0)
+
+
+# ---------------------------------------------------------------------------
 # ``paa init`` — the onboarding wizard (W9 C9.6, polish roadmap §1): a
 # single command, defined here at the file's end and imported lazily so no
 # line above it moves (the documentation cites this file by line number,
