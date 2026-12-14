@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import textwrap
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,7 @@ from paa.core.types import Permission
 from paa.ledger.repo_policy import (
     CAPTURE_BYTES_CEILING,
     CAPTURE_BYTES_FLOOR,
+    MAX_POLICY_FILE_BYTES,
     MAX_TRUST_ROOTS,
     REPO_POLICY_VERSION,
     SUPPORTED_CAPTURE_TIERS,
@@ -182,6 +184,42 @@ class TestTheGoldenLoad:
         }
 
 
+class TestTheGoldenDigestIsPinned:
+    """The digest hex and the exact payload construction are pinned (T-W5-002).
+
+    The payload includes the policy's source *path*, so the golden is pinned
+    at a fixed path via ``dataclasses.replace``: the digest is a
+    content-and-origin identity, not a pure content address (R-W5-004), and
+    any silent change to payload construction — key set, ``v``, ordering,
+    the ``sorted()`` on ``gated_permissions`` — breaks this pin on purpose.
+    """
+
+    _FIXED_SOURCE = "/paa/fixture/policy.toml"
+    _GOLDEN_DIGEST = "eb942fbf3a126ec4d757abc6fcf3f0294d857209ae82c4c40a8f94ac82204c23"
+
+    def test_the_digest_value_is_pinned(self, tmp_path: Path) -> None:
+        policy = load_repo_policy(_golden(tmp_path))
+        pinned = replace(policy, source=Path(self._FIXED_SOURCE))
+        assert repo_policy_digest(pinned) == self._GOLDEN_DIGEST
+        assert repo_policy_payload(pinned) == {
+            "v": 1,
+            "policy_version": "paa-repo-policy/1",
+            "source": self._FIXED_SOURCE,
+            "harness": [
+                {"identity": "claude", "versions": ["*"], "mode": "plan"},
+                {"identity": "codex", "versions": ["*"], "mode": None},
+            ],
+            "capture_tier": "T1",
+            "trust_root": "fixture-signer-key-not-a-real-secret",
+            "required_commands": ["pytest tests/ledger -q"],
+            "exclusions": ["dist/", "coverage/", "*.pem"],
+            "approvals_required": True,
+            "gated_permissions": ["PERM_SCHEMA_MIGRATE"],
+            "max_capture_bytes": 8388608,
+            "retention_export": "manual",
+        }
+
+
 class TestMissingVsBroken:
     """'No policy file' and 'broken policy file' are distinct refusals."""
 
@@ -263,6 +301,13 @@ class TestUnknownKeysRefusedByName:
         with pytest.raises(RepoPolicyRefusal) as excinfo:
             load_repo_policy(path)
         assert "unknown top-level key(s): hallucinated" in excinfo.value.reasons
+
+    def test_unicode_unknown_key_is_named_verbatim(self, tmp_path: Path) -> None:
+        """No mojibake, no ASCII slicing: the key arrives exactly as declared."""
+        path = _write(tmp_path, GOLDEN_POLICY_TOML + '\n["h\u00e4llucinated"]\nkey = 1\n')
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert "unknown top-level key(s): h\u00e4llucinated" in excinfo.value.reasons
 
     @pytest.mark.parametrize(
         ("toml_block", "needle"),
@@ -385,6 +430,80 @@ class TestTheAuthorityCeiling:
         assert capture_field.metadata[0].ge == CAPTURE_BYTES_FLOOR  # type: ignore[union-attr]
 
 
+class TestHarnessVersionsStance:
+    """The ``versions`` allow-list stance is pinned (T-W5-004 / R-W5-003).
+
+    Chosen stance: an empty versions list is *refused*, like every other
+    empty declaration in this loader — it grants nothing yet declares an
+    allow-list. Duplicate entries are refused like duplicate identities.
+    A future flip in either direction must be a deliberate decision, not a
+    silent side effect of a refactor.
+    """
+
+    def test_empty_versions_allow_list_refused(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "[[harness]]\nidentity = 'claude'\nversions = []\n")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any(
+            "empty allow-list" in reason and "grants nothing" in reason
+            for reason in excinfo.value.reasons
+        )
+
+    def test_duplicate_wildcard_versions_refused(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "[[harness]]\nidentity = 'claude'\nversions = ['*', '*']\n")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any(
+            "duplicate version" in reason and "'*'" in reason
+            for reason in excinfo.value.reasons
+        )
+
+
+class TestHostileFileBounds:
+    """Hostile *files* — not just hostile values — refuse by name, never crash.
+
+    The parse boundary converts every tomllib escape path — including the
+    raw ``RecursionError`` a pathological nesting depth raises (T-W5-001 /
+    R-W5-001) — into the named refusal vocabulary, and the read itself is
+    bounded by :data:`MAX_POLICY_FILE_BYTES` before a byte is buffered
+    (T-W5-005 / R-W5-007).
+    """
+
+    def test_deep_nesting_bomb_refused_not_crashed(self, tmp_path: Path) -> None:
+        """100k-deep TOML array: a named refusal, never a raw traceback."""
+        path = tmp_path / "policy.toml"
+        path.write_text("x = " + "[" * 100_000 + "]" * 100_000, encoding="utf-8")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any("too deeply nested" in reason for reason in excinfo.value.reasons)
+
+    def test_oversized_policy_refused_before_parse(self, tmp_path: Path) -> None:
+        """A valid-but-oversized policy is refused on size, never parsed."""
+        padding = ("# padding line " + "x" * 64 + "\n") * 14_000
+        path = _write(tmp_path, padding + GOLDEN_POLICY_TOML)
+        assert path.stat().st_size > MAX_POLICY_FILE_BYTES
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        reason = excinfo.value.reasons[0]
+        assert "MAX_POLICY_FILE_BYTES" in reason
+        assert str(MAX_POLICY_FILE_BYTES) in reason
+        assert "invalid TOML" not in reason
+
+    def test_utf8_bom_refused(self, tmp_path: Path) -> None:
+        """Pins tomllib's no-BOM stance against a later BOM-stripping patch."""
+        path = tmp_path / "policy.toml"
+        path.write_bytes(b"\xef\xbb\xbf" + GOLDEN_POLICY_TOML.encode("utf-8"))
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert any("invalid TOML" in reason for reason in excinfo.value.reasons)
+
+    def test_comment_only_file_refused(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "# nothing\n")
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            load_repo_policy(path)
+        assert "missing required key: policy_version" in excinfo.value.reasons
+
+
 class TestTypeMismatches:
     @pytest.mark.parametrize(
         ("toml_block", "needle"),
@@ -406,6 +525,14 @@ class TestTypeMismatches:
                 "[budgets]\nmax_capture_bytes = true\n",
                 "max_capture_bytes must be an integer (got bool)",
             ),
+            (
+                "[budgets]\nmax_capture_bytes = 8388608.0\n",
+                "max_capture_bytes must be an integer (got float)",
+            ),
+            (
+                "[budgets]\nmax_capture_bytes = 1979-05-27T07:32:00Z\n",
+                "max_capture_bytes must be an integer (got datetime)",
+            ),
             ("[retention]\nexport = 1\n", "export must be a string (got int)"),
             ("[[harness]]\nidentity = 7\n", "identity must be a non-empty string"),
             ("[[harness]]\nidentity = 'claude'\nmode = 1\n", "mode must be a string (got int)"),
@@ -419,6 +546,8 @@ class TestTypeMismatches:
             "permissions-str",
             "budget-str",
             "budget-bool",
+            "budget-float",
+            "budget-datetime",
             "export-int",
             "identity-int",
             "mode-int",

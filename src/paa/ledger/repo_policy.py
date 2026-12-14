@@ -30,7 +30,12 @@ Refusal semantics (all named, none ignored):
   automatic export (evidence leaves the machine only as hand-packed offline
   bundles), and a waiver of the approval gate;
 * value-type mismatches, path-traversal-shaped exclusion paths, and
-  duplicate/shadowed ``[[harness]]`` identities are refused.
+  duplicate/shadowed ``[[harness]]`` identities are refused;
+* a file over :data:`MAX_POLICY_FILE_BYTES` is refused by name before it is
+  read — a policy is a small declaration, not a data blob;
+* a file whose TOML nesting exceeds the parser's recursion limit is refused
+  by name ("too deeply nested/structured to parse safely") — a raw
+  ``RecursionError`` traceback never escapes this loader.
 
 The authority ceiling is data, not prose: :data:`SUPPORTED_CAPTURE_TIERS`,
 :data:`SUPPORTED_HARNESS_MODES`, :data:`MAX_TRUST_ROOTS`,
@@ -61,6 +66,7 @@ from paa.ledger.profiles import PROFILE_SPECS
 __all__ = [
     "CAPTURE_BYTES_CEILING",
     "CAPTURE_BYTES_FLOOR",
+    "MAX_POLICY_FILE_BYTES",
     "MAX_TRUST_ROOTS",
     "REPO_POLICY_VERSION",
     "SUPPORTED_CAPTURE_TIERS",
@@ -109,6 +115,14 @@ MAX_TRUST_ROOTS: Final[int] = 1
 #: runtime setting.
 CAPTURE_BYTES_CEILING: Final[int] = 8 * 1024 * 1024
 CAPTURE_BYTES_FLOOR: Final[int] = 4096
+
+#: The read bound for a policy file — named because it is a *decision*. The
+#: documented example is under a kilobyte and ``read_bytes()`` is unbounded;
+#: without a cap a multi-gigabyte "policy" ends in a raw ``MemoryError``
+#: outside the refusal vocabulary (review R-W5-007 / T-W5-005). One mebibyte
+#: is ~1000x the largest honest policy; anything larger is refused before it
+#: is buffered, by name.
+MAX_POLICY_FILE_BYTES: Final[int] = 1_048_576
 
 #: The only export posture the runtime possesses: evidence leaves the machine
 #: as hand-packed offline bundles (``paa attest pack``). There is no
@@ -231,11 +245,15 @@ def repo_policy_payload(policy: RepoPolicy) -> dict[str, Any]:
 
 
 def repo_policy_digest(policy: RepoPolicy) -> str:
-    """The policy's content address: SHA-256 over its canonical payload.
+    """The policy's identity digest: SHA-256 over its canonical payload.
 
-    Identity, not authenticity — a modified loader produces self-consistent
-    digests; the ledger hash chain remains the integrity layer (ADR-0056
-    Consequences).
+    The payload includes the policy's *source path*
+    (:func:`repo_policy_payload`), so this is a content-and-origin identity,
+    NOT a pure content address: byte-identical content at two paths digests
+    differently, by design — where the declaration lives is part of what was
+    validated (review R-W5-004). Identity, not authenticity — a modified
+    loader produces self-consistent digests; the ledger hash chain remains
+    the integrity layer (ADR-0056 Consequences).
     """
     return hashlib.sha256(
         canonical_json(repo_policy_payload(policy)).encode("utf-8")
@@ -319,12 +337,24 @@ def _parse_harness(value: Any, reasons: list[str]) -> tuple[HarnessRule, ...]:
             reasons.append(
                 _type_refusal("harness", "versions", declared_versions, "a list of strings")
             )
+        elif not declared_versions:
+            # Same stance as every other empty declaration in this loader:
+            # an empty allow-list grants nothing yet declares an allow-list.
+            reasons.append(
+                "[harness] versions declares an empty allow-list — it grants nothing; "
+                "omit the key entirely (the wildcard is the default) or declare ['*']"
+            )
         elif any(v != "*" for v in declared_versions):
             pinned = [v for v in declared_versions if v != "*"]
             reasons.append(
                 f"unsupported capability in [harness] versions: {pinned!r} — the runtime "
                 "records the harness argv, not versions (recorder/record.py); only the "
                 "wildcard '*' is supported"
+            )
+        elif len(set(declared_versions)) != len(declared_versions):
+            reasons.append(
+                f"[harness] duplicate version entries in {declared_versions!r} — each "
+                "entry may be declared once; the wildcard '*' is the only supported value"
             )
         else:
             versions = tuple(declared_versions)
@@ -576,29 +606,69 @@ def _parse_retention(value: Any, reasons: list[str]) -> str:
     return export
 
 
+def _oversize_refusal(path: Path, actual: int) -> RepoPolicyRefusal:
+    """The named over-limit refusal — one message for both check points."""
+    return RepoPolicyRefusal(
+        [
+            f"policy file is {actual} bytes, over the MAX_POLICY_FILE_BYTES limit of "
+            f"{MAX_POLICY_FILE_BYTES} bytes — a policy is a small declaration, not a "
+            "data blob"
+        ],
+        source=path,
+    )
+
+
 def load_repo_policy(path: Path | str) -> RepoPolicy:
     """Load ``path`` as a ``paa-repo-policy/1`` file; refuse anything else.
 
     Missing file → :class:`RepoPolicyMissing`; every other defect —
-    unreadable, invalid TOML, wrong/missing ``policy_version``, unknown key,
-    unsupported capability, type mismatch, traversal-shaped path, duplicate
-    identity — is one :class:`RepoPolicyRefusal` carrying all the named
-    reasons found in a single pass.
+    unreadable, over the :data:`MAX_POLICY_FILE_BYTES` read limit, invalid
+    TOML, too deeply nested/structured to parse safely, wrong/missing
+    ``policy_version``, unknown key, unsupported capability, type mismatch,
+    traversal-shaped path, duplicate identity — is one
+    :class:`RepoPolicyRefusal` carrying all the named reasons found in a
+    single pass.
     """
     path = Path(path)
     if not path.is_file():
         raise RepoPolicyMissing(path)
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise RepoPolicyRefusal(
+            [f"unreadable policy file: {type(exc).__name__}: {exc}"], source=path
+        ) from exc
+    if size > MAX_POLICY_FILE_BYTES:
+        raise _oversize_refusal(path, size)
     try:
         raw = path.read_bytes()
     except OSError as exc:
         raise RepoPolicyRefusal(
             [f"unreadable policy file: {type(exc).__name__}: {exc}"], source=path
         ) from exc
+    if len(raw) > MAX_POLICY_FILE_BYTES:
+        # It grew between the stat and the read; the cap still binds.
+        raise _oversize_refusal(path, len(raw))
     try:
         document = tomllib.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise RepoPolicyRefusal(
             [f"invalid TOML: {type(exc).__name__}: {exc}"], source=path
+        ) from exc
+    except RecursionError as exc:
+        # A pathological nesting depth (deep arrays / inline tables) makes
+        # stdlib tomllib raise a raw RecursionError — a hostile-file escape
+        # path tomllib does not name as a parse error. Convert it into the
+        # refusal vocabulary instead of letting a bare traceback escape
+        # (R-W5-001 / T-W5-001): the module contract is that every defect is
+        # a RepoPolicyRefusal.
+        raise RepoPolicyRefusal(
+            [
+                "policy file is too deeply nested/structured to parse safely "
+                f"(RecursionError: {exc}) — the parser hit its recursion limit "
+                "before it could name a defect"
+            ],
+            source=path,
         ) from exc
 
     reasons: list[str] = []

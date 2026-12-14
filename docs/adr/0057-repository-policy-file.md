@@ -165,4 +165,7 @@ export = "manual"
   files — there is no writer to drift from the schema.
 * The digest (`repo_policy_digest`) composes with the
   profile/mandate/record digest family (same `canonical_json` +
-  SHA-256 construction) so a consumer can pin a policy by content address.
+  SHA-256 construction) so a consumer can pin a policy by digest. The digest
+  covers the canonical payload, which includes the policy's source *path*: it
+  is a content-and-origin identity, not a pure content address (byte-identical
+  content at two paths digests differently).
