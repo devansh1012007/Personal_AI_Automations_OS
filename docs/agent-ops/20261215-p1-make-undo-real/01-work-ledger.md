@@ -32,11 +32,17 @@
 
 ## Waves
 
-### Wave 0 (investigation, read-only) — IN PROGRESS
+### Wave 0 (investigation, read-only) — CLOSED 2026-12-15
 - WAVE_BASE_SHA: (init commit; recorded in COMMS WAVE-START)
 - Agents: W0-INV-01, W0-INV-02
-- Pre-mortem: the two investigations must agree on WHERE the producer attach point lives (coder journal PROPOSED payload vs pipelines/journal call_completed) — overlap is pre-partitioned (coder/* vs pipelines/*) but the schema contract spans both; investigators must each map the contract so the wave-1 conflict analysis is evidence-based. P1-4's jail premise is UNVERIFIED per plan review — W0-INV-02 verifies it first.
-- Status: IN PROGRESS
+- Pre-mortem outcome: the attach point question is ANSWERED with evidence — the coder journals via coder/journal.py TOOL_CALL_* discipline, NOT the pipelines door; the schema contract spans both and is partitioned (T-101 owns effects/spec+coder, T-104 consumes v1 kinds only). P1-4's jail premise verified HALF-TRUE (sandboxed scratch workspace deleted before the door; RpcPipelineHost zero production callers) → Option A design includes the workspace constructor-param sub-fix. Plan line anchors rpc_host.py:1160 / sandboxed.py:276 confirmed CORRECT at HEAD (F-009's ':279' does not exist — a correction of the correction).
+- Status: CLOSED
+
+### Wave 1 (schema bump + producers + door) — IN PROGRESS
+- WAVE_BASE_SHA: (COMMS WAVE-START line)
+- Agents: W1-IMPL-01 (T-101, DEEP — effects schema bump v2 + coder producers + recovery carry + registry fixes), W1-IMPL-02 (T-104, DEEP — both completion doors accept + validate child-declared effects, Option A)
+- Ownership file: ownership/W1.tsv (overlap check clean)
+- Pre-mortem: (1) T-104's scoped tests read effects/spec.py while T-101 edits it — mitigated: T-104 consumes only v1 kinds whose semantics do not change, and §18 retry-once+FINDING applies both ways; (2) the golden/property blast radius (11 test clusters per INV-01 §2.3) could be under-enumerated — the implementer re-runs the full scoped suites and the reviewer re-audits; (3) the effect-id collision fix is load-bearing — the reviewer red-teams it with a facade lineage; (4) both agents are DEEP and heavy — cap 3 respected.
 
 ## Deep dives
 | Task | Agent | Design approved by | Report | Reviewers |
