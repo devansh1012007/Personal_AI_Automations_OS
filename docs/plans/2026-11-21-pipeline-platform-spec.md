@@ -4,7 +4,7 @@
 goals) of [EXTENSIBILITY_PIPELINES.md](../EXTENSIBILITY_PIPELINES.md) · Implements
 [VISION.md](../VISION.md) Horizon 5 "pipeline SDK", with the extension rules from the
 vision as hard constraints · Sequenced after
-[2026-11-12-next-spec-2.md](2026-11-12-next-spec-2.md)*
+[2026-11-21-next-spec-2.md](2026-11-21-next-spec-2.md)*
 
 ---
 

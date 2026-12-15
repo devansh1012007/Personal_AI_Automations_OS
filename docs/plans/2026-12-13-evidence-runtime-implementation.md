@@ -1,6 +1,6 @@
 # Plan: Implement the PAA Evidence Runtime specs — resume campaign 20261204-evidence-runtime
 
-- Status: IN DISCUSSION
+- Status: CLOSED — all five wave gates merged (PRs #12, #13, #14, #15, #16, #17); close-out PR #18; evidence anchor: docs/agent-ops/20261204-evidence-runtime/SUMMARY.md (coverage table, gate table, final gate state main `3d74f34`, ruff 0 / mypy 0 (267 files) / pytest exit 0).
 - Tier: L
 - Repo state: branch `main`, commit `d1772bd`, date 2026-12-13 (local clone fast-forwarded from stale `8f9ff37`; clean tree; matches origin/main)
 - Spec: `NEW_PRODUCT_SPEC.md` (repo root, 677 lines, 2026-12-04) — primary; later-phase specs mapped gated: `docs/plans/2026-11-27-multi-user-design.md`, `docs/ROADMAP.md` H4/H5, NPS P2/§10/§11/§13.3
