@@ -18,10 +18,12 @@ pretending the workflow ran.
 
 ## The coordination board
 
-`AGENTS.md` carries the live campaign table. Update your row in place when you start
-and again when you finish. A row that says "verified" names its evidence: command plus
-result. Keep prose out - it is a register, not a report. Move finished rows to the
-archive section.
+`docs/agent-ops/BOARD.md` carries the live campaign table (moved out of `AGENTS.md`
+on 2026-12-15; AGENTS.md is rules-only and points at it from a stub at its former
+heading). Update your row in place when you start and again when you finish. A row
+that says "verified" names its evidence: command plus result. Keep prose out - it is
+a register, not a report. Move finished rows to the archive section. Run artifacts
+stay in `docs/agent-ops/<run-id>/`.
 
 ## Run artifacts
 
