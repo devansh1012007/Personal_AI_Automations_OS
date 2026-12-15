@@ -124,13 +124,13 @@ class TestThePatternsArePresent:
     """The plan's four patterns and the blessed rider are in .gitignore verbatim."""
 
     @pytest.mark.parametrize("pattern", PLAN_PATTERNS)
-    def test_plan_pattern_is_present(self, pattern: str):
+    def test_plan_pattern_is_present(self, pattern: str) -> None:
         assert pattern in _gitignore_patterns(), (
             f".gitignore lost the plan P0-2 pattern {pattern!r}"
         )
 
     @pytest.mark.parametrize("pattern", RIDER_PATTERNS)
-    def test_rider_pattern_is_present(self, pattern: str):
+    def test_rider_pattern_is_present(self, pattern: str) -> None:
         # The rider keeps the whole pytest-cov artifact family out: without
         # ``.coverage*`` the untracked binary can silently return via the
         # parallel-mode siblings (``.coverage.<host>.<n>``) even with the
@@ -144,7 +144,7 @@ class TestThePatternsIgnoreSecrets:
     """``git check-ignore`` accepts every representative secret-shaped path."""
 
     @pytest.mark.parametrize("path", MUST_IGNORE)
-    def test_path_is_ignored(self, tmp_path: Path, path: str):
+    def test_path_is_ignored(self, tmp_path: Path, path: str) -> None:
         repo = _scratch_repo(tmp_path)
         probe = _git("check-ignore", "-q", "--", path, cwd=repo)
         assert probe.returncode == 0, (
@@ -162,7 +162,7 @@ class TestWhatThePatternsDoNotCover:
     """
 
     @pytest.mark.parametrize("path", NOT_COVERED)
-    def test_path_is_not_ignored(self, tmp_path: Path, path: str):
+    def test_path_is_not_ignored(self, tmp_path: Path, path: str) -> None:
         repo = _scratch_repo(tmp_path)
         probe = _git("check-ignore", "-q", "--", path, cwd=repo)
         assert probe.returncode != 0, (
@@ -174,12 +174,12 @@ class TestWhatThePatternsDoNotCover:
 class TestTheControlGuardsAgainstOverBroadPatterns:
     """The new patterns must not swallow source code, tracked or untracked."""
 
-    def test_a_source_file_is_not_ignored(self, tmp_path: Path):
+    def test_a_source_file_is_not_ignored(self, tmp_path: Path) -> None:
         repo = _scratch_repo(tmp_path)
         probe = _git("check-ignore", "-q", "--", "src/paa/config.py", cwd=repo)
         assert probe.returncode != 0, "an ignore pattern grew over src/paa/config.py"
 
-    def test_a_source_file_is_still_tracked(self):
+    def test_a_source_file_is_still_tracked(self) -> None:
         # Ignores do not untrack, but this is the tripwire the investigation's
         # long-run test names: if a pattern ever matches a tracked file, the
         # failure shows up here the moment someone removes-and-re-adds it.
@@ -190,7 +190,7 @@ class TestTheControlGuardsAgainstOverBroadPatterns:
 class TestTheCoverageBinaryIsUntracked:
     """The compiled coverage database is out of the index, and its rider holds."""
 
-    def test_dot_coverage_is_not_tracked(self):
+    def test_dot_coverage_is_not_tracked(self) -> None:
         probe = _git("ls-files", "--", ".coverage", cwd=REPO_ROOT)
         assert probe.stdout.strip() == "", (
             f".coverage is still tracked: {probe.stdout.strip()!r} — the 122,880-byte "
