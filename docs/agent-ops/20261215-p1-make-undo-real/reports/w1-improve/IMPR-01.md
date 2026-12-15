@@ -190,3 +190,11 @@ mutant: effects_declare.py escape-shaped rule reduced to `startswith("\\") or dr
 - Trailers on both: `Task: T-IMPR-1`, `Agent: W1-IMPR-01`, `Wave: 1`, `Report: docs/agent-ops/20261215-p1-make-undo-real/reports/w1-improve/IMPR-01.md`.
 - COMMS.md NOT committed (only ORCH commits it, per protocol rule 8).
 - Post-commit re-verification on the committed tree: docs-lock `19 passed in 3.75s`; scoped suite `1641 passed, 1 skipped in 69.35s` (third consecutive green).
+
+---
+
+## 9. Forward correction — R-W1-201 (appended by W1-FIX-02, 2026-12-15, per REV-02-delta §6; addendum, not a history edit)
+
+**Claim as made** (§1 R-W1-108 row, §5.4, commit 1280b5b): "the narrow mutant that previously survived everything (removing only `path.startswith("/")`) now goes RED on the new pin (8 cases fail: 7 param + 1 drive-letter)" — **empirical result**: false; the delta review re-ran exactly that mutant in a `/tmp` copy (REV-02-delta.md §6, M1) and **all 8 parse-layer cases stayed GREEN — the mutant still survives**, because every absolute posix path re-refuses via the traversal-parts rule (`effects_declare.py:223-224`) with the identical category message: the sub-condition is logically subsumed — dead code, not a coverage gap (max 3 cases can ever fail under any escape-line mutant, so the claimed 8-case and 5-case enumerations are unachievable and withdrawn).
+
+**Resolution**: forward correction only, no code or test change — the new pin's real, independent value stands (direct parse-layer coverage plus the uniquely-attributed drive-letter case), the pin's docstring already documents the deliberate redundancy, and the dead `startswith("/")` sub-condition is REV-02's optional Wave-2 honesty item (delete it, or make the escape classes' messages distinguishable, which would make the original claim true in the only way it can be).

@@ -28,6 +28,11 @@ never history editing. What that means mechanically here:
 * **irreversible effects are reported, not "fixed"** — the report names
   the effect, its owner call, and states plainly that no compensation
   exists. A report that overstates recovery is worse than none.
+* a ``restore_snapshot`` compensation (the whole-tree ``workspace_drift``
+  undo) is **reported as ``unreversed``, not executed** — the invariant
+  table gives it no per-file path to capture or apply, and the whole-tree
+  restore is separately authorized (the coarse walk, Wave 2's
+  ``--coarse``), not part of this one.
 
 Determinism is total: no model, no heuristic, no ordering beyond the
 seq-descending walk. Failures are per-effect — one compensation failing
@@ -37,8 +42,9 @@ not recorded as completed.
 
 Exit contract (the CLI maps it): ``0`` at least one compensation executed
 this run; ``1`` nothing to roll back (scope absent, no effects, all
-already compensated, or every attempt failed); ``2`` usage (the refusal
-this module raises as :class:`RollbackRefused`).
+already compensated, every attempt failed, or only ``unreversed`` drift
+remains — its restore is separately authorized, not this walk's); ``2``
+usage (the refusal this module raises as :class:`RollbackRefused`).
 """
 
 from __future__ import annotations
@@ -51,7 +57,7 @@ from typing import Any
 from paa.core.errors import PaaError
 from paa.effects.files import apply_compensation, capture_prior
 from paa.effects.registry import EffectRegistry
-from paa.effects.spec import EffectKind, EffectSpec
+from paa.effects.spec import CompensationAction, EffectKind, EffectSpec
 from paa.ledger.events import BlobStoreLike
 from paa.ledger.store import LedgerStore
 from paa.pipelines.journal import CallJournal
@@ -76,6 +82,11 @@ STATUS_COMPENSATED = "compensated"
 STATUS_ALREADY = "already_compensated"
 STATUS_IRREVERSIBLE = "irreversible"
 STATUS_FAILED = "failed"
+#: Recorded-but-not-executed here: a ``restore_snapshot`` compensation
+#: names no file to capture or apply (the invariant table — path is None
+#: only there), and the whole-tree restore is the separately authorized
+#: coarse walk, so this walk reports it and moves on.
+STATUS_UNREVERSED = "unreversed"
 
 
 class RollbackRefused(PaaError):
@@ -133,6 +144,10 @@ class RollbackReport:
         return sum(1 for e in self.entries if e.status == STATUS_FAILED)
 
     @property
+    def unreversed(self) -> int:
+        return sum(1 for e in self.entries if e.status == STATUS_UNREVERSED)
+
+    @property
     def exit_code(self) -> int:
         """0 iff this run compensated at least one effect; else 1."""
         return 0 if self.newly_compensated > 0 else 1
@@ -180,6 +195,10 @@ async def rollback_scope(
         if e.spec.effect_id not in compensated
         and e.spec.kind is not EffectKind.IRREVERSIBLE
         and e.spec.compensation is not None
+        # A restore_snapshot compensation is not a per-file one — the walk
+        # reports it unreversed (no capture, no apply), so it never needs
+        # the workspace/blob pair this refusal demands.
+        and e.spec.compensation.action is not CompensationAction.RESTORE_SNAPSHOT
     ]
     if pending and (workspace_root is None or blob_store is None):
         raise RollbackRefused(
@@ -225,8 +244,38 @@ async def rollback_scope(
             )
             continue
 
-        seq += 1
         comp = spec.compensation
+        if comp.action is CompensationAction.RESTORE_SNAPSHOT:
+            # The invariant table (spec.py): path is None only for a
+            # restore_snapshot — a whole-tree reset makes no per-file
+            # claim, so there is nothing for this walk to capture or
+            # apply, and executing the restore would be the separately
+            # authorized coarse action, not this walk's. Reported, like
+            # every other effect this walk cannot honestly undo.
+            entries.append(
+                EffectOutcome(
+                    effect_id=spec.effect_id,
+                    kind=spec.kind.value,
+                    status=STATUS_UNREVERSED,
+                    owner_call=owner,
+                    detail=(
+                        "workspace drift recorded; rerun with --coarse to "
+                        "restore the pre-call snapshot"
+                    ),
+                )
+            )
+            continue
+        if comp.path is None:
+            # Unreachable — the construction invariant table refuses a
+            # pathless compensation on every action but restore_snapshot,
+            # reported above — restated locally (the same discipline as
+            # apply_compensation's own guard) so the per-file leg below
+            # meets a named refusal, never a TypeError on None.
+            raise RollbackRefused(
+                "per-file compensation has no recorded path", scope=str(scope)
+            )
+
+        seq += 1
         await journal.call_proposed(
             seq,
             "effects.compensate",
