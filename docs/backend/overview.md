@@ -68,12 +68,12 @@ All three converge on `ChiefOrchestrator` (`src/paa/agents/orchestrator.py:172`)
 - No user authentication or authorization beyond the single permission mode
   (`PermissionMode`, `core/types.py:466`).
 - No multi-user or multi-tenancy.
-- No built-in concrete tools (file edit, bash, web, git) wired into the
-  orchestrator's main task path (`README.md:255`).
-- No web dashboard (`README.md:262`); batch task commands print phase lines
+- The orchestrator's main task path is model-only; built-in file/shell/git tools run
+  through the coder loop, journaled to the ledger (`README.md:256`).
+- No web dashboard (`README.md:266`); batch task commands print phase lines
   rather than streaming (`paa chat` streams).
-- Observability (metrics, tracing, runs, logging) is built but untested
-  (`AGENTS.md:97`).
+- Observability (metrics, tracing, runs, logging) is tested — golden, behavioural, the
+  ledger-anchored correspondence and the OTLP wire proof (`README.md:312`).
 
 ## Related documents
 

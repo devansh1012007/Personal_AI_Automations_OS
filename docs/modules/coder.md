@@ -141,10 +141,10 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
 
 ## Known gaps
 
-- Coder agent not wired into the orchestrator's main task path; no built-in
-  file-edit/bash/web/git skills (`README.md:255`).
+- The coder loop runs through `paa agent` / the `coder.tool-loop` pipeline with built-in
+  file/shell/git tools journaled to the ledger (`README.md:256`), not the default worker.
 - `RouterToolCallingModel` is the only native-tool-calling-adjacent class;
-  nothing in `models/` supports a `tools` wire field (`AGENTS.md:156`).
+  nothing in `models/` supports a `tools` wire field (`AGENTS.md:201`).
 
 ## Related documents
 

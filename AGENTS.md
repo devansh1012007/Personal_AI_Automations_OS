@@ -320,14 +320,14 @@ a broken image.
 
 ## Known-stale references (don't chase these)
 
-- `docs/adr/README.md` indexes ADRs 0001–0018 and 0019–0026, 0028–0035 (0027 is reserved
-  for the tool-containment/MCP layer), but only `0008`, `0010`, `0015`, `0019`–`0026` and
-  `0028`–`0035` exist on disk. The rest are **index-only**: the decision is recorded in
-  `README.md` and in the source's own `SPEC DEVIATION (docs/adr/NNNN)` citation, but the body
-  is still to be written (the ROADMAP's cross-cutting *Docs* item).
-- `README.md`'s Testing section still shows Windows paths, and its per-subsystem test counts in the
-  build-status table are approximate — the total line is stale too, so reconcile neither against it.
-- `src/paa/agents/specialists/` is an empty package.
+- `docs/adr/README.md` indexes ADRs 0001–0056 (0048/0049 are number gaps: no row, no
+  file); ADR-0057 (the repository policy file) exists on disk with its index row still
+  to be added. The early numbers' **index-only** pattern is a P0-era artifact — every
+  indexed ADR (0036–0056) has a body — so the ROADMAP's cross-cutting *Docs* item
+  is down to that one row.
+- `README.md`'s paths are POSIX since the W9A round, and its build-status counts were
+  reconciled against a measured collection (2026-12-15) — the generated block stays the total's authority.
+- `src/paa/agents/specialists/` holds the `coding` pilot specialist (ADR-0041); the others are not built.
 - `tests/validation/` has a suite per module, and was an empty package until the JSON Schema
   boolean fix gave it something to pin.
 
@@ -572,76 +572,31 @@ the archive at the bottom. Keep prose out — this is a register, not a report.
 
 ### Environment (this development sandbox)
 
-- Repo: `/home/z/my-project/paa`, branch `wave-7f` @ ebbb439 (pushed to
-  `origin/main` — the Wave 7 close) plus this campaign's commits. The sandbox
-  was recycled before W8 opened: the fresh venv is `.venv/` **inside the repo**
-  (Python 3.12.16), installed `pip install -e ".[dev]"` — the exact shape
-  CI's `gate (dev)` and `status` jobs pin (dev now carries `paa[tui]`, so the
-  shape is core+api+s3+attest+tui+tooling; pytest 9.2.0 / mypy 2.4.1 /
-  ruff 0.17.6, the same versions CI resolves). No service containers this
-  session: `scripts/test-env.sh` was not brought up, so server-gated suites
-  skip by design and CI's gate job (postgres+seaweedfs+rustfs) is the
-  authority for those paths.
-- Full gate at the C7.3 close (sandbox): `python -m pytest tests/` → 4,769
-  collected = 4,525 passed / 243 env-gated skipped / 1 xfailed, 0 failures,
-  exit 0 (+50 recorder tests over the C7.2 close); `mypy src/paa` clean
-  (197 files); `ruff check src tests` clean. The host's earlier pre-existing
-  failures lived only in its then-untracked `tests/test_git_host_exec_gate.py`
-  — that file is tracked and green in the merged tree. Note: pytest 9's double
-  `-q` (addopts + a manual `-q`) suppresses the summary line — count with a
-  single `-q` or read the dots.
-- Full gate after the skip sweep (W7-IMPL-04, commit 8710623): 4,934
-  collected = **4,929 passed / 4 skipped / 1 xfailed, 0 failures** with
-  every environment gate open (`scripts/test-env.sh up` + the extras).
-  The 4 remaining skips are either-or gates that *must* skip on this host
-  precisely because the thing they test-for is installed: the no-driver
-  S3 test (boto3 present), the shell start-failure test (a shell is
-  present), and the two hash-embedder fallback tests
-  (sentence-transformers is installed — its selection test runs instead).
-  `mypy src/paa` 197 files clean (numpy ≥2.3 stubs; the old `type-arg`
-  ignores were removed with the pre-defaults stubs); `ruff check src
-  tests` clean; conventions incl. docs lock 34 passed.
-- Full gate at the Wave 8 triple merge (wave-7f, C8.1+C8.2+C8.4 integrated):
-  5,343 collected = **5,098 passed / 245 env-gated skipped / 1 xfailed, 0
-  failures** (no service containers this session — by-design skips; CI's gate
-  job is the authority there). `mypy src` 0 issues in **231** source files
-  (improve/compose/chat-extensions add 10 over the W8-CI2 close); `ruff check
-  src tests` clean; conventions incl. the docs lock green — after re-anchoring
-  **59** `cli/main.py` citations the C8.1/C8.4 import+registration inserts had
-  drifted (the mechanical insert-shift mapping; `docs/agent-ops/` left to rot
-  by the lock's own scope rule). The three features were built in parallel
-  worktrees (`paa-c81/improve`, `paa-c82/hierarchy`, `paa-c84/chatext`) and
-  union-merged: the six-pipeline registry pins, both conformance runners, the
-  TYPE_CHECKING classifications, and the two CLI run doors were the conflict
-  surface, all resolved as unions.
-- Full gate at the Wave 7 close (wave-7f): 5,242 collected = **5,237 passed /
-  4 skipped / 1 xfailed, 0 failures, exit 0** with every environment gate open
-  (`scripts/test-env.sh up` + the extras; 2026-11-26). The 4 skips are the
-  same either-or gates as the skip-sweep run. `mypy src/paa` 0 issues in 221
-  source files (evals/thread/acp add 24 over the C7.3 close); `ruff check src
-  tests` clean; conventions incl. the docs lock 34 passed — after re-anchoring
-  42 `cli/main.py` citations the Wave 7 union had drifted onto blank lines
-  (d366655; the union of three registrations shifted the file; re-anchored
-  against the integration base 1602467 with the feature tips as fallback
-  parents).
-- venv: repo-local `.venv/` (this session; see the repo bullet above — same
-  layout and shape as CI). Earlier sessions used `/home/z/.venv` outside the
-  project dir; after a sandbox recycle reinstall with `pip install -e ".[dev]"`
-  from the repo root (dev carries `tui` since W8-CI). Host repo: `.venv/`
-  inside the repo (Python 3.12.3), gate commands
-  `PYTHONPATH=src .venv/bin/python -m …`. 2 CPU cores; run at most ~3 parallel
-  jobs.
-- The skip sweep (W7-IMPL-04): `scripts/test-env.sh up` brings up Redis
-  (redislite), PostgreSQL 16 + pg_trgm + pgvector (pgserver + compiled
-  contrib), and two distinct S3 implementations (SeaweedFS + Garage;
-  MinIO's OSS server is archived, 410 Gone). With
-  `PAA_TEST_POSTGRES_DSN`/`PAA_TEST_S3_*` set from its output plus the
-  `qdrant-client`/`kuzu`/`psycopg[_pool]`/`boto3`/`sentence-transformers`
-  extras, every server-gated suite runs; the remaining skips are by
-  design (either-or driver gates, platform gates, live-model key gates).
-- Tooling present: pytest 9.x (9.0.2 sandbox / 9.2.0 host), ruff 0.17.x (above
-  the `>=0.8` floor — see the ruff note in the verified-facts register), mypy
-  (strict, clean).
+- Repo: `/home/z/my-project/Personal_AI_Automations_OS`, branch `main` @ f4777d7
+  (= `origin/main`, the PR #18 campaign close-out merge), clean tree at the docs
+  update. The sandbox was recycled again before this update: the venv lives
+  OUTSIDE the repo at `/home/z/my-project/venvs/paa` (Python 3.12.16), rebuilt
+  with `pip install -e ".[dev]"` — the documented dev shape (dev resolves
+  `paa[api]`/`paa[s3]`/`paa[attest]`/`paa[tui]`; vector/graph/embeddings and the
+  postgres driver stay uninstalled — their suites skip by name for exactly that,
+  76 dependency skips in tests/storage alone). pytest 9.2.0 / mypy 2.4.1 / ruff
+  0.17.6 — the same versions CI resolves. No service containers this session:
+  `scripts/test-env.sh` was not brought up, so server-gated suites skip by
+  design; CI's gate (all) job is the authority for those paths.
+- Full gate on the pre-edit tree (2026-12-15): `ruff check src tests` → All
+  checks passed!; `mypy src` → Success: no issues found in 267 source files;
+  `pytest tests/ -q` → 7,353 collected = **7,105 passed / 246 skipped / 2
+  xfailed / 0 failed**, exit 0 (warnings only: the rpc_host subprocess-teardown
+  PytestUnraisableExceptionWarning noise); `scripts/status.py --check` →
+  "README.md block matches the generated block".
+- Historical per-close gate numbers (Wave 7/8/9, the audit rounds, the
+  evidence-runtime waves) live in the archived campaign rows below and in CI —
+  do not re-derive them here. CI run evidence for the campaign close: 17/17
+  jobs green on PRs #16/#17 (including the new bundle-verify workflow), and the
+  close-out's final state at 3d74f34: ruff 0 / mypy 0 (267 files) / full pytest
+  exit 0 (~7,270 collected) — `docs/agent-ops/20261204-evidence-runtime/SUMMARY.md`.
+- The pytest 9 double `-q` note still applies: addopts plus a manual `-q`
+  suppresses the summary line — count with a single `-q` or read the dots.
 
 ### Archived campaign: W6-LOOPS — SPEC 2 Wave 6: loops everywhere (2026-11-24, closed)
 
@@ -748,7 +703,7 @@ lesson extended: green units must survive not only agent deadlines but host loss
 
 **Wave 9 is closed — all seven rows landed** (C9.1–C9.6 + INT; the deferred work the operator ordered: the hosted marketplace, the effect registry with `paa rollback`, the RPC step protocol with `paa-pipeline/1` frozen, the mcp-host adapter, the authoring kit, and the two design docs). Delivery notes: five parallel feature worktrees, subagent runs cut off repeatedly by tool deadlines and recovered by the checkpoint-restart pattern, every branch pushed to the remote the moment it was green — the rule adopted after the first attempt's branches were lost entirely to a sandbox recycle.
 
-### Campaign: W9A-REVIEW — the external review round (2026-11-28)
+### Archived campaign: W9A-REVIEW — the external review round (2026-11-28, closed 2026-11-28)
 
 The operator returned a ranked review of the closed Wave 9 tree: six findings, from a
 High (the installer fails open) to hygiene. Every finding was verified against the code
@@ -767,7 +722,7 @@ a subagent branch (feat/registration) because its files were disjoint from the r
 
 **The review round is closed — all six findings fixed** (the High first: the installer now fails closed; the two execution paths are one selection door recorded in the ledger; the audit tells the current truth and the citation lock now sees semantic drift; registration is open; the one real connection leak is fixed; the artefacts are gone from the tree).
 
-### Campaign: W9B-POLISH — the cooldown polish built (2026-11-30, opened)
+### Archived campaign: W9B-POLISH — the cooldown polish built (2026-11-30, closed 2026-11-30)
 
 The operator ordered the not-yet-done work. The board's own audit of what remains:
 the C9.6 design pair (`docs/plans/2026-11-27-polish-roadmap.md`,
@@ -867,18 +822,18 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   event types, mid-thread harness swap with the chain unbroken), C7.6 ACP v1
   (`paa acp serve` + the mediated client on the shared framing kit, ADR-0053).
   **Wave 7 is closed — all six rows landed.**
-- P3 (RPC host/protocol), the P6 adapters beyond observe,
-  record and acp-client (mcp-host in its full form), P7 (authoring kit) → not
-  started; `paa-pipeline/1`
-  stays draft — freezing waits for P3's RPC run (the spec's own rule).
+- ~~P3 (RPC host/protocol), the P6 mcp-host adapter, P7 (authoring kit)~~ →
+  **done in Wave 9** (C9.3 the RPC host + ADR-0055 freezing `paa-pipeline/1`,
+  C9.4 `builtin.mcp-host`, C9.5 the authoring kit); the hosted marketplace
+  (P5) shipped on the operator's explicit order (C9.1) — the ask lifted the gate.
 - ~~P5-lite (the `pipeline` package kind, local-dir + pinned-git distribution,
-  signed `.paapkg` through the five gates)~~ → **done in Wave 8** (C8.6). The
-  hosted marketplace — publishing, the loop economy — stays parked on the
-  spec's own rule: a real outside author (P5's gating sentence).
+  signed `.paapkg` through the five gates)~~ → **done in Wave 8** (C8.6); publishing
+  to a hub and the loop economy followed in Wave 9 (C9.1) — what stays conditional
+  is the commercial layer (payments, reputation), not signed distribution.
 - C5.1/G1 real-model S1: PENDING, operator-blocking (no model key in this sandbox);
   run book in `docs/operations/2026-11-09-next-spec/g1-decision.md`.
 
-### Deliverables of this campaign
+### Deliverables of the Wave 7 campaign (download/ artifacts)
 
 - `/home/z/my-project/download/paa-wave7-complete.patch` + `.bundle` — combined
   diff and git bundle of all unpushed commits through the Wave 7 close (every
@@ -918,10 +873,20 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Archive (finished rows)
 
-### Campaign: EVRT — evidence-runtime resume (2026-12-13, in progress)
+### Archived campaign: EVRT — the evidence-runtime implementation (2026-12-13, closed 2026-12-14)
 
-- Run dir: `docs/agent-ops/20261204-evidence-runtime/` (resumed in place; plan: `docs/plans/2026-12-13-evidence-runtime-implementation.md`; spec: `NEW_PRODUCT_SPEC.md`).
-- Baseline at resume: 574ed36 — ruff 0, mypy 0 (255 files), pytest 6,527 passed / 250 skipped / 2 xfailed / 0 failed; skip reasons recorded in the run mission (extras/servers/host guards only).
-- Wave 1R CLOSED 2026-12-13 (T-000 reconciliation + T-002R hardening; PR #12; reviews: code + test + delta, 0 BLOCKER / 0 MAJOR).
-- Waves 2 (T-005 profiles ∥ T-006 harness adapter, then T-007 eval pinning), 3 (T-008 run summary, T-009 paa-report/1), 4 (T-010 review stage, T-011 GitHub Action ∥ T-012 tail metrics), 5 (T-013 repo policy, operator go-ahead received) follow; sole cli/main.py writer per wave.
-- Board discipline: this row is appended at file end (no line shifts); the run ledger is the source of truth for resume.
+- Run dir: `docs/agent-ops/20261204-evidence-runtime/` (SUMMARY.md is the close-out; plan:
+  `docs/plans/2026-12-13-evidence-runtime-implementation.md`; spec: `NEW_PRODUCT_SPEC.md`).
+- All five wave gates DONE and merged: W1R reconcile+pin (T-000/T-002R, PR #12), W2
+  authority+harness (T-005 policy profiles, T-006 claude-code adapter, PR #13), W2.5
+  eval pinning (T-007, PR #14), W3 report layer (T-008 the 11-item run summary, T-009
+  `paa-report/1`, PR #15), W4 review+CI+metrics (T-010 the independent review stage,
+  T-011 the fail-closed GitHub Action, T-012 tail metrics, PR #16), W5 repo policy
+  (T-013 `paa-repo-policy/1`, PR #17); close-out PR #18 (e545bed).
+- Final evidence at the close: every BLOCKER/MAJOR review finding FIXED with fail-before
+  evidence (W4: 5 MAJORs; W5: 3 MAJORs + the report-claim CORRECTION), dispositions in
+  the ledger; two live CI runs at 17/17; final gate at 3d74f34 green (ruff 0 / mypy 0 in
+  267 files / full pytest exit 0 / status --check green).
+- Residual, operator-gated by design: §10 pilot criteria, §11 open decisions, the
+  verifier-side `paa verify --expect-head` (A-009, designated additive follow-up), the
+  trusted-checkout workflow_run/merge-queue pattern, P2 / multi-user G1 / H4 / H5 gates.

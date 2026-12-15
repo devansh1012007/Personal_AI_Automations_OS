@@ -37,7 +37,7 @@ Major subsystems:
 | Marketplace | `src/paa/marketplace/` | Signed packages, five-gate installer, registry clients |
 | Observability | `src/paa/observability/` | Logging, metrics, tracing, execution runs |
 | Daemon | `src/paa/daemon.py` | Dispatch, ingestion, maintenance loops |
-| CLI | `src/paa/cli/main.py` | `paa submit/run/status/ledger/recover/doctor/serve/agent/mode/tui/memory/chat/mcp/pipeline/observe/attest/verify/rollback` |
+| CLI | `src/paa/cli/main.py` | `paa init/version/submit/run/status/ledger/rollback/gate/recover/doctor/serve/mode/tui/review/verify/agent/observe/improve/memory/chat/mcp/pipeline/attest/record/eval/thread/acp/skills/profile` |
 | API | `src/paa/api/` | FastAPI ingestion edge (loopback only, port 8787) |
 | TUI | `src/paa/tui/` | Interactive dashboard |
 

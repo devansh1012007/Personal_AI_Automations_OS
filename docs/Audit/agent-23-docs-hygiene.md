@@ -57,7 +57,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Root cause: README's honesty campaign (deleting an earlier false claim) was not revisited after Wave 7 actually shipped ACP v1 (C7.6, closed 2026-11-25).
 - Trigger: a reader (or harness) trusts the README's implementation-status section.
 - Expected: status claims match the checkout (the README itself promises at :9 that status lines describe "implementation boundaries").
-- Actual: ACP v1 exists: `paa acp serve`/`paa acp client` (src/paa/cli/acp.py:84,132), full implementation src/paa/acp/ (1,596 LOC), ADR-0053 Accepted ("Recorded 2026-11-25 by Wave 7 task C7.6"), tests/acp/ (7 files), AGENTS.md:867-868 "C7.6 ACP v1 … done in Wave 7". VISION.md Horizon 0 (~line 229) and ROADMAP.md:38 say an ACP server exists — three top-level docs, three positions, README's is the false one.
+- Actual: ACP v1 exists: `paa acp serve`/`paa acp client` (src/paa/cli/acp.py:84,132), full implementation src/paa/acp/ (1,596 LOC), ADR-0053 Accepted ("Recorded 2026-11-25 by Wave 7 task C7.6"), tests/acp/ (7 files), AGENTS.md:822-823 "C7.6 ACP v1 … done in Wave 7". VISION.md Horizon 0 (~line 229) and ROADMAP.md:38 say an ACP server exists — three top-level docs, three positions, README's is the false one.
 - Impact: README is the doc most readers trust first; this inverts reality for a headline feature and undermines the README's own "honest status" contract.
 - Recommended fix: rewrite the three README lines to reflect ACP v1 shipped (ADR-0053), keep the honest note that gVisor duplex containment for MCP/ACP sessions remains open; align VISION/ROADMAP wording to one position.
 - Missing test: a conventions test asserting that every "X does not exist / is planned" claim in README's status sections names no registered CLI group that exists (`paa acp` is registered at main.py:1381) — a semantic claim lock, which the mechanical path:line lock cannot provide.
@@ -81,9 +81,9 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (consistency)
 - Component: README.md / docs/README.md
-- Location: README.md:319 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doctor/serve/mode/tui/agent/memory/chat/mcp`") vs docs/README.md:40 ("`paa submit/run/status/ledger/recover/doctor/serve/agent/mode/tui/memory/chat/mcp/pipeline/observe/attest/verify/rollback`") vs actual registry (src/paa/cli/main.py:128-1379)
+- Location: README.md:325 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doctor/serve/mode/tui/agent/memory/chat/mcp`") vs docs/README.md:40 ("`paa submit/run/status/ledger/recover/doctor/serve/agent/mode/tui/memory/chat/mcp/pipeline/observe/attest/verify/rollback`") vs actual registry (src/paa/cli/main.py:128-1379)
 - Root cause: hand-maintained lists; Wave 7/8/9 registrations (observe, attest, verify, record, eval, thread, acp, skills, improve, pipeline, init, rollback) never fully propagated.
-- Trigger: any reader checking CLI surface; the README's Quick start itself (README.md:50-68) uses `paa observe`, `paa record`, `paa attest`, `paa verify` — none of which README.md:319 lists, and `paa acp` (a whole top-level group, main.py:1381) is absent from both lists.
+- Trigger: any reader checking CLI surface; the README's Quick start itself (README.md:50-68) uses `paa observe`, `paa record`, `paa attest`, `paa verify` — none of which README.md:325 lists, and `paa acp` (a whole top-level group, main.py:1381) is absent from both lists.
 - Expected: one accurate inventory, or a generated one.
 - Actual: two contradictory partial lists; real surface is 18 commands/groups including init (main.py:1527) and rollback (main.py:309).
 - Impact: low per-instance but it is the first touchpoint for every new user/agent; also feeds F-23-01's confusion.
@@ -305,7 +305,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (accuracy)
 - Component: README.md
-- Location: README.md:289-312 (e.g. "Sandbox … Tested | 201", "Ledger … 71") vs AGENTS.md:328-329 ("its per-subsystem test counts in the build-status table are approximate — the total line is stale too, so reconcile neither against it") vs docs/architecture/repository-map.md:139-153 (a third, different set: "tests/sandbox/ 39 tests", "tests/ledger/ 71")
+- Location: README.md:289-318 (e.g. "Sandbox … Tested | 201", "Ledger … 71") vs AGENTS.md:328-329 ("its per-subsystem test counts in the build-status table are approximate — the total line is stale too, so reconcile neither against it") vs docs/architecture/repository-map.md:139-153 (a third, different set: "tests/sandbox/ 39 tests", "tests/ledger/ 71")
 - Root cause: the generated-status discipline (scripts/status.py, CI `status --check` at .github/workflows/ci.yml:538) covers only the `<!-- STATUS:BEGIN/END -->` block, not the hand-maintained table above it.
 - Trigger: anyone quoting per-subsystem numbers.
 - Expected: one set of numbers, generated.

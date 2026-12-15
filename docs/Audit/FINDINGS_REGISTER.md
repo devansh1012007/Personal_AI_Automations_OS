@@ -155,7 +155,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-22-06 | Medium | testing / deployment | deploy/worker, deploy/toolbox, CI | .github/workflows/ci.yml:581-622 (embed-image job builds only `Dockerfile` and ` | confirmed | not individually verified | OPEN |
 | F-22-07 | Medium | testing | tests/deployment + CI | tests/deployment/test_compose_config.py:15-18 ("No YAML parser is needed — and n | confirmed | not individually verified | OPEN |
 | F-23-02 | Medium | docs (staleness/consistency) | docs/ROADMAP.md | docs/ROADMAP.md:30-33 (measured at `4ac96db`: "about 52,000 lines of source, 3,1 | confirmed | not individually verified | OPEN |
-| F-23-03 | Medium | docs (consistency) | README.md / docs/README.md | README.md:319 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doct | confirmed | not individually verified | OPEN |
+| F-23-03 | Medium | docs (consistency) | README.md / docs/README.md | README.md:325 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doct | confirmed | not individually verified | OPEN |
 | F-23-04 | Medium | docs (consistency/links) | docs/adr/README.md, AGENTS.md, docs/READ | docs/adr/README.md:22-39 (links to 0001–0007, 0009, 0011–0014, 0016–0018 bodies  | confirmed | not individually verified | OPEN |
 | F-23-05 | Medium | docs (duplication/hygiene) | docs/plans, docs/plans and audits | docs/plans/w3-w5.md == "docs/plans and audits/w3-w5.md" (901 LOC, byte-identical | confirmed | not individually verified | OPEN |
 | F-23-06 | Medium | docs (staleness) | docs/architecture/repository-map.md | :108 (CLI row lists "version, submit, run, status, ledger, gate, recover, doctor | confirmed | not individually verified | OPEN |
@@ -309,7 +309,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-23-14 | Low | docs (staleness) | docs/architecture/overview.md | :5–6 ("roughly 28,000 lines with ~755 tests") vs README.md:315 generated status  | confirmed | not individually verified | OPEN |
 | F-23-16 | Low | docs (links) | docs/plans/2026-11-21-pipeline-platform- | :7 — `[2026-11-12-next-spec-2.md](2026-11-12-next-spec-2.md)` — the file is actu | confirmed | not individually verified | OPEN |
 | F-23-18 | Low | docs (stale ops instructions) | AGENTS.md coordination board | AGENTS.md:575 ("Repo: `/home/z/my-project/paa`, branch `wave-7f` @ ebbb439 (push | confirmed | not individually verified | OPEN |
-| F-23-19 | Low | docs (accuracy) | README.md | README.md:289-312 (e.g. "Sandbox … Tested | 201", "Ledger … 71") vs AGENTS.md:32 | confirmed | not individually verified | OPEN |
+| F-23-19 | Low | docs (accuracy) | README.md | README.md:289-318 (e.g. "Sandbox … Tested | 201", "Ledger … 71") vs AGENTS.md:32 | confirmed | not individually verified | OPEN |
 | F-24-04 | Low | docs | docs/plans/2026-11-27-polish-roadmap.md  | `docs/plans/2026-11-27-polish-roadmap.md:3-4` ("Status: DESIGN. No production co | confirmed | not individually verified | OPEN |
 | F-24-11 | Low | docs / roadmap | docs/plans/2026-11-21-next-spec-2.md ↔ H | `docs/plans/2026-11-21-next-spec-2.md:36` (gap 9 "Closed by **W7**" lists "no ob | confirmed | not individually verified | OPEN |
 | F-24-12 | Low | consistency | src/paa/context/allocator.py ↔ queue pro | `src/paa/context/allocator.py:270` (the only `queue.claim(StreamName.WORKERS_ALL | confirmed | not individually verified | OPEN |
