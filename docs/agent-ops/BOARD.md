@@ -342,7 +342,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   verifier-side `paa verify --expect-head` (A-009, designated additive follow-up), the
   trusted-checkout workflow_run/merge-queue pattern, P2 / multi-user G1 / H4 / H5 gates.
 
-### Active campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, in progress)
+### Active campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, closed — merged as PR #21)
 
 - Run dir: `docs/agent-ops/20261215-p0-safety-hygiene/`; adopted plan:
   `docs/plans/2026-12-15-paa-next-phases.md` (P0→P7; this campaign executes Phase 0 only).
