@@ -265,6 +265,74 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       # ------------------------------------------------------------------
+      # LOCK EXCEPTIONS — the install sites that deliberately DO NOT read
+      # uv.lock (T-202, plan Appendix B F-005). The three gate-matrix
+      # shapes sync from the lock in the `install the package` step below;
+      # every other install site stays pip-based and floating, and each is
+      # a recorded decision, not an oversight:
+      #
+      #   * this job's `install the gate tooling` step installs
+      #     pytest/ruff/mypy/hypothesis out of the pyproject `dev` extra
+      #     via tomllib — pyproject-derived by the F-005 scope decision,
+      #     and the reason the venv keeps its pip.
+      #   * the status job's `install the package (dev shape)` step.
+      #   * the coverage job's `install the package (dev shape)` step.
+      #   * the audit job's `install the package (dev shape) and the
+      #     auditor` step — pip-audit freezes the INSTALLED environment
+      #     and audits that freeze; its step text stays byte-identical.
+      #   * the packaging job's `install the build tooling` step.
+      #   * deploy.yml (release machinery: two pip installs of the
+      #     package) and eval-integration.yml (dispatch-only evidence
+      #     runs) — separate files, separate deliberate change.
+      #   * Dockerfile and Dockerfile.embed — the wheelhouse builds;
+      #     locking them doubles the CI iteration surface this phase
+      #     (deferred to a later phase).
+      #   * .github/actions/paa-verify/action.yml — installs `paa[attest]`
+      #     from a PINNED REF of this repository (it pins the ref, not
+      #     the dep versions; the lock cannot speak for a git ref).
+      #
+      # Converting any of these is a separate, deliberate change — the
+      # structural test (tests/ci/test_ci_install_shape.py) refuses an
+      # exceptions block that stops naming them.
+      # ------------------------------------------------------------------
+
+      # ------------------------------------------------------------------
+      # uv, pinned twice. The three install shapes below sync from the
+      # committed uv.lock — the reviewed, hash-recorded resolution — so
+      # the runner's resolver is not free to move under the gate. The
+      # action is pinned by digest like every other third-party action
+      # here, and the uv version is pinned to the uv that GENERATED
+      # uv.lock: a uv that did not write the lock cannot be trusted to
+      # read it byte-compatibly, so bumping uv and regenerating the lock
+      # must be the same commit.
+      # ------------------------------------------------------------------
+      - name: set up uv (pinned)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          # uv's own download cache, keyed on the lockfile — and per matrix
+          # leg, because the three shapes download different package sets
+          # and would otherwise race one shared cache key. The setup-python
+          # pip cache above is KEPT: the gate-tooling step below still
+          # installs through pip, and its cache key (pyproject.toml) is
+          # still the right one for that consumer.
+          enable-cache: "true"
+          cache-dependency-glob: uv.lock
+          cache-suffix: ${{ matrix.install }}
+
+      # ------------------------------------------------------------------
+      # The anti-drift tripwire. The `uv sync --frozen` installs below
+      # refuse to re-resolve — the committed lock is the truth — so THIS
+      # step is what refuses a lock that no longer matches pyproject.toml.
+      # A dependency edit without `uv lock` goes red here, before anything
+      # installs; the resolution is deliberate: run `uv lock`, review the
+      # resolution diff, commit the refreshed lock with the pyproject edit
+      # (or revert the edit).
+      # ------------------------------------------------------------------
+      - name: check the lockfile is fresh
+        run: uv lock --check
+
+      # ------------------------------------------------------------------
       # Belt-and-braces, not the load-bearing pin. Read the header of
       # this file before touching it.
       #
@@ -332,13 +400,23 @@ jobs:
           .venv/bin/python -m pip install --upgrade pip
 
       # ------------------------------------------------------------------
-      # The install, in the shape the matrix names.
+      # The install, in the shape the matrix names — from the LOCKFILE.
       #
-      # `pip install -e ".${{ matrix.extras }}"` — for the minimal shape
-      # that is `pip install -e "."`, which installs the CORE
-      # dependencies and no extra. It is a real check, not a formality:
-      # it fails at import if anything in a core path needs an optional
-      # heavy dependency.
+      # The three matrix shapes map onto `uv sync --frozen`: minimal (no
+      # extra), dev (`--extra dev`), all (`--extra all`). `--frozen` means
+      # the resolution is NOT recomputed here — the committed uv.lock is
+      # the truth, and `uv lock --check` above is what refuses a stale
+      # one. Syncing installs the project itself in editable mode, which
+      # is what `pip install -e ".<extras>"` did here; the venv created by
+      # the step above is reused in place, so the gate commands below
+      # still address the same `.venv/bin/python`, with the pip the
+      # gate-tooling step installs through (uv does not strip it —
+      # measured, see the T-202 report).
+      #
+      # The minimal shape is a real check, not a formality: it fails at
+      # import if anything in a core path needs an optional heavy
+      # dependency. That property is unchanged — it is now the lock's
+      # minimal resolution that must fail, rather than today's.
       # ------------------------------------------------------------------
       - name: install the package (${{ matrix.install }})
         env:
@@ -361,8 +439,13 @@ jobs:
               sleep $((attempt * 10));
             done;
           }
-          echo "install shape: .${PAA_CI_EXTRAS}"
-          retry .venv/bin/python -m pip install -e ".${PAA_CI_EXTRAS}"
+          echo "install shape: .${PAA_CI_EXTRAS} (from uv.lock)"
+          case "$PAA_CI_EXTRAS" in
+            "")      retry uv sync --frozen ;;
+            "[dev]") retry uv sync --frozen --extra dev ;;
+            "[all]") retry uv sync --frozen --extra all ;;
+            *) echo "unknown install shape: ${PAA_CI_EXTRAS}" >&2; exit 2 ;;
+          esac
 
       # ------------------------------------------------------------------
       # The gate's own tooling.
