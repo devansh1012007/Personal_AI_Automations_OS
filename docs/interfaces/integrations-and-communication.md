@@ -6,7 +6,7 @@ external substrates (Qdrant, Kuzu, Redis, the S3 object store), and (4) the
 stdio MCP server (`paa mcp serve`), which a harness spawns to reach PAA
 memory and chat as tools ([mcp-server.md](mcp-server.md)). There is no service mesh, no
 message broker beyond the durable SQLite/Redis queue, no webhooks, and no
-ingestion bridges (Telegram/email/Slack) yet (`README.md:259`).
+ingestion bridges (Telegram/email/Slack) yet (`README.md:263`).
 
 ## 1. Model providers (the primary external integration)
 
@@ -131,7 +131,7 @@ uvicorn over the FastAPI app plus the daemon loops over one shared runtime
 
 ## 6. What is NOT integrated (honest gaps)
 
-- No ingestion bridges (Telegram/email/Slack) — CLI/HTTP only (`README.md:259`).
+- No ingestion bridges (Telegram/email/Slack) — CLI/HTTP only (`README.md:263`).
 - No webhooks.
 - No network service-to-service RPC beyond in-process agent messages; the one
   RPC surface is the stdio MCP server (`paa mcp serve`), spawned by its client
@@ -141,9 +141,9 @@ uvicorn over the FastAPI app plus the daemon loops over one shared runtime
 - No API keys, OAuth, or mTLS on the ingestion API (single-user loopback).
 - No pagination on `/ledger/{id}` (returns all events; capped at 10_000 for
   open-correlations count only).
-- Marketplace/skills/coder layers import cleanly but are not wired into the
-  orchestrator's main task path; no built-in file-edit/bash/web/git skills
-  (`README.md:259`).
+- Marketplace/skills/coder layers run through their own doors and the pipeline
+  platform, not the orchestrator's default worker; the coder loop's built-in
+  file/shell/git tools are journaled to the ledger (`README.md:256`).
 
 ## Related documents
 
