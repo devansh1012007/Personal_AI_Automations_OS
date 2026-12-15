@@ -311,10 +311,47 @@ class TestRecordRun:
         assert "'PATH'" in result.output
         assert "/tmp/attacker" not in result.output
 
+    def test_a_reserved_key_is_refused_among_benign_items(self) -> None:
+        """Multi-item --env (TREV P1-2): the loop must judge EVERY item in
+        order — a benign item before the reserved one must not shadow the
+        refusal (a check-only-the-first-item regression passes FOO=bar and
+        silently accepts PATH)."""
+        result = runner.invoke(
+            app,
+            [
+                "record", "run",
+                "--env", "FOO=bar", "--env", "PATH=/tmp/attacker",
+                "--", "true",
+            ],
+        )
+        assert result.exit_code == 2
+        assert "reserved child key" in result.output
+
+    def test_an_early_malformed_item_wins_the_refusal_order(self) -> None:
+        """Multi-item --env order semantics (TREV P1-2): items are judged in
+        --env order and the FIRST offending item decides the refusal — the
+        early malformed spec wins over the later reserved key, so a
+        check-only-the-last-item regression would report the reserved
+        wording instead and fail this pin."""
+        result = runner.invoke(
+            app,
+            [
+                "record", "run",
+                "--env", "NO_EQUALS_SIGN", "--env", "PATH=/tmp/attacker",
+                "--", "true",
+            ],
+        )
+        assert result.exit_code == 2
+        assert "KEY=VAL" in result.output
+        assert "reserved child key" not in result.output
+
     def test_a_whitespace_padded_key_passes_like_observe(self, tmp_path: Path) -> None:
         """Parity, no stricter: observe passes ' PATH=…' through with a
         leading-space key name (' PATH'.upper() != 'PATH'), so the record
-        door must too — the doors stay identical on every shape."""
+        door must too — the doors stay identical on every reserved-key
+        shape (the one documented divergence is the empty-key ``=value``
+        shape, where record keeps the malformed-KEY=VAL wording; see the
+        record.py comment)."""
         ws = tmp_path / "ws"
         ws.mkdir()
         result = runner.invoke(

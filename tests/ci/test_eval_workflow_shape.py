@@ -68,10 +68,6 @@ class TestTheVendorStepIsPinned:
             "eval-integration.yml lost the pinned install: "
             "`npm install -g @anthropic-ai/claude-code@<exact-semver>` is required"
         )
-        assert re.fullmatch(r"\d+\.\d+\.\d+", match.group(1)), (
-            f"pin {match.group(1)!r} is not bare semver — a range or tag "
-            "resolves at install time, which is the property locked out here"
-        )
 
     def test_the_pinned_spec_is_the_locked_literal(self):
         # Bumping the pin must touch this constant in the same commit, so the
@@ -116,7 +112,17 @@ class TestTheScopeGuards:
                 f"a `{forbidden_trigger}` trigger appeared; the dispatch-only "
                 "property is why the unpinned install never touched the gate"
             )
-        assert "contents: read" in text, "the permission floor moved"
+        # Set-equality, not a substring (R-W1-102 / TREV mutation E6: adding
+        # `contents: write` beside the floor kept the old substring check
+        # green). The workflow must carry exactly one `contents:` permission
+        # token and it must be `read`, so a widened floor, an extra token or
+        # an upgraded token all fail.
+        contents_tokens = re.findall(r"contents:\s*(\S+)", text)
+        assert contents_tokens == ["read"], (
+            f"the permission floor changed: contents tokens are "
+            f"{contents_tokens!r}; exactly ['read'] is required — an opt-in "
+            "dispatch job needs no write access to the repo"
+        )
 
     def test_the_deferred_pip_install_site_is_untouched(self):
         # P-003's deferred site: the floating `pip install -e ".[dev]"` is

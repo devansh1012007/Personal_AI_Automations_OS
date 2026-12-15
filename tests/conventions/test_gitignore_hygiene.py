@@ -165,19 +165,51 @@ class TestWhatThePatternsDoNotCover:
     def test_path_is_not_ignored(self, tmp_path: Path, path: str) -> None:
         repo = _scratch_repo(tmp_path)
         probe = _git("check-ignore", "-q", "--", path, cwd=repo)
-        assert probe.returncode != 0, (
-            f"{path!r} became ignored; the plan pattern's meaning changed — "
-            "update NOT_COVERED with a plan-deviation note"
+        # R-W1-105: exactly exit 1 — git check-ignore's honest "not ignored"
+        # verdict. A laxer `!= 0` would also accept exit 128 (git misuse,
+        # e.g. a broken repo), silently passing a broken invocation as a
+        # semantics verdict.
+        assert probe.returncode == 1, (
+            f"{path!r}: expected the not-ignored verdict (exit 1), got "
+            f"exit {probe.returncode} (stderr: {probe.stderr!r}) — either the "
+            "path became ignored (the plan pattern's meaning changed; update "
+            "NOT_COVERED with a plan-deviation note) or the invocation broke"
         )
 
 
 class TestTheControlGuardsAgainstOverBroadPatterns:
-    """The new patterns must not swallow source code, tracked or untracked."""
+    """The new patterns must not swallow source code, lockfiles or docs.
 
-    def test_a_source_file_is_not_ignored(self, tmp_path: Path) -> None:
+    One control path per class of bystander file the patterns could swallow
+    if they grew (R-W1-103 / TREV mutation G6: an appended ``*.lock`` sailed
+    through the single-path control). These were green before the fix and
+    stay green after — they lock the fix's blast radius, not just its presence.
+    """
+
+    @pytest.mark.parametrize(
+        ("path", "mutation_it_kills"),
+        [
+            ("src/paa/config.py", "a source-code pattern (*.py, src*)"),
+            # TREV G6 proved an appended `*.lock` went unnoticed: uv.lock is
+            # the dependency lock a future T-202/uv migration would add, and
+            # a silently-ignored lockfile is exactly the silent-swallow class.
+            ("uv.lock", "a lockfile pattern (*.lock)"),
+            ("README.md", "a docs pattern (*.md, README*)"),
+        ],
+        ids=["source", "uv.lock", "README.md"],
+    )
+    def test_a_control_path_is_not_ignored(
+        self, tmp_path: Path, path: str, mutation_it_kills: str
+    ) -> None:
         repo = _scratch_repo(tmp_path)
-        probe = _git("check-ignore", "-q", "--", "src/paa/config.py", cwd=repo)
-        assert probe.returncode != 0, "an ignore pattern grew over src/paa/config.py"
+        probe = _git("check-ignore", "-q", "--", path, cwd=repo)
+        # R-W1-105: exactly exit 1, the honest "not ignored" verdict (see
+        # TestWhatThePatternsDoNotCover).
+        assert probe.returncode == 1, (
+            f"{path!r}: expected the not-ignored verdict (exit 1), got exit "
+            f"{probe.returncode} (stderr: {probe.stderr!r}) — an ignore "
+            f"pattern grew over a bystander file ({mutation_it_kills})"
+        )
 
     def test_a_source_file_is_still_tracked(self) -> None:
         # Ignores do not untrack, but this is the tripwire the investigation's

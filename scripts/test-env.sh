@@ -152,6 +152,26 @@ up_postgres() {
     echo "postgres: up (socket $RUN/pg, trust auth, pg_trgm + vector present)"
 }
 
+# One write-once secret generator for the Garage block: create $1 (a path
+# under $RUN) holding $2 random bytes as lowercase hex — but only when the
+# file is missing or EMPTY. `-s` is the whole write-once contract (P0-8): an
+# empty or missing file is (re)generated; a NON-EMPTY file is never touched,
+# even if it looks corrupt (a truncated write, ENOSPC) — regenerating a
+# secret against the persisted garage-meta dir it created is the worse
+# failure, so corruption is for the operator to diagnose, never auto-rotated.
+# openssl is used when present; the /dev/urandom fallback keeps a bare host
+# booting (both paths emit hex-only bytes, so the sed substitution stays
+# injection-free). The file lands mode 0600.
+generate_garage_secret() {
+    local file="$1" nbytes="$2"
+    if [ ! -s "$file" ]; then
+        openssl rand -hex "$nbytes" >"$file" 2>/dev/null \
+            || { head -c "$nbytes" /dev/urandom | od -An -tx1 | tr -d ' \n' \
+                >"$file"; }
+        chmod 600 "$file"
+    fi
+}
+
 # ---- Two distinct S3 implementations (SeaweedFS + Garage), no docker ----
 up_s3() {
     mkdir -p "$RUN"
@@ -185,22 +205,12 @@ EOF
         # already use) instead of being committed literals. Write-once is the
         # load-bearing half: `down` never wipes garage-meta/garage-data, so a
         # restart runs against the meta dir the original secret created — a
-        # per-up rotation would break restart-with-persisted-data. `-s` keeps
-        # the guard honest (an empty/corrupt file is repaired, a real one is
-        # never touched). openssl is used when present; the /dev/urandom
-        # fallback keeps a bare host booting. Files are mode 0600.
-        if [ ! -s "$RUN/garage.rpc_secret" ]; then
-            openssl rand -hex 32 >"$RUN/garage.rpc_secret" 2>/dev/null \
-                || { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' \
-                    >"$RUN/garage.rpc_secret"; }
-            chmod 600 "$RUN/garage.rpc_secret"
-        fi
-        if [ ! -s "$RUN/garage.admin_token" ]; then
-            openssl rand -hex 24 >"$RUN/garage.admin_token" 2>/dev/null \
-                || { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' \
-                    >"$RUN/garage.admin_token"; }
-            chmod 600 "$RUN/garage.admin_token"
-        fi
+        # per-up rotation would break restart-with-persisted-data. The whole
+        # contract (write-once guard, openssl + urandom fallback, 0600 mode)
+        # lives in generate_garage_secret above, so both files share one
+        # implementation and the shape tests can execute it verbatim.
+        generate_garage_secret "$RUN/garage.rpc_secret" 32
+        generate_garage_secret "$RUN/garage.admin_token" 24
         PAA_RPC_SECRET="$(cat "$RUN/garage.rpc_secret")"
         PAA_ADMIN_TOKEN="$(cat "$RUN/garage.admin_token")"
         cat > "$RUN/garage.toml" <<'EOF'
@@ -225,6 +235,13 @@ admin_token = "ADMIN_TOKEN_PLACEHOLDER"
 EOF
         sed -i -e "s|GARAGE_RUN|$RUN|g" -e "s|RPC_SECRET_PLACEHOLDER|$PAA_RPC_SECRET|g" \
             -e "s|ADMIN_TOKEN_PLACEHOLDER|$PAA_ADMIN_TOKEN|g" "$RUN/garage.toml"
+        # The assembled toml carries both secrets after the sed — the cat
+        # heredoc created it under the operator's umask (typically 0644) and
+        # nothing tightened it — so the restrictive mode is set HERE, after
+        # the last write that puts a secret into the file (R-W1-001; a
+        # script-wide umask 077 was rejected: it would also tighten
+        # unrelated files like redis.pid and the logs).
+        chmod 600 "$RUN/garage.toml"
         ("$RUN/garage" -c "$RUN/garage.toml" server >"$RUN/garage.log" 2>&1 &)
         sleep 3
         # Kept-and-fixed, not dropped: the old export carried a committed
@@ -239,6 +256,9 @@ EOF
         "$RUN/garage" -c "$RUN/garage.toml" layout apply --version 1 >/dev/null 2>&1 || true
         if ! "$RUN/garage" -c "$RUN/garage.toml" key info paa-test >/dev/null 2>&1; then
             "$RUN/garage" -c "$RUN/garage.toml" key create paa-test >"$RUN/garage-key.txt" 2>&1
+            # The key file carries the S3 secret key material: mode 0600 like
+            # every other secret-bearing file in this block (R-W1-001).
+            chmod 600 "$RUN/garage-key.txt"
         fi
         "$RUN/garage" -c "$RUN/garage.toml" key allow --create-bucket paa-test >/dev/null 2>&1 || true
         GK=$(grep -oE 'GK[0-9a-f]{24}' "$RUN/garage-key.txt" | head -1 || true)

@@ -157,12 +157,17 @@ def record_run(
             console.print(f"[red]--env expects KEY=VAL, got {item!r}[/red]")
             raise typer.Exit(2)
         if key.upper() in RESERVED_CHILD_ENV:
-            # The observe door's refusal, byte-identical (F-17-07): the
-            # sandbox owns PATH, HOME, temp and loader variables, and
-            # build_child_env is caller-wins, so a reserved key here
-            # would replace what the sandbox built rather than add to
-            # it. The canonical set is shared so this third env door
-            # cannot grow its own idea of "reserved".
+            # The observe door's refusal, byte-identical for every reserved
+            # key (F-17-07): the sandbox owns PATH, HOME, temp and loader
+            # variables, and build_child_env is caller-wins, so a reserved
+            # key here would replace what the sandbox built rather than add
+            # to it. The canonical set is shared so this third env door
+            # cannot grow its own idea of "reserved". One deliberate
+            # divergence, not covered by that claim: the empty-key shape
+            # ``=value`` keeps the malformed-KEY=VAL refusal above, where
+            # observe's combined guard prints this reserved wording for
+            # ``''`` — same exit 2 either way (the choice is documented in
+            # the IMPL-01 report §9).
             console.print(
                 f"[red]--env refuses reserved child key {key!r}[/red] — "
                 "the sandbox owns PATH, HOME, temp and loader variables"
