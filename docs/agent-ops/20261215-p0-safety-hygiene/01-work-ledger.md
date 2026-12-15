@@ -27,7 +27,11 @@
 | T-103 | P-006 | docs | SURFACE | stale doc truth (dead ref, stale header, stale rows) | `docs/plans/2026-11-21-pipeline-platform-spec.md`, `docs/plans/2026-12-13-evidence-runtime-implementation.md`, `docs/Audit/VISION_GAP_REGISTER.md` | none | none | T-003 | — | 1 | W1-IMPL-03 | DONE | 7ebca7f | reports/w1-impl/W1-IMPL-03-T-103.md |
 | T-201 | P-007 | docs/board | DEEP | AGENTS.md 116 KB carries the board; board must move; 4 in-scope citations re-anchor; stub ≤3 content lines forces fail-loud | `AGENTS.md`, `docs/agent-ops/BOARD.md` (new), `docs/Audit/FINDINGS_REGISTER.md`, `docs/Audit/agent-23-docs-hygiene.md`, `.opencode/skills/paa-agent-ops/SKILL.md`, lock exclusion comment if needed | AGENTS.md line numbers (citers re-anchored) | docs-references + markdown-links locks, docssite --check | T-000, T-003, Wave 1 closed | C1/C6 (AGENTS.md) | 2 | W2-IMPL-01 | PENDING | — | reports/w2-impl/W2-IMPL-01-T-201.md |
 | T-202 | P-003 | deps/ci | DEEP | no lockfile; CI installs floating ranges (10 install sites; scope decision in Appendix B F-005) | `uv.lock` (new), `.github/workflows/ci.yml` (matrix shapes + shared install step), optional structural test | CI install contract (three shapes + exceptions list) | CI runner gains pinned uv | T-002, Wave 1 closed | — | 2 | W2-IMPL-02 | PENDING | — | reports/w2-impl/W2-IMPL-02-T-202.md |
-| T-REV-N / T-TREV-N / T-IMPR-N / T-GATE-N | — | review/verify | — | independent code+test review, improvement, full gate per wave | per brief | — | — | wave N impl | — | N | W<N>-REV-01 / W<N>-TREV-01 / W<N>-IMPR-01 / orchestrator | PENDING | — | reports/w<N>-review/…, gates/… |
+| T-REV-1 | — | review | — | independent code review of wave 1 (blind-first, claims audit) | own report only | — | — | wave 1 impl | — | 1 | W1-REV-01 | DONE — APPROVE-WITH-CHANGES, 0B/0M/3m/2n, claims 50/0 | — | reports/w1-review/REV-01.md |
+| T-TREV-1 | — | review | — | independent test review of wave 1 (fail-before re-verified, mutation thinking) | own report only | — | — | wave 1 impl | — | 1 | W1-TREV-01 | DONE — APPROVE-WITH-CHANGES, 0B/0M/3m/4n, 55 RED re-verified at 660711b | — | reports/w1-review/TREV-01.md |
+| T-IMPR-1 | — | improve | — | act on review findings (last change of the wave) | test-env.sh, record.py (comments), 4 test files | garage generation function (behavior-preserving refactor) | none | T-REV-1 | — | 1 | W1-IMPR-01 | DONE — 9 FIXED / 4 DEFERRED; all mutation survivors closed | 6dfc304 | reports/w1-improve/IMPR-01.md |
+| T-DELTA-1 | — | review | — | lightweight delta review of the improvement commits | own report only | — | — | T-IMPR-1 | — | 1 | W1-REV-02 | DONE — APPROVE-WITH-CHANGES, 9/9 verified, 0B/0M | — | reports/w1-review/REV-02-delta.md |
+| T-FIX-1 | — | repair | — | re-gate caught citation rot (FINDINGS_REGISTER.md:136 → record.py blank lines) | docs/Audit/FINDINGS_REGISTER.md | none | none | T-GATE-1 | — | 1 | W1-FIX-01 | DONE — re-anchored to recorder/core.py:292 (was wrong-module rot since creation); lock 19 green | 001381e | reports/w1-review/FIX-01.md |
 | T-MERGE | all P0 | ops | — | PR, merge, post-merge verify, board close-out | SUMMARY.md, board | — | — | all | — | final | orchestrator | PENDING | — | SUMMARY.md |
 
 ## Waves
@@ -42,17 +46,12 @@
 - Review/improve cycles used: 0/2 (read-only wave)
 - Status: CLOSED
 
-### Wave 1 (surface fixes) — gate GREEN, in review
-- WAVE_BASE_SHA: 660711b
-- Agents: W1-IMPL-01 (T-101 — DONE, Option A landed 000bff3; belt rider escalated with RED evidence and DEFERRED by ORCH decision), W1-IMPL-02 (T-102 — DONE, 02af94b/2dd521f/87d8747/96872b3), W1-IMPL-03 (T-103 — DONE, 7ebca7f); all disjoint, ownership audit clean
-- Gate: gates/gate-w1-1.md → ruff clean / mypy clean (267 files) / pytest **7,171 passed / 246 skipped / 2 xfailed / 0 failed** (+66 collected, exactly the new tests) / status block regenerated + green / ownership + commit audits pass
-- Findings noted during the wave: W1-IMPL-02 posted 2 FINDINGs (plan's four ignore patterns do not cover nested `credentials/` dirs or uppercase `id_rsa` variants — recorded as-is per plan scope; npm 2.1.334 misses the ≥2-weeks age reading by ~4.6h → 2.1.333 pinned). W1-IMPL-03 corrected W0-INV-02's corpus-split claim with git archaeology (5 via a230b30 + 7 via ec04c6f).
-- Review: W1-REV-01 + W1-TREV-01 dispatched (blind-first)
-- Status: IN REVIEW
-- Pre-mortem: (1) record.py/core.py insertions could shift cited lines → investigator verified no in-scope citations point into those regions; implementer re-runs the scoped conventions tests before committing. (2) Over-broad .gitignore patterns could ignore legit files → control-case assertion included (`src/paa/config.py` must NOT be ignored). (3) test-env.sh edit could break seaweed/redis paths → structural tests assert the seaweed section untouched; scoped deployment tests. (4) npm registry may lack a ≥2-week-old version → registry checked first; if none, BLOCKED per stop conditions. (5) three concurrent committers → explicit-path commits only, index.lock retry protocol, disjoint write-sets verified.
-- Gate results: pending
-- Review findings → dispositions: pending
-- Status: IN PROGRESS
+### Wave 1 (surface fixes) — CLOSED 2026-12-15
+- WAVE_BASE_SHA: 660711b · close HEAD: 001381e (+ report commits)
+- Agents: W1-IMPL-01 (T-101 DONE, 000bff3; belt DEFERRED with evidence), W1-IMPL-02 (T-102 DONE, 02af94b/2dd521f/87d8747/96872b3), W1-IMPL-03 (T-103 DONE, 7ebca7f), W1-REV-01, W1-TREV-01, W1-IMPR-01 (6dfc304), W1-REV-02 (delta), W1-FIX-01 (001381e)
+- Gates: gates/gate-w1-1.md (green, 7,171/246/2/0) → gates/gate-w1-2.md (re-gate: 1 citation-rot failure caught → repaired → **7,182 passed / 246 skipped / 2 xfailed / 0 failed** effective)
+- Review findings → dispositions: 9 FIXED (incl. the DO-NOW chmod 600 on assembled garage.toml/key.txt, permission set-equality, gitignore control paths, behavior tests for secret generation, multi-item --env refusal) / 4 DEFERRED with reasons (R-W1-004/005/106/107) / 1 wrong-module citation repaired. Review/improve cycles used: 1/2
+- Status: CLOSED
 
 ## Deep dives
 | Task | Agent | Design approved by | Report | Reviewers |
@@ -76,6 +75,8 @@
 3. Vestigial `export GARAGE_RPC_SECRET` line — folded into T-102's garage block edit. (W0-INV-01 §3.3)
 4. Stale audit row w1_a20 (findings-ledger.csv:344, "_RESERVED_CHILD_ENV misses LD_AUDIT and DYLD_*") is ALREADY-FIXED by the T-006 promotion — Track B: close as won't-fix/stale with reason. (W0-INV-01 §3.4)
 5. F-23-18 register row (FINDINGS_REGISTER.md:311) quotes an anchor that no longer matches AGENTS.md:575 even before the move — T-201 decides its disposition (likely FIXED-by-adb5e81) during re-anchor. (W0-INV-02 §3)
+6. FINDINGS_REGISTER.md:136's `cli/record.py:253-254` citation was wrong-module transcription rot since row creation (content lives in `recorder/core.py:292`) — repaired by W1-FIX-01. (W1-FIX-01)
+7. F-19-04's substance looks FIXED by 000bff3 (the sibling citation at :137-143 + row status stale) — Track B candidate. (W1-FIX-01)
 
 ## Temporary mitigations (user-approved)
 none
