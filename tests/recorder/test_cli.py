@@ -18,6 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from paa.cli.main import app
+from paa.sandbox.base import RESERVED_CHILD_ENV
 
 runner = CliRunner()
 
@@ -240,6 +241,111 @@ class TestRecordRun:
             ["record", "run", "--env", "NO_EQUALS_SIGN", "--", "true"],
         )
         assert result.exit_code == 2
+
+    @pytest.mark.parametrize(
+        "assignment",
+        [
+            # The five assignments the observe door's parity test pins,
+            # byte-for-byte (tests/observe/test_cli.py:120-129), plus this
+            # task's two hostile additions.
+            "PATH=/tmp/attacker",
+            "path=/tmp/attacker",
+            "LD_PRELOAD=/tmp/evil.so",
+            "HOME=/tmp/attacker",
+            "PYTHONPATH=/tmp/attacker",
+            "TMP=/tmp/attacker",
+            "DYLD_INSERT_LIBRARIES=/tmp/evil.so",
+            # Every remaining canonical reserved name, derived from the
+            # imported set so a RESERVED_CHILD_ENV change trips the record
+            # door's test and the observe door's test simultaneously.
+            *[
+                f"{name}=/tmp/attacker"
+                for name in sorted(
+                    RESERVED_CHILD_ENV
+                    - {
+                        "PATH",
+                        "HOME",
+                        "LD_PRELOAD",
+                        "PYTHONPATH",
+                        "TMP",
+                        "DYLD_INSERT_LIBRARIES",
+                    }
+                )
+            ],
+        ],
+    )
+    def test_reserved_child_env_keys_are_refused(self, assignment: str) -> None:
+        """`--env` may add variables, never undo the sandbox's sanitisation."""
+        result = runner.invoke(
+            app,
+            ["record", "run", "--env", assignment, "--", "true"],
+        )
+        assert result.exit_code == 2
+        assert "reserved child key" in result.output
+
+    def test_a_mixed_case_reserved_key_is_refused(self) -> None:
+        """The reserved-set check folds case, exactly like the observe door."""
+        result = runner.invoke(
+            app,
+            ["record", "run", "--env", "PaTh=/tmp/attacker", "--", "true"],
+        )
+        assert result.exit_code == 2
+        assert "reserved child key" in result.output
+
+    def test_an_empty_env_key_is_refused(self) -> None:
+        """`=value` has no key at all: the same malformed-KEY=VAL refusal."""
+        result = runner.invoke(
+            app,
+            ["record", "run", "--env", "=value", "--", "true"],
+        )
+        assert result.exit_code == 2
+        assert "KEY=VAL" in result.output
+
+    def test_the_reserved_key_refusal_prints_the_key_never_the_value(self) -> None:
+        """Secret-safe refusals: the offending key's name, never its value."""
+        result = runner.invoke(
+            app,
+            ["record", "run", "--env", "PATH=/tmp/attacker", "--", "true"],
+        )
+        assert result.exit_code == 2
+        assert "'PATH'" in result.output
+        assert "/tmp/attacker" not in result.output
+
+    def test_a_whitespace_padded_key_passes_like_observe(self, tmp_path: Path) -> None:
+        """Parity, no stricter: observe passes ' PATH=…' through with a
+        leading-space key name (' PATH'.upper() != 'PATH'), so the record
+        door must too — the doors stay identical on every shape."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        result = runner.invoke(
+            app,
+            [
+                "record", "run", "--json",
+                "--workspace", str(ws),
+                "--timeout-s", "60",
+                "--no-attest",
+                "--env", " PATH=/tmp/attacker",
+                "--", sys.executable, "-c", "pass",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+    def test_an_ordinary_env_key_still_passes(self, tmp_path: Path) -> None:
+        """The refusal must not over-refuse: ordinary names run as before."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        result = runner.invoke(
+            app,
+            [
+                "record", "run", "--json",
+                "--workspace", str(ws),
+                "--timeout-s", "60",
+                "--no-attest",
+                "--env", "PAA_FOO=bar",
+                "--", sys.executable, "-c", "pass",
+            ],
+        )
+        assert result.exit_code == 0, result.output
 
 
 class TestRecordVerify:
