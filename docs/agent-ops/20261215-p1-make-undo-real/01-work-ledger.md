@@ -38,11 +38,14 @@
 - Pre-mortem outcome: the attach point question is ANSWERED with evidence — the coder journals via coder/journal.py TOOL_CALL_* discipline, NOT the pipelines door; the schema contract spans both and is partitioned (T-101 owns effects/spec+coder, T-104 consumes v1 kinds only). P1-4's jail premise verified HALF-TRUE (sandboxed scratch workspace deleted before the door; RpcPipelineHost zero production callers) → Option A design includes the workspace constructor-param sub-fix. Plan line anchors rpc_host.py:1160 / sandboxed.py:276 confirmed CORRECT at HEAD (F-009's ':279' does not exist — a correction of the correction).
 - Status: CLOSED
 
-### Wave 1 (schema bump + producers + door) — IN PROGRESS
+### Wave 1 (schema bump + producers + door) — CLOSED 2026-12-15
 - WAVE_BASE_SHA: (COMMS WAVE-START line)
 - Agents: W1-IMPL-01 (T-101, DEEP — effects schema bump v2 + coder producers + recovery carry + registry fixes), W1-IMPL-02 (T-104, DEEP — both completion doors accept + validate child-declared effects, Option A)
 - Ownership file: ownership/W1.tsv (overlap check clean)
-- Pre-mortem: (1) T-104's scoped tests read effects/spec.py while T-101 edits it — mitigated: T-104 consumes only v1 kinds whose semantics do not change, and §18 retry-once+FINDING applies both ways; (2) the golden/property blast radius (11 test clusters per INV-01 §2.3) could be under-enumerated — the implementer re-runs the full scoped suites and the reviewer re-audits; (3) the effect-id collision fix is load-bearing — the reviewer red-teams it with a facade lineage; (4) both agents are DEEP and heavy — cap 3 respected.
+- Pre-mortem outcome: (1) the sibling-mid-edit risk materialized differently — BOTH implementers died mid-run to tool timeouts; recovery agents W1-IMPL-01R/02R audited the partial trees correct-per-spec, found SDK/docs/effects.md claimed-but-absent (written fresh) + 4+2 defects (validator ordering, owner-dict asserts, params_shape), fixed them with 17 total /tmp mutants RED→GREEN; (2) the blast radius missed one pin (tests/mcp_server/test_protocol.py) — the gate caught it, IMPR-01 bumped it truthfully with 3 mutants; (3) the collision fix + registry sort held under the reviewer's adversarial probes; (4) mypy drift (rollback.py:254) fixed at root cause by W1-FIX-02.
+- Gate: gates/gate-w1-3.md → ruff clean / mypy clean (268 files) / pytest **7,386 passed / 246 skipped / 2 xfailed / 0 failed** (+191 collected) / conventions 19 / docssite exit 0
+- Reviews: REV-01 APPROVE-WITH-CHANGES 0B/2M/4m/4n (claims audit 26/4 — phantom NEEDs + a cost claim corrected forward); TREV-01 PASS-WITH-GAPS (6/6 independent mutants RED, 0 weakened tests); delta REV-02 0B/0M/1m/1n (mutant-kill claim corrected forward). Improvement: 9 FIXED / 1 REJECTED / 10 DEFERRED (IMPR-01). Cycles used: 1/2.
+- Status: CLOSED
 
 ## Deep dives
 | Task | Agent | Design approved by | Report | Reviewers |
