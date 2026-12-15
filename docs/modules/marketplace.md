@@ -95,7 +95,7 @@ Publisher identity for pipelines lives with the publish flow
 ## Known gaps
 
 - Per-gate installer checks not fully traced (installer.py investigation output was truncated); the exact gate sequence beyond "content hash → contract → signature → sandbox scan → validation → register" is inferred from module structure, not line-verified.
-- No user model or payment model for skills (`README.md:266`); the pipeline economy (C9.1) is signed distribution on a local-first runtime, not commerce.
+- No user model or payment model for skills (`README.md:267`); the pipeline economy (C9.1) is signed distribution on a local-first runtime, not commerce.
 - The remote publish path (`HttpRegistry.publish`, the POST verb on the wire) has no server to talk to; the pipeline publish flow refuses a remote hub URL with a named reason rather than pretending.
 
 ## Related documents
