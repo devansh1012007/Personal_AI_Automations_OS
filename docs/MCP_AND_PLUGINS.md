@@ -85,9 +85,9 @@ Everything else in this document is plumbing around those two.
 | The toolbox image `paa/toolbox:v1` | **built in Phase 0** | `deploy/toolbox/Dockerfile` — the image MCP servers and plugin commands run in. Carries Node 24, because most published MCP servers are npm packages started with `npx`. |
 | The `paa` daemon image | **can launch containers as of Phase 0** | the Docker client is installed (Docker's official static build, pinned by SHA-256), `/var/run/docker.sock` is mounted, and the socket's GID is added to the container user via `group_add` + `DOCKER_GID`. |
 | Skill registry (DB-backed, reliability, permissions) | **implemented but never constructed** | `src/paa/skills/{registry,usa}.py` — no call site outside `src/paa/skills/` |
-| Coder tool protocol (`name`/`description`/`schema()`/`run(args) -> str`) | **works, live, tested** | `src/paa/coder/loop.py:116-128` |
+| Coder tool protocol (`name`/`description`/`schema()`/`run(args) -> str`) | **works, live, tested** | `src/paa/coder/loop.py:118-128` |
 | Tool permission policy (allow/deny/ask globs, PLAN refuses mutating) | **works** | `src/paa/coder/permissions.py` |
-| `AgentLoop` gate order (hook → permission → confirm → execute → hook) | **works** | `src/paa/coder/loop.py:227`, `:301`, `:276`, `:285`, `:304` |
+| `AgentLoop` gate order (hook → permission → confirm → execute → hook) | **works** | `src/paa/coder/loop.py:313`, `:375`, `:386`, `:395`, `:430` |
 | Runtime tool catalogue (9 tools) | **works** | `src/paa/coder/runtime_tools.py:114-127` |
 | Ledger / replay / recovery | **works** | `src/paa/ledger/` |
 

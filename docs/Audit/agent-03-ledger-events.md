@@ -58,7 +58,7 @@ Emitter sites read (with 40–90 lines of context each):
 - src/paa/memory/creator.py:2221-2323 (DRAIN_THROTTLED)
 - src/paa/memory/tier.py:175-254 (TIER_* → row UPDATE)
 - src/paa/mcp/server.py:660-819 (auth refusal, `_handle_call_tool`)
-- src/paa/coder/journal.py:400-561 (before/denied/after + `_blobbed`)
+- src/paa/coder/journal.py:478-661 (before/denied/after + `_blobbed`)
 - src/paa/pipelines/journal.py:214-363 (CallJournal)
 - src/paa/pipelines/packages.py:354-423 (_PackageJournal)
 - src/paa/pipelines/conformance.py:1115-1159 (seed lineage)
@@ -102,7 +102,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
    recompute, `prev_hash` linkage (genesis = 64 zeroes), and version density
    with resynchronisation guards for unsealed rows; `verify_all_chains`
    iterates `DISTINCT correlation_id`. Boot sweep runs it first and reports,
-   never repairs (src/paa/ledger/recovery.py:1120-1130).
+   never repairs (src/paa/ledger/recovery.py:1173-1183).
 6. **Replay fold**: `_PHASE_MAP` (17 entries) + `_NO_PHASE_CHANGE` (41
    entries) = 58 = the full `EventType` membership (verified by enumeration);
    `TERMINAL_EVENTS` (types.py:471-480) matches ADR-0010 (no
@@ -160,7 +160,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Root cause: the digest is computed in-memory over `canonical_json(payload)`, whose `default=_json_fallback` renders `datetime` → `obj.astimezone(UTC).isoformat()` (`"2026-01-01T12:00:00+00:00"`), `set/frozenset` → sorted list, and `BaseModel` → `model_dump(mode="json")`. The payload *column* is written with the storage-layer `dumps`, whose `default=str` renders `datetime` → `"2026-01-01 12:00:00+00:00"` (space form), a `set` → its Python repr string, a `BaseModel` → its repr. On read-back, `verify_digest` recomputes the digest over the round-tripped dict, whose serialized form now differs byte-for-byte from the bytes committed at append time. UUIDs, tuples, plain scalars, floats and non-ASCII round-trip identically (verified); datetime/set/BaseModel do not.
 - Trigger: any emitter passes a `datetime`, `set`, `frozenset` or pydantic `BaseModel` object (at any nesting depth) inside a `LedgerEvent` payload. `LedgerEvent.payload: dict[str, Any]` (events.py:171) accepts them without complaint and `_json_fallback` exists precisely to serialize them, so the API invites this. No current emitter in `src/` does it (checked all 18 sites), so the trap is latent, one natural `payload={"created_at": utc_now()}` away.
 - Expected: an appended row re-verifies clean; `verify_chain` reports a problem only for genuine tampering.
-- Actual: the lineage fails `verify_chain` with "digest mismatch — payload or metadata was altered" on every future verification, including every boot sweep (`src/paa/ledger/recovery.py:1120-1130`), forever, and the stored digest can no longer be re-derived from the stored bytes.
+- Actual: the lineage fails `verify_chain` with "digest mismatch — payload or metadata was altered" on every future verification, including every boot sweep (`src/paa/ledger/recovery.py:1173-1183`), forever, and the stored digest can no longer be re-derived from the stored bytes.
 - Impact: directly erodes the system's highest-priority invariant — tamper evidence. False positives make real tampering indistinguishable from ordinary payload round-trip noise, pollute `RecoveryReport.chain_problems`, and would train operators to ignore chain-integrity alarms. The ledger row itself and replay still work; this is a verification-plane defect, not data loss.
 - Recommended fix: serialize the payload for storage with the same function that computed the digest — write `canonical_json(event.payload)` into the column (or route the column through `canonical_json`) so the committed bytes are exactly the hashed bytes; alternatively, coerce payloads at the `LedgerEvent` boundary (reject or pre-normalize datetime/set/BaseModel) so the in-memory digest can never diverge from what storage can round-trip. Add a `tests/ledger` round-trip test per fallback type.
 - Missing test: `test_store.py::TestChainIntegrity` has no case appending a payload containing a `datetime`/`set`/`BaseModel` and then asserting `verify_chain` is clean — exactly the test that would have caught this.
@@ -191,17 +191,17 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Actual: a single malformed field on a phase-mapped event type permanently poisons the lineage's projection and recovery.
 - Impact: a writer bug becomes a permanent per-lineage recovery failure with only a log line as diagnosis; the Hypothesis property test cannot see it because it generates well-formed payloads.
 - Recommended fix: coerce with the `_payload_text`/`_payload_int` pattern recovery.py:594-614 already establishes; an unusable field reads as absent and the fold stays total.
-- Missing test: a replay test over malformed-payload variants of `_PHASE_MAP` event types (the existing `test_unknown_event_does_not_abort` covers unknown types only, tests/ledger/test_replay.py:78-85).
+- Missing test: a replay test over malformed-payload variants of `_PHASE_MAP` event types (the existing `test_unknown_event_does_not_abort` covers unknown types only, tests/ledger/test_replay.py:79-86).
 
 ### [F-03-04] Crash-resume reuses the loop-local `attempt=0`, so the dedupe suppresses the resumed step's EXECUTION_STARTED and defeats the recovery retry ceiling
 - Severity: Medium
 - Confidence: likely (full mental trace of emitter + key + fold + sweep; not executed)
 - Category: consistency / reliability
 - Component: paa.pipelines.builtin ↔ paa.ledger.store / paa.ledger.replay / paa.ledger.recovery
-- Location: src/paa/pipelines/builtin.py:782-792 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt`, `discriminator=f"step-{index}"`), src/paa/ledger/events.py:99-102 (key), src/paa/ledger/store.py:165-173 (suppression), src/paa/ledger/replay.py:219-220 (`attempts` increments only on an emitted EXECUTION_STARTED), src/paa/ledger/recovery.py:1246-1254 (`projection.attempts >= self._max_attempts` → abandon)
+- Location: src/paa/pipelines/builtin.py:782-792 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt`, `discriminator=f"step-{index}"`), src/paa/ledger/events.py:99-102 (key), src/paa/ledger/store.py:165-173 (suppression), src/paa/ledger/replay.py:219-220 (`attempts` increments only on an emitted EXECUTION_STARTED), src/paa/ledger/recovery.py:1431-1439 (`projection.attempts >= self._max_attempts` → abandon)
 - Root cause: ADR-0008's contract is "attempt — incremented by the caller on each genuine retry", but `builtin._execute_steps` passes the *loop-local* retry index, not a lineage-global attempt. A crash mid-step ends the process; the resumed run re-enters the loop at `attempt=0` with the same `discriminator=f"step-{index}"` on the same correlation — identical idempotency key to the pre-crash `EXECUTION_STARTED` — so the store returns the incumbent and nothing is appended. `attempts` therefore never grows across crash-resume cycles of the same step, and the recovery ceiling that keys abandonment off `projection.attempts` can never fire.
 - Trigger: a task that deterministically crashes during step execution (OOM, sandbox kill). Each boot: sweep resumes → `EXECUTION_STARTED(attempt=0, step-N)` deduped → worker crashes again → requeue → repeat, indefinitely, with the ceiling never reached. The resumed run's `VALIDATION_FAILED(attempt=0, step-N)` is likewise suppressed, so a repeated critique failure also vanishes from the record.
-- Expected: each genuine re-execution is a distinct ledger event and the retry ceiling eventually abandons a poison task (recovery.py:1246).
+- Expected: each genuine re-execution is a distinct ledger event and the retry ceiling eventually abandons a poison task (recovery.py:1431).
 - Actual: `attempts` counts distinct `(attempt, discriminator)` `EXECUTION_STARTED` rows, not executions; a crashing step is retried forever.
 - Impact: unbounded boot-sweep/requeue loops for poison tasks; under-counted `attempts` also feeds `EXECUTION_FAILED`'s attempt value (orchestrator.py:500-503) and operator dashboards. The ledger stays internally consistent, so this is reliability, not corruption.
 - Recommended fix: make the step attempt lineage-global — e.g. `attempt=projection.attempts + loop_attempt` (the projection is read at loop entry), or add a per-process/epoch component to the discriminator on resume; state the convention next to the ADR-0008 note in the vocabulary.
@@ -226,7 +226,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: confirmed
 - Category: robustness / consistency
 - Component: paa.ledger.store, paa.ledger.recovery
-- Location: src/paa/ledger/store.py:92 (`EventType(row["latest_event_type"])` in `CorrelationHead.__init__`), :348–360 (`open_correlations` constructs heads eagerly), :447–458 + :500 (`verify_all_chains` → `_row_to_event` raises), src/paa/ledger/recovery.py:1052 (verify) and :1060 (`open_correlations` called *outside* the per-lineage try at :1064–1078)
+- Location: src/paa/ledger/store.py:92 (`EventType(row["latest_event_type"])` in `CorrelationHead.__init__`), :348–360 (`open_correlations` constructs heads eagerly), :447–458 + :500 (`verify_all_chains` → `_row_to_event` raises), src/paa/ledger/recovery.py:1177 (verify) and :1197 (`open_correlations` called *outside* the per-lineage try at :1212–1225)
 - Root cause: ADR-0046 deliberately makes unknown stored event-type strings raise (`_row_to_event`, src/paa/ledger/store.py:490-508) — correct for lineage reads. But the head projection parses the enum per row, so `open_correlations()` raises on the first unknown head row, and `boot_sweep` calls it (and `verify_all_chains`) before the per-lineage error isolation begins — the sweep's own rule "one bad lineage must not abort the sweep" (src/paa/ledger/recovery.py:1139) does not hold for this failure class.
 - Trigger: mixed-version fleet — an open lineage whose latest event was written by a newer binary (e.g. a coder event at the head of an open coder lineage) read by an older binary.
 - Expected: per ADR-0046 "the failure is a raised ValueError on first read of *that lineage*" — the refusal is by design, but the sweep is supposed to degrade per-lineage.
@@ -245,7 +245,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Expected: audit rows leave task-lineage state alone (the standard every `_NO_PHASE_CHANGE` comment states).
 - Actual: modality (and therefore token ceilings, recursion ceilings, timeouts via `MODALITY_PROFILES`) is silently downgraded.
 - Recommended fix: apply the modality update only for events in `_PHASE_MAP` (or events that explicitly opt in), and/or require the allocator to pass the task's modality.
-- Missing test: a fold test interleaving a `STANDARD`-modality inert row into a `COMPLEX` task history asserting the modality survives (the existing `test_modality_is_carried_from_events` covers the happy path only, tests/ledger/test_replay.py:306-314).
+- Missing test: a fold test interleaving a `STANDARD`-modality inert row into a `COMPLEX` task history asserting the modality survives (the existing `test_modality_is_carried_from_events` covers the happy path only, tests/ledger/test_replay.py:307-315).
 
 ### [F-03-08] The boot sweep silently truncates at 1,000 open lineages
 - Severity: Low

@@ -6,7 +6,7 @@
 - **Path:** `src/paa/pipelines/`
 - **Main responsibility:** The vocabulary every structured run speaks (SPEC 2's pipeline platform, `docs/plans/2026-11-21-pipeline-platform-spec.md`): a closed declaration contract (ADR-0052), a capability-granting host and facade, a ledger-backed call journal with replay (ADR-0050), a registry of what exists, a six-check conformance standard, the `pipeline` package kind installed from local dirs, pinned git URLs, signed `.paapkg` files and hub listings through the marketplace's five gates (C8.6) — and, since C9.1 lifted the spec's P5 gate by operator order, the hosted half: a publish flow that builds and signs packages into a hub, and hub-source installs that read them back through the same stages; and — since C9.5, the spec's P7 — the authoring kit: `paa pipeline new` scaffolds the four files a new pipeline starts from, proven through the closed parser before success is reported ([`authoring.md`](authoring.md) carries the kit, its worked examples and the protocol compatibility matrix).
 - **Architectural layer:** Core / orchestration vocabulary
-- **Entrypoints:** `PipelineRegistry.default()` and `select()` (`pipelines/registry.py:427`, `pipelines/registry.py:550`); `declaration_from_manifest()` (`pipelines/registry.py:240`); `SandboxedPipelineRunner` (`pipelines/sandboxed.py:172`); `plan_declared_effects()` (`pipelines/effects_declare.py:285`); `install_pipeline_package()` (`pipelines/packages.py:1383`); `publish_pipeline_package()` (`pipelines/publish.py:309`); the CLI doors `paa pipeline …` (`cli/pipeline.py:48`), `paa pipeline install` (`src/paa/cli/main.py:1015`) and `paa pipeline publish` (`cli/main.py:1059`), `paa pipeline test` (`cli/main.py:1152`) and `paa pipeline new` (`src/paa/cli/pipeline.py:825`)
+- **Entrypoints:** `PipelineRegistry.default()` and `select()` (`pipelines/registry.py:427`, `pipelines/registry.py:550`); `declaration_from_manifest()` (`pipelines/registry.py:240`); `SandboxedPipelineRunner` (`pipelines/sandboxed.py:171`); `plan_declared_effects()` (`pipelines/effects_declare.py:286`); `install_pipeline_package()` (`pipelines/packages.py:1383`); `publish_pipeline_package()` (`pipelines/publish.py:309`); the CLI doors `paa pipeline …` (`cli/pipeline.py:48`), `paa pipeline install` (`src/paa/cli/main.py:1015`) and `paa pipeline publish` (`cli/main.py:1059`), `paa pipeline test` (`cli/main.py:1152`) and `paa pipeline new` (`src/paa/cli/pipeline.py:825`)
 - **Public interfaces:** `PipelineDeclaration`, `ParamSpec`, `SlotDeclaration`, `declaration_for` (`slots.py`); `Capability`, `CapabilitySet`, `compute_grants`, `Pipeline`, `CapabilityFacade`, `PipelineResult`, `RunLimits`, `PipelineTask` (`base.py`); `BuiltinPipelineFacade` (`builtin.py`); `SubRunComposer`, `ManagerPipeline`, `run_composition` (`compose.py`); `CallJournal`, `fingerprint`, `read_call_journal` (`journal.py`); `ReplayView`, `ReplayAction` (`replay.py`); `Overlay`, `load_overlay`, `tightened_limits` (`overlay.py`); `PipelineRegistry`, `RegisteredPipeline`, `LocalManifestError` (`registry.py`); `ConformanceCheck`, `ConformanceReport`, `CHECK_NAMES`, `installed_conformance`, `every_builtin_conformance` (`conformance.py`); `SandboxedPipelineRunner`, `PIPELINE_ENTRYPOINT`, `ENTRYPOINT_METHOD` (`sandboxed.py`); `plan_declared_effects`, `parse_declared_effects`, `validate_against_jail`, `mint_declared_effect`, `DeclaredEffect`, `DeclaredEffectRefused`, `MAX_DECLARE_ENTRIES`, `DECLARE_METHOD` (`effects_declare.py`); `PipelinePackageInstaller`, `CapabilityReview`, `ReviewApprover`, `render_review`, `terminal_review_approver`, `refuse_review`, `install_pipeline_package`, `compatibility_refusal`, `registry_for_hub` (`packages.py`); `PublishReport`, `PipelinePublishError`, `load_or_generate_publisher_key`, `publish_pipeline_package` (`publish.py`); `SCAFFOLD_FILES`, `ScaffoldError`, `ScaffoldReport`, `scaffold_pipeline` (`scaffold.py`); `RpcPipelineHost` (`rpc_host.py`)
 - **Other modules that depend on it:** `agents/orchestrator.py`, `chat/` (loop, service, extensions), `coder/pipeline.py`, `improve/pipeline.py`, `observe/pipeline.py`, `mcp/` (protocol, server, host), `tui/chat/`, and the CLI (`cli/pipeline.py`, `cli/main.py`, `cli/improve.py`, `cli/observe.py`)
 
@@ -128,9 +128,9 @@ policy gate and caps).
 **Installed code is never imported into this process.** The gates clear
 *bytes*; those bytes execute as a sandboxed subprocess speaking the
 `--paa-args` JSON-in / JSON-on-stdout contract (`PIPELINE_ENTRYPOINT`,
-`pipelines/sandboxed.py:110`; `ENTRYPOINT_METHOD`, `:116`).
-`SandboxedPipelineRunner` (`:172`) drives one run per journal: replay check,
-PROPOSED, sandboxed execution (`_execute`, `:365`), classified outcome.
+`pipelines/sandboxed.py:109`; `ENTRYPOINT_METHOD`, `:115`).
+`SandboxedPipelineRunner` (`:171`) drives one run per journal: replay check,
+PROPOSED, sandboxed execution (`_execute`, `:364`), classified outcome.
 
 **The declared-effects door (P-104).** The child's result may carry an
 optional `effects` list — `{path, action: "created"|"modified"}`
@@ -157,23 +157,23 @@ subprocess holds no facade tokens — is the RPC transport's territory
 where the spec's P5 placed executable package loading.
 
 ### `pipelines/effects_declare.py` — the declared-effects validator, one door both transports import
-`plan_declared_effects` (`pipelines/effects_declare.py:285`) is the single
+`plan_declared_effects` (`pipelines/effects_declare.py:286`) is the single
 path from a child's declaration to a minted effect, so the two transports
 cannot drift into a jail that holds on one wire and not the other. Parsing
-(`parse_declared_effects`, `:156`) is shape-strict and bounded: exactly
+(`parse_declared_effects`, `:157`) is shape-strict and bounded: exactly
 `{path, action}`, the closed action vocabulary (`created` → `file_write`
 with a `remove` compensation; `modified` → `irreversible`, because the host
 holds no prior bytes in v1 — the capture handshake is the listed follow-up),
-the 64-entry bound (`MAX_DECLARE_ENTRIES`, `:94`), and the
+the 64-entry bound (`MAX_DECLARE_ENTRIES`, `:95`), and the
 CompensationSpec-grade path rules (bounded, workspace-relative, posix,
-no NUL, no traversal). The jail half (`validate_against_jail`, `:227`)
+no NUL, no traversal). The jail half (`validate_against_jail`, `:228`)
 uses the same containment the rollback executor will apply later —
 `resolve_workspace` + `assert_inside_workspace`, both sides resolved, so an
 in-jail symlink collapsing outside refuses. A refusal is a
-`DeclaredEffectRefused` (`:111`): the whole declare goes, the reason names
+`DeclaredEffectRefused` (`:112`): the whole declare goes, the reason names
 the *category* and never echoes the declared path, and the class rides the
 frozen `-32007` invalid-params wire code — no new wire vocabulary.
-`mint_declared_effect` (`:269`) is the only mint, and it mints through
+`mint_declared_effect` (`:270`) is the only mint, and it mints through
 `EffectSpec.for_call` — host-minted ids and owners, by construction.
 
 **The two-layer truth (stated, not papered over).** The declare door covers

@@ -107,9 +107,9 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
 | `CoderAgent` → `Runtime.build()` | construct | Real runtime to drive | `coder/agent.py:188` |
 | `CoderAgent` → `RouterToolCallingModel` | `propose()` | Model seam | `agent.py:210` |
 | `RouterToolCallingModel` → `EscalatingModelRouter` | `complete_structured()` | Inference + escalation | `model_adapter.py:176` |
-| `AgentLoop` → `ToolPermissionPolicy` | `evaluate()` | Gate every call | `coder/loop.py:224` |
-| `AgentLoop` → `HookRegistry` | `fire()` | Hooks pre/post tool | `coder/loop.py:235`, `:313` |
-| `AgentLoop` → `Session` | record turns | Transcript persistence | `coder/loop.py:144` |
+| `AgentLoop` → `ToolPermissionPolicy` | `evaluate()` | Gate every call | `coder/loop.py:375` |
+| `AgentLoop` → `HookRegistry` | `fire()` | Hooks pre/post tool | `coder/loop.py:313`, `:430` |
+| `AgentLoop` → `Session` | record turns | Transcript persistence | `coder/loop.py:197` |
 | runtime tools → `Runtime.submit/run` | drive tasks | Ledger writes | `coder/runtime_tools.py:290`, `:329` |
 | `cli/coder.py` → `CoderAgent.build` | compose | `paa agent` CLI | `cli/coder.py:104` |
 

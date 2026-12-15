@@ -118,9 +118,9 @@ stays `EXECUTING` until all steps are done (`ledger/replay.py:240`). This is ADR
 from that version.
 
 ### `recovery.py` — crash recovery
-`RecoveryEngine.boot_sweep()` (`recovery.py:991`):
+`RecoveryEngine.boot_sweep()` (`recovery.py:1168`):
 1. `verify_all_chains()` — reports chain problems, never auto-repairs
-   (`recovery.py:1000`).
+   (`recovery.py:1173-1183`).
 2. `open_correlations()` from head projection (never the queue — `recovery.py:
    11`).
 3. Per lineage: `project()`; terminal → `ALREADY_TERMINAL`;
@@ -129,12 +129,12 @@ from that version.
 4. `_reconcile_workspace()` compares disk vs `hot_serving_recovery_marks`
    checkpoint manifest; drift → `STATE_ROLLBACK_TRIGGERED` + restore.
 5. `_requeue()` enqueues to `StreamName.ORCHESTRATOR_CORE`; failure logged,
-   non-fatal (`recovery.py:1363`).
+   non-fatal (`recovery.py:1699-1704`).
 6. `_record_sweep()` appends `RECOVERY_REPLAY_COMPLETED`, suppressed if the
-   latest event is already one (idempotent sweeps; `src/paa/ledger/recovery.py:1214`).
+   latest event is already one (idempotent sweeps; `src/paa/ledger/recovery.py:1479`).
 
 `RecoveryOutcome`: `RESUMED`, `ROLLED_BACK`, `PARKED_HUMAN`, `ABANDONED`,
-`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:93`).
+`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:125-128`).
 
 ## Inputs and outputs
 
@@ -152,7 +152,7 @@ from that version.
 |---|---|---|---|
 | `ChiefOrchestrator` | calls `LedgerStore.append` | Emits every state transition | `src/paa/agents/orchestrator.py:272` |
 | `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:772` |
-| `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:905` |
+| `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1069` |
 | `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:568` |
 | `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:156` |
 | `CLI paa ledger` | calls `read_correlation` + `verify_chain` | Terminal explainability | `cli/main.py:220` |
@@ -171,9 +171,9 @@ from that version.
   (`ledger/store.py:173`).
 - Concurrent writer race → re-read by key, return what landed
   (`ledger/store.py:203`).
-- Chain verification failure → reported, not repaired (`recovery.py:1000`).
+- Chain verification failure → reported, not repaired (`recovery.py:1173-1183`).
 - One bad lineage in recovery → logged as `UNRECOVERABLE`, sweep continues
-  (`recovery.py:1015`).
+  (`recovery.py:1214-1225`).
 
 ## Modification impact
 
@@ -190,7 +190,7 @@ from that version.
   (`ADR-0010`, `types.py:242`).
 - `open_correlations` reads the head projection, which can lag if a crash
   lands between ledger insert and head upsert; recovery repairs it
-  (`recovery.py:1052`).
+  (`recovery.py:1283-1287`).
 
 ## Related documents
 
