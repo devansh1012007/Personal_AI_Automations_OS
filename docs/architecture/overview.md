@@ -143,7 +143,7 @@ TASK_REQUESTED → TASK_QUEUED → CONTEXT_HYDRATED → PLAN_COMPILED
                 └── STATE_ROLLBACK_TRIGGERED             (drift → restore)
 ```
 
-`README.md:221`. `EXECUTION_COMPLETED` fires **per step**, not per task, and is
+`README.md:224`. `EXECUTION_COMPLETED` fires **per step**, not per task, and is
 not terminal (`docs/adr/0010`).
 
 Orchestrator phases (`src/paa/agents/orchestrator.py:427`):

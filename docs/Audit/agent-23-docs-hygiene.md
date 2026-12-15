@@ -83,7 +83,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Component: README.md / docs/README.md
 - Location: README.md:325 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doctor/serve/mode/tui/agent/memory/chat/mcp`") vs docs/README.md:40 ("`paa submit/run/status/ledger/recover/doctor/serve/agent/mode/tui/memory/chat/mcp/pipeline/observe/attest/verify/rollback`") vs actual registry (src/paa/cli/main.py:128-1379)
 - Root cause: hand-maintained lists; Wave 7/8/9 registrations (observe, attest, verify, record, eval, thread, acp, skills, improve, pipeline, init, rollback) never fully propagated.
-- Trigger: any reader checking CLI surface; the README's Quick start itself (README.md:50-68) uses `paa observe`, `paa record`, `paa attest`, `paa verify` — none of which README.md:325 lists, and `paa acp` (a whole top-level group, main.py:1381) is absent from both lists.
+- Trigger: any reader checking CLI surface; the README's Quick start itself (README.md:52-70) uses `paa observe`, `paa record`, `paa attest`, `paa verify` — none of which README.md:325 lists, and `paa acp` (a whole top-level group, main.py:1381) is absent from both lists.
 - Expected: one accurate inventory, or a generated one.
 - Actual: two contradictory partial lists; real surface is 18 commands/groups including init (main.py:1527) and rollback (main.py:309).
 - Impact: low per-instance but it is the first touchpoint for every new user/agent; also feeds F-23-01's confusion.

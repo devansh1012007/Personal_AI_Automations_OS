@@ -164,7 +164,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Confidence: confirmed
 - Category: testing
 - Component: tests/deployment + CI
-- Location: tests/deployment/test_compose_config.py:15-18 ("No YAML parser is needed — and none is wanted") with the hand-rolled reader at :104-157; tests/deployment/test_compose_env.py:143-205 (a second hand-rolled reader); tests/deployment/test_fetch_images.py (a third, independent Python reader); grep for `docker compose|compose config` across .github/, tests/, scripts/ — **no matches** (CI's only docker invocations are build/run assertions, ci.yml:610-668).
+- Location: tests/deployment/test_compose_config.py:15-18 ("No YAML parser is needed — and none is wanted") with the hand-rolled reader at :104-157; tests/deployment/test_compose_env.py:143-205 (a second hand-rolled reader); tests/deployment/test_fetch_images.py (a third, independent Python reader); grep for `docker compose|compose config` across .github/, tests/, scripts/ — **no matches** (CI's only docker invocations are build/run assertions, ci.yml:872-930).
 - Root cause: the design intentionally avoids PyYAML (not a dependency) and holds the readers to the file via parity tests — but all readers are line-regex based and can agree on a file Compose itself would refuse (a YAML syntax error, a mis-indented block both regex readers skip, a key shape none of them model).
 - Trigger: a syntactically broken or structurally unexpected docker-compose.yml edit.
 - Expected: `docker compose -f docker-compose.yml -f docker-compose.gvisor.yml config -q` (needs no services, runs on ubuntu-latest) somewhere in the gate.
@@ -193,7 +193,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Category: docs
 - Component: docs/adr/0019-docker-server-deployment.md
 - Location: docs/adr/0019:88-92 — "The server path is correct-by-construction, **not yet integration-tested here** … Docker is not installed on the dev box … `PostgresDatabase`, `S3BlobStore` and the Compose stack are unit-tested against stubs/mocks".
-- Root cause: the ADR predates the live-server suites and CI. Today: `PostgresDatabase` runs against a real postgres:16 service in CI (tests/storage/test_postgres_migrations.py:74-85 + ci.yml:129-145, env :237), `S3BlobStore` runs against two real S3 servers (tests/storage/test_s3_live.py:118-130 + ci.yml:167-209), and CI builds the runtime image (ci.yml:610).
+- Root cause: the ADR predates the live-server suites and CI. Today: `PostgresDatabase` runs against a real postgres:16 service in CI (tests/storage/test_postgres_migrations.py:74-85 + ci.yml:129-145, env :237), `S3BlobStore` runs against two real S3 servers (tests/storage/test_s3_live.py:118-130 + ci.yml:167-209), and CI builds the runtime image (ci.yml:872).
 - Trigger: a reader (or reviewer) trusting the ADR concludes the server backends are stub-tested only.
 - Expected: an amendment note (the file format supports one — ADR-0030 carries three).
 - Actual: unamended. The one part of :88-92 still true is the part that matters most: the queue's server backend remains untested (see F-22-01).
