@@ -902,3 +902,17 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 - Residual, operator-gated by design: §10 pilot criteria, §11 open decisions, the
   verifier-side `paa verify --expect-head` (A-009, designated additive follow-up), the
   trusted-checkout workflow_run/merge-queue pattern, P2 / multi-user G1 / H4 / H5 gates.
+
+### Active campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, in progress)
+
+- Run dir: `docs/agent-ops/20261215-p0-safety-hygiene/`; adopted plan:
+  `docs/plans/2026-12-15-paa-next-phases.md` (P0→P7; this campaign executes Phase 0 only).
+  Branch: `ops/20261215-p0-safety-hygiene` @ BASE `1b534b6`.
+- Scope: P0-2..P0-8 agent-executable items (gitignore + `.coverage` untrack, npm pin,
+  F-17-07 parity refusal, doc truth sweep, AGENTS.md shrink + board move, dynamic test
+  creds, `uv.lock`). P0-1 (PAT rotation) is operator-owned and stays open; the SPEC 2
+  approval flip stays with the owner (decision D7).
+- Workflow: the wave-orchestrator skill + `paa-agent-ops` + `paa-quality-gate`. Wave 0 =
+  read-only investigation (W0-INV-01, W0-INV-02) + independent plan review (W0-REV-PLAN);
+  Wave 1 = surface fixes (F-17-07, hygiene trio, doc sweep); Wave 2 = board move +
+  lockfile (the two DEEP items). Evidence: run ledger, `gates/`, `reports/`.
