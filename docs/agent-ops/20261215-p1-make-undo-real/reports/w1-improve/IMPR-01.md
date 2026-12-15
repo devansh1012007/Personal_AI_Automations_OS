@@ -2,7 +2,7 @@
 agent: W1-IMPR-01 | scope: wave-1 improvement pass — the T-101 gate-pin failure + every assigned REV-01/TREV-01 finding (R-W1-001..010, R-W1-101..112) | status: DONE
 findings: FIXED 9 | REJECTED 1 (with evidence) | DEFERRED 10
 blockers_major_open: none
-code_commits: <filled at close> | report_commit: <filled at close>
+code_commits: 1280b5b (tests) + 4c554ca (docs) | report_commit: 4c554ca (report rides the docs commit)
 tests_added_or_strengthened: 9 new tests + 1 strengthened golden pin + 2 existing tests extended; 5 /tmp mutants RED→GREEN evidence (gate pin ×3, R-W1-101, R-W1-106, R-W1-108)
 ownership_violations: none declared; one flagged boundary edit (docs/adr/0055 citation re-anchor, mechanical, caused by my own test insertion — see §1 GATE row and §6)
 confidence: high (every landed claim re-verified against HEAD source by direct read or runtime probe; mutants run in /tmp copies so the real tree was never mutated; verbatim outputs below)
@@ -185,7 +185,8 @@ mutant: effects_declare.py escape-shaped rule reduced to `startswith("\\") or dr
 
 ## 8. Commits
 
-- Code/test commit: `<sha>` — tests only, explicit paths.
-- Docs commit: `<sha>` — docs/modules + docs/adr + this report, explicit paths.
+- Code/test commit: `1280b5b` — "test(undo): v2 payload pin at the MCP gate + the review's test sketches" (5 test files, explicit paths).
+- Docs commit: `4c554ca` — "docs(undo): land the v2 contract docs the build spec mandated + the honesty disclosures" (docs/modules ×3, docs/adr ×3, this report; explicit paths).
 - Trailers on both: `Task: T-IMPR-1`, `Agent: W1-IMPR-01`, `Wave: 1`, `Report: docs/agent-ops/20261215-p1-make-undo-real/reports/w1-improve/IMPR-01.md`.
 - COMMS.md NOT committed (only ORCH commits it, per protocol rule 8).
+- Post-commit re-verification on the committed tree: docs-lock `19 passed in 3.75s`; scoped suite `1641 passed, 1 skipped in 69.35s` (third consecutive green).
