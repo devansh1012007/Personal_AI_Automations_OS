@@ -77,6 +77,57 @@ profiles module); nothing normalizes a label (NPS:252).
 The golden file is `tests/ledger/test_policy_events.py:53` — a version bump
 updates those rows in the same commit (ADR-0046's rule).
 
+### Coder tool-call payloads (T-101, v2)
+
+The four `TOOL_CALL_*` payload schemas are at **v = 2** since the T-101
+effect producer landed (`TOOL_CALL_PAYLOAD_VERSION`,
+`src/paa/coder/journal.py:107`). The bump is ADR-0046 rule 4 in its
+intended form: the optional `effect` field (and the shell pre-manifest
+pair) could not enter inside v=1, so the field additions and the version
+bump landed in the same commit, and the golden rows in
+`tests/ledger/test_coder_events.py:67` are the tripwire. Readers branch on
+`v` and accept 1 and 2 forever; the replay fold keys phase off event type,
+not payload shape (`ledger/replay.py:150`), so a mixed v1/v2 lineage
+replays, stores and `verify_chain`s unchanged. `canonical_json` and the
+ADR-0008 discriminator scheme are untouched.
+
+Key sets, per type (the optional fields are **absent, never null**, when
+the call carries nothing — an effect-free v2 row is byte-shaped like its
+v1 row modulo the version):
+
+- `TOOL_CALL_PROPOSED` (writer `before`, `src/paa/coder/journal.py:499`):
+  the ten v1 keys (`v`, `session_id`, `call_id`, `tool`, `args_sha256`,
+  `args_preview_redacted`, `isolation_level`, `pre_sha256`, `post_sha256`,
+  `patch_sha256`) plus, optionally, the `effect` the call will carry —
+  durable **before** any mutation, the ledger-before-side-effect point —
+  and, for a shell call, the pre-call manifest pair
+  `workspace_manifest_ref` + `workspace_manifest_hash` (both or neither).
+- `TOOL_CALL_COMPLETED` (writer `after`, `src/paa/coder/journal.py:580`):
+  identity + `result_sha256` + `args_sha256` + `isolation_level`, plus the
+  **same** `effect` the PROPOSED row carried. The manifest pair does not
+  repeat on the outcome row (PROPOSED is the crash-window record).
+- `TOOL_CALL_FAILED`: the COMPLETED shape with `result_sha256: null` and
+  `reason`; recovery's sweep writes this type too.
+- `TOOL_CALL_DENIED` (writer `denied`, `src/paa/coder/journal.py:548`):
+  `v`, `session_id`, `call_id`, `tool`, `reason` — never an `effect` and
+  never manifest fields, whatever the ctx carries: a denied call never
+  executed.
+
+The `effect` field is the effect payload v2 (kind/action/owner vocabulary
+and the construction invariant table: [`effects.md`](effects.md)). The
+registry reads effects off `TOOL_CALL_COMPLETED` / `TOOL_CALL_FAILED` rows
+only (`src/paa/effects/registry.py:83`) and orders them by the row's
+`state_version`, never by `owner.seq` — on the facade lineage the two
+journals' seq counters are independent. The boot sweep's window-2 carry is
+the payload-contract consequence: `close_interrupted_calls`
+(`src/paa/ledger/recovery.py:754`) writes the v2 FAILED shape and copies
+the PROPOSED's `effect` through the total reader (`_carried_effect`,
+`src/paa/ledger/recovery.py:643`) — a malformed or fact-id-smuggling
+effect reads as absent and is never copied verbatim.
+
+The producer's capture seam and the loop ordering live in
+[`coder.md`](coder.md); this section pins what the rows look like.
+
 ### `store.py` — append-only store
 `LedgerStore.append()` (`ledger/store.py:143`) inside one transaction:
 1. Suppress duplicates by idempotency key → return existing event (`ledger/store.py:173`).

@@ -60,6 +60,51 @@ then returns on `model_finished` / `token_budget_exhausted` / `max_steps_reached
 (`:142`). Denied calls feed an explanatory tool result back to the model
 (`:27`).
 
+### The effect producer (T-101): capture → PROPOSED(effect) → mutate → COMPLETED
+
+The loop journals every call through `LedgerToolJournal` (`coder/journal.py`,
+payloads at v=2 — the contract is pinned in [`ledger.md`](ledger.md)), and
+since the T-101 producer the journal ctx is built at a **capture seam** that
+runs strictly between the PRE hook and `journal.before`
+(`src/paa/coder/loop.py:479`, called at `src/paa/coder/loop.py:349`):
+
+1. **File tools** (`write_file` / `edit_file` / single-file `apply_patch`):
+   `plan_file_effect` (`src/paa/coder/fs_write_tools.py:197`) jails the
+   target and captures the prior — bytes (`capture_prior`) or bytes **and**
+   permission mode (`capture_prior_for_delete`, `src/paa/effects/files.py:176`)
+   — into the blob store, always before the mutation. The minted `EffectSpec`
+   rides the frozen ctx (`ToolCtx.effect`, `src/paa/coder/loop.py:697`), so
+   PROPOSED attests the compensation before anything touches disk, and
+   COMPLETED/FAILED carry the identical spec.
+2. **Shell calls**: `BashTool.capture_pre_manifest`
+   (`src/paa/coder/shell_tools.py:360`) captures the whole-tree manifest and
+   stores it as a blob; the **reference pair** (`workspace_manifest_ref`/
+   `workspace_manifest_hash`) is durable in PROPOSED before the shell runs.
+   No `workspace_drift` effect is minted yet — the post-run drift half is
+   Wave 2's (W2-IMPL-01); the kind/action vocabulary and the
+   `restore_snapshot` executor already exist (`effects/files.py`).
+3. **Refusal discipline**: a capture failure (directory at the target,
+   unreadable prior, blob-store failure) is a refusal, not a proceed —
+   `TOOL_CALL_DENIED("capture_failed: …")` alone, disk untouched. A mutation
+   without a captured prior is exactly the lost-undo bug class the producer
+   exists to kill. `TOOL_CALL_DENIED` never carries an effect or manifest
+   fields.
+
+**Cost honesty (measured, not aspirational):** the capture sits in the
+ctx-build — *before* the permission gate, the ASK prompt, and the tool's own
+argument validation — because the durability requirement (the manifest
+reference must be durable in PROPOSED before the shell runs) cannot be met
+from inside `BashTool.run`. The consequence: a permission-denied or
+arg-refused bash call still performs the full pre-manifest capture (workspace
+walk + hash + CAS put; measured **8.8 ms median on a 200-file workspace**,
+linear in tree size — the W0 benchmark's single-capture figure; the 17.5 ms
+per-shell-call number is the Wave-2 pre+post drift instrument, not this
+wave's cost) and stores a blob — though identical trees CAS-dedupe to one
+blob. The DENIED row itself stays manifest-free; only the PROPOSED carries
+the pair. File-tool capture is not gated behind the permission decision
+either — capture-before-permission is the plan's own ordering invariant, and
+the denied call's blob is inert, deduped data.
+
 ### `model_adapter.py` — RouterToolCallingModel
 Implements `ToolCallingModel.propose(window, tools)`: serialises offered tools
 as JSON, builds `CompletionRequest`, calls `EscalatingModelRouter.complete_structured`
@@ -143,6 +188,13 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
 
 - The coder loop runs through `paa agent` / the `coder.tool-loop` pipeline with built-in
   file/shell/git tools journaled to the ledger (`README.md:256`), not the default worker.
+- **The facade door produces no effects (Wave 2).** The `paa pipeline coder.tool-loop`
+  facade (`coder/pipeline.py`) builds its journal ctx without the capture seam above, so
+  file/shell mutations made through that door journal TOOL_CALL rows but mint **zero**
+  effects — `paa rollback` on a facade-run scope finds nothing to compensate. Undo claims
+  hold only for runs through `paa agent` (the direct loop) and for pipeline
+  child-declared created files until the facade's ctx-build calls the same helpers
+  (disclosed in [`effects.md`](effects.md)'s reversibility matrix).
 - `RouterToolCallingModel` is the only native-tool-calling-adjacent class;
   nothing in `models/` supports a `tools` wire field (`AGENTS.md:201`).
 

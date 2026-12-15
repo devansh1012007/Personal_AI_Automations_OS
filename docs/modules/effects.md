@@ -99,12 +99,34 @@ The coder's file tools feed the registry through the loop's journal-ctx seam —
 - A recreate/snapshot whose bytes do not verify against their recorded digests → named `SandboxError`, nothing written (refuse-don't-guess).
 - A kill mid-walk → the boot sweep closes the dangling `PROPOSED` row as `interrupted` (carrying its effect where it had one); the re-run derives the remainder from the ledger and settles each effect exactly once (the kill-9 drill pins all four walk boundaries).
 
+## What is reversible today (the coverage matrix)
+
+R-W1-002's mandatory disclosure, stated as a matrix so the next reader
+cannot over-claim. "Reversible" = `paa rollback <scope>` finds a
+compensable effect and executes its compensation.
+
+| Mutation surface | Producer that records effects | Reversible today? |
+|---|---|---|
+| Coder file tools through the **direct loop** (`paa agent`): `write_file`, `edit_file`, single-file `apply_patch` (incl. DELETE hunks) | the loop's capture seam → `TOOL_CALL_*` v2 rows (`coder/loop.py` + `coder/journal.py`) | **Yes** — bytes (and mode, for deletes) restored/removed/recreated |
+| Pipeline child-declared **created files** (one-shot door + RPC wire door, `effects_declare`) | the shared validator → `PIPELINE_CALL_COMPLETED` / `effects_declare` rows with remove compensations | **Yes** — created files removed (remove needs no prior bytes) |
+| Shell calls (`bash`) | pre-call manifest pair only; **no drift effect minted** | **No** — nothing to compensate yet (Wave 2's drift instrument + `--coarse` gate) |
+| The facade door `paa pipeline coder.tool-loop` (`coder/pipeline.py`) | journalling only — **no capture seam**, zero effects minted | **No** — Wave-2 wiring ticket (W1-IMPL-01 D7.1); undo claims hold on the direct loop, not here |
+| Child-declared `modified` files | honest `irreversible` marker (no prior bytes in v1) | **No** — reported with its owner, never "fixed" (ADR-0054's rule) |
+| Multi-file `apply_patch` | no per-file effect (one optional `effect` key cannot carry per-file specs) | **No** — in-session PatchJournal undo unaffected |
+
+The ledger's deferred list carries the same two open rows: the facade
+capture wiring and the shell drift producer are Wave-2 work, owned and
+ticketed — disclosed here rather than implied away.
+
 ## Known gaps
 
 - `workspace_drift` has its kind, action and executor in place, but **no platform producer mints one yet** (the shell's post-run drift instrument is the Wave-2 owner's; `paa rollback` has no `--coarse` flag yet). Until then the kind is reachable only through tests and the sweep's carried rows.
 - The scope is the effect-bearing call's own lineage; resolving a *task* to its runs' lineages is left to the operator (ADR-0054 states the boundary).
 - A multi-file `apply_patch` mints **no** per-file effect: the payload carries exactly one optional `effect` object, so a multi-file patch cannot honestly claim per-file coverage (disclosed boundary; in-session undo via `PatchJournal` is unaffected).
 - The facade path (`cli/pipeline.py` + `coder/pipeline.py`) builds its tool journal ctx without the capture helpers, so tool calls journalled through `coder.tool-loop` facade runs produce no effects until the facade's ctx-build calls the same seam (Wave-2 follow-up, outside this module's files).
+- **In-jail symlinks are captured through the link, not as links**: `capture_prior_for_delete` follows a symlink to its target (a regular file's bytes/mode are recorded under the link's path), and a delete's `recreate` compensation restores a **regular file** where the symlink stood — deletion+restore silently changes topology. A dangling symlink captures as `remove` (a no-op on the absent target). Link-aware capture/restore is P-106's explicitly deferred boundary (Wave 2), matching pre-existing v1 `restore` behavior.
+- **The one-shot door's synthesized declare rows have a narrow effect-loss window**: the first declared effect rides the entrypoint row, but each extra effect rides its own `effects_declare` PROPOSED → COMPLETED pair — and a crash between those two appends leaves an outcome-less PROPOSED that carries **no effect field** (the pipeline PROPOSED shape has no effect slot). The sweep then closes the call FAILED without an effect: that declared path's compensation is permanently lost (up to 63 rows exposed on one declare). Narrow (in-process, adjacent awaits), disclosed here rather than hidden; the structural fix — an effect-carrying declare PROPOSED row — is ADR-0050-governed Wave-2 work. The coder path does not have this hole: its sweep carry copies the PROPOSED effect.
+- **`WorkspaceSnapshot.restore(remove_extraneous=True)` prunes extraneous files, not directories**: drift that grew a directory tree is emptied of its files but the empty directory husks remain after a snapshot restore. Manifest identity (the idempotency oracle's read) counts files only, so a re-run reports `already_prior` regardless — the residual is topology, not content, and belongs to the Wave-2 drift owner's polish.
 - The compensated-set scan refuses at ten thousand rows; a ledger past that size owes the derivation an index before rollback works at all — a loud refusal in place of a silent truncation.
 - External effects default to the `irreversible` marker unless the call site declared a compensation the data vocabulary can carry — an email that was sent is *reported*, not reversed.
 
@@ -118,4 +140,4 @@ The coder's file tools feed the registry through the loop's journal-ctx seam —
 - [`coder.md`](coder.md) — the loop seam that captures priors and rides effects on TOOL_CALL rows
 - [`sandbox.md`](sandbox.md) — the workspace jail the compensation executor reuses
 - [`cli.md`](cli.md) — the verb's exit contract in the CLI surface
-- The done-when as tests: `tests/effects/test_spec.py` (91), `tests/effects/test_files_delete.py` (19), `tests/effects/test_registry_ordering.py` (3), `tests/effects/test_producer.py` (12 — ordering, windows, shell pre-capture), `tests/effects/test_journal_door.py` (6), `tests/ledger/test_coder_events.py` (43 — the v2 goldens), `tests/ledger/test_replay.py` (the replay-total property over effect-bearing payloads), `tests/coder/test_recovery_chaos.py` (the sweep-carry drills), `tests/effects/test_rollback.py` / `test_rollback_chaos.py` (the kill-9 walk)
+- The done-when as tests: `tests/effects/test_spec.py` (91), `tests/effects/test_files_delete.py` (21 — incl. the 0o4755 executor boundary and the OS-cannot-name-it pin), `tests/effects/test_registry_ordering.py` (3), `tests/effects/test_producer.py` (12 — ordering, windows, shell pre-capture), `tests/effects/test_journal_door.py` (6), `tests/ledger/test_coder_events.py` (43 — the v2 goldens), `tests/ledger/test_replay.py` (the replay-total property over effect-bearing payloads), `tests/coder/test_recovery_chaos.py` (the sweep-carry drills), `tests/pipelines/test_sandboxed.py` (31 — incl. the failed-child-declares, exactly-64 and unicode-path door pins), `tests/pipelines/test_rpc_host.py` (26 — incl. the wire failed-child-declares twin), `tests/pipelines/test_effects_declare.py` (45 — incl. the parse-layer escape pin), `tests/effects/test_rollback.py` / `test_rollback_chaos.py` (the kill-9 walk)

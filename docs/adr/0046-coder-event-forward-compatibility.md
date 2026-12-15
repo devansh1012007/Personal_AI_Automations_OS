@@ -126,6 +126,44 @@ the requested level: an honest `"PROCESS"` on a host that asked for
 - `MANDATE_REFUSED`: `v`, `session_id` (`null` allowed), `requester_asserted`,
   `reason`, `policy_version`.
 
+### Amendment 2026-12-15 (run 20261215-p1-make-undo-real, T-101): the four TOOL_CALL payloads at v2
+
+The effect producer's field additions exercised this ADR's own rule 4, and
+the record is amended here rather than silently: the optional `effect`
+field (the compensable record the effect registry reads — ADR-0054) and
+the shell pre-manifest pair (`workspace_manifest_ref` /
+`workspace_manifest_hash`) could not enter inside v=1, so **all four
+TOOL_CALL payloads bumped to `v: 2` in the same commit** as the field
+additions — `TOOL_CALL_PAYLOAD_VERSION` (`src/paa/coder/journal.py:107`),
+the golden rows in `tests/ledger/test_coder_events.py:67` updated in that
+same commit as the intended tripwire.
+
+What the bump is, and is not:
+
+- **Additive only.** Every v1 key keeps its name, type and position in the
+  contract; the optional fields are **absent, never null**, when the call
+  carries nothing — an effect-free v2 row is byte-shaped like its v1 row
+  modulo the version. `canonical_json` is untouched (rule 3) and the
+  discriminator scheme is untouched.
+- **`TOOL_CALL_DENIED` stays key-identical to v1 modulo the version.** A
+  denied call never executed: it never carries an `effect` or manifest
+  fields, whatever the ctx carries (`denied()` strips them by
+  construction).
+- **Readers branch on `v` and accept 1 and 2 forever** (rule 2): the
+  replay fold keys phase off event type, not payload shape, and
+  `EffectSpec.from_payload` keeps its v1 branch — a mixed v1/v2 lineage
+  stores, replays and `verify_chain`s identically (test-pinned).
+- **`ToolCtx` gains three optional fields** (`effect`,
+  `workspace_manifest_ref`, `workspace_manifest_hash`,
+  `src/paa/coder/loop.py:697-699`) beyond the nine frozen above; the
+  frozen-ctx rule is unchanged (a redaction or effect assignment is a new
+  value, never an in-place edit).
+- The full v2 key-set contract, the sweep's window-2 carry, and the
+  boundedness rule (an effect-bearing PROPOSED stays under the 8 KB inline
+  limit, so the sweep's identity read never blobs) are pinned in
+  [`../modules/ledger.md`](../modules/ledger.md) §"Coder tool-call
+  payloads" and [`../modules/effects.md`](../modules/effects.md).
+
 ### Idempotency
 
 The store's ADR-0008 key is `(correlation_id, event_type, attempt,
