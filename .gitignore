@@ -10,3 +10,16 @@ __pycache__/
 
 # The docs site render output (python -m paa.docssite --out) — generated, never committed.
 site/
+
+# Secret hygiene (P0-2): never let credential material enter the index.
+*.pem
+*.key
+credentials*.json
+id_rsa*
+
+# Coverage artifacts (blessed rider on P0-2): the compiled SQLite database was
+# swept into the index by a release commit once already (e000368, 2026-12-07);
+# .coverage* also covers the parallel-mode siblings (.coverage.<host>.<n>).
+.coverage*
+coverage.xml
+htmlcov/
