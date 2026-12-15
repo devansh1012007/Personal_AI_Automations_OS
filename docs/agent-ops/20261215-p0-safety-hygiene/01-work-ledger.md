@@ -32,7 +32,7 @@
 | T-IMPR-1 | — | improve | — | act on review findings (last change of the wave) | test-env.sh, record.py (comments), 4 test files | garage generation function (behavior-preserving refactor) | none | T-REV-1 | — | 1 | W1-IMPR-01 | DONE — 9 FIXED / 4 DEFERRED; all mutation survivors closed | 6dfc304 | reports/w1-improve/IMPR-01.md |
 | T-DELTA-1 | — | review | — | lightweight delta review of the improvement commits | own report only | — | — | T-IMPR-1 | — | 1 | W1-REV-02 | DONE — APPROVE-WITH-CHANGES, 9/9 verified, 0B/0M | — | reports/w1-review/REV-02-delta.md |
 | T-FIX-1 | — | repair | — | re-gate caught citation rot (FINDINGS_REGISTER.md:136 → record.py blank lines) | docs/Audit/FINDINGS_REGISTER.md | none | none | T-GATE-1 | — | 1 | W1-FIX-01 | DONE — re-anchored to recorder/core.py:292 (was wrong-module rot since creation); lock 19 green | 001381e | reports/w1-review/FIX-01.md |
-| T-MERGE | all P0 | ops | — | PR, merge, post-merge verify, board close-out | SUMMARY.md, board | — | — | all | — | final | orchestrator | IN PROGRESS — PR #21 open, CI running; merge after 17/17 | PR#21 | SUMMARY.md |
+| T-MERGE | all P0 | ops | — | PR, merge, post-merge verify, board close-out | SUMMARY.md, board | — | — | all | — | final | orchestrator | DONE — merged as PR #21 (1bf01dd); CI 17/17 green pre-merge; post-merge verify green | 1bf01dd | SUMMARY.md |
 
 ## Waves
 
@@ -46,7 +46,7 @@
 - Review/improve cycles used: 0/2 (read-only wave)
 - Status: CLOSED
 
-### Wave 2 (the two DEEP items) — CLOSED 2026-12-15
+### Wave 2 (the two DEEP items) — CLOSED 2026-12-15, merged as PR #21
 - W2_BASE_SHA: 9f8de28
 - Agents: W2-IMPL-01 (T-201 DONE — AGENTS.md 117,511→38,575 B / 918→569 lines; BOARD.md verbatim+mapping −561; fail-loud demonstrated; 4 re-anchors; skill truth; lock exclusion comment), W2-IMPL-02 (T-202 DONE — uv.lock 140 pkgs + ci.yml gate-matrix → uv sync --frozen + pinned setup-uv + tripwire + 13-test structural lock + README sentence), W2-FIX-01 (4 routed citation re-anchors from the sibling shifts, eb45929), W2-FINAL-01 (whole-branch: APPROVE-WITH-CHANGES, 0B/0M/2m/2n, all P0 items verified landed with named commits, 219 scoped tests green)
 - Ownership addendum: docs/Audit/agent-22-ci-deps.md + docs/architecture/overview.md were repaired by W2-FIX-01 under ORCH routing (their sources broke via W2-IMPL-02's commit; outside both W2 write-sets) — not a violation.
