@@ -1,0 +1,29 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "DEFECTS: none detected\n\nQUALITY: Clean, well-spaced mobile layout with no overlaps, clipping, placeholders, or rendering issues; the truncated header label uses proper ellipsis behavior.",
+        "reasoning_content": "Check truncated text: \"EVIDENCE DOSSIER · CASE R...\" — ellipsis truncation is intentional. \"FIX the flaky\" — mid-sentence with capital \"Fix\"? Actually \"— Fix the flaky\". Fine. No real defects.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797366405,
+  "id": "20261216042642766530a4274346b1",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261216042642766530a4274346b1",
+  "usage": {
+    "completion_tokens": 93,
+    "completion_tokens_details": {
+      "reasoning_tokens": 53
+    },
+    "prompt_tokens": 566,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 659
+  }
+}

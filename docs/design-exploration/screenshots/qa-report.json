@@ -1,0 +1,85 @@
+{
+  "gallery": {
+    "path": "/design-lab",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 1
+  },
+  "compare": {
+    "path": "/design-lab/compare",
+    "errors": [],
+    "overflow": {},
+    "click_errors": []
+  },
+  "01-swiss-precision": {
+    "path": "/design-lab/01-swiss-precision",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "02-observability-cockpit": {
+    "path": "/design-lab/02-observability-cockpit",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 11
+  },
+  "03-evidence-dossier": {
+    "path": "/design-lab/03-evidence-dossier",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 8
+  },
+  "04-industrial-control-room": {
+    "path": "/design-lab/04-industrial-control-room",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "05-glass-architecture": {
+    "path": "/design-lab/05-glass-architecture",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 11
+  },
+  "06-neo-brutalist-engineering": {
+    "path": "/design-lab/06-neo-brutalist-engineering",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "07-blueprint-world": {
+    "path": "/design-lab/07-blueprint-world",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 10
+  },
+  "08-modernist-minimal": {
+    "path": "/design-lab/08-modernist-minimal",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "09-retro-terminal": {
+    "path": "/design-lab/09-retro-terminal",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "10-warm-workspace": {
+    "path": "/design-lab/10-warm-workspace",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  }
+}
