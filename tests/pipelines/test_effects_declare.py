@@ -33,6 +33,7 @@ from paa.pipelines.effects_declare import (
     MAX_DECLARE_ENTRIES,
     DeclaredEffect,
     DeclaredEffectRefused,
+    _validate_declared_path,
     mint_declared_effect,
     parse_declared_effects,
     plan_declared_effects,
@@ -137,6 +138,51 @@ class TestPathDataRules:
         path = "d/" + "x" * 1022
         assert len(path) == 1024
         assert parse_declared_effects([{"path": path, "action": "created"}])
+
+
+class TestParseLayerEscapeRules:
+    """R-W1-108: the parse layer's escape classes pinned directly, no jail.
+
+    ``_validate_declared_path`` is the *data-level* half of the jail — it
+    must refuse the escape-shaped classes before any filesystem exists.
+    The parametrized table above drives it through
+    ``parse_declared_effects`` (list + entry shape in the way); this class
+    calls the path rule itself, so the parse layer's own promise is
+    asserted without any jail involvement and the two defense layers stay
+    independently pinned.
+
+    Redundancy map (stated, because it is deliberate defense in depth):
+    the drive-letter and backslash-led classes are attributed to the
+    escape-shaped rule *by reason category* (a later posix rule would say
+    "must be posix" — that mismatch is what the recovery-era ordering fix
+    pins); the absolute-path class is re-caught by the traversal-parts
+    rule with the same category, so its refusal is doubly redundant — the
+    pin keeps the parse layer's refusal visible even so.
+    """
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/etc/passwd",
+            "\\etc/passwd",
+            "C:temp/x.txt",
+            "../outside.txt",
+            "./inside.txt",
+            "out//x.txt",
+            "out/x/",
+        ],
+    )
+    def test_the_parse_layer_itself_refuses_escape_shaped_paths(self, path: str) -> None:
+        with pytest.raises(DeclaredEffectRefused, match="escapes the workspace jail"):
+            _validate_declared_path(path)
+
+    def test_the_drive_letter_class_is_refused_by_the_escape_rule(self) -> None:
+        # Uniquely attributed: no other parse rule fires for this shape
+        # (no backslash, no empty/./.. part), so the refusal's category
+        # IS the escape rule's — removing it leaves this input unrefused.
+        with pytest.raises(DeclaredEffectRefused, match="escapes the workspace jail") as exc:
+            _validate_declared_path("C:temp/x.txt")
+        assert exc.value.reason == "path escapes the workspace jail"
 
 
 class TestAgainstJail:

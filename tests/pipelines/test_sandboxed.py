@@ -518,9 +518,32 @@ elif mode == "oversized":
     ]
 elif mode == "long-path":
     effects = [{"path": "d/" + "x" * 2000, "action": "created"}]
+elif mode == "at-bound":
+    # The accept side of the 64-entry bound: exactly MAX_DECLARE_ENTRIES
+    # entries, each a file the child really creates in its jail.
+    for i in range(64):
+        with open(f"bound-{i:02}.txt", "w", encoding="utf-8") as fh:
+            fh.write(str(i))
+    effects = [
+        {"path": f"bound-{i:02}.txt", "action": "created"} for i in range(64)
+    ]
+elif mode == "declare-unicode":
+    # Non-ASCII names ride every layer: a real nested directory and file
+    # created in the jail, then declared with the unicode path verbatim.
+    os.makedirs("données", exist_ok=True)
+    with open(os.path.join("données", "café.txt"), "w", encoding="utf-8") as fh:
+        fh.write("unicode bytes")
+    effects = [{"path": "données/café.txt", "action": "created"}]
+elif mode == "fail-but-declare":
+    # A child that does real work and THEN fails: the mutations are on
+    # disk regardless of the run's verdict, so the declaration stands.
+    with open("leaked.txt", "w", encoding="utf-8") as fh:
+        fh.write("leaked bytes")
+    effects = [{"path": "leaked.txt", "action": "created"}]
 
+status = "failed" if mode == "fail-but-declare" else "completed"
 print(json.dumps({
-    "status": "completed",
+    "status": status,
     "summary": "ran: " + mode,
     "metrics": {"mode": mode},
     "effects": effects,
@@ -790,3 +813,117 @@ class TestDeclaredEffects:
             "summary": "ran: create-two",
             "metrics": {"mode": "create-two"},
         }
+
+    async def test_a_failed_child_that_declares_still_lands_compensable_effects(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """R-W1-101: the mutations are real even when the run failed.
+
+        The door plans and mints the declare from the classified result
+        whatever the child's status — gating it on ``status ==
+        "completed"`` would silently drop compensable effects for exactly
+        the runs that most need an undo (a child that wrote its file and
+        then died). The run's verdict is FAILED; the call row still
+        resolved (the failure is the result, not a crash); the effect is
+        compensable; the rollback reader's walk finds it.
+        """
+        jail = tmp_path / "jail"
+        jail.mkdir()
+        result, run_id, records = await self._drive(
+            tmp_path, ledger, mode="fail-but-declare", workspace=jail
+        )
+
+        assert result.status is PipelineStatus.FAILED
+        assert (jail / "leaked.txt").read_text(encoding="utf-8") == "leaked bytes"
+        # The entrypoint call RESOLVED: the child's failure is its recorded
+        # result, not a door refusal and not a crash — one row, COMPLETED,
+        # carrying the effect.
+        assert [(r.seq, r.method) for r in records] == [(1, ENTRYPOINT_METHOD)]
+        assert records[0].outcome is CallOutcome.COMPLETED
+        assert records[0].result["status"] == "failed"
+        rows = await self._payloads(ledger, run_id)
+        effect = rows[1]["effect"]
+        assert effect["kind"] == "file_write"
+        assert effect["compensation"]["action"] == "remove"
+        assert effect["compensation"]["path"] == "leaked.txt"
+        # The rollback reader's walk surfaces one compensable effect.
+        from paa.effects.registry import EffectRegistry
+
+        effects = await EffectRegistry(ledger).effects_for_scope(run_id)
+        assert len(effects) == 1
+        assert effects[0].spec.compensation is not None
+        assert effects[0].spec.compensation.path == "leaked.txt"
+
+    async def test_exactly_64_entries_through_the_door(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """R-W1-106: the accept side of the bound — 64 entries all mint.
+
+        65 refusals are pinned at the door and 64 parses at the validator;
+        this pins the whole door at the boundary: the entrypoint row plus
+        63 synthesized ``effects_declare`` rows (one effect per
+        (lineage, seq)), seqs 1..64, and the registry walks all 64
+        newest-first — so an off-by-one ``>=`` mutant dies here, not only
+        at the validator layer.
+        """
+        jail = tmp_path / "jail"
+        jail.mkdir()
+        result, run_id, records = await self._drive(
+            tmp_path, ledger, mode="at-bound", workspace=jail
+        )
+
+        assert result.status is PipelineStatus.COMPLETED
+        assert all((jail / f"bound-{i:02}.txt").exists() for i in range(64))
+        assert [(r.seq, r.method) for r in records] == [(1, ENTRYPOINT_METHOD)] + [
+            (n, "effects_declare") for n in range(2, 65)
+        ]
+        assert all(r.outcome is CallOutcome.COMPLETED for r in records)
+        rows = await self._payloads(ledger, run_id)
+        assert len(rows) == 64
+        assert [rows[seq]["effect"]["compensation"]["path"] for seq in range(1, 65)] == [
+            f"bound-{i:02}.txt" for i in range(64)
+        ]
+        from paa.effects.registry import EffectRegistry
+
+        effects = await EffectRegistry(ledger).effects_for_scope(run_id)
+        assert len(effects) == 64
+        assert [e.spec.owner.seq for e in effects] == list(range(64, 0, -1))
+
+    async def test_a_unicode_declared_path_round_trips(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """R-W1-103: non-ASCII names ride the whole declare path intact.
+
+        A real nested unicode file created by the child, declared with the
+        unicode path verbatim: the minted compensation carries it, the
+        registry surfaces it, and the workspace manifest machinery that
+        Wave 2's drift restore leans on is deterministic over non-ASCII
+        names (two captures, one hash; the unicode relpath is an entry).
+        """
+        jail = tmp_path / "jail"
+        jail.mkdir()
+        result, run_id, records = await self._drive(
+            tmp_path, ledger, mode="declare-unicode", workspace=jail
+        )
+
+        assert result.status is PipelineStatus.COMPLETED
+        assert (jail / "données" / "café.txt").read_text(encoding="utf-8") == "unicode bytes"
+        assert [(r.seq, r.method) for r in records] == [(1, ENTRYPOINT_METHOD)]
+        rows = await self._payloads(ledger, run_id)
+        effect = rows[1]["effect"]
+        assert effect["compensation"]["path"] == "données/café.txt"
+        from paa.effects.registry import EffectRegistry
+
+        effects = await EffectRegistry(ledger).effects_for_scope(run_id)
+        assert [e.spec.compensation.path for e in effects] == ["données/café.txt"]
+        # The manifest layer's determinism over non-ASCII names (the
+        # Wave-2 drift-restore premise): the unicode relpath is hashed
+        # with the same \0-delimited framing, and two captures of the
+        # identical tree agree byte-for-byte.
+        from paa.validation.workspace import WorkspaceSnapshot
+
+        first = WorkspaceSnapshot.capture(jail)
+        second = WorkspaceSnapshot.capture(jail)
+        assert first.entries == {"données/café.txt": first.entries["données/café.txt"]}
+        assert first.manifest_hash == second.manifest_hash
+        assert first.entries["données/café.txt"] == second.entries["données/café.txt"]

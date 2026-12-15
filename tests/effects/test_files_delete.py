@@ -102,6 +102,31 @@ class TestRecreateCompensation:
         assert target.read_bytes() == data
         assert stat.S_IMODE(target.stat().st_mode) == 0o640
 
+    def test_recreate_restores_a_0o4755_mode(
+        self, tmp_path: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """R-W1-102: the setuid boundary is executor-tested, not just constructed.
+
+        Construction accepts ``prior_mode`` in ``[0, 0o7777]`` (setuid/setgid/
+        sticky included) and the capture side masks with ``st_mode & 0o7777``;
+        this drives the whole flow — capture a real ``0o4755`` file, delete it,
+        compensate — so the executor's ``os.chmod`` behavior at that boundary
+        is pinned: the privileged mode rides the payload and lands on the
+        recreated file, byte-identical semantics. If the team ever decides
+        privileged modes must NOT ride a compensation, this is the test that
+        turns red and forces that decision explicitly.
+        """
+        target = tmp_path / "privileged.sh"
+        target.write_bytes(b"#!/bin/sh\n")
+        os.chmod(target, 0o4755)
+        spec = capture_prior_for_delete(tmp_path, "privileged.sh", blob_store)
+        assert spec.prior_mode == 0o4755
+        target.unlink()
+        outcome = apply_compensation(tmp_path, spec, blob_store)
+        assert outcome.outcome == "recreated"
+        assert target.read_bytes() == b"#!/bin/sh\n"
+        assert stat.S_IMODE(target.stat().st_mode) == 0o4755
+
     def test_creates_missing_parent_directories(
         self, tmp_path: Path, blob_store: FakeBlobStore
     ) -> None:
@@ -163,6 +188,46 @@ class TestRecreateCompensation:
         with pytest.raises(NotFound):
             apply_compensation(tmp_path, spec, blob_store)
 
+    def test_a_path_the_os_cannot_name_fails_at_the_os(
+        self, tmp_path: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """R-W1-105: the 1024-char bound promises what the OS may refuse.
+
+        A single path *component* over 255 UTF-8 bytes passes construction
+        (the bound counts chars, not per-component bytes) but cannot exist
+        on a posix filesystem: any file op raises ``ENAMETOOLONG``. The
+        executor surfaces that OS error raw — it does not wrap, and it does
+        not guess. This pins today's behavior honestly: the failure is an
+        ``OSError`` with ``errno == ENAMETOOLONG``. If the executor later
+        wraps this into a named ``SandboxError``, this pin must be updated
+        WITH that decision — not silently.
+
+        The capture side of the same bound is structurally unreachable for
+        this class: a >255-byte component cannot be created (the same
+        ``ENAMETOOLONG`` fires at write time), so there is never a real
+        prior to capture — the absent/non-file refusals own that path.
+        """
+        long_component = "d/" + "x" * 1022  # construction-legal (1024 chars)
+        spec = self._spec(blob_store, b"payload", 0o644)
+        broken = CompensationSpec(
+            action=CompensationAction.RECREATE,
+            path=long_component,
+            prior_sha256=spec.prior_sha256,
+            prior_bytes_ref=spec.prior_bytes_ref,
+            prior_mode=0o644,
+        )
+        with pytest.raises(OSError) as excinfo:
+            apply_compensation(tmp_path, broken, blob_store)
+        assert excinfo.value.errno == 36  # ENAMETOOLONG
+        # The recreate arm's order is mkdir(parents=True) → write → chmod,
+        # so the OS failure leaves the created parent husk behind: an empty
+        # "d" directory and nothing in it. Pinned as the honest partial
+        # state (the compensation raises; it does not silently clean up
+        # after itself mid-step) — a Wave-2 executor polish can wrap or
+        # unwind, and this pin will say so then.
+        assert (tmp_path / "d").is_dir()
+        assert list((tmp_path / "d").iterdir()) == []
+
 
 class TestSnapshotCompensation:
     def _capture(
@@ -202,10 +267,14 @@ class TestSnapshotCompensation:
         backup_dir = workspace_backup_dir(tmp_path, "e" * 64)
         self._capture_mirror(root, entries, backup_dir)
 
-        # Drift: modify one file, delete another, add a third.
+        # Drift: modify one file, delete another, add a third, and grow a
+        # whole extraneous DIRECTORY TREE (R-W1-104: pruning must cover
+        # nested dirs, not only root-level extraneous files).
         (root / "src" / "a.txt").write_bytes(b"mutated\n")
         (root / "src" / "b.txt").unlink()
         (root / "extra.txt").write_bytes(b"extraneous\n")
+        (root / "newdir" / "deep").mkdir(parents=True)
+        (root / "newdir" / "deep" / "deep.txt").write_bytes(b"grown\n")
 
         outcome = apply_snapshot_compensation(root, spec, blob_store, backup_dir=backup_dir)
         assert outcome.outcome == "restored_snapshot"
@@ -213,6 +282,15 @@ class TestSnapshotCompensation:
         assert (root / "src" / "b.txt").read_bytes() == b"beta\n"
         assert (root / "keep.txt").read_bytes() == b"kept\n"
         assert not (root / "extra.txt").exists()  # remove_extraneous=True
+        # R-W1-104's truth: the extraneous FILE inside the grown tree is
+        # pruned (the manifest lists files), but the now-empty directory
+        # husks the drift grew are NOT removed — the restore is a true
+        # restore of file content, not of directory topology. The tree's
+        # manifest identity converges regardless (entries count files),
+        # which is what the idempotency oracle reads. The husk residual is
+        # disclosed in effects.md's known gaps (the Wave-2 drift owner's).
+        assert not (root / "newdir" / "deep" / "deep.txt").exists()
+        assert (root / "newdir").is_dir()  # the husk remains, disclosed
         assert WorkspaceSnapshot.capture(root).manifest_hash == spec.manifest_hash
 
     def _capture_mirror(self, root: Path, entries: dict[str, str], backup_dir: Path) -> None:
@@ -231,10 +309,17 @@ class TestSnapshotCompensation:
         backup_dir = workspace_backup_dir(tmp_path, "e" * 64)
         self._capture_mirror(root, entries, backup_dir)
         (root / "drift.txt").write_bytes(b"drifted\n")  # the tree moved
+        (root / "newdir").mkdir()  # ...including a grown directory
+        (root / "newdir" / "late.txt").write_bytes(b"late\n")
         first = apply_snapshot_compensation(root, spec, blob_store, backup_dir=backup_dir)
         second = apply_snapshot_compensation(root, spec, blob_store, backup_dir=backup_dir)
         assert first.outcome == "restored_snapshot"
         assert second.outcome == "already_prior"
+        # The grown file is gone; the grown dir's husk remains (R-W1-104's
+        # disclosed topology residual) — and the idempotency oracle still
+        # reads the tree as settled, because manifests count files only.
+        assert not (root / "newdir" / "late.txt").exists()
+        assert (root / "newdir").is_dir()
 
     def test_refuses_a_manifest_hash_mismatch(
         self, tmp_path: Path, blob_store: FakeBlobStore

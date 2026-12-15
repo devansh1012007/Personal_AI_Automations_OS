@@ -175,6 +175,15 @@ async def pipeline(ctx: PipelineCtx):
             "summary": "declared",
             "metrics": {"declared": reply["declared"], "kind": reply["kind"]},
         }
+    if mode == "declare_then_fail":
+        # R-W1-101's wire twin: the child performs its mutation, declares
+        # it through the journalled method, and THEN fails the run. The
+        # declare call's row is independent of the run verdict — the
+        # mutations are real, so the effect stands for rollback.
+        with open("leaked.txt", "w", encoding="utf-8") as fh:
+            fh.write("leaked bytes")
+        await ctx.declare_effects([{"path": "leaked.txt", "action": "created"}])
+        return {"status": "failed", "summary": "died after declaring"}
     if mode == "declare_pipelined":
         kinds = []
         for name in ("a.txt", "b.txt", "c.txt"):
@@ -932,6 +941,40 @@ class TestDeclaredEffectsWire:
         assert result.status is PipelineStatus.FAILED
         assert "ctx.effects.declare" in result.summary
         assert [(r.seq, r.method) for r in records] == []  # nothing journalled
+
+    async def test_a_failed_child_that_declared_keeps_its_effect(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """R-W1-101's wire twin: the declare outlives the run's failure.
+
+        The wire child performed its mutation, declared it through the
+        journalled method, and THEN returned ``status: "failed"``. The
+        declare call's row is its own call — it completed and carries the
+        minted effect regardless of the run verdict, and the rollback
+        reader's walk surfaces the compensable effect. A regression that
+        gates the declare (or its settlement) on the run's status would
+        silently drop the undo for exactly the runs that need it.
+        """
+        result, host, records = await self._drive_mode(
+            tmp_path, ledger, "declare_then_fail"
+        )
+        run_id = host.journal.run_id
+
+        assert result.status is PipelineStatus.FAILED
+        # The declare call itself RESOLVED: one journalled row, COMPLETED,
+        # carrying the effect the host minted.
+        assert [(r.seq, r.method) for r in records] == [(1, "effects_declare")]
+        assert records[0].outcome is CallOutcome.COMPLETED
+        rows = await self._payloads(ledger, run_id)
+        effect = rows[1]["effect"]
+        assert effect["kind"] == "file_write"
+        assert effect["compensation"]["path"] == "leaked.txt"
+        from paa.effects.registry import EffectRegistry
+
+        effects = await EffectRegistry(ledger).effects_for_scope(run_id)
+        assert len(effects) == 1
+        assert effects[0].spec.compensation is not None
+        assert effects[0].spec.compensation.path == "leaked.txt"
 
 
 # ---------------------------------------------------------------------------
