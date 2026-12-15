@@ -180,6 +180,29 @@ EOF
             "https://garagehq.deuxfleurs.fr/_releases/v1.0.1/x86_64-unknown-linux-musl/garage" \
             && chmod +x "$RUN/garage"; }
         mkdir -p "$RUN/garage-meta" "$RUN/garage-data"
+        # P0-8: the cluster secret and the admin token are generated once and
+        # stored write-once under $RUN (the home garage-creds and redis.pid
+        # already use) instead of being committed literals. Write-once is the
+        # load-bearing half: `down` never wipes garage-meta/garage-data, so a
+        # restart runs against the meta dir the original secret created — a
+        # per-up rotation would break restart-with-persisted-data. `-s` keeps
+        # the guard honest (an empty/corrupt file is repaired, a real one is
+        # never touched). openssl is used when present; the /dev/urandom
+        # fallback keeps a bare host booting. Files are mode 0600.
+        if [ ! -s "$RUN/garage.rpc_secret" ]; then
+            openssl rand -hex 32 >"$RUN/garage.rpc_secret" 2>/dev/null \
+                || { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' \
+                    >"$RUN/garage.rpc_secret"; }
+            chmod 600 "$RUN/garage.rpc_secret"
+        fi
+        if [ ! -s "$RUN/garage.admin_token" ]; then
+            openssl rand -hex 24 >"$RUN/garage.admin_token" 2>/dev/null \
+                || { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' \
+                    >"$RUN/garage.admin_token"; }
+            chmod 600 "$RUN/garage.admin_token"
+        fi
+        PAA_RPC_SECRET="$(cat "$RUN/garage.rpc_secret")"
+        PAA_ADMIN_TOKEN="$(cat "$RUN/garage.admin_token")"
         cat > "$RUN/garage.toml" <<'EOF'
 metadata_dir = "GARAGE_RUN/garage-meta"
 data_dir = "GARAGE_RUN/garage-data"
@@ -187,7 +210,7 @@ db_engine = "lmdb"
 replication_mode = "none"
 rpc_bind_addr = "127.0.0.1:3901"
 rpc_public_addr = "127.0.0.1:3901"
-rpc_secret = "9a52a01cbeffbc6fcb0d13509768f5d1ea6b8b73cae0c6c2b9d16f5c0ae65ac9"
+rpc_secret = "RPC_SECRET_PLACEHOLDER"
 [s3_api]
 s3_region = "us-east-1"
 api_bind_addr = "127.0.0.1:9020"
@@ -198,12 +221,18 @@ root_domain = ".web.garage.localhost"
 index = "index.html"
 [admin]
 api_bind_addr = "127.0.0.1:3903"
-admin_token = "paa-test-admin-token"
+admin_token = "ADMIN_TOKEN_PLACEHOLDER"
 EOF
-        sed -i "s|GARAGE_RUN|$RUN|g" "$RUN/garage.toml"
+        sed -i -e "s|GARAGE_RUN|$RUN|g" -e "s|RPC_SECRET_PLACEHOLDER|$PAA_RPC_SECRET|g" \
+            -e "s|ADMIN_TOKEN_PLACEHOLDER|$PAA_ADMIN_TOKEN|g" "$RUN/garage.toml"
         ("$RUN/garage" -c "$RUN/garage.toml" server >"$RUN/garage.log" 2>&1 &)
         sleep 3
-        export GARAGE_RPC_SECRET=9a52a01cbeffbc6fcb0d13509768f5d1ea6b8b73cae0c6c2b9d16f5c0ae65ac9
+        # Kept-and-fixed, not dropped: the old export carried a committed
+        # literal and nothing read it (the CLI calls use -c). It now exports
+        # the generated values, and the admin token gains its own name for
+        # future admin-API consumers.
+        export GARAGE_RPC_SECRET="$PAA_RPC_SECRET"
+        export GARAGE_ADMIN_TOKEN="$PAA_ADMIN_TOKEN"
         local node
         node=$("$RUN/garage" -c "$RUN/garage.toml" status | grep -oE '^[0-9a-f]{16}' | head -1)
         "$RUN/garage" -c "$RUN/garage.toml" layout assign -z dc1 -c 1G "$node" >/dev/null 2>&1 || true
