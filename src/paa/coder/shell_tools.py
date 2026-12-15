@@ -69,9 +69,11 @@ from paa.coder.workspace import (
 )
 from paa.config import SandboxSettings
 from paa.core.errors import SandboxError
+from paa.ledger.events import BlobStoreLike, canonical_json, store_blob_bytes
 from paa.sandbox._win32 import IS_WINDOWS
 from paa.sandbox.base import IsolationLevel, Sandbox, SandboxResult, SandboxSpec
 from paa.sandbox.subprocess_backend import SubprocessSandbox
+from paa.validation.workspace import WorkspaceSnapshot
 
 __all__ = [
     "BASH_TOOL_NAME",
@@ -354,6 +356,47 @@ class BashTool:
             "required": ["command"],
             "additionalProperties": False,
         }
+
+    def capture_pre_manifest(self, blob_store: BlobStoreLike) -> tuple[str, str]:
+        """Capture the workspace's pre-call manifest and store it as a blob.
+
+        The P-103 pre-capture half (build spec §3.5), invoked by the loop's
+        journal-ctx build BEFORE the PROPOSED row is written, so the
+        ``workspace_manifest_ref``/``workspace_manifest_hash`` pair is
+        durable before the shell runs (ledger-before-side-effect, degenerate
+        form: the *reference* is the durable thing pre-call). The blob holds
+        the canonical ``{"entries": {rel_path: sha256}, "manifest_hash": …}``
+        document — relative paths only, digests only, never file content and
+        never an absolute path.
+
+        Post-run drift detection and any ``workspace_drift`` effect are
+        Wave 2's (W2-IMPL-01); this method deliberately mints no effect.
+
+        Skipped files (unreadable, symlinked) surface in the debug log only:
+        the recorded manifest is inert data this wave (nothing restores from
+        it yet), and the restore-time honesty boundary belongs to the drift
+        owner who will execute the restore.
+        """
+        snapshot = WorkspaceSnapshot.capture(self._ws.root)
+        if snapshot.skipped:
+            log.debug(
+                "coder.bash.pre_manifest_skipped",
+                count=len(snapshot.skipped),
+                paths=list(snapshot.skipped[:5]),
+            )
+        document = canonical_json(
+            {
+                "entries": dict(snapshot.entries),
+                "manifest_hash": snapshot.manifest_hash,
+            }
+        ).encode("utf-8")
+        descriptor = store_blob_bytes(document, blob_store)
+        log.debug(
+            "coder.bash.pre_manifest",
+            files=len(snapshot.entries),
+            manifest_hash=snapshot.manifest_hash[:12],
+        )
+        return str(descriptor["sha256"]), snapshot.manifest_hash
 
     def preflight(
         self,

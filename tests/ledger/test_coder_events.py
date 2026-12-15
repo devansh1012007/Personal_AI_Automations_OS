@@ -2,7 +2,10 @@
 
 What is pinned here
 -------------------
-* The v1 payload contract of all eight types (golden dicts).
+* The payload contract of all eight types (golden dicts). The four
+  TOOL_CALL_* payloads are at v2 since the T-101 producer arrived (the
+  optional ``effect`` / shell pre-manifest fields — ADR-0046 rule 4: the
+  golden update rides the same commit); the other four stay at v1.
 * Persisted intent in TOOL_CALL_PROPOSED (pre/post/patch hashes).
 * The idempotency discriminator `session:call_id:kind` fits the ADR-0008
   key — N2.2's journal cannot silently change it.
@@ -24,6 +27,7 @@ from __future__ import annotations
 import inspect
 import json
 import uuid
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -31,7 +35,14 @@ from hypothesis import settings as hyp_settings
 from hypothesis import strategies as st
 
 from paa.core.types import TERMINAL_EVENTS, EventType, new_correlation_id
-from paa.ledger.events import LedgerEvent, canonical_json, compute_idempotency_key
+from paa.ledger.events import (
+    BLOB_THRESHOLD_BYTES,
+    LedgerEvent,
+    canonical_json,
+    compute_idempotency_key,
+    is_blobbed_payload,
+    maybe_blob_payload,
+)
 from paa.ledger.replay import _NO_PHASE_CHANGE, _PHASE_MAP, apply_tier_event, replay
 from paa.ledger.store import LedgerStore
 
@@ -46,10 +57,12 @@ CODER_TYPES = (
     EventType.MANDATE_REFUSED,
 )
 
-# -- golden v1 payloads (ADR-0046) -----------------------------------------
-# These dicts are the frozen contracts. Every payload carries `v` = 1;
-# a version bump requires updating these rows in the same commit, which
-# is the intended tripwire (ADR-0046 §Forward-compatibility policy).
+# -- golden payloads (ADR-0046) --------------------------------------------
+# These dicts are the frozen contracts. Each payload carries its current
+# schema version: v2 for the four TOOL_CALL_* types (the T-101 effect
+# producer's bump), v1 for the rest. A version bump requires updating
+# these rows in the same commit, which is the intended tripwire
+# (ADR-0046 §Forward-compatibility policy).
 
 GOLDEN_PAYLOADS: dict[EventType, dict] = {
     EventType.CODER_SESSION_STARTED: {
@@ -59,7 +72,7 @@ GOLDEN_PAYLOADS: dict[EventType, dict] = {
         "permission_mode": "ask",
     },
     EventType.TOOL_CALL_PROPOSED: {
-        "v": 1,
+        "v": 2,
         "session_id": "sess-1",
         "call_id": "call-1",
         "tool": "write_file",
@@ -71,14 +84,14 @@ GOLDEN_PAYLOADS: dict[EventType, dict] = {
         "patch_sha256": "d" * 64,
     },
     EventType.TOOL_CALL_DENIED: {
-        "v": 1,
+        "v": 2,
         "session_id": "sess-1",
         "call_id": "call-2",
         "tool": "write_file",
         "reason": "protected path: env",
     },
     EventType.TOOL_CALL_COMPLETED: {
-        "v": 1,
+        "v": 2,
         "session_id": "sess-1",
         "call_id": "call-3",
         "tool": "read_file",
@@ -87,7 +100,7 @@ GOLDEN_PAYLOADS: dict[EventType, dict] = {
         "isolation_level": "PROCESS",
     },
     EventType.TOOL_CALL_FAILED: {
-        "v": 1,
+        "v": 2,
         "session_id": "sess-1",
         "call_id": "call-4",
         "tool": "bash",
@@ -127,6 +140,178 @@ GOLDEN_PAYLOADS: dict[EventType, dict] = {
 TOOL_CALL_KINDS = ("PROPOSED", "DENIED", "COMPLETED", "FAILED")
 
 
+# -- golden v2 effect rides (T-101) ------------------------------------------
+# The optional fields are absent, never null, when the ctx carries none —
+# an effect-free v2 row is byte-shaped like the v1 row modulo the version.
+
+_LINEAGE = "12345678-1234-5678-1234-567812345678"
+_SHA_A = "a" * 64
+
+
+def _golden_effect_payload(kind: str, compensation: dict[str, Any] | None) -> dict[str, Any]:
+    """The effect field a v2 TOOL_CALL row carries, in golden shape."""
+    return {
+        "v": 2,
+        "id": "9" * 64,
+        "kind": kind,
+        "scope": _LINEAGE,
+        "owner": {
+            "lineage": _LINEAGE,
+            "seq": 1,
+            "event_type": "TOOL_CALL_COMPLETED",
+            "discriminator": "sess-1:call-1:COMPLETED",
+        },
+        "compensation": compensation,
+    }
+
+
+GOLDEN_PROPOSED_WITH_EFFECT: dict[str, Any] = {
+    **GOLDEN_PAYLOADS[EventType.TOOL_CALL_PROPOSED],
+    "effect": _golden_effect_payload(
+        "file_write",
+        {
+            "action": "remove",
+            "path": "a.py",
+            "prior_sha256": None,
+            "prior_bytes_ref": None,
+            "prior_mode": None,
+            "manifest_ref": None,
+            "manifest_hash": None,
+        },
+    ),
+}
+
+GOLDEN_COMPLETED_WITH_EFFECT: dict[str, Any] = {
+    **GOLDEN_PAYLOADS[EventType.TOOL_CALL_COMPLETED],
+    "effect": GOLDEN_PROPOSED_WITH_EFFECT["effect"],
+}
+
+GOLDEN_PROPOSED_WITH_MANIFEST: dict[str, Any] = {
+    **GOLDEN_PAYLOADS[EventType.TOOL_CALL_PROPOSED],
+    "workspace_manifest_ref": "b" * 64,
+    "workspace_manifest_hash": "c" * 64,
+}
+
+
+class TestGoldenV2EffectRides:
+    """The v2 optional rides: effect on PROPOSED/COMPLETED, manifest on the
+    shell's PROPOSED, and never anything on DENIED."""
+
+    async def test_proposed_with_effect_stores_and_reads_back(
+        self, ledger: LedgerStore
+    ) -> None:
+        cid = new_correlation_id()
+        await ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.TOOL_CALL_PROPOSED,
+                payload=dict(GOLDEN_PROPOSED_WITH_EFFECT),
+                discriminator="sess-1:call-1:PROPOSED",
+            )
+        )
+        rows = await ledger.read_correlation(cid)
+        assert rows[0].payload == GOLDEN_PROPOSED_WITH_EFFECT
+        ok, problems = await ledger.verify_chain(cid)
+        assert ok, problems
+
+    async def test_completed_with_effect_stores_and_reads_back(
+        self, ledger: LedgerStore
+    ) -> None:
+        cid = new_correlation_id()
+        await ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.TOOL_CALL_COMPLETED,
+                payload=dict(GOLDEN_COMPLETED_WITH_EFFECT),
+                discriminator="sess-1:call-1:COMPLETED",
+            )
+        )
+        rows = await ledger.read_correlation(cid)
+        assert rows[0].payload == GOLDEN_COMPLETED_WITH_EFFECT
+        # One call's PROPOSED and COMPLETED carry the IDENTICAL effect.
+        assert rows[0].payload["effect"] == GOLDEN_PROPOSED_WITH_EFFECT["effect"]
+
+    def test_denied_golden_carries_no_effect_key(self) -> None:
+        """A denied call never executed: no effect, no manifest fields —
+        the v2 DENIED row is the v1 key set modulo the version."""
+        payload = GOLDEN_PAYLOADS[EventType.TOOL_CALL_DENIED]
+        assert set(payload) == {"v", "session_id", "call_id", "tool", "reason"}
+        assert payload["v"] == 2
+
+    def test_effect_and_manifest_are_absent_not_null_when_not_given(self) -> None:
+        """The door-pin idiom (tests/effects/test_journal_door.py): optional
+        fields are absent from the golden rows that do not carry them."""
+        for etype in (EventType.TOOL_CALL_PROPOSED, EventType.TOOL_CALL_COMPLETED,
+                      EventType.TOOL_CALL_FAILED):
+            payload = GOLDEN_PAYLOADS[etype]
+            assert "effect" not in payload, f"{etype.value} must be effect-free"
+            assert "workspace_manifest_ref" not in payload
+            assert "workspace_manifest_hash" not in payload
+
+    def test_shell_proposed_carries_the_manifest_pair_by_reference(self) -> None:
+        payload = GOLDEN_PROPOSED_WITH_MANIFEST
+        assert payload["workspace_manifest_ref"] == "b" * 64
+        assert payload["workspace_manifest_hash"] == "c" * 64
+        assert "effect" not in payload  # the pre-manifest is not an effect
+
+    async def test_v1_rows_and_v2_rows_replay_identically(self, ledger: LedgerStore) -> None:
+        """A mixed-v1/v2 lineage stores, reads back and verifies: old rows
+        are immutable, new rows are additive, the chain accepts both."""
+        cid = new_correlation_id()
+        old_row = {
+            k: (1 if k == "v" else v)
+            for k, v in GOLDEN_PAYLOADS[EventType.TOOL_CALL_COMPLETED].items()
+        }
+        await ledger.append(
+            LedgerEvent.create(
+                cid, EventType.TOOL_CALL_COMPLETED, payload=old_row,
+                discriminator="sess-1:old:COMPLETED",
+            )
+        )
+        await ledger.append(
+            LedgerEvent.create(
+                cid, EventType.TOOL_CALL_COMPLETED,
+                payload=dict(GOLDEN_COMPLETED_WITH_EFFECT),
+                discriminator="sess-1:call-3:COMPLETED",
+            )
+        )
+        rows = await ledger.read_correlation(cid)
+        assert rows[0].payload == old_row  # byte-identical replay of v1
+        assert rows[1].payload == GOLDEN_COMPLETED_WITH_EFFECT
+        ok, problems = await ledger.verify_chain(cid)
+        assert ok, problems
+
+    def test_an_effect_bearing_proposed_stays_inline(self) -> None:
+        """Boundedness (build spec §1.9.6): the effect payload is digests plus
+        a bounded path, so a PROPOSED row carrying one stays under the 8 KB
+        inline threshold — the recovery sweep reads session_id/call_id off the
+        inline row, so the producer's PROPOSED must never blob."""
+        blobbed = maybe_blob_payload(dict(GOLDEN_PROPOSED_WITH_EFFECT), object())
+        assert not is_blobbed_payload(blobbed)
+        size = len(canonical_json(GOLDEN_PROPOSED_WITH_EFFECT).encode("utf-8"))
+        assert size <= BLOB_THRESHOLD_BYTES
+
+    def test_an_effect_at_the_path_bound_still_keeps_proposed_inline(self) -> None:
+        """The worst legal effect (path at its 1024-char bound, a full
+        recreate compensation) still leaves a PROPOSED row inline."""
+        worst = _golden_effect_payload(
+            "file_delete",
+            {
+                "action": "recreate",
+                "path": "d/" * 510 + "f",  # 1021 chars, under the 1024 bound
+                "prior_sha256": "a" * 64,
+                "prior_bytes_ref": "b" * 64,
+                "prior_mode": 0o640,
+                "manifest_ref": None,
+                "manifest_hash": None,
+            },
+        )
+        payload = {**GOLDEN_PAYLOADS[EventType.TOOL_CALL_PROPOSED], "effect": worst}
+        blobbed = maybe_blob_payload(dict(payload), object())
+        assert not is_blobbed_payload(blobbed)
+        assert len(canonical_json(payload).encode("utf-8")) <= BLOB_THRESHOLD_BYTES
+
+
 def _event(etype: EventType, cid: uuid.UUID, version: int, **payload) -> LedgerEvent:
     return LedgerEvent(
         correlation_id=cid, event_type=etype, state_version=version, payload=dict(payload)
@@ -145,9 +330,10 @@ class TestGoldenV1Payloads:
         assert set(GOLDEN_PAYLOADS) == set(CODER_TYPES)
         assert len(GOLDEN_PAYLOADS) == 8
 
-    def test_every_payload_carries_v1(self) -> None:
+    def test_every_payload_carries_its_current_version(self) -> None:
         for etype, payload in GOLDEN_PAYLOADS.items():
-            assert payload["v"] == 1, f"{etype.value} lost its schema version"
+            expected = 2 if etype.value.startswith("TOOL_CALL_") else 1
+            assert payload["v"] == expected, f"{etype.value} lost its schema version"
 
     @pytest.mark.parametrize("etype,payload", list(GOLDEN_PAYLOADS.items()))
     def test_payload_round_trips_through_canonical_json(
@@ -388,6 +574,11 @@ class TestToolJournalProtocol:
             "pre_sha256",
             "post_sha256",
             "patch_sha256",
+            # v2 producer fields (T-101): the optional effect ride and the
+            # shell pre-manifest pair — absent, never null, when not given.
+            "effect",
+            "workspace_manifest_ref",
+            "workspace_manifest_hash",
         }
 
     async def test_protocol_is_structurally_satisfiable(self) -> None:

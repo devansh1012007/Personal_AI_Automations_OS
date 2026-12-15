@@ -6,14 +6,26 @@ Every call reaches the ledger *before* the tool executes, in exactly the
 order the loop guarantees:
 
     PRE hook (may modify / redact args)
+      -> capture (the loop's producer seam: prior state / pre-manifest)
       -> ``before(ctx)``   TOOL_CALL_PROPOSED, attesting the **post-hook**
          args (``args_sha256`` of the canonical JSON of the redacted args,
          plus the persisted intent a crash-recovery sweep will classify
-         an interrupted call from)
+         an interrupted call from, and — v2 — the ``effect`` the call will
+         carry, durable here *before* the mutation)
       -> permission / ASK (the checks themselves stay in the loop)
       -> execute
       -> ``after(ctx, ok, result_sha)``  TOOL_CALL_COMPLETED | FAILED
     or, on a refusal at any gate, ``denied(ctx, reason)``  TOOL_CALL_DENIED
+
+Payload version: the four TOOL_CALL payloads are at ``v: 2`` since the
+TOOL_CALL producer arrived (ADR-0046 rule 4 — the optional ``effect`` and
+shell pre-manifest fields could not enter inside v=1; the newcomer
+golden rows are the evidence). The v1 rows in every existing ledger read
+byte-identically forever: readers branch on ``v`` (the fold keys phase
+off event type, not payload shape), and ``EffectSpec.from_payload``
+accepts v=1 effects forever. ``TOOL_CALL_DENIED`` stays key-identical to
+v1 modulo the version — a denied call never executed, so it never
+carries an effect or a manifest reference.
 
 Two rules make that ordering safe rather than merely documented.
 
@@ -88,6 +100,11 @@ __all__ = [
     "compute_persisted_intent",
     "discriminator_for",
 ]
+
+#: Payload schema version of the four TOOL_CALL_* payloads (ADR-0046 rule
+#: 4: the ``effect`` and shell pre-manifest fields arrived together with
+#: this bump; every writer writes the current version, readers branch).
+TOOL_CALL_PAYLOAD_VERSION = 2
 
 #: The discriminator kinds, one per journalled outcome (ADR-0046).
 _KIND_PROPOSED = "PROPOSED"
@@ -441,6 +458,23 @@ class LedgerToolJournal:
         self._correlation_id = correlation_id
         self._blob_store = blob_store
 
+    @property
+    def blob_store(self) -> BlobStoreLike | None:
+        """The size-check store, exposed for the loop's producer seam.
+
+        The loop already holds this journal; reading the store through it
+        (duck-typed ``getattr``) plumbs :func:`capture_prior` to the
+        capture site with zero new constructor parameters and zero
+        ``ToolJournal`` protocol change. A custom journal without the
+        attribute simply produces no effects — the pre-bump behavior.
+        """
+        return self._blob_store
+
+    @property
+    def correlation_id(self) -> uuid.UUID:
+        """The lineage this journal writes (the effect owner's scope)."""
+        return self._correlation_id
+
     def _blobbed(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Apply the N2.6 size check to one payload.
 
@@ -472,7 +506,7 @@ class LedgerToolJournal:
         """
         _validate_ids(ctx.session_id, ctx.call_id)
         payload: dict[str, Any] = {
-            "v": 1,
+            "v": TOOL_CALL_PAYLOAD_VERSION,
             "session_id": ctx.session_id,
             "call_id": ctx.call_id,
             "tool": ctx.tool,
@@ -483,6 +517,19 @@ class LedgerToolJournal:
             "post_sha256": ctx.post_sha256,
             "patch_sha256": ctx.patch_sha256,
         }
+        # v2 optional rides — absent, never null, when the ctx carries none
+        # (the door-pin idiom: an effect-free row is byte-shaped like the
+        # v1 row modulo the version). The effect is captured BEFORE this
+        # method runs (the loop's producer seam), so PROPOSED is durable
+        # before the mutation — the ledger-before-side-effect point.
+        if ctx.effect is not None:
+            payload["effect"] = ctx.effect.to_payload()
+        if (
+            ctx.workspace_manifest_ref is not None
+            and ctx.workspace_manifest_hash is not None
+        ):
+            payload["workspace_manifest_ref"] = ctx.workspace_manifest_ref
+            payload["workspace_manifest_hash"] = ctx.workspace_manifest_hash
         _assert_no_fact_id(payload, EventType.TOOL_CALL_PROPOSED)
         blobbed = self._blobbed(payload)
         _assert_no_fact_id(blobbed, EventType.TOOL_CALL_PROPOSED)
@@ -507,12 +554,16 @@ class LedgerToolJournal:
         """
         _validate_ids(ctx.session_id, ctx.call_id)
         payload: dict[str, Any] = {
-            "v": 1,
+            "v": TOOL_CALL_PAYLOAD_VERSION,
             "session_id": ctx.session_id,
             "call_id": ctx.call_id,
             "tool": ctx.tool,
             "reason": _bounded_denial_reason(reason),
         }
+        # Deliberately no ``effect`` and no manifest fields, whatever the
+        # ctx carries: a denied call never executed, so an effect here
+        # would claim a mutation that never happened (and a manifest here
+        # would make the v2 DENIED shape drift from v1's key set).
         _assert_no_fact_id(payload, EventType.TOOL_CALL_DENIED)
         blobbed = self._blobbed(payload)
         _assert_no_fact_id(blobbed, EventType.TOOL_CALL_DENIED)
@@ -544,7 +595,7 @@ class LedgerToolJournal:
                     "result hash cannot be classified by N2.3"
                 )
             payload: dict[str, Any] = {
-                "v": 1,
+                "v": TOOL_CALL_PAYLOAD_VERSION,
                 "session_id": ctx.session_id,
                 "call_id": ctx.call_id,
                 "tool": ctx.tool,
@@ -552,6 +603,13 @@ class LedgerToolJournal:
                 "args_sha256": ctx.args_sha256,
                 "isolation_level": ctx.isolation_level.name,
             }
+            # The SAME effect the PROPOSED row carried (the loop hands the
+            # same frozen ctx back), so the registry's compensable set is
+            # the producer's, not a second derivation. The manifest fields
+            # do NOT repeat here: PROPOSED is the crash-window record, and
+            # the wave-2 drift effect will carry the pair on its own row.
+            if ctx.effect is not None:
+                payload["effect"] = ctx.effect.to_payload()
             _assert_no_fact_id(payload, EventType.TOOL_CALL_COMPLETED)
             blobbed = self._blobbed(payload)
             _assert_no_fact_id(blobbed, EventType.TOOL_CALL_COMPLETED)
@@ -568,7 +626,7 @@ class LedgerToolJournal:
             )
         else:
             failed_payload: dict[str, Any] = {
-                "v": 1,
+                "v": TOOL_CALL_PAYLOAD_VERSION,
                 "session_id": ctx.session_id,
                 "call_id": ctx.call_id,
                 "tool": ctx.tool,
@@ -583,6 +641,13 @@ class LedgerToolJournal:
                 "args_sha256": ctx.args_sha256,
                 "isolation_level": ctx.isolation_level.name,
             }
+            # The FAILED close of a producer call carries the same effect
+            # (the tool raised but may have mutated before raising — the
+            # compensation machinery is refuse-don't-guess, so carrying
+            # the effect is the safe default). The sweep's own FAILED
+            # close (window 2) mirrors this via close_interrupted_calls.
+            if ctx.effect is not None:
+                failed_payload["effect"] = ctx.effect.to_payload()
             _assert_no_fact_id(failed_payload, EventType.TOOL_CALL_FAILED)
             blobbed_failed = self._blobbed(failed_payload)
             _assert_no_fact_id(blobbed_failed, EventType.TOOL_CALL_FAILED)

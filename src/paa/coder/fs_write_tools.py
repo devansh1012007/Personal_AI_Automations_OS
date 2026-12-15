@@ -59,6 +59,14 @@ from paa.coder.workspace import (
     resolve_workspace,
 )
 from paa.core.errors import ValidationError
+from paa.effects.files import capture_prior, capture_prior_for_delete
+from paa.effects.spec import (
+    CompensationAction,
+    CompensationSpec,
+    EffectKind,
+    EffectSpec,
+)
+from paa.ledger.events import BlobStoreLike
 from paa.validation.patch import (
     PatchAction,
     PatchApplier,
@@ -76,6 +84,7 @@ __all__ = [
     "FsWriteSession",
     "WriteFileTool",
     "build_fs_write_tools",
+    "plan_file_effect",
 ]
 
 log = structlog.get_logger(__name__)
@@ -178,6 +187,113 @@ def build_fs_write_tools(
         ApplyPatchTool(sess),
     ]
     return {tool.name: tool for tool in tools}
+
+
+#: The tools :func:`plan_file_effect` can capture a prior state for. One
+#: effect per mutating call — the multi-file boundary is disclosed below.
+_FILE_EFFECT_TOOLS = frozenset({"write_file", "edit_file", "apply_patch"})
+
+
+def plan_file_effect(
+    workspace: Workspace,
+    tool: str,
+    arguments: Mapping[str, Any],
+    blob_store: BlobStoreLike | None,
+    *,
+    lineage: str,
+    session_id: str,
+    call_id: str,
+    seq: int,
+) -> EffectSpec | None:
+    """Capture the prior state one mutating call is about to overwrite.
+
+    The producer half of the loop's capture seam (build spec §1.5 Option
+    B): called BEFORE the PROPOSED row is written, so the effect is
+    durable before permission, ASK and execution. Returns the effect the
+    call will carry, or ``None`` when no effect applies:
+
+    * ``blob_store`` is ``None`` — a journal-less or store-less loop
+      produces no effects (the pre-bump behavior);
+    * the arguments do not name a usable path (the tool will refuse with
+      its own precise reason; no effect, no capture waste);
+    * ``edit_file``/``apply_patch`` targets that cannot mutate (absent
+      file, multi-file patch, a patch that does not apply cleanly — the
+      multi-file boundary is the disclosed D-b one: one optional
+      ``effect`` key cannot carry a spec per touched file, so a
+      multi-file patch mints no effect rather than lying about coverage);
+    * a read-only or unknown tool.
+
+    Raises :class:`~paa.core.errors.SandboxError` (and ``OSError``) when
+    a state that MUST be captured cannot be: a target that exists but is
+    not a regular file, an unreadable prior. The caller (the loop)
+    treats a capture failure as a refusal — a mutation without a
+    captured prior is exactly the lost-undo bug class the producer
+    exists to kill — never as a silent proceed.
+    """
+    if blob_store is None or tool not in _FILE_EFFECT_TOOLS:
+        return None
+
+    if tool in ("write_file", "edit_file"):
+        raw_path = arguments.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        try:
+            _resolved, relative = _jail(workspace, raw_path)
+        except _ToolError:
+            # A path the tool itself will refuse (escape, protected): no
+            # capture waste, and the tool's frozen reason stands.
+            return None
+        if tool == "edit_file" and not _resolved.is_file():
+            # An edit cannot mutate anything but an existing regular file;
+            # the tool refuses the rest. (write_file does NOT take this
+            # early-out: a directory at the target is a state no effect
+            # can capture honestly — the SandboxError below refuses the
+            # call instead of letting it near the planner.)
+            return None
+        compensation = capture_prior(workspace.root, relative, blob_store)
+        kind = EffectKind.FILE_WRITE if tool == "write_file" else EffectKind.FILE_EDIT
+        return EffectSpec.for_tool_call(
+            lineage, seq, kind, compensation, session_id=session_id, call_id=call_id
+        )
+
+    # apply_patch: plan the patch to learn what it touches. The dry run
+    # reads priors but writes nothing — the same planner the tool itself
+    # will run, so "plans cleanly here" is the same predicate the tool
+    # applies before touching the disk.
+    patch = arguments.get("patch")
+    if not isinstance(patch, str) or not patch:
+        return None
+    try:
+        _check_patch_bytes(patch)
+    except _ToolError:
+        return None
+    plan = UnifiedDiffValidator().dry_run(patch, workspace.root)
+    if plan.rejected or not plan.ok or len(plan.entries) != 1:
+        # Multi-file (D-b boundary), unclean, or rejected: no per-file
+        # effect. The tool refuses the unclean ones; a clean multi-file
+        # patch still lands — with no effect, honestly recorded here.
+        return None
+    entry = plan.entries[0]
+    try:
+        _jail_resolved(workspace, workspace.root / Path(entry.relative_path))
+    except _ToolError:
+        return None
+    if entry.action is PatchAction.DELETE:
+        compensation = capture_prior_for_delete(
+            workspace.root, entry.relative_path, blob_store
+        )
+        kind = EffectKind.FILE_DELETE
+    elif entry.action is PatchAction.MODIFY:
+        compensation = capture_prior(workspace.root, entry.relative_path, blob_store)
+        kind = EffectKind.FILE_EDIT
+    else:  # CREATE — a creation compensates by removal; no bytes to store
+        compensation = CompensationSpec(
+            action=CompensationAction.REMOVE, path=entry.relative_path
+        )
+        kind = EffectKind.FILE_WRITE
+    return EffectSpec.for_tool_call(
+        lineage, seq, kind, compensation, session_id=session_id, call_id=call_id
+    )
 
 
 def _as_workspace(workspace: Path | str) -> Workspace:

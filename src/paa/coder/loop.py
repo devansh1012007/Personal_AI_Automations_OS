@@ -34,7 +34,7 @@ import enum
 import hashlib
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 import structlog
@@ -43,6 +43,8 @@ from paa.coder.hooks import HookContext, HookEvent, HookRegistry
 from paa.coder.permissions import PermissionOutcome, ToolPermissionPolicy
 from paa.coder.session import Session, Turn, TurnRole
 from paa.coder.workspace import Workspace
+from paa.core.errors import SandboxError
+from paa.effects.spec import EffectSpec
 from paa.sandbox.base import IsolationLevel
 
 __all__ = [
@@ -184,6 +186,11 @@ class AgentLoop:
         # The jailed tree file intent is hashed from. None means the session
         # has no workspace, so every call's persisted intent is (None,)*3.
         self._workspace = workspace
+        # Display-only seq for the producer's effect owners (the journal's
+        # per-lineage call counter stand-in): ordering never relies on it
+        # (the registry sorts by state_version), it only renders in
+        # ``{lineage}/call:{seq}``.
+        self._journalled_seq = 0
 
     async def run(self, user_message: str) -> LoopResult:
         """Drive the loop for one user turn."""
@@ -330,21 +337,38 @@ class AgentLoop:
             self._session.tool_result(call.name, f"blocked by hook: {hook_result.reason}")
             return CallOutcome.DENIED
 
-        # 2. Journal PROPOSED (post-hook args + persisted intent), before
-        #    any permission decision or execution. If the journal refuses
-        #    the call's ids it raises and the tool does not execute —
-        #    there is no execute-without-a-row outcome.
+        # 2. Producer capture (T-101): capture the state the call is about
+        #    to overwrite — the file tools' prior bytes/mode, or the shell's
+        #    pre-call manifest — BEFORE the PROPOSED row is written, so the
+        #    effect is durable before permission, ASK and execution
+        #    (ledger-before-side-effect by construction). A capture failure
+        #    is a refusal, not a proceed: DENIED alone (the hook-block
+        #    discipline — no PROPOSED row exists yet), disk untouched.
+        capture_refusal: str | None = None
+        if self._journal is not None and journal_ctx is not None:
+            journal_ctx, capture_refusal = self._capture_for_journal(
+                tool, arguments, journal_ctx
+            )
+            if capture_refusal is not None:
+                await self._journal.denied(journal_ctx, capture_refusal)
+                self._session.tool_result(call.name, capture_refusal)
+                return CallOutcome.DENIED
+
+        # 3. Journal PROPOSED (post-hook args + persisted intent + effect),
+        #    before any permission decision or execution. If the journal
+        #    refuses the call's ids it raises and the tool does not execute
+        #    — there is no execute-without-a-row outcome.
         if self._journal is not None and journal_ctx is not None:
             await self._journal.before(journal_ctx)
 
-        # 3. Permission check. Steps 3-6 sit inside one CancelledError arm:
+        # 4. Permission check. Steps 4-7 sit inside one CancelledError arm:
         #    a cancel anywhere after PROPOSED exists must close the call as
         #    FAILED before propagating, or the recovery sweep later records
         #    the outcome-less PROPOSED as a crash ("interrupted") rather than
         #    the operator's cancel. The FAILED row is the frozen-vocabulary
         #    cancel record — ADR-0046 names no cancel event type, and the
         #    FAILED discriminator distinctness is what excludes this call
-        #    from the sweep's interrupted set. Step 6 — the COMPLETED write —
+        #    from the sweep's interrupted set. Step 7 — the COMPLETED write —
         #    is inside the arm for the same reason: a cancel torn mid-write
         #    would otherwise leave the PROPOSED row outcome-less after all.
         try:
@@ -357,7 +381,7 @@ class AgentLoop:
                 self._session.tool_result(call.name, f"permission denied: {decision.reason}")
                 return CallOutcome.DENIED
 
-            # 4. Human prompt on ASK.
+            # 5. Human prompt on ASK.
             if decision.outcome is PermissionOutcome.ASK:
                 approved = await self._confirm(call.name, arguments, decision.reason)
                 if not approved:
@@ -366,7 +390,7 @@ class AgentLoop:
                     self._session.tool_result(call.name, "declined by user")
                     return CallOutcome.DENIED
 
-            # 5. Execute.
+            # 6. Execute.
             try:
                 result = await tool.run(arguments)
             except Exception as exc:
@@ -378,7 +402,7 @@ class AgentLoop:
                 # did not execute) and in ``failed_calls``.
                 return CallOutcome.FAILED
 
-            # 6. Journal COMPLETED. Inside the arm (see step 3): a cancel
+            # 7. Journal COMPLETED. Inside the arm (see step 4): a cancel
             #    torn mid-write must fall into the shielded FAILED close
             #    below instead of leaving the PROPOSED row outcome-less.
             if self._journal is not None and journal_ctx is not None:
@@ -451,6 +475,86 @@ class AgentLoop:
             post_sha256=post_sha,
             patch_sha256=patch_sha,
         )
+
+    def _capture_for_journal(
+        self, tool: Tool, arguments: Mapping[str, Any], journal_ctx: ToolCtx
+    ) -> tuple[ToolCtx, str | None]:
+        """The producer seam (T-101): capture, then return the ctx to journal.
+
+        Runs strictly between the PRE hook and ``journal.before`` — the
+        ordering that makes ``PROPOSED(effect)`` durable before the
+        mutation by construction (build spec §1.5 Option B). Returns the
+        frozen ``ToolCtx`` carrying the effect / pre-manifest pair (a new
+        value via ``dataclasses.replace`` — never an in-place edit) and a
+        refusal reason when the capture failed; the caller denies the call
+        rather than executing an un-capturable mutation.
+
+        The blob store and lineage are read duck-typed off the journal the
+        loop already holds (the journal exposes them as properties; a
+        custom journal without them simply produces no effects — the
+        pre-bump behavior), so the ``ToolJournal`` protocol is unchanged.
+        """
+        blob_store = getattr(self._journal, "blob_store", None)
+        lineage = getattr(self._journal, "correlation_id", None)
+        if blob_store is None or lineage is None or self._workspace is None:
+            # A custom journal without the properties, or a loop without a
+            # workspace (nothing capturable), produces no effects — the
+            # pre-bump behavior, duck-typed by construction.
+            return journal_ctx, None
+        self._journalled_seq += 1
+        effect: EffectSpec | None = None
+        manifest_ref: str | None = None
+        manifest_hash: str | None = None
+        try:
+            # P-103 pre-capture ONLY, via the tool's own optional
+            # capability (the duck-typed pattern isolation_level_of
+            # established): the manifest reference is durable in PROPOSED
+            # before the shell runs. Post-run drift detection and any
+            # workspace_drift effect are Wave 2's — nothing mints one here.
+            pre_manifest = getattr(tool, "capture_pre_manifest", None)
+            if callable(pre_manifest):
+                manifest_ref, manifest_hash = pre_manifest(blob_store)
+            # P-101: the file tools' prior capture. A target whose state no
+            # effect can capture honestly (a directory, an unreadable
+            # prior) raises — the refusal below keeps the disk untouched.
+            from paa.coder.fs_write_tools import plan_file_effect
+
+            effect = plan_file_effect(
+                self._workspace,
+                tool.name,
+                arguments,
+                blob_store,
+                lineage=str(lineage),
+                session_id=journal_ctx.session_id,
+                call_id=journal_ctx.call_id,
+                seq=self._journalled_seq,
+            )
+        except (SandboxError, OSError, ValueError) as exc:
+            # A blob store that fails, a prior that cannot be read, a
+            # target that cannot be captured: refuse the call with a
+            # bounded reason. The exception text can carry a path — the
+            # DENIED reason is bounded by the journal, and a refusal
+            # reason naming a path is the tool-refusal norm already.
+            reason = f"capture_failed: {exc}"
+            log.warning(
+                "coder.effect_capture_refused",
+                tool=tool.name,
+                reason=reason[:300],
+            )
+            return journal_ctx, reason
+        ctx = replace(
+            journal_ctx,
+            effect=effect,
+            workspace_manifest_ref=manifest_ref,
+            workspace_manifest_hash=manifest_hash,
+        )
+        if effect is not None:
+            log.debug(
+                "coder.effect_captured",
+                tool=tool.name,
+                kind=effect.kind.value,
+            )
+        return ctx, None
 
     @staticmethod
     def _isolation_for(tool: Tool) -> IsolationLevel:
@@ -567,6 +671,18 @@ class ToolCtx:
       not_applied / unknown.
     * ``patch_sha256`` — persisted intent: the patch digest
       (`compute_patch_sha256`) for an apply_patch edit; None otherwise.
+    * ``effect`` — (v2 producer) the EffectSpec captured BEFORE the
+      mutation by the loop's producer seam (prior bytes / mode / the
+      pre-call manifest reference, already in the blob store); None for
+      calls that touch nothing capturable. The journal serialises it
+      onto PROPOSED and copies it onto COMPLETED/FAILED; DENIED never
+      carries one (a denied call never executed).
+    * ``workspace_manifest_ref`` / ``workspace_manifest_hash`` — (v2,
+      P-103 pre-capture ONLY) the pre-call workspace manifest blob the
+      shell's capability captured and its hash; durable in PROPOSED
+      before the shell runs. Deliberately not repeated on the outcome
+      rows: PROPOSED is the crash-window record, and the Wave-2 drift
+      effect will carry the pair on its own row.
     """
 
     session_id: str
@@ -578,6 +694,9 @@ class ToolCtx:
     pre_sha256: str | None = None
     post_sha256: str | None = None
     patch_sha256: str | None = None
+    effect: EffectSpec | None = None
+    workspace_manifest_ref: str | None = None
+    workspace_manifest_hash: str | None = None
 
 
 class ToolJournal(Protocol):
