@@ -19,7 +19,7 @@ You are one of several agents working in parallel on one shared repository, coor
 10. Tests are part of the work: behavior-focused, deterministic, isolated; they must fail without the fix. Cover boundaries, malformed and hostile input (injection, oversized payloads, ReDoS, traversal), concurrency/races, idempotency/retries, partial failure/timeouts, resource exhaustion, authz bypass, as relevant.
 
 ## Git
-11. Work only on branch `ops/20261215-p0-safety-hygiene`; verify with `git branch --show-current` before committing; never switch branches. (Wave 0 is read-only: you create no commits at all.)
+11. Work only on branch `ops/20261215-p0-safety-hygiene`; verify with `git branch --show-current` before committing; never switch branches. (Wave 0 agents make no commits at all; implementer waves commit per §12/§15.)
 12. Commit only your own files, with explicit paths: `git add -- <paths>` then `git commit -m "<msg>" -- <paths>`. Never add -A / -u.
 13. Forbidden: `git add -A/./-u`, `commit -a/--amend`, `stash`, `reset`, `checkout/restore/switch`, `clean`, `rebase`, `merge`, `cherry-pick`, `pull/fetch/push`, `config`, `--no-verify`.
 14. If you see `index.lock`: wait 2-6 s and retry (max 10). Never delete it.
