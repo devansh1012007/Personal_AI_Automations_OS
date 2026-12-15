@@ -655,6 +655,32 @@ jobs:
         with:
           python-version: "3.12"
 
+      # ------------------------------------------------------------------
+      # uv, pinned twice — the same bootstrap the gate matrix carries
+      # (T-202), and this job needs it for exactly the reason its gate
+      # siblings do: the full-suite run below INCLUDES
+      # tests/ci/test_ci_install_shape.py, whose drift-guard test
+      # (test_local_lock_agrees_with_pyproject) fails LOUDLY when uv is
+      # not on PATH. That fail-loud design is what made this job's
+      # missing bootstrap visible (W2-FIX-03: T-202 pinned the bootstrap
+      # onto the three gate shapes and missed this job) instead of
+      # skipping the lock contract quietly. Same digest, same
+      # generator-version pin as the gate. The install below stays
+      # pip-based — the exceptions block still names this job's install
+      # step — so this step carries no `uv sync`: it exists so the lock
+      # contract is CHECKABLE here, exactly as in the gate.
+      # ------------------------------------------------------------------
+      - name: set up uv (pinned)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          enable-cache: "true"
+          cache-dependency-glob: uv.lock
+          # Single leg, no matrix: this job's cache key must not race the
+          # gate legs' per-shape keys (the gate's own rule, one place per
+          # leg), so it names THIS job rather than a matrix interpolation.
+          cache-suffix: coverage
+
       - name: create the virtualenv
         run: |
           set -eu

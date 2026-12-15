@@ -228,6 +228,61 @@ class TestTheLockDriftGuard:
         )
 
 
+class TestEveryPytestJobCarriesTheBootstrap:
+    """W2-FIX-03. The coverage job runs the FULL suite — including this
+    file — so T-202's gate-only bootstrap left it red: the drift guard's
+    fail-loud PATH check above fired in CI exactly as designed. The fix
+    gives every pytest-running job the same digest-pinned bootstrap, and
+    these assertions pin that shape here, in the repo, so the NEXT
+    pytest-running job that ships without its bootstrap goes red at
+    review time instead of in CI."""
+
+    def test_every_job_that_runs_pytest_bootstraps_uv(self):
+        # The general form of the fix: enumerate the jobs whose steps run
+        # pytest and require the pinned bootstrap in each. Today that is
+        # the gate matrix and the coverage job; tomorrow it is whatever
+        # pytest-running job this lock has not seen yet.
+        text = _ci_text()
+        jobs = [m.group(1) for m in re.finditer(r"^  ([a-z-]+):\s*$", text, re.M)]
+        assert jobs, "the ci.yml jobs could not be enumerated"
+        pytest_jobs = [
+            name for name in jobs if ".venv/bin/python -m pytest" in _job_block(text, name)
+        ]
+        assert "gate" in pytest_jobs and "coverage" in pytest_jobs, (
+            f"the pytest-running jobs drifted: {pytest_jobs!r} — this lock "
+            "enumerates gate + coverage, so a new shape must extend the list "
+            "deliberately rather than inherit the bootstrap silently"
+        )
+        for name in pytest_jobs:
+            bootstrap = _step_block(_job_block(text, name), "set up uv (pinned)")
+            assert f"uses: astral-sh/setup-uv@{SETUP_UV_DIGEST}" in bootstrap, (
+                f"job {name!r} runs pytest but does not bootstrap uv — the "
+                "install-shape drift guard would fail loudly in CI (exactly "
+                "the failure W2-FIX-03 repaired for coverage)"
+            )
+            assert f'version: "{SETUP_UV_VERSION}"' in bootstrap, (
+                f"job {name!r}'s uv must be the uv that generated uv.lock — "
+                "same generator-version pin the gate carries"
+            )
+
+    def test_the_coverage_bootstraps_cache_key_names_the_job(self):
+        # The gate legs suffix their cache keys per matrix shape so the
+        # three download sets do not race one key. Coverage is a single
+        # leg with NO matrix: its key must name THIS job, never the gate
+        # matrix's interpolation — the same race rule, read from the
+        # single-leg side.
+        block = _step_block(_job_block(_ci_text(), "coverage"), "set up uv (pinned)")
+        assert 'enable-cache: "true"' in block
+        assert "cache-dependency-glob: uv.lock" in block
+        match = re.search(r"^\s+cache-suffix:\s*(\S+)\s*$", block, re.M)
+        assert match is not None, "the coverage job's uv cache key must declare its suffix"
+        assert match.group(1) == "coverage", (
+            "the coverage job's uv cache suffix must name the coverage job "
+            "itself — a matrix interpolation there would be a key that "
+            "collides with no leg and describes no shape"
+        )
+
+
 class TestTheRecordedExceptions:
     def test_the_exceptions_block_names_every_deferred_install_site(self):
         comments = _ci_comment_text()
