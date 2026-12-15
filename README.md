@@ -320,7 +320,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Docs site + conventions lock (`paa.docssite`, tests/conventions) | Tested | 106 (docssite 65 + conventions 41) |
 
 <!-- STATUS:BEGIN -->
-**Generated status** (`scripts/status.py`): 267 `src/**/*.py` files, 129,627 physical lines; 7,430 tests collected.
+**Generated status** (`scripts/status.py`): 267 `src/**/*.py` files, 129,627 physical lines; 7,443 tests collected.
 Method: physical lines count blank and comment lines (`Path.read_text` + `splitlines` over `src/**/*.py`); collected = `pytest --collect-only -q -o addopts=""`. Outcome counts are not measured here (host-dependent); run `python -m pytest tests/ -q`.
 <!-- STATUS:END -->
 
