@@ -34,7 +34,7 @@ sent to by the repository itself.
     This repository's own run trail — the working record of an operations
     run, not a description of the tree. A reference in it was true when the
     run wrote it and is allowed to have rotted since; the run that owns it
-    is also the run that would re-read it.
+    would re-read it. ``BOARD.md`` moved here deliberately (ORCH decision F-002, option (c)).
 
 ``docs/plans/``
     A plan is a **dated proposal**, and it discusses references as *findings*

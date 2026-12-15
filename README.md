@@ -44,6 +44,8 @@ uv pip install -e ".[dev]"
 .venv/bin/python -m pytest tests/ -q          # Windows: .venv\\Scripts\\python.exe
 ```
 
+CI installs this same environment from the committed `uv.lock` (`uv sync --frozen --extra dev`), so a fresh checkout resolves the exact versions the gate runs, and CI's `uv lock --check` refuses any `pyproject.toml`/`uv.lock` drift; `uv pip install -e ".[dev]"` stays valid for an existing environment.
+
 Run it from the CLI (for example, with a local model via Ollama, or `echo` when offline):
 
 ```bash
@@ -318,7 +320,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Docs site + conventions lock (`paa.docssite`, tests/conventions) | Tested | 106 (docssite 65 + conventions 41) |
 
 <!-- STATUS:BEGIN -->
-**Generated status** (`scripts/status.py`): 267 `src/**/*.py` files, 129,606 physical lines; 7,353 tests collected.
+**Generated status** (`scripts/status.py`): 267 `src/**/*.py` files, 129,627 physical lines; 7,445 tests collected.
 Method: physical lines count blank and comment lines (`Path.read_text` + `splitlines` over `src/**/*.py`); collected = `pytest --collect-only -q -o addopts=""`. Outcome counts are not measured here (host-dependent); run `python -m pytest tests/ -q`.
 <!-- STATUS:END -->
 

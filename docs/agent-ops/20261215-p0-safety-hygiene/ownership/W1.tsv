@@ -1,0 +1,16 @@
+W1-IMPL-01	src/paa/cli/record.py
+W1-IMPL-01	src/paa/recorder/core.py
+W1-IMPL-01	tests/recorder/test_cli.py
+W1-IMPL-01	docs/agent-ops/20261215-p0-safety-hygiene/reports/w1-impl/W1-IMPL-01-T-101.md
+W1-IMPL-02	.gitignore
+W1-IMPL-02	.coverage
+W1-IMPL-02	.github/workflows/eval-integration.yml
+W1-IMPL-02	scripts/test-env.sh
+W1-IMPL-02	tests/conventions/test_gitignore_hygiene.py
+W1-IMPL-02	tests/ci/test_eval_workflow_shape.py
+W1-IMPL-02	tests/deployment/test_test_env_garage_shape.py
+W1-IMPL-02	docs/agent-ops/20261215-p0-safety-hygiene/reports/w1-impl/W1-IMPL-02-T-102.md
+W1-IMPL-03	docs/plans/2026-11-21-pipeline-platform-spec.md
+W1-IMPL-03	docs/plans/2026-12-13-evidence-runtime-implementation.md
+W1-IMPL-03	docs/Audit/VISION_GAP_REGISTER.md
+W1-IMPL-03	docs/agent-ops/20261215-p0-safety-hygiene/reports/w1-impl/W1-IMPL-03-T-103.md

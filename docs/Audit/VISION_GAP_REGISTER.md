@@ -6,7 +6,7 @@ Author: agent-24 (45+ files read; VISION.md and ROADMAP.md in full), reconciled 
 
 **~35–40% of committed Horizon 1–3 exit criteria are met.** Horizon 0 is ~100% and genuinely solid. Horizon 1 is mostly built (the real-model rung and async delivery remain open). Horizon 2 is ~30% (ACP v1 exists and is tested; the measurement spike never ran). Horizon 3's mechanism layer (attest/verify bundles) is the strongest evidence chain in the repo, but has **zero real subjects** — it has never attested a real coding session. The validation layer (B1–B7, gates G1–G3) is ~0% instrumented.
 
-The recurring defect class is **stale status text, not missing engineering**: README's "No ACP server or client exists" (F-23-01), ROADMAP's "not true yet" list contradicted 3-of-4 by the tree (F-24-01), VISION Horizon 0 still calling ACP "experimental" (F-24-02).
+The recurring defect class is **stale status text, not missing engineering**: README's "No ACP server or client exists" (F-23-01), ROADMAP's "not true yet" list contradicted 3-of-4 by the tree (F-24-01), VISION Horizon 0 still calling ACP "experimental" (F-24-02). README's half was fixed 2026-12-15 (commit `adb5e81`); ROADMAP "Where things stand" and VISION Horizon 0 wording are still stale.
 
 ## Roadmap reconciliation table (condensed; full per-item evidence in `agents/agent-24-vision-roadmap.md`)
 
@@ -27,14 +27,14 @@ The recurring defect class is **stale status text, not missing engineering**: RE
 | ACP v1 (ADR-0053) | Implemented + tested; **README says it doesn't exist** | `src/paa/acp/` 1,596 LOC, 7 test files, ADR Accepted; F-23-01; client orphans sessions F-17-02 | status-text fix; client cleanup paths |
 | MCP server + policy proxy | Implemented; ASK-mode gap | recorder mediation real (agent-14); server tools never gated F-14-04; risk gate unwired F-14-01 | gate wiring; result-schema enforcement F-14-06 |
 | Observe (T1) + flight recorder | Implemented; honesty gaps | bundle schema exact vs demo (verified positive); verify_record ok ignores problems F-19-03; 1 MiB wedge F-19-05; env downgrade via `record run --env` F-19-04 | verifier semantic checks; argv redaction F-19-08 |
-| Attested change bundles + offline verify | Mechanism excellent; **zero real subjects** | Ed25519 chain solid; observed-row trust gap F-05-07/F-26-15 | one real attested coding session end-to-end |
-| Agent evaluation | Harness real, **never scored real models** | deterministic scoring, 63 honest tests; only 2 scripted fakes × 5 tasks; live frontier run never reached MUTATION_COMMITTED F-24-05/06 | G1 decision; real-subject runs |
+| Attested change bundles + offline verify | Mechanism excellent; **zero real subjects**; CI verify path live | Ed25519 chain solid; observed-row trust gap F-05-07/F-26-15; fail-closed bundle-verify GitHub Action merged (EVRT T-011, PR #16), green on PRs #16/#17 CI incl. named-skip bootstrap (A-010) | one real attested coding session end-to-end; workflow-file tampering stays advisory on pull_request (trusted-checkout residual, EVRT SUMMARY) |
+| Agent evaluation | Harness real, **never scored real models** (real-harness job is opt-in and unevaluated) | deterministic scoring; 12-task corpus (5 via SPEC 2 C7.4 `a230b30`; 7 adversarial via T-007 `ec04c6f`, PR #14) with `measured.*` pinning excluded from the scoring hash; 3 harnesses incl. first-party claude-code adapter (PR #13); live frontier run never reached MUTATION_COMMITTED F-24-05/06 | G1 decision; real-subject runs |
 | Human-attention measurement (Horizon 3) | Not started (parked by sequencing) | allocator producer absent; no metrics emission at all F-19-01 | metrics wiring first |
 | Credential broker (Horizon 2) | Not started | skills secrets broker is per-skill env allowlist only, self-declared and unenforced F-14-02 | design + wiring |
 | Event export / versioned envelope | Not started (roadmap gap) | agent-03: no export/import exists | design |
 | Data portability / backup / DR | Not started; **unowned** | no export tooling anywhere; cold-lake retention intent unresolved (agent-12) | owner + design |
 | Dependency resolver / universal harness protocol / hot replacement | **Intentionally parked** (README states proposed-not-implemented) | effect registry v1 delivered first | respect sequencing; do not count as defect |
-| Real-model end-to-end task (Horizon 1 exit) | **The single gate blocking most of the vision** | eval harness ready; provider layer real; G1 pending | one live frontier-model run through submit → coder → attest → verify |
+| Real-model end-to-end task (Horizon 1 exit) | **The single gate blocking most of the vision** | eval harness extended by EVRT (claude-code adapter PR #13, adversarial corpus PR #14, CI bundle-verify PR #16); provider layer real; G1 real-model run still PENDING (operator-gated by design — no scored frontier-model run exists) | one live frontier-model run through submit → coder → attest → verify |
 
 ## The five biggest missing capabilities (independently identified)
 
