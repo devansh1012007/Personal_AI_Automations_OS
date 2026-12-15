@@ -1,0 +1,51 @@
+/* ───────────────────────────────────────────────────────────────────────────
+   c04-industrial — design tokens
+   Graphite panels, steel bevels, annunciator colors, mechanical motion curves.
+   Everything is scoped to .in-root (also applied to the PreviewTile root).
+   ─────────────────────────────────────────────────────────────────────────── */
+
+.in-root {
+  /* surfaces */
+  --in-bg: #23272b;
+  --in-bg-hi: #262a2e;
+  --in-bg-lo: #1f2226;
+  --in-panel-hi: #31363b;
+  --in-panel: #2e3338;
+  --in-panel-lo: #2a2e33;
+  --in-screen: #1b1f23;
+  --in-plate: #262a2e;
+  --in-steel: #3a4046;
+  --in-steel-hi: #454c53;
+  --in-steel-lo: #171a1d;
+
+  /* text */
+  --in-text: #e8eaec;
+  --in-dim: #9aa1a9;
+  --in-dim-lo: #6e747b;
+  --in-engraved: #c9cdd1;
+
+  /* annunciator colors */
+  --in-amber: #ffb020;
+  --in-lime: #9ece6a;
+  --in-red: #e5484d;
+  --in-white: #e8eaec;
+
+  /* lit tile recipes (background ~18% + 2px lit border + full-color label) */
+  --in-lit-lime-bg: rgba(158, 206, 106, 0.18);
+  --in-lit-lime-bd: rgba(158, 206, 106, 0.85);
+  --in-lit-amber-bg: rgba(255, 176, 32, 0.18);
+  --in-lit-amber-bd: rgba(255, 176, 32, 0.85);
+  --in-lit-red-bg: rgba(229, 72, 77, 0.18);
+  --in-lit-red-bd: rgba(229, 72, 77, 0.85);
+  --in-lit-white-bg: rgba(232, 234, 236, 0.10);
+  --in-lit-white-bd: rgba(232, 234, 236, 0.55);
+
+  /* type */
+  --in-font-body: 'Barlow', 'Segoe UI', Arial, sans-serif;
+  --in-font-cond: 'Barlow Condensed', 'Arial Narrow', Arial, sans-serif;
+  --in-font-mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+
+  /* motion — mechanical snaps, not eases */
+  --in-ease: cubic-bezier(0.2, 0, 0.2, 1);      /* 80–120ms snaps */
+  --in-spring: cubic-bezier(0.3, 1.2, 0.4, 1);  /* needle overshoot, 400ms */
+}
