@@ -503,3 +503,26 @@ class TestRecordRunUnattended:
         )
 
         assert result.exit_code == 0, result.output
+
+
+class TestPolicySpecToolCallLimit:
+    """P2-4: the quota stamps the run's recorded policy additively."""
+
+    def test_a_set_limit_rides_to_json(self) -> None:
+        from paa.recorder.core import PolicySpec
+
+        spec = PolicySpec(mode="ask", tool_call_limit=5)
+        assert spec.to_json()["tool_call_limit"] == 5
+
+    def test_an_unset_limit_stamps_nothing(self) -> None:
+        from paa.recorder.core import PolicySpec
+
+        spec = PolicySpec(mode="ask")
+        assert "tool_call_limit" not in spec.to_json()
+
+    def test_a_negative_limit_is_refused_at_construction(self) -> None:
+        from paa.core.errors import PaaError
+        from paa.recorder.core import PolicySpec
+
+        with pytest.raises(PaaError, match="tool_call_limit"):
+            PolicySpec(mode="ask", tool_call_limit=-1)

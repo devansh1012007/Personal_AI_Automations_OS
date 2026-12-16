@@ -123,6 +123,26 @@ _ARGS_JOURNAL_CAP = 4096
 _ARGV_ELEMENTS_JOURNALLED = 32
 
 
+def _tool_call_limit_from_summary(summary: dict[str, Any]) -> int | None:
+    """The run's per-run tool-call quota (P2-4), read from the summary.
+
+    Stamped by :meth:`PolicySpec.to_json` only when set, so a summary
+    without one (every run before Phase 2) reads as unbounded. A malformed
+    value is refused loudly, the same corrupt-summary discipline
+    :func:`policy_from_summary` applies: the summary is the single source
+    of truth, and a truth that cannot be parsed is an error, not a shrug.
+    """
+    raw = (summary.get("policy") or {}).get("tool_call_limit")
+    if raw is None:
+        return None
+    if not isinstance(raw, int) or isinstance(raw, bool) or raw < 0:
+        raise RecordError(
+            f"the run's recorded tool_call_limit {raw!r} is not a non-negative "
+            "integer — the summary is corrupt"
+        )
+    return raw
+
+
 def policy_from_summary(summary: dict[str, Any]) -> ToolPermissionPolicy:
     """Rebuild the run's policy from the recorded summary.
 
@@ -215,8 +235,17 @@ class RecordProxy:
         self._summary = summary
         self._workspace = Path(str(summary["workspace"]))
         self._policy = policy_from_summary(summary)
+        # The run's per-run tool-call quota (P2-4), read from the same
+        # summary the policy is rebuilt from. The *count* is seeded from
+        # the run's own hash-chained record — every executed mediated call
+        # is a ``tool_result`` event in it — so two proxies serving one
+        # run count against the same quota: the record is the shared
+        # state, not the instance. ``None`` = the run set no quota.
+        self._tool_call_limit = _tool_call_limit_from_summary(summary)
         self._initialized = False
-        self._calls = 0
+        self._calls = sum(
+            1 for event in self._record.events() if event["kind"] == "tool_result"
+        )
         self._denied = 0
 
     # -- the framing loop ---------------------------------------------------
@@ -406,6 +435,40 @@ class RecordProxy:
                 "call_id": request_id,
             },
         )
+
+        # 1.5 The run-level tool-call quota (P2-4): a deterministic refusal
+        # with a ledger record, before the policy weighs the call — the
+        # quota is the run's budget, not a judgement about this command.
+        # Counted against *executed* calls, so a run denied by policy does
+        # not burn quota it never spent. The refusal rides the same
+        # ``policy_denied`` event the summary counts, with its own
+        # resolution, so a reviewer reads the quota's ledger record
+        # exactly where every other refusal's record lives.
+        if self._tool_call_limit is not None and self._calls >= self._tool_call_limit:
+            reason = (
+                f"the run's tool-call quota is exhausted: "
+                f"{self._tool_call_limit} call(s) were granted and executed; "
+                f"this attempt is #{self._tool_call_limit + 1}"
+            )
+            self._denied += 1
+            quota_payload: dict[str, Any] = {
+                "tool": name,
+                "decision": "QUOTA",
+                "resolution": "denied_quota",
+                "reason": reason,
+                "rule": None,
+                "call_id": request_id,
+                "executed_calls": self._calls,
+                "limit": self._tool_call_limit,
+            }
+            raw_policy = self._summary.get("policy") or {}
+            if (profile_name := raw_policy.get("profile")) is not None:
+                quota_payload["profile"] = profile_name
+                quota_payload["profile_digest"] = policy_digest(raw_policy)
+            self._record.append("policy_denied", quota_payload)
+            raise McpError(
+                PERMISSION_DENIED, reason, tool=name, resolution="denied_quota"
+            )
 
         # 2. Shape: nonsense cannot be weighed by policy.
         try:

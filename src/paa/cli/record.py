@@ -147,6 +147,14 @@ def record_run(
         "(P2-1). Nobody is watching a CI wrap; the refusal is the point. "
         "Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
     ),
+    tool_call_limit: int | None = typer.Option(
+        None,
+        "--tool-call-limit",
+        min=0,
+        help="Per-run tool-call quota (P2-4): the (N+1)th mediated call is "
+        "refused deterministically with a policy_denied ledger event. "
+        "Default: unbounded.",
+    ),
 ) -> None:
     """Record one harness session: contained, journalled, attested at close."""
     from paa.config import get_settings
@@ -261,6 +269,7 @@ def record_run(
                 deny=tuple(deny or []),
                 ask=tuple(ask or []),
                 profile=profile_obj.value if profile_obj is not None else None,
+                tool_call_limit=tool_call_limit,
             ),
             child_env=child_env,
             goal=goal,
