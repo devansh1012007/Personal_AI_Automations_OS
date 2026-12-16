@@ -342,7 +342,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   verifier-side `paa verify --expect-head` (A-009, designated additive follow-up), the
   trusted-checkout workflow_run/merge-queue pattern, P2 / multi-user G1 / H4 / H5 gates.
 
-### Active campaign: P2-CONTAINMENT-HONESTY — the next-phases spec, Phase 2 (2026-12-17, closed locally — PR pending)
+### Closed campaign: P2-CONTAINMENT-HONESTY — the next-phases spec, Phase 2 (2026-12-17, closed — merged as PR #28)
 
 - Run dir: `docs/agent-ops/20261217-p2-containment-honesty/`; adopted plan:
   `docs/plans/2026-12-15-paa-next-phases.md` §4 (P2-1..P2-6; D2/D3/D4 by the
@@ -358,8 +358,10 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   FIXED in the improvement pass (598f408); ruff clean; mypy clean (269
   files); conventions 76/76 after ~90 citation re-anchors; status --check
   green (regen committed); full-suite numbers in the PR body.
-- Status: waves closed on the branch; PR body ready (`PR_BODY.md`); the
-  merge is the next orchestrator action. Disclosed: the cost ceiling (no
+- Status: **CLOSED — merged as PR #28** (`9c8f818`, 2026-12-16T22:41:53Z); CI
+  16/16 green pre-merge on head `751593d` (the gate-minimal shape caught one
+  unguarded uvicorn import in the new serve tests; the api-extra skip guard
+  landed and the rerun went green). Disclosed: the cost ceiling (no
   signal at the recorder seam), the mandate-event v1 decision, the other
   unattended doors, `Scope.tool_call_limit`'s missing API grant path — all
   recorded in SUMMARY.md with reasons.
