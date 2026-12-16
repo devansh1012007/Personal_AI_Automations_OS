@@ -44,7 +44,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 3. **Metrics emission sweep** — rg of every declared metric name plus every `.counter/.gauge/.observe/.timer` and `MetricsRegistry(` construction across `src/`. Result: the registry is never constructed outside its own docstring; the only in-src registry update is `Tracer._finish → span_duration_ms` (tracing.py:307-313), and production builds `Tracer(settings)` with **no** metrics argument (runtime.py:703). `paa/context/metrics.py`'s same-named functions are pure computations stored on `ContextPacket`, not registry series. Full dead list in F-19-01.
 4. **T1 observe path** — CLI → `run_observe_pipeline` (new lineage, journalled PROPOSED with params hashed/shaped only, src/paa/pipelines/journal.py:338-364) → `ObserveFacade.observe_command` → `ObserverCore.observe`: skeleton write (phase=started) → manifest/git before → sandbox run → manifest/git after → classify → final bundle write; sha256 of the bundle attested in the COMPLETED row (src/paa/cli/pipeline.py:184-199).
 5. **Recorder path** — `paa record run` → `RunRecord.create` (started summary + fsynced hash-chained appends, flock + tail verification, src/paa/recorder/record.py:430-480) → sandbox session with duplex relay → child_exit → snapshot_after → observe bundle → attested bundle built **before** finalise (core.py:369-406) → `record_finalised` + final summary. Proxy path: harness → `paa record proxy` → `RunRecord.open_existing` (full chain validation) → tool_call journaled → shape → policy → execute → tool_result/policy_denied.
-6. **Health path** — `/health` (api/app.py:70-104) and `paa doctor` (cli/main.py:407-559) report live substrate type names and open-task counts; daemon loops supervised with per-loop restart + `daemon.loop_crashed` logging (daemon.py:125-135).
+6. **Health path** — `/health` (api/app.py:70-104) and `paa doctor` (cli/main.py:560-721) report live substrate type names and open-task counts; daemon loops supervised with per-loop restart + `daemon.loop_crashed` logging (daemon.py:125-135).
 7. **Cost/token path** — `finish_run` callers: only `runtime.py:541-543`, which passes `exit_code`/`error_detail` and nothing else; `ProviderUsage`/`router.token_usage()` accumulated at models/router.py:227/278 with zero src consumers (tests only). Task-level tokens ride ledger EXECUTION_COMPLETED payloads → replay projection, not the observability table.
 
 **Adversarial edges exercised (mentally + replicated logic, no repo writes):** trace-id collision across daemons (uuid4 + PK — negligible); metric-after-abort inflation (moot today: nothing increments); recorder crash mid-run (leaves honest `phase="started"`, pinned by tests/recorder/test_record.py:276-307); a >1 MiB journal line vs `_tail_sha256`'s 1 MiB window (replicated: RecordError, wedges appends — F-19-05); a tampered chain line with a summary edited to match (replicated with record.py's exact verdict logic: `ok=True` — F-19-03).
@@ -140,7 +140,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Confidence: confirmed
 - Category: correctness (health/diagnostics)
 - Component: src/paa/api/app.py; src/paa/daemon.py; src/paa/cli/main.py (doctor)
-- Location: src/paa/api/app.py:82 (`status="ok"` hardcoded) and src/paa/api/app.py:85-97 (backends reported as `type(...).__name__` — configuration-shaped, not probed); src/paa/daemon.py:125-135 (`_supervise` restarts a crashing loop forever, surfacing only `daemon.loop_crashed` log lines); src/paa/cli/main.py:412-416 (doctor builds a **fresh** runtime in its own process — it cannot see the daemon's loop state)
+- Location: src/paa/api/app.py:82 (`status="ok"` hardcoded) and src/paa/api/app.py:85-97 (backends reported as `type(...).__name__` — configuration-shaped, not probed); src/paa/daemon.py:125-135 (`_supervise` restarts a crashing loop forever, surfacing only `daemon.loop_crashed` log lines); src/paa/cli/main.py:588-592 (doctor builds a **fresh** runtime in its own process — it cannot see the daemon's loop state)
 - Root cause: health is defined as "the objects exist and here are open-task counts", never "the subsystems answer". A down queue backend (claim raising every tick) or a poisoned ingestion loop keeps `/health` green: the endpoint never touches `runtime.queue`, and `open_correlations` only exercises the relational store (which would 500, not degrade, if it failed).
 - Trigger: `paa serve` with the queue backend unreachable (e.g. remote Postgres queue dropped after boot); `curl /health` → `200 {"status": "ok", "queue": "PostgresQueue", ...}`.
 - Expected: a health endpoint that can report degraded/unhealthy when a supervised loop is crash-looping or a backend probe fails (agent-06 cross-ref: "can doctor/daemon health report healthy while a subsystem is down" — yes it can).
@@ -168,7 +168,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Confidence: confirmed
 - Category: operations / log growth
 - Component: src/paa/observability/runs.py; src/paa/config.py; src/paa/cli/chat.py
-- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:685 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:205-216 (`runtime.log` opened append-mode, no rotation; `configure_logging` writes every INFO line incl. per-turn `memory.signal_processed`, creator.py:1239-1251); no rotation machinery anywhere in src (rg verified)
+- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:711 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:205-216 (`runtime.log` opened append-mode, no rotation; `configure_logging` writes every INFO line incl. per-turn `memory.signal_processed`, creator.py:1239-1251); no rotation machinery anywhere in src (rg verified)
 - Root cause: retention and rotation were specified as settings but no daemon loop, CLI command, or maintenance tick was wired to them.
 - Trigger: a long-lived chat deployment (the process is explicitly designed "to run for weeks", src/paa/observability/metrics.py:19-20).
 - Expected: the retention sweep the config documents; bounded log files.
@@ -233,7 +233,7 @@ The systemic failure is *wiring, not craft*: **nothing in production feeds the m
 
 | Operator question | Answered by | Verdict |
 |---|---|---|
-| What is running? | `paa doctor` open_tasks (main.py:453), `/health` open_tasks, TUI dashboard rows | OK |
+| What is running? | `paa doctor` open_tasks (main.py:596), `/health` open_tasks, TUI dashboard rows | OK |
 | What is stuck? | `open_correlations` (ledger/store.py:379), `paa status` awaiting_reason | OK |
 | What failed? | `paa ledger <id>` chain (main.py:220+), run-row `error_detail` — but no CLI reads run rows | Partial (F-19-02) |
 | Why? | `paa pipeline trace`, span tree with error.type, observe bundle `classification.notes` | OK |

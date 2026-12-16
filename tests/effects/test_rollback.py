@@ -194,6 +194,7 @@ class TestTheDoubleRollback:
             "already_compensated": 2,
             "irreversible": 0,
             "failed": 0,
+            "unreversed": 0,
         }
         # No new references: exactly one settled row per effect, ever.
         assert sorted(await all_compensates_refs(ledger)) == sorted(
@@ -302,3 +303,77 @@ class TestRefusalsAndEmptyScopes:
         )
         assert report.entries == []
         assert report.exit_code == 1
+
+
+class TestTheWalksOwnCaptureCap:
+    """R-W2-001's second half: the walk's own-compensation capture hitting
+    the cap must record the WALK's own effect irreversible — the walk is
+    new authorized work, not a posture-required mutation — instead of
+    failing the compensation of an effect that was honest when minted
+    (whose small prior this run can still put back)."""
+
+    async def test_an_over_cap_current_state_is_compensated_and_the_own_effect_is_irreversible(
+        self,
+        ledger: LedgerStore,
+        blob_store: FakeBlobStore,
+        workspace: Any,
+        builder: ScopeBuilder,
+    ) -> None:
+        run_id = uuid.uuid4()
+        # A small prior (captured under the cap), then the scope's own
+        # mutation leaves the file BIG — the state the walk's own capture
+        # would have to read to keep the rollback reversible.
+        target = workspace / "out" / "big.txt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"tiny prior")
+        await builder.write_file(run_id, 1, "out/big.txt", "x" * (1_048_576 + 5))
+
+        report = await rollback_scope(
+            ledger, run_id, workspace_root=workspace, blob_store=blob_store
+        )
+
+        # The effect was compensable and IS compensated: its own recorded
+        # prior (the small one) is back on disk, exit 0.
+        assert [e.status for e in report.entries] == [STATUS_COMPENSATED]
+        assert report.exit_code == 0
+        assert (workspace / "out" / "big.txt").read_bytes() == b"tiny prior"
+        assert "capture cap" in report.entries[0].detail
+
+        # The walk's own effect on the rollback lineage is the irreversible
+        # marker (with the cap reason in the mint log): the walk did NOT
+        # fail the compensation, and did not pretend its own big-prior
+        # capture succeeded either.
+        rows = await ledger.read_correlation(uuid.UUID(report.rollback_lineage))
+        completed = [r for r in rows if r.event_type is EventType.PIPELINE_CALL_COMPLETED]
+        assert len(completed) == 1
+        own = completed[0].payload["effect"]
+        assert own["kind"] == "irreversible"
+        assert own["compensation"] is None
+        assert completed[0].payload["compensates"] is not None
+
+    async def test_an_under_cap_current_state_still_mints_the_compensable_own_effect(
+        self,
+        ledger: LedgerStore,
+        blob_store: FakeBlobStore,
+        workspace: Any,
+        builder: ScopeBuilder,
+    ) -> None:
+        """The regression fence: under the cap the own-effect keeps the
+        compensable FILE_WRITE shape it always had (the cap branch only
+        changes the over-cap case — the walk's own prior is captured and
+        the rolled-back rollback stays reversible)."""
+        run_id = uuid.uuid4()
+        target = workspace / "out" / "small.txt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"tiny prior")
+        await builder.write_file(run_id, 1, "out/small.txt", "scope's notes")
+
+        report = await rollback_scope(
+            ledger, run_id, workspace_root=workspace, blob_store=blob_store
+        )
+        assert report.exit_code == 0
+        rows = await ledger.read_correlation(uuid.UUID(report.rollback_lineage))
+        completed = [r for r in rows if r.event_type is EventType.PIPELINE_CALL_COMPLETED]
+        own = completed[0].payload["effect"]
+        assert own["kind"] == "file_write"
+        assert own["compensation"]["action"] == "restore"

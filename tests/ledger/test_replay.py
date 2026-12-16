@@ -7,6 +7,7 @@ deterministic and total, every DoD guarantee that rests on it is void.
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -312,3 +313,135 @@ class TestProperties:
             execution_mode=ComplexityModality.MAX,
         )
         assert replay([ev]).modality is ComplexityModality.MAX
+
+
+# ---------------------------------------------------------------------------
+# W1-IMPL-01 (T-101): effect-bearing TOOL_CALL_* payload shapes must be
+# replay-total — no payload the v2 producers (or a hostile writer) can put
+# on a TOOL_CALL row may crash the fold or move a phase.
+# ---------------------------------------------------------------------------
+
+_LINEAGE = str(uuid.uuid4())
+_SHA_A = "a" * 64
+
+
+def _effect_payload(kind: str, compensation: dict[str, Any] | None) -> dict[str, Any]:
+    return {
+        "v": 2,
+        "id": _SHA_A,
+        "kind": kind,
+        "scope": _LINEAGE,
+        "owner": {
+            "lineage": _LINEAGE,
+            "seq": 1,
+            "event_type": "TOOL_CALL_COMPLETED",
+            "discriminator": "sess-1:call-1:COMPLETED",
+        },
+        "compensation": compensation,
+    }
+
+
+def _v2_tool_payload(**extra: object) -> dict[str, Any]:
+    payload = {
+        "v": 2,
+        "session_id": "sess-1",
+        "call_id": "call-1",
+        "tool": "write_file",
+        "args_sha256": _SHA_A,
+        "args_preview_redacted": "write_file(path=...)",
+        "isolation_level": "PROCESS",
+        "pre_sha256": None,
+        "post_sha256": None,
+        "patch_sha256": None,
+    }
+    payload.update(extra)
+    return payload
+
+
+_TOOL_CALL_PAYLOAD_SHAPES: list[dict[str, Any]] = [
+    {},
+    _v2_tool_payload(),
+    _v2_tool_payload(effect=None),
+    _v2_tool_payload(
+        effect=_effect_payload(
+            "file_write",
+            {"action": "remove", "path": "a.txt", "prior_sha256": None,
+             "prior_bytes_ref": None, "prior_mode": None, "manifest_ref": None,
+             "manifest_hash": None},
+        )
+    ),
+    _v2_tool_payload(
+        effect=_effect_payload(
+            "file_edit",
+            {"action": "restore", "path": "a.txt", "prior_sha256": _SHA_A,
+             "prior_bytes_ref": _SHA_A, "prior_mode": None, "manifest_ref": None,
+             "manifest_hash": None},
+        )
+    ),
+    _v2_tool_payload(
+        effect=_effect_payload(
+            "file_delete",
+            {"action": "recreate", "path": "a.txt", "prior_sha256": _SHA_A,
+             "prior_bytes_ref": _SHA_A, "prior_mode": 0o644, "manifest_ref": None,
+             "manifest_hash": None},
+        )
+    ),
+    _v2_tool_payload(
+        effect=_effect_payload(
+            "workspace_drift",
+            {"action": "restore_snapshot", "path": None, "prior_sha256": None,
+             "prior_bytes_ref": None, "prior_mode": None,
+             "manifest_ref": _SHA_A, "manifest_hash": _SHA_A},
+        )
+    ),
+    _v2_tool_payload(effect=_effect_payload("irreversible", None)),
+    # Hostile shapes: junk kinds, malformed records, wrong types, unknown
+    # versions — a fold that raises on any of these is not total.
+    _v2_tool_payload(effect="junk"),
+    _v2_tool_payload(effect={"v": 2}),
+    _v2_tool_payload(effect={"v": 3, "id": _SHA_A}),
+    _v2_tool_payload(effect=_effect_payload("time_travel", None)),
+    _v2_tool_payload(effect=_effect_payload("file_delete", {"action": "explode"})),
+    _v2_tool_payload(effect={"v": 2, "kind": ["file_delete"]}),
+    _v2_tool_payload(effect={"fact_id": "f-1", "v": 2}),
+    _v2_tool_payload(effect=42),
+    _v2_tool_payload(effect=[{"v": 2}]),
+    _v2_tool_payload(workspace_manifest_ref=_SHA_A, workspace_manifest_hash=_SHA_A),
+    _v2_tool_payload(workspace_manifest_ref="not-a-hash"),
+]
+
+
+class TestReplayTotalOverEffectBearingPayloads:
+    @given(
+        etype=st.sampled_from(
+            [
+                EventType.TOOL_CALL_PROPOSED,
+                EventType.TOOL_CALL_COMPLETED,
+                EventType.TOOL_CALL_FAILED,
+                EventType.TOOL_CALL_DENIED,
+            ]
+        ),
+        payload=st.sampled_from(_TOOL_CALL_PAYLOAD_SHAPES),
+    )
+    @hyp_settings(max_examples=150, deadline=None)
+    def test_replay_never_raises_on_effect_bearing_tool_call_payloads(
+        self, etype: EventType, payload: dict[str, Any]
+    ) -> None:
+        cid = uuid.uuid4()
+        events = [make(cid, etype, 1, **dict(payload))]
+        state = replay(events)
+        assert state.unknown_events == []
+        assert state.attempts == 0
+
+    @pytest.mark.parametrize("payload", _TOOL_CALL_PAYLOAD_SHAPES)
+    def test_effect_payloads_never_reach_tier_state(self, payload: dict[str, Any]) -> None:
+        """The tier fold must ignore TOOL_CALL rows whatever they carry —
+        an effect field (or any other key) must not smuggle state in."""
+        from paa.ledger.replay import apply_tier_event
+
+        state: dict[str, Any] = {}
+        folded = apply_tier_event(
+            state,
+            make(uuid.uuid4(), EventType.TOOL_CALL_COMPLETED, 1, **dict(payload)),
+        )
+        assert folded == state == {}

@@ -35,6 +35,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
+import types
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -50,7 +51,11 @@ from paa.coder.session import Session, TurnRole
 from paa.coder.workspace import Workspace
 from paa.config import Settings
 from paa.core.types import EventType, new_correlation_id
-from paa.ledger.events import LedgerEvent
+from paa.ledger.events import (
+    LedgerEvent,
+    is_blobbed_payload,
+    maybe_blob_payload,
+)
 from paa.ledger.recovery import (
     InterruptedCall,
     RecoveryEngine,
@@ -546,9 +551,10 @@ class TestInterruptedClosure:
         assert len(failed) == 1
         assert failed[0].attempt == 0
         assert failed[0].discriminator == "sess-1:call-1:FAILED"
-        # Golden v1 FAILED shape: no `state` field inside v1 (ADR-0046).
+        # Golden v2 FAILED shape (the sweep closes at the current payload
+        # version; an effect-less PROPOSED closes with no effect key).
         assert failed[0].payload == {
-            "v": 1,
+            "v": 2,
             "session_id": "sess-1",
             "call_id": "call-1",
             "tool": "write_file",
@@ -939,3 +945,173 @@ class TestResumeEntryStatFailure:
         assert "not_applied" in twin
         assert "safe to retry" in twin
         assert "do not re-run" not in twin
+
+
+# ---------------------------------------------------------------------------
+# W1-IMPL-01 (T-101): the sweep's window-2 effect carry (FAILED v2 copies the
+# PROPOSED row's effect), and the boundaries that must not regress.
+# ---------------------------------------------------------------------------
+
+from paa.effects.spec import (  # noqa: E402
+    CompensationAction,
+    CompensationSpec,
+    EffectKind,
+    EffectSpec,
+)
+
+
+def _tool_call_effect(call_id: str) -> EffectSpec:
+    return EffectSpec.for_tool_call(
+        str(uuid.uuid4()),
+        1,
+        EffectKind.FILE_DELETE,
+        CompensationSpec(
+            action=CompensationAction.RECREATE,
+            path="note.txt",
+            prior_sha256="b" * 64,
+            prior_bytes_ref="b" * 64,
+            prior_mode=0o644,
+        ),
+        session_id="sess-1",
+        call_id=call_id,
+    )
+
+
+def _proposed_with_effect_payload(
+    session_id: str,
+    call_id: str,
+    tool: str,
+    effect: EffectSpec,
+    *,
+    pre: str | None = None,
+    post: str | None = None,
+) -> dict:
+    payload = _proposed_payload(session_id, call_id, tool, pre=pre, post=post)
+    payload["v"] = 2
+    payload["effect"] = effect.to_payload()
+    return payload
+
+
+class TestSweepEffectCarry:
+    async def test_sweep_carries_proposed_effect_onto_failed_close(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """Window 2: mutation landed, COMPLETED lost — the sweep's FAILED
+        close must carry the PROPOSED row's effect, exactly as recorded."""
+        cid = new_correlation_id()
+        effect = _tool_call_effect("call-1")
+        await ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.TOOL_CALL_PROPOSED,
+                attempt=0,
+                discriminator="sess-1:call-1:PROPOSED",
+                payload=_proposed_with_effect_payload(
+                    "sess-1", "call-1", "apply_patch", effect, pre="a" * 64
+                ),
+            )
+        )
+        report = await RecoveryEngine(ledger, db).boot_sweep()
+        assert report.interrupted_count == 1
+        rows = await ledger.read_correlation(cid)
+        failed = [r for r in rows if r.event_type is EventType.TOOL_CALL_FAILED]
+        assert len(failed) == 1
+        assert failed[0].payload["v"] == 2
+        assert failed[0].payload["effect"] == effect.to_payload()
+        assert failed[0].payload["effect"]["kind"] == "file_delete"
+        assert failed[0].payload["effect"]["compensation"]["prior_mode"] == 0o644
+        ok, problems = await ledger.verify_chain(cid)
+        assert ok, problems
+
+    async def test_sweep_closes_effectless_proposed_without_effect_key(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """A v1-era PROPOSED (no effect) closes at v2 with no effect key —
+        the optional field is absent, not null, and nothing else changes."""
+        cid = new_correlation_id()
+        await _proposed(ledger, cid, "sess-1", "call-2", "bash")
+        report = await RecoveryEngine(ledger, db).boot_sweep()
+        assert report.interrupted_count == 1
+        rows = await ledger.read_correlation(cid)
+        failed = [r for r in rows if r.event_type is EventType.TOOL_CALL_FAILED]
+        assert len(failed) == 1
+        assert failed[0].payload == {
+            "v": 2,
+            "session_id": "sess-1",
+            "call_id": "call-2",
+            "tool": "bash",
+            "reason": "interrupted",
+            "result_sha256": None,
+            "args_sha256": args_sha256_of({"path": "note.txt", "content": "after"}),
+            "isolation_level": "NONE",
+        }
+
+    async def test_a_broken_proposed_effect_reads_as_absent_on_the_close(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """A hand-crafted PROPOSED effect that fails to parse cannot ride the
+        close: the sweep re-serializes through from_payload, so junk (and any
+        fact_id-smuggling shape) reads as absent — never copied verbatim."""
+        cid = new_correlation_id()
+        payload = _proposed_payload("sess-1", "call-3", "write_file")
+        payload["v"] = 2
+        payload["effect"] = {"v": 2, "id": "junk", "kind": "explode", "fact_id": "f-1"}
+        await ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.TOOL_CALL_PROPOSED,
+                attempt=0,
+                discriminator="sess-1:call-3:PROPOSED",
+                payload=payload,
+            )
+        )
+        report = await RecoveryEngine(ledger, db).boot_sweep()
+        assert report.interrupted_count == 1
+        rows = await ledger.read_correlation(cid)
+        failed = [r for r in rows if r.event_type is EventType.TOOL_CALL_FAILED]
+        assert len(failed) == 1
+        assert "effect" not in failed[0].payload
+        assert "fact_id" not in failed[0].payload
+
+    async def test_sweep_skips_a_blobbed_proposed_exactly_as_before(
+        self, ledger: LedgerStore, db: Database, tmp_path: Path
+    ) -> None:
+        """A PROPOSED whose payload crossed the inline limit blobs its identity
+        away; the sweep must keep skipping it (bounded effects keep real rows
+        inline — this is the hostile-residue case, not the producer's)."""
+        cid = new_correlation_id()
+        huge = _proposed_payload("sess-1", "call-4", "write_file")
+        huge["args_preview_redacted"] = "x" * 9000
+        stub = maybe_blob_payload(huge, _MemoryBlob(tmp_path))
+        assert is_blobbed_payload(stub)
+        await ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.TOOL_CALL_PROPOSED,
+                attempt=0,
+                discriminator="sess-1:call-4:PROPOSED",
+                payload=stub,
+            )
+        )
+        report = await RecoveryEngine(ledger, db).boot_sweep()
+        assert report.interrupted_count == 0
+        types = [r.event_type for r in await ledger.read_correlation(cid)]
+        assert EventType.TOOL_CALL_FAILED not in types
+
+
+class _MemoryBlob:
+    """The two-method blob contract over a dict, for the blobbed-row drill."""
+
+    def __init__(self, root: Path) -> None:
+        self._blobs: dict[str, bytes] = {}
+        self._root = root
+
+    def put(self, data: bytes, *, compress: bool = True) -> Any:
+        digest = hashlib.sha256(data).hexdigest()
+        self._blobs[digest] = data
+        return types.SimpleNamespace(sha256=digest)
+
+    def get(self, digest: str) -> bytes:
+        if digest not in self._blobs:
+            raise KeyError(digest)
+        return self._blobs[digest]

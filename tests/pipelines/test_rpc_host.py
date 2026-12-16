@@ -166,6 +166,86 @@ async def pipeline(ctx: PipelineCtx):
                 },
             }
         return {"status": "failed", "summary": "the call was not refused"}
+    if mode == "declare":
+        reply = await ctx.declare_effects(
+            [{"path": "made/by-child.txt", "action": "created"}]
+        )
+        return {
+            "status": "completed",
+            "summary": "declared",
+            "metrics": {"declared": reply["declared"], "kind": reply["kind"]},
+        }
+    if mode == "declare_then_fail":
+        # R-W1-101's wire twin: the child performs its mutation, declares
+        # it through the journalled method, and THEN fails the run. The
+        # declare call's row is independent of the run verdict — the
+        # mutations are real, so the effect stands for rollback.
+        with open("leaked.txt", "w", encoding="utf-8") as fh:
+            fh.write("leaked bytes")
+        await ctx.declare_effects([{"path": "leaked.txt", "action": "created"}])
+        return {"status": "failed", "summary": "died after declaring"}
+    if mode == "declare_pipelined":
+        kinds = []
+        for name in ("a.txt", "b.txt", "c.txt"):
+            reply = await ctx.declare_effects([{"path": name, "action": "created"}])
+            kinds.append(reply["kind"])
+        return {
+            "status": "completed",
+            "summary": "declared three",
+            "metrics": {"declared": len(kinds)},
+        }
+    if mode == "declare_escape":
+        try:
+            await ctx.declare_effects([{"path": "../outside.txt", "action": "created"}])
+        except RpcError as exc:
+            return {
+                "status": "completed",
+                "summary": "refused",
+                "metrics": {
+                    "code": exc.code,
+                    "named_jail": "escapes the workspace jail" in exc.message,
+                },
+            }
+        return {"status": "failed", "summary": "the declare was not refused"}
+    if mode == "declare_two":
+        try:
+            await ctx.declare_effects(
+                [
+                    {"path": "a.txt", "action": "created"},
+                    {"path": "b.txt", "action": "created"},
+                ]
+            )
+        except RpcError as exc:
+            return {
+                "status": "completed",
+                "summary": "refused",
+                "metrics": {
+                    "code": exc.code,
+                    "one_per_call": "one declared effect per declare call" in exc.message,
+                },
+            }
+        return {"status": "failed", "summary": "the declare was not refused"}
+    if mode == "declare_big":
+        try:
+            await ctx.declare_effects(
+                [{"path": f"f{i}.txt", "action": "created"} for i in range(65)]
+            )
+        except RpcError as exc:
+            return {
+                "status": "completed",
+                "summary": "refused",
+                "metrics": {
+                    "code": exc.code,
+                    "bounded": "exceed the 64-entry bound" in exc.message,
+                },
+            }
+        return {"status": "failed", "summary": "the declare was not refused"}
+    if mode == "effects_in_reply":
+        return {
+            "status": "completed",
+            "summary": "declared in the reply",
+            "effects": [{"path": "x.txt", "action": "created"}],
+        }
     return {"status": "failed", "summary": "unknown mode " + str(mode)}
 
 
@@ -725,6 +805,179 @@ class TestShellLanguageProof:
 
 
 # ---------------------------------------------------------------------------
+# The declared-effects wire door: ctx.effects.declare (P-104, Option A)
+# ---------------------------------------------------------------------------
+
+
+class TestDeclaredEffectsWire:
+    """The journalled declare call: own seq, host-minted effect, named refusals."""
+
+    async def _drive_mode(
+        self, tmp_path: Path, ledger: LedgerStore, mode: str
+    ) -> tuple[PipelineResult, RpcPipelineHost, list[Any]]:
+        script = _child_script(tmp_path)
+        host, _ = _build(ledger, script, tmp_path, ())
+        journal = host.journal
+        run_id = journal.run_id
+        await journal.run_started(_CHILD_NAME, _CHILD_VERSION, run_kind="rpc")
+        result = await host.run("declare", params={"mode": mode})
+        await journal.run_completed(result.status.value, metrics=dict(result.metrics))
+        records = await read_call_journal(ledger, run_id)
+        return result, host, records
+
+    async def _payloads(self, ledger: LedgerStore, run_id: uuid.UUID) -> dict[int, dict[str, Any]]:
+        rows: dict[int, dict[str, Any]] = {}
+        for event in await ledger.read_correlation(run_id):
+            if event.event_type.value == "PIPELINE_CALL_COMPLETED":
+                rows[event.payload["seq"]] = dict(event.payload)
+        return rows
+
+    async def test_ctx_effects_declare_journals_its_own_call(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """The declare is a journalled call whose row carries the minted effect.
+
+        The effect's owner is the declare call itself (the seq the child
+        burned), so the owner-must-be-call invariant holds trivially — and
+        the reply tells the child what was recorded, in bounded vocabulary.
+        """
+        result, host, records = await self._drive_mode(tmp_path, ledger, "declare")
+        run_id = host.journal.run_id
+
+        assert result.status is PipelineStatus.COMPLETED
+        assert result.metrics == {"declared": 1, "kind": "file_write"}
+        assert [(r.seq, r.method) for r in records] == [(1, "effects_declare")]
+        assert records[0].outcome is CallOutcome.COMPLETED
+        assert records[0].result == {"status": "completed", "declared": 1, "kind": "file_write"}
+        rows = await self._payloads(ledger, run_id)
+        effect = rows[1]["effect"]
+        assert effect["kind"] == "file_write"
+        # The owner's identity fields are the door's contract; the schema's
+        # own additive optional owner fields (discriminator, null for a
+        # pipeline owner) are pinned by the schema's tests, not this one.
+        owner = dict(effect["owner"])
+        owner.pop("discriminator", None)
+        assert owner == {
+            "lineage": str(run_id),
+            "seq": 1,
+            "event_type": "PIPELINE_CALL_COMPLETED",
+        }
+        assert effect["compensation"]["action"] == "remove"
+        assert effect["compensation"]["path"] == "made/by-child.txt"
+
+    async def test_pipelined_declares_serialize_in_seq_order(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """K declare calls: K rows, K deterministic ids, row order == seq order."""
+        result, host, records = await self._drive_mode(
+            tmp_path, ledger, "declare_pipelined"
+        )
+        run_id = host.journal.run_id
+        assert result.status is PipelineStatus.COMPLETED
+        assert result.metrics == {"declared": 3}
+        assert [(r.seq, r.method) for r in records] == [
+            (1, "effects_declare"),
+            (2, "effects_declare"),
+            (3, "effects_declare"),
+        ]
+        rows = await self._payloads(ledger, run_id)
+        assert [rows[seq]["effect"]["owner"]["seq"] for seq in (1, 2, 3)] == [1, 2, 3]
+        assert [rows[seq]["effect"]["compensation"]["path"] for seq in (1, 2, 3)] == [
+            "a.txt",
+            "b.txt",
+            "c.txt",
+        ]
+
+    async def test_a_declared_effect_outside_the_jail_refuses_over_the_wire(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """`../outside` refuses: named error, FAILED row, zero effect rows."""
+        result, host, records = await self._drive_mode(tmp_path, ledger, "declare_escape")
+        run_id = host.journal.run_id
+
+        # The child saw the named refusal over the wire (the frozen -32007
+        # invalid-params code; no new wire code was minted for this door).
+        assert result.status is PipelineStatus.COMPLETED
+        assert result.metrics == {"code": -32007, "named_jail": True}
+        assert [(r.seq, r.method) for r in records] == [(1, "effects_declare")]
+        assert records[0].outcome is CallOutcome.FAILED
+        assert "escapes the workspace jail" in (records[0].error or "")
+        rows = await self._payloads(ledger, run_id)
+        assert rows == {}  # zero COMPLETED rows: nothing rode the ledger
+        for event in await ledger.read_correlation(run_id):
+            assert "../outside.txt" not in json.dumps(dict(event.payload))
+
+    async def test_a_two_entry_declare_refuses_the_whole_call(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """One effect per journalled call: a 2-entry declare refuses whole."""
+        result, host, records = await self._drive_mode(tmp_path, ledger, "declare_two")
+        assert result.metrics == {"code": -32007, "one_per_call": True}
+        assert records[0].outcome is CallOutcome.FAILED
+        assert "one declared effect per declare call" in (records[0].error or "")
+        rows = await self._payloads(ledger, host.journal.run_id)
+        assert rows == {}
+
+    async def test_an_oversized_declare_is_bounded(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """The 64-entry bound refuses before any per-entry work."""
+        result, _host, records = await self._drive_mode(tmp_path, ledger, "declare_big")
+        assert result.metrics == {"code": -32007, "bounded": True}
+        assert "exceed the 64-entry bound" in (records[0].error or "")
+
+    async def test_a_reply_carrying_declared_effects_fails_the_run(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """The run reply stays effect-free — enforced, never silently folded.
+
+        A child that declares in its final result instead of calling the
+        journalled method gets a named refusal (the fold's silent drop was
+        the bug this door exists to fix).
+        """
+        result, _host, records = await self._drive_mode(
+            tmp_path, ledger, "effects_in_reply"
+        )
+        assert result.status is PipelineStatus.FAILED
+        assert "ctx.effects.declare" in result.summary
+        assert [(r.seq, r.method) for r in records] == []  # nothing journalled
+
+    async def test_a_failed_child_that_declared_keeps_its_effect(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """R-W1-101's wire twin: the declare outlives the run's failure.
+
+        The wire child performed its mutation, declared it through the
+        journalled method, and THEN returned ``status: "failed"``. The
+        declare call's row is its own call — it completed and carries the
+        minted effect regardless of the run verdict, and the rollback
+        reader's walk surfaces the compensable effect. A regression that
+        gates the declare (or its settlement) on the run's status would
+        silently drop the undo for exactly the runs that need it.
+        """
+        result, host, records = await self._drive_mode(
+            tmp_path, ledger, "declare_then_fail"
+        )
+        run_id = host.journal.run_id
+
+        assert result.status is PipelineStatus.FAILED
+        # The declare call itself RESOLVED: one journalled row, COMPLETED,
+        # carrying the effect the host minted.
+        assert [(r.seq, r.method) for r in records] == [(1, "effects_declare")]
+        assert records[0].outcome is CallOutcome.COMPLETED
+        rows = await self._payloads(ledger, run_id)
+        effect = rows[1]["effect"]
+        assert effect["kind"] == "file_write"
+        assert effect["compensation"]["path"] == "leaked.txt"
+        from paa.effects.registry import EffectRegistry
+
+        effects = await EffectRegistry(ledger).effects_for_scope(run_id)
+        assert len(effects) == 1
+        assert effects[0].spec.compensation is not None
+        assert effects[0].spec.compensation.path == "leaked.txt"
+
+
+# ---------------------------------------------------------------------------
 # The child SDK's own fold: a success reply can never kill the run task
 # ---------------------------------------------------------------------------
 
@@ -865,3 +1118,43 @@ class TestTheChildSideFold:
             }
         )
         assert out["metrics"] == {"n": 1, "flag": True, "none": None}
+
+    async def test_the_sdk_carries_the_effects_field(self) -> None:
+        """The child no longer strips what the pipeline declared (test plan 9).
+
+        The SDK cannot validate the declarations (the no-``paa`` boundary
+        puts validation at the host's door), so the fold carries the list
+        verbatim — the wire, not the SDK, is the validation boundary.
+        """
+        effects = [{"path": "made/x.txt", "action": "created"}]
+
+        async def pipeline(ctx: paa_pipeline.PipelineCtx):
+            return {"status": "completed", "summary": "declared", "effects": effects}
+
+        result = await _drive_child(pipeline)
+        assert result["status"] == "completed"
+        assert result["effects"] == effects
+
+    async def test_a_pipeline_that_never_declares_replies_without_the_field(self) -> None:
+        """The old shape is byte-identical: no effects key on the reply."""
+
+        async def pipeline(ctx: paa_pipeline.PipelineCtx):
+            return {"status": "completed", "summary": "plain"}
+
+        result = await _drive_child(pipeline)
+        assert "effects" not in result
+
+    async def test_a_non_encodable_effects_field_folds_to_a_named_failure(self) -> None:
+        """A non-JSON declaration cannot ride the wire; the fold names it."""
+        import datetime
+
+        async def pipeline(ctx: paa_pipeline.PipelineCtx):
+            return {
+                "status": "completed",
+                "summary": "junk",
+                "effects": [{"path": datetime.datetime.now(), "action": "created"}],
+            }
+
+        result = await _drive_child(pipeline)
+        assert result["status"] == "failed"
+        assert "effects" in result["summary"]

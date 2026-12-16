@@ -19,12 +19,12 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Key behaviors:**
 - `dotenv_value` parses `.env` **without** writing to `os.environ` — provider
   API keys are named per registry row, not stored as settings fields
-  (`config.py:949`).
+  (`config.py:975`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
-  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:410`).
+  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:436`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
-  (`config.py:428`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:886`).
+  (`config.py:454`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:912`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
@@ -84,8 +84,8 @@ restores drift, re-queues resumable tasks, parks human-gated tasks.
 `WorkspaceSnapshotter`/`Requeuer` protocols.
 
 **Failure behavior:** One bad lineage does not abort the sweep
-(`ledger/recovery.py:1015`). Recovery is idempotent — running twice yields the same end
-state (`recovery.py:17`).
+(`ledger/recovery.py:1214-1225`). Recovery is idempotent — running twice yields the same end
+state (`recovery.py:20`).
 
 ## 3. Agents — `agents/`
 
@@ -479,7 +479,7 @@ passed>0).
 | Validation failure | `validation/engine.py:235` | Binary FAIL; critic can only downgrade |
 | Sandbox memory breach | `watchdog.py` | Kill; `killed_reason="memory"` |
 | Queue depth (backpressure) | `backpressure.py:115` | Degrade modality / shed discretionary ingestion (HTTP 429) |
-| Crash mid-task | `recovery.py:991` | Boot sweep replays lineage, reconciles workspace, re-queues |
+| Crash mid-task | `recovery.py:1168` | Boot sweep replays lineage, reconciles workspace, re-queues |
 
 ## Related documents
 

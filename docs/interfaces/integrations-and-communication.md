@@ -33,7 +33,7 @@ OpenAI-family quirks (chat_path, auth_header, api_version, ...).
 `.env` via `config.dotenv_value(name)` — **without** writing to `os.environ`.
 Provider keys are **not** `Settings` fields; they are named per registry row
 (`AGENTS.md:68`). Secret *names* (never values) are stored in config, e.g.
-`escalation_api_key_env: "ANTHROPIC_API_KEY"` (`config.py:310`).
+`escalation_api_key_env: "ANTHROPIC_API_KEY"` (`config.py:336`).
 
 ### Escalation router
 `src/paa/models/router.py` — `EscalatingModelRouter`:
@@ -52,7 +52,7 @@ Provider keys are **not** `Settings` fields; they are named per registry row
 Default routing: `ModelSettings.local_provider="ollama"`, `local_model=
 "qwen2.5:3b-instruct"`, `local_base_url="http://127.0.0.1:11434"`;
 `escalation_provider="anthropic"`, `escalation_model="claude-sonnet-5"`,
-`escalation_api_key_env="ANTHROPIC_API_KEY"` (`config.py:512`–:626).
+`escalation_api_key_env="ANTHROPIC_API_KEY"` (`config.py:538`–:626).
 
 ### Structured output
 Every structured call is validated via `validate_against_schema` (pure-Python
@@ -80,7 +80,7 @@ the ingestion API on `127.0.0.1:8787` (`AGENTS.md:217`).
 
 S3 credentials: `s3_access_key_env` / `s3_secret_key_env` store env-var
 **names** (default `PAA_S3_ACCESS_KEY` / `PAA_S3_SECRET_KEY`), never
-values (`config.py:110`–`:112`).
+values (`config.py:111`–`:113`).
 
 ## 3. Internal (in-process) communication
 
@@ -117,15 +117,15 @@ The orchestrator sends `CONTEXT_REQUEST`, `PLAN_PROPOSAL`, `POLICY_CHECK`,
 
 There are no long-polling, streaming, or webhook endpoints. `paa serve` runs
 uvicorn over the FastAPI app plus the daemon loops over one shared runtime
-(`cli/main.py:477`).
+(`cli/main.py:630`).
 
 ## 5. Timeouts, retries, idempotency
 
-- Model: `request_timeout_seconds=120`, `max_retries=2` (`config.py:326`).
+- Model: `request_timeout_seconds=120`, `max_retries=2` (`config.py:352`).
 - Structured output: `max_retries` repair attempts per provider (`models/base.py:906`).
 - Task step: `max_step_retries=2` per step (`src/paa/agents/orchestrator.py:186`); `EXECUTION_STARTED`
   uses `attempt` + `discriminator="step-N"` for idempotency.
-- Queue: `max_delivery_attempts=3`, `visibility_timeout_seconds=300` (`config.py:659`).
+- Queue: `max_delivery_attempts=3`, `visibility_timeout_seconds=300` (`config.py:685`).
 - Ledger: idempotency key suppresses duplicate redelivery; `attempt` permits
   genuine retries (`src/paa/ledger/events.py:104`).
 

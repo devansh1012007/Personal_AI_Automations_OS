@@ -342,6 +342,29 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   verifier-side `paa verify --expect-head` (A-009, designated additive follow-up), the
   trusted-checkout workflow_run/merge-queue pattern, P2 / multi-user G1 / H4 / H5 gates.
 
+### Active campaign: P1-MAKE-UNDO-REAL — the next-phases spec, Phase 1 (2026-12-15, closed locally 2026-12-16 — PR pending operator auth)
+
+- Run dir: `docs/agent-ops/20261215-p1-make-undo-real/`; adopted plan:
+  `docs/plans/2026-12-15-paa-next-phases.md` §3 (this campaign executes Phase 1 only;
+  Phase 2 is next). Branch: `ops/20261215-p1-make-undo-real` @ BASE `35def25`.
+- Scope: P-101..P-107 + acceptance 1-8 — the coder file-tool effect producers
+  (payload v2, `file_delete`), shell `workspace_drift` (D1 option A), both pipeline
+  completion doors, the rollback dry-run/`--yes`/`--coarse` UX (the coarse restore
+  executes inside the one walk), the capture limits (1 MiB cap, posture seam, per-path
+  lock, symlink-as-link), the classification registry + structural guard, and the
+  README/docs coverage matrix.
+- Verification: final local gate green 2026-12-16 — ruff clean, mypy clean (269 files),
+  pytest 7,461 passed / 246 skipped / 2 xfailed / 0 failed (7,709 collected),
+  status --check green, docs lock 11/11; W2-FIN-01 integration verdict **GO** (plan
+  acceptance 8/8 + 1 disclosed operator-run gap: the demo-run exit criterion);
+  reviews REV-01 APPROVE-WITH-CHANGES (DO-NOWs all landed) / TREV-01 APPROVE (15/17
+  mutants caught). Run interrupted twice by infra and recovered both times (insured
+  backups + recovery agents; the lost untracked files recreated with fail-first
+  evidence) — see SUMMARY.md.
+- Status: waves 0-2 CLOSED on the branch; PR body ready
+  (`PR_BODY.md`); merge blocked on operator auth (PAT rotation pending — the P0 audit
+  recommendation; the old chat-exposed token must NOT be reused).
+
 ### Active campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, closed — merged as PR #21)
 
 - Run dir: `docs/agent-ops/20261215-p0-safety-hygiene/`; adopted plan:

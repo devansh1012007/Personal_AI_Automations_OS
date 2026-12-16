@@ -63,7 +63,11 @@ async def test_an_effect_rides_the_completed_row(
     [row] = [e for e in await ledger.read_correlation(run_id)
              if e.event_type.value == "PIPELINE_CALL_COMPLETED"]
     assert row.payload["effect"] == effect.to_payload()
-    assert row.payload["effect"]["v"] == 1
+    # The effect payload rides at the CURRENT schema version (v2 since the
+    # TOOL_CALL producer's bump); the PIPELINE_CALL_* payload itself keeps
+    # its own v, untouched (ADR-0050/0055 additive-only).
+    assert row.payload["effect"]["v"] == 2
+    assert row.payload["v"] == 1
 
 
 async def test_a_compensates_reference_rides_the_completed_row(

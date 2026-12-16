@@ -36,6 +36,32 @@ The entrypoint contract, v1 (pinned):
   ``{"status": "completed"|"failed"|"needs_human", "summary": str,
   "metrics": {...}}``; anything else is a failed run by rule, never a
   parse error the child chooses.
+
+Declared effects (P-104, ADR-0055 §2-compliant additive extension —
+an optional result field and, on the RPC transport, a new optional
+method; the frozen surface itself does not move): the result object may
+carry an ``effects`` list of ``{"path", "action"}`` declarations for
+workspace files the child created (``created``) or changed
+(``modified``). The host validates the whole list through
+:mod:`paa.pipelines.effects_declare` (the one shared validator both
+doors import) *before* the completion row is written and mints every
+:class:`~paa.effects.spec.EffectSpec` itself — the child never supplies
+ids or owners. The first validated effect rides the entrypoint
+completion row (owner ``(run_id, 1)``); each further effect rides its
+own journalled ``effects_declare`` row, because the effect id is
+deterministic from ``(lineage, seq)`` and admits exactly one effect per
+row. Any violation — shape, bound, path rules, an in-jail symlink
+collapsing outside the workspace jail, a duplicate — refuses the whole
+declare: one ``call_failed`` row whose reason names the category (never
+the declared path), zero effect rows, and a failed run result. A
+declare is only meaningful against a workspace the host holds: the
+runner's ``workspace`` constructor parameter (``None`` — the default,
+the historical scratch — refuses declares, because an effect jailed to
+an ephemeral root can never be compensated against any operator-named
+``--workspace``). The known blind spot is honest and by construction:
+declarations whose host died before the result arrived are unrecorded,
+and the coarse workspace-manifest layer is the backstop that still sees
+that drift.
 """
 
 from __future__ import annotations
@@ -55,6 +81,11 @@ from paa.pipelines.base import (
     FACADE_RUNTIME_VERSION,
     PipelineResult,
     PipelineStatus,
+)
+from paa.pipelines.effects_declare import (
+    DECLARE_METHOD,
+    DeclaredEffectRefused,
+    plan_declared_effects,
 )
 from paa.pipelines.journal import CallJournal
 from paa.pipelines.replay import ReplayAction, ReplayedCallFailedError, ReplayView
@@ -156,6 +187,7 @@ class SandboxedPipelineRunner:
         staged: Path,
         declaration: PipelineDeclaration,
         timeout_s: float | None = _RUN_TIMEOUT_SECONDS,
+        workspace: Path | None = None,
     ) -> None:
         entrypoint = Path(staged) / PIPELINE_ENTRYPOINT
         if not entrypoint.is_file():
@@ -169,6 +201,13 @@ class SandboxedPipelineRunner:
         self._staged = Path(staged).resolve()
         self._declaration = declaration
         self._timeout_s = timeout_s
+        # The jail the child's declared effects are validated against. The
+        # historical default — an ephemeral scratch directory the sandbox
+        # creates for the run — cannot hold a declared effect (it is deleted
+        # before the door runs, and no operator-named --workspace can ever
+        # resolve against it), so declares on the default refuse with a named
+        # reason; a caller that names a real jail gets compensable effects.
+        self._workspace = Path(workspace).resolve() if workspace is not None else None
 
     @property
     def journal(self) -> CallJournal:
@@ -244,7 +283,7 @@ class SandboxedPipelineRunner:
 
         await self._journal.call_proposed(1, ENTRYPOINT_METHOD, call_params)
         try:
-            outcome = await self._execute(call_params)
+            outcome, declared = await self._execute(call_params)
         except asyncio.CancelledError:
             # The cancel is the one outcome whose row must land even while
             # the exception unwinds: a cancelled run closes its call, or
@@ -269,15 +308,71 @@ class SandboxedPipelineRunner:
             )
             raise
 
+        # The declared-effects door: validate the WHOLE declare and mint
+        # every effect BEFORE the completion row is written — a declare the
+        # door cannot attest refuses the whole result (one FAILED row with
+        # the bounded, path-free reason; zero effect rows), because a
+        # partially recorded declare is a silently wrong ledger.
+        try:
+            effect_plan = plan_declared_effects(
+                declared,
+                workspace=self._workspace,
+                run_id=self._journal.run_id,
+                first_seq=1,
+            )
+        except DeclaredEffectRefused as refused:
+            await asyncio.shield(
+                self._journal.call_failed(1, ENTRYPOINT_METHOD, refused.message)
+            )
+            return PipelineResult(
+                status=PipelineStatus.FAILED,
+                summary=refused.message,
+                metrics={"state": "declared-effect-refused"},
+            )
+
         # The call resolved — the outcome (including a failed child) is a
         # classified fact, journalled as the recorded result replay serves
         # back. A run whose child failed is a failed run, not a crashed
         # one: the difference is exactly what the D-6 classification reads.
-        await self._journal.call_completed(1, ENTRYPOINT_METHOD, outcome)
+        # The first declared effect rides this row (owner (run_id, 1)); the
+        # rest ride their own effects_declare rows below, because the
+        # deterministic effect id admits one effect per (lineage, seq).
+        await self._journal.call_completed(
+            1,
+            ENTRYPOINT_METHOD,
+            outcome,
+            effect=effect_plan[0].spec if effect_plan else None,
+        )
+        for planned in effect_plan[1:]:
+            await self._journal.call_proposed(
+                planned.seq,
+                DECLARE_METHOD,
+                {"effects": [planned.declared.to_param()]},
+            )
+            await self._journal.call_completed(
+                planned.seq,
+                DECLARE_METHOD,
+                {
+                    "status": "completed",
+                    "declared": 1,
+                    "kind": planned.spec.kind.value,
+                },
+                effect=planned.spec,
+            )
         return _result_from_recorded(outcome)
 
-    async def _execute(self, call_params: Mapping[str, Any]) -> dict[str, Any]:
-        """Run the entrypoint under the sandbox and classify the answer."""
+    async def _execute(
+        self, call_params: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], Any]:
+        """Run the entrypoint under the sandbox and classify the answer.
+
+        Returns the recorded outcome and the child's raw declared-effects
+        value — ``None`` when the result carried none. The raw value is
+        never trusted: it is bounded here only by the sandbox's own stdout
+        capture, and the door validates it through the shared validator
+        (whose entry bound is checked before any per-entry work) before
+        anything rides the ledger.
+        """
         with tempfile.TemporaryDirectory(prefix="paa-installed-") as scratch:
             args_file = Path(scratch) / "arguments.json"
             args_file.write_text(json.dumps(dict(call_params)), encoding="utf-8")
@@ -288,7 +383,9 @@ class SandboxedPipelineRunner:
                     "--paa-args",
                     str(args_file),
                 ),
-                workspace_path=Path(scratch),
+                workspace_path=(
+                    self._workspace if self._workspace is not None else Path(scratch)
+                ),
                 read_only_mounts=(self._staged,),
                 timeout_seconds=self._timeout_s,
                 memory_mb=_RUN_MEMORY_MB,
@@ -303,14 +400,14 @@ class SandboxedPipelineRunner:
                 "status": PipelineStatus.FAILED.value,
                 "summary": f"entrypoint run failed ({reason})",
                 "metrics": {"state": reason},
-            }
+            }, None
         parsed = run_result_shape(result.stdout)
         if parsed is None:
             return {
                 "status": PipelineStatus.FAILED.value,
                 "summary": "entrypoint produced no JSON object on stdout",
                 "metrics": {"state": "no-json"},
-            }
+            }, None
         status = parsed.get("status")
         if status not in _RESULT_STATUSES:
             return {
@@ -320,12 +417,12 @@ class SandboxedPipelineRunner:
                     "vocabulary is closed"
                 ),
                 "metrics": {"state": "bad-status"},
-            }
+            }, None
         return {
             "status": status,
             "summary": _bounded_summary(parsed.get("summary")),
             "metrics": _metrics_of(parsed.get("metrics")),
-        }
+        }, parsed.get("effects")
 
 
 def _result_from_recorded(recorded: Any) -> PipelineResult:

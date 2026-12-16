@@ -28,7 +28,7 @@ live-server run still needs a pass (parity + backend verification pending).
 
 Programmatic: `Runtime.build()` (`src/paa/runtime.py:772`):
 1. `Settings()` → `ensure_directories()` creates all state dirs
-   (`config.py:886`).
+   (`config.py:912`).
 2. `Database` connects + applies `schema_sqlite.sql`.
 3. `LedgerStore(db)`.
 4. Model router built (or a `model_adapter` injected); `RouterModelAdapter`
@@ -44,7 +44,7 @@ Programmatic: `Runtime.build()` (`src/paa/runtime.py:772`):
 
 CLI one-shot commands build a `Runtime`, do one thing, print, and close
 (`cli/main.py:115`). `paa serve` builds one `Runtime`, starts the `Daemon` and
-FastAPI app over it (`cli/main.py:589`).
+FastAPI app over it (`cli/main.py:751`).
 
 ## Daemon loops
 

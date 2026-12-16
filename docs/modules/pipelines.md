@@ -6,8 +6,8 @@
 - **Path:** `src/paa/pipelines/`
 - **Main responsibility:** The vocabulary every structured run speaks (SPEC 2's pipeline platform, `docs/plans/2026-11-21-pipeline-platform-spec.md`): a closed declaration contract (ADR-0052), a capability-granting host and facade, a ledger-backed call journal with replay (ADR-0050), a registry of what exists, a six-check conformance standard, the `pipeline` package kind installed from local dirs, pinned git URLs, signed `.paapkg` files and hub listings through the marketplace's five gates (C8.6) — and, since C9.1 lifted the spec's P5 gate by operator order, the hosted half: a publish flow that builds and signs packages into a hub, and hub-source installs that read them back through the same stages; and — since C9.5, the spec's P7 — the authoring kit: `paa pipeline new` scaffolds the four files a new pipeline starts from, proven through the closed parser before success is reported ([`authoring.md`](authoring.md) carries the kit, its worked examples and the protocol compatibility matrix).
 - **Architectural layer:** Core / orchestration vocabulary
-- **Entrypoints:** `PipelineRegistry.default()` and `select()` (`pipelines/registry.py:427`, `pipelines/registry.py:550`); `declaration_from_manifest()` (`pipelines/registry.py:240`); `SandboxedPipelineRunner` (`pipelines/sandboxed.py:136`); `install_pipeline_package()` (`pipelines/packages.py:1383`); `publish_pipeline_package()` (`pipelines/publish.py:309`); the CLI doors `paa pipeline …` (`cli/pipeline.py:48`), `paa pipeline install` (`src/paa/cli/main.py:1015`) and `paa pipeline publish` (`cli/main.py:1059`), `paa pipeline test` (`cli/main.py:1152`) and `paa pipeline new` (`src/paa/cli/pipeline.py:825`)
-- **Public interfaces:** `PipelineDeclaration`, `ParamSpec`, `SlotDeclaration`, `declaration_for` (`slots.py`); `Capability`, `CapabilitySet`, `compute_grants`, `Pipeline`, `CapabilityFacade`, `PipelineResult`, `RunLimits`, `PipelineTask` (`base.py`); `BuiltinPipelineFacade` (`builtin.py`); `SubRunComposer`, `ManagerPipeline`, `run_composition` (`compose.py`); `CallJournal`, `fingerprint`, `read_call_journal` (`journal.py`); `ReplayView`, `ReplayAction` (`replay.py`); `Overlay`, `load_overlay`, `tightened_limits` (`overlay.py`); `PipelineRegistry`, `RegisteredPipeline`, `LocalManifestError` (`registry.py`); `ConformanceCheck`, `ConformanceReport`, `CHECK_NAMES`, `installed_conformance`, `every_builtin_conformance` (`conformance.py`); `SandboxedPipelineRunner`, `PIPELINE_ENTRYPOINT`, `ENTRYPOINT_METHOD` (`sandboxed.py`); `PipelinePackageInstaller`, `CapabilityReview`, `ReviewApprover`, `render_review`, `terminal_review_approver`, `refuse_review`, `install_pipeline_package`, `compatibility_refusal`, `registry_for_hub` (`packages.py`); `PublishReport`, `PipelinePublishError`, `load_or_generate_publisher_key`, `publish_pipeline_package` (`publish.py`); `SCAFFOLD_FILES`, `ScaffoldError`, `ScaffoldReport`, `scaffold_pipeline` (`scaffold.py`); `RpcPipelineHost` (`rpc_host.py`)
+- **Entrypoints:** `PipelineRegistry.default()` and `select()` (`pipelines/registry.py:427`, `pipelines/registry.py:550`); `declaration_from_manifest()` (`pipelines/registry.py:240`); `SandboxedPipelineRunner` (`pipelines/sandboxed.py:171`); `plan_declared_effects()` (`pipelines/effects_declare.py:286`); `install_pipeline_package()` (`pipelines/packages.py:1383`); `publish_pipeline_package()` (`pipelines/publish.py:309`); the CLI doors `paa pipeline …` (`cli/pipeline.py:48`), `paa pipeline install` (`src/paa/cli/main.py:1327`) and `paa pipeline publish` (`cli/main.py:1426`), `paa pipeline test` (`cli/main.py:1535`) and `paa pipeline new` (`src/paa/cli/pipeline.py:825`)
+- **Public interfaces:** `PipelineDeclaration`, `ParamSpec`, `SlotDeclaration`, `declaration_for` (`slots.py`); `Capability`, `CapabilitySet`, `compute_grants`, `Pipeline`, `CapabilityFacade`, `PipelineResult`, `RunLimits`, `PipelineTask` (`base.py`); `BuiltinPipelineFacade` (`builtin.py`); `SubRunComposer`, `ManagerPipeline`, `run_composition` (`compose.py`); `CallJournal`, `fingerprint`, `read_call_journal` (`journal.py`); `ReplayView`, `ReplayAction` (`replay.py`); `Overlay`, `load_overlay`, `tightened_limits` (`overlay.py`); `PipelineRegistry`, `RegisteredPipeline`, `LocalManifestError` (`registry.py`); `ConformanceCheck`, `ConformanceReport`, `CHECK_NAMES`, `installed_conformance`, `every_builtin_conformance` (`conformance.py`); `SandboxedPipelineRunner`, `PIPELINE_ENTRYPOINT`, `ENTRYPOINT_METHOD` (`sandboxed.py`); `plan_declared_effects`, `parse_declared_effects`, `validate_against_jail`, `mint_declared_effect`, `DeclaredEffect`, `DeclaredEffectRefused`, `MAX_DECLARE_ENTRIES`, `DECLARE_METHOD` (`effects_declare.py`); `PipelinePackageInstaller`, `CapabilityReview`, `ReviewApprover`, `render_review`, `terminal_review_approver`, `refuse_review`, `install_pipeline_package`, `compatibility_refusal`, `registry_for_hub` (`packages.py`); `PublishReport`, `PipelinePublishError`, `load_or_generate_publisher_key`, `publish_pipeline_package` (`publish.py`); `SCAFFOLD_FILES`, `ScaffoldError`, `ScaffoldReport`, `scaffold_pipeline` (`scaffold.py`); `RpcPipelineHost` (`rpc_host.py`)
 - **Other modules that depend on it:** `agents/orchestrator.py`, `chat/` (loop, service, extensions), `coder/pipeline.py`, `improve/pipeline.py`, `observe/pipeline.py`, `mcp/` (protocol, server, host), `tui/chat/`, and the CLI (`cli/pipeline.py`, `cli/main.py`, `cli/improve.py`, `cli/observe.py`)
 
 ## Purpose and responsibilities
@@ -128,16 +128,67 @@ policy gate and caps).
 **Installed code is never imported into this process.** The gates clear
 *bytes*; those bytes execute as a sandboxed subprocess speaking the
 `--paa-args` JSON-in / JSON-on-stdout contract (`PIPELINE_ENTRYPOINT`,
-`pipelines/sandboxed.py:74`; `ENTRYPOINT_METHOD`, `:80`).
-`SandboxedPipelineRunner` (`:136`) drives one run per journal: replay check,
-PROPOSED, sandboxed execution (`_execute`, `:255`), classified outcome.
+`pipelines/sandboxed.py:109`; `ENTRYPOINT_METHOD`, `:115`).
+`SandboxedPipelineRunner` (`:171`) drives one run per journal: replay check,
+PROPOSED, sandboxed execution (`_execute`, `:364`), classified outcome.
+
+**The declared-effects door (P-104).** The child's result may carry an
+optional `effects` list — `{path, action: "created"|"modified"}`
+declarations for workspace files it wrote. The runner validates the whole
+list *before* the completion row is written (through the shared validator
+below) and mints every effect itself — the child never supplies ids or
+owners; the first effect rides the entrypoint completion row (`:341`), each
+further one rides its own journalled `effects_declare` row (the effect id is
+deterministic from `(lineage, seq)`, so one row carries one effect). Any
+violation refuses the whole declare: one `call_failed` row whose reason
+names the category (never the declared path), zero effect rows, a failed
+run. The runner's `workspace` constructor parameter is what makes the door
+honest: the historical default runs on an ephemeral scratch directory that
+is deleted before the door executes — an effect jailed there could never be
+compensated against any operator-named `--workspace` — so a declare on the
+default refuses by name, and a caller that names a real jail gets
+compensable effects. The recorded result shape is unchanged
+(`{status, summary, metrics}`; the effects ride the row's `effect` field,
+never `result_json`).
+
 The honest gap — an installed pipeline cannot call `ctx.think` in v1, because a
 subprocess holds no facade tokens — is the RPC transport's territory
 (`pipelines/rpc_host.py`, which carries tokens out-of-band), exactly
 where the spec's P5 placed executable package loading.
 
+### `pipelines/effects_declare.py` — the declared-effects validator, one door both transports import
+`plan_declared_effects` (`pipelines/effects_declare.py:286`) is the single
+path from a child's declaration to a minted effect, so the two transports
+cannot drift into a jail that holds on one wire and not the other. Parsing
+(`parse_declared_effects`, `:157`) is shape-strict and bounded: exactly
+`{path, action}`, the closed action vocabulary (`created` → `file_write`
+with a `remove` compensation; `modified` → `irreversible`, because the host
+holds no prior bytes in v1 — the capture handshake is the listed follow-up),
+the 64-entry bound (`MAX_DECLARE_ENTRIES`, `:95`), and the
+CompensationSpec-grade path rules (bounded, workspace-relative, posix,
+no NUL, no traversal). The jail half (`validate_against_jail`, `:228`)
+uses the same containment the rollback executor will apply later —
+`resolve_workspace` + `assert_inside_workspace`, both sides resolved, so an
+in-jail symlink collapsing outside refuses. A refusal is a
+`DeclaredEffectRefused` (`:112`): the whole declare goes, the reason names
+the *category* and never echoes the declared path, and the class rides the
+frozen `-32007` invalid-params wire code — no new wire vocabulary.
+`mint_declared_effect` (`:270`) is the only mint, and it mints through
+`EffectSpec.for_call` — host-minted ids and owners, by construction.
+
+**The two-layer truth (stated, not papered over).** The declare door covers
+only declarations the host actually saw. A host that dies between the
+declared mutation and the declare's arrival leaves the effects unrecorded —
+the re-drive is refused by D-6 before the child ever runs again, so nothing
+new is declared, and the coarse workspace-manifest comparison layer is the
+backstop that still sees that drift. The door also trusts the child about
+*what it did* (a false `created` claim on a pre-existing in-jail file would
+record a remove compensation) while never trusting it about *where it may
+point* — the jail is enforced, the claim is not; the manifest layer is the
+cross-check.
+
 ### `pipelines/rpc_host.py` — the streaming step protocol (C9.3, P3)
-`RpcPipelineHost` (`pipelines/rpc_host.py:394`) is the third transport: a
+`RpcPipelineHost` (`pipelines/rpc_host.py:502`) is the third transport: a
 child process speaking **`paa-pipeline/1`** — NDJSON JSON-RPC 2.0 over the
 child's stdin/stdout on the shared framing kit (`paa/mcp/protocol.py`, the
 same kit ACP rides), the capability **token** delivered out-of-band via an
@@ -155,8 +206,28 @@ by ADR-0055 under the spec's own three-users rule — the in-process facade,
 the C8.6 sandboxed runner, and this RPC host all speak it; additive-only
 within the major from here.
 
+**The declared-effects wire method (P-104, additive per ADR-0055 §2 —
+"new methods may be added").** `ctx.effects.declare`
+(`pipelines/rpc_host.py:369`) is a journalled call with its own seq: the
+child declares `{"effects": [{path, action}]}`, the host validates the
+whole declare through the shared validator against *its* workspace jail,
+mints the effect itself, and rides it on the declare row's own completion
+(`_execute_declare`, `:1218`) — the declare call *is* the owner, so the
+journal's owner-must-be-call invariant holds trivially. v1 carries one
+declared effect per declare call (the seq stream is the child's; a run
+declaring K effects pipelines K declare calls) — a larger list refuses the
+whole call by name. The child SDK mirrors the method
+(`src/paa_pipeline/client.py:190`), and its final-result fold passes an
+`effects` field through verbatim (`src/paa_pipeline/client.py:234`) — but the
+`pipeline.run` *reply* stays effect-free, enforced rather than assumed: a
+reply carrying declared effects fails the run with a reason naming the
+declare method, because silently folding them away is the pre-P-104 bug
+this door exists to fix. A child that never declares behaves exactly as
+today; a host at 1.x serving a child that ignores the new method is the
+ADR's own tolerance rule.
+
 The child side ships as a **second package**: `paa_pipeline`
-(`src/paa_pipeline/`, ~480 lines) — an async client, a `ctx` object
+(`src/paa_pipeline/`, ~645 lines) — an async client, a `ctx` object
 exposing the facade method names as journaled calls carrying `{seq,
 token}`, and determinism helpers. It imports **nothing** from `paa`: the
 child side of a wire protocol must stay dependency-light, and the SDK pins
@@ -264,7 +335,7 @@ transport) are documented in [`authoring.md`](authoring.md).
 driver — the CLI's door and the tests' door are the same function, so both
 leave identical rows and identical staging. The terminal surface is
 `paa pipeline install <dir|git-url> [--ref <sha|tag>] [--allow-unverified]`
-(`src/paa/cli/main.py:1015`): the five gates run, conformance runs, and the capability
+(`src/paa/cli/main.py:1327`): the five gates run, conformance runs, and the capability
 review is a prompt a human answers (`terminal_review_approver`,
 `pipelines/packages.py:291`; a walk-away is a refusal, not an error). Exit
 codes follow the skills door's contract: 0 installed, 1 refused (the stage
@@ -282,9 +353,9 @@ ledger and no database at all: publishing is a host-side operator action
 back on.
 
 The terminal surfaces are `paa pipeline install <dir|git-url|.paapkg|hub:name>
-[--ref] [--hub <dir-or-url>] [--allow-unverified]` (`src/paa/cli/main.py:1015`) and
+[--ref] [--hub <dir-or-url>] [--allow-unverified]` (`src/paa/cli/main.py:1327`) and
 `paa pipeline publish <dir-or-installed-name> [--version] [--hub <dir>]
-[--key <path>] [--allow-unverified]` (`cli/main.py:1059`). The install door
+[--key <path>] [--allow-unverified]` (`cli/main.py:1426`). The install door
 runs the five gates, the conformance standard and the capability-review
 prompt (`terminal_review_approver`, `pipelines/packages.py:334`; a walk-away
 is a refusal, not an error). The publish door builds and signs the package,
@@ -368,6 +439,14 @@ order bought:
 - Cancelled run → the call row closes `FAILED('cancelled')` before the
   `CancelledError` propagates; exhausted containment clock → a `FAILED` run
   by rule, never a crash.
+- A declared effect that fails validation — malformed entry, over-bound
+  list or path, duplicate path, a path that escapes the workspace jail
+  (in-jail symlink collapsing outside included) → the WHOLE declare
+  refuses: one `call_failed` row whose reason names the category (never
+  the declared path), zero effect rows, a failed run result naming the
+  reason. Over RPC the same refusal answers the frozen `-32007` wire
+  error; a `pipeline.run` reply that carries declared effects fails the
+  run with the reason naming `ctx.effects.declare`.
 
 ## Known gaps
 
@@ -376,6 +455,13 @@ order bought:
   host (`pipelines/rpc_host.py`) is the token-carrying transport; wiring
   the installed-package runner onto it is the follow-on, stated in the
   review artifact so no human approves a silent no-op.
+- The declared-effects door does not cover unknown outcomes (the two-layer
+  truth above: declarations that die with a crashed attempt stay unrecorded,
+  and the coarse workspace-manifest layer is the backstop); a declared
+  `modified` file is honest-irreversible in v1 (no prior bytes — the
+  `ctx.effects.capture` handshake is the listed follow-up); a false
+  `created` claim against a pre-existing in-jail file is recorded as
+  claimed (the jail is enforced, the claim is not).
 - The registry keeps one version per installed name (the last scan wins);
   there is no multi-version pinning surface yet.
 - `paa pipeline run` drives the in-process builtins; running an *installed*

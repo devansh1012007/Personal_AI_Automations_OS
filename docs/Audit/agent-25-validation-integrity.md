@@ -73,7 +73,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    `reasoning.py:225-237`).
 3. **Execute → critique → commit ordering** (`pipelines/builtin.py:806-914`): the worker applies
    patches to the real workspace *during* execution via the coder write tools
-   (`src/paa/coder/fs_write_tools.py:586-635 _execute`: dry_run → jail → apply); the critic validates the
+   (`src/paa/coder/fs_write_tools.py:723-774 _execute`: dry_run → jail → apply); the critic validates the
    output dict **after** those bytes landed; `VALIDATION_FAILED` (builtin.py:850-863) triggers
    a retry whose attempts run against the already-mutated tree; `MUTATION_COMMITTED`
    (builtin.py:494-513) closes the loop. `FsWriteSession.rollback_all`
@@ -81,7 +81,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 4. **Patch lifecycle**: `parse` (patch.py:338-463) → `dry_run`/`_plan_file` (467-622) →
    `_apply_hunks`/`_locate` (624-678) → `PatchApplier.apply` (693-759, TOCTOU re-verify via
    `_verify_prior` 761-800) → `_atomic_write` (827-852) → `rollback` (802-824). Path safety:
-   `safe_relative_path` (270-322). Coder-side second jail pass: `fs_write_tools.py:539-540`.
+   `safe_relative_path` (270-322). Coder-side second jail pass: `fs_write_tools.py:658-659`.
 5. **AST scanner**: `scan` (ast_scanner.py:360-460: NUL → CRITICAL, SyntaxError → CRITICAL,
    depth-bounded walk 559-577) → visitor rules (imports 612-661, calls 665-815, literals
    817-879, file-scope obfuscation 883-906) → engine blocking filter (src/paa/validation/engine.py:332-344).
@@ -366,7 +366,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Category: correctness
 - Component: validation/engine + coder/fs_write_tools + pipelines/builtin
 - Location: src/paa/pipelines/builtin.py:782-834 (retry loop re-executes against the mutated
-  tree; `VALIDATION_FAILED` at :810-823 carries no revert), src/paa/coder/fs_write_tools.py:586-635
+  tree; `VALIDATION_FAILED` at :810-823 carries no revert), src/paa/coder/fs_write_tools.py:723-774
   (tools apply immediately), :138-145 (`FsWriteSession.rollback_all` — no caller in `src/`)
 - Root cause: the coder write tools commit bytes to the workspace during execution, but the
   deterministic gate that would refuse the artifact runs afterwards (on the output dict); a

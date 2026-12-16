@@ -124,7 +124,7 @@ Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
 ## Coder agent
 
 - **ToolCallingModel** — Narrow protocol (`propose(window, tools) -> ModelTurn`)
-  the loop depends on, never a provider. `src/paa/coder/loop.py:77`.
+  the loop depends on, never a provider. `src/paa/coder/loop.py:94`.
 - **RouterToolCallingModel** — Bridges the loop protocol to the escalation router
   via constrained JSON (`{text, tool_calls[]}` with tool names in an enum).
   `src/paa/coder/model_adapter.py:118`.

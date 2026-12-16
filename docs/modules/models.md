@@ -135,7 +135,7 @@ resolution; the undocumented tolerance that fallback carried (a
 - Adding a provider = add a `ProviderSpec` row to `registry.py:_SPECS` (+ a
   provider class if new `kind`) — data, not code (`models/registry.py:148`).
 - Changing `escalate_at_or_above` changes when escalation occurs
-  (`config.py:664`).
+  (`config.py:690`).
 - Changing `canonical_json`/schema validation affects model output parsing
   (`base.py`).
 - Changing how the model configuration is *resolved* (which object counts as
@@ -146,7 +146,7 @@ resolution; the undocumented tolerance that fallback carried (a
 ## Known gaps
 
 - `ModelTurn.tokens` is always 0 on `complete_structured` path — `max_tokens`
-  budget never trips; `max_steps` bounds runs instead (`coder/loop.py:128`).
+  budget never trips; `max_steps` bounds runs instead (`coder/loop.py:135`).
 - EchoProvider cannot drive a plan (minimal-schema output isn't a plan)
   (`AGENTS.md:191`).
 - A `Settings` whose `models` field was *reassigned* to a non-`ModelSettings`

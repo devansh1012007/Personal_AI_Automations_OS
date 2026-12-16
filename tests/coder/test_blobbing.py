@@ -354,7 +354,7 @@ class TestJournalBlobbing:
         await journal.before(_ctx())
         rows = await ledger.read_correlation(cid)
         assert len(rows) == 1
-        assert rows[0].payload["v"] == 1
+        assert rows[0].payload["v"] == 2  # the T-101 payload bump
         assert rows[0].payload["args_preview_redacted"] == "read_file(path=a.py)"
         assert "blob" not in rows[0].payload
 
@@ -571,3 +571,51 @@ class TestProdComposition:
                 await second.close()
         finally:
             await first.close()
+
+
+# ---------------------------------------------------------------------------
+# W1-IMPL-01 (T-101): an effect rides the blobbed body intact.
+# ---------------------------------------------------------------------------
+
+
+class TestEffectBearingBlobRoundTrip:
+    def test_effect_rides_the_blob_and_resolves_back(self, tmp_path: Path) -> None:
+        """A payload past the inline limit blobs the whole body (effect field
+        included); resolving restores the effect dict byte-for-byte."""
+        from paa.effects.spec import (
+            CompensationAction,
+            CompensationSpec,
+            EffectKind,
+            EffectSpec,
+        )
+
+        effect = EffectSpec.for_tool_call(
+            "12345678-1234-5678-1234-567812345678",
+            1,
+            EffectKind.FILE_WRITE,
+            CompensationSpec(action=CompensationAction.REMOVE, path="a.txt"),
+            session_id="sess-1",
+            call_id="call-1",
+        )
+        payload = {
+            "v": 2,
+            "session_id": "sess-1",
+            "call_id": "call-1",
+            "tool": "write_file",
+            "args_sha256": "a" * 64,
+            "args_preview_redacted": "write_file(...)",
+            "isolation_level": "NONE",
+            "pre_sha256": None,
+            "post_sha256": None,
+            "patch_sha256": None,
+            "effect": effect.to_payload(),
+            # A payload the journal could never build (previews are bounded);
+            # this is the events-layer contract for the blobbed body.
+            "padding": "x" * 9000,
+        }
+        store = _store(tmp_path)
+        stub = maybe_blob_payload(payload, store)
+        assert is_blobbed_payload(stub)
+        resolved = resolve_blobbed_payload(stub, store)
+        assert resolved["effect"] == effect.to_payload()
+        assert EffectSpec.from_payload(resolved["effect"]) == effect
