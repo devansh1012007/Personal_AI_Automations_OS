@@ -448,11 +448,30 @@ class TestRecordRunUnattended:
     subprocess and is exactly the silent degrade the flag refuses.
     """
 
+    @staticmethod
+    def _no_container_backends(monkeypatch: pytest.MonkeyPatch) -> None:
+        """Pin the walk's probes: no docker, no WSL (REV-1 M-10).
+
+        The auto walk probes the *host*; a docker-capable CI runner would
+        otherwise turn the refusal test into a pass-through. Faking the
+        healthchecks makes the test hermetic — the walk lands on
+        subprocess deterministically, whatever the host has.
+        """
+        from paa.sandbox.docker_backend import DockerSandbox
+        from paa.sandbox.wsl_backend import WslSandbox
+
+        async def _unhealthy(self: object) -> bool:
+            return False
+
+        monkeypatch.setattr(DockerSandbox, "healthcheck", _unhealthy)
+        monkeypatch.setattr(WslSandbox, "healthcheck", _unhealthy)
+
     def test_unattended_refuses_the_silent_subprocess_degrade(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
         monkeypatch.delenv("PAA_ALLOW_PROCESS_SANDBOX", raising=False)
+        self._no_container_backends(monkeypatch)
         from paa.config import reset_settings_cache
 
         reset_settings_cache()
@@ -474,6 +493,7 @@ class TestRecordRunUnattended:
     ) -> None:
         monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
         monkeypatch.setenv("PAA_ALLOW_PROCESS_SANDBOX", "1")
+        self._no_container_backends(monkeypatch)
         from paa.config import reset_settings_cache
 
         reset_settings_cache()

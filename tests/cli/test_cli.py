@@ -1167,6 +1167,16 @@ class TestServeUnattendedSandbox:
 
         monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
         monkeypatch.delenv("PAA_ALLOW_PROCESS_SANDBOX", raising=False)
+        # Pin the walk's probes (REV-1 M-10): no docker, no WSL — the
+        # refusal is deterministic whatever the host runs.
+        from paa.sandbox.docker_backend import DockerSandbox
+        from paa.sandbox.wsl_backend import WslSandbox
+
+        async def _unhealthy(self: object) -> bool:
+            return False
+
+        monkeypatch.setattr(DockerSandbox, "healthcheck", _unhealthy)
+        monkeypatch.setattr(WslSandbox, "healthcheck", _unhealthy)
         from paa.config import reset_settings_cache
 
         reset_settings_cache()
@@ -1192,6 +1202,14 @@ class TestServeUnattendedSandbox:
 
         monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
         monkeypatch.setenv("PAA_ALLOW_PROCESS_SANDBOX", "1")
+        from paa.sandbox.docker_backend import DockerSandbox
+        from paa.sandbox.wsl_backend import WslSandbox
+
+        async def _unhealthy(self: object) -> bool:
+            return False
+
+        monkeypatch.setattr(DockerSandbox, "healthcheck", _unhealthy)
+        monkeypatch.setattr(WslSandbox, "healthcheck", _unhealthy)
         from paa.config import reset_settings_cache
 
         reset_settings_cache()

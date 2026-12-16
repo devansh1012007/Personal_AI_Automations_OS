@@ -438,6 +438,10 @@ class RecorderCore:
             {
                 "backend": result.backend,
                 "isolation_level": result.isolation_level.name,
+                # P2-2: the same class fact the bundle's isolation row, the
+                # doctor's containment row and the report's advisory label
+                # read — one vocabulary, four surfaces.
+                "real_containment": result.isolation_level.is_real_containment,
                 "memory_enforcement": result.memory_enforcement,
                 "mediated": "tool calls through the record proxy only",
                 "unmediated": (

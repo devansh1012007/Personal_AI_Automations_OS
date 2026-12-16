@@ -78,6 +78,18 @@ def resolve_api_token(home: Path, explicit: str | None) -> str:
     app whose gate approvals are up for grabs to any local user.
     """
     if explicit is not None:
+        if not explicit.strip():
+            # The env shape PAA_API_TOKEN= (empty) is a *value*, not an
+            # absence — pydantic-settings hands the empty string straight
+            # through — and authenticating against "Bearer " is either a
+            # silent lockout or, on stacks that preserve trailing OWS, a
+            # token any request carries. Refuse it as loudly as the empty
+            # *file* below: the one security boundary this module owns.
+            raise PaaError(
+                "PAA_API_TOKEN is set but empty — an empty token is not a "
+                "credential; set a real value or unset the variable to "
+                "fall back to the token file"
+            )
         return explicit
     token_path = home / API_TOKEN_FILENAME
     if token_path.exists():

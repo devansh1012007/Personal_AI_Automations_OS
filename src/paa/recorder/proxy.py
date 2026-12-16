@@ -520,8 +520,12 @@ class RecordProxy:
         # (:func:`_journal_argv`) — the record is evidence, not a dump,
         # and an uncapped argv here is the one route a >1 MiB element
         # had straight into the hash-chained record.
-        self._calls += 1
+        # The count increments only after execution returns (REV-1 N-11):
+        # a call that dies mid-await leaves no tool_result event, and the
+        # quota is spent on work the run actually did — the record-seeded
+        # count on restart agrees by construction.
         execution = await execute_tool(self._sandbox, self._workspace, name, normalised)
+        self._calls += 1
         self._record.append(
             "tool_result",
             {

@@ -182,3 +182,18 @@ class _StubRuntime:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+
+    def test_an_empty_explicit_api_token_is_a_startup_refusal(
+        self, fresh_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """PAA_API_TOKEN= (empty) is a value, not an absence: authenticating
+        against ``Bearer `` is a silent lockout or a bypass depending on the
+        ASGI stack's whitespace handling — refuse it as loudly as the
+        empty file (REV-1 MAJOR-3)."""
+        from paa.core.errors import PaaError
+
+        monkeypatch.setenv("PAA_API_TOKEN", "")
+        reset_settings_cache()
+        rt = _StubRuntime(Settings())
+        with pytest.raises(PaaError, match="empty"):
+            create_app(rt)

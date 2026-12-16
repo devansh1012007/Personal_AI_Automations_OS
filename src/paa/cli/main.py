@@ -923,11 +923,19 @@ def serve(
             f"(daemon running)"
         )
         # P2-5: the operator needs to know where the credential lives —
-        # the mutating endpoints refuse requests without it.
-        console.print(
-            f"[dim]api auth: mutating endpoints require the bearer token at "
-            f"{settings.home / 'api-token'} (mode 0600)[/dim]"
-        )
+        # the mutating endpoints refuse requests without it. The env token
+        # and the file token live in different places; the banner says the
+        # true one (REV-1 M-8).
+        if settings.api_token is not None:
+            console.print(
+                "[dim]api auth: mutating endpoints require the bearer token "
+                "set in PAA_API_TOKEN[/dim]"
+            )
+        else:
+            console.print(
+                f"[dim]api auth: mutating endpoints require the bearer token at "
+                f"{settings.home / 'api-token'} (mode 0600)[/dim]"
+            )
         try:
             await server.serve()
         finally:

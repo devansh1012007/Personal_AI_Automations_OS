@@ -282,7 +282,9 @@ class SandboxSpec(BaseModel):
     :class:`paa.sandbox.recursion.RecursionGuard` enforces the *cross-process*
     boundary (P2-3): the ``PAA_RECURSION_DEPTH`` child-env count that refuses
     a chain of PAA-wrapped processes nesting past the operator's
-    ``absolute_recursion_ceiling`` (see :func:`build_child_env`)."""
+    ``absolute_recursion_ceiling`` (see :func:`build_child_env`; the count
+    guards the *confused* chain — a hostile child can rewrite its own env,
+    which is the PROCESS threat model's honest boundary)."""
 
     parent_task_id: str | None = None
 
