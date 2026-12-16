@@ -389,6 +389,15 @@ class BashTool:
 
         The post-run drift decision is the loop's settle step (T-103), fed by
         the symmetric :meth:`capture_post_manifest` capability.
+
+        Drift-detection boundary, disclosed (R-W2-003): the manifest is
+        content-only over the *included* universe — the manifest-excluded
+        paths (:data:`paa.validation.workspace.DEFAULT_EXCLUDES`: ``.git``,
+        ``__pycache__``, ``.venv``, caches, …) are invisible to the drift
+        decision, so a shell mutating only there mints no effect and a
+        mode-only change (chmod) reads as no drift (digests cover content,
+        not modes). Repo state stays reported-not-fixed for the git tools;
+        the settle's log line is the honest record of what was compared.
         """
         snapshot = WorkspaceSnapshot.capture(self._ws.root)
         if snapshot.skipped:

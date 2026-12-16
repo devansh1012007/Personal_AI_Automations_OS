@@ -576,6 +576,32 @@ class TestTheWalk:
         assert (ws / "notes.txt").read_bytes() == b"prior notes"
         assert not (ws / "out" / "created.txt").exists()
 
+    def test_a_plain_table_plan_of_an_already_compensated_scope(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """TREV P3: the plain-table plan path for the settled case — the
+        table's ``already_compensated`` status word and the exit-1 counts
+        line. The settled re-plan was exercised only in JSON before (the
+        80-column table truncates the status cell); at a wide console the
+        word renders whole and the counts line states the no-op."""
+        monkeypatch.setenv("COLUMNS", "200")
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        scope = _seed_file_scope(ws)
+        executed = _invoke(["rollback", str(scope), "--workspace", str(ws), "--yes"])
+        assert executed.exit_code == 0
+
+        result = _invoke(["rollback", str(scope), "--workspace", str(ws)])
+
+        assert result.exit_code == 1
+        plain = _plain(result.stdout)
+        assert "already_compensated" in plain
+        assert "0 would compensate, 2 already, 0 irreversible, 0 unreversed" in plain
+        assert "dry run" in plain
+        # And the settled world stands: the re-plan touched nothing.
+        assert (ws / "notes.txt").read_bytes() == b"prior notes"
+        assert not (ws / "out" / "created.txt").exists()
+
     def test_the_json_report_is_machine_readable(self, tmp_path: Path) -> None:
         ws = tmp_path / "ws"
         ws.mkdir()

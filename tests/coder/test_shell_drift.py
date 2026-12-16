@@ -18,6 +18,17 @@ What is pinned here
 * The refusal boundary: a shell whose undo cannot be made durable (the
   backup target is a pre-created FILE where the directory must be) is denied
   before PROPOSED, never executed unrestorable (test f).
+* The raise/cancel arms (R-W2-004, TREV P1): a shell that raises — before
+  or after its mutation — or is cancelled mid-run closes FAILED with the
+  unverified PROPOSED-time candidate riding the row; the registry surfaces
+  it and the coarse rollback executes it (a no-op restore when the world
+  turns out already-prior).
+* The drift-detail log (TREV P3, M17): the settle's ``coder.bash.drift``
+  line carries the added/removed/modified counts, and a read-only call
+  logs ``coder.bash.no_drift`` — pinned, so removing the detail seam fails.
+* The mirror home (TREV P3 pollution fence): a journalled loop's pre-call
+  mirror lands under the *settings* home the env names — never the real
+  ``~/.paa`` a test forgot to isolate.
 
 Harness style: the landed producer suite's (``tests/effects/
 test_producer.py``) — a scripted-model ``AgentLoop`` over a real
@@ -32,6 +43,7 @@ captures.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Callable, Sequence
@@ -39,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from structlog.testing import capture_logs
 
 from paa.coder.journal import LedgerToolJournal
 from paa.coder.loop import AgentLoop, ModelTurn, ToolCall, ToolCtx
@@ -49,6 +62,7 @@ from paa.coder.workspace import Workspace
 from paa.core.types import EventType, new_correlation_id
 from paa.effects.files import apply_snapshot_compensation, workspace_backup_dir
 from paa.effects.registry import EffectRegistry
+from paa.effects.rollback import rollback_scope
 from paa.effects.spec import (
     CompensationAction,
     CompensationSpec,
@@ -114,6 +128,54 @@ class MutatingSandbox(DryRunSandbox):
         return await super().run(spec)
 
 
+class _RaisingSandbox(MutatingSandbox):
+    """A mutating double whose ``run`` raises after the scripted steps.
+
+    The raise arm's crash double (R-W2-004): the backend performed the
+    mutation (or none, for an empty step list) and then died — the loop
+    has no post-compare to settle with, so the PROPOSED-time candidate
+    rides the FAILED close. The exception is whatever the constructor
+    carries, raised at exactly the moment a real backend's child would
+    fail.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        steps: Sequence[Callable[[Path], None]],
+        exc: BaseException,
+    ) -> None:
+        super().__init__(root, steps)
+        self._exc = exc
+
+    async def run(self, spec: SandboxSpec) -> SandboxResult:
+        for step in self._steps:
+            step(self._root)
+        raise self._exc
+
+
+class _HangingSandbox(MutatingSandbox):
+    """A mutating double whose ``run`` parks after the scripted steps.
+
+    The cancel arm's double: the mutation landed, the call never
+    returns. ``mutated`` fires the moment the steps are done (the test
+    awaits it before cancelling); ``release`` is the door the test never
+    opens — cancelling the parked task is the point.
+    """
+
+    def __init__(self, root: Path, steps: Sequence[Callable[[Path], None]]) -> None:
+        super().__init__(root, steps)
+        self.mutated = asyncio.Event()
+        self._release = asyncio.Event()
+
+    async def run(self, spec: SandboxSpec) -> SandboxResult:
+        for step in self._steps:
+            step(self._root)
+        self.mutated.set()
+        await self._release.wait()
+        return await super().run(spec)
+
+
 class DriftHarness:
     """A journalled coder loop over the real bash tool and a mutating double.
 
@@ -133,14 +195,14 @@ class DriftHarness:
         blob_store: BlobStoreLike,
         steps: Sequence[Callable[[Path], None]] = (),
         permissions: ToolPermissionPolicy | None = None,
+        sandbox: DryRunSandbox | None = None,
     ) -> None:
         self.cid = new_correlation_id()
         self.workspace = workspace_root
         self.blob_store = blob_store
         ws = Workspace(root=workspace_root)
-        self.tools: dict[str, Any] = {
-            "bash": build_bash_tool(ws, sandbox=MutatingSandbox(workspace_root, steps))
-        }
+        backend = sandbox if sandbox is not None else MutatingSandbox(workspace_root, steps)
+        self.tools: dict[str, Any] = {"bash": build_bash_tool(ws, sandbox=backend)}
         self.journal = LedgerToolJournal(ledger, self.cid, blob_store=blob_store)
         self.loop = AgentLoop(
             _ScriptedModel(),
@@ -321,9 +383,9 @@ class TestMirrorGC:
         await harness.loop.run("read only")
 
         rows = await ledger.read_correlation(harness.cid)
-        assert "effect" not in [
+        assert "effect" not in next(
             r.payload for r in rows if r.event_type is EventType.TOOL_CALL_COMPLETED
-        ][0]
+        )
         backups = paa_home / "workspace-backups"
         assert not backups.exists() or list(backups.iterdir()) == []
 
@@ -541,3 +603,265 @@ class TestCaptureRefusal:
         # The workspace is untouched: the mutation never ran.
         assert not (ws / "made.txt").exists()
         assert (ws / "note.txt").read_bytes() == b"hi\n"
+
+
+class TestRaiseAndCancelArms:
+    """R-W2-004 (TREV P1, mutant M16): the conservative FAILED-carry, pinned.
+
+    The raise/cancel arms in ``_handle_call`` attempt no post-compare (no
+    settle is possible), so the unverified PROPOSED-time candidate rides the
+    FAILED close — refuse-don't-guess: a call that *may* have mutated keeps
+    its undo record, and the compensation is idempotent-in-outcome when the
+    world turns out already-prior. The registry surfaces the carried effect
+    (T-R-W2-004), and the coarse rollback executes it — the class had zero
+    coverage before this (the M16 survivor: clearing the candidate in the
+    raise arm survived 76 tests).
+    """
+
+    async def test_a_shell_raising_after_mutating_carries_the_candidate_onto_failed(
+        self, ledger: LedgerStore, tmp_path: Path, paa_home: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """The raise arm: FAILED carries the drift candidate, the registry
+        surfaces it, and the coarse rollback executes the restore — a real
+        restore, because the mutation landed before the raise."""
+        ws = _ws_root(tmp_path)
+        (ws / "note.txt").write_bytes(b"hi\n")
+        harness = DriftHarness(
+            ledger,
+            ws,
+            blob_store=blob_store,
+            sandbox=_RaisingSandbox(
+                ws, [_make("made.txt", b"created\n")], RuntimeError("backend died mid-call")
+            ),
+        )
+        harness.model.turns = [
+            ModelTurn(tool_calls=[ToolCall("bash", {"command": "make a mess"}, "call-raise")]),
+            ModelTurn(text="understood"),
+        ]
+        result = await harness.loop.run("raise after mutating")
+        assert result.failed_calls == 1
+        assert (ws / "made.txt").read_bytes() == b"created\n"  # the mutation landed
+
+        rows = await ledger.read_correlation(harness.cid)
+        assert [r.event_type for r in rows] == [
+            EventType.TOOL_CALL_PROPOSED,
+            EventType.TOOL_CALL_FAILED,
+        ]
+        carried = rows[1].payload["effect"]
+        assert carried["kind"] == "workspace_drift"
+        assert carried["compensation"]["action"] == "restore_snapshot"
+        # The compensable surface: the registry reads the FAILED-carried
+        # candidate, not just COMPLETED rows.
+        scope_effects = await EffectRegistry(ledger).effects_for_scope(harness.cid)
+        assert [se.spec.kind for se in scope_effects] == [EffectKind.WORKSPACE_DRIFT]
+        assert scope_effects[0].spec.effect_id == carried["id"]
+
+        # The coarse walk executes the carried restore: the mutation is
+        # undone, the pre-call tree is back.
+        report = await rollback_scope(
+            ledger,
+            harness.cid,
+            workspace_root=ws,
+            blob_store=blob_store,
+            coarse=True,
+            paa_home=paa_home,
+        )
+        assert report.exit_code == 0
+        assert [e.status for e in report.entries] == ["compensated"]
+        assert not (ws / "made.txt").exists()
+        assert (ws / "note.txt").read_bytes() == b"hi\n"
+
+    async def test_a_shell_raising_before_any_mutating_still_carries_the_no_op_restore(
+        self, ledger: LedgerStore, tmp_path: Path, paa_home: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """The other edge of the conservative carry (R-W2-004's E1): a shell
+        that raised before touching anything still closes FAILED with the
+        candidate — and its restore is the *verified no-op* (already_prior):
+        the idempotent-in-outcome contract, executed."""
+        ws = _ws_root(tmp_path)
+        (ws / "note.txt").write_bytes(b"hi\n")
+        harness = DriftHarness(
+            ledger,
+            ws,
+            blob_store=blob_store,
+            sandbox=_RaisingSandbox(ws, [], RuntimeError("died before doing anything")),
+        )
+        harness.model.turns = [
+            ModelTurn(tool_calls=[ToolCall("bash", {"command": "true"}, "call-raise2")]),
+            ModelTurn(text="understood"),
+        ]
+        result = await harness.loop.run("raise before mutating")
+        assert result.failed_calls == 1
+        assert (ws / "note.txt").read_bytes() == b"hi\n"
+
+        rows = await ledger.read_correlation(harness.cid)
+        failed = [r for r in rows if r.event_type is EventType.TOOL_CALL_FAILED]
+        assert len(failed) == 1
+        assert failed[0].payload["effect"]["kind"] == "workspace_drift"
+        scope_effects = await EffectRegistry(ledger).effects_for_scope(harness.cid)
+        assert [se.spec.kind for se in scope_effects] == [EffectKind.WORKSPACE_DRIFT]
+
+        report = await rollback_scope(
+            ledger,
+            harness.cid,
+            workspace_root=ws,
+            blob_store=blob_store,
+            coarse=True,
+            paa_home=paa_home,
+        )
+        assert report.exit_code == 0
+        assert [e.status for e in report.entries] == ["compensated"]
+        # The no-op is *verified*, and the report says so by name.
+        assert "already_prior" in report.entries[0].detail
+        assert (ws / "note.txt").read_bytes() == b"hi\n"
+
+    async def test_a_cancelled_shell_close_carries_the_candidate_onto_failed(
+        self, ledger: LedgerStore, tmp_path: Path, paa_home: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """The cancel arm: a Ctrl-C mid-call is a FAILED close carrying the
+        candidate (shielded write, the row lands before the re-raise), the
+        registry surfaces it, and the mirror is kept — the restore's
+        material for a call that may have mutated."""
+        ws = _ws_root(tmp_path)
+        (ws / "note.txt").write_bytes(b"hi\n")
+        sandbox = _HangingSandbox(ws, [_make("made.txt", b"created\n")])
+        harness = DriftHarness(ledger, ws, blob_store=blob_store, sandbox=sandbox)
+        harness.model.turns = [
+            ModelTurn(tool_calls=[ToolCall("bash", {"command": "hang"}, "call-cancel")]),
+            ModelTurn(text="never reached"),
+        ]
+        task = asyncio.create_task(harness.loop.run("cancel me mid-call"))
+        await sandbox.mutated.wait()
+        assert (ws / "made.txt").read_bytes() == b"created\n"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        rows = await ledger.read_correlation(harness.cid)
+        failed = [r for r in rows if r.event_type is EventType.TOOL_CALL_FAILED]
+        assert len(failed) == 1
+        carried = failed[0].payload["effect"]
+        assert carried["kind"] == "workspace_drift"
+        assert carried["compensation"]["action"] == "restore_snapshot"
+        scope_effects = await EffectRegistry(ledger).effects_for_scope(harness.cid)
+        assert [se.spec.kind for se in scope_effects] == [EffectKind.WORKSPACE_DRIFT]
+        assert scope_effects[0].spec.effect_id == carried["id"]
+        # The mirror survives the FAILED carry (R-W2-002's keep-half): the
+        # compensation may need it.
+        backups = paa_home / "workspace-backups"
+        assert list(backups.iterdir()) == [backups / carried["id"]]
+
+
+class TestDriftDetailLogging:
+    """T-R-W2-003 (TREV P3, mutant M17): the settle's log line, pinned.
+
+    Every drift decision logs — the W2-IMPL-01 report's Operability
+    promise, unenforceable until now: ``coder.bash.drift`` carries the
+    added/removed/modified counts (removing the ``_drift_detail`` seam
+    or its log fields fails these pins), and a read-only call logs
+    ``coder.bash.no_drift``.
+    """
+
+    async def test_a_mutating_shell_logs_the_drift_counts(
+        self, ledger: LedgerStore, tmp_path: Path, paa_home: Path, blob_store: FakeBlobStore
+    ) -> None:
+        ws = _ws_root(tmp_path)
+        (ws / "note.txt").write_bytes(b"hi\n")
+        harness = DriftHarness(
+            ledger, ws, blob_store=blob_store, steps=[_make("made.txt", b"created\n")]
+        )
+        harness.model.turns = [
+            ModelTurn(tool_calls=[ToolCall("bash", {"command": "echo x > made.txt"}, "call-d")]),
+            ModelTurn(text="done"),
+        ]
+        with capture_logs() as logs:
+            await harness.loop.run("mutate")
+
+        drift = [entry for entry in logs if entry["event"] == "coder.bash.drift"]
+        assert len(drift) == 1
+        assert drift[0]["tool"] == "bash"
+        assert drift[0]["added"] == 1
+        assert drift[0]["removed"] == 0
+        assert drift[0]["modified"] == 0
+        assert not [entry for entry in logs if entry["event"] == "coder.bash.no_drift"]
+
+    async def test_a_read_only_shell_logs_no_drift(
+        self, ledger: LedgerStore, tmp_path: Path, paa_home: Path, blob_store: FakeBlobStore
+    ) -> None:
+        ws = _ws_root(tmp_path)
+        (ws / "note.txt").write_bytes(b"hi\n")
+        harness = DriftHarness(ledger, ws, blob_store=blob_store)
+        harness.model.turns = [
+            ModelTurn(tool_calls=[ToolCall("bash", {"command": "cat note.txt"}, "call-ro")]),
+            ModelTurn(text="done"),
+        ]
+        with capture_logs() as logs:
+            await harness.loop.run("read only")
+
+        no_drift = [entry for entry in logs if entry["event"] == "coder.bash.no_drift"]
+        assert len(no_drift) == 1
+        assert not [entry for entry in logs if entry["event"] == "coder.bash.drift"]
+
+
+class TestMirrorHomeIsolation:
+    """TREV P3 pollution fence: the mirror lands under the *settings* home.
+
+    The capture seam resolves ``get_settings().home`` — env-controlled
+    (``PAA_HOME``), cache-resettable — with no injection parameter. The
+    fence pins that a journalled loop driving the real ``build_bash_tool``
+    writes its mirror under whatever home the settings name, never the
+    process's real ``~/.paa`` a test that forgot isolation would hit: the
+    W2-IMPL-02R NEED's hazard, locked forever instead of audited today.
+    """
+
+    async def test_re_pointing_paa_home_moves_the_mirror_and_the_real_home_stays_clean(
+        self,
+        ledger: LedgerStore,
+        tmp_path: Path,
+        paa_home: Path,
+        blob_store: FakeBlobStore,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from paa.config import get_settings, reset_settings_cache
+
+        ws = _ws_root(tmp_path)
+        (ws / "note.txt").write_bytes(b"hi\n")
+        # A SECOND home, re-pointed mid-flight after the fixture's own:
+        # the capture must read the live settings home, so the mirror
+        # follows the env the moment the settings cache is reset.
+        fence_home = tmp_path / "fence_home"
+        fence_home.mkdir()
+        monkeypatch.setenv("PAA_HOME", str(fence_home))
+        reset_settings_cache()
+        assert get_settings().home == fence_home
+
+        harness = DriftHarness(
+            ledger, ws, blob_store=blob_store, steps=[_make("made.txt", b"created\n")]
+        )
+        harness.model.turns = [
+            ModelTurn(tool_calls=[ToolCall("bash", {"command": "echo x > made.txt"}, "call-f")]),
+            ModelTurn(text="done"),
+        ]
+        await harness.loop.run("mutate under the fence home")
+
+        rows = await ledger.read_correlation(harness.cid)
+        effect = next(
+            r for r in rows if r.event_type is EventType.TOOL_CALL_COMPLETED
+        ).payload["effect"]
+        # The mirror followed the live settings home — the fence home...
+        fence_backups = fence_home / "workspace-backups"
+        assert list(fence_backups.iterdir()) == [fence_backups / effect["id"]]
+        assert (fence_backups / effect["id"] / "note.txt").read_bytes() == b"hi\n"
+        # ...and the fixture's first home stayed clean (the settings, not
+        # a stale cache, chose).
+        old_backups = paa_home / "workspace-backups"
+        assert not old_backups.exists() or list(old_backups.iterdir()) == []
+        # The deterministic location derives from the settings home the
+        # capture read — the same place a rollback's paa_home would name.
+        assert workspace_backup_dir(fence_home, effect["id"]) == (
+            fence_backups / effect["id"]
+        )
+        # The real user home gained nothing for this effect: the fence is
+        # the env, and the effect id is uuid-derived (collision-free).
+        real_backups = Path.home() / ".paa" / "workspace-backups"
+        assert not (real_backups / effect["id"]).exists()

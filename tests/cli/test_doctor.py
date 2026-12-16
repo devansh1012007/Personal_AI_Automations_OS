@@ -205,6 +205,42 @@ class TestChatTuiRow:
 
 
 @pytest.mark.slow
+class TestCaptureCapRow:
+    """The effects capture-cap row (T-R-W2-002, P-106): a configured
+    field is a visible field.
+
+    ``EffectsSettings.max_capture_bytes`` is a settings *field*, not a
+    bare env read, so it renders on this table beside the substrates it
+    bounds — the same row discipline every knob here follows (visible,
+    or it does not count as configured). The default is the 1 MiB the
+    field pins; an env override moves the row, proving the table reads
+    the live settings, not a constant.
+    """
+
+    def test_the_default_cap_row_reports_one_mebibyte(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out = _invoke(monkeypatch, textual=True)
+
+        assert "capture cap" in out
+        assert "1048576 bytes per prior state" in out
+
+    def test_an_env_override_moves_the_row(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PAA_EFFECTS__MAX_CAPTURE_BYTES", "2097152")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        out = _invoke(monkeypatch, textual=True)
+
+        assert "capture cap" in out
+        assert "2097152 bytes per prior state" in out
+        assert "1048576 bytes per prior state" not in out
+
+
+@pytest.mark.slow
 class TestCaptureTierRow:
     """The capture-tier row (§6.2 item 6, host half): derived only from the
     probes the doctor already ran, never a green badge.

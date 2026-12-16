@@ -680,6 +680,16 @@ class AgentLoop:
         governs the raise/cancel arms in ``_handle_call`` (no post-capture is
         attempted there): the candidate rides FAILED, and the compensation is
         idempotent-in-outcome if the world turns out to be already-prior.
+
+        Drift-detection boundary, disclosed (R-W2-003): "the workspace" here
+        is the manifest's *included* universe — the manifest-excluded paths
+        (:data:`paa.validation.workspace.DEFAULT_EXCLUDES`: ``.git``,
+        ``__pycache__``, ``.venv``, caches, …) never enter the hash, so a
+        shell mutating only there settles as no-drift (the mutation stands,
+        no effect mints, the log's ``no_drift`` is about the hashed universe
+        only), and a mode-only change (chmod) is invisible too — the
+        manifest digests content, not modes. An operator reading the settle
+        log should weigh it against that named boundary.
         """
         pre_ref = journal_ctx.workspace_manifest_ref
         pre_hash = journal_ctx.workspace_manifest_hash

@@ -58,6 +58,7 @@ carries a row), so the docs cannot quietly out-run the code either.
 
 from __future__ import annotations
 
+import importlib
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -65,63 +66,56 @@ import pytest
 
 import paa.effect_classification as effect_classification
 from paa.coder.agent import MUTATING_RUNTIME_TOOLS
-from paa.coder.fs_read_tools import _Glob, _Grep, _ReadFile
-from paa.coder.fs_write_tools import ApplyPatchTool, EditFileTool, WriteFileTool
-from paa.coder.git_tools import _GitCommit, _GitDiff, _GitStage, _GitStatus
 from paa.coder.permissions import DEFAULT_MUTATING_TOOLS
-from paa.coder.runtime_tools import (
-    _CheckRuntime,
-    _ListTasks,
-    _ReadLedger,
-    _RecallFacts,
-    _RememberFact,
-    _RunTask,
-    _SubmitTask,
-    _TaskStatus,
-    _VerifyLedger,
-)
-from paa.coder.shell_tools import BashTool
 from paa.effect_classification import (
     DEFERRED_CLASSIFICATIONS,
     TOOL_EFFECT_DECISIONS,
     unclassified_mutating_tools,
 )
 
-#: The built-in catalogue, read statically from the five factories'
-#: classes — exactly the names ``build_work_tools`` composes for a jailed
-#: session (``fs_read`` + ``fs_write`` + ``shell`` + ``git`` + ``runtime``),
-#: without constructing a Runtime or a Workspace. The census it should
-#: produce: 20 names, 9 mutating-classified, 11 read-only.
-_BUILTIN_CATALOGUE: tuple[str, ...] = tuple(
-    cls.name
-    for cls in (
-        # fs_read_tools
-        _ReadFile,
-        _Glob,
-        _Grep,
-        # fs_write_tools
-        WriteFileTool,
-        EditFileTool,
-        ApplyPatchTool,
-        # shell_tools
-        BashTool,
-        # git_tools
-        _GitStatus,
-        _GitDiff,
-        _GitStage,
-        _GitCommit,
-        # runtime_tools
-        _CheckRuntime,
-        _ListTasks,
-        _TaskStatus,
-        _SubmitTask,
-        _RunTask,
-        _ReadLedger,
-        _VerifyLedger,
-        _RememberFact,
-        _RecallFacts,
-    )
+#: The five factories whose composition is the built-in catalogue
+#: (``fs_read`` + ``fs_write`` + ``shell`` + ``git`` + ``runtime`` — exactly
+#: :func:`paa.coder.agent.build_work_tools`' parts, read statically; no
+#: Runtime is constructed).
+_FACTORY_MODULES: tuple[str, ...] = (
+    "fs_read_tools",
+    "fs_write_tools",
+    "shell_tools",
+    "git_tools",
+    "runtime_tools",
 )
+
+
+def _factory_catalogue() -> tuple[str, ...]:
+    """The built-in catalogue, **derived** from the five factories' classes.
+
+    Every class *defined in* a factory module that exposes a string
+    ``name`` class attribute is a tool the loop can build — so the census
+    grows the moment a 21st tool class lands in any factory (R-W2-005:
+    the frozen static tuple let a new class escape the guard entirely;
+    this derivation is the catalogue, not a snapshot of it). Imports and
+    helper classes without a ``name`` stay out: the filter is
+    ``__module__``-exact, and the base classes carry only annotations.
+    """
+    names: list[str] = []
+    for module_name in _FACTORY_MODULES:
+        module = importlib.import_module(f"paa.coder.{module_name}")
+        for attr in sorted(vars(module)):
+            cls = getattr(module, attr)
+            if (
+                isinstance(cls, type)
+                and cls.__module__ == module.__name__
+                and isinstance(getattr(cls, "name", None), str)
+            ):
+                names.append(cls.name)
+    return tuple(names)
+
+
+#: The census the tests below guard over. Derived once at import (the
+#: census test pins its shape); re-derivable at run time (the growth test
+#: plants a class and re-derives). The census it should produce: 20
+#: names, 9 mutating-classified, 11 read-only.
+_BUILTIN_CATALOGUE: tuple[str, ...] = _factory_catalogue()
 
 _MATRIX_PATH = Path(__file__).resolve().parents[2] / "docs" / "modules" / "effects.md"
 _MATRIX_HEADING = "## What the undo machinery can do — the coverage matrix"
@@ -135,7 +129,7 @@ def _is_mutating(name: str) -> bool:
 
 
 def test_the_census_is_what_the_factories_build() -> None:
-    """The static enumeration is the 20-name catalogue the spec counts.
+    """The derived enumeration is the 20-name catalogue the spec counts.
 
     A guard over a shrunk or duplicated enumeration is a false green. This
     pins the census itself — 20 unique names, the five factories' sizes
@@ -147,6 +141,36 @@ def test_the_census_is_what_the_factories_build() -> None:
     assert _BUILTIN_CATALOGUE.count("bash") == 1
     assert sum(1 for name in _BUILTIN_CATALOGUE if _is_mutating(name)) == 9
     assert sum(1 for name in _BUILTIN_CATALOGUE if not _is_mutating(name)) == 11
+
+
+def test_a_twenty_first_tool_class_joins_the_census_and_fails_the_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R-W2-005's acceptance: a 21st tool class must fail the guard.
+
+    The census is *derived* from the five factory modules, not frozen —
+    so a new tool class landing in a factory joins the enumeration the
+    moment its class exists, exactly as a real commit would leave it
+    (the class is planted into ``fs_write_tools``' namespace with the
+    factory's own ``__module__``). A mutating name with no registry row
+    then fails the invariant above naming the tool — the frozen static
+    tuple let this class escape with zero guard contact, which is the
+    exact silent-escape class P-107 exists to kill, one commit later.
+    """
+    import paa.coder.fs_write_tools as fs_write_tools
+
+    planted = type(
+        "_DangerDeleteMany",
+        (),
+        {"name": "danger_delete_many", "__module__": fs_write_tools.__name__},
+    )
+    monkeypatch.setattr(fs_write_tools, "_DangerDeleteMany", planted, raising=False)
+    catalogue = _factory_catalogue()
+    assert "danger_delete_many" in catalogue  # the derivation grew
+    assert len(catalogue) == 21
+    # ...and the guard fails on it, by name — the P-107 invariant over the
+    # grown catalogue.
+    assert unclassified_mutating_tools(catalogue) == ["danger_delete_many"]
 
 
 def test_every_mutating_builtin_has_a_decision() -> None:
