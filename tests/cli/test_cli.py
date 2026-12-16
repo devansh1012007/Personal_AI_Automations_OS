@@ -459,6 +459,11 @@ class TestServeBindHost:
         """
         served = self._no_server(monkeypatch)
         monkeypatch.setenv("PAA_ALLOW_NON_LOOPBACK", "1")
+        # P2-5: the non-loopback posture now also requires the explicit
+        # API token — an edge reachable off-host must authenticate against
+        # a token the operator set, not a generated file token they never
+        # read (the plan's D2 rule, enforced by the settings validator).
+        monkeypatch.setenv("PAA_API_TOKEN", "the-explicit-token")
         from paa.config import reset_settings_cache
 
         reset_settings_cache()

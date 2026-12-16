@@ -1,0 +1,1 @@
+[2026-12-17T00:00:00Z] ORCH -> ALL | BOOT | FACT campaign 20261217-p2-containment-honesty opened at BASE 5f8b2c9; wave-0 recon complete (six surfaces, file:line evidence in reports/W0-INV.md); wave-1 six workstreams dispatched in dependency order WS-1 policy → WS-2 isolation → WS-3 degrade → WS-4 recursion → WS-5 quotas → WS-6 auth | ev: 00-mission.md

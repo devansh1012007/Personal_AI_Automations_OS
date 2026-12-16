@@ -91,7 +91,7 @@ Canonical ID first; aliases share the root cause and become one register entry w
 | G9 | F-10-01 (High) | F-20-05 (Medium) | `retain_only` reconcile hook has no implementation in src; vector index never reconciled |
 | G10 | F-20-02 (High) | F-18-07 (Medium) | chat send re-folds the whole session lineage every turn |
 | G11 | F-20-06 (Medium) | F-18-18 (Low) | TUI streaming: unbounded block list + full-buffer re-render per ~30 ms flush |
-| G12 | F-02-09 (Medium) | F-05-11 (Low) | operator policy-rule cache never invalidates (src/paa/agents/policy.py:195/:267-278) |
+| G12 | F-02-09 (Medium) | F-05-11 (Low) | operator policy-rule cache never invalidates (src/paa/agents/policy.py:208/:267-278) |
 | G13 | F-19-07 (Medium) | F-17-06 (Low) | /health hardcoded "ok", no liveness channel |
 | G14 | F-04-01 (High) | F-03-08 (Low) | 1,000-head cut + never-pruned non-terminal audit lineages |
 | G15 (partial) | F-12-04 (Medium) | F-07-09 (Low) | decay hard-deletes without cold-lake archive (daemon passes archive_writer=None; deletion not conditioned on archival success) |

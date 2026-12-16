@@ -424,7 +424,8 @@ class TestDrain:
                 ),
             )
 
-            client = TestClient(create_app(rt))
+            app = create_app(rt)
+            client = TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
             resp = client.post("/memory/drain")
             assert resp.status_code == 200, resp.text
             body = resp.json()
@@ -450,7 +451,8 @@ class TestBackpressure:
         from paa.storage.queue.base import StreamName
 
         assert runtime_full.queue is not None
-        client = TestClient(create_app(runtime_full))
+        app = create_app(runtime_full)
+        client = TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
         for _ in range(60):
             await runtime_full.queue.enqueue(StreamName.ORCHESTRATOR_CORE, {"k": "v"})
         resp = client.get("/memory/facts", params={"entity": ENTITY_ID})

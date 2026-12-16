@@ -922,6 +922,12 @@ def serve(
             f"[green]paa serving[/green] on http://{config.host}:{config.port} "
             f"(daemon running)"
         )
+        # P2-5: the operator needs to know where the credential lives —
+        # the mutating endpoints refuse requests without it.
+        console.print(
+            f"[dim]api auth: mutating endpoints require the bearer token at "
+            f"{settings.home / 'api-token'} (mode 0600)[/dim]"
+        )
         try:
             await server.serve()
         finally:

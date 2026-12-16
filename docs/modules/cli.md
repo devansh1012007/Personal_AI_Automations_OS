@@ -77,11 +77,11 @@ the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
 and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:1821` with a lazy import, so no cited line above it moves.
+`cli/main.py:1837` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 
-- `submit` default `run=True` (`cli/main.py:147`).
+- `submit` default `run=True` (`cli/main.py:152`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
   construction (`config.py:1117`).
 - Every command closes the `Runtime` in `finally` (`cli/main.py:208`, `:230`, etc.).

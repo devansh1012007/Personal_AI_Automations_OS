@@ -45,9 +45,9 @@ Primary entry points:
 
 * `paa submit "goal"` — submit and run one task to completion (`cli/main.py:144`)
 * `paa serve` — FastAPI API + background daemon (`cli/main.py:872`)
-* `paa doctor` — report live backends/sandbox plus the chat model, MCP token env and TUI extra (`cli/main.py:588`)
-* `paa recover` — post-crash boot sweep (`cli/main.py:570`)
-* `paa ledger <id>` — walk a task's event chain (`cli/main.py:263`)
+* `paa doctor` — report live backends/sandbox plus the chat model, MCP token env and TUI extra (`cli/main.py:593`)
+* `paa recover` — post-crash boot sweep (`cli/main.py:575`)
+* `paa ledger <id>` — walk a task's event chain (`cli/main.py:268`)
 * `paa memory <subcommand>` — facts/search/signals/drain/world-model (`cli/main.py:1113`)
 * `paa observe -- <cmd>` — run any CLI under observation, leave the T1 evidence bundle (`src/paa/cli/observe.py:136`)
 * `paa record run -- <cmd>` — the flight recorder: the harness under the evidence boundary, tool calls through the MCP policy proxy, the attested bundle at close (`src/paa/cli/record.py:83`)

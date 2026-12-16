@@ -196,6 +196,9 @@ ignore = [
 # Both are capability names, not credentials.
 "src/paa/core/types.py" = ["S105"]
 "src/paa/validation/engine.py" = ["S105"]
+# app.py names the *file* the token resolves from (`api-token`) — a
+# filename, not a credential.
+"src/paa/api/app.py" = ["S105"]
 # config.py names *env var names* for secrets (e.g. `s3_secret_key_env`,
 # `escalation_api_key_env`) — the names of where to read a secret from, never a
 # secret value. S105 cannot tell the difference.
