@@ -269,6 +269,7 @@ class TestRecordRun:
                         "PYTHONPATH",
                         "TMP",
                         "DYLD_INSERT_LIBRARIES",
+                        "PAA_RECURSION_DEPTH",
                     }
                 )
             ],

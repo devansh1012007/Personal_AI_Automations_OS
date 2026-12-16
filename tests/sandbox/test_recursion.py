@@ -226,26 +226,40 @@ class TestDelegationGraph:
 class TestWiringDisclosure:
     """The module docstring must not overclaim what runs in production.
 
-    No production path constructs :class:`RecursionGuard`: the live RFC §11
-    enforcement is the independent implementation in ``paa.agents.delegation``
-    (its own ``DelegationGraph``/``DelegationRegistry``, different defaults)
-    plus ``paa.pipelines.compose``'s own checks, and
-    ``paa.sandbox.base``'s "Enforced by RecursionGuard" pointer at
-    ``SandboxSpec.recursion_depth`` is stale. A reader told otherwise would
-    harden this class and change nothing shipped, so the module must say
-    plainly where it is and is not wired — and this test fails if the
-    disclosure is removed or the drift it documents is silently unified
-    without updating the statement.
+    Phase 2 (P2-3) wired the guard at the cross-process spawn boundary
+    (``build_child_env`` carries ``PAA_RECURSION_DEPTH`` and calls
+    ``check_depth``); the in-process RFC §11 enforcement remains the
+    independent implementation in ``paa.agents.delegation`` plus
+    ``paa.pipelines.compose``'s own checks. A reader told otherwise would
+    harden the wrong half, so the module must say plainly where it is and
+    is not wired — and this test fails if the disclosure is removed or the
+    wiring changes without updating the statement.
     """
 
     def test_the_module_discloses_its_wiring_status(self) -> None:
         import paa.sandbox.recursion as recursion_module
 
         doc = recursion_module.__doc__ or ""
-        assert "no production path" in doc.lower()
-        # The live implementation is named, so a reader of either file finds
-        # the other.
+        # The P2-3 wiring is stated, and so is the boundary it landed at.
+        assert "cross-process" in doc.lower()
+        assert "build_child_env" in doc
+        assert "PAA_RECURSION_DEPTH" in doc
+        # The live in-process implementations are named, so a reader of
+        # either file finds the other.
         assert "paa.agents.delegation" in doc
+        assert "in-process" in doc.lower()
+
+    def test_the_module_names_the_three_guards_reconciliation(self) -> None:
+        """The plan's reconciliation sentence (F-001): DelegationRegistry for
+        agent delegation, MAX_COMPOSITION_DEPTH for composition, this guard
+        for the cross-process seam. The docstring must carry all three so a
+        reader can see the boundary split at a glance."""
+        import paa.sandbox.recursion as recursion_module
+
+        doc = recursion_module.__doc__ or ""
+        assert "DelegationRegistry" in doc
+        assert "MAX_COMPOSITION_DEPTH" in doc
+        assert "cross-process" in doc.lower()
 
     def test_the_two_delegation_graphs_are_still_distinct_implementations(self) -> None:
         """The documented drift is real: the live registry does not use this
@@ -255,3 +269,138 @@ class TestWiringDisclosure:
         from paa.agents.delegation import DelegationGraph as LiveDelegationGraph
 
         assert LiveDelegationGraph is not DelegationGraph
+
+
+class TestTheCrossProcessWiring:
+    """P2-3: the guard wired at the cross-process spawn boundary.
+
+    The plan's acceptance: a child spawning past the limit is refused. The
+    depth rides ``PAA_RECURSION_DEPTH`` in every child env ``build_child_env``
+    writes — the one builder all four backends share — and a spawn whose
+    *child* depth would cross the ceiling raises before any process is
+    created.
+    """
+
+    def _spec(self, tmp_path, env=None):
+        from paa.sandbox.base import SandboxSpec
+
+        return SandboxSpec(
+            command=("true",),
+            workspace_path=tmp_path,
+            env=dict(env or {}),
+        )
+
+    def test_a_child_env_carries_depth_one_from_an_operator_process(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from paa.sandbox.base import RECURSION_DEPTH_ENV, build_child_env
+
+        monkeypatch.delenv(RECURSION_DEPTH_ENV, raising=False)
+        env = build_child_env(self._spec(tmp_path))
+        assert env[RECURSION_DEPTH_ENV] == "1"
+
+    def test_the_depth_accumulates_down_the_chain(self, tmp_path, monkeypatch) -> None:
+        """A PAA process spawned at depth 2 writes depth 3 for its child —
+        the count is read from the environment the process was handed."""
+        from paa.sandbox.base import RECURSION_DEPTH_ENV, build_child_env
+
+        monkeypatch.setenv(RECURSION_DEPTH_ENV, "2")
+        env = build_child_env(self._spec(tmp_path))
+        assert env[RECURSION_DEPTH_ENV] == "3"
+
+    def test_a_child_spawning_past_the_limit_is_refused(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The plan's acceptance sentence, driven: parent at the deepest
+        allowed depth (4, the default ceiling), the next hop is refused
+        before any process is created, with the depth and ceiling named."""
+        from paa.core.errors import SandboxError
+        from paa.sandbox.base import RECURSION_DEPTH_ENV, build_child_env
+
+        monkeypatch.setenv(RECURSION_DEPTH_ENV, "4")
+        with pytest.raises(SandboxError, match="recursion ceiling is exhausted"):
+            build_child_env(self._spec(tmp_path))
+
+    def test_a_lowered_operator_ceiling_refuses_earlier(self, tmp_path, monkeypatch) -> None:
+        """The ceiling is the operator's ``absolute_recursion_ceiling``: at
+        2, a parent at depth 2 cannot spawn — the same knob the settings
+        expose."""
+        from paa.core.errors import SandboxError
+        from paa.sandbox.base import RECURSION_DEPTH_ENV, build_child_env
+
+        monkeypatch.setenv(RECURSION_DEPTH_ENV, "2")
+        with pytest.raises(SandboxError, match="recursion ceiling is exhausted"):
+            build_child_env(self._spec(tmp_path), recursion_ceiling=2)
+
+    def test_the_reserved_depth_name_cannot_be_forged_through_the_spec_env(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The caller allowlist wins for credentials, but not for the depth:
+        a Python-API caller forging ``PAA_RECURSION_DEPTH`` through
+        ``spec.env`` hands the next PAA process a lie about the chain —
+        the sandbox re-asserts its own count after the update."""
+        from paa.sandbox.base import RECURSION_DEPTH_ENV, build_child_env
+
+        monkeypatch.setenv(RECURSION_DEPTH_ENV, "1")
+        env = build_child_env(
+            self._spec(tmp_path, env={RECURSION_DEPTH_ENV: "0"})
+        )
+        assert env[RECURSION_DEPTH_ENV] == "2"
+
+    def test_a_malformed_depth_in_the_parent_env_is_refused(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The name is reserved: only a forge or a bug puts a malformed
+        value there, and both get a named refusal, not a shrug."""
+        from paa.core.errors import SandboxError
+        from paa.sandbox.base import RECURSION_DEPTH_ENV, build_child_env
+
+        monkeypatch.setenv(RECURSION_DEPTH_ENV, "deep")
+        with pytest.raises(SandboxError, match="malformed"):
+            build_child_env(self._spec(tmp_path))
+
+    def test_a_negative_depth_in_the_parent_env_is_refused(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from paa.core.errors import SandboxError
+        from paa.sandbox.base import RECURSION_DEPTH_ENV, build_child_env
+
+        monkeypatch.setenv(RECURSION_DEPTH_ENV, "-1")
+        with pytest.raises(SandboxError, match="negative"):
+            build_child_env(self._spec(tmp_path))
+
+    def test_the_depth_name_is_reserved_at_every_env_door(self) -> None:
+        """One canonical set, one home: the new name joins RESERVED_CHILD_ENV
+        so the observe/record/eval doors refuse it by name — a harness
+        cannot forge the depth it runs at through any allowlist door."""
+        from paa.sandbox.base import RESERVED_CHILD_ENV
+
+        assert "PAA_RECURSION_DEPTH" in RESERVED_CHILD_ENV
+
+    async def test_the_subprocess_backend_refuses_the_spawn_before_exec(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """End to end through a real backend: the refusal raises as a
+        sandbox-establishment failure, not a workload failure."""
+        from paa.core.errors import SandboxError
+        from paa.sandbox.base import RECURSION_DEPTH_ENV
+        from paa.sandbox.subprocess_backend import SubprocessSandbox
+
+        monkeypatch.setenv(RECURSION_DEPTH_ENV, "4")
+        sandbox = SubprocessSandbox()
+        with pytest.raises(SandboxError, match="recursion ceiling is exhausted"):
+            await sandbox.run(self._spec(tmp_path))
+
+    def test_the_default_ceiling_matches_the_settings_knob(self) -> None:
+        """``build_child_env``'s default ceiling is the settings default:
+        the two must not drift apart silently (the backends pass their own
+        settings value; this pins the bare-API default to the same number)."""
+        from paa.config import SandboxSettings
+        from paa.sandbox.base import RECURSION_DEPTH_ENV, build_child_env
+        import inspect
+
+        signature = inspect.signature(build_child_env)
+        default = signature.parameters["recursion_ceiling"].default
+        assert default == SandboxSettings().absolute_recursion_ceiling
+        assert default == 4
+        del RECURSION_DEPTH_ENV  # the import above is also used by siblings
