@@ -342,7 +342,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   verifier-side `paa verify --expect-head` (A-009, designated additive follow-up), the
   trusted-checkout workflow_run/merge-queue pattern, P2 / multi-user G1 / H4 / H5 gates.
 
-### Active campaign: P1-MAKE-UNDO-REAL — the next-phases spec, Phase 1 (2026-12-15, closed locally 2026-12-16 — PR pending operator auth)
+### Closed campaign: P1-MAKE-UNDO-REAL — the next-phases spec, Phase 1 (2026-12-15, closed — merged as PR #24)
 
 - Run dir: `docs/agent-ops/20261215-p1-make-undo-real/`; adopted plan:
   `docs/plans/2026-12-15-paa-next-phases.md` §3 (this campaign executes Phase 1 only;
@@ -361,9 +361,14 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   mutants caught). Run interrupted twice by infra and recovered both times (insured
   backups + recovery agents; the lost untracked files recreated with fail-first
   evidence) — see SUMMARY.md.
-- Status: waves 0-2 CLOSED on the branch; PR body ready
-  (`PR_BODY.md`); merge blocked on operator auth (PAT rotation pending — the P0 audit
-  recommendation; the old chat-exposed token must NOT be reused).
+- Status: **CLOSED — merged as PR #24** (merge commit `10ae2aac`, 2026-12-16T10:08:45Z);
+  CI 16/16 green pre-merge on head `3e04e9f8` (required 8/8: gate minimal/dev/all,
+  status --check, coverage floor 84, pip-audit, packaging, embed separation);
+  post-merge verify on main: ruff clean / mypy clean 269 files / status --check green /
+  main CI run 49771581782 success 15m21s. Rider merges in the same close-out:
+  PR #19 conflict resolution (`f914acbd` zero-delta vs main) merged as `f7dd5e05`;
+  design-lab PR #23 merged as `f7aaacc4`. Phase 2 (Containment honesty, P2-1..P2-6)
+  is the next campaign — plan §4. The PAT-rotation operator item (P0-1/A-001) stays open.
 
 ### Active campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, closed — merged as PR #21)
 
