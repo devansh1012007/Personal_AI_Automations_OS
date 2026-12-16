@@ -351,7 +351,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-14-17 | Nit | correctness | skills/adapters/mcp (client) | src/paa/skills/adapters/mcp.py:479-491 (`_pending[message_id] = future` before ` | confirmed | not individually verified | OPEN |
 | F-15-15 | Nit | security / hygiene | pipelines.publish | src/paa/pipelines/publish.py:168-191 (`path.write_text(...)` then `os.chmod(path | confirmed | not individually verified | OPEN |
 | F-15-16 | Nit | maintainability | pipelines.rpc_host | src/paa/pipelines/rpc_host.py:121 (`from paa.pipelines.sandboxed import _bounded | confirmed | not individually verified | OPEN |
-| F-16-11 | Nit | dead code / docs | coder/fs_write_tools.py | src/paa/coder/fs_write_tools.py:108-147 (`FsWriteSession`, `record`, `rollback_a | confirmed | not individually verified | OPEN |
+| F-16-11 | Nit | dead code / docs | coder/fs_write_tools.py | src/paa/coder/fs_write_tools.py:121-160 (`FsWriteSession`, `record`, `rollback_a | confirmed | not individually verified | OPEN |
 | F-16-12 | Nit | correctness | coder/git_tools.py | src/paa/coder/git_tools.py:743-764 | confirmed | not individually verified | OPEN |
 | F-17-10 | Nit | docs | cli/pipeline.py | src/paa/cli/pipeline.py:48 (`help="List, inspect, run and trace pipelines."`) vs | confirmed | not individually verified | OPEN |
 | F-17-14 | Nit | consistency | api/app.py | src/paa/api/app.py:107-112 (`submit_task` passes `essential=False`), :354–372 (` | confirmed | not individually verified | OPEN |

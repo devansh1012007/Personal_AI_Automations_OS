@@ -164,6 +164,54 @@ def _seed_irreversible_scope() -> uuid.UUID:
     return asyncio.run(_seed())
 
 
+def _seed_big_file_scope(workspace: Path) -> uuid.UUID:
+    """Journal one modification whose CURRENT state exceeds the 1 MiB cap.
+
+    The scope's own prior was small (captured under the cap), but its
+    mutation leaves the file big — the state the rollback walk's OWN
+    compensation capture would have to read. The R-W2-001 fix: the walk
+    records its own effect irreversible instead of failing the
+    compensation, so the plan's ``would_compensate`` and the executed
+    walk's ``compensated`` finally agree on the same scope.
+    """
+
+    async def _seed() -> uuid.UUID:
+        from paa.config import get_settings
+        from paa.effects.files import capture_prior
+        from paa.effects.spec import EffectKind, EffectSpec
+        from paa.ledger.store import LedgerStore
+        from paa.pipelines.journal import CallJournal
+        from paa.storage.coldlake import get_blob_store
+        from paa.storage.relational import get_database
+
+        workspace.mkdir(parents=True, exist_ok=True)
+        settings = get_settings()
+        settings.ensure_directories()
+        db = get_database(settings)
+        await db.connect()
+        try:
+            ledger = LedgerStore(db)
+            blobs = get_blob_store(settings.storage)
+            run_id = uuid.uuid4()
+            journal = CallJournal(ledger, run_id, blob_store=blobs)
+            await journal.run_started("demo.bigwriter", "1.0.0")
+            (workspace / "big.txt").write_bytes(b"tiny prior")
+            restore = capture_prior(workspace, "big.txt", blobs)
+            await journal.call_proposed(1, "fs.write", {"path": "big.txt"})
+            (workspace / "big.txt").write_bytes(b"x" * (1_048_576 + 5))
+            await journal.call_completed(
+                1,
+                "fs.write",
+                {"written": "big.txt"},
+                effect=EffectSpec.for_call(run_id, 1, EffectKind.FILE_EDIT, restore),
+            )
+            return run_id
+        finally:
+            await db.close()
+
+    return asyncio.run(_seed())
+
+
 def _seed_drift_scope() -> uuid.UUID:
     """Journal one coarse ``workspace_drift`` effect (the D1-A kind).
 
@@ -403,6 +451,38 @@ class TestTheWalk:
         # to guess which journalled call an effect rode.
         for entry in report["entries"]:
             assert entry["owner_call"].endswith(("/call:1", "/call:2"))
+
+    def test_the_plan_and_the_walk_agree_on_an_over_cap_current_state(
+        self, tmp_path: Path
+    ) -> None:
+        """R-W2-001 at the door: a scope whose current state exceeds the
+        1 MiB capture cap — the plan and the executed walk must AGREE
+        (the review's CAP4 divergence: plan ``would_compensate``/exit 0
+        while the walk ``failed``/exit 1 overstated what --yes could do)."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        scope = _seed_big_file_scope(ws)
+
+        plan = _invoke(["rollback", str(scope), "--workspace", str(ws), "--json"])
+        assert plan.exit_code == 0
+        planned = json.loads(plan.stdout)
+        assert planned["summary"]["would_compensate"] == 1
+
+        executed = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--json", "--yes"]
+        )
+        assert executed.exit_code == 0
+        report = json.loads(executed.stdout)
+        assert report["summary"] == {
+            "effects": 1,
+            "compensated": 1,
+            "already_compensated": 0,
+            "irreversible": 0,
+            "failed": 0,
+        }
+        # The small prior is back — the walk did not fail the compensation
+        # of an effect that was honest when minted.
+        assert (ws / "big.txt").read_bytes() == b"tiny prior"
 
 
 class TestIrreversibleBoundary:

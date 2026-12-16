@@ -404,6 +404,107 @@ class TestProducerOrderingAndEffects:
             assert "effect" not in row.payload
 
 
+class TestCapWiring:
+    """The capture cap's two-branch decision, live at the producer seam
+    (R-W2-001 / T-106's standing NEED): under the default posture an
+    over-cap prior state no longer DENIES the mutation outright — the
+    write proceeds and its effect is recorded ``irreversible`` carrying
+    the decision's named reason (the mint log; the frozen v2 payload
+    has no reason slot), while the prior bytes are still never read."""
+
+    async def test_an_over_cap_prior_proceeds_recorded_irreversible(
+        self, ledger: LedgerStore, harness: ProducerHarness, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """R-W2-001's first half at the producer seam: the interim
+        deny-always is gone — over cap, under the default posture, the
+        write proceeds and its effect is the honest ``irreversible``
+        marker. The cap is configured low (1024 bytes, the same settings
+        field the seam reads live) so a 2 KiB prior is over-cap for the
+        decision while the write tool's own patch ceiling (256 KiB) —
+        which refuses a full overwrite of a >256 KiB prior for reasons
+        orthogonal to the capture cap — stays out of the pin's way."""
+        import structlog
+
+        from paa.config import reset_settings_cache
+
+        monkeypatch.setenv("PAA_EFFECTS__MAX_CAPTURE_BYTES", "1024")
+        reset_settings_cache()
+        try:
+            big = tmp_path / "big.bin"
+            big.write_bytes(b"x" * 2048)  # over the configured 1024-byte cap
+            harness.model.turns = [
+                ModelTurn(
+                    tool_calls=[
+                        ToolCall(
+                            "write_file",
+                            {"path": "big.bin", "content": "small\n"},
+                            "call-big",
+                        )
+                    ]
+                ),
+                ModelTurn(text="done"),
+            ]
+            with structlog.testing.capture_logs() as logs:
+                result = await harness.loop.run("replace the big file")
+            assert result.denied_calls == 0
+            assert result.failed_calls == 0
+            # The mutation happened: the small content is on disk.
+            assert big.read_bytes() == b"small\n"
+
+            rows = await ledger.read_correlation(harness.cid)
+            completed = next(r for r in rows if r.event_type is EventType.TOOL_CALL_COMPLETED)
+            effect = completed.payload["effect"]
+            assert effect["kind"] == "irreversible"
+            assert effect["compensation"] is None
+            proposed = next(r for r in rows if r.event_type is EventType.TOOL_CALL_PROPOSED)
+            assert proposed.payload["effect"] == effect  # the candidate, same shape
+
+            # The prior was never read: no blob put at all (the tool's own
+            # success path stores nothing — only the capture puts — and the
+            # capture refused before reading), and the mint log carries the
+            # decision's named reason verbatim.
+            assert [kind for kind, _ in harness.trace if kind == "put"] == []
+            irreversible = [e for e in logs if e["event"] == "coder.effect_irreversible"]
+            assert irreversible, "the irreversible mint must log its named reason"
+            assert "capture cap exceeded (2048 > 1024 bytes)" in irreversible[0]["reason"]
+
+            # The registry surfaces it as the honest marker, not as compensable.
+            scope_effects = await EffectRegistry(ledger).effects_for_scope(harness.cid)
+            assert [se.spec.kind for se in scope_effects] == [EffectKind.IRREVERSIBLE]
+        finally:
+            reset_settings_cache()
+
+    async def test_the_posture_parameter_refuses_a_required_rollback_run(
+        self, ledger: LedgerStore, tmp_path: Path
+    ) -> None:
+        """``plan_file_effect``'s posture seam is live: a rollback-required
+        posture over the cap REFUSES the mutation (the two-branch
+        decision's other half — the future ProfileSpec.require_rollback
+        field is the caller this parameter waits for)."""
+        from paa.coder.fs_write_tools import plan_file_effect
+        from paa.core.errors import SandboxError
+        from paa.effects.files import CaptureCapExceeded
+
+        big = tmp_path / "big.bin"
+        big.write_bytes(b"x" * (1_048_576 + 5))
+        with pytest.raises(CaptureCapExceeded, match="mutation refused"):
+            plan_file_effect(
+                Workspace(root=tmp_path),
+                "write_file",
+                {"path": "big.bin", "content": "small\n"},
+                FakeBlobStore(),
+                lineage=str(new_correlation_id()),
+                session_id="sess-1",
+                call_id="call-posture",
+                seq=1,
+                require_rollback=True,
+            )
+        # Sanity on the exception's own vocabulary: a SandboxError subclass
+        # the loop's capture-failure arm already refuses with.
+        assert issubclass(CaptureCapExceeded, SandboxError)
+
+
 class TestShellPreManifest:
     async def test_bash_proposed_carries_pre_manifest_fields(
         self, ledger: LedgerStore, paa_home: Path, tmp_path: Path

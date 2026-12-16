@@ -207,7 +207,7 @@ Partial reads (targeted sections, traced call paths):
 - Confidence: confirmed
 - Category: dead code / docs
 - Component: coder/fs_write_tools.py
-- Location: src/paa/coder/fs_write_tools.py:108-147 (`FsWriteSession`, `record`, `rollback_all`); the only `rollback` call in src is the applier's internal unwind (`validation/patch.py:747`); `rollback_all` callers are tests only (`tests/coder/test_fs_write_tools.py:175-182`)
+- Location: src/paa/coder/fs_write_tools.py:121-160 (`FsWriteSession`, `record`, `rollback_all`); the only `rollback` call in src is the applier's internal unwind (`validation/patch.py:747`); `rollback_all` callers are tests only (`tests/coder/test_fs_write_tools.py:175-182`)
 - Root cause: the module docstring says the session journal list is "the recoverable record" until "Ledger persistence of the `patch_sha256` is Wave 2" — but Wave 2 shipped (`LedgerToolJournal` persists intent, and `compute_persisted_intent` records `patch_sha256` for `apply_patch`), and nothing in production reads or unwinds the in-memory list. It is lost on every crash, so it cannot be the recovery record its docstring claims.
 - Trigger: reading the recovery story for file edits.
 - Expected: either a consumer (an operator command to unwind a session's patches) or a docstring that names the ledger as the record.

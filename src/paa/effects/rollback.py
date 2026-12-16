@@ -24,7 +24,12 @@ never history editing. What that means mechanically here:
   effect** (the restore is itself a file write, with its own captured
   prior state), so the ledger's account stays complete: rolling back a
   rollback lineage reverses the rollback, and no file mutation by this
-  machinery goes unrecorded;
+  machinery goes unrecorded — and when the walk's own prior state is
+  over the capture cap, the walk's own effect is the honest
+  ``irreversible`` marker with the cap reason instead of a failed
+  capture: the walk is *new authorized work*, not a posture-required
+  mutation, and the effect it settles was honest when minted (its own
+  small prior is what gets restored);
 * **irreversible effects are reported, not "fixed"** — the report names
   the effect, its owner call, and states plainly that no compensation
   exists. A report that overstates recovery is worse than none.
@@ -54,10 +59,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import structlog
+
 from paa.core.errors import PaaError
-from paa.effects.files import apply_compensation, capture_prior
+from paa.effects.files import CaptureCapExceeded, apply_compensation, capture_prior
 from paa.effects.registry import EffectRegistry
-from paa.effects.spec import CompensationAction, EffectKind, EffectSpec
+from paa.effects.spec import CompensationAction, CompensationSpec, EffectKind, EffectSpec
 from paa.ledger.events import BlobStoreLike
 from paa.ledger.store import LedgerStore
 from paa.pipelines.journal import CallJournal
@@ -68,6 +75,8 @@ __all__ = [
     "RollbackReport",
     "rollback_scope",
 ]
+
+log = structlog.get_logger(__name__)
 
 #: The rollback run's journal identity. A rollback *is* a pipeline-shaped
 #: run on the platform's own vocabulary — ``run_kind="rollback"`` is what
@@ -295,28 +304,70 @@ async def rollback_scope(
                 "compensable file effects need a workspace and a blob store",
                 scope=str(scope),
             )
+        own_comp: CompensationSpec | None = None
+        failure_reason: str | None = None
         try:
             # The compensation's own effect: capture the file's current
             # state *before* compensating, so the restore this run is
             # about to perform is itself reversible — the ledger keeps a
-            # complete account of every file this machinery touches.
+            # complete account of every file this machinery touches. The
+            # one exception with its own decision is the cap: over it, the
+            # walk records its own effect irreversible (below) rather than
+            # failing the compensation — every other capture failure
+            # (a non-file target, an unreadable prior) still fails the
+            # compensation, as it always has.
             own_comp = capture_prior(workspace_root, comp.path, blob_store)
-            outcome = apply_compensation(workspace_root, comp, blob_store)
+        except CaptureCapExceeded as exc:
+            # R-W2-001's walk half: the file's CURRENT state exceeds the
+            # capture cap, so the walk's own restore would not be
+            # reversible *by capture*. The walk is new authorized work, not
+            # a posture-required mutation — and the effect it settles was
+            # honest when minted: its own recorded prior (captured under
+            # the cap at mint time) is exactly what the compensation below
+            # restores. So the compensation proceeds and the walk's OWN
+            # effect is the irreversible marker carrying the cap reason —
+            # the plan's ``would_compensate`` and the executed walk's
+            # ``compensated`` finally agree on the same scope.
+            own_comp = None
+            own_cap_reason = (
+                f"capture cap exceeded ({exc.details.get('size')} > "
+                f"{exc.details.get('cap')} bytes); the walk's own prior "
+                "state was not captured — the walk's own effect is the "
+                "irreversible marker, the compensation it settles is not "
+                "failed"
+            )
+            log.info(
+                "effects.rollback_own_capture_irreversible",
+                path=comp.path,
+                reason=own_cap_reason,
+            )
         except (PaaError, OSError, ValueError) as exc:
-            reason = exc.message if isinstance(exc, PaaError) else type(exc).__name__
-            await journal.call_failed(seq, "effects.compensate", reason)
+            failure_reason = (
+                exc.message if isinstance(exc, PaaError) else type(exc).__name__
+            )
+        if failure_reason is None:
+            try:
+                outcome = apply_compensation(workspace_root, comp, blob_store)
+            except (PaaError, OSError, ValueError) as exc:
+                failure_reason = (
+                    exc.message if isinstance(exc, PaaError) else type(exc).__name__
+                )
+        if failure_reason is not None:
+            await journal.call_failed(seq, "effects.compensate", failure_reason)
             entries.append(
                 EffectOutcome(
                     effect_id=spec.effect_id,
                     kind=spec.kind.value,
                     status=STATUS_FAILED,
                     owner_call=owner,
-                    detail=f"compensation failed: {reason}",
+                    detail=f"compensation failed: {failure_reason}",
                 )
             )
             continue
-        own_effect = EffectSpec.for_call(
-            lineage, seq, EffectKind.FILE_WRITE, own_comp
+        own_effect = (
+            EffectSpec.for_call(lineage, seq, EffectKind.FILE_WRITE, own_comp)
+            if own_comp is not None
+            else EffectSpec.for_call(lineage, seq, EffectKind.IRREVERSIBLE)
         )
         await journal.call_completed(
             seq,
@@ -325,13 +376,19 @@ async def rollback_scope(
             effect=own_effect,
             compensates=spec.effect_id,
         )
+        detail = f"{outcome.outcome} ({comp.action.value} {comp.path})"
+        if own_comp is None:
+            detail += (
+                "; own prior over the capture cap — the walk's own effect "
+                "recorded irreversible"
+            )
         entries.append(
             EffectOutcome(
                 effect_id=spec.effect_id,
                 kind=spec.kind.value,
                 status=STATUS_COMPENSATED,
                 owner_call=owner,
-                detail=f"{outcome.outcome} ({comp.action.value} {comp.path})",
+                detail=detail,
             )
         )
 

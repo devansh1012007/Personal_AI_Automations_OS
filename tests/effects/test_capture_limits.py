@@ -93,6 +93,21 @@ class TestTheCaptureCap:
             capture_prior_for_delete(tmp_path, "big.txt", blob_store, max_bytes=8)
         assert blob_store.puts == []
 
+    def test_a_prior_exactly_at_the_cap_is_captured_for_delete(
+        self, tmp_path: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """The delete vocabulary's at-cap twin (TREV-01 T-R-W2-006): a
+        prior exactly AT the cap is captured — the boundary is ``>``,
+        never ``>=`` — and carries the recreate vocabulary (bytes AND
+        mode), not the write vocabulary."""
+        (tmp_path / "at.bin").write_bytes(b"12345678")
+        os.chmod(tmp_path / "at.bin", 0o640)
+        spec = capture_prior_for_delete(tmp_path, "at.bin", blob_store, max_bytes=8)
+        assert spec.action is CompensationAction.RECREATE
+        assert spec.prior_sha256 == _sha_bytes(b"12345678")
+        assert spec.prior_mode == 0o640
+        assert blob_store.puts == [spec.prior_sha256]
+
     def test_the_cap_resolves_from_settings_by_default(
         self, tmp_path: Path, blob_store: FakeBlobStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -156,6 +171,51 @@ class TestThePostureSeam:
         assert decision.irreversible_reason is not None
         assert "capture cap exceeded (9 > 8 bytes)" in decision.irreversible_reason
         assert blob_store.puts == []
+
+    def test_rollback_required_refuses_over_cap_for_the_delete_vocabulary(
+        self, tmp_path: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """The seam's ``for_delete`` twin: over the cap, the two branches
+        decide identically whichever capture vocabulary the mutation
+        names — a rollback-required posture refuses the DELETE too."""
+        (tmp_path / "big.txt").write_bytes(b"123456789")
+        with pytest.raises(CaptureCapExceeded, match="mutation refused") as exc:
+            capture_prior_for_mutation(
+                tmp_path, "big.txt", blob_store,
+                require_rollback=True, max_bytes=8, for_delete=True,
+            )
+        assert exc.value.details["size"] == 9
+        assert exc.value.details["cap"] == 8
+        assert blob_store.puts == []
+
+    def test_any_other_posture_proceeds_without_capture_for_the_delete_vocabulary(
+        self, tmp_path: Path, blob_store: FakeBlobStore
+    ) -> None:
+        (tmp_path / "big.txt").write_bytes(b"123456789")
+        decision = capture_prior_for_mutation(
+            tmp_path, "big.txt", blob_store,
+            require_rollback=False, max_bytes=8, for_delete=True,
+        )
+        assert isinstance(decision, CaptureDecision)
+        assert decision.compensation is None
+        assert decision.irreversible_reason is not None
+        assert "capture cap exceeded (9 > 8 bytes)" in decision.irreversible_reason
+        assert blob_store.puts == []
+
+    def test_under_the_cap_for_delete_captures_recreate_identically(
+        self, tmp_path: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """Under the cap the posture is not observable for the delete
+        vocabulary either — both branches capture the recreate spec."""
+        (tmp_path / "at.bin").write_bytes(b"12345678")
+        for require_rollback in (True, False):
+            decision = capture_prior_for_mutation(
+                tmp_path, "at.bin", blob_store,
+                require_rollback=require_rollback, max_bytes=8, for_delete=True,
+            )
+            assert decision.compensation is not None
+            assert decision.compensation.action is CompensationAction.RECREATE
+            assert decision.irreversible_reason is None
 
 
 class TestSymlinkSemantics:

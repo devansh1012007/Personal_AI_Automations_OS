@@ -345,6 +345,7 @@ def capture_prior_for_mutation(
     *,
     require_rollback: bool,
     max_bytes: int | None = None,
+    for_delete: bool = False,
 ) -> CaptureDecision:
     """The posture-aware capture decision for one mutation (P-106's two
     branches, as named data).
@@ -358,6 +359,16 @@ def capture_prior_for_mutation(
     :attr:`~paa.effects.spec.EffectKind.IRREVERSIBLE`. Under the cap the
     posture is not observable: both branches capture identically.
 
+    ``for_delete`` selects the capture *vocabulary* — ``False`` (the
+    default) captures the write vocabulary (``remove``/``restore`` via
+    :func:`capture_prior`), ``True`` the delete one (``recreate``, bytes
+    AND mode, via :func:`capture_prior_for_delete`). The two-branch
+    decision is identical either way: only the compensation the
+    successful branch returns differs. Every non-cap refusal the
+    underlying capture raises (a symlink at a delete target, a non-file
+    target) propagates unchanged — the posture decides the cap, never
+    the honesty refusals.
+
     The posture itself is the caller's data — the investigation's
     recommendation (a ``require_rollback`` field on ``ProfileSpec``)
     lands with the profiles module's one-commit digest ceremony; this
@@ -365,8 +376,12 @@ def capture_prior_for_mutation(
     once the field exists.
     """
     try:
-        compensation = capture_prior(
-            workspace_root, rel_path, blob_store, max_bytes=max_bytes
+        compensation = (
+            capture_prior_for_delete(
+                workspace_root, rel_path, blob_store, max_bytes=max_bytes
+            )
+            if for_delete
+            else capture_prior(workspace_root, rel_path, blob_store, max_bytes=max_bytes)
         )
     except CaptureCapExceeded as exc:
         size = int(exc.details.get("size", -1))

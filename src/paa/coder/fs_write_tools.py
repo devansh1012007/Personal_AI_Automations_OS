@@ -59,7 +59,11 @@ from paa.coder.workspace import (
     resolve_workspace,
 )
 from paa.core.errors import ValidationError
-from paa.effects.files import capture_prior, capture_prior_for_delete
+from paa.effects.files import (
+    CaptureDecision,
+    capture_prior_for_mutation,
+    per_path_lock,
+)
 from paa.effects.spec import (
     CompensationAction,
     CompensationSpec,
@@ -204,6 +208,7 @@ def plan_file_effect(
     session_id: str,
     call_id: str,
     seq: int,
+    require_rollback: bool = False,
 ) -> EffectSpec | None:
     """Capture the prior state one mutating call is about to overwrite.
 
@@ -225,10 +230,34 @@ def plan_file_effect(
 
     Raises :class:`~paa.core.errors.SandboxError` (and ``OSError``) when
     a state that MUST be captured cannot be: a target that exists but is
-    not a regular file, an unreadable prior. The caller (the loop)
-    treats a capture failure as a refusal — a mutation without a
-    captured prior is exactly the lost-undo bug class the producer
-    exists to kill — never as a silent proceed.
+    not a regular file, an unreadable prior — and, under a
+    rollback-required posture (:attr:`require_rollback`), a prior state
+    over the capture cap (:class:`~paa.effects.files.CaptureCapExceeded`,
+    the two-branch decision's refusal half). The caller (the loop) treats
+    a capture failure as a refusal — a mutation without a captured
+    prior is exactly the lost-undo bug class the producer exists to kill
+    — never as a silent proceed. Under any other posture an over-cap
+    prior *proceeds*: the mutation happens and its effect is recorded
+    :attr:`~paa.effects.spec.EffectKind.IRREVERSIBLE` (the decision's
+    named ``irreversible_reason`` rides the mint log
+    ``coder.effect_irreversible`` — the frozen v2 payload has no reason
+    slot). No posture is representable in production yet (the
+    ``require_rollback`` field is the profiles module's deferred campaign
+    item), so the parameter defaults to the
+    non-rollback-required branch: today every call site records the
+    honest irreversible marker instead of denying the write — the
+    interim deny-always R-W2-001 removed.
+
+    The capture-to-mutate window the producer owns — the dry-run's
+    prior read and the capture's read, through the spec's mint — runs
+    under the target's :func:`~paa.effects.files.per_path_lock`, so a
+    concurrent paa capture or compensation on the same path cannot
+    interleave its half-state with this plan's reads. The window from
+    this plan to the tool's own apply (an await the loop owns) is closed
+    by the applier's prior-hash re-verification instead of a held lock:
+    holding a threading lock across the loop's awaits would deadlock
+    same-path async tasks, so the lock composes the window this function
+    spans and the applier refuses any file that moved since the plan.
     """
     if blob_store is None or tool not in _FILE_EFFECT_TOOLS:
         return None
@@ -250,10 +279,17 @@ def plan_file_effect(
             # can capture honestly — the SandboxError below refuses the
             # call instead of letting it near the planner.)
             return None
-        compensation = capture_prior(workspace.root, relative, blob_store)
+        with per_path_lock(workspace.root, relative):
+            decision = capture_prior_for_mutation(
+                workspace.root,
+                relative,
+                blob_store,
+                require_rollback=require_rollback,
+            )
         kind = EffectKind.FILE_WRITE if tool == "write_file" else EffectKind.FILE_EDIT
-        return EffectSpec.for_tool_call(
-            lineage, seq, kind, compensation, session_id=session_id, call_id=call_id
+        return _effect_for_decision(
+            lineage, seq, kind, decision,
+            session_id=session_id, call_id=call_id, path=relative,
         )
 
     # apply_patch: plan the patch to learn what it touches. The dry run
@@ -279,20 +315,68 @@ def plan_file_effect(
     except _ToolError:
         return None
     if entry.action is PatchAction.DELETE:
-        compensation = capture_prior_for_delete(
-            workspace.root, entry.relative_path, blob_store
-        )
+        with per_path_lock(workspace.root, entry.relative_path):
+            decision = capture_prior_for_mutation(
+                workspace.root,
+                entry.relative_path,
+                blob_store,
+                require_rollback=require_rollback,
+                for_delete=True,
+            )
         kind = EffectKind.FILE_DELETE
     elif entry.action is PatchAction.MODIFY:
-        compensation = capture_prior(workspace.root, entry.relative_path, blob_store)
+        with per_path_lock(workspace.root, entry.relative_path):
+            decision = capture_prior_for_mutation(
+                workspace.root,
+                entry.relative_path,
+                blob_store,
+                require_rollback=require_rollback,
+            )
         kind = EffectKind.FILE_EDIT
     else:  # CREATE — a creation compensates by removal; no bytes to store
         compensation = CompensationSpec(
             action=CompensationAction.REMOVE, path=entry.relative_path
         )
         kind = EffectKind.FILE_WRITE
+        return EffectSpec.for_tool_call(
+            lineage, seq, kind, compensation, session_id=session_id, call_id=call_id
+        )
+    return _effect_for_decision(
+        lineage, seq, kind, decision,
+        session_id=session_id, call_id=call_id, path=entry.relative_path,
+    )
+
+
+def _effect_for_decision(
+    lineage: str,
+    seq: int,
+    kind: EffectKind,
+    decision: CaptureDecision,
+    *,
+    session_id: str,
+    call_id: str,
+    path: str,
+) -> EffectSpec:
+    """Mint the effect the two-branch decision names (the seam's caller).
+
+    The compensable branch returns the spec carrying the captured prior;
+    the irreversible branch (an over-cap prior under a
+    non-rollback-required posture) records the honest marker with the
+    decision's reason in the mint log — the frozen v2 payload has no
+    reason slot, so the log is where the operator reads why.
+    """
+    if decision.compensation is not None:
+        return EffectSpec.for_tool_call(
+            lineage, seq, kind, decision.compensation, session_id=session_id, call_id=call_id
+        )
+    log.info(
+        "coder.effect_irreversible",
+        path=path,
+        kind=kind.value,
+        reason=decision.irreversible_reason,
+    )
     return EffectSpec.for_tool_call(
-        lineage, seq, kind, compensation, session_id=session_id, call_id=call_id
+        lineage, seq, EffectKind.IRREVERSIBLE, None, session_id=session_id, call_id=call_id
     )
 
 
