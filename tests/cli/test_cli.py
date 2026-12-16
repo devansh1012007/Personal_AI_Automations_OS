@@ -1150,6 +1150,11 @@ class TestThreadSurfaceHardening:
         assert "thread refused" in result.stdout
 
 
+@pytest.mark.requires_api
+@pytest.mark.skipif(
+    not HAS_API_EXTRA,
+    reason="fastapi/uvicorn is not installed (needs the api extra)",
+)
 class TestServeUnattendedSandbox:
     """P2-1 through the serve door: the daemon boot refuses the degrade.
 
