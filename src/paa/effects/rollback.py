@@ -34,10 +34,15 @@ never history editing. What that means mechanically here:
   the effect, its owner call, and states plainly that no compensation
   exists. A report that overstates recovery is worse than none.
 * a ``restore_snapshot`` compensation (the whole-tree ``workspace_drift``
-  undo) is **reported as ``unreversed``, not executed** — the invariant
-  table gives it no per-file path to capture or apply, and the whole-tree
-  restore is separately authorized (the coarse walk, Wave 2's
-  ``--coarse``), not part of this one.
+  undo) is executed **only under a coarse authorization**
+  (``coarse=True``, the CLI's ``--coarse`` with ``--yes``): inside this
+  same one walk, at its newest-first position among the per-file
+  compensations, sharing the exactly-once ``compensates`` oracle — never
+  a second walk. A plain walk still reports it ``unreversed``, not
+  executed: the whole-tree restore is separately authorized, and a
+  coarse restore's *own* effect is the honest ``irreversible`` marker —
+  reversing a whole-tree restore is a new coarse action, not a per-file
+  compensation this walk could honestly carry.
 
 Determinism is total: no model, no heuristic, no ordering beyond the
 seq-descending walk. Failures are per-effect — one compensation failing
@@ -47,9 +52,10 @@ not recorded as completed.
 
 Exit contract (the CLI maps it): ``0`` at least one compensation executed
 this run; ``1`` nothing to roll back (scope absent, no effects, all
-already compensated, every attempt failed, or only ``unreversed`` drift
-remains — its restore is separately authorized, not this walk's); ``2``
-usage (the refusal this module raises as :class:`RollbackRefused`).
+already compensated, every attempt failed, or — on a plain walk — only
+``unreversed`` drift remains, its restore needing the coarse
+authorization); ``2`` usage (the refusal this module raises as
+:class:`RollbackRefused`).
 """
 
 from __future__ import annotations
@@ -62,7 +68,13 @@ from typing import Any
 import structlog
 
 from paa.core.errors import PaaError
-from paa.effects.files import CaptureCapExceeded, apply_compensation, capture_prior
+from paa.effects.files import (
+    CaptureCapExceeded,
+    apply_compensation,
+    apply_snapshot_compensation,
+    capture_prior,
+    workspace_backup_dir,
+)
 from paa.effects.registry import EffectRegistry
 from paa.effects.spec import CompensationAction, CompensationSpec, EffectKind, EffectSpec
 from paa.ledger.events import BlobStoreLike
@@ -91,10 +103,10 @@ STATUS_COMPENSATED = "compensated"
 STATUS_ALREADY = "already_compensated"
 STATUS_IRREVERSIBLE = "irreversible"
 STATUS_FAILED = "failed"
-#: Recorded-but-not-executed here: a ``restore_snapshot`` compensation
-#: names no file to capture or apply (the invariant table — path is None
-#: only there), and the whole-tree restore is the separately authorized
-#: coarse walk, so this walk reports it and moves on.
+#: Recorded-but-not-executed on a plain walk: a ``restore_snapshot``
+#: compensation names no file to capture or apply (the invariant table —
+#: path is None only there), and the whole-tree restore needs the coarse
+#: authorization, so the plain walk reports it and moves on.
 STATUS_UNREVERSED = "unreversed"
 
 
@@ -171,6 +183,10 @@ class RollbackReport:
                 "already_compensated": self.already_compensated,
                 "irreversible": self.irreversible,
                 "failed": self.failed,
+                # Additive (the plan's summary has always counted it): an
+                # executed plain walk can leave drift effects ``unreversed``
+                # — the summary must not hide what the entries say.
+                "unreversed": self.unreversed,
             },
             "entries": [e.to_json() for e in self.entries],
         }
@@ -182,6 +198,8 @@ async def rollback_scope(
     *,
     workspace_root: Path | None = None,
     blob_store: BlobStoreLike | None = None,
+    coarse: bool = False,
+    paa_home: Path | str | None = None,
 ) -> RollbackReport:
     """Compensate one scope's uncompensated effects, newest-first.
 
@@ -193,6 +211,20 @@ async def rollback_scope(
     compensable effect with no workspace root or no blob store refuses
     up front — a rollback that silently skipped file compensations would
     be the exact overstatement this module refuses to make.
+
+    ``coarse`` authorizes the ``restore_snapshot`` compensations to
+    execute **inside this one walk** — at their newest-first position,
+    interleaved LIFO with the per-file compensations, sharing the same
+    exactly-once ``compensates`` oracle (never a second walk: a coarse
+    pass that re-walked the tree would break the LIFO subsumption the
+    one-walk order exists to give). A coarse restoration needs the paa
+    home (``paa_home`` — where the drift effect's pre-call mirror tree
+    lives, :func:`paa.effects.files.workspace_backup_dir`); its own
+    effect is the honest ``irreversible`` marker (the whole-tree restore
+    carries no per-file compensation — reversing it is a new coarse
+    action). Without ``coarse``, a ``restore_snapshot`` effect is
+    reported ``unreversed`` exactly as before: the authorization is the
+    operator's, never assumed.
     """
     registry = EffectRegistry(store, blob_store=blob_store)
     effects = await registry.effects_for_scope(scope)
@@ -204,10 +236,15 @@ async def rollback_scope(
         if e.spec.effect_id not in compensated
         and e.spec.kind is not EffectKind.IRREVERSIBLE
         and e.spec.compensation is not None
-        # A restore_snapshot compensation is not a per-file one — the walk
-        # reports it unreversed (no capture, no apply), so it never needs
-        # the workspace/blob pair this refusal demands.
-        and e.spec.compensation.action is not CompensationAction.RESTORE_SNAPSHOT
+        # A restore_snapshot compensation is not a per-file one — the
+        # plain walk reports it unreversed (no capture, no apply), so it
+        # never needs the workspace/blob pair this refusal demands. Under
+        # a coarse authorization it joins the pending set: the whole-tree
+        # restore executes, jailed to the same root.
+        and (
+            coarse
+            or e.spec.compensation.action is not CompensationAction.RESTORE_SNAPSHOT
+        )
     ]
     if pending and (workspace_root is None or blob_store is None):
         raise RollbackRefused(
@@ -215,6 +252,16 @@ async def rollback_scope(
             "root) and a blob store (where a restore's prior bytes live)",
             scope=str(scope),
             pending=len(pending),
+        )
+    if any(
+        e.spec.compensation is not None
+        and e.spec.compensation.action is CompensationAction.RESTORE_SNAPSHOT
+        for e in pending
+    ) and paa_home is None:
+        raise RollbackRefused(
+            "coarse restorations need the paa home (where the pre-call mirror "
+            "trees live) — the runtime's settings home, by default",
+            scope=str(scope),
         )
 
     lineage = uuid.uuid4()
@@ -257,19 +304,92 @@ async def rollback_scope(
         if comp.action is CompensationAction.RESTORE_SNAPSHOT:
             # The invariant table (spec.py): path is None only for a
             # restore_snapshot — a whole-tree reset makes no per-file
-            # claim, so there is nothing for this walk to capture or
-            # apply, and executing the restore would be the separately
-            # authorized coarse action, not this walk's. Reported, like
-            # every other effect this walk cannot honestly undo.
+            # claim, so a plain walk has nothing to capture or apply,
+            # and executing the restore without the coarse authorization
+            # would assume the operator's decision. Reported, like every
+            # other effect this walk cannot honestly undo.
+            if not coarse:
+                entries.append(
+                    EffectOutcome(
+                        effect_id=spec.effect_id,
+                        kind=spec.kind.value,
+                        status=STATUS_UNREVERSED,
+                        owner_call=owner,
+                        detail=(
+                            "workspace drift recorded; rerun with --coarse to "
+                            "restore the pre-call snapshot"
+                        ),
+                    )
+                )
+                continue
+            # Coarse-authorized: the snapshot restore joins THIS walk at
+            # its newest-first position (interleaved LIFO with the per-file
+            # compensations, one exactly-once oracle — never a second
+            # walk). Its own effect is the irreversible marker: the
+            # whole-tree restore carries no per-file compensation, and
+            # reversing it is a new coarse action, not this walk's to
+            # promise.
+            seq += 1
+            await journal.call_proposed(
+                seq,
+                "effects.compensate",
+                {
+                    "effect_id": spec.effect_id,
+                    "action": comp.action.value,
+                    "manifest_hash": comp.manifest_hash,
+                },
+            )
+            if workspace_root is None or blob_store is None or paa_home is None:
+                # Unreachable — the pre-walk refusals name this case — but
+                # restated so the branch's precondition is local. A dangling
+                # PROPOSED row is closed by the boot sweep, like any
+                # interrupted call.
+                raise RollbackRefused(
+                    "a coarse restoration needs a workspace, a blob store and "
+                    "the paa home",
+                    scope=str(scope),
+                )
+            try:
+                outcome = apply_snapshot_compensation(
+                    workspace_root,
+                    comp,
+                    blob_store,
+                    backup_dir=workspace_backup_dir(paa_home, spec.effect_id),
+                )
+            except (PaaError, OSError, ValueError) as exc:
+                coarse_reason = (
+                    exc.message if isinstance(exc, PaaError) else type(exc).__name__
+                )
+                await journal.call_failed(seq, "effects.compensate", coarse_reason)
+                entries.append(
+                    EffectOutcome(
+                        effect_id=spec.effect_id,
+                        kind=spec.kind.value,
+                        status=STATUS_FAILED,
+                        owner_call=owner,
+                        detail=f"compensation failed: {coarse_reason}",
+                    )
+                )
+                continue
+            own_effect = EffectSpec.for_call(
+                lineage, seq, EffectKind.IRREVERSIBLE
+            )
+            await journal.call_completed(
+                seq,
+                "effects.compensate",
+                outcome.to_result(),
+                effect=own_effect,
+                compensates=spec.effect_id,
+            )
             entries.append(
                 EffectOutcome(
                     effect_id=spec.effect_id,
                     kind=spec.kind.value,
-                    status=STATUS_UNREVERSED,
+                    status=STATUS_COMPENSATED,
                     owner_call=owner,
                     detail=(
-                        "workspace drift recorded; rerun with --coarse to "
-                        "restore the pre-call snapshot"
+                        f"{outcome.outcome} (restore_snapshot — the whole tree; "
+                        "the walk's own effect is irreversible)"
                     ),
                 )
             )

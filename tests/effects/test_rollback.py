@@ -194,6 +194,7 @@ class TestTheDoubleRollback:
             "already_compensated": 2,
             "irreversible": 0,
             "failed": 0,
+            "unreversed": 0,
         }
         # No new references: exactly one settled row per effect, ever.
         assert sorted(await all_compensates_refs(ledger)) == sorted(

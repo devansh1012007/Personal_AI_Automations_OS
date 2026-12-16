@@ -329,9 +329,9 @@ def rollback(
         False,
         "--coarse",
         help="Include the coarse whole-tree workspace-drift restore in the "
-        "plan. Executing it (--coarse with --yes) is refused by name while "
-        "the walk's coarse leg is unlanded; per-file compensations execute "
-        "under plain --yes.",
+        "plan; with --yes it executes inside the one rollback walk "
+        "(newest-first, interleaved with the per-file compensations). "
+        "Without --coarse, drift effects are reported unreversed.",
     ),
 ) -> None:
     """Show what a rollback would do; do it only when told (--yes).
@@ -357,10 +357,13 @@ def rollback(
     without --workspace, or an unresolvable blob).
 
     --coarse adds the coarse whole-tree restore (the workspace_drift
-    kind's restore_snapshot compensation) to the PLAN. Executing it —
-    --coarse with --yes — is refused by name while the rollback walk's
-    coarse leg is unlanded; per-file compensations execute under plain
-    --yes (the two-layer truth).
+    kind's restore_snapshot compensation) to the plan, and with --yes
+    executes it INSIDE the one rollback walk — newest-first, interleaved
+    LIFO with the per-file compensations, sharing the walk's
+    exactly-once oracle (never a second walk). Per-file compensations
+    execute under plain --yes exactly as before; plain --yes reports a
+    drift effect unreversed, its restore waiting for the coarse
+    authorization (the two-layer truth).
     """
 
     async def _do() -> None:
@@ -375,25 +378,6 @@ def rollback(
                 f"[red]usage: {scope!r} is not a task or lineage id (a uuid)[/red]"
             )
             raise typer.Exit(2) from None
-
-        if execute and coarse:
-            # The named refusal (a usage error — the operator can act on
-            # it): the coarse restore must run INSIDE the rollback walk —
-            # newest-first among the per-file compensations, sharing the
-            # walk's exactly-once compensates oracle — and that leg is
-            # this run's deferred dependency, not something the door can
-            # bolt on as a second walk without breaking the LIFO honesty
-            # the subsumption ordering requires. Refusing by name beats a
-            # flag that silently behaved like plain --yes.
-            console.print(
-                "[red]rollback refused:[/red] --coarse with --yes is not "
-                "executable yet — the coarse restore must run inside the "
-                "rollback walk (newest-first with the per-file compensations, "
-                "one exactly-once oracle), and that walk leg is not landed. "
-                "--coarse alone shows the plan including the drift restore; "
-                "plain --yes settles the per-file effects."
-            )
-            raise typer.Exit(2)
 
         rt = await _build_runtime()
         try:
@@ -488,6 +472,8 @@ def rollback(
                     resolved,
                     workspace_root=workspace,
                     blob_store=get_blob_store(rt.settings.storage),
+                    coarse=coarse,
+                    paa_home=rt.settings.home,
                 )
             except RollbackRefused as exc:
                 # The named refusal (missing --workspace, an unresolvable
@@ -516,6 +502,11 @@ def rollback(
                         "already_compensated": "dim",
                         "irreversible": "yellow",
                         "failed": "red",
+                        # The plan's palette for the same word — an
+                        # unreversed drift effect is reported, not
+                        # executed, and the executed table must not
+                        # render it like a success.
+                        "unreversed": "magenta",
                     }.get(entry.status)
                     status = (
                         f"[{colour}]{entry.status}[/{colour}]" if colour else entry.status
@@ -529,11 +520,16 @@ def rollback(
                     )
                 if report.entries:
                     console.print(table)
+                # The unreversed count rides the same additive key the
+                # JSON summary gained: a plain --yes walk that leaves
+                # drift unreversed must not hide it in the count line —
+                # the two-layer truth is the operator's to see.
                 console.print(
                     f"{report.newly_compensated} compensated, "
                     f"{report.already_compensated} already, "
                     f"{report.irreversible} irreversible, "
-                    f"{report.failed} failed — rollback lineage "
+                    f"{report.failed} failed, "
+                    f"{report.unreversed} unreversed — rollback lineage "
                     f"{report.rollback_lineage}"
                 )
             raise typer.Exit(report.exit_code)

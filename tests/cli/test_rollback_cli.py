@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import uuid
 from datetime import UTC, datetime
@@ -290,6 +291,157 @@ def _seed_effect_free_scope() -> uuid.UUID:
     return asyncio.run(_seed())
 
 
+def _seed_real_drift_scope(workspace: Path, home: Path) -> uuid.UUID:
+    """Journal one coarse ``workspace_drift`` effect with REAL restore material.
+
+    Unlike ``_seed_drift_scope``'s well-formed placeholder digests (enough
+    for the *plan*), the manifest blob and the pre-call mirror tree exist
+    exactly as the shell capture would have left them — the two halves
+    ``apply_snapshot_compensation`` needs to actually restore a tree: the
+    home's cold-lake store holds the pre-call manifest document, and the
+    pre-call tree is mirrored at ``workspace_backup_dir(home, effect_id)``.
+    Returns the scope lineage's id.
+    """
+
+    async def _seed() -> uuid.UUID:
+        from paa.config import get_settings
+        from paa.effects.files import workspace_backup_dir
+        from paa.effects.spec import (
+            CompensationAction,
+            CompensationSpec,
+            EffectKind,
+            EffectSpec,
+            effect_id_for,
+        )
+        from paa.ledger.events import canonical_json
+        from paa.ledger.store import LedgerStore
+        from paa.pipelines.journal import CallJournal
+        from paa.storage.coldlake import get_blob_store
+        from paa.storage.relational import get_database
+        from paa.validation.workspace import WorkspaceSnapshot
+
+        workspace.mkdir(parents=True, exist_ok=True)
+        (workspace / "kept.txt").write_bytes(b"pre-call\n")
+        (workspace / "src").mkdir()
+        (workspace / "src" / "mod.py").write_bytes(b"print('pre')\n")
+
+        settings = get_settings()
+        settings.ensure_directories()
+        db = get_database(settings)
+        await db.connect()
+        try:
+            ledger = LedgerStore(db)
+            blobs = get_blob_store(settings.storage)
+            run_id = uuid.uuid4()
+            snapshot = WorkspaceSnapshot.capture(workspace)
+            document = canonical_json(
+                {"entries": dict(snapshot.entries), "manifest_hash": snapshot.manifest_hash}
+            ).encode("utf-8")
+            descriptor = blobs.put(document)
+            effect_id = effect_id_for(run_id, 1)
+            snapshot.backup(workspace_backup_dir(home, effect_id))
+
+            journal = CallJournal(ledger, run_id, blob_store=blobs)
+            await journal.run_started("demo.shell", "1.0.0")
+            await journal.call_proposed(1, "bash.run", {"cmd": "make a mess"})
+            effect = EffectSpec.for_call(
+                run_id,
+                1,
+                EffectKind.WORKSPACE_DRIFT,
+                CompensationSpec(
+                    action=CompensationAction.RESTORE_SNAPSHOT,
+                    path=None,
+                    manifest_ref=str(descriptor.sha256),
+                    manifest_hash=snapshot.manifest_hash,
+                ),
+            )
+            await journal.call_completed(1, "bash.run", {"drift": 2}, effect=effect)
+            return run_id
+        finally:
+            await db.close()
+
+    return asyncio.run(_seed())
+
+
+def _seed_mixed_scope(workspace: Path, home: Path) -> uuid.UUID:
+    """Journal one file effect AND one drift effect on one scope.
+
+    Call 1 is a file modification (its small prior is restorable per-file);
+    call 2 is the shell drift whose pre-call manifest sees the *modified*
+    tree. Under ``--coarse --yes`` the walk restores newest-first: the
+    drift first (the whole tree to its pre-drift state, file included),
+    then the file effect (to its own prior) — both classes, one walk.
+    """
+
+    async def _seed() -> uuid.UUID:
+        from paa.config import get_settings
+        from paa.effects.files import capture_prior, workspace_backup_dir
+        from paa.effects.spec import (
+            CompensationAction,
+            CompensationSpec,
+            EffectKind,
+            EffectSpec,
+            effect_id_for,
+        )
+        from paa.ledger.events import canonical_json
+        from paa.ledger.store import LedgerStore
+        from paa.pipelines.journal import CallJournal
+        from paa.storage.coldlake import get_blob_store
+        from paa.storage.relational import get_database
+        from paa.validation.workspace import WorkspaceSnapshot
+
+        workspace.mkdir(parents=True, exist_ok=True)
+        settings = get_settings()
+        settings.ensure_directories()
+        db = get_database(settings)
+        await db.connect()
+        try:
+            ledger = LedgerStore(db)
+            blobs = get_blob_store(settings.storage)
+            run_id = uuid.uuid4()
+            journal = CallJournal(ledger, run_id, blob_store=blobs)
+            await journal.run_started("demo.mixed", "1.0.0")
+
+            # Call 1: a file modification with a small restorable prior.
+            (workspace / "notes.txt").write_bytes(b"prior notes")
+            restore = capture_prior(workspace, "notes.txt", blobs)
+            await journal.call_proposed(1, "fs.write", {"path": "notes.txt"})
+            (workspace / "notes.txt").write_bytes(b"scope's notes")
+            await journal.call_completed(
+                1,
+                "fs.write",
+                {"written": "notes.txt"},
+                effect=EffectSpec.for_call(run_id, 1, EffectKind.FILE_EDIT, restore),
+            )
+
+            # Call 2: the shell drift, newest — its pre-call manifest sees
+            # the modified tree, and its mirror is real restore material.
+            snapshot = WorkspaceSnapshot.capture(workspace)
+            document = canonical_json(
+                {"entries": dict(snapshot.entries), "manifest_hash": snapshot.manifest_hash}
+            ).encode("utf-8")
+            descriptor = blobs.put(document)
+            snapshot.backup(workspace_backup_dir(home, effect_id_for(run_id, 2)))
+            await journal.call_proposed(2, "bash.run", {"cmd": "make a mess"})
+            effect = EffectSpec.for_call(
+                run_id,
+                2,
+                EffectKind.WORKSPACE_DRIFT,
+                CompensationSpec(
+                    action=CompensationAction.RESTORE_SNAPSHOT,
+                    path=None,
+                    manifest_ref=str(descriptor.sha256),
+                    manifest_hash=snapshot.manifest_hash,
+                ),
+            )
+            await journal.call_completed(2, "bash.run", {"drift": 2}, effect=effect)
+            return run_id
+        finally:
+            await db.close()
+
+    return asyncio.run(_seed())
+
+
 def _total_ledger_rows() -> int:
     """Every row in the isolated home's ledger, across all lineages.
 
@@ -415,6 +567,7 @@ class TestTheWalk:
             "already_compensated": 2,
             "irreversible": 0,
             "failed": 0,
+            "unreversed": 0,
         }
         assert {entry["status"] for entry in report["entries"]} == {
             "already_compensated"
@@ -444,6 +597,7 @@ class TestTheWalk:
             "already_compensated": 0,
             "irreversible": 0,
             "failed": 0,
+            "unreversed": 0,
         }
         assert {entry["status"] for entry in report["entries"]} == {"compensated"}
         # The irreversible contract travels in the JSON too: an owner
@@ -479,6 +633,7 @@ class TestTheWalk:
             "already_compensated": 0,
             "irreversible": 0,
             "failed": 0,
+            "unreversed": 0,
         }
         # The small prior is back — the walk did not fail the compensation
         # of an effect that was honest when minted.
@@ -727,38 +882,165 @@ class TestTheCoarseFlag:
         assert "rollback refused" in result.stdout
         assert "--workspace" in result.stdout
 
-    def test_coarse_with_yes_refuses_with_a_named_reason(self) -> None:
-        """The coarse EXECUTION leg belongs inside the rollback walk (so
-        the restore interleaves newest-first with the per-file
-        compensations and shares the exactly-once oracle). That leg is
-        this task's deferred dependency (rollback.py is outside the
-        write-set); until it lands, ``--coarse --yes`` refuses by name
-        and executes nothing — a flag that silently behaved like plain
-        ``--yes`` would be the overstatement this door refuses."""
-        scope = _seed_drift_scope()
-        rows_before = _total_ledger_rows()
+    def test_coarse_with_yes_executes_the_drift_restore(self, tmp_path: Path) -> None:
+        """The coarse EXECUTION leg, landed (T-IMPR-2 / R-W2-007 moot): the
+        restore runs INSIDE the one rollback walk — newest-first, sharing
+        the exactly-once oracle — instead of the named refusal this test
+        used to pin. The tree is actually restored (a true restore, not
+        an overlay: the extraneous file the shell added is gone), the
+        walk's own effect on the rollback lineage is the honest
+        ``irreversible`` marker (a whole-tree restore carries no per-file
+        compensation), and the exit is 0 — one compensation executed."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        home = Path(os.environ["PAA_HOME"])
+        scope = _seed_real_drift_scope(ws, home)
+        # The post-drift world the shell left behind.
+        (ws / "extraneous.txt").write_bytes(b"added by the shell\n")
+        (ws / "src" / "mod.py").write_bytes(b"print('mutated')\n")
 
-        result = _invoke(["rollback", str(scope), "--coarse", "--yes"])
+        result = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--json", "--coarse", "--yes"]
+        )
 
-        assert result.exit_code == 2
-        assert "rollback refused" in result.stdout
-        assert "--coarse" in result.stdout
-        assert _total_ledger_rows() == rows_before
+        assert result.exit_code == 0
+        report: dict[str, Any] = json.loads(result.stdout)
+        assert report["summary"] == {
+            "effects": 1,
+            "compensated": 1,
+            "already_compensated": 0,
+            "irreversible": 0,
+            "failed": 0,
+            "unreversed": 0,
+        }
+        (entry,) = report["entries"]
+        assert entry["status"] == "compensated"
+        assert "restored_snapshot" in entry["detail"]
+        assert "irreversible" in entry["detail"]
+        # The tree is the pre-call snapshot: the mutation undone, the
+        # extraneous file removed (remove_extraneous).
+        assert (ws / "kept.txt").read_bytes() == b"pre-call\n"
+        assert (ws / "src" / "mod.py").read_bytes() == b"print('pre')\n"
+        assert not (ws / "extraneous.txt").exists()
 
-    def test_coarse_with_yes_on_a_per_file_scope_executes_nothing(self, tmp_path: Path) -> None:
-        """The two-layer truth, pinned from the refusal side: ``--coarse``
-        executes ONLY snapshot compensations — per-file compensations
-        belong to plain ``--yes`` — so the coarse execution refusal must
-        not fall through into the per-file walk either."""
+        # A second run is the honest no-op: the drift is settled now.
+        second = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--json", "--coarse", "--yes"]
+        )
+        assert second.exit_code == 1
+        second_report: dict[str, Any] = json.loads(second.stdout)
+        assert second_report["summary"]["already_compensated"] == 1
+
+    def test_a_mixed_scope_restores_both_newest_first_under_coarse_yes(
+        self, tmp_path: Path
+    ) -> None:
+        """TREV-01's P2 mixed-scope pin, riding the landed coarse leg: a
+        scope holding BOTH a file effect and a drift effect restores BOTH
+        under ``--coarse --yes`` — in the ONE walk, newest-first: the
+        drift (call 2) restores the whole tree to its pre-drift state
+        first, then the file effect (call 1) restores its own prior. The
+        walk's own effects prove the interleaving actually happened in
+        one lineage: two compensates rows, the drift first."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        home = Path(os.environ["PAA_HOME"])
+        scope = _seed_mixed_scope(ws, home)
+        # The post-drift world: the shell grew a file after call 2.
+        (ws / "made.txt").write_bytes(b"shell output\n")
+
+        result = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--json", "--coarse", "--yes"]
+        )
+
+        assert result.exit_code == 0
+        report: dict[str, Any] = json.loads(result.stdout)
+        assert report["summary"] == {
+            "effects": 2,
+            "compensated": 2,
+            "already_compensated": 0,
+            "irreversible": 0,
+            "failed": 0,
+            "unreversed": 0,
+        }
+        # Newest-first: the drift (call 2) walked before the file (call 1).
+        assert [entry["kind"] for entry in report["entries"]] == [
+            "workspace_drift",
+            "file_edit",
+        ]
+        # Both classes restored: the extraneous shell file is gone AND the
+        # file effect's own prior is back.
+        assert not (ws / "made.txt").exists()
+        assert (ws / "notes.txt").read_bytes() == b"prior notes"
+
+    def test_coarse_with_yes_on_a_per_file_scope_executes_the_file_effects(
+        self, tmp_path: Path
+    ) -> None:
+        """The additive semantics, pinned from the execution side: ``--coarse``
+        ADDS the coarse restore to the walk (``--coarse --yes`` = plain
+        ``--yes`` plus the drift restores, interleaved) — a scope with only
+        file effects settles them exactly as plain ``--yes`` does. The old
+        refusal-door pin asserted nothing executes; the leg it refused to
+        guess at is now landed and the two-layer truth is: per-file under
+        ``--yes``, drift under ``--coarse --yes``, both in one walk."""
         ws = tmp_path / "ws"
         ws.mkdir()
         scope = _seed_file_scope(ws)
-        rows_before = _total_ledger_rows()
-
         result = _invoke(
-            ["rollback", str(scope), "--workspace", str(ws), "--coarse", "--yes"]
+            ["rollback", str(scope), "--workspace", str(ws), "--yes"]
+        )
+        # A fresh seed, settled under the coarse flag: the same two file
+        # effects, no drift in the scope for it to add — additive means
+        # "exactly what plain --yes would have settled", nothing withheld.
+        ws2 = tmp_path / "ws2"
+        scope2 = _seed_file_scope(ws2)
+        coarse = _invoke(
+            ["rollback", str(scope2), "--workspace", str(ws2), "--json", "--coarse", "--yes"]
         )
 
-        assert result.exit_code == 2
-        assert (ws / "notes.txt").read_bytes() == b"scope's notes"
-        assert _total_ledger_rows() == rows_before
+        assert result.exit_code == 0
+        assert coarse.exit_code == 0
+        coarse_report: dict[str, Any] = json.loads(coarse.stdout)
+        assert coarse_report["summary"]["compensated"] == 2
+        assert (ws2 / "notes.txt").read_bytes() == b"prior notes"
+        assert not (ws2 / "out" / "created.txt").exists()
+
+    def test_plain_yes_reports_the_drift_unreversed_exactly_as_before(
+        self, tmp_path: Path
+    ) -> None:
+        """The other half of the two-layer truth, now pinned from execution:
+        plain ``--yes`` (no ``--coarse``) does NOT execute the drift
+        restore — the effect is reported ``unreversed`` with the rerun
+        hint, the tree is untouched, exit 1. The coarse authorization is
+        the operator's to give; the walk never assumes it."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        home = Path(os.environ["PAA_HOME"])
+        scope = _seed_real_drift_scope(ws, home)
+        (ws / "extraneous.txt").write_bytes(b"added by the shell\n")
+
+        result = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--json", "--yes"]
+        )
+
+        assert result.exit_code == 1
+        report: dict[str, Any] = json.loads(result.stdout)
+        assert report["summary"]["unreversed"] == 1
+        (entry,) = report["entries"]
+        assert entry["status"] == "unreversed"
+        assert "--coarse" in entry["detail"]
+        # Nothing was restored: the drift's world stands.
+        assert (ws / "extraneous.txt").read_bytes() == b"added by the shell\n"
+
+    def test_an_unknown_scope_with_coarse_and_yes_exits_one(
+        self, tmp_path: Path
+    ) -> None:
+        """R-W2-007, moot and pinned: with the coarse-refusal door removed,
+        an unknown scope under ``--coarse --yes`` meets the existence
+        check — "no such task or lineage", exit 1 — not a coarse-shaped
+        refusal about a scope that has nothing to do with coarse."""
+        result = _invoke(
+            ["rollback", str(uuid.uuid4()), "--coarse", "--yes"]
+        )
+
+        assert result.exit_code == 1
+        assert "no such task or lineage" in result.stdout
