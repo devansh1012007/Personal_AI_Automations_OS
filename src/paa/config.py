@@ -33,6 +33,7 @@ __all__ = [
     "CodingSettings",
     "ContextSettings",
     "CostGateSettings",
+    "EffectsSettings",
     "MCPSettings",
     "MemorySettings",
     "ModelSettings",
@@ -186,6 +187,31 @@ class StorageSettings(BaseModel):
         if data.get("backend_coldlake") == "minio":
             data["backend_coldlake"] = "s3"
         return data
+
+
+class EffectsSettings(BaseModel):
+    """The effect ledger's capture-side honest limits (P-106).
+
+    The capture that makes ``paa rollback`` honest (``capture_prior`` —
+    the prior bytes it stores are what a restore is verified against)
+    is a hot path for every effect-producing mutation, so its envelope
+    is configured here rather than left to whatever a workspace happens
+    to contain.
+    """
+
+    #: Per-file capture cap, in bytes. A prior state larger than this is
+    #: *refused before reading* (a named refusal, never a silent drop):
+    #: under a rollback-required posture the mutation is refused; under
+    #: any other posture the effect is recorded as ``irreversible`` with
+    #: the named reason. Default 1 MiB (1_048_576), sized from the P-106
+    #: investigation's measurements — a 1 MB capture costs ≈13.3 ms and
+    #: the plan's own overhead assumption ("under 10% on files up to
+    #: 1 MB") already accepts that scale, so the cap bounds the
+    #: unbounded read at exactly the size the budget had accepted.
+    #: It is a *field*, not a bare environment read, so that it appears
+    #: in the settings schema, in ``paa doctor``, and in the deployment
+    #: guide's configuration table (this module's field rule).
+    max_capture_bytes: int = Field(default=1_048_576, gt=0)
 
 
 class ContextSettings(BaseModel):
@@ -1005,6 +1031,7 @@ class Settings(BaseSettings):
     home: Path = Field(default_factory=_default_home)
 
     storage: StorageSettings = Field(default_factory=StorageSettings)
+    effects: EffectsSettings = Field(default_factory=EffectsSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
     policy: PolicySettings = Field(default_factory=PolicySettings)

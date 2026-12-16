@@ -17,10 +17,12 @@ What is pinned here
 * Crash windows: window 1 (capture landed, mutation never did) settles as a
   verified no-op; window 2 (mutation landed, COMPLETED lost) has its effect
   carried onto the sweep's FAILED close and compensates exactly once.
-* The shell pre-call manifest capture (P-103 pre-capture ONLY): a ``bash``
-  PROPOSED row carries ``workspace_manifest_ref``/``workspace_manifest_hash``,
-  durable before the shell runs; no post-run drift effect is minted by this
-  wave (W2-IMPL-01 owns that half).
+* The shell pre-call manifest capture (P-103) with the T-103 drift
+  candidate: a ``bash`` PROPOSED row carries
+  ``workspace_manifest_ref``/``workspace_manifest_hash`` durable before
+  the shell runs, together with the ``workspace_drift`` candidate minted at
+  capture time; the post-run settle confirms it on COMPLETED for a mutating
+  call and clears it for a read-only one (W2-IMPL-01's T-103 half, landed).
 """
 
 from __future__ import annotations
@@ -50,6 +52,7 @@ from paa.ledger.recovery import RecoveryEngine
 from paa.ledger.store import LedgerStore
 from paa.sandbox.base import IsolationLevel
 from paa.sandbox.dryrun_backend import DryRunSandbox
+from paa.sandbox.subprocess_backend import SubprocessSandbox
 from paa.validation.patch import PatchPlan
 from paa.validation.workspace import DEFAULT_EXCLUDES, WorkspaceSnapshot
 from tests.effects.conftest import FakeBlobStore, all_compensates_refs
@@ -167,6 +170,20 @@ class ProducerHarness:
         model = self.loop._model
         assert isinstance(model, _ScriptedModel)
         return model
+
+
+def _shell_harness(ledger: LedgerStore, root: Path) -> ProducerHarness:
+    """A ProducerHarness whose workspace root is NOT the ledger db's own
+    directory.
+
+    The shared ``harness`` fixture roots the workspace at ``tmp_path``
+    itself, where the SQLite WAL sidecars grow with every journalled row —
+    the T-103 drift settle reads that growth as drift even for a command
+    that changes nothing. Rooting the shell surface at a subdirectory
+    makes the settle's answer about the shell call alone.
+    """
+    trace: list[tuple[str, str]] = []
+    return ProducerHarness(ledger, root, blob_store=TraceBlobStore(trace), trace=trace)
 
 
 @pytest.fixture
@@ -389,9 +406,12 @@ class TestProducerOrderingAndEffects:
 
 class TestShellPreManifest:
     async def test_bash_proposed_carries_pre_manifest_fields(
-        self, ledger: LedgerStore, harness: ProducerHarness, tmp_path: Path
+        self, ledger: LedgerStore, paa_home: Path, tmp_path: Path
     ) -> None:
-        (tmp_path / "note.txt").write_bytes(b"hi\n")
+        ws = tmp_path / "shell-ws"
+        ws.mkdir()
+        (ws / "note.txt").write_bytes(b"hi\n")
+        harness = _shell_harness(ledger, ws)
         harness.model.turns = [
             ModelTurn(tool_calls=[ToolCall("bash", {"command": "echo hi"}, "call-b1")]),
             ModelTurn(text="done"),
@@ -412,15 +432,21 @@ class TestShellPreManifest:
         assert manifest["manifest_hash"] == pre_hash
         assert manifest["entries"]["note.txt"] == hashlib.sha256(b"hi\n").hexdigest()
         assert pre_hash == WorkspaceSnapshot.hash_manifest(manifest["entries"])
-        # No post-run drift effect is minted by this wave (W2-IMPL-01's half).
+        # T-103 (W2-IMPL-01's half, landed): the PROPOSED row is the
+        # crash-window record and carries the workspace_drift candidate
+        # minted at capture time; the post-run settle then clears a
+        # no-drift call's COMPLETED row, which stays effect-free.
         assert "effect" not in completed.payload
-        assert "effect" not in proposed.payload
+        candidate = proposed.payload["effect"]
+        assert candidate["kind"] == "workspace_drift"
+        assert candidate["compensation"]["action"] == "restore_snapshot"
         # COMPLETED does not repeat the manifest fields (PROPOSED is the
-        # crash-window record; the W2 drift effect will carry the pair).
+        # crash-window record; the drift effect's compensation carries the
+        # pair).
         assert "workspace_manifest_ref" not in completed.payload
 
     async def test_bash_row_still_keyed_when_manifest_rides(
-        self, ledger: LedgerStore, harness: ProducerHarness
+        self, ledger: LedgerStore, harness: ProducerHarness, paa_home: Path
     ) -> None:
         harness.model.turns = [
             ModelTurn(tool_calls=[ToolCall("bash", {"command": "echo hi"}, "call-b2")]),
@@ -435,11 +461,22 @@ class TestShellPreManifest:
         assert proposed.payload["call_id"] == "call-b2"
         assert proposed.discriminator == "sess-1:call-b2:PROPOSED"
 
-    async def test_bash_write_via_shell_does_not_create_drift_effect(
-        self, ledger: LedgerStore, harness: ProducerHarness
+    async def test_bash_write_via_shell_mints_drift_effect(
+        self, ledger: LedgerStore, paa_home: Path, tmp_path: Path
     ) -> None:
-        # A mutating shell call journals a COMPLETED row with NO effect key:
-        # drift detection is W2-IMPL-01's half, deliberately not here.
+        # T-103 (W2-IMPL-01's half, landed) flipped this pin's polarity: a
+        # mutating shell call's post-run settle confirms the capture-time
+        # candidate, so the COMPLETED row carries the workspace_drift effect.
+        # The bash tool runs on a real subprocess backend so the drift being
+        # confirmed is the shell's own mutation (made.txt), not the harness's
+        # bookkeeping (the sibling's tests/coder/test_shell_drift.py pins the
+        # full shape end-to-end; this is the TestShellPreManifest surface).
+        ws = tmp_path / "shell-ws"
+        ws.mkdir()
+        harness = _shell_harness(ledger, ws)
+        harness.tools["bash"] = build_bash_tool(
+            Workspace(root=ws), sandbox=SubprocessSandbox()
+        )
         harness.model.turns = [
             ModelTurn(
                 tool_calls=[ToolCall("bash", {"command": "echo x > made.txt"}, "call-b3")]
@@ -447,9 +484,19 @@ class TestShellPreManifest:
             ModelTurn(text="done"),
         ]
         await harness.loop.run("shell write")
+        # The mutation is real — the confirmed drift is the shell's work.
+        assert (ws / "made.txt").read_bytes() == b"x\n"
         rows = await ledger.read_correlation(harness.cid)
-        for row in rows:
-            assert "effect" not in row.payload
+        proposed = next(r for r in rows if r.event_type is EventType.TOOL_CALL_PROPOSED)
+        completed = next(
+            r for r in rows if r.event_type is EventType.TOOL_CALL_COMPLETED
+        )
+        effect = completed.payload["effect"]
+        assert effect["kind"] == "workspace_drift"
+        assert effect["compensation"]["action"] == "restore_snapshot"
+        # The confirmed effect IS the capture-time candidate (byte-equal
+        # payload: same id, same pre-call manifest pair).
+        assert effect == proposed.payload["effect"]
 
 
 class TestCrashWindows:

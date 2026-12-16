@@ -37,6 +37,35 @@ compensable here. External effects are the caller's to declare — an
 un-declared external call site records
 :attr:`~paa.effects.spec.EffectKind.IRREVERSIBLE`, and the rollback reports
 those rather than inventing an undo the provider never promised.
+
+The capture-side honest limits (P-106) live here too:
+
+* **the per-file capture cap** — :func:`capture_prior` and
+  :func:`capture_prior_for_delete` refuse, by name and *before reading
+  anything* (``os.lstat`` first), a prior state larger than the
+  configured cap (:attr:`paa.config.EffectsSettings.max_capture_bytes`);
+  the enforcement is mechanical, and the two-branch *decision* — refuse
+  the mutation under a rollback-required posture, otherwise record the
+  effect ``irreversible`` with the named reason — is
+  :func:`capture_prior_for_mutation`, the seam the producer wiring calls.
+* **symlinks are captured as links, never followed** — ``os.lstat`` on
+  the target's own directory entry decides; a symlink is the prior state
+  (its schema-true undo is ``remove`` of the recorded link path), and a
+  link resolving outside the workspace still hits the jail's
+  fail-closed refusal, which *is* "never follow" for the dangerous
+  direction.
+* **a per-path lock** — :func:`per_path_lock`, a keyed
+  ``dict[resolved_path, threading.RLock]`` registry (the house
+  sync-context idiom; no new dependency), held by the capture and apply
+  critical sections so concurrent writers on one path cannot interleave
+  their half-states. In-process by design: a process death releases it,
+  so there is no stale lock and no sweep; the cross-process ``fcntl``
+  seam is the recorder's precedent and remains the named, deferred
+  option.
+* **binary byte-exact capture** — already true by construction
+  (``read_bytes`` → sha256 → content-addressed blob → digest-verified
+  ``write_bytes``; no text mode anywhere) and pinned by tests. The file's
+  *mode* is the boundary: only ``recreate`` carries it.
 """
 
 from __future__ import annotations
@@ -44,6 +73,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -55,11 +88,15 @@ from paa.sandbox.base import assert_inside_workspace, resolve_workspace
 from paa.validation.workspace import WorkspaceSnapshot
 
 __all__ = [
+    "CaptureCapExceeded",
+    "CaptureDecision",
     "CompensationOutcome",
     "apply_compensation",
     "apply_snapshot_compensation",
     "capture_prior",
     "capture_prior_for_delete",
+    "capture_prior_for_mutation",
+    "per_path_lock",
     "workspace_backup_dir",
 ]
 
@@ -75,6 +112,82 @@ _OUTCOME_REMOVED = "removed"
 _OUTCOME_ABSENT = "absent"
 _OUTCOME_RECREATED = "recreated"
 _OUTCOME_RESTORED_SNAPSHOT = "restored_snapshot"
+
+
+class CaptureCapExceeded(SandboxError):
+    """The prior state exceeds the per-file capture cap — refused before
+    reading.
+
+    A distinct class so the producer wiring can branch on it with one
+    ``except`` (the posture's two branches: refuse the mutation under a
+    rollback-required posture; otherwise record the effect irreversible
+    with the reason). The details carry ``size`` and ``cap`` so the
+    reason is reconstructible data, not prose to be parsed.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureDecision:
+    """The outcome of a posture-aware capture attempt (P-106's two
+    branches, as data the producer can act on directly).
+
+    ``compensation`` is the captured spec when the prior state was (or
+    need not be) captured. Exactly one of the two fields is meaningful:
+    a ``compensation`` implies ``irreversible_reason is None``; an
+    ``irreversible_reason`` implies ``compensation is None`` — the
+    caller records the effect as
+    :attr:`~paa.effects.spec.EffectKind.IRREVERSIBLE` carrying the
+    reason verbatim. The refusal branch (rollback-required posture over
+    cap) raises :class:`CaptureCapExceeded` instead of returning.
+    """
+
+    compensation: CompensationSpec | None
+    irreversible_reason: str | None
+
+
+#: The per-path lock registry: ``resolved path -> reentrant lock``, behind
+#: a guardian lock for the (rare) first-registration race. The house
+#: sync-context idiom (``threading.Lock`` as in ``observability/metrics.py``):
+#: the functions it guards are sync, so an ``asyncio.Lock`` — the async
+#: contexts' house pattern — cannot be acquired inside them. The registry
+#: grows with the number of *distinct paths touched this process* (tiny
+#: objects; no sweep, because a lock held by a dead process no longer
+#: exists — the in-process design's stale-lock answer).
+_PATH_LOCK_GUARD = threading.Lock()
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+
+
+@contextmanager
+def per_path_lock(workspace_root: Path, rel_path: str) -> Iterator[None]:
+    """Hold one path's lock for the duration of a critical section.
+
+    The key is the *resolved* path (the same jail resolution the capture
+    and the apply perform), so two writers reaching one file through
+    different link aliases serialize against each other, while writers
+    of distinct paths do not (the lock is keyed, not global — pinned by
+    test). The exported seam the producer wiring composes its
+    capture→mutate window through; the capture and apply functions hold
+    it across their own critical sections already.
+    """
+    root = resolve_workspace(workspace_root)
+    key = str(assert_inside_workspace(root / Path(rel_path), root))
+    with _PATH_LOCK_GUARD:
+        lock = _PATH_LOCKS.setdefault(key, threading.RLock())
+    with lock:
+        yield
+
+
+def _resolve_capture_cap(max_bytes: int | None) -> int:
+    """The effective cap: an explicit argument wins; otherwise the
+    configured one (:attr:`paa.config.EffectsSettings.max_capture_bytes`
+    — a settings *field*, read here so the cap is live for every caller
+    without per-call-site wiring). Deferred import: config is not an
+    effects-layer dependency at module scope."""
+    if max_bytes is not None:
+        return max_bytes
+    from paa.config import get_settings
+
+    return get_settings().effects.max_capture_bytes
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,26 +242,64 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def capture_prior(
-    workspace_root: Path, rel_path: str, blob_store: BlobStoreLike
+    workspace_root: Path,
+    rel_path: str,
+    blob_store: BlobStoreLike,
+    *,
+    max_bytes: int | None = None,
 ) -> CompensationSpec:
     """Capture the target's prior state and declare how to put it back.
 
     Reads the file's bytes (if any), stores them in the blob store, and
     returns the compensation spec for a write about to land on
     ``rel_path``: ``remove`` when the file is being created (nothing
-    existed to restore) or ``restore`` with the prior digest and blob
+    existed to restore) or is a symlink (the link itself is the prior
+    state — its schema-true undo is ``remove``; the target's bytes are
+    never read through it), or ``restore`` with the prior digest and blob
     address when it is being replaced. Call this *before* the mutation;
     the spec is only as truthful as the moment it was captured at.
+
+    The target's own directory entry is decided by ``os.lstat`` —
+    never followed — and the file's size is checked against the capture
+    cap (:func:`_resolve_capture_cap`, or the explicit ``max_bytes``)
+    *before anything is read*: an over-cap prior raises
+    :class:`CaptureCapExceeded` (a named refusal; the blob store
+    receives nothing). The read+store critical section runs under the
+    path's :func:`per_path_lock`, so a concurrent paa writer cannot
+    interleave its own half-state with this capture's.
     """
-    target = _jailed_target(workspace_root, rel_path)
-    if not target.exists():
+    root = resolve_workspace(workspace_root)
+    candidate = root / Path(rel_path)
+    # The jail resolves first — fail-closed for the dangerous direction:
+    # a link resolving outside the workspace is refused here, which is
+    # what "never follow" means for an escape. The returned path is the
+    # resolved identity (the lock's key, and what a restore would write).
+    jailed = assert_inside_workspace(candidate, root)
+    try:
+        final = os.lstat(candidate)
+    except FileNotFoundError:
+        final = None
+    if final is not None and stat.S_ISLNK(final.st_mode):
+        # The link itself is the prior state. The v2 invariant table has
+        # no recreate-as-link, so ``remove`` is the exact, schema-true
+        # undo (the landed applier writes through temp-file + os.replace,
+        # a rename that replaces the link) — and the target's bytes are
+        # never read through the link to be mis-stored under the link's
+        # recorded path.
         return CompensationSpec(
             action=CompensationAction.REMOVE,
             path=rel_path,
             prior_sha256=None,
             prior_bytes_ref=None,
         )
-    if not target.is_file():
+    if final is None:
+        return CompensationSpec(
+            action=CompensationAction.REMOVE,
+            path=rel_path,
+            prior_sha256=None,
+            prior_bytes_ref=None,
+        )
+    if not stat.S_ISREG(final.st_mode):
         # A directory (or a special file) at the target is not a state a
         # file effect can capture honestly: a "restore" of nothing would
         # lie about what was there. Refuse — the call site records the
@@ -156,15 +307,29 @@ def capture_prior(
         # keep.
         raise SandboxError(
             "cannot capture prior state of a non-file target",
-            path=str(target),
+            path=str(jailed),
         )
-    data = target.read_bytes()
-    digest = _sha256_bytes(data)
-    # Store the prior bytes through the verified put (the digest the
-    # descriptor pins is recomputed from the same bytes here, so a store
-    # that addressed different bytes fails loudly at capture time, not at
-    # restore time).
-    descriptor = store_blob_bytes(data, blob_store)
+    cap = _resolve_capture_cap(max_bytes)
+    if final.st_size > cap:
+        # Refuse before reading: the cap's point is that the bytes are
+        # never taken, so the refusal must not store what it claims not
+        # to keep. The posture's decision (refuse the mutation vs record
+        # irreversible with this reason) belongs to the caller —
+        # :func:`capture_prior_for_mutation` is that named decision.
+        raise CaptureCapExceeded(
+            "prior state exceeds the capture cap — refusing to read it",
+            path=str(jailed),
+            size=final.st_size,
+            cap=cap,
+        )
+    with per_path_lock(workspace_root, rel_path):
+        data = jailed.read_bytes()
+        digest = _sha256_bytes(data)
+        # Store the prior bytes through the verified put (the digest the
+        # descriptor pins is recomputed from the same bytes here, so a
+        # store that addressed different bytes fails loudly at capture
+        # time, not at restore time).
+        descriptor = store_blob_bytes(data, blob_store)
     return CompensationSpec(
         action=CompensationAction.RESTORE,
         path=rel_path,
@@ -173,8 +338,64 @@ def capture_prior(
     )
 
 
+def capture_prior_for_mutation(
+    workspace_root: Path,
+    rel_path: str,
+    blob_store: BlobStoreLike,
+    *,
+    require_rollback: bool,
+    max_bytes: int | None = None,
+) -> CaptureDecision:
+    """The posture-aware capture decision for one mutation (P-106's two
+    branches, as named data).
+
+    This is the seam the producer wiring calls with the run's resolved
+    posture: over the capture cap, a **rollback-required** posture
+    REFUSES the mutation (a named :class:`CaptureCapExceeded` — the
+    caller maps it to the call's refusal vocabulary), and any other
+    posture proceeds without a captured prior, returning
+    ``irreversible_reason`` for the effect it must then record as
+    :attr:`~paa.effects.spec.EffectKind.IRREVERSIBLE`. Under the cap the
+    posture is not observable: both branches capture identically.
+
+    The posture itself is the caller's data — the investigation's
+    recommendation (a ``require_rollback`` field on ``ProfileSpec``)
+    lands with the profiles module's one-commit digest ceremony; this
+    function takes it as an argument so the wiring consumes it verbatim
+    once the field exists.
+    """
+    try:
+        compensation = capture_prior(
+            workspace_root, rel_path, blob_store, max_bytes=max_bytes
+        )
+    except CaptureCapExceeded as exc:
+        size = int(exc.details.get("size", -1))
+        cap = int(exc.details.get("cap", -1))
+        if require_rollback:
+            raise CaptureCapExceeded(
+                "mutation refused: the prior state exceeds the capture cap and "
+                "this run's posture requires rollback — a mutation that cannot "
+                "be undone is not taken",
+                path=exc.details.get("path"),
+                size=size,
+                cap=cap,
+            ) from exc
+        return CaptureDecision(
+            compensation=None,
+            irreversible_reason=(
+                f"capture cap exceeded ({size} > {cap} bytes); the prior state "
+                "was not captured — record this effect irreversible"
+            ),
+        )
+    return CaptureDecision(compensation=compensation, irreversible_reason=None)
+
+
 def capture_prior_for_delete(
-    workspace_root: Path, rel_path: str, blob_store: BlobStoreLike
+    workspace_root: Path,
+    rel_path: str,
+    blob_store: BlobStoreLike,
+    *,
+    max_bytes: int | None = None,
 ) -> CompensationSpec:
     """Capture the target's prior state for a call about to DELETE it.
 
@@ -184,33 +405,62 @@ def capture_prior_for_delete(
     stores the bytes in the blob store, and returns the ``recreate``
     compensation the effect attaches. Call this *before* the mutation; the
     spec is only as truthful as the moment it was captured at.
+
+    The size is checked against the capture cap before anything is read
+    (the same refusal :func:`capture_prior` gives a write), and the
+    target's own directory entry is decided by ``os.lstat``: a symlink
+    at a delete target is a named refusal — ``recreate`` puts bytes AND
+    a mode back as a *regular file*, which would materialize a file
+    where a link lived (the silent semantic change the capture refuses
+    to record), and the schema has no recreate-as-link to reach for.
     """
-    target = _jailed_target(workspace_root, rel_path)
-    if not target.exists():
+    root = resolve_workspace(workspace_root)
+    candidate = root / Path(rel_path)
+    jailed = assert_inside_workspace(candidate, root)
+    try:
+        final = os.lstat(candidate)
+    except FileNotFoundError:
+        final = None
+    if final is None:
         # A delete of nothing is not a state a compensation can capture: a
         # recreate here would fabricate a file the workspace never held.
         raise SandboxError(
             "cannot capture the prior state of an absent file for delete",
-            path=str(target),
+            path=str(jailed),
         )
-    if not target.is_file():
+    if stat.S_ISLNK(final.st_mode):
+        raise SandboxError(
+            "cannot capture the prior state of a symlink for delete: recreate "
+            "puts a regular file (bytes and mode) back, and the effect schema "
+            "has no recreate-as-link — the delete must refuse a symlink target",
+            path=str(jailed),
+        )
+    if not stat.S_ISREG(final.st_mode):
         # A directory (or a special file) at the target is not a state a
         # file effect can capture honestly — the same guard
         # :func:`capture_prior` applies, for the same reason.
         raise SandboxError(
             "cannot capture prior state of a non-file target",
-            path=str(target),
+            path=str(jailed),
         )
-    data = target.read_bytes()
-    digest = _sha256_bytes(data)
-    descriptor = store_blob_bytes(data, blob_store)
-    mode = os.stat(target).st_mode & 0o7777
+    cap = _resolve_capture_cap(max_bytes)
+    if final.st_size > cap:
+        raise CaptureCapExceeded(
+            "prior state exceeds the capture cap — refusing to read it",
+            path=str(jailed),
+            size=final.st_size,
+            cap=cap,
+        )
+    with per_path_lock(workspace_root, rel_path):
+        data = jailed.read_bytes()
+        digest = _sha256_bytes(data)
+        descriptor = store_blob_bytes(data, blob_store)
     return CompensationSpec(
         action=CompensationAction.RECREATE,
         path=rel_path,
         prior_sha256=digest,
         prior_bytes_ref=str(descriptor["sha256"]),
-        prior_mode=mode,
+        prior_mode=final.st_mode & 0o7777,
     )
 
 
@@ -228,6 +478,10 @@ def apply_compensation(
     (``already_prior``, ``absent``) as no-ops, so a re-run after a crash
     between the file work and its completion row records the truth: the
     world was already in the compensated state.
+
+    The verify+write critical section runs under the path's
+    :func:`per_path_lock`, so a concurrent capture (or another apply)
+    on the same path cannot interleave its half-state with this one.
     """
     if spec.path is None:
         # A restore_snapshot spec has no per-file path (and must go through
@@ -238,6 +492,15 @@ def apply_compensation(
             "restore_snapshot goes through apply_snapshot_compensation",
             path=str(workspace_root),
         )
+    with per_path_lock(workspace_root, spec.path):
+        return _apply_per_file(workspace_root, spec, blob_store)
+
+
+def _apply_per_file(
+    workspace_root: Path, spec: CompensationSpec, blob_store: BlobStoreLike
+) -> CompensationOutcome:
+    """One per-file compensation's arms, inside the path's lock."""
+    assert spec.path is not None  # the public door refuses a pathless spec above
     target = _jailed_target(workspace_root, spec.path)
     if spec.action is CompensationAction.REMOVE:
         if not target.exists():
