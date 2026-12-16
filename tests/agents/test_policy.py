@@ -130,36 +130,25 @@ class TestLockdown:
         verdict = await _decide(agent, steps, PermissionMode.LOCKDOWN)
         assert verdict["decision"] == "STATUS_APPROVED"
 
-    async def test_a_declared_egress_permission_is_refused_by_the_permission_check(
+    async def test_a_declared_egress_permission_is_refused_by_the_air_gap_check(
         self,
     ) -> None:
-        """The **declared-permission** half of the air-gap branch cannot fire.
+        """The declared-permission half of the air-gap branch answers (D3, 2026-12-17).
 
-        ``_check_lockdown`` has two halves, and only one of them is dead.
+        ``_check_lockdown`` has two halves. The first refuses a plan whose
+        *command* trips the network patterns; the second refuses a plan whose
+        step *declares* an egress or external-write permission. Until Phase 2
+        the second half was unreachable — ``LOCKDOWN`` grants only
+        ``SANDBOX_RUN``, so ``_check_permissions`` answered first with its own
+        reason — and the dead half was pinned by a strict ``xfail`` so the
+        deferral could not be made silently (W2-FIX-03).
 
-        The first half refuses a plan whose *command* trips the network
-        patterns — ``curl``, ``httpx.``, ``socket.`` — under LOCKDOWN. It
-        fires, and it is the half that carries the air-gap promise: the
-        module's own docstring says the promise is "enforced independently of
-        declarations", and this is the half that enforces it. A plan that
-        omits the declaration and runs ``curl`` is refused by it.
-
-        The second half refuses a plan whose step *declares* an egress or an
-        external-write permission. That half is unreachable: ``LOCKDOWN``
-        grants only ``SANDBOX_RUN``
-        (:data:`paa.core.types._MODE_GRANTS`), so
-        ``_check_permissions`` refuses such a plan first, and the gate never
-        reaches the branch.
-
-        **The refusal is not lost — it is delivered by the other check**, with
-        the other check's reason. This test pins that reason, because the
-        reason is what the ``POLICY_BLOCKED`` ledger payload carries, and a
-        silent change to it would change what a reader of the ledger sees.
-        The dead half is reported in the wave-2 close-out report and assessed
-        in wave 2's last round, with the exact proposed change and its
-        consequence; it is not patched here, because the change is a
-        **policy** question — *which* refusal should win — and not a coverage
-        question.
+        Phase 2's D3 (the plan's recommendation, adopted): the checks tuple
+        now runs ``_check_lockdown`` **ahead of** ``_check_permissions``, so
+        the refusal a reader of the ``POLICY_BLOCKED`` payload sees is the
+        true one — the air-gap promise this mode exists to keep — and not the
+        incidental permissions bookkeeping. The refusal was never lost, only
+        mislabelled; this test pins the label the ledger carries now.
         """
         agent = PolicyRiskAgent()
         steps = [{"action": "call out", "required_permissions": ["PERM_NET_EGRESS"]}]
@@ -167,40 +156,16 @@ class TestLockdown:
         verdict = await _decide(agent, steps, PermissionMode.LOCKDOWN)
 
         assert verdict["decision"] == "STATUS_BLOCKED"
-        assert verdict["reason"] == "permissions not granted in LOCKDOWN: ['PERM_NET_EGRESS']"
-        # And the air-gap refusal is not the one that answered: the
-        # declared-permission half of the branch is unreachable, and this
-        # assertion is what says so.
-        assert "egress/external-write requested under LOCKDOWN" not in verdict["reason"]
+        assert verdict["reason"] == "egress/external-write requested under LOCKDOWN"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "The declared-permission half of PolicyRiskAgent._check_lockdown is "
-            "unreachable: LOCKDOWN grants only SANDBOX_RUN, so _check_permissions "
-            "refuses a plan that declares an egress or external-write permission "
-            "before that half is reached. The same plans are refused either way — "
-            "only the recorded reason differs — so the fix is a policy decision "
-            "(which refusal should win), not a coverage one, and it is reported "
-            "rather than made silently. The proposed change is to move "
-            "_check_lockdown ahead of _check_permissions in the checks tuple at "
-            "src/paa/agents/policy.py:164, which makes the air-gap refusal the one "
-            "that answers; the consequence is that the reason recorded in the "
-            "POLICY_BLOCKED payload changes for a LOCKDOWN plan that both declares "
-            "an ungranted permission and trips the air-gap check. This marker cannot "
-            "outlive that decision: it fails (strict) the day that half starts "
-            "answering."
-        ),
-    )
     async def test_the_lockdown_air_gap_refusal_names_the_egress(self) -> None:
-        """The proposed end state: the air-gap refusal is the one that answers.
+        """The air-gap refusal is the one that answers (the old strict xfail, now green).
 
-        **This test is not expected to pass today**, and it is not a claim
-        that it should. It pins the *proposed* change — the one-line reorder
-        that makes the dead half of the branch reachable — so that the
-        deferral cannot be forgotten and the decision cannot be made silently.
-        If the operator decides instead to delete the half, this test goes
-        with it.
+        This test spent a wave as a ``strict=True`` ``xfail`` pinning the
+        proposed reorder so the decision could not be made silently; D3
+        landed it in Phase 2 (see the sibling test's docstring for the
+        history), and the marker came off the day the dead half started
+        answering.
         """
         agent = PolicyRiskAgent()
         steps = [{"action": "call out", "required_permissions": ["PERM_NET_EGRESS"]}]
@@ -315,18 +280,23 @@ _COVERED: dict[str, _Case] = {
             ("psql", "-c", "drop table production_users"),
         ),
     ),
-    r"\bTRUNCATE\s+TABLE\b": _Case(
+    r"\bTRUNCATE\s+(?:TABLE\s+)?\w+": _Case(
         "table truncation",
         (
             ("psql", "-c", "TRUNCATE TABLE events"),
             ("psql", "-c", "truncate table events"),
+            ("psql", "-c", "TRUNCATE users"),
+            ("psql", "-c", "TRUNCATE public.events"),
         ),
     ),
-    r"\bgit\s+push\s+.*--force\b": _Case(
+    r"\bgit\s+push\s+(?:\S+\s+)*-f\b|\bgit\s+push\s+.*--force\b": _Case(
         "force push",
         (
             ("git", "push", "--force"),
             ("git", "push", "origin", "main", "--force"),
+            ("git", "push", "-f"),
+            ("git", "push", "-f", "origin", "main"),
+            ("git", "push", "origin", "main", "-f"),
         ),
     ),
     r"\bgit\s+reset\s+--hard\b": _Case(
@@ -340,12 +310,14 @@ _COVERED: dict[str, _Case] = {
             ("dd", "if=/dev/zero", "of=/dev/sda"),
         ),
     ),
-    r"\bDELETE\s+FROM\s+\w+\s*(;|\n|$)": _Case(
+    r"\bDELETE\s+FROM\s+[\w.]+\s*(;|\n|$)": _Case(
         "unqualified delete",
         (
             ("psql", "-c", "DELETE FROM audit_log;"),
             ("psql", "-c", "DELETE FROM audit_log"),
             ("psql", "-c", "delete from audit_log;"),
+            ("psql", "-c", "DELETE FROM public.users;"),
+            ("psql", "-c", "DELETE FROM staging.public.orders;"),
         ),
     ),
 }
