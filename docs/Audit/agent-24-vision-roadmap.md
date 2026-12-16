@@ -106,7 +106,7 @@ beyond existence.
    COMPLETED ordering, discriminator `session:call_id:kind`, chaos suite, 20/20
    drill evidence at `s1-report.md:119-138`); H1.4 (mandate: `ledger/mandate.py`
    v1 payload + `runtime.py:312-346` submit-time stale-policy/strict-mode refusals +
-   `cli/main.py:454-470` doctor basis counts); H3.1 (attest: `attest/bundle.py`
+   `cli/main.py:597-613` doctor basis counts); H3.1 (attest: `attest/bundle.py`
    format, `tests/attest/test_verify.py:171-245` one-byte-flip matrix);
    H3.6 (evals: `evals/runner.py` run_pair/run_matrix → `scoring.py` four checks →
    `tests/evals/test_matrix.py` 2×5 acceptance).
@@ -176,7 +176,7 @@ beyond existence.
 - Root cause: The README truth pass was written during W4 (before W7 landed) and the W7 wave-close did not flip the README rows it satisfied (SPEC 2 §9 rule 1 violation — same class as F-24-01/02).
 - Trigger: Comparing README claims to the tree.
 - Expected: README status sections reflect `src/paa/acp/` (server 490 + client 666 LOC, ADR-0053, ~85 test functions) and the shipped eval harness (`src/paa/evals/`, `paa eval`).
-- Actual: README still says ACP does not exist and evaluation "is planned", while `paa eval run`, `paa acp serve/client`, `paa record`, `paa attest build`, `paa verify`, `paa observe`, `paa thread`, `paa pipeline`, `paa init` and `paa rollback` are all registered (`src/paa/cli/main.py:1334-1397`). The CLI enumeration at README.md:325 lists 11 commands while the quick start (README.md:49-67) names several of the missing ones — the README contradicts itself.
+- Actual: README still says ACP does not exist and evaluation "is planned", while `paa eval run`, `paa acp serve/client`, `paa record`, `paa attest build`, `paa verify`, `paa observe`, `paa thread`, `paa pipeline`, `paa init` and `paa rollback` are all registered (`src/paa/cli/main.py:1486-1549`). The CLI enumeration at README.md:325 lists 11 commands while the quick start (README.md:49-67) names several of the missing ones — the README contradicts itself.
 - Impact: Under-claiming is safer than over-claiming, but the build-status table has no rows for the W7/W9 subsystems at all, so a reader cannot see the project's newest (and most differentiating) surfaces are built and tested.
 - Recommended fix: Add Build-status rows for ACP v1, recorder, attest, observe, thread, evals, effects/rollback; refresh the CLI list.
 - Missing test: Extend the conventions suite to assert every registered typer app appears in the README CLI list.
@@ -355,7 +355,7 @@ beyond existence.
 - Category: roadmap
 - Component: VISION validation & kill criteria ↔ measurement surface
 - Location: Belief table `docs/VISION.md:119-127`; validation test `docs/VISION.md:317-337`; decision gates `docs/ROADMAP.md:208-212`; metric list `docs/ROADMAP.md:214-222` (mandate coverage / recovery success / boundary coverage / attention per change / verification time)
-- Root cause: Sequencing is defensible (validation is Horizon 3's exit), but of the five metrics the roadmap says to track "from Horizon 1 onward", only mandate basis counts are implemented (`src/paa/cli/main.py:454-470`) and recovery success has a chaos suite; boundary coverage, attention per change, and verification time have no producer at all (see F-24-07/F-24-10/F-24-11).
+- Root cause: Sequencing is defensible (validation is Horizon 3's exit), but of the five metrics the roadmap says to track "from Horizon 1 onward", only mandate basis counts are implemented (`src/paa/cli/main.py:597-613`) and recovery success has a chaos suite; boundary coverage, attention per change, and verification time have no producer at all (see F-24-07/F-24-10/F-24-11).
 - Trigger: Asking what would falsify B2/B6 or trigger a kill decision.
 - Expected: Measurable instruments behind each falsifiable belief.
 - Actual: Nothing measures B1 (multi-agent neutrality), B3 (boundary coverage), B6 (attention), or B7 (staged autonomy); B2's closest instrument (the eval harness scoring "tests, not self-report") exists but has only ever scored scripted fakes (F-24-05). The validation trial (H3.9) has no start condition and its prerequisite gates G1/G2 are pending (F-24-06, F-24-10).
@@ -368,7 +368,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: roadmap
 - Component: src/paa/effects ↔ VISION composability appendix
-- Location: Implemented slice: `src/paa/effects/registry.py:1-30` ("effects as ledger rows … never a second store"), `paa rollback` (`src/paa/cli/main.py:266-322`), tests `tests/effects/test_rollback.py:44-289` (LIFO compensation, honest failure visibility, irreversible reporting) + chaos exactly-once (`test_rollback_chaos.py:124`); designed-but-absent: the `EFFECT_PREPARED/APPLIED/OUTCOME_UNKNOWN/RECONCILIATION_*` event family and crash-point reconciliation (`docs/VISION.md:579-594`), lifecycle state machine (`docs/VISION.md:602-628`), dependency resolver / leases / reactive coeffects (`docs/VISION.md:640-731`) — no corresponding code exists (repo-wide grep for resolver/lease/harness-spec vocabulary returns nothing in `src/`)
+- Location: Implemented slice: `src/paa/effects/registry.py:1-30` ("effects as ledger rows … never a second store"), `paa rollback` (`src/paa/cli/main.py:266-337`), tests `tests/effects/test_rollback.py:44-289` (LIFO compensation, honest failure visibility, irreversible reporting) + chaos exactly-once (`test_rollback_chaos.py:124`); designed-but-absent: the `EFFECT_PREPARED/APPLIED/OUTCOME_UNKNOWN/RECONCILIATION_*` event family and crash-point reconciliation (`docs/VISION.md:579-594`), lifecycle state machine (`docs/VISION.md:602-628`), dependency resolver / leases / reactive coeffects (`docs/VISION.md:640-731`) — no corresponding code exists (repo-wide grep for resolver/lease/harness-spec vocabulary returns nothing in `src/`)
 - Root cause: ADR-0054 deliberately took "the smallest honest slice" (effects as rows on `PIPELINE_CALL_COMPLETED`, compensation as authorized work) over the appendix's full object model; the appendix is marked "proposed architectural clarification; not an implementation claim" (`docs/VISION.md:407-410`).
 - Trigger: Comparing the appendix's required invariants (VISION.md:849-883) to the code.
 - Expected: The appendix promises executable tests for temporal/spatial invariants *before claiming* composability (VISION.md:849-851).
@@ -418,8 +418,8 @@ beyond existence.
 | H1.1 work tools | implemented+insufficiently verified | `src/paa/coder/fs_*/shell/git tools`; 188+ tests; ADR-0045 | Backend matrix (WSL2/Docker) evidence; sandbox wording fix (F-24-15) | Low |
 | H1.2 coder→ledger + kill-resume | implemented+verified | `coder/journal.py:1-33`; chaos 32 tests; drill 20/20 (`s1-report.md:119-138`) | — | — |
 | H1.3 real-model end to end | partial | Live free-model run to green tests (`s1-report.md:140-179`) | MUTATION_COMMITTED rung; cost capture; G1 decision (F-24-06) | High |
-| H1.4 mandates | implemented+insufficiently verified | `ledger/mandate.py`; `runtime.py:312-346`; doctor counts `cli/main.py:454-470` | Mid-run policy-change delivery (only submit-time refusal exists); TRIGGER/ELIGIBILITY deliberately deferred (D-1) | Low |
-| H1.5 async tool calls + cancellation | partial | Cancel done (`tests/coder/test_cancellation.py`; `coder/loop.py:259-301`); async delivery re-filed (SPEC 2 W5 close) | Async delivery as events; mid-run new input | Medium |
+| H1.4 mandates | implemented+insufficiently verified | `ledger/mandate.py`; `runtime.py:312-346`; doctor counts `cli/main.py:597-613` | Mid-run policy-change delivery (only submit-time refusal exists); TRIGGER/ELIGIBILITY deliberately deferred (D-1) | Low |
+| H1.5 async tool calls + cancellation | partial | Cancel done (`tests/coder/test_cancellation.py`; `coder/loop.py:266-308`); async delivery re-filed (SPEC 2 W5 close) | Async delivery as events; mid-run new input | Medium |
 | H1.6 lifecycle fault tests | implemented+verified | `tests/coder/test_recovery_chaos.py`; SPEC 2 W5 close disposition | — | — |
 | H1.7 doc truth | partial | `scripts/status.py` + generated block `README.md:320-323`; conventions 37 tests | ROADMAP/VISION/README status sections still stale (F-24-01/02/03); CI-gate unverified | Medium |
 | H2.1 ACP hardening → ACP v1 | implemented+insufficiently verified | `src/paa/acp/` (1,596 LOC), 85 tests, ADR-0053 | A real editor client (Zed) has never driven it; protocol written without live spec access (ADR-0053 context) | Medium |

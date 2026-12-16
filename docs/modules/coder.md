@@ -57,7 +57,7 @@ at first gated call) (`:134`).
 `run(user_message)` drives up to `max_steps` (default 25): model proposes,
 text recorded, tool calls handled through `_handle_call` (the safety gate),
 then returns on `model_finished` / `token_budget_exhausted` / `max_steps_reached`
-(`:142`). Denied calls feed an explanatory tool result back to the model
+(`:149`). Denied calls feed an explanatory tool result back to the model
 (`:27`).
 
 ### The effect producer (T-101): capture → PROPOSED(effect) → mutate → COMPLETED
@@ -66,18 +66,18 @@ The loop journals every call through `LedgerToolJournal` (`coder/journal.py`,
 payloads at v=2 — the contract is pinned in [`ledger.md`](ledger.md)), and
 since the T-101 producer the journal ctx is built at a **capture seam** that
 runs strictly between the PRE hook and `journal.before`
-(`src/paa/coder/loop.py:479`, called at `src/paa/coder/loop.py:349`):
+(`src/paa/coder/loop.py:496`, called at `src/paa/coder/loop.py:361`):
 
 1. **File tools** (`write_file` / `edit_file` / single-file `apply_patch`):
    `plan_file_effect` (`src/paa/coder/fs_write_tools.py:197`) jails the
    target and captures the prior — bytes (`capture_prior`) or bytes **and**
    permission mode (`capture_prior_for_delete`, `src/paa/effects/files.py:176`)
    — into the blob store, always before the mutation. The minted `EffectSpec`
-   rides the frozen ctx (`ToolCtx.effect`, `src/paa/coder/loop.py:697`), so
+   rides the frozen ctx (`ToolCtx.effect`, `src/paa/coder/loop.py:863`), so
    PROPOSED attests the compensation before anything touches disk, and
    COMPLETED/FAILED carry the identical spec.
 2. **Shell calls**: `BashTool.capture_pre_manifest`
-   (`src/paa/coder/shell_tools.py:360`) captures the whole-tree manifest and
+   (`src/paa/coder/shell_tools.py:361`) captures the whole-tree manifest and
    stores it as a blob; the **reference pair** (`workspace_manifest_ref`/
    `workspace_manifest_hash`) is durable in PROPOSED before the shell runs.
    No `workspace_drift` effect is minted yet — the post-run drift half is
@@ -152,17 +152,17 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
 | `CoderAgent` → `Runtime.build()` | construct | Real runtime to drive | `coder/agent.py:188` |
 | `CoderAgent` → `RouterToolCallingModel` | `propose()` | Model seam | `agent.py:210` |
 | `RouterToolCallingModel` → `EscalatingModelRouter` | `complete_structured()` | Inference + escalation | `model_adapter.py:176` |
-| `AgentLoop` → `ToolPermissionPolicy` | `evaluate()` | Gate every call | `coder/loop.py:375` |
-| `AgentLoop` → `HookRegistry` | `fire()` | Hooks pre/post tool | `coder/loop.py:313`, `:430` |
-| `AgentLoop` → `Session` | record turns | Transcript persistence | `coder/loop.py:197` |
+| `AgentLoop` → `ToolPermissionPolicy` | `evaluate()` | Gate every call | `coder/loop.py:387` |
+| `AgentLoop` → `HookRegistry` | `fire()` | Hooks pre/post tool | `coder/loop.py:320`, `:447` |
+| `AgentLoop` → `Session` | record turns | Transcript persistence | `coder/loop.py:204` |
 | runtime tools → `Runtime.submit/run` | drive tasks | Ledger writes | `coder/runtime_tools.py:290`, `:329` |
 | `cli/coder.py` → `CoderAgent.build` | compose | `paa agent` CLI | `cli/coder.py:104` |
 
 ## Runtime behavior
 
-- `confirm` callback absent → auto-deny (`coder/loop.py:166`).
+- `confirm` callback absent → auto-deny (`coder/loop.py:173`).
 - `max_tokens` never trips (tokens always 0); `max_steps` is the bound
-  (`AGENTS.md:160`, `coder/loop.py:199`).
+  (`AGENTS.md:160`, `coder/loop.py:206`).
 - `--mode plan` read-only: `MUTATING_RUNTIME_TOOLS` included in mutating set
   (`agent.py:235`).
 
@@ -172,7 +172,7 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
   (`agent.py:193`).
 - Hook raising → logged, treated as non-block (`hooks.py:95`).
 - Tool execution exception → recorded as error result, loop continues
-  (`coder/loop.py:239`).
+  (`coder/loop.py:246`).
 - `PaaError` from agent turn → reported cleanly at CLI (`cli/coder.py:253`).
 
 ## Modification impact
