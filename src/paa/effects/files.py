@@ -704,3 +704,25 @@ def apply_snapshot_compensation(
         path=None,
         bytes_sha256=None,
     )
+
+
+def prune_workspace_backup(paa_home: Path | str, effect_id: str) -> None:
+    """Remove one drift effect's backup mirror tree (R-W2-002's GC arm).
+
+    The prune the loop performs at the two points a mirror is provably
+    unreferenced: the settle-clear (a no-drift call's candidate is cleared,
+    so no row will ever point at its mirror) and the DENIED close (a
+    denied row carries no effect by journal construction). The mirrors of
+    FAILED-carried and COMPLETED-carried candidates are compensable
+    material — the restore reads them — and are never pruned by this.
+
+    Cleanup discipline: missing-directory tolerant and never raises — a
+    GC failure must not fail the call it cleans up after (the mirror
+    then lingers, and retention policy — the DO-LATER product decision —
+    is the backstop), so every error path is swallowed by name.
+    """
+    import shutil
+    from contextlib import suppress
+
+    with suppress(OSError):
+        shutil.rmtree(workspace_backup_dir(paa_home, effect_id), ignore_errors=True)

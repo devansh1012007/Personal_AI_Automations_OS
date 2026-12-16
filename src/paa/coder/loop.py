@@ -363,6 +363,11 @@ class AgentLoop:
             )
             if capture_refusal is not None:
                 await self._journal.denied(journal_ctx, capture_refusal)
+                # R-W2-002: a capture that failed mid-write can leave a
+                # partial mirror on disk; nothing will ever reference it
+                # (the DENIED row carries no effect), so it is collected
+                # here rather than leaked.
+                self._prune_call_mirror(tool, journal_ctx)
                 self._session.tool_result(call.name, capture_refusal)
                 return CallOutcome.DENIED
 
@@ -390,6 +395,10 @@ class AgentLoop:
                     await self._journal.denied(
                         journal_ctx, decision.reason or "permission denied"
                     )
+                    # R-W2-002: the mirror was minted before this decision
+                    # (capture precedes permission), and a DENIED row carries
+                    # no effect — the mirror is unreferenced from this moment.
+                    self._prune_call_mirror(tool, journal_ctx)
                 self._session.tool_result(call.name, f"permission denied: {decision.reason}")
                 return CallOutcome.DENIED
 
@@ -399,6 +408,9 @@ class AgentLoop:
                 if not approved:
                     if self._journal is not None and journal_ctx is not None:
                         await self._journal.denied(journal_ctx, "declined by user")
+                        # Same R-W2-002 prune as the deny: a declined call
+                        # never executes, so its mirror is unreferenced.
+                        self._prune_call_mirror(tool, journal_ctx)
                     self._session.tool_result(call.name, "declined by user")
                     return CallOutcome.DENIED
 
@@ -605,6 +617,43 @@ class AgentLoop:
             )
         return ctx, None
 
+    def _prune_call_mirror(self, tool: Tool, journal_ctx: ToolCtx) -> None:
+        """Remove this call's drift mirror when nothing references it (R-W2-002).
+
+        The prune the loop performs at the two provably-unneeded points:
+        the DENIED close (a denied row carries no effect, so its mirror is
+        unreferenced the moment the denial lands) and the settle-clear (a
+        no-drift call's candidate is cleared, so no row will ever point
+        at it). FAILED-carried and COMPLETED-carried candidates keep their
+        mirrors — they are the restore's material. The id is re-derived
+        from the call's identity (the same derivation the capture used),
+        so a partial mirror left by a failed capture is collected too.
+
+        Cleanup discipline: missing-dir tolerant and never raises — a GC
+        failure must not fail the call it cleans up after; a mirror that
+        survives a failed prune lingers until the retention policy
+        (R-W2-002's DO-LATER) decides otherwise.
+        """
+        if not callable(getattr(tool, "capture_pre_manifest", None)):
+            return
+        blob_store = getattr(self._journal, "blob_store", None)
+        lineage = getattr(self._journal, "correlation_id", None)
+        if blob_store is None or lineage is None or self._workspace is None:
+            return
+        try:
+            from paa.config import get_settings
+
+            home = get_settings().home
+        except Exception:  # cleanup must never fail the call it follows
+            log.debug("coder.bash.mirror_prune_settings_failed", tool=tool.name)
+            return
+        from paa.effects.files import prune_workspace_backup
+
+        effect_id = effect_id_for_tool_call(
+            str(lineage), journal_ctx.session_id, journal_ctx.call_id
+        )
+        prune_workspace_backup(home, effect_id)
+
     def _settle_workspace_drift(self, tool: Tool, journal_ctx: ToolCtx) -> ToolCtx:
         """The T-103 drift settle: confirm or clear the PROPOSED-time candidate.
 
@@ -661,6 +710,10 @@ class AgentLoop:
                 tool=tool.name,
                 manifest_hash=pre_hash[:12],
             )
+            # R-W2-002: the candidate is cleared, so its mirror is
+            # unreferenced from this moment — a read-only shell call must
+            # not leave a full workspace copy on disk.
+            self._prune_call_mirror(tool, journal_ctx)
             return replace(journal_ctx, effect=None)
         detail = self._drift_detail(pre_ref, post.entries)
         log.info(

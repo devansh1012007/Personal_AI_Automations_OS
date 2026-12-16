@@ -155,7 +155,7 @@ What the bump is, and is not:
   stores, replays and `verify_chain`s identically (test-pinned).
 - **`ToolCtx` gains three optional fields** (`effect`,
   `workspace_manifest_ref`, `workspace_manifest_hash`,
-  `src/paa/coder/loop.py:863-865`) beyond the nine frozen above; the
+  `src/paa/coder/loop.py:916-918`) beyond the nine frozen above; the
   frozen-ctx rule is unchanged (a redaction or effect assignment is a new
   value, never an in-place edit).
 - The full v2 key-set contract, the sweep's window-2 carry, and the

@@ -264,7 +264,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-15-14 | Low | correctness / manifest contract | pipelines.registry | src/paa/pipelines/registry.py:294-304 (only `run.resume` is read/validated; `com | confirmed | not individually verified | OPEN |
 | F-16-05 | Low | ux / correctness | cli/coder.py | src/paa/cli/coder.py:246-259 (result printed; only `except PaaError` ⇒ `Exit(1)` | confirmed | not individually verified | OPEN |
 | F-16-06 | Low | consistency | coder/loop.py, coder/pipeline.py, coder/ | src/paa/coder/loop.py:170-176 and src/paa/coder/pipeline.py:283-289 (both discar | confirmed | not individually verified | OPEN |
-| F-16-07 | Low | consistency | coder/agent.py, core/types.py, ledger/re | src/paa/core/types.py:252-257 (event types); src/paa/coder/loop.py:453-455 ("Ses | confirmed | not individually verified | OPEN |
+| F-16-07 | Low | consistency | coder/agent.py, core/types.py, ledger/re | src/paa/core/types.py:252-257 (event types); src/paa/coder/loop.py:844-845 ("Ses | confirmed | not individually verified | OPEN |
 | F-16-08 | Low | reliability / ux | coder/loop.py, coder/pipeline.py, cli/co | src/paa/coder/loop.py:262-263 (`await self._journal.before(journal_ctx)` sits be | likely | not individually verified | OPEN |
 | F-16-09 | Low | consistency | coder/pipeline.py facade | src/paa/coder/pipeline.py:164, 178, 184–190 (`workspace` stored only as `self._w | confirmed | not individually verified | OPEN |
 | F-16-10 | Low | security | coder/git_integrity.py, coder/git_tools. | src/paa/coder/git_integrity.py:244-311 (gate runs once per call, before the verb | suspected | not individually verified | OPEN |

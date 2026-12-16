@@ -132,6 +132,7 @@ class DriftHarness:
         *,
         blob_store: BlobStoreLike,
         steps: Sequence[Callable[[Path], None]] = (),
+        permissions: ToolPermissionPolicy | None = None,
     ) -> None:
         self.cid = new_correlation_id()
         self.workspace = workspace_root
@@ -145,7 +146,7 @@ class DriftHarness:
             _ScriptedModel(),
             self.tools,
             session=Session("sess-1"),
-            permissions=ToolPermissionPolicy(mode=PermissionMode.BYPASS),
+            permissions=permissions or ToolPermissionPolicy(mode=PermissionMode.BYPASS),
             journal=self.journal,
             workspace=ws,
         )
@@ -294,6 +295,93 @@ class TestDriftEffects:
         assert effect["compensation"]["path"] is None
         scope_effects = await EffectRegistry(ledger).effects_for_scope(harness.cid)
         assert [se.spec.kind for se in scope_effects] == [EffectKind.WORKSPACE_DRIFT]
+
+
+class TestMirrorGC:
+    """R-W2-002: the pre-call mirror is pruned at the two provably-unneeded
+    points — the no-drift settle-clear (no row will ever reference it) and
+    the DENIED close (a denied row carries no effect) — and KEPT for
+    FAILED-carried and COMPLETED-carried candidates (the compensable ones).
+    A read-only session must leave zero mirror dirs; a drift call exactly
+    one."""
+
+    async def test_a_read_only_shell_leaves_no_mirror_dir(
+        self, ledger: LedgerStore, tmp_path: Path, paa_home: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """The settle-clear prunes: the candidate was cleared (no drift),
+        so no row references the mirror — the full-tree copy minted before
+        the shell even ran is garbage the loop now collects."""
+        ws = _ws_root(tmp_path)
+        (ws / "note.txt").write_bytes(b"hi\n")
+        harness = DriftHarness(ledger, ws, blob_store=blob_store)
+        harness.model.turns = [
+            ModelTurn(tool_calls=[ToolCall("bash", {"command": "cat note.txt"}, "call-ro")]),
+            ModelTurn(text="done"),
+        ]
+        await harness.loop.run("read only")
+
+        rows = await ledger.read_correlation(harness.cid)
+        assert "effect" not in [
+            r.payload for r in rows if r.event_type is EventType.TOOL_CALL_COMPLETED
+        ][0]
+        backups = paa_home / "workspace-backups"
+        assert not backups.exists() or list(backups.iterdir()) == []
+
+    async def test_a_permission_denied_shell_leaves_no_mirror_dir(
+        self, ledger: LedgerStore, tmp_path: Path, paa_home: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """The DENIED close prunes: the capture (and its full tree copy)
+        ran before the permission decision, but the DENIED row carries no
+        effect — the mirror is unreferenced garbage from the moment the
+        denial lands. A PLAN-mode refusal used to leak one tree copy per
+        refused call."""
+        ws = _ws_root(tmp_path)
+        (ws / "note.txt").write_bytes(b"hi\n")
+        harness = DriftHarness(
+            ledger,
+            ws,
+            blob_store=blob_store,
+            steps=[_make("made.txt", b"never\n")],
+            permissions=ToolPermissionPolicy(mode=PermissionMode.PLAN),
+        )
+        harness.model.turns = [
+            ModelTurn(tool_calls=[ToolCall("bash", {"command": "echo x > made.txt"}, "call-d")]),
+            ModelTurn(text="understood"),
+        ]
+        result = await harness.loop.run("try to write")
+        assert result.denied_calls == 1
+        assert not (ws / "made.txt").exists()
+        rows = await ledger.read_correlation(harness.cid)
+        assert [r.event_type for r in rows] == [
+            EventType.TOOL_CALL_PROPOSED,
+            EventType.TOOL_CALL_DENIED,
+        ]
+        backups = paa_home / "workspace-backups"
+        assert not backups.exists() or list(backups.iterdir()) == []
+
+    async def test_a_drifting_shell_keeps_exactly_one_mirror_dir(
+        self, ledger: LedgerStore, tmp_path: Path, paa_home: Path, blob_store: FakeBlobStore
+    ) -> None:
+        """The compensable half of the fence: a COMPLETED-carried candidate
+        keeps its mirror — it is the restore's material, referenced by the
+        effect the row carries. Exactly one dir, exactly the effect's id."""
+        ws = _ws_root(tmp_path)
+        (ws / "note.txt").write_bytes(b"hi\n")
+        harness = DriftHarness(
+            ledger, ws, blob_store=blob_store, steps=[_make("made.txt", b"created\n")]
+        )
+        harness.model.turns = [
+            ModelTurn(tool_calls=[ToolCall("bash", {"command": "echo x > made.txt"}, "call-1")]),
+            ModelTurn(text="done"),
+        ]
+        await harness.loop.run("shell write")
+        rows = await ledger.read_correlation(harness.cid)
+        effect = next(
+            r for r in rows if r.event_type is EventType.TOOL_CALL_COMPLETED
+        ).payload["effect"]
+        backups = paa_home / "workspace-backups"
+        assert list(backups.iterdir()) == [backups / effect["id"]]
+        assert (backups / effect["id"] / "note.txt").read_bytes() == b"hi\n"
 
 
 class TestSnapshotBackupAndRestore:

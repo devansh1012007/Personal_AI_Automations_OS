@@ -151,7 +151,7 @@ Partial reads (targeted sections, traced call paths):
 - Confidence: confirmed
 - Category: consistency
 - Component: coder/agent.py, core/types.py, ledger/recovery.py
-- Location: src/paa/core/types.py:252-257 (event types); src/paa/coder/loop.py:453-455 ("Session start/end … are emitted by the composition root that builds the agent"); src/paa/coder/agent.py:119-277 and src/paa/cli/coder.py:145-275 (no emission anywhere); consumers at src/paa/ledger/recovery.py:372-384 and src/paa/ledger/replay.py:286-295, 490–495
+- Location: src/paa/core/types.py:252-257 (event types); src/paa/coder/loop.py:844-845 ("Session start/end … are emitted by the composition root that builds the agent"); src/paa/coder/agent.py:119-277 and src/paa/cli/coder.py:145-275 (no emission anywhere); consumers at src/paa/ledger/recovery.py:372-384 and src/paa/ledger/replay.py:286-295, 490–495
 - Root cause: ADR-0046's eight-event coder vocabulary assigns the session bookends to the composition root; `CoderAgent.build` (the only composition root) emits neither, nor does the CLI. The types are exercised only by tests that hand-build events (`tests/coder/test_recovery_chaos.py:372,445`).
 - Trigger: any `paa agent` run.
 - Expected: the session's lineage carries STARTED/ENDED bookends so a ledger reader can see session boundaries, and recovery's coder-lineage exemption has its full vocabulary in real data.
