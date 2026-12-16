@@ -122,7 +122,7 @@ CLI `paa run <id>` / daemon dispatch / API `?run=true`
       → project(ledger, cid) (ledger/replay.py:577)
       → _hydrate → context builder (context_agents.py:424)
       → _plan → planner (reasoning.py:89)
-      → _check_policy → policy agent (policy.py:243)
+      → _check_policy → policy agent (policy.py:256)
       → _execute_steps: per step
         → EXECUTION_STARTED (ledger)
         → WorkerCell.handle → sandbox.run (reasoning.py:431)

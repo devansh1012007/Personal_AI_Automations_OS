@@ -142,7 +142,10 @@ class TestSignalIngestion:
             return real(rt)
 
         monkeypatch.setattr(app_module, "_signal_repo", counting)
-        with TestClient(app_module.create_app(runtime)) as client:
+        _app = app_module.create_app(runtime)
+        with TestClient(
+            _app, headers={"Authorization": f"Bearer {_app.state.api_token}"}
+        ) as client:
             assert builds == [1]  # built at create_app, before any request
             client.post("/signals", json={"channel": "x", "payload": {"a": 1}})
             client.get("/memory/signals")

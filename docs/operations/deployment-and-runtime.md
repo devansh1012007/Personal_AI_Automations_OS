@@ -140,7 +140,7 @@ All state under `PAA_HOME` (default `~/.paa`, outside the repo):
 ## Health / observability
 
 - `paa doctor` reports live backends and sandbox isolation level
-  (`cli/main.py:311`).
+  (`cli/main.py:316`).
 - `GET /health` returns backend type names and open task count
   (`api/app.py:71`).
 - `src/paa/observability/` (logging, metrics, tracing, runs) is wired into

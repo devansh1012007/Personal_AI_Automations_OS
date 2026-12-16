@@ -169,7 +169,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Category: consistency
 - Component: cli (cross-command)
 - Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:168-172,233–235; src/paa/cli/record.py:144-153,178–180; observe.py:177-186,201–203; attest.py:194-206,230–242; pipeline publish (main.py:1429-1430). refusal→1: main.py:160-162 (submit mandate), main.py:271-277 (ledger anomaly), skills.py:160-163; usage→1: coder.py:104-143 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
-- Root cause: each wave set its own local contract (some documented in docstrings and pinned by tests — rollback 0/1/2 in src/paa/cli/main.py:309-315; thread "observe/record rule" in thread.py:31-33), but no shared rule was ever stated for the whole CLI, and `paa agent` never states one.
+- Root cause: each wave set its own local contract (some documented in docstrings and pinned by tests — rollback 0/1/2 in src/paa/cli/main.py:314-320; thread "observe/record rule" in thread.py:31-33), but no shared rule was ever stated for the whole CLI, and `paa agent` never states one.
 - Trigger: any script branching on exit codes across commands.
 - Expected: one stated convention (e.g. typer's 2=usage; 1=refused/failed subject) in the CLI's module docstring, honored everywhere.
 - Actual: `paa agent --mode bogus` → 1 while `paa record run --mode bogus` → 2 for the same class of error.
@@ -182,7 +182,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: ux
 - Component: cli/main.py
-- Location: src/paa/cli/main.py:156 (`mod = ComplexityModality(modality.upper()) if modality else None` — unguarded inside `_do()`).
+- Location: src/paa/cli/main.py:161 (`mod = ComplexityModality(modality.upper()) if modality else None` — unguarded inside `_do()`).
 - Root cause: the enum coercion was never given the treatment `paa agent --modality` gets (coder.py:130-139 catches and names the valid values).
 - Trigger: `paa submit "x" --modality STANDRD`.
 - Expected: `unknown modality 'STANDRD' — expected one of SIMPLE, STANDARD, COMPLEX, MAX`, exit 1 (or 2).
@@ -296,7 +296,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: ux / safety
 - Component: cli/main.py
-- Location: src/paa/cli/main.py:266-489 (rollback acts immediately; its safety is the journal + idempotency stated at :280–293).
+- Location: src/paa/cli/main.py:271-487 (rollback acts immediately; its safety is the journal + idempotency stated at :280–293).
 - Trigger: the skill's destructive-ops checklist (recover/drain/prune/rollback).
 - Expected: for the one command whose whole job is settling effects, a `--dry-run` (report what would settle) costs little and matches the daemon's own preview-then-delete discipline (daemon.py:381-412).
 - Actual: recover/drain/prune answers are fine (recover re-runs the standard boot sweep; drain is claim-based; prune is daemon-only with a preview-first tick), but rollback has no preview.

@@ -61,12 +61,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -140,16 +142,43 @@ Fetcher = Callable[[str, str, dict[str, Any] | None], tuple[int, Any]]
 """``(method, path, json_body) -> (status, body)``; body is parsed JSON or text."""
 
 
+def _resolve_token() -> str | None:
+    """The bearer token for the live pass (P2-5).
+
+    Resolution mirrors the app's own order — ``PAA_API_TOKEN`` first, then
+    the token file at ``PAA_HOME/api-token`` — because the pass runs
+    against an API whose mutating routes refuse requests without it. The
+    compose deployment now requires the env token; a local ``paa serve``
+    has the file. ``None`` means no token could be found: the pass still
+    runs (read-only checks would pass), and the first mutating check
+    reports the 401 it gets — which is the honest result.
+    """
+    explicit = os.environ.get("PAA_API_TOKEN")
+    if explicit is not None:
+        return explicit
+    home = os.environ.get("PAA_HOME")
+    if home:
+        token_path = Path(home) / "api-token"
+        if token_path.is_file():
+            return token_path.read_text(encoding="utf-8").strip()
+    return None
+
+
 def _real_fetcher(base_url: str) -> Fetcher:
     """Do HTTP against the live API with urllib (stdlib-only on the host)."""
 
+    token = _resolve_token()
+
     def fetch(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
         data = json.dumps(body).encode() if body is not None else None
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
         req = urllib.request.Request(  # noqa: S310  # the operator's own loopback URL, audited in main()
             f"{base_url}{path}",
             data=data,
             method=method,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
         )
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310

@@ -59,11 +59,24 @@ _IRREVERSIBLE_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\bshutil\.rmtree\b", "recursive tree delete"),
     (r"\bos\.(remove|unlink|rmdir)\b", "file deletion"),
     (r"\bDROP\s+(TABLE|DATABASE|SCHEMA)\b", "destructive DDL"),
-    (r"\bTRUNCATE\s+TABLE\b", "table truncation"),
-    (r"\bgit\s+push\s+.*--force\b", "force push"),
+    #
+    # Phase-2 widenings (D4, the plan's four — ``rm`` flag spellings were
+    # already the w1_a06 cluster fix): the push rule also catches the short
+    # ``-f`` flag wherever it sits in the argv; the delete rule also catches
+    # schema-qualified tables (``public.users``); TRUNCATE also catches the
+    # bare form without the ``TABLE`` keyword. False-block rate is measured
+    # on the P3 run (the D4 caveat), not guessed here.
+    (
+        r"\bTRUNCATE\s+(?:TABLE\s+)?\w+",
+        "table truncation",
+    ),
+    (
+        r"\bgit\s+push\s+(?:\S+\s+)*-f\b|\bgit\s+push\s+.*--force\b",
+        "force push",
+    ),
     (r"\bgit\s+reset\s+--hard\b", "hard reset"),
     (r"\bmkfs\b|\bdd\s+if=", "raw device write"),
-    (r"\bDELETE\s+FROM\s+\w+\s*(;|\n|$)", "unqualified delete"),
+    (r"\bDELETE\s+FROM\s+[\w.]+\s*(;|\n|$)", "unqualified delete"),
 )
 
 
@@ -247,9 +260,14 @@ class PolicyRiskAgent(Agent):
         blob = self._render(goal, steps)
 
         rule_block, rule_gate = await self._check_rules(blob)
+        # LOCKDOWN runs first: its air-gap refusal — the promise the mode
+        # exists to keep — must be the reason the ledger records for a plan
+        # that both declares an ungranted permission and trips the air-gap
+        # check, not the permissions bookkeeping (D3, Phase 2; the strict
+        # xfail that pinned this reorder lives no more).
         checks = (
-            self._check_permissions(steps, ctx),
             self._check_lockdown(blob, steps, ctx),
+            self._check_permissions(steps, ctx),
             self._check_irreversible(blob, ctx),
             self._check_read_only(blob, ctx),
             self._check_paths(blob),

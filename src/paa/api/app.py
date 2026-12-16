@@ -5,11 +5,18 @@ does not hold application state, make model calls, or write to operational
 tables directly. A request becomes either a ledger event (via the orchestrator)
 or a cold-lake row (via the signal repository), and nothing more.
 
-Two guarantees enforced here:
+Three guarantees enforced here:
 
 * **Loopback only.** ``Settings.api_host`` is validated to be loopback unless
   ``PAA_ALLOW_NON_LOOPBACK=1``, so the RFC's "no public edge ingestion" rule is
   a startup check, not a deployment note.
+* **Bearer auth on every mutating route (P2-5, D2).** Even on loopback, any
+  local user can otherwise approve a gate or submit a task — the loopback
+  bind constrains the *network* path, not the *principal*. The token is
+  resolved once at ``create_app``: ``PAA_API_TOKEN`` when set, else
+  ``PAA_HOME/api-token`` (generated, mode 0600, if absent). Non-loopback
+  binds refuse to start without the explicit env value (the settings
+  validator). Read-only routes stay open.
 * **Backpressure, not collapse.** When the queue is deep, non-essential
   ingestion returns HTTP 429 rather than accepting work the runtime cannot keep
   up with (RFC §6.2).
@@ -22,7 +29,11 @@ extra installs it.
 
 from __future__ import annotations
 
+import hmac
+import os
+import secrets
 import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -38,6 +49,7 @@ from paa.api.schemas import (
     TaskStatusResponse,
     TaskSubmitResponse,
 )
+from paa.core.errors import PaaError
 from paa.memory.touch import touch_recalled
 from paa.models.base import redact
 
@@ -50,6 +62,55 @@ __all__ = ["create_app"]
 
 log = structlog.get_logger(__name__)
 
+#: The bearer-token file the app resolves when ``PAA_API_TOKEN`` is unset
+#: (P2-5). Mode 0600 by construction; the directory is the settings home.
+API_TOKEN_FILENAME = "api-token"
+
+
+def resolve_api_token(home: Path, explicit: str | None) -> str:
+    """The bearer token the mutating routes will require (P2-5).
+
+    Resolution order: the operator's explicit ``PAA_API_TOKEN`` first (used
+    verbatim, nothing written); else the token file at ``home/api-token`` —
+    read if present, generated and stored (mode 0600) if absent. A token
+    that cannot be read or written is a startup failure, not a warning: an
+    app that authenticates against a token it could not establish is an
+    app whose gate approvals are up for grabs to any local user.
+    """
+    if explicit is not None:
+        if not explicit.strip():
+            # The env shape PAA_API_TOKEN= (empty) is a *value*, not an
+            # absence — pydantic-settings hands the empty string straight
+            # through — and authenticating against "Bearer " is either a
+            # silent lockout or, on stacks that preserve trailing OWS, a
+            # token any request carries. Refuse it as loudly as the empty
+            # *file* below: the one security boundary this module owns.
+            raise PaaError(
+                "PAA_API_TOKEN is set but empty — an empty token is not a "
+                "credential; set a real value or unset the variable to "
+                "fall back to the token file"
+            )
+        return explicit
+    token_path = home / API_TOKEN_FILENAME
+    if token_path.exists():
+        token = token_path.read_text(encoding="utf-8").strip()
+        if token:
+            return token
+        raise PaaError(
+            f"{token_path} is empty — the API cannot authenticate against a "
+            "blank token; delete the file to regenerate, or set PAA_API_TOKEN"
+        )
+    token = secrets.token_urlsafe(32)
+    # Write with mode 0600 from the first byte: never create-then-chmod,
+    # which leaves a window where the secret is group-readable.
+    fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, token.encode("utf-8"))
+    finally:
+        os.close(fd)
+    log.info("api.api_token_generated", path=str(token_path), mode="0600")
+    return token
+
 
 def create_app(runtime: Runtime) -> FastAPI:
     """Build the FastAPI app bound to an already-built :class:`Runtime`.
@@ -58,13 +119,40 @@ def create_app(runtime: Runtime) -> FastAPI:
     share one runtime (one database, one ledger) and so tests can pass a
     runtime wired with fakes.
     """
-    from fastapi import FastAPI, HTTPException
+    from fastapi import Depends, FastAPI, Header, HTTPException
 
     app = FastAPI(
         title="PAA Ingestion API",
         version=__version__,
         summary="Local-first cognitive runtime — ingestion edge",
     )
+
+    # -- the bearer token every mutating route requires (P2-5, D2) ----
+    api_token = resolve_api_token(runtime.settings.home, runtime.settings.api_token)
+    app.state.api_token = api_token
+
+    def _require_bearer_token(
+        authorization: str | None = Header(default=None),
+    ) -> None:
+        """401 unless the request carries this run's bearer token.
+
+        The loopback bind constrains the network path, not the principal:
+        without the token check, any local user could approve a gate or
+        submit work. Read-only routes do not carry this dependency.
+        """
+        supplied = authorization or ""
+        expected = f"Bearer {api_token}"
+        if not hmac.compare_digest(supplied.encode(), expected.encode()):
+            raise HTTPException(
+                status_code=401,
+                detail=(
+                    "the mutating endpoints require the API bearer token "
+                    "(Authorization: Bearer <token>; PAA_HOME/api-token, mode "
+                    "0600 — or the PAA_API_TOKEN the operator set)"
+                ),
+            )
+
+    _auth = [Depends(_require_bearer_token)]
 
     # -- health --------------------------------------------------------
     @app.get("/health", response_model=HealthResponse)
@@ -121,7 +209,8 @@ def create_app(runtime: Runtime) -> FastAPI:
         )
 
     # -- task submission ----------------------------------------------
-    @app.post("/tasks", response_model=TaskSubmitResponse, status_code=201)
+    @app.post("/tasks", response_model=TaskSubmitResponse, status_code=201,
+           dependencies=_auth)
     async def submit_task(body: TaskRequestBody) -> TaskSubmitResponse:
         if not await _admit(runtime, essential=False):
             raise HTTPException(
@@ -178,7 +267,8 @@ def create_app(runtime: Runtime) -> FastAPI:
             is_terminal=p.is_terminal,
         )
 
-    @app.post("/tasks/{correlation_id}/gate", response_model=TaskStatusResponse)
+    @app.post("/tasks/{correlation_id}/gate", response_model=TaskStatusResponse,
+           dependencies=_auth)
     async def clear_gate(correlation_id: str, body: GateRequest) -> TaskStatusResponse:
         cid = _parse_uuid(correlation_id)
         from paa.core.errors import PaaError
@@ -191,7 +281,8 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=409, detail=redact(str(exc))) from exc
         return await task_status(correlation_id)
 
-    @app.post("/tasks/{correlation_id}/correction", status_code=202)
+    @app.post("/tasks/{correlation_id}/correction", status_code=202,
+           dependencies=_auth)
     async def record_correction(correlation_id: str, body: dict[str, Any]) -> dict[str, str]:
         """Record a user correction for one lineage.
 
@@ -242,7 +333,8 @@ def create_app(runtime: Runtime) -> FastAPI:
     # in ``Runtime.build``; the edge reuses this one.
     signal_repo = _signal_repo(runtime)
 
-    @app.post("/signals", response_model=SignalResponse, status_code=201)
+    @app.post("/signals", response_model=SignalResponse, status_code=201,
+           dependencies=_auth)
     async def ingest_signal(body: SignalRequest) -> SignalResponse:
         from paa.core.errors import StorageError
 
@@ -364,7 +456,8 @@ def create_app(runtime: Runtime) -> FastAPI:
             for s in signals
         ]
 
-    @app.post("/memory/drain", response_model=BatchReportView, status_code=200)
+    @app.post("/memory/drain", response_model=BatchReportView, status_code=200,
+            dependencies=_auth)
     async def drain_memory(limit: int = 25) -> BatchReportView:
         """Run one MemoryCreator batch over unprocessed cold-lake signals."""
         if not await _admit(runtime, essential=False):

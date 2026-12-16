@@ -47,6 +47,7 @@ COMPOSE_FILES = (
 _EXPECTED_FIELDS = {
     "PAA_HOME": "home",
     "PAA_API_HOST": "api_host",
+    "PAA_API_TOKEN": "api_token",
     "PAA_API_PORT": "api_port",
     "PAA_STORAGE__BACKEND_RELATIONAL": "storage.backend_relational",
     "PAA_STORAGE__POSTGRES_DSN": "storage.postgres_dsn",

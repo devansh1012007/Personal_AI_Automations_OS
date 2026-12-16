@@ -101,7 +101,11 @@ def client(runtime: Runtime) -> TestClient:
 
     from paa.api import create_app
 
-    return TestClient(create_app(runtime))
+    # P2-5: the mutating routes require the app's bearer token; the suite
+    # authenticates with the very token the app resolved, so the fixtures
+    # test everything else and auth has its own dedicated tests.
+    app = create_app(runtime)
+    return TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
 
 
 @pytest.fixture

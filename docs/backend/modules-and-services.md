@@ -152,7 +152,7 @@ SAFE, path traversal/forbidden roots, operator rules (regex), anti-goals
 
 **Failure behavior:** Malformed operator rules are logged and skipped, not
 fatal (`policy.py:243`). Anti-goal embedding failure → blocked rather than
-proceeding unchecked (`policy.py:286`).
+proceeding unchecked (`policy.py:304`).
 
 ### `delegation.py` — Delegation graph
 **Responsibility:** `DelegationGraph` per correlation enforces depth, cycle,
@@ -473,7 +473,7 @@ passed>0).
 | Duplicate ledger event | `ledger/store.py:173` | Return existing event (idempotent) |
 | Model unavailability | `router.py:335` | Escalate if permitted; else `ModelUnavailableError` |
 | Structured output invalid | `src/paa/models/router.py:364` | Escalate trigger; `StructuredOutputError` after retries |
-| Policy violation | `policy.py:153` | `STATUS_BLOCKED` verdict → `POLICY_BLOCKED`/`SECURITY_VIOLATION` event |
+| Policy violation | `policy.py:166` | `STATUS_BLOCKED` verdict → `POLICY_BLOCKED`/`SECURITY_VIOLATION` event |
 | Missing permission | `agents/base.py:333` | `AgentResult.failure` (`PermissionDeniedError`) |
 | Sandbox step failure | `src/paa/pipelines/builtin.py:812` | `VALIDATION_FAILED`; retry up to `max_step_retries` |
 | Validation failure | `validation/engine.py:235` | Binary FAIL; critic can only downgrade |

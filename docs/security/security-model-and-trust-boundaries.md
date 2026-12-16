@@ -70,7 +70,7 @@ it is "a guard against a confused agent, not a hostile one" (`sandbox/base.py:26
 ### 6. Workspace jail
 
 `resolve_workspace` / `assert_inside_workspace` resolve paths (collapse `..`,
-follow symlinks) and confine writes to one directory (`sandbox/base.py:607`,
+follow symlinks) and confine writes to one directory (`sandbox/base.py:610`,
 `:628`). Comparison on resolved paths defeats `..`/symlink escapes.
 
 ### 7. Environment allowlist (no ambient secret leakage)

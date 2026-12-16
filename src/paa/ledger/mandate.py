@@ -133,19 +133,28 @@ class Scope:
     any registered pipeline; a non-empty tuple is the operator's
     explicit selection list, and a run asking for a pipeline outside it
     is refused, per the C6.5 rule: authority limits pipelines, an
-    overlay never widens them, and nothing auto-scores). Anything
+    overlay never widens them, and nothing auto-scores); ``tool_call_limit``
+    is the per-run tool-call quota the grant covers (``None`` when
+    unbounded — P2-4: enforced as a deterministic refusal at the
+    recorder proxy seam, where every mediated call is counted). Anything
     narrower than the work it describes is a claim the ledger cannot
-    defend — these four fields are all of it.
+    defend — these five fields are all of it.
     """
 
     workspace: str | None = None
     permission_mode: str | None = None
     budget: int | None = None
     pipelines: tuple[str, ...] | None = None
+    tool_call_limit: int | None = None
 
     def __post_init__(self) -> None:
         if self.budget is not None and self.budget < 0:
             raise ValueError(f"mandate budget must be non-negative, got {self.budget}")
+        if self.tool_call_limit is not None and self.tool_call_limit < 0:
+            raise ValueError(
+                "mandate tool_call_limit must be non-negative, "
+                f"got {self.tool_call_limit}"
+            )
         if self.pipelines is not None and not self.pipelines:
             raise ValueError(
                 "mandate pipeline scope must name at least one pipeline; "
@@ -173,6 +182,10 @@ def scope_payload(scope: Scope) -> dict[str, Any]:
     }
     if scope.pipelines is not None:
         payload["pipelines"] = list(scope.pipelines)
+    if scope.tool_call_limit is not None:
+        # P2-4: additive like ``pipelines`` — present when the grant set it,
+        # absent otherwise, never a null widening the golden shape.
+        payload["tool_call_limit"] = scope.tool_call_limit
     return payload
 
 
@@ -291,6 +304,7 @@ def explicit_mandate(
     permission_mode: str | None = None,
     budget: int | None = None,
     pipelines: list[str] | None = None,
+    tool_call_limit: int | None = None,
 ) -> Mandate:
     """An explicitly asserted mandate, stamped with the effective policy.
 
@@ -308,6 +322,7 @@ def explicit_mandate(
             permission_mode=permission_mode or policy.mode.value,
             budget=budget,
             pipelines=tuple(pipelines) if pipelines is not None else None,
+            tool_call_limit=tool_call_limit,
         ),
     )
 

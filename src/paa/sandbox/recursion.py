@@ -24,21 +24,32 @@ that returns to an *ancestor* is a cycle. A visited-set would reject the first
 case and a naive parent-only check would miss the three-node version of the
 second.
 
-**Wiring status — read before relying on this module.** As of this writing
-**no production path** constructs :class:`RecursionGuard`: the only importer
-is the re-export in ``paa.sandbox.__init__``, plus tests. The *live* RFC §11
-enforcement is the independent implementation in
-:mod:`paa.agents.delegation` — its own ``DelegationGraph``/``DelegationRegistry``
-(defaults ``max_depth=2``, ``max_nodes=32``, not the profile-derived ceilings
-below) — and ``paa.pipelines.compose`` raises its own ``RecursionGuardError``
-checks rather than calling this guard. Consequently ``paa.sandbox.base``'s
-claim that ``SandboxSpec.recursion_depth`` is "Enforced by
-:class:`~paa.sandbox.recursion.RecursionGuard`" is **not true of the running
-system**. Routing the live call sites through this module — or retiring this
-module in favour of the live one — is a cross-module change that cannot be
-made from this file; until one of those happens, treat this module as the
-reference statement of the RFC §11 semantics and :mod:`paa.agents.delegation`
-as the enforced one, and never assume a change here alters shipped behaviour.
+**Wiring status — read before relying on this module.** Phase 2 (P2-3)
+wired :class:`RecursionGuard` into the **cross-process session-spawn
+boundary**: :func:`paa.sandbox.base.build_child_env` carries a
+``PAA_RECURSION_DEPTH`` count in every child env and calls
+:meth:`RecursionGuard.check_depth` on the *child's* depth, refusing a spawn
+past the operator's ``absolute_recursion_ceiling`` (the guard runs on the
+MAX profile — the least-lowering — and its ``min`` rule is exact: the
+operator's knob can *lower* the effective ceiling below 4 but can never
+*raise* it above the MAX profile's 4, exactly as the guard's own rule
+says — a profile may only lower, never raise). The *in-process* RFC §11 enforcement is still the
+independent implementation in :mod:`paa.agents.delegation` — its own
+``DelegationGraph``/``DelegationRegistry`` (defaults ``max_depth=2``,
+``max_nodes=32``, not the profile-derived ceilings below) — and
+``paa.pipelines.compose`` (``MAX_COMPOSITION_DEPTH=8``) raises its own
+``RecursionGuardError`` checks rather than calling this guard. The three
+homes reconcile in one sentence: **DelegationRegistry guards in-process
+agent delegation (2), MAX_COMPOSITION_DEPTH guards in-process pipeline
+composition (8), and this guard — through the spawn env — guards the
+cross-process seam no in-process guard can see (4 by default, operator
+knob)**. Honest boundary, stated plainly: the env var is a channel a
+*hostile* child can rewrite before it invokes ``paa`` again — this
+wiring guards the *confused* chain (the runaway that did not mean to
+nest), matching the PROCESS threat model; a tamper-evident count would
+live in the ledger, not the environment. In-process call sites are still
+not routed through this module; a change here alters shipped behaviour
+only at the spawn boundary.
 """
 
 from __future__ import annotations

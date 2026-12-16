@@ -267,18 +267,29 @@ def from_record_outcome(
     child = bundle.child if bundle is not None else {}
     backend = None
     level = None
+    real_containment: bool | None = None
     if isinstance(containment, dict):
         backend = containment.get("backend")
         level = containment.get("isolation_level")
+        if isinstance(containment.get("real_containment"), bool):
+            real_containment = containment.get("real_containment")
     if not backend:
         backend = child.get("backend")
     if not level:
         level = child.get("isolation_level")
-    sandbox = (
-        f"sandbox {backend} ({level})"
-        if backend and level
-        else "sandbox unknown (no containment facts recorded)"
-    )
+    if real_containment is None and isinstance(child.get("real_containment"), bool):
+        real_containment = child.get("real_containment")
+    if backend and level:
+        # P2-2 (REV-1 M-9): the report renders the *class* the plan's
+        # acceptance asks for — "advisory containment" for the process
+        # backend — from the same ``real_containment`` fact the bundle and
+        # the doctor read, never guessed from the backend name.
+        if real_containment is False:
+            sandbox = f"sandbox {backend} ({level}, advisory containment)"
+        else:
+            sandbox = f"sandbox {backend} ({level})"
+    else:
+        sandbox = "sandbox unknown (no containment facts recorded)"
     harness_argv = list((summary or {}).get("harness") or ())
     if not harness_argv and bundle is not None:
         harness_argv = list(bundle.command)
