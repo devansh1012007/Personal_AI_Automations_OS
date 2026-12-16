@@ -1,8 +1,10 @@
-# PAA Design Exploration — Ten Design Directions
+# PAA Design Exploration — Twenty Design Directions
 
 **Branch:** `feat/paa-web-gui-design-exploration`
 **Companion docs:** `REFERENCE_RESEARCH.md` (research manifest) · `DESIGN_COMPARISON.md` (matrix) · `QA_RESULTS.md` · `INDEPENDENT_REVIEW.md`
-**Implementation:** `/design-lab` (Vite + React + TS; ten lazy-loaded concepts; shared seeded data in `src/data/scenario.ts`)
+**Implementation:** `/design-lab` (Vite + React + TS; twenty lazy-loaded concepts; shared seeded data in `src/data/scenario.ts`)
+
+> **Wave 2 (concepts 11–20).** The first ten directions shipped and were reviewed. The client then asked for ten more — opened by two directions requested directly: **a conversational chat interface** (11) and **a calm ambient agent** (12). Eight further philosophies were selected against the same diversity test, with the added constraint that none may repeat a wave-1 navigation model, layout system, surface treatment or motion language. Wave 2 briefs live in §3b; the wave-2 matrix in §4b.
 
 ---
 
@@ -25,7 +27,7 @@ PAA has **no existing web frontend** (verified: no HTML/JS/TS/Vue/Svelte files, 
 - **Every concept exposes the same five functional areas** (A Overview, B Execution detail, C Evidence & review, D Recovery, E Authority & policy) — each in its own information architecture.
 - **All data is seeded mock data, marked as such** in every concept's chrome.
 
-## 3. The ten briefs
+## 3. The ten briefs (wave 1)
 
 > Each brief below is the authoritative design contract; the same text drives the gallery's brief drawer (`src/concepts/registry.ts`).
 
@@ -189,6 +191,170 @@ PAA has **no existing web frontend** (verified: no HTML/JS/TS/Vue/Svelte files, 
 - **Accessibility.** AA on sand/walnut (≈9:1); rotation disabled under reduced-motion; pin actions keyboard-accessible.
 - **Moodboard.** A wooden desk with cream paper and sage ink; a linen pinboard; Muji stationery; morning light on a manuscript.
 
+## 3b. The ten wave-2 briefs
+
+> Same contract format, same shared semantics, same honesty floor. New in wave 2: two concepts answer the client's direct asks — 11 is the chat interface, 12 is the ambient agent — and all ten must clear the diversity test *against wave 1 as well as each other* (no repeated navigation model, layout system, typographic voice, surface treatment or motion language).
+
+### 11 · Conversational Ledger — *Thread & Turn* — the chat interface
+
+- **Philosophy.** The runtime as a conversation you can audit. Every proposal, denial and proof arrives as a message with its evidence attached — the transcript is the interface, and the ledger is the transcript.
+- **Experience.** A three-pane messenger: thread rail (one thread per run + ambient digest threads), transcript, and a context drawer that follows the conversation. Tool calls arrive as cards with digests; the denial is a refusal card quoting the exact rule; verification lands as a sealed card with all seven checks; approvals are interactive messages.
+- **References.** Conversation-as-interface turn-taking patterns (`ui-ux/interaction-design.md`); the taste library's chat fragment (message anatomy, sealed cards, composer); progressive disclosure inside message cards (`ux-psychology/design-laws.md`).
+- **Composition.** Threads / transcript / context; message types: user turns, agent turns (each citing event ids), policy divider cards, tool-call cards, the refusal card, the sealed verification card, approval request cards, quiet-hours fold card.
+- **Navigation.** Thread rail + presence orb (idle / executing / awaiting human) + context drawer.
+- **Color.** Paper `#F5F4F0`, inkwell `#1B1C20`, agent teal `#0E8F8F`, denial brick `#B4472F`.
+- **Typography.** Manrope for conversation; JetBrains Mono for digests, event ids, timestamps.
+- **Surfaces.** Chat bubbles (one flat corner side), sealed evidence cards, tape-sealed verdicts; hairline separators; shadows only under composer and dialogs.
+- **Motion.** Message rise 180ms; typing dots 600ms (instant under reduced motion); seal stamp 320ms once in view.
+- **Interaction.** Canned turns ("show me the diff", "why was run-91bd0e denied?") + free typing answered from seeded data with an honest fallback; inline approvals that flip to decided; expandable cards; digest inspect; thread switching; unread dots.
+- **Density.** Comfortable — conversational rhythm.
+- **Accessibility.** Transcript is a `role="log"` region with `aria-live="polite"`; composer is a real labelled form; drawer and dialogs trap focus; keyboard thread navigation.
+- **Moodboard.** iMessage discipline meets a trading terminal; a wax seal on a receipt; teal agent turns on paper; a quiet-hours notification fold.
+
+### 12 · Ambient Agent — *Periphery Works* — the ambient agent
+
+- **Philosophy.** The agent lives at the edge of your attention. Calm technology for authority: quiet by default, glanceable in passing, loud only when policy needs a human.
+- **Experience.** A room, not a dashboard: a large ambient header (paused seeded clock, a slowly breathing presence orb, one sentence of state), then dim periphery tiles that brighten as you approach. The attention queue is the single loud element — amber, never more than three items.
+- **References.** Mark Weiser calm technology — periphery and center (`history/design-philosophies.md`); von Restorff isolation for the one loud queue (`ux-psychology/design-laws.md`); glanceable information design (`information-design/information-hierarchy.md`).
+- **Composition.** Rooms: the Room (overview), the Wall (executions as a horizon timeline), the Shelf (bundles as books you pick up), the Bench (recovery as a repair job), the House Rules (policy placards).
+- **Navigation.** Ambient header + quiet room switcher.
+- **Color.** Dusk `#11141B`, wainscot `#1B2029`, mist `#8B95A8`, emberglo amber `#FFA85C` reserved for human attention only.
+- **Typography.** Figtree light at large sizes; quiet small caps; Spline Sans Mono data.
+- **Surfaces.** Soft-glow tiles on matte room walls; no borders; whitespace is the material.
+- **Motion.** Two speeds only: 4–8s breathing presence and 240ms approach brightening; everything else instant. Reduced motion freezes the breath into a static glow.
+- **Interaction.** Approach-to-focus tiles (hover AND focus-within); book pickup with reading overlay; bench decisions; digest inspect.
+- **Density.** Low — calm.
+- **Accessibility.** Tiles are real buttons with soft focus rings; the SVG horizon has per-run aria-labels and focusable run buttons; reading overlay traps focus; body text at AA on dusk.
+- **Moodboard.** A dark smart-home display at night; Teenage Engineering restraint; one amber lamp in a quiet room; a museum vitrine.
+
+### 13 · Bento Grid OS — *Box & Crumb*
+
+- **Philosophy.** Everything is a tile you can rearrange in your head. Bento modularity: rounded cells, generous fill, one fact per box — playfulness with an honest spine.
+- **Experience.** A mosaic of rounded tiles (run tiles with phase rings, a policy tile that flips, a ledger tile streaming hash rows, a budget tile) that filters by category chips and opens full-record bottom sheets. Focus mode dims every tile that is not the selected run's.
+- **References.** Modular grid systems (`layout/grid-systems.md`); Gestalt common region (`foundations/gestalt-and-perception.md`); Apple-keynote bento discipline and Superlist playfulness (`inspiration/websites`).
+- **Composition.** 6-column mosaic (2/3/4/6-col spans) reflowing to 1 column; every tile exactly one fact or one action; bottom sheets for depth.
+- **Navigation.** Category chips + focus mode; the tiles are the map.
+- **Color.** Oat cream `#FAF7F2`, espresso `#221E1A`, tangerine `#F97316`, pool blue `#3B82F6`.
+- **Typography.** Plus Jakarta Sans with chunky numerals; Fira Code digests.
+- **Surfaces.** Soft tiles: 1px inner highlight, 16–20px radius, no harsh shadows; layered sheets.
+- **Motion.** 200ms pop-and-settle (`cubic-bezier(0.2, 0.8, 0.2, 1)`); tiles never bounce; reduced motion pops instantly.
+- **Interaction.** Tile tap → bottom sheet (focus trap, Esc); chip filters; focus dimming; flip tiles; ring draws.
+- **Density.** Medium — mosaic rhythm.
+- **Accessibility.** Flip tiles carry aria-pressed/aria-expanded; phase rings have text fallbacks; diff regions are labelled scroll regions.
+- **Moodboard.** An Apple event slide; a neatly packed lunchbox; Doshi Levien tile proportions; a wall of friendly widgets.
+
+### 14 · Morning Broadsheet — *The Ledger Gazette*
+
+- **Philosophy.** The agent files its work as the morning paper. Broadsheet journalism for evidence: masthead, columns, rules of ink — read it with coffee, keep the receipt.
+- **Experience.** "THE LEDGER GAZETTE — Trust the work, not the summary": the primary run is the lead story above the fold; the denial is a crime brief; the interruption is a correction; the incomplete bundle is a story with named gaps; the unknown waits in "Awaiting the Editor". Evidence renders as Exhibits; policy rules are the classifieds.
+- **References.** Editorial multipage systems (`typography/editorial-design.md`); newspaper period textures (`visual-styles/texture-and-period-styles.md`); certificates-and-documents authority (`applications/certificates-and-documents.md`).
+- **Composition.** 4–5 justified columns with column rules, drop caps, deck headlines, bylines credited to THE RULE TABLE; halftone plates as CSS patterns; a visible fold line.
+- **Navigation.** Newspaper section strip: Front Page / Runs / Exhibits / Corrections / Classifieds.
+- **Color.** Newsprint `#F2EFE6`, press ink `#1B1812`, stamp red `#B3382C` (one spot color), halftone grey.
+- **Typography.** Playfair Display masthead and headlines; Newsreader justified body with drop caps; IBM Plex Mono agate data.
+- **Surfaces.** Paper grain, halftone plates, fold shadow, rubber stamps.
+- **Motion.** Page fold 350ms; stamp thump (scale 1.15→1); nothing else moves.
+- **Interaction.** Section jumps; exhibit unfold; story → record drawer; reply-coupon decisions with aria-live.
+- **Density.** High — broadsheet.
+- **Accessibility.** Justified columns keep readable measure; agate never below 11px; ink on newsprint at AA.
+- **Moodboard.** A 1960s broadsheet on a cafe table; a red RECEIPT stamp; halftone photos of machinery; agate classified columns.
+
+### 15 · Starship Bridge — *Bridge Station K-7*
+
+- **Philosophy.** Agent authority as a starship bridge. Fictional-but-rigorous FUI: every panel a station, every decision a console — sci-fi spectacle with real information design.
+- **Experience.** A central situation table (SVG orbit map: mandate planet, policy gate ring, execution trajectory, evidence belt, verification beacon) flanked by bridge stations — Helm, Tactical, Science, Engineering, Ops. Targeting a run retargets every station: selection is navigation.
+- **References.** Sci-fi FUI discipline (`visual-styles/interface-styles.md`); causal diagrams (`information-design/diagrams-and-infographics.md`); continuous vs discrete motion (`motion-and-interaction/motion-principles.md`).
+- **Composition.** Angular clipped-corner panels, 1px luminous frames, radar sweep widget, subsystem bars for budget, vector readouts in mono; the denial is a "deflector event" that still quotes the exact rule and risk score.
+- **Navigation.** Station bar + situation-table targeting.
+- **Color.** Void black `#050A14`, hull steel `#0E1626`, ion cyan `#38E1FF`, warp amber `#FFC155` (alerts only).
+- **Typography.** Rajdhani stenciled caps; Share Tech Mono readouts.
+- **Surfaces.** Clipped-corner glass panels, luminous 1px frames, reticle overlays.
+- **Motion.** 300ms holo sweeps, radar loops, reticle locks, dash-flow on trajectories — all static glow under reduced motion.
+- **Interaction.** Table targeting syncs stations; station tabs; flight log with tier chips; repair-order console; digest inspect.
+- **Density.** High — cockpit.
+- **Accessibility.** Text at ≥4.5:1 on panels; every glyph state carries words; the SVG table has aria summaries and a parallel text alternative list.
+- **Moodboard.** An Expanse-grade bridge console; a targeting reticle; the Star Trek TNG engineering wall; a holographic tactics table.
+
+### 16 · Cultivated Runtime — *Greenhouse 9*
+
+- **Philosophy.** Agent work is a garden, not a factory. Runs grow from mandate seeds, evidence is the harvest, policy is the trellis — biophilic calm with horticultural honesty.
+- **Experience.** The primary run as a plant in full growth (SVG: seed → sprout → branching → flowering; tool calls as tier-labelled leaves); the denied run as a pruned branch with the rule quoted on the shears tag; the interrupted run as a transplant on the grafting bench; the unknown outcome as an unopened bud, watered and waiting.
+- **References.** Biophilic visual languages (`graphic-design/visual-styles.md`); colour psychology of greens (`colour/colour-psychology.md`); metaphor as structure (`ux-psychology/design-laws.md`).
+- **Composition.** Beds: Greenhouse (overview), Beds (executions), Harvest (evidence baskets), Grafting (recovery), Trellis (authority); growth rings show budget.
+- **Navigation.** Bed tabs styled as garden labels.
+- **Color.** Terrarium light `#F1F6EC`, loam `#33392B`, sprout green `#6DA34D`, clay pot `#C08552`.
+- **Typography.** Quicksand headings, Karla body, Fira Mono plant tags.
+- **Surfaces.** Paper-mâché beds, organic uneven radii, no hard edges; gentle shadows.
+- **Motion.** Slow growth (600ms stroke draw-ins), petal opens; no sway under reduced motion.
+- **Interaction.** Plant inspect; leaf tooltips (keyboard reachable); harvest unpack; prune story; trellis rules; recovery decisions.
+- **Density.** Airy — garden.
+- **Accessibility.** SVG diagrams carry aria summaries + visually-hidden alternatives; amber only for attention; AA on light beds.
+- **Moodboard.** A greenhouse bench at morning; botanical illustration plates; terracotta tags tied with twine; a gardener's notebook.
+
+### 17 · Soft Instrument — *Atelier Plié*
+
+- **Philosophy.** The runtime as a soft instrument panel. Extruded controls on a single matte field — neumorphism with discipline: one light source, real states, honest data.
+- **Experience.** Embossed run dials with status needles, a raised budget gauge, an inset attention groove; authority as a console of physical controls (risk knobs at their real seeded values, read-only and labeled as recorded).
+- **References.** Neumorphism rules and pitfalls (`visual-styles/interface-styles.md`); light and shadow (`foundations/elements-of-design.md`); accessible contrast on low-separation surfaces (`accessibility/accessible-colour.md`).
+- **Composition.** Single matte field; raised/inset/flat states from ONE top-left light; never cards on cards; every state carries a word.
+- **Navigation.** Embossed tab rail of raised pills.
+- **Color.** Matte greige `#E8E4DD`, espresso ink `#3B3733`, lavender `#8E7CC3` (mediated), coral `#E5836B` (denied/attention); darkened text variants for AA.
+- **Typography.** Poppins labels; Ubuntu Mono readouts.
+- **Surfaces.** Extruded and inset soft shadows only; no borders.
+- **Motion.** 150ms soft presses; 600ms dial ease-outs; nothing decorative.
+- **Interaction.** Dial press → the run's console; knob/slider/toggle physicality (concept-only controls honestly labeled); tool-call search; digest inspect; recovery buttons.
+- **Density.** Low-medium — instrument spacing.
+- **Accessibility.** The core neumorphism risk is answered head-on: text always at full ink on the flat field, focus rings 2px espresso, states always worded.
+- **Moodboard.** A synth panel in a studio; a wall of soft push buttons; a ceramic switch plate; morning light from one window.
+
+### 18 · Agent Metropolis — *Bureau of Blocks*
+
+- **Philosophy.** The runtime is a city you survey. Runs are buildings, policy is zoning, evidence is the records hall — an isometric metropolis of agent work.
+- **Experience.** A hand-authored isometric city: building height = duration, lit windows = phases done, sandbox fences around active builds, the event ledger as a tram line with numbered stops (hover a stop to read its event); the denied run is a stopped excavator with a zoning notice; the unknown is a fogged building, "survey pending".
+- **References.** Isometric and spatial diagram systems (`information-design/diagrams-and-infographics.md`); wayfinding (`ui-ux/information-architecture.md`); von Restorff landmark (`ux-psychology/design-laws.md`).
+- **Composition.** Districts: Automation Quarter, Civic Center (City Hall = the deterministic policy engine), Archives (Records Hall floor plan), Repair Works, Permit Desk; camera pans and zooms; clicking a building opens its permit file.
+- **Navigation.** City canvas + district jumps + permit drawer.
+- **Color.** Skyline light `#E9EEF4`, graphite `#2B2F36`, zoning orange `#E8842C`, tram teal `#2FA5A0`.
+- **Typography.** Chakra Petch signage; Martian Mono data plates.
+- **Surfaces.** Isometric blocks, flat 2–3-tone facades, lit windows, dashed fences, fog volumes.
+- **Motion.** Tram glide 24s, slow crane turns, 250ms camera eases; static under reduced motion.
+- **Interaction.** Pan/zoom; building → permit file; tram stop hover/click; district filters; notice pin quoting the exact rule.
+- **Density.** Medium city, dense records.
+- **Accessibility.** Buildings are SVG `role="button"` groups with keyboard support; a visually-hidden text nav mirrors the city; signage plates are sized to their text (measured, not estimated).
+- **Moodboard.** A model railway city; a zoning map with pins; Monument Valley lithographs; a tram line at dusk.
+
+### 19 · Liquid States — *Mercury Studio*
+
+- **Philosophy.** Evidence has states, and states should flow. A liquid-chrome interface where runs are blobs of mercury that merge, settle and harden — physics as hierarchy.
+- **Experience.** The Pool holds one blob per run: executing ripples, committed settles into still discs, the denied splits off and hardens into a flat shard (a denial is a hard boundary, physically), the unknown is a suspended motionless droplet. Selecting a blob raises it into a crisp lens panel where the same facts are typeset solid.
+- **References.** Motion principles — physics and personality (`motion-and-interaction/motion-principles.md`); microinteractions (`motion-and-interaction/microinteractions.md`); material aesthetics with discipline (`graphic-design/visual-styles.md`).
+- **Composition.** Areas: Pool, Stream (the event chain as flowing mercury), Assay (the bundle as a sample being assayed), Settle (sediment layers of recovery), Vessel (policy as the container that shapes the liquid).
+- **Navigation.** Material state selector + lens panel.
+- **Color.** Deep slate `#14171C`, mercury silver `#C9D3DC`, chrome white `#F4F8FB`, molten copper `#E08D5A` (attention/unknown only).
+- **Typography.** Sora light, wide tracking; Space Mono digests.
+- **Surfaces.** Gooey SVG liquid chrome (blur + contrast filters); solid type plates — text never sits on the fluid.
+- **Motion.** 300ms gooey morphs, hover ripples, one settling animation on first render; every blob renders settled under reduced motion.
+- **Interaction.** Blob select → lens (Esc, focus return); stream beads with detail popovers; cuvette inspection; sediment layers; decision buttons.
+- **Density.** Low canvas, medium plates.
+- **Accessibility.** Blobs are focusable `role="button"` SVG groups with aria-labels; a visually-hidden parallel list; AA plates.
+- **Moodboard.** Mercury beads on slate; a chrome pitcher; lava-lamp calm; an assay burette over a sample tray.
+
+### 20 · Trust Arcade — *Cabinet 20*
+
+- **Philosophy.** Trust is earned one quest at a time. A 16-bit arcade OS where runs are quests, evidence is loot, policy is the rulebook — pixel nostalgia with absolute honesty underneath.
+- **Experience.** The Quest Log lists runs as quests (CLEARED / REFUSED / PAUSED / INCOMPLETE / GLITCHED — "XP for evidence, not for effort"); the Battle Log renders tool calls with tier tags and the denial as "A WILD PROPOSAL APPEARED — THE RULE TABLE SAID NO"; the Inventory shows bundle sections with rarity frames where rarity = evidence tier; the Continue screen demands a checkpoint to resume ("nothing re-runs without a human"); the unknown is a GLITCHED quest — static, not game-over.
+- **References.** Pixel art period styles (`visual-styles/texture-and-period-styles.md`); game UI patterns (`ui-ux/ui-fundamentals.md`); playful surfaces with a sober core — Superlist (`inspiration/websites`).
+- **Composition.** A centered cabinet frame on void navy; dialogue boxes, HUD bars, quest cards and inventory grids on an 8px grid.
+- **Navigation.** Menu-bar quests + cursor-hand selector.
+- **Color.** Void navy `#1A1C2C`, coin gold `#FFCD75`, slime green `#38B764`, HP red `#B13E53`; unknown is a desaturated gold, never red.
+- **Typography.** Press Start 2P headings (tiny, tracked); Pixelify Sans body at 16px+.
+- **Surfaces.** Pixel tiles, 4px chunky borders, dithered fills; square corners only.
+- **Motion.** 4-frame idle bounces, typewriter dialogue (skippable; instant under reduced motion), one-shot decision flashes; everything steps, nothing tweens.
+- **Interaction.** Dialogue choices; inventory grid with keyboard cursor; item detail; checkpoint resume; battle-log filter.
+- **Density.** Game-readable — chunky and legible.
+- **Accessibility.** Pixel-font risk answered: body copy ≥16px, line-height 1.6+, all states worded, chunky focus outlines, AA-verified palette.
+- **Moodboard.** A lit arcade cabinet in a dark room; an NES quest log; a CRT-free clean pixel screen; a coin-op continues screen.
+
 ## 4. Diversity matrix (the pass/fail test)
 
 | Dimension | 01 | 02 | 03 | 04 | 05 | 06 | 07 | 08 | 09 | 10 |
@@ -206,6 +372,23 @@ PAA has **no existing web frontend** (verified: no HTML/JS/TS/Vue/Svelte files, 
 
 **Pass condition:** no two concepts share a navigation model, layout system, typographic voice, surface treatment or motion language. Several concepts reject the conventional dashboard outright: 03 is document-first, 07 is canvas-first, 09 is terminal-first, 05 is space-first, 10 is desk-first.
 
+## 4b. Diversity matrix — wave 2 (concepts 11–20, tested against wave 1 too)
+
+| Dimension | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Navigation | Thread rail + presence orb | Ambient rooms | Category chips + tiles | Newspaper sections | Station targeting | Bed tabs | Embossed pills | City camera + districts | State selector + lens | Menu bar + cursor |
+| IA | Threads per run + ambient digests | Rooms; one attention queue | One fact per tile + sheets | Stories / exhibits / classifieds | Bridge stations around a table | Plantings / harvest / trellis | Instrument cluster | Districts + permit files | Blob states / stream / vessel | Quest / battle / inventory |
+| Layout | Three-pane messenger | Ambient header + tile field | Bento mosaic | Justified columns + fold | Cockpit frame + orbit map | Garden beds + SVG growth | Single matte field | Isometric canvas + interiors | Blob canvas + plates | Cabinet frames + 8px grid |
+| Typography | Manrope + JetBrains | Figtree + Spline Sans Mono | Jakarta + Fira Code | Playfair + Newsreader + Plex Mono | Rajdhani + Share Tech | Quicksand + Karla + Fira | Poppins + Ubuntu Mono | Chakra Petch + Martian Mono | Sora + Space Mono | Press Start 2P + Pixelify |
+| Color | Paper/teal/brick | Dusk/amber-only-attention | Oat/tangerine/pool | Newsprint/stamp red | Void/cyan/amber | Terrarium/sprout/clay | Greige/lavender/coral | Skyline/orange/teal | Slate/mercury/copper | Navy/gold/green/red |
+| Surfaces | Bubbles + sealed cards | Soft-glow tiles, borderless | Rounded tiles + sheets | Paper grain + halftone | Clipped glass + glow | Organic beds | Extruded/inset shadows | Iso blocks + lit windows | Gooey chrome + plates | Pixel tiles + dither |
+| Data-viz | Message cards + seals | Horizon timeline | Phase rings + hash stream | Halftone charts + exhibits | Orbit map + subsystem bars | Growth diagrams + baskets | Dials + gauges | Building heights + tram ledger | Blob morphs + sediment | HP/XP bars + inventory |
+| Density | Comfortable | Low — calm | Medium | High | High | Airy | Low-medium | Medium/dense | Low/medium | Chunky
+| Motion | Rise + typing + stamp | 4–8s breath + approach | Pop-and-settle | Fold + stamp thump | Sweeps + radar + locks | Slow growth | Soft presses | Tram + camera eases | Gooey morphs | 4-frame steps + typewriter |
+| Interaction | Turns + inline approvals | Approach + pickup | Sheets + focus mode | Coupons + exhibits | Retargeting stations | Leaf tooltips + unpack | Knobs + dial press | Pan/zoom + permits | Blob lens + beads | Choices + cursor grid |
+
+**Wave-2 pass condition:** every cell above must also differ from its wave-1 counterparts — the chat (11) replaces dashboards with a transcript; the ambient room (12) replaces density with periphery; 13's mosaic, 14's newsprint, 15's diegetic bridge, 16's garden, 17's single-field instruments, 18's isometric city, 19's fluid physics and 20's 8-bit grammar each answer "what should an evidence runtime feel like?" with a different thesis.
+
 ## 5. Moodboards
 
 Each concept's moodboard is materialized three ways: (1) the **written moodboard** above (palette, type, composition, motion storyboard); (2) the **gallery brief drawer** (palette chips with hex, type system, ten system dimensions, research lineage); (3) the **preview tile** — an original, code-drawn artwork in each concept's language (`PreviewTile` export), which doubles as the gallery card artwork. Concepts that failed the "genuinely unique?" check at moodboard stage were re-briefed before implementation (e.g. an early "second minimal concept" was rejected as a sibling of 08 and re-briefed into the Industrial Control Room).
@@ -217,3 +400,4 @@ Each concept's moodboard is materialized three ways: (1) the **written moodboard
 - **Fonts:** self-hosted via @fontsource (OFL), weight-subset imports; every concept a distinct pairing.
 - **Mock honesty:** every concept renders a persistent "design concept · mock data" marker; verification demos animate *simulated* checks and say so.
 - **Backend untouched:** nothing outside `design-lab/` and `docs/design-exploration/` was modified.
+- **Wave 2 (11–20):** same stack, same data, same rules — plus: the chat concept's free-text composer answers only from seeded data with an honest fallback (no simulated model); the ambient concept's clock is a *paused* seeded clock, labeled as such; the arcade's typewriter is skippable and instant under reduced motion; the city's signage plates are sized to their text (measured, not estimated) after a measured 4–6px overflow was caught in QA.

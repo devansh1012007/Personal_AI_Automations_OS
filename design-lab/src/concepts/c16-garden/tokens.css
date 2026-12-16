@@ -1,0 +1,95 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Concept 16 · Cultivated Runtime — design tokens
+   A biophilic garden for agent work: terrarium light, loam ink, sprout green,
+   clay-pot accents. Soft organic shapes, uneven radii, no hard edges.
+   Every custom property is prefixed --gh-.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.gh-root,
+.gh-tile {
+  /* Surfaces — terrarium light field */
+  --gh-terra: #f1f6ec;          /* terrarium light — the field */
+  --gh-terra-deep: #e8efdd;     /* deeper wash — bed panels */
+  --gh-paper: #fbfcf7;          /* paper-mâché bed surface */
+  --gh-paper-2: #f3f7eb;        /* hover wash on beds */
+  --gh-paper-3: #ebf2df;        /* pressed / selected wash */
+  --gh-kraft: #efe4c8;          /* kraft label / seed packet */
+  --gh-kraft-2: #e6d8b4;        /* deeper kraft edge */
+
+  /* Inks — loam */
+  --gh-loam: #33392b;           /* primary ink */
+  --gh-loam-2: #555c48;         /* secondary ink — meta, notes */
+  --gh-loam-3: #6b7259;         /* tertiary ink — quiet labels */
+
+  /* Greens — sprout */
+  --gh-sprout: #6da34d;         /* sprout green — graphics, stems */
+  --gh-sprout-deep: #466f31;    /* text-safe sprout (AA on paper) */
+  --gh-sprout-wash: #e3eed6;    /* sprout wash — chips, fills */
+  --gh-leaf: #9cc17f;           /* pale leaf fill */
+  --gh-leaf-deep: #7ea95f;      /* leaf stroke */
+  --gh-wilt: #a08d52;           /* wilted foliage tone */
+
+  /* Clay pot — warm terracotta accents */
+  --gh-clay: #c08552;           /* clay pot — graphics, large accents */
+  --gh-clay-deep: #8a5a2c;      /* text-safe clay (AA on paper) */
+  --gh-clay-wash: #f2e4d2;      /* clay wash */
+
+  /* Amber — attention & unknown ONLY (darkened for contrast) */
+  --gh-amber: #b07d10;          /* amber graphics — attention, unopened buds */
+  --gh-amber-ink: #7a5200;      /* amber text (AA on paper) */
+  --gh-amber-wash: #f6ecd2;     /* amber panel wash */
+  --gh-amber-wash-2: #efdfb4;   /* amber chip wash */
+
+  /* Soil strata — low contrast, layered */
+  --gh-soil-1: #e6dec8;
+  --gh-soil-2: #dbd1b3;
+  --gh-soil-3: #cec2a1;
+  --gh-soil-ink: #5d543d;
+
+  /* Type families */
+  --gh-font-head: 'Quicksand', 'Karla', system-ui, sans-serif;   /* rounded headings */
+  --gh-font-body: 'Karla', system-ui, sans-serif;                /* body */
+  --gh-font-mono: 'Fira Mono', ui-monospace, 'SFMono-Regular', monospace; /* plant tags */
+
+  /* Type scale (px) */
+  --gh-t-11: 0.6875rem;         /* 11 — stamps, quiet tags */
+  --gh-t-12: 0.75rem;           /* 12 — tags, meta */
+  --gh-t-13: 0.8125rem;         /* 13 — small body */
+  --gh-t-14: 0.875rem;          /* 14 — body */
+  --gh-t-16: 1rem;              /* 16 — lead */
+  --gh-t-18: 1.125rem;          /* 18 — h3 */
+  --gh-t-22: 1.375rem;          /* 22 — h2 */
+  --gh-t-28: 1.75rem;           /* 28 — h1 small */
+  --gh-t-36: 2.25rem;           /* 36 — h1 */
+
+  /* Spacing rhythm (6px base — garden air) */
+  --gh-s1: 6px;
+  --gh-s2: 10px;
+  --gh-s3: 14px;
+  --gh-s4: 20px;
+  --gh-s5: 28px;
+  --gh-s6: 40px;
+  --gh-s7: 56px;
+
+  /* Organic radii — uneven, never sharp */
+  --gh-r-sm: 14px;
+  --gh-r-md: 18px;
+  --gh-r-lg: 24px;
+  --gh-r-blob-a: 24px 32px 20px 36px;
+  --gh-r-blob-b: 32px 20px 36px 18px;
+  --gh-r-blob-c: 20px 36px 26px 30px;
+  --gh-r-pill: 999px;
+
+  /* Gentle shadows — soft edges, no borders */
+  --gh-shadow: 0 2px 10px rgba(51, 57, 43, 0.08);
+  --gh-shadow-lg: 0 6px 24px rgba(51, 57, 43, 0.10);
+  --gh-shadow-in: inset 0 2px 8px rgba(51, 57, 43, 0.06);
+
+  /* Motion — slow growth */
+  --gh-ease-grow: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --gh-dur-grow: 600ms;
+  --gh-dur-fade: 150ms;
+
+  /* Layout */
+  --gh-measure: 1480px;
+}

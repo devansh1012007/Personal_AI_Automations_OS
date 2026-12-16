@@ -148,3 +148,74 @@ No overclaim found. The one product-truth criticism that stands is *emphasis*, n
 ---
 
 *End of review.*
+
+---
+
+# Wave 2 — Independent Design Review (concepts 11–20)
+
+**Reviewer:** second independent reviewer (fresh context; no implementation stake, no involvement in wave 1 or wave 2 builds)
+**Date:** 2026-12-16
+**Subject:** the ten wave-2 concepts (11–20), including the client's two direct asks — the chat interface (11) and the ambient agent (12) — evaluated for philosophy-independence against each other AND against wave 1.
+**Method:** registry + briefs read; code sampled per concept (index/tokens/one chapter each); all ten pages live-tested at 1440 and 390 (geometry, hit-testing, honesty wording, signature interactions); shipped screenshots' vision-review JSONs cross-checked; `tsc --noEmit` verified passing.
+
+## W2.1 Verdict
+
+**Nine of ten are genuine design philosophies.** Each has its own token namespace (`--cl/--am/--bt/--bs/--hb/--gh/--pl/--mt/--lq/--pc`), a distinct font pairing (no wave-2 pairing repeats wave 1's 20 families), distinct surface and motion systems, and a different thesis — verified structurally, not cosmetically: 13's one-fact-per-tile mosaic with bottom sheets; 14's justified newsprint with halftone exhibits; 15's selection-as-navigation bridge (retargeting run-91bd0e flips every station to the denial — verified live); 18's isometric city with buildings as richly-labeled `role="button"` SVG groups; 19's blob→lens; 20's game grammar.
+
+**The two direct asks:**
+- **12 is genuinely ambient, not a dark dashboard:** measured 6s breathing orb, tiles at opacity 0.55 brightening to 1.0 on hover *and* keyboard focus (periphery→center is the mechanic), exactly one amber queue of 3, an honestly-labeled paused clock, borderless rooms — structurally calm technology. (02, by contrast, is dense telemetry.)
+- **11 is a real chat product anatomically** — turn-taking with 600ms typing state, unread badges, canned + free turns with an honest no-model fallback, inline approvals that flip to decided, event-cited agent turns — **but it shipped broken at desktop widths** by a one-selector bug (see W2.3 defect 1; fixed after this review).
+
+**Nuances against the diversity claim:** 16 (numbered bed tabs) and 17 (numbered raised-pill rail) repeat wave 1's numbered-chapter/tab-bar *navigation family* (01/06/10) — same model, different clothes; their layouts, surfaces and motion are distinct. 15's void-black/ion-cyan/amber palette sits in 02/09's dark-tech *color family* (composition saves it). 14's section strip echoes 01's masthead chapters, but the period execution is genuinely different.
+
+## W2.2 Scores (system / execution / honesty / interaction / distinctiveness)
+
+| # | Concept | Sys | Exec | Honesty | Interact | Distinct |
+|---|---|---|---|---|---|---|
+| 11 | Conversational Ledger | 9 | 3→9* | 9 | 7 | 9 |
+| 12 | Ambient Agent | 9 | 9 | 9 | 8 | 9 |
+| 13 | Bento Grid OS | 8 | 8 | 9 | 7 | 8 |
+| 14 | Morning Broadsheet | 9 | 9 | 9 | 7 | 7.5 |
+| 15 | Starship Bridge | 9 | 8 | 9 | 8 | 7 |
+| 16 | Cultivated Runtime | 8 | 8 | 9 | 7 | 6.5 |
+| 17 | Soft Instrument | 8 | 8 | 9 | 7 | 6 |
+| 18 | Agent Metropolis | 9 | 8 | 9 | 8 | 9 |
+| 19 | Liquid States | 9 | 7.5 | 9 | 7 | 9 |
+| 20 | Trust Arcade | 9 | 8.5 | 9 | 7 | 8 |
+
+\* 11's execution score was 3 with the desktop-geometry bug; re-scored 9 after the fix was verified (W2.4).
+
+**Honesty floor: all ten pass** — exact wordings live-verified ("Mediated (T2)" / "Observed (T1)" / "Asserted"; "self-asserted (no pin)" in each concept's evidence/signature view — 12 Shelf, 15 Science, 18 Records, 19 Assay, 20 Inventory, etc.); mock-data marker present in all ten; UNKNOWN_OUTCOME never rendered error-red (20's glitched quest is desaturated gold; 19 copper; 13 amber).
+
+## W2.3 Defects found by this review
+
+1. **11, critical (fixed):** `has-ctx` was applied to `.cl-root` while the grid rules targeted `.cl-shell.has-ctx` — at ≥1024px the context pane auto-placed over the thread rail (occluding it), the content row collapsed, and the transcript rendered off-document. The user could not close the pane or switch threads at desktop. Mobile was unaffected. *This also exposed a QA harness gap: the click-through smoke passed because it never asserted that clicks land on their target.* Both fixed (W2.4).
+2. **18, minor (fixed):** the zoning-notice pin floated high enough to cover the primary tower's bbox center, stealing its center-clicks (facade clicks still worked). Repinned low over the excavator's own pad.
+3. **19, minor (accepted as intentional):** the hardened shard breaks the pool row's alignment and overlaps the illustration — consistent with the brief's "a denial is a hard boundary, physically," though it reads ambiguously to a first-time viewer.
+4. **Diversity guidance (open, by choice):** 16/17's navigation sits in wave 1's numbered-tab family. If any wave-2 direction is carried forward, differentiate first (e.g., 16 a vertical garden-label rail; 17 a dial-based section selector).
+
+## W2.4 Post-review fixes (verified)
+
+| Fix | Verification |
+|---|---|
+| c11: grid selectors retargeted to `.cl-root.has-ctx .cl-shell` (both breakpoints). | Live re-measure at 1440/1280/1024/768/390: three-pane geometry correct (268/872/300 at 1440), rail clicks work, transcript scroller 582px tall at bottom scroll position with all content reachable. Hardened smoke: 13 controls exercised, 0 errors. |
+| QA harness: click-through failures now recorded instead of swallowed (`click intercepted/failed` entries). | Re-run across all 22 pages: zero intercepted clicks. |
+| c18: notice repinned (anchor `P(lot.u - 0.1, lot.v + 0.75, 46)`). | Live measure: no building bbox center covered; still pinned over the excavator (by design); 0 text-on-text collisions maintained. |
+
+## W2.5 Top 3 / bottom 1, and the explicit asks
+
+- **Top:** **12 Ambient Agent** (calm-tech mechanics verified live; exactly answers the ask); **18 Agent Metropolis** (richest interaction model — pan/zoom city, permit files, 30-stop tram ledger — with honest labels everywhere); **14 Morning Broadsheet** (most typographically authored; "By THE RULE TABLE — no model was consulted" is the project's honesty thesis made delightful).
+- **Bottom (pre-fix):** 11 — the best design thinking in the wave (honest fallbacks, event-cited turns, ambient digest threads) rendered unusable at the exact width it would be judged at, by a one-selector bug. Post-fix it stands with the top group.
+- **"Would a user recognize 11 as the requested chat interface?"** — post-fix, **yes** at every width: three-pane messenger at desktop, thread drawer + transcript at mobile, turn-taking, typing states, inline approvals, sealed verification.
+- **"Would they recognize 12 as an ambient agent?"** — **yes**: the periphery dimming, breath, single loud queue, and quiet rooms are structural, not a dark theme.
+
+## W2.6 Recommendation addendum
+
+Wave 1 recommended 03 → 01 → 09 toward a real frontend. Wave 2 adds two candidates the wave-1 set lacked:
+
+- **11 Conversational Ledger** — the chat surface is the strongest *product* argument in the whole lab for PAA's next step: mandates, denials and evidence already arrive as discrete journaled events, which map naturally onto auditable message cards; the transcript-as-ledger metaphor is the first interface here whose information model is the runtime's own. If PAA wants one direction to prototype deeper, this is it — with a real composer bound to seeded-but-richer data, and the ambient digest threads (already designed) promoted to a first-class surface.
+- **12 Ambient Agent** — as the *companion* surface, not the primary one: the attention queue and periphery tiles are the correct shape for the "agent mostly boring, loud only when policy needs a human" reality, and would pair naturally with 11 (the room goes quiet; the chat pings once).
+
+The 16/17 nav-family note and 19's shard ambiguity are recorded as direction guidance, not blockers.
+
+*End of wave-2 review.*

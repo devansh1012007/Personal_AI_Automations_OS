@@ -1,0 +1,75 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Concept 11 · Conversational Ledger — design tokens
+   A chat-first control surface: paper transcript, ink text, agent teal turns,
+   brick denials. Manrope for conversation, JetBrains Mono for the ledger
+   substrate (digests, event ids, timestamps). Every token is --cl-.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.cl-root,
+.cl-tile {
+  /* Surfaces */
+  --cl-paper: #f5f4f0;          /* app field — the transcript paper */
+  --cl-paper-2: #efece6;        /* rail / drawer field */
+  --cl-paper-3: #e8e4dc;        /* hover wash, inset fields */
+  --cl-card: #fdfcfa;           /* bubbles, cards, composer plate */
+  --cl-card-2: #f7f5f1;         /* card inset (expanded tool bodies) */
+
+  /* Inks */
+  --cl-ink: #1b1c20;            /* primary ink — also the user bubble fill */
+  --cl-ink-2: #5a5c64;          /* secondary — meta, labels, timestamps */
+  --cl-ink-3: #8a8c94;          /* dim — decorative only */
+  --cl-rule: #ded9cf;           /* hairline separators */
+  --cl-rule-2: #cfc9bd;         /* stronger hairline (selected rows) */
+
+  /* Accents */
+  --cl-teal: #0e8f8f;           /* agent teal — bars, orb, meters, graphics */
+  --cl-teal-ink: #0b6d6d;       /* teal for small text (AA on card) */
+  --cl-teal-wash: #e6f1f0;      /* teal tint plate */
+  --cl-brick: #b4472f;          /* denial brick */
+  --cl-brick-wash: #f7e9e3;     /* brick tint plate */
+  --cl-amber: #93601b;          /* unknown / incomplete — amber state, never red */
+  --cl-amber-wash: #f6eedd;     /* amber tint plate */
+
+  /* Type scale (px) — Manrope conversational rhythm */
+  --cl-t-11: 0.6875rem;         /* 11 — mono timestamps, citations */
+  --cl-t-12: 0.75rem;           /* 12 — chips, labels, tool cards */
+  --cl-t-13: 0.8125rem;         /* 13 — meta, previews, drawer body */
+  --cl-t-15: 0.9375rem;         /* 15 — bubbles, body */
+  --cl-t-17: 1.0625rem;         /* 17 — thread titles, card titles */
+  --cl-t-20: 1.25rem;           /* 20 — seal title */
+
+  /* Spacing — 4px base */
+  --cl-s1: 4px;
+  --cl-s2: 8px;
+  --cl-s3: 12px;
+  --cl-s4: 16px;
+  --cl-s5: 20px;
+  --cl-s6: 24px;
+  --cl-s7: 32px;
+  --cl-s8: 48px;
+
+  /* Geometry */
+  --cl-r-bubble: 14px;          /* bubble radius — one corner stays flat */
+  --cl-r-card: 10px;
+  --cl-r-pill: 999px;
+
+  /* Panes */
+  --cl-rail-w: 268px;
+  --cl-ctx-w: 300px;
+  --cl-ctx-w-sm: 276px;
+  --cl-feed-w: 780px;           /* transcript measure cap */
+
+  /* Motion — message rise 180ms, seal stamp 320ms, breath 4s */
+  --cl-ease: 180ms cubic-bezier(0.2, 0.7, 0.3, 1);
+  --cl-ease-io: 220ms cubic-bezier(0.4, 0, 0.2, 1);
+  --cl-stamp: 320ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  --cl-breath: 4s ease-in-out;
+
+  /* Fonts */
+  --cl-font: 'Manrope', 'Segoe UI', system-ui, sans-serif;
+  --cl-mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+
+  /* The one allowed shadow family: composer plate + dialogs only */
+  --cl-shadow: 0 -6px 18px rgba(27, 28, 32, 0.06);
+  --cl-shadow-dlg: 0 18px 48px rgba(27, 28, 32, 0.18);
+}

@@ -90,3 +90,70 @@ The reviewer also disproved three of this QA's visual-pass flags as artifacts (0
 3. Screen-reader behavior was designed for (semantics, aria-live, labels) but not exercised with an actual screen reader during QA.
 4. The visual inspection used a vision model over screenshots; its judgments were re-verified with zoomed crops and DOM measurements where disputed (see §2/§3), but human review remains worthwhile before adopting any concept for production.
 5. Fonts self-host via Fontsource; no network calls at runtime except none — the lab is fully offline-capable, which also means no analytics or error telemetry by design.
+
+---
+
+# Wave 2 — concepts 11–20 (chat interface, ambient agent, and eight more)
+
+**Scope added by the client after wave 1:** ten further concepts, opened by two direct asks — a **chat interface** (11) and an **ambient agent** (12) — plus eight further philosophies (13–20). Same seeded data, same honesty floor, same QA harness (`scripts/qa_designlab.py` extended to 22 pages).
+
+## W2.1 Automated results (final pass, after fixes)
+
+| Page | Console/page errors | Horizontal overflow @ 1440/1280/1024/768/390/320 | Click-through smoke |
+|---|---|---|---|
+| 11 Conversational Ledger | 0 | clean at all six | 6 controls |
+| 12 Ambient Agent | 0 | clean at all six | 5 controls |
+| 13 Bento Grid OS | 0 | clean at all six | 5 controls |
+| 14 Morning Broadsheet | 0 | clean at all six | 5 controls |
+| 15 Starship Bridge | 0 | clean at all six | 5 controls |
+| 16 Cultivated Runtime | 0 | clean at all six | 5 controls |
+| 17 Soft Instrument | 0 | clean at all six | 5 controls |
+| 18 Agent Metropolis | 0 | clean at all six | 5 controls |
+| 19 Liquid States | 0 | clean at all six | 5 controls |
+| 20 Trust Arcade | 0 | clean at all six | 5 controls |
+
+The gallery and compare pages were re-verified with all twenty cards: 0 errors, 0 document-level overflow at all six viewports. **Totals: 0 runtime errors, 0 overflow findings across 22 pages × 6 viewports.** Type-check `tsc --noEmit` → 0 errors; `vite build` → success, twenty code-split concept chunks.
+
+## W2.2 Defects found and fixed (wave 2)
+
+Found by machine measurement, vision-model review, or both; every fix re-verified (re-measured or re-screenshotted).
+
+| # | Concept | Finding (source) | Fix | Verification |
+|---|---|---|---|---|
+| 1 | gallery | Document-level horizontal overflow at 390/320 once all 20 preview tiles mounted (machine check; 394>390 and 358>320). Root cause: `.g-grid`'s hard `minmax(340px, 1fr)` floor plus grid items' automatic min-content floor. | Fluid minimum `minmax(min(100%, 340px), 1fr)` + `min-width: 0` on `.g-card`. | Re-measured clean at 390/320 (track = 280 at 320). |
+| 2 | 15 | Overflow at 320 (337>320): the nowrap bridge wordmark (`.hb-ship-name`) blew the topbar out past its container. | Wordmark now ellipsizes inside `.hb-ship` (overflow hidden). | Machine re-measure: clean. |
+| 3 | 17 | Overflow at 320 (325>320): engraved workspace plates exceeded their grid track (mono paths set the min-content floor). | `min-width: 0` on `.pl-duo` plates + workspace rows stack to one column ≤480px. | Machine re-measure: clean. |
+| 4 | 18 | Signage text escaped its plates by 4–6px on four map labels (measured with `getComputedTextLength`); tags also overlapped (9 plate pairs, 8 text-on-text collisions measured). | Plate width constants corrected for letter-spacing (6.1/7.6 per char); the incomplete building's three gap plates merged into its own sign; fog/permit/city-hall quote signs repositioned. | Re-measured: 0 text overflow, 0 text-on-text collisions. |
+| 5 | 11 | Context drawer: requester value fragmented mid-word ("huma n:de velo per"); workspace paths fragmented into orphan characters ("asyn c.py"). | Requester split into kind/id rows; paths ellipsize with `title` + digest label retaining the full value. | Re-render + vision re-review. |
+| 6 | 15 | Phase names fragmented mid-word ("POLICY_REVI / W"); search input squeezed; target-chip status words spilled. | Zero-width break opportunities after underscores; input min-width raised; chip meta ellipsizes. | Vision re-review + code. |
+| 7 | 15 | Left rail read as a blank column beside tall stations (vision review). | The situation table column is now sticky — it rides along while the station column scrolls. | Design-accepted pattern; screenshot re-taken. |
+| 8 | 17 | Budget plate stretched to match the taller attention groove, reading as half-empty (vision review). | `align-self: start` — plates size to content. | Vision re-review: clean. |
+| 9 | 19 | Workspaces pool stretched to match the agents column (same pattern as #8). | `align-self: start`. | Vision re-review. |
+| 10 | 20 | Level-tile names fragmented ("eval-/harness/s"); "4 OPEN" touched the panel border; quest column trailed into blank space. | Tile names ellipsize; kicker padding; quest cards now stretch to fill the column evenly (`grid-auto-rows: 1fr`). | Vision re-review: clean. |
+
+## W2.3 Accessibility spot-audit (wave 2)
+
+- The chat transcript (11) is a `role="log"` region with polite live announcements; approvals announce decisions; the thread rail is fully keyboard-navigable.
+- The ambient concept (12) implements approach-brightening on **focus-within as well as hover** — the periphery metaphor works for keyboard users too; the horizon timeline is an SVG with focusable per-run buttons and aria-labels.
+- Neumorphism's known contrast trap (17) was answered in-brief: text at full ink on the flat field, darkened lavender/coral text variants (4.6:1 / 3.9:1-bold), 2px espresso focus rings, states always worded.
+- Pixel typography (20) keeps body copy at ≥16px Pixelify Sans with 1.6+ line-height; Press Start 2P is reserved for short headings; every state is worded.
+- `prefers-reduced-motion` verified present in all ten new concepts (grep + code review): breathing orb freezes to static glow (12), gooey blobs render settled (19), tram parks (18), typewriter renders instantly (20), holo sweeps become static glow (15).
+
+## W2.4 Honest limitations (wave 2, in addition to §7)
+
+1. The chat concept's free-text composer answers from the seeded scenario only; unmatched questions receive an honest fallback — no language model is simulated, by design.
+2. The ambient clock is a paused seeded clock, labeled as such — it does not tick.
+3. Vision-model review (z-ai vision over screenshots) flagged two wave-1 gallery preview tiles (06 bottom-row crop, 07 internal label proximity) as minor observations; these are decorative miniature thumbnails, unchanged from the reviewed wave-1 scope, and are recorded here rather than churned.
+4. **A QA miss, corrected on the record:** this pass originally "disproved" the vision model's "the chat transcript appears empty" finding because a DOM probe counted 26 populated messages — but DOM presence is not visibility. The independent wave-2 review then found the real defect: a `.cl-root`/`.cl-shell` selector mismatch placed the entire transcript off-document at ≥1024px (see W2.5). The lesson is now baked into the harness: click-through failures are recorded, never swallowed, and visibility — not presence — is the standard. One earlier vision finding *was* disproved by measurement: the dial needles "overlapping" labels (needle tip r=36 vs words r=67 — geometrically impossible; the active needle points at its label by design).
+
+## W2.5 Post-QA: the independent review round (defects found and fixed)
+
+A fresh-context reviewer (no implementation involvement; see `INDEPENDENT_REVIEW.md` §Wave 2) live-tested all ten wave-2 concepts and found one critical defect this QA missed, plus two minors. All fixed and re-verified:
+
+| # | Concept | Finding | Fix | Verification |
+|---|---|---|---|---|
+| 1 | 11 | **Critical:** `has-ctx` applied to `.cl-root` while grid rules targeted `.cl-shell.has-ctx` — at ≥1024px the context pane occluded the thread rail, the content row collapsed, and the whole transcript rendered off-document; the pane could not be closed at desktop. The wave-2 vision review had flagged the symptom ("appears unfinished… no transcript") and this QA wrongly closed it (W2.4.4). | Grid selectors retargeted to `.cl-root.has-ctx .cl-shell` at both breakpoints. | Live re-measure at 5 widths: correct three-pane geometry, rail clickable, transcript scrolled-to-bottom with all content reachable; hardened smoke exercises 13 controls, 0 errors. |
+| 2 | 18 | The zoning-notice pin floated over the primary tower's bbox center, stealing center-clicks (facade clicks worked). | Notice repinned low over the excavator's own pad. | Live measure: no bbox center covered; still pinned to the excavator by design. |
+| 3 | harness | The click-through smoke swallowed click timeouts, so occlusion defects passed as "0 errors". | Failures now recorded as `click intercepted/failed` entries. | Full re-run across 22 pages: zero intercepted clicks. |
+
+The reviewer's design-level guidance left open by choice (16/17's navigation sits in wave 1's numbered-tab family; 19's hardened shard reads ambiguously to first-time viewers) is recorded in `INDEPENDENT_REVIEW.md` §W2.3–W2.6 as direction guidance rather than defects.

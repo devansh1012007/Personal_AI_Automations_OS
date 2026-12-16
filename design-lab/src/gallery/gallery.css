@@ -195,7 +195,9 @@
 
 .g-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  /* fluid minimum: the 340px floor yields to the container at small viewports,
+     so the track can never exceed available width (document overflow at ≤390px) */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   gap: 24px;
   padding: 8px 32px 72px;
 }
@@ -205,6 +207,9 @@
   border: 1px solid var(--g-line);
   display: flex;
   flex-direction: column;
+  /* grid item: allow the card to shrink below its content's min-content —
+     the tile clips (overflow: hidden) and the body wraps */
+  min-width: 0;
   transition: box-shadow 180ms ease, transform 180ms ease;
 }
 

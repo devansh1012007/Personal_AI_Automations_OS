@@ -190,3 +190,36 @@ Asset-acquisition workflow (assets/acquisition-workflow.md): run; outcome = *no 
 - The **honesty rules** (§3) are the shared product truth that keeps all ten recognizably PAA while visually unrelated.
 
 *This manifest records what was actually inspected. Anything not listed here was not consulted.*
+
+---
+
+# Wave 2 research addendum (concepts 11–20)
+
+The wave-2 briefs were written against the same inspected library, re-reading the sources most relevant to the ten new philosophies. Nothing new was consulted that is not listed in §4; the addendum records which existing sources the new concepts drew on, and the two direct client asks.
+
+## W2.1 The two client asks, sourced
+
+- **11 Conversational Ledger (the chat interface).** Sources actually used: `ui-ux/interaction-design.md` (turn-taking, composer patterns, typing/presence states), the taste library's chat fragment (`skills/taste/assets/ui/chat/` — message anatomy, sealed cards, notify patterns), `ux-psychology/design-laws.md` (progressive disclosure inside message cards — digests expand, never dump). Design stance: the transcript is a *ledger reading surface*, so every agent turn cites event ids and the free-text composer answers only from seeded data with an honest fallback — no simulated model.
+- **12 Ambient Agent (the ambient agent).** Sources actually used: `history/design-philosophies.md` (Weiser's calm technology — periphery and center as the interaction model, not a theme), `ux-psychology/design-laws.md` (von Restorff isolation — exactly one loud element, the attention queue), `information-design/information-hierarchy.md` (glanceability). Design stance: quiet by default, loud only for humans; the clock is honestly paused.
+
+## W2.2 The eight further philosophies, sourced
+
+| # | Concept | Primary sources (from §4's inspected set) |
+|---|---|---|
+| 13 | Bento Grid OS | `layout/grid-systems.md` (modular grids, tile proportions); `foundations/gestalt-and-perception.md` (common region); inspiration/websites Apple + Superlist (tile discipline, playful/sober balance) |
+| 14 | Morning Broadsheet | `typography/editorial-design.md` (columns, folios, running heads); `visual-styles/texture-and-period-styles.md` (newsprint period branch); `applications/certificates-and-documents.md` (conferred authority, stamps) |
+| 15 | Starship Bridge | `visual-styles/interface-styles.md` (sci-fi FUI discipline — fictional chrome, rigorous readability); `information-design/diagrams-and-infographics.md` (causal node-edge tracing); `motion-and-interaction/motion-principles.md` (continuous vs discrete loops/sweeps/locks) |
+| 16 | Cultivated Runtime | `graphic-design/visual-styles.md` (biophilic/organic languages); `colour/colour-psychology.md` (greens, growth, calm); `ux-psychology/design-laws.md` (metaphor as structure, not decoration) |
+| 17 | Soft Instrument | `visual-styles/interface-styles.md` (neumorphism rules *and* pitfalls); `foundations/elements-of-design.md` (single light source); `accessibility/accessible-colour.md` (contrast on low-separation surfaces — the concept's core risk, answered in-brief) |
+| 18 | Agent Metropolis | `information-design/diagrams-and-infographics.md` (isometric/spatial diagrams); `ui-ux/information-architecture.md` (wayfinding, map-based navigation); `ux-psychology/design-laws.md` (von Restorff landmark) |
+| 19 | Liquid States | `motion-and-interaction/motion-principles.md` (physics as state-change); `motion-and-interaction/microinteractions.md` (state transitions as events); `graphic-design/visual-styles.md` (material aesthetics with discipline) |
+| 20 | Trust Arcade | `visual-styles/texture-and-period-styles.md` (pixel-art period branch); `ui-ux/ui-fundamentals.md` (game UI — HUD, inventory, quest logs); inspiration/websites Superlist (playful surface, sober core) |
+
+## W2.3 Rejections that shaped wave 2
+
+- **No second dark-telemetry concept** — 15's sci-fi bridge was briefed to differ from 02 structurally (selection-as-navigation vs console zones) after the palette was flagged as adjacent; the reviewer confirmed the composition saves it.
+- **No second minimal concept** — an early "ink-wash quiet" idea was rejected as a sibling of 08 (and 12's calm already occupies the quiet register) and re-briefed into the Liquid States material study.
+- **No live 3D** — 18's city is hand-authored 2D SVG isometric; the library's 3D guidance (rendered stills, performance floors) argues against live WebGL for an evidence product.
+- **Chat must not fake a model** — the composer's honest fallback is a research-derived decision (the library's copy-honesty material), not a technical limitation.
+
+*This addendum records the wave-2 sourcing. The base manifest's rule stands: anything not listed was not consulted.*

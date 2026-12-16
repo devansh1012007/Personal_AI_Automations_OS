@@ -1,8 +1,8 @@
 # PAA Design Exploration — Design Comparison
 
 **Branch:** `feat/paa-web-gui-design-exploration`
-**Interactive matrix:** `/design-lab/compare`
-**How to read this document:** the matrix below is the written form of the interactive comparison. It exists to answer one question — *are these genuinely ten design philosophies, or one template wearing ten costumes?* — with evidence you can verify by opening any two concepts side by side.
+**Interactive matrix:** `/design-lab/compare` (now twenty columns)
+**How to read this document:** the matrix below is the written form of the interactive comparison. It exists to answer one question — *are these genuinely different design philosophies, or one template wearing costumes?* — with evidence you can verify by opening any two concepts side by side. Wave 1 (01–10) is compared in §1–§2; **wave 2 (11–20) — including the client-requested chat interface and ambient agent — is compared in §1b–§2b**, against each other *and* against wave 1.
 
 ---
 
@@ -75,7 +75,74 @@ Flat paper + ruled tables (01) · dark layered panels + sparklines/LEDs/scrubber
 
 ---
 
-## 2. The same fact, ten renderings
+## 1b. Wave 2 — the same dimensions, concepts 11–20
+
+### Navigation philosophy
+
+| # | Concept | Navigation model |
+|---|---|---|
+| 11 | Conversational Ledger | Thread rail + presence orb + context drawer (one thread per run) |
+| 12 | Ambient Agent | Ambient header + quiet room switcher (Room / Wall / Shelf / Bench / Rules) |
+| 13 | Bento Grid OS | Category chips + focus mode — the tiles are the map |
+| 14 | Morning Broadsheet | Newspaper section strip (Front Page / Runs / Exhibits / Corrections / Classifieds) |
+| 15 | Starship Bridge | Station bar + situation-table targeting — selection is navigation |
+| 16 | Cultivated Runtime | Bed tabs styled as garden labels |
+| 17 | Soft Instrument | Embossed tab rail of raised pills |
+| 18 | Agent Metropolis | Isometric city camera + district jumps + permit drawer |
+| 19 | Liquid States | Material state selector + lens panel (Pool / Stream / Assay / Settle / Vessel) |
+| 20 | Trust Arcade | Menu-bar quests + cursor-hand selector |
+
+Ten further models — messenger, rooms, chips, sections, targeting, beds, pills, city, lens, menu — none repeating a wave-1 model except the two tab families noted by the reviewer (16/17 sit in 01/06/10's numbered-tab lineage; their layouts, surfaces and motion are distinct). The two client asks are answered structurally: 11's navigation is a thread list (the runtime's own event streams), 12's is a room you live next to.
+
+### Information architecture
+
+Threads per run + ambient digest threads (11) · rooms with one attention queue (12) · one fact per tile + bottom sheets (13) · stories / exhibits / classifieds (14) · bridge stations around one table (15) · plantings / harvest / trellis (16) · instrument cluster (17) · districts + permit files (18) · blob states / stream / vessel (19) · quest log / battle log / inventory (20). Same five functional areas, all present; the chat concept maps them onto conversations (Overview = the digest thread; Authority = the mandate + policy cards), the ambient concept onto rooms, the arcade onto game screens.
+
+### Layout & composition
+
+Three-pane messenger (11) · ambient header over a dim tile field (12) · 6-col bento mosaic → 1 col (13) · justified 4–5-col newsprint with a fold (14) · angular cockpit around an SVG orbit map (15) · garden beds with SVG growth diagrams (16) · single matte field with extruded clusters (17) · isometric city canvas + floor-plan interiors (18) · free-form blob canvas with solid plates (19) · centered cabinet frames on an 8px grid (20).
+
+### Typography
+
+| # | Display / UI | Data |
+|---|---|---|
+| 11 | Manrope | JetBrains Mono (digests, event ids) |
+| 12 | Figtree light | Spline Sans Mono |
+| 13 | Plus Jakarta Sans | Fira Code |
+| 14 | Playfair Display + Newsreader | IBM Plex Mono (agate) |
+| 15 | Rajdhani (stenciled caps) | Share Tech Mono |
+| 16 | Quicksand + Karla | Fira Mono |
+| 17 | Poppins | Ubuntu Mono |
+| 18 | Chakra Petch | Martian Mono |
+| 19 | Sora (light, tracked) | Space Mono |
+| 20 | Press Start 2P | Pixelify Sans (body 16px+) |
+
+### Color, surfaces, density, motion
+
+Paper/teal/brick (11) · dusk with amber-only-attention (12) · oat/tangerine/pool (13) · newsprint/stamp-red spot (14) · void/ion-cyan/warp-amber (15) · terrarium greens/terracotta (16) · matte greige/lavender/coral (17) · skyline/zoning-orange/tram-teal (18) · slate/mercury/molten-copper (19) · navy/coin-gold/slime-green/HP-red (20). Surfaces: bubbles + sealed cards (11) · borderless soft-glow tiles (12) · rounded tiles + sheets (13) · paper grain + halftone (14) · clipped glass + glow (15) · organic beds (16) · extruded/inset shadows from one light (17) · iso blocks + lit windows (18) · gooey chrome + solid plates (19) · pixel tiles + dither (20). Motion: rise/typing/seal-stamp (11) · 4–8s breath + 240ms approach (12) · pop-and-settle (13) · fold + stamp thump (14) · sweeps + radar + locks (15) · slow growth (16) · soft presses (17) · tram + camera eases (18) · gooey morphs (19) · 4-frame steps + typewriter (20).
+
+---
+
+## 2b. The same fact, ten more renderings
+
+The denied exfiltration attempt (`run-91bd0e`, risk 0.92, "journaled before decision") in wave 2:
+
+- **11** a refusal card in the thread — brick-bordered, quoting the exact rule, badge "journaled before decision"
+- **12** a dim periphery tile that brightens on approach; the denial itself stays quiet (the system working *is* the calm)
+- **13** a REFUSED quest-style run tile + the flip-tile back quoting the rule text
+- **14** a crime brief ("PROPOSAL JAILED AT THE PROXY") with a stamped DENIED BY RULE thump
+- **15** a DEFLECTOR EVENT panel on Tactical — metaphor label paired with the exact rule and risk score
+- **16** a pruned branch — a clean cut with the rule quoted on the shears tag ("pruning is the trellis doing its job")
+- **17** an engraved policy plaque with the reason text and a coral edge marker
+- **18** a stopped excavator with a zoning violation notice pinned to it — center of the map, clickable
+- **19** a hardened shard — the one blob that split off and stopped flowing
+- **20** "A WILD PROPOSAL APPEARED — THE RULE TABLE SAID NO", rule quoted in the battle log
+
+Twenty legitimate design answers to one product fact — and every one quotes the same rule text and risk 0.92 from the seeded data.
+
+---
+
+## 2. The same fact, ten renderings (wave 1)
 
 A concrete cross-check: **the denied exfiltration attempt (`run-91bd0e`, risk 0.92, "journaled before decision")** appears as:
 
@@ -109,10 +176,11 @@ The **honesty floor** — enforced by the shared data contract and verified in Q
 
 ## 4. Practical guidance
 
-- **Fastest comparison path:** open `/design-lab/compare` (the matrix), then open `02-observability-cockpit` and `03-evidence-dossier` in two tabs and find `run-91bd0e` in both.
-- **For a design-direction decision**, the strongest candidates by use case: operational monitoring → 02; reviewer-grade evidence reading → 03 (or 01 for a lighter register); authority-forward control → 04; spatial/explanatory storytelling → 07; quiet professional default → 08 or 10; brand-distinctive energy → 06 or 09.
-- **None of these is "the winner"** — that is the point of the exploration. Each concept is a defensible answer to "what should PAA feel like?" and each would survive contact with a different primary user (operator, reviewer, platform engineer, executive).
+- **Fastest comparison path:** open `/design-lab/compare` (the matrix, twenty columns), then open `02-observability-cockpit` and `03-evidence-dossier` in two tabs and find `run-91bd0e` in both; then `11-conversational-ledger` and `12-ambient-agent` to feel the two wave-2 asks.
+- **For a design-direction decision**, the strongest candidates by use case: operational monitoring → 02; reviewer-grade evidence reading → 03 (or 01 for a lighter register); authority-forward control → 04; spatial/explanatory storytelling → 07; quiet professional default → 08 or 10; brand-distinctive energy → 06 or 09; **conversational/auditable feed → 11; glanceable always-on companion → 12; playful-but-honest team-facing → 13 or 20; presentation/ storytelling → 14 or 18**.
+- **The wave-2 review's recommendation addendum** (see `INDEPENDENT_REVIEW.md` §W2.6): 11 is the strongest *product* argument in the lab — mandates, denials and evidence already arrive as discrete journaled events, which map naturally onto auditable message cards — with 12 as its natural companion surface.
+- **None of these is "the winner"** — that is the point of the exploration. Each concept is a defensible answer to "what should PAA feel like?" and each would survive contact with a different primary user (operator, reviewer, platform engineer, executive, chat-native, casual owner).
 
 ## 5. Screenshots
 
-`screenshots/` holds desktop (1440, full-page) and mobile (390) captures of every concept plus the gallery and compare pages, alongside `qa-report.json` (the machine-readable QA results) and `visual-review/` (the per-image visual inspection notes).
+`screenshots/` holds desktop (1440, full-page) and mobile (390) captures of **all twenty concepts** plus the gallery and compare pages, alongside `qa-report.json` (the machine-readable QA results) and `visual-review/` (the per-image visual inspection notes).

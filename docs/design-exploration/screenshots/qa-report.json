@@ -81,5 +81,75 @@
     "overflow": {},
     "click_errors": [],
     "clicked": 5
+  },
+  "11-conversational-ledger": {
+    "path": "/design-lab/11-conversational-ledger",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 13
+  },
+  "12-ambient-agent": {
+    "path": "/design-lab/12-ambient-agent",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "13-bento-grid": {
+    "path": "/design-lab/13-bento-grid",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "14-morning-broadsheet": {
+    "path": "/design-lab/14-morning-broadsheet",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "15-starship-bridge": {
+    "path": "/design-lab/15-starship-bridge",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "16-cultivated-runtime": {
+    "path": "/design-lab/16-cultivated-runtime",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "17-soft-instrument": {
+    "path": "/design-lab/17-soft-instrument",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "18-agent-metropolis": {
+    "path": "/design-lab/18-agent-metropolis",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "19-liquid-states": {
+    "path": "/design-lab/19-liquid-states",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
+  },
+  "20-trust-arcade": {
+    "path": "/design-lab/20-trust-arcade",
+    "errors": [],
+    "overflow": {},
+    "click_errors": [],
+    "clicked": 5
   }
 }

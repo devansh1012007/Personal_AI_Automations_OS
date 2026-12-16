@@ -15,10 +15,10 @@ export default function Compare() {
         </div>
         <div className="g-hero">
           <p className="g-hero__kicker">Comparison</p>
-          <h1 className="g-hero__title">One product, ten design philosophies.</h1>
+          <h1 className="g-hero__title">One product, twenty design philosophies.</h1>
           <p className="g-hero__lede">
             The diversity test is structural, not cosmetic. Read any row left to right: the same
-            product constraint is answered by ten different navigation models, layout systems,
+            product constraint is answered by twenty different navigation models, layout systems,
             typographic voices and motion languages. If two columns agree on a dimension, that is a
             coincidence of the product, not a shared template — every concept was briefed and built
             against its own system.
@@ -67,7 +67,7 @@ export default function Compare() {
           </table>
         </div>
         <p className="g-compare__hint" aria-hidden="true">
-          The matrix scrolls horizontally — all ten columns continue past the edge.
+          The matrix scrolls horizontally — all twenty columns continue past the edge.
         </p>
 
         <section className="g-compare__guide">
@@ -91,7 +91,9 @@ export default function Compare() {
             <li>
               <strong>Watch it move.</strong> Each motion language is distinct — precision fades,
               telemetry pulses, page turns, mechanical snaps, depth transitions, poster snaps,
-              signal flow, quiet fades, phosphor streams, soft springs.
+              signal flow, quiet fades, phosphor streams, soft springs; then the second wave: message
+              rises and seal stamps, slow breathing presence, tile pops, paper folds, holo sweeps and
+              radar locks, slow growth, soft presses, tram glides, gooey morphs, and 8-bit steps.
             </li>
           </ol>
         </section>

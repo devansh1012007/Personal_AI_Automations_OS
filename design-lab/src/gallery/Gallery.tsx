@@ -141,17 +141,19 @@ export default function Gallery() {
           <span className="g-header__mark" aria-hidden />
           <span className="g-header__crumb">PAA · Design Exploration</span>
           <Link to="/design-lab/compare" className="g-header__compare">
-            Compare all ten →
+            Compare all twenty →
           </Link>
         </div>
         <div className="g-hero">
           <p className="g-hero__kicker">The {PRODUCT.name} Design Lab</p>
-          <h1 className="g-hero__title">Ten studios imagine one runtime.</h1>
+          <h1 className="g-hero__title">Twenty studios imagine one runtime.</h1>
           <p className="g-hero__lede">
             {PRODUCT.name} is a local-first, event-sourced runtime for authority, evidence and recoverable
             agent work — <em>{PRODUCT.tagline}</em> This lab is a deliberately independent
-            re-imagination of its interface: ten fully working concepts, each with its own design
-            system, information architecture and interaction philosophy. None of them derives from an
+            re-imagination of its interface: twenty fully working concepts, each with its own design
+            system, information architecture and interaction philosophy — including two additions the
+            second wave asked for directly: a conversational chat interface (11) and a calm ambient
+            agent (12). None of them derives from an
             existing PAA interface — there is no existing web interface to derive from. They share
             only the product truth underneath: the same five scenarios, the same honest vocabulary,
             the same seeded data.
