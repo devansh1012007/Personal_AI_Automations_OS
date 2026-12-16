@@ -73,7 +73,7 @@ runs strictly between the PRE hook and `journal.before`
    target and captures the prior — bytes (`capture_prior`) or bytes **and**
    permission mode (`capture_prior_for_delete`, `src/paa/effects/files.py:176`)
    — into the blob store, always before the mutation. The minted `EffectSpec`
-   rides the frozen ctx (`ToolCtx.effect`, `src/paa/coder/loop.py:916`), so
+   rides the frozen ctx (`ToolCtx.effect`, `src/paa/coder/loop.py:926`), so
    PROPOSED attests the compensation before anything touches disk, and
    COMPLETED/FAILED carry the identical spec.
 2. **Shell calls**: `BashTool.capture_pre_manifest`

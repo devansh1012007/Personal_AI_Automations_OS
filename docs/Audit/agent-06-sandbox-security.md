@@ -64,7 +64,7 @@ Tests inspected (see §Tests inspected): tests/sandbox/ (9 files + conftest, 4,4
 - Confidence: confirmed
 - Category: security / consistency (effective-vs-requested isolation)
 - Component: paa.sandbox.wsl_backend
-- Location: src/paa/sandbox/wsl_backend.py:128-129 (static `isolation_level`), 310–323 (unshare-missing warning, run continues), 393–394 (result records the static level); src/paa/coder/shell_tools.py:568-570 and 605–608 (`network_severed` derived from `isolation_level >= NAMESPACE`)
+- Location: src/paa/sandbox/wsl_backend.py:128-129 (static `isolation_level`), 310–323 (unshare-missing warning, run continues), 393–394 (result records the static level); src/paa/coder/shell_tools.py:577-579 and 605–608 (`network_severed` derived from `isolation_level >= NAMESPACE`)
 - Root cause: the backend's `isolation_level` property is a constant `NAMESPACE`, but the containment actually delivered is conditional on `unshare` being present in the distro (`_build_inner_command` builds the plain `sh -c` form without `--net`/`--pid` when absent). The degradation is logged (`sandbox.wsl.unshare_missing`, `network_not_severed`) but never recorded on the `SandboxResult`.
 - Trigger: Windows host, Docker unavailable, WSL backend selected, distro without util-linux `unshare` (the code itself calls minimal images out at wsl_backend.py:197-201), a step with `allow_network=False` that opens a socket.
 - Expected: per the package's own invariant ("Effective isolation level is recorded truthfully", base.py docstring; ADR-0024's "the mechanism follows the **effective** runtime"), the result should record the degraded facts, and consumers that branch on isolation (coder bash tool's `network_severed`, preflight) should not report severance that did not happen.

@@ -116,14 +116,14 @@ responsibility and the files it contains. All paths are repository-relative.
 |---|---|---|
 | `paa` CLI | `cli/main.py:58` | `app = typer.Typer(...)`; `__main__` at line 1560 |
 | `paa submit` | `cli/main.py:144` | `submit` |
-| `paa serve` | `cli/main.py:876` | `serve` |
-| `paa doctor` | `cli/main.py:592` | `doctor` |
-| `paa recover` | `cli/main.py:574` | `recover` |
+| `paa serve` | `cli/main.py:872` | `serve` |
+| `paa doctor` | `cli/main.py:588` | `doctor` |
+| `paa recover` | `cli/main.py:570` | `recover` |
 | `paa ledger` | `cli/main.py:263` | `ledger` |
-| `paa gate` | `cli/main.py:547` | `gate` |
+| `paa gate` | `cli/main.py:543` | `gate` |
 | `paa agent` | `src/paa/cli/coder.py:85` | `register_agent` → `agent` |
-| `paa tui` | `cli/main.py:944` | `tui` |
-| `paa memory` | `cli/main.py:1117` | `memory_app`: facts/search/signals/drain/world-model |
+| `paa tui` | `cli/main.py:940` | `tui` |
+| `paa memory` | `cli/main.py:1113` | `memory_app`: facts/search/signals/drain/world-model |
 | `paa observe` | `src/paa/cli/observe.py:136` | `observe`: run a CLI under observation, leave a T1 bundle (SPEC 2 W7) |
 | `paa chat` | `src/paa/cli/chat.py:229` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:139` | stdio MCP server (SPEC 2 W4) |

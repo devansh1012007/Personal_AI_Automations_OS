@@ -40,7 +40,7 @@ the command is inherently long-running):
 
 | Command | Home | Behavior |
 |---|---|---|
-| `paa memory <sub>` | `memory_app` (`cli/main.py:1117`) | `facts`/`search`/`signals`/`drain`/`world-model` reads over the memory subsystem |
+| `paa memory <sub>` | `memory_app` (`cli/main.py:1113`) | `facts`/`search`/`signals`/`drain`/`world-model` reads over the memory subsystem |
 | `paa observe -- <cmd>` | `cli/observe.py:136` | The T1 observer: run one CLI in a workspace, leave a `paa-observe-bundle/1` with the manifest diff, git changes and transcript (SPEC 2 W7) |
 | `paa record run -- <cmd>` | `cli/record.py:83` | The flight recorder (SPEC 2 W7 C7.3): the harness under a real SandboxSession, tool calls through the MCP policy proxy, the attested bundle at close |
 | `paa record verify <run-dir>` | `cli/record.py:322` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
@@ -77,7 +77,7 @@ the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
 and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:1811` with a lazy import, so no cited line above it moves.
+`cli/main.py:1821` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 
@@ -88,10 +88,10 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 
 ## Failure behavior
 
-- Invalid correlation id → `typer.Exit(1)` (`cli/main.py:975`).
-- Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:564-566`).
+- Invalid correlation id → `typer.Exit(1)` (`cli/main.py:985`).
+- Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:574-576`).
 - `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:302-303`).
-- Unknown mode → printed red, exit 1 (`cli/main.py:935-936`, `cli/coder.py:138-142`).
+- Unknown mode → printed red, exit 1 (`cli/main.py:945-946`, `cli/coder.py:138-142`).
 
 ## Modification impact
 

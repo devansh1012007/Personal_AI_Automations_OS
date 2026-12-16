@@ -17,12 +17,12 @@ the CLI and API are both thin edges over the same `Runtime` object
 | `paa gate <id> --approve/--reject` | `cli/main.py:266` | Clears a task parked on a human gate |
 | `paa recover` | `cli/main.py:300` | Runs the post-crash boot sweep |
 | `paa doctor` | `cli/main.py:311` | Reports which backends/sandbox are actually live, plus the chat model, MCP token env and TUI extra |
-| `paa serve [host] [port]` | `cli/main.py:620` | Starts FastAPI API + background daemon over one shared runtime |
+| `paa serve [host] [port]` | `cli/main.py:616` | Starts FastAPI API + background daemon over one shared runtime |
 | `paa agent "prompt"` | `src/paa/cli/coder.py:44` | Tool-using coder loop over the runtime |
-| `paa memory <subcommand>` | `cli/main.py:1006` | Facts/search/signals/drain/world-model reads over the memory subsystem |
+| `paa memory <subcommand>` | `cli/main.py:1002` | Facts/search/signals/drain/world-model reads over the memory subsystem |
 | `paa chat` | `src/paa/cli/chat.py:211` | The chat surface — Textual TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:139` | Stdio MCP server exposing memory + chat as tools (SPEC 2 W4) |
-| `paa tui` | `cli/main.py:788` | Interactive dashboard |
+| `paa tui` | `cli/main.py:784` | Interactive dashboard |
 | `Runtime.build()` | `src/paa/runtime.py:583` | Programmatic composition root (used by all edges) |
 
 ## Backend module responsibilities
@@ -56,7 +56,7 @@ by:
 1. **CLI one-shot commands** — each builds a `Runtime` (`Runtime.build()`),
    performs one operation, prints, and closes (`cli/main.py:115`).
 2. **`paa serve`** — builds one `Runtime`, starts a `Daemon` and a FastAPI app
-   over it (`cli/main.py:620`). The API delegates to the same `Runtime`.
+   over it (`cli/main.py:616`). The API delegates to the same `Runtime`.
 3. **Programmatic `Runtime`** — `async with await Runtime.build() as rt:
    cid = await rt.submit(...); outcome = await rt.run(cid)`
    (`runtime.py:156`).
