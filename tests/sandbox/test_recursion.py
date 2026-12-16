@@ -395,12 +395,12 @@ class TestTheCrossProcessWiring:
         """``build_child_env``'s default ceiling is the settings default:
         the two must not drift apart silently (the backends pass their own
         settings value; this pins the bare-API default to the same number)."""
-        from paa.config import SandboxSettings
-        from paa.sandbox.base import RECURSION_DEPTH_ENV, build_child_env
         import inspect
+
+        from paa.config import SandboxSettings
+        from paa.sandbox.base import build_child_env
 
         signature = inspect.signature(build_child_env)
         default = signature.parameters["recursion_ceiling"].default
         assert default == SandboxSettings().absolute_recursion_ceiling
         assert default == 4
-        del RECURSION_DEPTH_ENV  # the import above is also used by siblings
