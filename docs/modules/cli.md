@@ -26,6 +26,7 @@ never overstates backends or isolation (`cli/main.py:13`).
 | `run` | 214 | Drive a queued task to terminal |
 | `status` | 236 | Show replayed `TaskProjection` (phase, steps, attempts, tokens, awaiting/policy reason) |
 | `ledger` | 262 | Walk event chain; print chain integrity (verify_chain) |
+| `rollback` | 309 | Dry-run plan by default (P-105): newest-first effects with owner calls/actions, exit 0 iff the plan has actionable compensations; `--yes` executes as the verb always has; `--coarse` joins the drift restore into the plan (`--coarse --yes` refused by name while the walk's coarse leg is unlanded) |
 | `gate` | 403 | Clear a human gate (`--approve/--reject`) |
 | `recover` | 430 | Boot sweep; print JSON summary |
 | `doctor` | 448 | Report live backends + sandbox isolation level, plus chat model resolution, MCP token env and TUI-extra rows (SPEC 2 §3.1 C4.6) |

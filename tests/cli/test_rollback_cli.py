@@ -1,10 +1,14 @@
-"""The ``paa rollback`` verb, driven through Typer's CliRunner (C9.2).
+"""The ``paa rollback`` verb, driven through Typer's CliRunner (C9.2; the
+dry-run default is P-105).
 
 The service's own behaviour is pinned by ``tests/effects``; what these
 tests pin is the **door**: the exit contract the operator's shell sees
-(0 rolled back / 1 nothing-or-not-found / 2 usage), the ``--json``
-machine surface, and the refusal wording. The seeding writes real
-effect rows into the isolated home's real ledger and real cold-lake
+— since the dry-run default: 0 = the plan has actionable compensations
+(``--yes``: at least one executed this run) / 1 = nothing actionable
+(unknown scope, no effects, all already compensated, only irreversibles
+or unreversed drift) / 2 = usage — the ``--json`` machine surface (with
+its additive ``mode`` key), and the refusal wording. The seeding writes
+real effect rows into the isolated home's real ledger and real cold-lake
 store — the same files the CLI's own ``Runtime`` then opens — so the
 verb is exercised end-to-end over the same substrates a deployment
 uses, not over fakes.
@@ -21,6 +25,7 @@ import asyncio
 import json
 import re
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +164,113 @@ def _seed_irreversible_scope() -> uuid.UUID:
     return asyncio.run(_seed())
 
 
+def _seed_drift_scope() -> uuid.UUID:
+    """Journal one coarse ``workspace_drift`` effect (the D1-A kind).
+
+    The manifest blob need not exist for the *plan* to describe the
+    effect — the plan reads the ledger's records, never the blob store's
+    contents, which is exactly why a plan can be honest without touching
+    anything. The 64-hex placeholders are well-formed digests, which is
+    all the compensation's invariant table demands.
+    """
+
+    async def _seed() -> uuid.UUID:
+        from paa.config import get_settings
+        from paa.effects.spec import (
+            CompensationAction,
+            CompensationSpec,
+            EffectKind,
+            EffectSpec,
+        )
+        from paa.ledger.store import LedgerStore
+        from paa.pipelines.journal import CallJournal
+        from paa.storage.relational import get_database
+
+        settings = get_settings()
+        settings.ensure_directories()
+        db = get_database(settings)
+        await db.connect()
+        try:
+            ledger = LedgerStore(db)
+            run_id = uuid.uuid4()
+            journal = CallJournal(ledger, run_id)
+            await journal.run_started("demo.shell", "1.0.0")
+            await journal.call_proposed(1, "bash.run", {"cmd": "make all"})
+            effect = EffectSpec.for_call(
+                run_id,
+                1,
+                EffectKind.WORKSPACE_DRIFT,
+                CompensationSpec(
+                    action=CompensationAction.RESTORE_SNAPSHOT,
+                    path=None,
+                    manifest_ref="a" * 64,
+                    manifest_hash="b" * 64,
+                ),
+            )
+            await journal.call_completed(1, "bash.run", {"drift": 3}, effect=effect)
+            return run_id
+        finally:
+            await db.close()
+
+    return asyncio.run(_seed())
+
+
+def _seed_effect_free_scope() -> uuid.UUID:
+    """Journal one run whose calls carry no effects at all."""
+
+    async def _seed() -> uuid.UUID:
+        from paa.config import get_settings
+        from paa.ledger.store import LedgerStore
+        from paa.pipelines.journal import CallJournal
+        from paa.storage.relational import get_database
+
+        settings = get_settings()
+        settings.ensure_directories()
+        db = get_database(settings)
+        await db.connect()
+        try:
+            ledger = LedgerStore(db)
+            run_id = uuid.uuid4()
+            journal = CallJournal(ledger, run_id)
+            await journal.run_started("demo.plain", "1.0.0")
+            await journal.call_proposed(1, "fs.read", {"path": "x"})
+            await journal.call_completed(1, "fs.read", {"read": "x"})
+            return run_id
+        finally:
+            await db.close()
+
+    return asyncio.run(_seed())
+
+
+def _total_ledger_rows() -> int:
+    """Every row in the isolated home's ledger, across all lineages.
+
+    The dry-run contract's oracle: a plan must not append anything —
+    not to the scope's correlation, and not to a fresh rollback lineage
+    (which is what today's executed walk mints, even on a no-op).
+    """
+
+    async def _count() -> int:
+        from paa.config import get_settings
+        from paa.ledger.store import LedgerStore
+        from paa.storage.relational import get_database
+
+        settings = get_settings()
+        settings.ensure_directories()
+        db = get_database(settings)
+        await db.connect()
+        try:
+            rows = await LedgerStore(db).events_since(
+                datetime(1970, 1, 1, tzinfo=UTC), limit=10_000
+            )
+            assert len(rows) < 10_000, "the row-count oracle saturated its scan"
+            return len(rows)
+        finally:
+            await db.close()
+
+    return asyncio.run(_count())
+
+
 class TestTheHelp:
     def test_the_verb_names_its_flags(self) -> None:
         result = _invoke(["rollback", "--help"])
@@ -167,6 +279,8 @@ class TestTheHelp:
         plain = _plain(result.stdout)
         assert "--workspace" in plain
         assert "--json" in plain
+        assert "--yes" in plain
+        assert "--coarse" in plain
 
     def test_the_top_level_help_lists_rollback(self) -> None:
         result = _invoke(["--help"])
@@ -214,7 +328,9 @@ class TestTheWalk:
         ws.mkdir()
         scope = _seed_file_scope(ws)
 
-        result = _invoke(["rollback", str(scope), "--workspace", str(ws)])
+        result = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--yes"]
+        )
 
         assert result.exit_code == 0
         # The world: the modification's prior bytes are back, the
@@ -229,11 +345,13 @@ class TestTheWalk:
         ws = tmp_path / "ws"
         ws.mkdir()
         scope = _seed_file_scope(ws)
-        first = _invoke(["rollback", str(scope), "--workspace", str(ws)])
+        first = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--yes"]
+        )
         assert first.exit_code == 0
 
         second = _invoke(
-            ["rollback", str(scope), "--workspace", str(ws), "--json"]
+            ["rollback", str(scope), "--workspace", str(ws), "--json", "--yes"]
         )
 
         # Nothing rolled back THIS run: exit 1, every effect reported as
@@ -263,11 +381,14 @@ class TestTheWalk:
         scope = _seed_file_scope(ws)
 
         result = _invoke(
-            ["rollback", str(scope), "--workspace", str(ws), "--json"]
+            ["rollback", str(scope), "--workspace", str(ws), "--json", "--yes"]
         )
 
         assert result.exit_code == 0
         report: dict[str, Any] = json.loads(result.stdout)
+        # The additive mode key (P-105): an executed report names its mode,
+        # every pre-existing key unchanged.
+        assert report["mode"] == "execute"
         assert report["scope"] == str(scope)
         assert report["summary"] == {
             "effects": 2,
@@ -305,3 +426,259 @@ class TestIrreversibleBoundary:
         assert entry["status"] == "irreversible"
         assert entry["owner_call"] == f"{scope}/call:1"
         assert "no compensation exists" in entry["detail"]
+
+
+class TestThePlan:
+    """The dry-run default (P-105): a bare ``paa rollback`` prints the
+    plan and touches nothing — no files, no ledger rows, no lineage."""
+
+    def test_a_bare_rollback_prints_the_plan_and_mutates_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        scope = _seed_file_scope(ws)
+        rows_before = _total_ledger_rows()
+
+        result = _invoke(["rollback", str(scope), "--workspace", str(ws)])
+
+        # The plan is actionable, so the shell still sees "found work": 0.
+        assert result.exit_code == 0
+        plain = _plain(result.stdout)
+        assert "would compensate" in plain
+        assert "dry run" in plain
+        # Nothing mutated: the scope's edits are still on disk — the
+        # pre-fix verb restored them on first contact (the RED below).
+        assert (ws / "notes.txt").read_bytes() == b"scope's notes"
+        assert (ws / "out" / "created.txt").read_bytes() == b"created by scope"
+        # ...and nothing was written: not to the scope, not to a rollback
+        # lineage. A no-op rollback used to mint a lineage; a plan mints
+        # nothing by construction.
+        assert _total_ledger_rows() == rows_before
+
+    def test_the_json_plan_carries_mode_and_statuses(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        scope = _seed_file_scope(ws)
+
+        result = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--json"]
+        )
+
+        assert result.exit_code == 0
+        report: dict[str, Any] = json.loads(result.stdout)
+        assert report["mode"] == "plan"
+        # Nothing was minted, and the report says so with an explicit
+        # null rather than inventing a lineage id.
+        assert report["rollback_lineage"] is None
+        assert report["scope"] == str(scope)
+        assert report["summary"] == {
+            "effects": 2,
+            "would_compensate": 2,
+            "already_compensated": 0,
+            "irreversible": 0,
+            "unreversed": 0,
+        }
+        # Newest-first: the walk's order is the ledger's replay order —
+        # the creation (seq 2) is reported before the edit (seq 1).
+        from paa.effects.spec import effect_id_for
+
+        assert report["entries"][0]["effect_id"] == effect_id_for(scope, 2)
+        assert report["entries"][0]["status"] == "would_compensate"
+        assert "remove out/created.txt" in report["entries"][0]["detail"]
+        assert report["entries"][1]["effect_id"] == effect_id_for(scope, 1)
+        assert report["entries"][1]["status"] == "would_compensate"
+        for entry in report["entries"]:
+            assert entry["owner_call"].endswith(("/call:1", "/call:2"))
+
+    def test_an_effect_free_scope_plans_nothing_and_mints_nothing(self) -> None:
+        scope = _seed_effect_free_scope()
+        rows_before = _total_ledger_rows()
+
+        result = _invoke(["rollback", str(scope)])
+
+        # Exit 1 (nothing actionable), the honest line, and — the
+        # improvement over the executed walk — no rollback lineage minted
+        # for the nothing that was found.
+        assert result.exit_code == 1
+        assert "no effects recorded" in result.stdout
+        assert _total_ledger_rows() == rows_before
+
+    def test_a_plan_of_only_irreversibles_mints_no_lineage(self) -> None:
+        scope = _seed_irreversible_scope()
+        rows_before = _total_ledger_rows()
+
+        result = _invoke(["rollback", str(scope)])
+
+        assert result.exit_code == 1
+        assert _total_ledger_rows() == rows_before
+
+    def test_yes_preserves_the_executed_contract(self, tmp_path: Path) -> None:
+        """``--yes`` is today's verb, byte-for-byte: the walk executes,
+        the world changes, the summary line and exit code are the ones
+        the pre-dry-run pins wrote."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        scope = _seed_file_scope(ws)
+
+        result = _invoke(["rollback", str(scope), "--workspace", str(ws), "--yes"])
+
+        assert result.exit_code == 0
+        assert (ws / "notes.txt").read_bytes() == b"prior notes"
+        assert not (ws / "out" / "created.txt").exists()
+        plain = _plain(result.stdout)
+        assert "2 compensated, 0 already, 0 irreversible, 0 failed" in plain
+        assert "rollback lineage" in plain
+
+    def test_the_plan_maps_one_to_one_onto_what_yes_then_reports(
+        self, tmp_path: Path
+    ) -> None:
+        """The property that makes the plan honest: every
+        ``would_compensate`` row becomes a ``compensated`` row under
+        ``--yes`` (minus ``failed``, which only execution can reveal),
+        and a re-planned scope reads as already settled."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        scope = _seed_file_scope(ws)
+
+        plan = _invoke(["rollback", str(scope), "--workspace", str(ws), "--json"])
+        assert plan.exit_code == 0
+        planned: dict[str, Any] = json.loads(plan.stdout)
+        assert all(e["status"] == "would_compensate" for e in planned["entries"])
+
+        executed = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--json", "--yes"]
+        )
+        assert executed.exit_code == 0
+        report: dict[str, Any] = json.loads(executed.stdout)
+        assert [e["effect_id"] for e in report["entries"]] == [
+            e["effect_id"] for e in planned["entries"]
+        ]
+        assert [e["status"] for e in report["entries"]] == ["compensated", "compensated"]
+
+        replanned = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--json"]
+        )
+        assert replanned.exit_code == 1
+        re_report: dict[str, Any] = json.loads(replanned.stdout)
+        assert re_report["summary"] == {
+            "effects": 2,
+            "would_compensate": 0,
+            "already_compensated": 2,
+            "irreversible": 0,
+            "unreversed": 0,
+        }
+
+    def test_the_verb_still_refuses_an_unknown_scope_with_exit_one(self) -> None:
+        result = _invoke(["rollback", str(uuid.uuid4())])
+
+        assert result.exit_code == 1
+        assert "no such task or lineage" in result.stdout
+
+    def test_a_saturated_registry_scan_is_a_named_refusal_exit_two(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A plan must never be built on a truncated read: when the
+        registry's compensated-set scan saturates (``_SCAN_LIMIT``, pinned
+        down to 1 here so one seeded effect-bearing row saturates it), the
+        plan refuses by name — exit 2 — instead of understating the work."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        scope = _seed_file_scope(ws)
+        monkeypatch.setattr("paa.effects.registry._SCAN_LIMIT", 1, raising=True)
+
+        result = _invoke(["rollback", str(scope), "--workspace", str(ws), "--json"])
+
+        assert result.exit_code == 2
+        assert "rollback refused" in result.stdout
+        assert "saturated" in result.stdout
+
+
+class TestTheCoarseFlag:
+    """``--coarse`` (D1-A): the plan half is landed — the drift restore
+    joins the plan when flagged, and is reported unreversed (with the
+    rerun hint) without it."""
+
+    def test_a_bare_plan_reports_drift_as_unreversed_with_the_hint(self) -> None:
+        scope = _seed_drift_scope()
+
+        result = _invoke(["rollback", str(scope), "--json"])
+
+        assert result.exit_code == 1
+        report: dict[str, Any] = json.loads(result.stdout)
+        assert report["mode"] == "plan"
+        assert report["summary"]["unreversed"] == 1
+        (entry,) = report["entries"]
+        assert entry["status"] == "unreversed"
+        assert entry["kind"] == "workspace_drift"
+        assert "--coarse" in entry["detail"]
+
+    def test_coarse_joins_the_drift_restore_into_the_plan(self, tmp_path: Path) -> None:
+        scope = _seed_drift_scope()
+        ws = tmp_path / "ws"
+        ws.mkdir()
+
+        result = _invoke(
+            ["rollback", str(scope), "--coarse", "--workspace", str(ws), "--json"]
+        )
+
+        assert result.exit_code == 0
+        report: dict[str, Any] = json.loads(result.stdout)
+        assert report["summary"] == {
+            "effects": 1,
+            "would_compensate": 1,
+            "already_compensated": 0,
+            "irreversible": 0,
+            "unreversed": 0,
+        }
+        (entry,) = report["entries"]
+        assert entry["status"] == "would_compensate"
+        assert "restore_snapshot" in entry["detail"]
+
+    def test_coarse_plan_refuses_without_a_workspace(self) -> None:
+        """With ``--coarse`` the plan promises a whole-tree restore —
+        which the jail cannot run without the root, so the plan says so
+        up front instead of promising what it cannot execute."""
+        scope = _seed_drift_scope()
+
+        result = _invoke(["rollback", str(scope), "--coarse"])
+
+        assert result.exit_code == 2
+        assert "rollback refused" in result.stdout
+        assert "--workspace" in result.stdout
+
+    def test_coarse_with_yes_refuses_with_a_named_reason(self) -> None:
+        """The coarse EXECUTION leg belongs inside the rollback walk (so
+        the restore interleaves newest-first with the per-file
+        compensations and shares the exactly-once oracle). That leg is
+        this task's deferred dependency (rollback.py is outside the
+        write-set); until it lands, ``--coarse --yes`` refuses by name
+        and executes nothing — a flag that silently behaved like plain
+        ``--yes`` would be the overstatement this door refuses."""
+        scope = _seed_drift_scope()
+        rows_before = _total_ledger_rows()
+
+        result = _invoke(["rollback", str(scope), "--coarse", "--yes"])
+
+        assert result.exit_code == 2
+        assert "rollback refused" in result.stdout
+        assert "--coarse" in result.stdout
+        assert _total_ledger_rows() == rows_before
+
+    def test_coarse_with_yes_on_a_per_file_scope_executes_nothing(self, tmp_path: Path) -> None:
+        """The two-layer truth, pinned from the refusal side: ``--coarse``
+        executes ONLY snapshot compensations — per-file compensations
+        belong to plain ``--yes`` — so the coarse execution refusal must
+        not fall through into the per-file walk either."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        scope = _seed_file_scope(ws)
+        rows_before = _total_ledger_rows()
+
+        result = _invoke(
+            ["rollback", str(scope), "--workspace", str(ws), "--coarse", "--yes"]
+        )
+
+        assert result.exit_code == 2
+        assert (ws / "notes.txt").read_bytes() == b"scope's notes"
+        assert _total_ledger_rows() == rows_before

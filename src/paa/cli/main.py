@@ -318,23 +318,53 @@ def rollback(
         "scope has compensable file effects).",
     ),
     as_json: bool = typer.Option(False, "--json", help="Print the report as JSON."),
+    execute: bool = typer.Option(
+        False,
+        "--yes",
+        help="Execute the compensations. Without it the command is a dry run: "
+        "it prints the plan and touches nothing — no files, no ledger rows, "
+        "no rollback lineage.",
+    ),
+    coarse: bool = typer.Option(
+        False,
+        "--coarse",
+        help="Include the coarse whole-tree workspace-drift restore in the "
+        "plan. Executing it (--coarse with --yes) is refused by name while "
+        "the walk's coarse leg is unlanded; per-file compensations execute "
+        "under plain --yes.",
+    ),
 ) -> None:
-    """Compensate a scope's effects — new authorized actions, not an undo.
+    """Show what a rollback would do; do it only when told (--yes).
 
-    Walks the scope's effect rows newest-first and settles each one as a
-    fresh, journalled action on its own lineage; effects already settled
-    are skipped, so a re-run after a crash completes the remainder without
-    double-compensating. Irreversible effects are reported, not "fixed".
+    The DEFAULT is a dry run (plan P-105 — the default changed from
+    execute): it prints the plan newest-first — every effect with its
+    owner call, the irreversible ones named as unfixable, drift effects
+    reported unreversed with the --coarse hint — and exits 0 when the
+    plan has actionable compensations, 1 when it has none (unknown
+    scope, no effects, all already compensated, only irreversibles or
+    unreversed drift), 2 when it cannot run honestly as asked (a scope
+    that is not an id, or compensable effects without --workspace). A
+    dry run touches nothing: no files, no ledger rows, no lineage.
 
-    Exit 0: at least one effect compensated this run (irreversible
-    effects may be reported alongside). Exit 1: nothing to roll back —
-    unknown scope, no effects, nothing compensable, all already
-    compensated, or every attempt failed. Exit 2: the rollback cannot
-    run honestly as asked (a scope that is not an id, or compensable
-    file effects without --workspace).
+    --yes executes exactly as the verb always has: it walks the scope's
+    effect rows newest-first and settles each one as a fresh, journalled
+    action on its own lineage; effects already settled are skipped, so a
+    re-run after a crash completes the remainder without
+    double-compensating; irreversible effects are reported, not
+    "fixed". Exit 0 = at least one effect compensated this run; exit 1
+    = nothing to roll back; exit 2 = the rollback cannot run honestly
+    as asked (a scope that is not an id, compensable file effects
+    without --workspace, or an unresolvable blob).
+
+    --coarse adds the coarse whole-tree restore (the workspace_drift
+    kind's restore_snapshot compensation) to the PLAN. Executing it —
+    --coarse with --yes — is refused by name while the rollback walk's
+    coarse leg is unlanded; per-file compensations execute under plain
+    --yes (the two-layer truth).
     """
 
     async def _do() -> None:
+        from paa.effects.registry import EffectRegistry, EffectRegistryError
         from paa.effects.rollback import RollbackRefused, rollback_scope
         from paa.storage.coldlake import get_blob_store
 
@@ -346,12 +376,113 @@ def rollback(
             )
             raise typer.Exit(2) from None
 
+        if execute and coarse:
+            # The named refusal (a usage error — the operator can act on
+            # it): the coarse restore must run INSIDE the rollback walk —
+            # newest-first among the per-file compensations, sharing the
+            # walk's exactly-once compensates oracle — and that leg is
+            # this run's deferred dependency, not something the door can
+            # bolt on as a second walk without breaking the LIFO honesty
+            # the subsumption ordering requires. Refusing by name beats a
+            # flag that silently behaved like plain --yes.
+            console.print(
+                "[red]rollback refused:[/red] --coarse with --yes is not "
+                "executable yet — the coarse restore must run inside the "
+                "rollback walk (newest-first with the per-file compensations, "
+                "one exactly-once oracle), and that walk leg is not landed. "
+                "--coarse alone shows the plan including the drift restore; "
+                "plain --yes settles the per-file effects."
+            )
+            raise typer.Exit(2)
+
         rt = await _build_runtime()
         try:
             if not await rt.ledger.read_correlation(resolved):
                 console.print(f"[red]no such task or lineage: {scope}[/red]")
                 raise typer.Exit(1)
             try:
+                if not execute:
+                    # THE PLAN (the default): derived from the ledger
+                    # through the same registry readers the walk uses —
+                    # the derivation is reused, not re-implemented — and
+                    # rendered in the future tense. Nothing is minted,
+                    # appended, or written by construction.
+                    registry = EffectRegistry(
+                        rt.ledger, blob_store=get_blob_store(rt.settings.storage)
+                    )
+                    effects = await registry.effects_for_scope(resolved)
+                    compensated = await registry.compensated_effect_ids()
+                    pairs = _rollback_plan_outcomes(
+                        effects, compensated, coarse=coarse
+                    )
+                    outcomes = [outcome for outcome, _ in pairs]
+                    pending = [
+                        outcome
+                        for outcome in outcomes
+                        if outcome.status == PLAN_WOULD_COMPENSATE
+                    ]
+                    if pending and workspace is None:
+                        # The same named refusal the walk raises: a plan
+                        # that cannot be executed honestly says so.
+                        raise RollbackRefused(
+                            "compensable file effects need a workspace "
+                            "(--workspace, the jail's root) and a blob store "
+                            "(where a restore's prior bytes live)",
+                            scope=str(resolved),
+                            pending=len(pending),
+                        )
+                    counts = _rollback_plan_counts(outcomes)
+                    if as_json:
+                        console.print_json(
+                            json.dumps(_rollback_plan_json(str(resolved), outcomes))
+                        )
+                    else:
+                        if not pairs:
+                            console.print(
+                                f"no effects recorded for scope {resolved}"
+                            )
+                        else:
+                            table = Table(
+                                "effect",
+                                "kind",
+                                "owner call",
+                                "action",
+                                "status",
+                                "detail",
+                            )
+                            plan_palette = {
+                                PLAN_WOULD_COMPENSATE: "cyan",
+                                "already_compensated": "dim",
+                                "irreversible": "yellow",
+                                "unreversed": "magenta",
+                            }
+                            for outcome, action in pairs:
+                                status = outcome.status
+                                styled = (
+                                    f"[{plan_palette[s]}]{s}[/{plan_palette[s]}]"
+                                    if (s := status) in plan_palette
+                                    else status
+                                )
+                                table.add_row(
+                                    outcome.effect_id[:12],
+                                    outcome.kind,
+                                    outcome.owner_call,
+                                    action,
+                                    styled,
+                                    outcome.detail,
+                                )
+                            console.print(table)
+                        console.print(
+                            f"{counts['would_compensate']} would compensate, "
+                            f"{counts['already_compensated']} already, "
+                            f"{counts['irreversible']} irreversible, "
+                            f"{counts['unreversed']} unreversed — dry run: "
+                            "nothing executed, nothing written (pass --yes "
+                            "to execute)"
+                        )
+                    raise typer.Exit(
+                        0 if counts["would_compensate"] > 0 else 1
+                    )
                 report = await rollback_scope(
                     rt.ledger,
                     resolved,
@@ -363,8 +494,20 @@ def rollback(
                 # blob) is a usage error: the operator can act on it.
                 console.print(f"[red]rollback refused:[/red] {exc}")
                 raise typer.Exit(2) from exc
+            except EffectRegistryError as exc:
+                # The registry's own refusals (an unresolvable blobbed row,
+                # a saturated scan) are usage-shaped too: a plan built on a
+                # truncated read would understate the work, so it is
+                # refused, never prefixed.
+                console.print(f"[red]rollback refused:[/red] {exc}")
+                raise typer.Exit(2) from exc
             if as_json:
-                console.print_json(json.dumps(report.to_json()))
+                # "mode" is additive (P-105): every pre-existing key is
+                # unchanged, so machine consumers of the executed report
+                # keep reading it as before.
+                console.print_json(
+                    json.dumps({**report.to_json(), "mode": "execute"})
+                )
             else:
                 table = Table("effect", "kind", "status", "owner call", "detail")
                 for entry in report.entries:
@@ -510,6 +653,15 @@ def doctor() -> None:
                     table.add_row("sandbox", "none (dry-run)")
             else:
                 table.add_row("sandbox", "none (dry-run)")
+            # The capture-side honest limit (P-106) beside the substrates it
+            # bounds: the cap is a configured *field* (EffectsSettings), so
+            # the operator sees the envelope a prior-state capture refuses
+            # past — the same row discipline every knob on this table
+            # follows (visible, or it does not count as configured).
+            table.add_row(
+                "capture cap",
+                f"{settings.effects.max_capture_bytes} bytes per prior state",
+            )
             table.add_row("open tasks", str(len(await rt.ledger.open_correlations())))
             # Mandate basis counts (N2.4, D-8): three separate facts, never
             # folded into one coverage percentage — an implicit mandate is
@@ -1691,3 +1843,156 @@ def init(
 
 if __name__ == "__main__":
     app()
+
+
+# ---------------------------------------------------------------------------
+# The rollback verb's plan half (P-105). Defined here, at the module's end,
+# so the door's body stays where the docs cite it; the verb resolves these
+# names at call time. The derivation reuses the landed registry readers and
+# the landed walk's status words verbatim — it is the walk's decision table
+# rendered in the future tense, not a second derivation of the effect set.
+# ---------------------------------------------------------------------------
+
+#: The plan's actionable status: an uncompensated, compensable effect the
+#: operator can settle with ``--yes`` (or ``--coarse --yes``, for the drift
+#: rows). The other statuses reuse the walk's own words
+#: (``paa.effects.rollback``): ``already_compensated``, ``irreversible``,
+#: ``unreversed``.
+PLAN_WOULD_COMPENSATE = "would_compensate"
+
+
+def _rollback_plan_outcomes(
+    effects: list[Any], compensated: set[str], *, coarse: bool
+) -> list[tuple[Any, str]]:
+    """The dry-run's per-effect decisions, newest-first, as
+    ``(EffectOutcome, action)`` pairs.
+
+    The decision table is the landed walk's (:mod:`paa.effects.rollback`),
+    verbatim — same order (the registry's replay order), same status words,
+    same refusal-free treatment of what this run would not touch — renamed
+    only for the future tense on the rows that would be executed. The
+    ``action`` column is the rendering of what ``--yes`` would do to each
+    effect.
+    """
+    from paa.effects.rollback import (
+        STATUS_ALREADY,
+        STATUS_IRREVERSIBLE,
+        STATUS_UNREVERSED,
+        EffectOutcome,
+    )
+    from paa.effects.spec import CompensationAction, EffectKind
+
+    pairs: list[tuple[Any, str]] = []
+    for item in effects:
+        spec = item.spec
+        owner = f"{spec.owner.lineage}/call:{spec.owner.seq}"
+        if spec.effect_id in compensated:
+            pairs.append(
+                (
+                    EffectOutcome(
+                        effect_id=spec.effect_id,
+                        kind=spec.kind.value,
+                        status=STATUS_ALREADY,
+                        owner_call=owner,
+                        detail="compensation recorded in the ledger; skipped",
+                    ),
+                    "none",
+                )
+            )
+            continue
+        if spec.kind is EffectKind.IRREVERSIBLE or spec.compensation is None:
+            pairs.append(
+                (
+                    EffectOutcome(
+                        effect_id=spec.effect_id,
+                        kind=spec.kind.value,
+                        status=STATUS_IRREVERSIBLE,
+                        owner_call=owner,
+                        detail=(
+                            "no compensation exists for this effect; reported, not fixed"
+                        ),
+                    ),
+                    "none (irreversible)",
+                )
+            )
+            continue
+        comp = spec.compensation
+        if comp.action is CompensationAction.RESTORE_SNAPSHOT:
+            if coarse:
+                pairs.append(
+                    (
+                        EffectOutcome(
+                            effect_id=spec.effect_id,
+                            kind=spec.kind.value,
+                            status=PLAN_WOULD_COMPENSATE,
+                            owner_call=owner,
+                            detail=(
+                                "would restore the pre-call snapshot of the whole "
+                                "workspace (restore_snapshot)"
+                            ),
+                        ),
+                        "restore_snapshot (whole tree)",
+                    )
+                )
+            else:
+                pairs.append(
+                    (
+                        EffectOutcome(
+                            effect_id=spec.effect_id,
+                            kind=spec.kind.value,
+                            status=STATUS_UNREVERSED,
+                            owner_call=owner,
+                            detail=(
+                                "workspace drift recorded; rerun with --coarse to "
+                                "restore the pre-call snapshot"
+                            ),
+                        ),
+                        "restore_snapshot (coarse, not authorized)",
+                    )
+                )
+            continue
+        pairs.append(
+            (
+                EffectOutcome(
+                    effect_id=spec.effect_id,
+                    kind=spec.kind.value,
+                    status=PLAN_WOULD_COMPENSATE,
+                    owner_call=owner,
+                    detail=f"would {comp.action.value} {comp.path}",
+                ),
+                f"{comp.action.value} {comp.path}",
+            )
+        )
+    return pairs
+
+
+def _rollback_plan_counts(outcomes: list[Any]) -> dict[str, int]:
+    """The plan's summary counts, keyed by the plan's status vocabulary."""
+    from paa.effects.rollback import (
+        STATUS_ALREADY,
+        STATUS_IRREVERSIBLE,
+        STATUS_UNREVERSED,
+    )
+
+    return {
+        "effects": len(outcomes),
+        "would_compensate": sum(
+            1 for o in outcomes if o.status == PLAN_WOULD_COMPENSATE
+        ),
+        "already_compensated": sum(1 for o in outcomes if o.status == STATUS_ALREADY),
+        "irreversible": sum(1 for o in outcomes if o.status == STATUS_IRREVERSIBLE),
+        "unreversed": sum(1 for o in outcomes if o.status == STATUS_UNREVERSED),
+    }
+
+
+def _rollback_plan_json(scope: str, outcomes: list[Any]) -> dict[str, Any]:
+    """The plan as JSON: ``mode: "plan"`` plus an explicit-null lineage —
+    nothing was minted, and the report says so rather than omitting the
+    key the executed report carries."""
+    return {
+        "mode": "plan",
+        "scope": scope,
+        "rollback_lineage": None,
+        "summary": _rollback_plan_counts(outcomes),
+        "entries": [o.to_json() for o in outcomes],
+    }
