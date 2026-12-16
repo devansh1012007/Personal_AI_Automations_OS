@@ -48,7 +48,7 @@ subprocess backend (`sandbox/base.py:26`).
   from `"start_timeout"` (the *start* overran): the first is a workload
   problem, the second a host problem.
 - `resolve_workspace()` / `assert_inside_workspace()`: resolve paths (collapse
-  `..`, follow symlinks) then jail (`:607`, `:628`).
+  `..`, follow symlinks) then jail (`:610`, `:628`).
 - `build_child_env()`: builds from empty; never inherits `os.environ`;
   Windows bootstrap keys inherited by value only when present (`:660`).
 - `Sandbox.diagnose()`: async, returns the facts for `paa doctor`. The base
@@ -64,7 +64,7 @@ subprocess backend (`sandbox/base.py:26`).
   two cannot drift into disagreeing about the same host.
 - `SandboxSession` (`sandbox/base.py:491`) + `Sandbox.open` (:791) / `Sandbox.run_within`
   (`:767`): the **duplex, long-lived** execution contract (SPEC 2 C5.2) — `open(spec)`
-  returns a session with `read` (`:551`, one chunk, `b""` = EOF, `TimeoutError`
+  returns a session with `read` (`:554`, one chunk, `b""` = EOF, `TimeoutError`
   on an empty wait), `write` (`:564`) and `close` (`:577`, idempotent, returns
   the final `SandboxResult`). A session holds *the one-shot path's containment
   open*: env allowlist, workspace jail, resource envelope (Job Object or

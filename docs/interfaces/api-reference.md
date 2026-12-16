@@ -119,7 +119,7 @@ its own gate (`src/paa/agents/orchestrator.py:707`).
 explainability endpoint — walk the causal chain backwards via `causation_id`.
 
 ### `POST /signals`
-**Handler:** `api/app.py:326`
+**Handler:** `api/app.py:418`
 **Request:** `SignalRequest` (`api/schemas.py:95`)
 ```json
 { "channel": "string (min 1)", "payload": {...}, "external_id": "string|null" }
@@ -160,7 +160,7 @@ FastAPI):
 | 404 | No such task (head is None / no events) | `task_status` (`api/app.py:237`), `ledger` (`api/app.py:298`) |
 | 409 | Task not awaiting human gate | `clear_gate` (`api/app.py:260`) |
 | 429 | Queue under backpressure (SHEDDING) | `_admit` (`api/app.py:508`) |
-| 503 | Cold lake not configured | `ingest_signal` (`api/app.py:326`) |
+| 503 | Cold lake not configured | `ingest_signal` (`api/app.py:418`) |
 
 Backpressure: essential control-plane traffic is always admitted; only
 discretionary ingestion (`/tasks` without `run`? actually all task submission and signals)
