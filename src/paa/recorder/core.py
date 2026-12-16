@@ -557,6 +557,10 @@ class RecorderCore:
                 )
             ],
             observed_command_rows=command_rows,
+            # P2-2: the sandbox the run actually used rides the signed
+            # mandate section, so a reviewer reads the containment class
+            # off the bundle instead of inferring it from a log line.
+            isolation=self._sandbox.describe(),
             key=key,
         )
         return built.bundle_dir, built.bundle_id

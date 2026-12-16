@@ -632,3 +632,112 @@ class TestTheKeyFile:
         # And reloading the insecure key still needs the flag.
         with pytest.raises(PaaError, match="forgeable"):
             load_or_generate_key(tmp_path / "k.json")
+
+
+class TestTheIsolationFact:
+    """P2-2: the sandbox the run used rides the signed mandate section.
+
+    The bundle is the artifact a reviewer verifies, so the containment
+    class — advisory for the process backend, real for namespace
+    isolation — belongs *in* it, not only in a log line the reviewer has
+    to know to look for. The key is additive: present when the builder
+    was told the facts, absent when it was not, and refused when a
+    caller half-names a backend.
+    """
+
+    def _mandate_section(self, out: Path) -> dict[str, object]:
+        import json as _json
+
+        manifest = read_manifest(out / "manifest.json")
+        digest = next(
+            str(s["sha256"]) for s in manifest["sections"] if s["name"] == "mandate"
+        )
+        blob = out / "blobs" / digest[:2] / digest[2:4] / f"{digest}.bin"
+        return dict(_json.loads(blob.read_text(encoding="utf-8")))
+
+    def test_the_isolation_fact_rides_the_signed_mandate_section(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        out = tmp_path / "bundle"
+        build_bundle(
+            out_dir=out,
+            workspace=git_ws,
+            goal="ship the feature",
+            isolation={
+                "backend": "subprocess",
+                "isolation_level": "PROCESS",
+                "real_containment": False,
+            },
+            key=load_or_generate_key(key),
+        )
+
+        section = self._mandate_section(out)
+        assert section["isolation"] == {
+            "backend": "subprocess",
+            "isolation_level": "PROCESS",
+            "real_containment": False,
+        }
+
+    def test_the_isolation_fact_is_inside_the_signed_chain(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        """A bundle carrying the isolation fact still verifies — and flipping
+        its mandate blob breaks verification, so the fact is inside the
+        signed surface, not a decoration beside it."""
+        from paa.attest.verify import verify_bundle
+
+        out = tmp_path / "bundle"
+        build_bundle(
+            out_dir=out,
+            workspace=git_ws,
+            goal="ship the feature",
+            isolation={
+                "backend": "subprocess",
+                "isolation_level": "PROCESS",
+                "real_containment": False,
+            },
+            key=load_or_generate_key(key),
+        )
+        assert verify_bundle(out).ok
+
+        data = bytearray(
+            self._mandate_blob_path(out).read_bytes()
+        )
+        data[len(data) // 2] ^= 0x01
+        self._mandate_blob_path(out).write_bytes(bytes(data))
+        assert not verify_bundle(out).ok
+
+    def _mandate_blob_path(self, out: Path) -> Path:
+        manifest = read_manifest(out / "manifest.json")
+        digest = next(
+            str(s["sha256"]) for s in manifest["sections"] if s["name"] == "mandate"
+        )
+        return out / "blobs" / digest[:2] / digest[2:4] / f"{digest}.bin"
+
+    def test_without_isolation_the_mandate_section_is_unchanged(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        """The standalone attestation path runs no process, so it asserts no
+        containment: the golden mandate shape is never widened with a null."""
+        out = tmp_path / "bundle"
+        _build(git_ws, out, key)
+
+        section = self._mandate_section(out)
+        assert "isolation" not in section
+
+    def test_a_half_named_isolation_fact_is_refused(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        """A fact that names the backend but not the class is exactly the
+        quietly-false containment claim Phase 2 exists to remove."""
+        out = tmp_path / "bundle"
+        with pytest.raises(
+            PaaError, match="needs a boolean 'real_containment'"
+        ):
+            build_bundle(
+                out_dir=out,
+                workspace=git_ws,
+                goal="ship the feature",
+                isolation={"backend": "subprocess", "isolation_level": "PROCESS"},
+                key=load_or_generate_key(key),
+            )

@@ -973,6 +973,25 @@ def sandbox_report_rows(facts: Mapping[str, Any]) -> list[tuple[str, str]]:
     level = str(facts.get("isolation_level", "?"))
     rows: list[tuple[str, str]] = [("sandbox", f"{backend} ({level})")]
 
+    # P2-2: the containment *class* is its own row — "advisory containment"
+    # for the process backend, "real containment" for namespace isolation —
+    # because "subprocess (PROCESS)" alone asks the operator to remember what
+    # ADR-0006 says. Rendered from the backend's own ``real_containment``
+    # fact; a backend whose self-report omits it gets no row rather than a
+    # guessed one.
+    real_containment = facts.get("real_containment")
+    if isinstance(real_containment, bool):
+        if real_containment:
+            rows.append(("containment", "real containment — namespace isolation engaged"))
+        else:
+            rows.append(
+                (
+                    "containment",
+                    "advisory containment — workspace jail only; same kernel, "
+                    "user and network stack as the host (docs/adr/0006)",
+                )
+            )
+
     # Network posture is its own row, separate from the isolation level,
     # because a process-level sandbox is not network isolation (SPEC §8.2.6):
     # an operator reading "subprocess (PROCESS)" must not infer that egress is
