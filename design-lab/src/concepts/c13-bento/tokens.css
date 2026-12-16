@@ -1,0 +1,77 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Concept 13 · Bento Grid OS — design tokens
+   Box & Crumb: oat cream base, espresso ink, tangerine status, pool blue links.
+   Every custom property is prefixed --bt-.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.bt-root,
+.bt-pt {
+  /* Surfaces & inks */
+  --bt-oat: #faf7f2;             /* page field — Oat Cream */
+  --bt-oat-deep: #f2ede3;        /* pressed oat — chips, wells */
+  --bt-tile: #ffffff;            /* tile surface */
+  --bt-tile-soft: #f8f5ef;       /* quiet interior wash */
+  --bt-ink: #221e1a;             /* Espresso — primary ink */
+  --bt-ink-2: #5d5648;           /* secondary ink — body, values */
+  --bt-ink-3: #6f685a;           /* tertiary ink — labels, meta (AA on oat/white) */
+  --bt-line: #e9e2d4;            /* hairlines inside tiles */
+  --bt-line-strong: #d9d0be;     /* tile borders on quiet tiles */
+
+  /* Accents — text variants keep WCAG AA; raw hues are fills/borders only */
+  --bt-tangerine: #f97316;       /* Tangerine — rings, fills, borders */
+  --bt-tang-600: #ea580c;        /* tangerine for large chunky numerals (3:1+) */
+  --bt-amber-ink: #b45309;       /* amber TEXT (attention, unknown, incomplete) */
+  --bt-amber-soft: #fff3e4;      /* amber plate */
+  --bt-blue: #3b82f6;            /* Pool Blue — links, recovered accents */
+  --bt-blue-ink: #1d4ed8;        /* blue TEXT */
+  --bt-blue-soft: #eaf1fe;       /* blue plate */
+  --bt-green-ink: #166534;       /* verified / committed / pass TEXT */
+  --bt-green-soft: #e8f5ec;      /* green plate */
+  --bt-red-ink: #b91c1c;         /* blocked / denied TEXT */
+  --bt-red-soft: #fdecea;        /* red plate */
+  --bt-neutral-soft: #f3efe7;    /* neutral chip plate */
+
+  /* Type scale (px) — Plus Jakarta Sans UI, Fira Code data */
+  --bt-t-11: 0.6875rem;          /* 11 — micro labels, stamps */
+  --bt-t-12: 0.75rem;            /* 12 — tile labels, chips */
+  --bt-t-13: 0.8125rem;          /* 13 — compact rows */
+  --bt-t-14: 0.875rem;           /* 14 — body */
+  --bt-t-16: 1rem;               /* 16 — lead-ish */
+  --bt-t-18: 1.125rem;           /* 18 — tile headlines */
+  --bt-t-22: 1.375rem;           /* 22 — area subtitles */
+  --bt-t-28: 1.75rem;            /* 28 — h1 compact */
+  --bt-t-40: 2.5rem;             /* 40 — h1 / chunky numerals */
+
+  /* Spacing rhythm (4px base) */
+  --bt-s1: 4px;
+  --bt-s2: 8px;
+  --bt-s3: 12px;
+  --bt-s4: 16px;
+  --bt-s5: 20px;
+  --bt-s6: 24px;
+  --bt-s7: 32px;
+  --bt-s8: 48px;
+
+  /* Bento geometry */
+  --bt-r-tile: 18px;             /* tile radius */
+  --bt-r-sm: 10px;               /* inner plates, chips */
+  --bt-r-pill: 999px;
+  --bt-gap: 16px;                /* mosaic gap (8–24 band) */
+  --bt-gap-lg: 24px;
+  --bt-tile-shadow: 0 1px 2px rgba(34, 30, 26, 0.06);
+  --bt-tile-hi: inset 0 1px 0 rgba(255, 255, 255, 0.9);   /* 1px inner top highlight */
+  --bt-shadow-sheet: 0 -12px 40px rgba(34, 30, 26, 0.14);
+
+  /* Motion — pop-and-settle only */
+  --bt-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --bt-dur: 200ms;
+  --bt-dur-fast: 150ms;
+  --bt-dur-sheet: 240ms;
+
+  /* Fonts */
+  --bt-font: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+  --bt-mono: 'Fira Code', 'SFMono-Regular', Consolas, monospace;
+
+  /* Page measure */
+  --bt-measure: 1280px;
+}

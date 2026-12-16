@@ -1,0 +1,77 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Concept 19 · Liquid States — design tokens
+   Liquid chrome on a deep slate field. Molten copper is the only warm accent,
+   reserved for attention, the unknown state, and human decisions.
+   Every custom property is prefixed --lq-.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.lq-root,
+.lq-tile {
+  /* Field & material */
+  --lq-field: #14171c;            /* deep slate field */
+  --lq-field-2: #171b21;          /* raised field wash */
+  --lq-field-3: #101318;          /* sunken field */
+  --lq-mercury: #c9d3dc;          /* mercury silver — the liquid */
+  --lq-mercury-2: #a7b4c0;        /* shaded mercury */
+  --lq-mercury-3: #7e8c9a;        /* deep mercury shade */
+  --lq-chrome: #f4f8fb;           /* chrome white — highlights, rims */
+  --lq-copper: #e08d5a;           /* molten copper — attention / unknown / human */
+  --lq-copper-2: #c77b4f;         /* copper, darkened for small text on plates */
+
+  /* Plates — every label sits on a solid plate, never on the fluid */
+  --lq-plate: #1c2027;            /* plate surface */
+  --lq-plate-2: #22272f;          /* plate hover wash */
+  --lq-plate-3: #272d36;          /* plate selected wash */
+  --lq-plate-line: rgba(201, 211, 220, 0.14);
+  --lq-plate-line-2: rgba(201, 211, 220, 0.26);
+  --lq-ink: #e7edf3;              /* primary text on plates */
+  --lq-ink-2: #aab6c2;            /* secondary text on plates */
+  --lq-ink-3: #8c99a6;            /* meta text on plates (AA on --lq-plate) */
+  --lq-ink-4: #6d7a87;            /* faint meta — large sizes only */
+
+  /* Functional cool tints (never warm — copper stays unique) */
+  --lq-add: #9fd6b4;              /* diff additions — cool mint */
+  --lq-add-bg: rgba(120, 190, 150, 0.08);
+  --lq-del: #97a3b0;              /* diff deletions — dim slate silver */
+  --lq-del-bg: rgba(126, 140, 154, 0.07);
+
+  /* Type families */
+  --lq-sans: 'Sora', 'Segoe UI', sans-serif;
+  --lq-mono: 'Space Mono', 'Courier New', monospace;
+
+  /* Type scale (px) — Sora light, wide tracking for headings */
+  --lq-t-11: 0.6875rem;
+  --lq-t-12: 0.75rem;
+  --lq-t-13: 0.8125rem;
+  --lq-t-14: 0.875rem;
+  --lq-t-16: 1rem;
+  --lq-t-20: 1.25rem;
+  --lq-t-26: 1.625rem;
+  --lq-t-34: 2.125rem;
+  --lq-t-44: 2.75rem;
+
+  /* Tracking — generous, the concept's typographic signature */
+  --lq-track-wide: 0.22em;
+  --lq-track-mid: 0.12em;
+  --lq-track-body: 0.02em;
+
+  /* Spacing rhythm (6px base — softer than 8, fits the material) */
+  --lq-s1: 6px;
+  --lq-s2: 12px;
+  --lq-s3: 18px;
+  --lq-s4: 24px;
+  --lq-s5: 32px;
+  --lq-s6: 44px;
+  --lq-s7: 60px;
+
+  /* Motion — the identity, but disciplined */
+  --lq-ease-morph: cubic-bezier(0.22, 0.9, 0.3, 1.12);   /* gooey morph */
+  --lq-ease-settle: cubic-bezier(0.3, 0.7, 0.2, 1);      /* settling */
+  --lq-dur-morph: 300ms;
+  --lq-dur-fast: 160ms;
+
+  /* Measure */
+  --lq-measure: 1400px;
+  --lq-radius: 10px;
+  --lq-radius-2: 16px;
+}

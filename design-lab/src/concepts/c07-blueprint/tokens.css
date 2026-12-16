@@ -1,0 +1,65 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Concept 07 · Blueprint Engineering World — design tokens
+   Drafting Room 4. A two-ink engineering drawing: white linework on drafting
+   navy, one accent per semantic state. Every custom property is --bp-*.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.bp-root,
+.bp-tile {
+  /* Ground & sheet */
+  --bp-table: #0a1c38;               /* the drafting table behind the sheet */
+  --bp-navy: #0f2a52;                /* the sheet ground */
+  --bp-navy-2: #143a6e;              /* slightly raised sheet tone */
+  --bp-fill: rgba(30, 75, 142, 0.85);/* node fill: sheet blue at 85% */
+  --bp-fill-solid: #1e4b8e;
+
+  /* Inks */
+  --bp-line: #dce8f7;                /* primary linework white */
+  --bp-line-dim: rgba(220, 232, 247, 0.45);
+  --bp-line-faint: rgba(220, 232, 247, 0.22);
+  --bp-ink: #dce8f7;                 /* labels */
+  --bp-ink-dim: rgba(220, 232, 247, 0.62);
+  --bp-hand: rgba(240, 246, 255, 0.7); /* handwritten annotations */
+
+  /* Semantic accents (two-ink discipline: white + one accent per state) */
+  --bp-red: #ff6b6b;                 /* redline: denials, deletions, crash paths */
+  --bp-red-dim: rgba(255, 107, 107, 0.55);
+  --bp-amber: #ffc95c;               /* unknown, warnings, checkpoints */
+  --bp-amber-dim: rgba(255, 201, 92, 0.5);
+  --bp-green: #8ce99a;               /* verified, passes — sparing */
+  --bp-green-dim: rgba(140, 233, 154, 0.55);
+  --bp-bright: #ffffff;              /* active trace / selection */
+
+  /* Type */
+  --bp-mono: 'Roboto Mono', 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --bp-hand-font: 'Caveat', 'Segoe Script', cursive;
+  --bp-t-9: 9.5px;
+  --bp-t-10: 10.5px;
+  --bp-t-11: 11.5px;
+  --bp-t-12: 12.5px;
+  --bp-t-14: 14px;
+  --bp-t-18: 18px;
+  --bp-track: 0.08em;                /* technical label letterspacing */
+
+  /* Strokes */
+  --bp-sw-1: 1px;
+  --bp-sw-15: 1.5px;
+  --bp-sw-2: 2px;
+  --bp-sw-3: 3px;
+
+  /* Motion */
+  --bp-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --bp-dur-tool: 120ms;              /* toolbar transitions */
+  --bp-dur-node: 200ms;              /* node select */
+  --bp-dur-pan: 250ms;               /* eased pan/zoom */
+  --bp-dur-sheet: 300ms;             /* sheet crossfade */
+
+  /* Chrome */
+  --bp-chrome: #0b2144;              /* toolbar ground */
+  --bp-chrome-line: rgba(220, 232, 247, 0.18);
+  --bp-toolbar-h: 46px;
+  --bp-drawer-w: 420px;
+
+  /* Focus */
+  --bp-focus: #9cd2ff;
+}

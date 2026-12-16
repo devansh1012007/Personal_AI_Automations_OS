@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "DEFECTS: none detected\nQUALITY: A cohesive retro pixel-arcade layout with all quest cards, sidebar panels, and alerts cleanly contained, fully legible, and consistently spaced.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797408834,
+  "id": "20261216161351fb61717a86754a3d",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261216161351fb61717a86754a3d",
+  "usage": {
+    "completion_tokens": 41,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 5103,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 5144
+  }
+}

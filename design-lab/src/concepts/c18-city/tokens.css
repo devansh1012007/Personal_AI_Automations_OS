@@ -1,0 +1,66 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Concept 18 · Agent Metropolis — design tokens
+   An isometric city of agent work: skyline light, graphite ink, zoning orange
+   for attention only, tram teal for the ledger. Signage type on the plates.
+   Every custom property is prefixed --mt-.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.mt-root,
+.mt-tile {
+  /* palette — from the registry brief */
+  --mt-sky: #e9eef4;            /* Skyline Light — page field */
+  --mt-sky-2: #dfe7ef;          /* deeper sky — panels, wells */
+  --mt-plate: #fbfcfe;          /* signage plate white */
+  --mt-plate-2: #f1f5f9;        /* plate wash */
+  --mt-ink: #2b2f36;            /* Graphite — primary ink */
+  --mt-ink-2: #555f6c;          /* secondary ink */
+  --mt-ink-3: #7d8798;          /* tertiary ink — map annotations */
+  --mt-rule: #b7c2ce;           /* thin rules */
+  --mt-rule-2: #d2dbe4;         /* hairlines */
+  --mt-orange: #e8842c;         /* Zoning Orange — alerts / attention ONLY */
+  --mt-orange-deep: #b4531a;    /* darker orange for small text (AA) */
+  --mt-orange-wash: #fbeddd;    /* orange plate wash */
+  --mt-teal: #2fa5a0;           /* Tram Teal — ledger / verified accents */
+  --mt-teal-deep: #1e7b76;      /* darker teal for small text (AA) */
+  --mt-teal-wash: #e0f1f0;      /* teal plate wash */
+
+  /* isometric faces — flat, 2–3 tones per block (top lighter / left mid / right darker) */
+  --mt-face-top: #f6f8fb;
+  --mt-face-left: #c3ceda;
+  --mt-face-right: #9caebf;
+  --mt-civic-top: #f2f5f9;
+  --mt-civic-left: #b7c4d2;
+  --mt-civic-right: #8fa3b6;
+  --mt-face-line: #2b2f36;
+  --mt-win: #8c99a8;            /* unlit window */
+  --mt-win-dark: #3a414b;       /* voided window (named gap) */
+  --mt-ground: #e2e9f1;         /* city ground plate */
+  --mt-street: #d6dfe9;         /* streets */
+  --mt-fog: rgba(252, 253, 255, 0.82); /* survey-pending fog volume */
+
+  /* type */
+  --mt-f-sign: 'Chakra Petch', 'Trebuchet MS', sans-serif;
+  --mt-f-mono: 'Martian Mono', 'Courier New', monospace;
+  --mt-t-10: 0.625rem;          /* 10px — floor for all text */
+  --mt-t-11: 0.6875rem;         /* 11px */
+  --mt-t-12: 0.75rem;           /* 12px */
+  --mt-t-13: 0.8125rem;         /* 13px */
+  --mt-t-14: 0.875rem;          /* 14px — body */
+  --mt-t-16: 1rem;              /* 16px — lead */
+  --mt-t-18: 1.125rem;          /* 18px */
+  --mt-t-22: 1.375rem;          /* 22px — h3 */
+  --mt-t-28: 1.75rem;           /* 28px — h2 */
+  --mt-t-40: 2.5rem;            /* 40px — h1 */
+
+  /* spacing (4px base) */
+  --mt-s1: 4px;
+  --mt-s2: 8px;
+  --mt-s3: 12px;
+  --mt-s4: 16px;
+  --mt-s5: 24px;
+  --mt-s6: 32px;
+  --mt-s7: 48px;
+
+  /* motion — 250ms camera eases; everything else static */
+  --mt-ease: 250ms cubic-bezier(0.25, 0.8, 0.35, 1);
+}

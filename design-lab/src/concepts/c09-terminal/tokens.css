@@ -1,0 +1,48 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Concept 09 · Retro-Futurist Terminal — design tokens (Phosphor Bureau)
+   An amber CRT operating system with today's information design.
+   Every custom property is prefixed --rt-.
+   Contrast on the screen glass (#120d08):
+     amber  #ffb000 ≈ 10.5:1 · dim #a87a2a ≈ 4.8:1 (AA body text)
+     faint  #8a6118 ≈ 3.5:1 — DECORATIVE ONLY (rules, ░ bar segments)
+     green  #33ff66 ≈ 14:1  · red #ff5c5c ≈ 6.4:1
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.rt-root,
+.rt-tile {
+  /* Phosphor palette */
+  --rt-bg: #0c0a08;              /* gunmetal page behind the bezel */
+  --rt-screen: #120d08;          /* CRT screen glass */
+  --rt-bezel: #171209;           /* monitor bezel */
+  --rt-bezel-hi: #2a2116;        /* bezel lit edge */
+  --rt-bezel-lo: #050403;        /* bezel dark edge */
+  --rt-amber: #ffb000;           /* primary phosphor */
+  --rt-bright: #ffd37a;          /* highlights, selected, bright chrome */
+  --rt-dim: #a87a2a;             /* secondary text / labels (AA) */
+  --rt-faint: #8a6118;           /* decorative rules + ░ only, never body text */
+  --rt-green: #33ff66;           /* PASS / VERIFIED / clears only */
+  --rt-red: #ff5c5c;             /* FAIL / DENIED — sparing */
+  --rt-ink: #140d05;             /* text on amber (inverted selection) */
+  --rt-etch: #6e5526;            /* etched plastic text on the bezel */
+
+  /* Lines & washes */
+  --rt-line: rgba(255, 176, 0, 0.4);
+  --rt-line-dim: rgba(255, 176, 0, 0.2);
+  --rt-line-hi: rgba(255, 211, 122, 0.9);
+  --rt-wash: rgba(255, 176, 0, 0.07);
+  --rt-wash-2: rgba(255, 176, 0, 0.14);
+  --rt-green-wash: rgba(51, 255, 102, 0.08);
+  --rt-red-wash: rgba(255, 92, 92, 0.08);
+
+  /* Type */
+  --rt-font-d: 'VT323', 'Space Mono', monospace;       /* display, ≥20px only */
+  --rt-font-b: 'Space Mono', ui-monospace, monospace;  /* body / data 13–14px */
+
+  /* Glow — cursor, active pane title, phosphor bloom only */
+  --rt-glow: 0 0 7px rgba(255, 176, 0, 0.55);
+  --rt-glow-green: 0 0 8px rgba(51, 255, 102, 0.6);
+
+  /* Rhythm */
+  --rt-pad: 10px;
+  --rt-gap: 10px;
+}

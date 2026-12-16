@@ -1,0 +1,29 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "DEFECTS:\n1. Status board rows: run IDs and paths clipped at right edge mid-word — \"ledger-s\", \"payments s\", \"docs / s\", \"deps / p\", \"migration\" cut off by container.\n2. Status board legend line clipped: \"SELECTING A RUN C\" cut mid-phrase at right edge.\n3. Attention Queue entries: message text clipped mid-word at right edge — \"human — ru\", \"run-c447a1\" cut, \"as a\" cut, \"run-91bd0e\" cut, \"shaped j\" cut; timestamps/notes also truncated (\"[permi\").\n4. Workspaces header row clipped at right edge (dashes cut off).\n5. System/Agents panel: \"orchestrator ... Composes the plan and routes s\" clipped mid-word; \"policy (deterministic)\" and \"Rule-table verdicts on permiss\" clipped at right edge.\n6. Page content appears cut off at bottom mid-panel (DETERMINISTIC row partially rendered) — possible unfinished/bottom-cropped area.\n\nQUALITY: The layout structure is coherent but nearly every text row overflows its container and is clipped mid-word at the right edge, indicating a missing horizontal scroll/wrap constraint at 390px.",
+        "reasoning_content": "Text appears clipped at right edge: \"ledger-s\", \"payments s\", \"run...\" truncated, \"r\" cut off. Several lines run off right edge mid-word — clipped text. E.g. \"run-7f3a2c · ledger-s\", \"payments s\", \"run-91bd0e\", \"run-8d92b\" missing \"c\"?, \"routes s\", \"permi\". These are clipped mid-word.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797366429,
+  "id": "20261216042702776650d540944b46",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261216042702776650d540944b46",
+  "usage": {
+    "completion_tokens": 360,
+    "completion_tokens_details": {
+      "reasoning_tokens": 94
+    },
+    "prompt_tokens": 566,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 926
+  }
+}

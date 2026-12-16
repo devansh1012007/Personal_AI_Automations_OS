@@ -1,0 +1,56 @@
+/* ───────────────────────────────────────────────────────────────────────────
+   CONCEPT 06 — NEO-BRUTALIST ENGINEERING (HAUPTPUNKT)
+   Design tokens. Raw honesty as style: bone paper, signal black, status
+   blocks loud enough to read from across the room.
+   Scoped to .nb-root (concept) and .nb-tile (gallery preview artwork).
+   ─────────────────────────────────────────────────────────────────────────── */
+
+.nb-root,
+.nb-tile {
+  /* ── surfaces ── */
+  --nb-bone: #fffdf5;            /* page */
+  --nb-bone-dim: #f2eedd;        /* recessed bone (table stripes, wells) */
+  --nb-black: #0d0d0d;           /* signal black — borders, ink, blocks */
+
+  /* ── status blocks (flat fills; black text unless noted) ── */
+  --nb-acid: #f5f749;            /* VERIFIED / clears / passes / additions of trust */
+  --nb-pink: #ff5d8f;            /* UNKNOWN / hazards (its OWN state, never error) */
+  --nb-cobalt: #2b50e0;          /* info / Mediated (T2) — white text only */
+  --nb-red: #e5484d;             /* denials / deletions / fails */
+  --nb-green: #3e9b4f;           /* diff additions */
+  --nb-amber: #ffb020;           /* crash states / INCOMPLETE evidence */
+
+  /* ── ink ── */
+  --nb-ink: #0d0d0d;
+  --nb-ink-soft: #3d3a30;        /* secondary text on bone (≥7:1) */
+  --nb-green-ink: #2e7a3d;       /* darkened green for TEXT on bone (≥4.5:1) */
+  --nb-red-ink: #c22531;         /* darkened red for TEXT on bone (≥4.5:1) */
+
+  /* ── type ── */
+  --nb-font-display: 'Archivo Black', 'Arial Black', system-ui, sans-serif;
+  --nb-font-body: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  --nb-font-mono: ui-monospace, 'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace;
+
+  /* poster scale — huge numerals / words carry each view's key fact */
+  --nb-size-hero: clamp(40px, 8vw, 96px);
+  --nb-size-title: clamp(28px, 4.2vw, 40px);
+  --nb-size-stamp: clamp(20px, 2.6vw, 30px);
+  --nb-size-body: 16px;
+  --nb-size-small: 13px;
+  --nb-size-micro: 11px;
+
+  /* ── brutal geometry ── */
+  --nb-border: 3px solid var(--nb-black);
+  --nb-border-hairline: 2px solid var(--nb-black);
+  --nb-shadow: 6px 6px 0 var(--nb-black);
+  --nb-shadow-hover: 8px 8px 0 var(--nb-black);
+  --nb-radius: 0;                /* NO border-radius anywhere */
+
+  /* ── motion — 100ms snaps, nothing eases gently ── */
+  --nb-snap: 100ms cubic-bezier(0.2, 0, 0.2, 1);
+  --nb-snap-fast: 90ms cubic-bezier(0.2, 0, 0.2, 1);
+
+  /* ── layout ── */
+  --nb-gutter: clamp(16px, 3vw, 40px);
+  --nb-max: 1440px;
+}
