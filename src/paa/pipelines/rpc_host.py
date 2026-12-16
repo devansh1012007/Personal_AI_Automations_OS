@@ -71,6 +71,25 @@ The wire's own rules (spec §5), restated as this module's contract:
   transport", and reshaping them is the facade-adapter integration's
   work, not the transport's.
 
+Declared effects (P-104 — an ADR-0055 §2-compliant additive extension:
+new methods may be added within the frozen major): the child may serve
+``ctx.effects.declare`` during the run — one journalled call with its
+own ``seq``, params ``{"effects": [{"path", "action"}, ...]}`` — and
+the host validates the whole declare through the shared validator
+(:mod:`paa.pipelines.effects_declare`) against its own workspace jail,
+mints the :class:`~paa.effects.spec.EffectSpec` itself (the child never
+supplies ids or owners) and rides it on the declare row's own
+``call_completed``, so the owner-must-be-call invariant holds trivially.
+The v1 multiplicity is one effect per declare call (the seq stream is
+the child's; a child declaring K effects pipelines K declare calls); a
+larger list refuses the whole call by name. The final ``pipeline.run``
+reply stays effect-free — enforced, not assumed: a reply carrying
+declared effects fails the run with a reason naming the method, because
+silently folding them away is exactly the pre-P-104 bug. The
+blind spot is honest and by construction: a declare whose host died
+before the wire carried it is unrecorded, and the coarse
+workspace-manifest layer is the backstop that still sees that drift.
+
 The child's stderr is captured by the session (capped, the same bound the
 one-shot path applies) and surfaced on the host (:attr:`child_stderr`)
 for the run's transcript consumers. It is deliberately **never
@@ -93,6 +112,7 @@ from typing import Any, Protocol
 import structlog
 
 from paa.core.errors import BudgetExceededError, SandboxError
+from paa.effects.spec import EffectSpec
 from paa.mcp.protocol import (
     encode_frame,
     error_response,
@@ -114,6 +134,13 @@ from paa.pipelines.base import (
     PipelineResult,
     PipelineStatus,
     RunLimits,
+)
+from paa.pipelines.effects_declare import (
+    DECLARE_METHOD,
+    DeclaredEffectRefused,
+    mint_declared_effect,
+    parse_declared_effects,
+    validate_against_jail,
 )
 from paa.pipelines.journal import CallJournal
 from paa.pipelines.registry import _parse_runtime_range
@@ -339,6 +366,7 @@ _WIRE_METHODS: dict[str, _WireMethod] = {
     "ctx.commit": _WireMethod("commit", Capability.COMMIT, True),
     "ctx.sub_run": _WireMethod("sub_run", Capability.SUB_RUN, True),
     "ctx.plan.submit": _WireMethod("plan_submit", Capability.PLAN_SUBMIT, True),
+    "ctx.effects.declare": _WireMethod(DECLARE_METHOD, None, True),
     "ctx.now": _WireMethod("now", None, True),
     "ctx.random": _WireMethod("random", None, True),
     "ctx.progress": _WireMethod("progress", None, False),
@@ -419,6 +447,12 @@ def _fold_run_result(raw: Any) -> PipelineResult:
     so a wire result and a subprocess result fold under the same rules).
     Artifacts pass shape-checked: the wire carries
     ``[{"kind", "sha256"}]`` and the fold keeps exactly that.
+
+    The reply stays effect-free — enforced: a reply that carries declared
+    effects fails the run with the reason naming the journalled declare
+    method, because silently folding them away is the pre-P-104 bug this
+    door exists to fix (an effect can only ride a journalled call, and
+    the run reply is not one).
     """
     if not isinstance(raw, Mapping):
         return PipelineResult(
@@ -433,6 +467,14 @@ def _fold_run_result(raw: Any) -> PipelineResult:
             status=PipelineStatus.FAILED,
             summary="pipeline.run result carries an unknown status; the "
             "vocabulary is closed",
+        )
+    if raw.get("effects") is not None:
+        return PipelineResult(
+            status=PipelineStatus.FAILED,
+            summary=(
+                "the run reply cannot carry declared effects; declare them "
+                "with ctx.effects.declare before completing"
+            ),
         )
     artifacts: list[PipelineArtifact] = []
     raw_artifacts = raw.get("artifacts")
@@ -1119,6 +1161,7 @@ class RpcPipelineHost:
                     # gap. Replay-answered paths never reach this append.
                     self._last_seq = seq - 1
                     raise
+            declared_effect: EffectSpec | None = None
             try:
                 if spec.capability is not None:
                     self._require_token(spec.capability, params.get("token"))
@@ -1143,7 +1186,17 @@ class RpcPipelineHost:
                             float(self._limits.max_sub_runs),
                             float(self._sub_runs_made - 1),
                         )
-                result = await self._execute(spec.method, journal_params)
+                if spec.method == DECLARE_METHOD:
+                    # The declared-effects door: the handler validates the
+                    # whole declare (one bad entry refuses the whole call)
+                    # and returns the minted spec to ride this row — the
+                    # declare call IS the owner, so the journal's
+                    # owner-must-be-call invariant holds trivially.
+                    result, declared_effect = await self._execute_declare(
+                        seq, journal_params
+                    )
+                else:
+                    result = await self._execute(spec.method, journal_params)
             except asyncio.CancelledError:
                 if spec.journalled:
                     await asyncio.shield(
@@ -1157,8 +1210,48 @@ class RpcPipelineHost:
                     )
                 raise
             if spec.journalled:
-                await self._journal.call_completed(seq, spec.method, result)
+                await self._journal.call_completed(
+                    seq, spec.method, result, effect=declared_effect
+                )
             await self._send(result_response(request_id, result))
+
+    async def _execute_declare(
+        self, seq: int, params: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], EffectSpec | None]:
+        """Serve ``ctx.effects.declare``: validate, mint, name the reply.
+
+        The door's order is the wire's own: the PROPOSED row has landed
+        (the generic path above), the whole declare is validated now (one
+        bad entry refuses the whole call — nothing half-recorded), and the
+        minted effect rides this call's own ``call_completed`` (the caller
+        passes it through, so the owner is the declare call itself). The
+        v1 multiplicity is one effect per journalled call: the seq stream
+        is the child's, so a child declaring K effects pipelines K declare
+        calls, and a larger list refuses by name rather than silently
+        under-record. The reply is bounded vocabulary only — status,
+        count, kind — never the declared paths (they ride the effect
+        record, whose compensation field is the ledger's designed home
+        for them).
+        """
+        raw = params.get("effects")
+        if not isinstance(raw, list):
+            raise InvalidCallParamsError(
+                "the call's 'effects' param must be a list", param="effects"
+            )
+        declared = parse_declared_effects(raw)
+        if len(declared) > 1:
+            raise DeclaredEffectRefused(
+                "one declared effect per declare call; pipeline one declare "
+                "call per effect"
+            )
+        validate_against_jail(declared, self._workspace)
+        if not declared:
+            return {"status": "completed", "declared": 0}, None
+        spec = mint_declared_effect(declared[0], self._journal.run_id, seq)
+        return (
+            {"status": "completed", "declared": 1, "kind": spec.kind.value},
+            spec,
+        )
 
     def _require_token(self, capability: Capability, token: Any) -> None:
         """The grant check: the wire token must be this run's minted nonce.

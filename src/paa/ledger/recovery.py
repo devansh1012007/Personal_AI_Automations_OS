@@ -45,6 +45,7 @@ import structlog
 
 from paa.core.errors import PaaError
 from paa.core.types import EventType
+from paa.effects.spec import EffectSpec
 from paa.ledger.events import (
     BlobStoreLike,
     LedgerEvent,
@@ -301,6 +302,12 @@ class InterruptedCall:
     pre_sha256: str | None = None
     post_sha256: str | None = None
     patch_sha256: str | None = None
+    effect: dict[str, Any] | None = None
+    """The PROPOSED row's ``effect`` field, re-serialized (v2, the window-2
+    carry): the sweep copies it onto the FAILED close so a mutation that
+    landed before the crash stays compensable. It is NOT copied verbatim —
+    it round-trips through ``EffectSpec.from_payload`` → ``to_payload``, so
+    a malformed or fact-id-smuggling shape reads as absent, never rides."""
 
 
 @dataclass(slots=True)
@@ -633,6 +640,26 @@ def _payload_int(payload: dict[str, Any], key: str) -> int | None:
     return value
 
 
+def _carried_effect(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """The PROPOSED payload's ``effect``, re-serialized for the close.
+
+    The window-2 carry (build spec §1.6): a mutation that landed before
+    its COMPLETED row did stays compensable through the sweep's FAILED
+    close. The copy is NOT verbatim — it round-trips through
+    ``EffectSpec.from_payload`` → ``to_payload``, so a malformed, unknown-
+    version or fact-id-smuggling shape reads as absent (the total-reader
+    rule); only a well-formed v1/v2 effect rides, and what rides is the
+    closed-vocabulary serialisation, never the hostile input.
+    """
+    raw = payload.get("effect")
+    if not isinstance(raw, dict):
+        return None
+    spec = EffectSpec.from_payload(raw)
+    if spec is None:
+        return None
+    return spec.to_payload()
+
+
 def find_interrupted_calls(events: list[LedgerEvent]) -> list[InterruptedCall]:
     """Every PROPOSED with no DENIED / COMPLETED / FAILED, in order.
 
@@ -678,6 +705,7 @@ def find_interrupted_calls(events: list[LedgerEvent]) -> list[InterruptedCall]:
                 pre_sha256=_payload_text(payload, "pre_sha256"),
                 post_sha256=_payload_text(payload, "post_sha256"),
                 patch_sha256=_payload_text(payload, "patch_sha256"),
+                effect=_carried_effect(payload),
             )
         )
     return interrupted
@@ -728,35 +756,45 @@ async def close_interrupted_calls(
 ) -> list[InterruptedCall]:
     """Close each interrupted call as ``FAILED(reason="interrupted")``.
 
-    The row is the golden v1 FAILED shape, field for field (ADR-0046):
+    The row is the golden v2 FAILED shape, field for field (ADR-0046):
     ``v``, ``session_id``, ``call_id``, ``tool``, ``reason``,
     ``result_sha256`` (always ``None`` — a failed call attests no
     partial result), ``args_sha256`` and ``isolation_level``, copied
-    from the PROPOSED row. No ``state`` field is added inside ``v=1``:
-    ADR-0046 rule 4 forbids new fields inside an existing version, and
-    the classification travels in the recovery report and the resume
-    note instead. The discriminator is ``session:call_id:FAILED`` with
-    ``attempt=0``, so a redelivered close dedupes in the store's own
-    transaction and a second sweep is a no-op (each call is also found
-    at most once: the sweep only reports calls with no outcome).
+    from the PROPOSED row. The classification travels in the recovery
+    report and the resume note, not in the payload. The discriminator is
+    ``session:call_id:FAILED`` with ``attempt=0``, so a redelivered close
+    dedupes in the store's own transaction and a second sweep is a no-op
+    (each call is also found at most once: the sweep only reports calls
+    with no outcome).
+
+    v2 adds the window-2 carry: an interrupted PROPOSED row's ``effect``
+    (re-serialized through the effect spec's total reader) rides the
+    close, so a mutation that landed before its COMPLETED row did stays
+    compensable — and a not-yet-applied one settles as a verified no-op
+    when the rollback eventually executes it. An effect-less PROPOSED
+    closes with the key absent, not null; a broken effect reads as
+    absent and is never copied verbatim.
     """
     for call in calls:
+        payload: dict[str, Any] = {
+            "v": 2,
+            "session_id": call.session_id,
+            "call_id": call.call_id,
+            "tool": call.tool,
+            "reason": "interrupted",
+            "result_sha256": None,
+            "args_sha256": call.args_sha256,
+            "isolation_level": call.isolation_level or "NONE",
+        }
+        if call.effect is not None:
+            payload["effect"] = call.effect
         await store.append(
             LedgerEvent.create(
                 call.correlation_id,
                 EventType.TOOL_CALL_FAILED,
                 attempt=0,
                 discriminator=f"{call.session_id}:{call.call_id}:FAILED",
-                payload={
-                    "v": 1,
-                    "session_id": call.session_id,
-                    "call_id": call.call_id,
-                    "tool": call.tool,
-                    "reason": "interrupted",
-                    "result_sha256": None,
-                    "args_sha256": call.args_sha256,
-                    "isolation_level": call.isolation_level or "NONE",
-                },
+                payload=payload,
             )
         )
     return calls

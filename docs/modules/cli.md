@@ -26,6 +26,7 @@ never overstates backends or isolation (`cli/main.py:13`).
 | `run` | 214 | Drive a queued task to terminal |
 | `status` | 236 | Show replayed `TaskProjection` (phase, steps, attempts, tokens, awaiting/policy reason) |
 | `ledger` | 262 | Walk event chain; print chain integrity (verify_chain) |
+| `rollback` | 309 | Dry-run plan by default (P-105): newest-first effects with owner calls/actions, exit 0 iff the plan has actionable compensations; `--yes` executes as the verb always has; `--coarse` joins the drift restore into the plan (`--coarse --yes` refused by name while the walk's coarse leg is unlanded) |
 | `gate` | 403 | Clear a human gate (`--approve/--reject`) |
 | `recover` | 430 | Boot sweep; print JSON summary |
 | `doctor` | 448 | Report live backends + sandbox isolation level, plus chat model resolution, MCP token env and TUI-extra rows (SPEC 2 §3.1 C4.6) |
@@ -39,7 +40,7 @@ the command is inherently long-running):
 
 | Command | Home | Behavior |
 |---|---|---|
-| `paa memory <sub>` | `memory_app` (`cli/main.py:965`) | `facts`/`search`/`signals`/`drain`/`world-model` reads over the memory subsystem |
+| `paa memory <sub>` | `memory_app` (`cli/main.py:1113`) | `facts`/`search`/`signals`/`drain`/`world-model` reads over the memory subsystem |
 | `paa observe -- <cmd>` | `cli/observe.py:136` | The T1 observer: run one CLI in a workspace, leave a `paa-observe-bundle/1` with the manifest diff, git changes and transcript (SPEC 2 W7) |
 | `paa record run -- <cmd>` | `cli/record.py:83` | The flight recorder (SPEC 2 W7 C7.3): the harness under a real SandboxSession, tool calls through the MCP policy proxy, the attested bundle at close |
 | `paa record verify <run-dir>` | `cli/record.py:322` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
@@ -76,21 +77,21 @@ the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
 and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:1659` with a lazy import, so no cited line above it moves.
+`cli/main.py:1821` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 
 - `submit` default `run=True` (`cli/main.py:147`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
-  construction (`config.py:1090`).
+  construction (`config.py:1117`).
 - Every command closes the `Runtime` in `finally` (`cli/main.py:208`, `:230`, etc.).
 
 ## Failure behavior
 
-- Invalid correlation id → `typer.Exit(1)` (`cli/main.py:823`).
-- Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:421-423`).
+- Invalid correlation id → `typer.Exit(1)` (`cli/main.py:985`).
+- Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:574-576`).
 - `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:302-303`).
-- Unknown mode → printed red, exit 1 (`cli/main.py:783-784`, `cli/coder.py:138-142`).
+- Unknown mode → printed red, exit 1 (`cli/main.py:945-946`, `cli/coder.py:138-142`).
 
 ## Modification impact
 

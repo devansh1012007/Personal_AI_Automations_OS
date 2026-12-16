@@ -129,7 +129,7 @@ class TestPayloadContracts:
         assert row.attempt == 0
         assert row.discriminator == "sess-1:call-1:PROPOSED"
         assert row.payload == {
-            "v": 1,
+            "v": 2,
             "session_id": "sess-1",
             "call_id": "call-1",
             "tool": "write_file",
@@ -152,7 +152,7 @@ class TestPayloadContracts:
             EventType.TOOL_CALL_FAILED,
         ]
         assert rows[0].payload == {
-            "v": 1,
+            "v": 2,
             "session_id": "sess-1",
             "call_id": "c-ok",
             "tool": "read_file",
@@ -183,7 +183,7 @@ class TestPayloadContracts:
         rows = await ledger.read_correlation(cid)
         assert rows[0].event_type is EventType.TOOL_CALL_DENIED
         assert rows[0].payload == {
-            "v": 1,
+            "v": 2,
             "session_id": "sess-1",
             "call_id": "call-1",
             "tool": "read_file",
@@ -660,3 +660,124 @@ class TestAnnotationResolvability:
         for method in ("before", "denied", "after"):
             assert inspect.iscoroutinefunction(getattr(journal, method))
             assert inspect.iscoroutinefunction(getattr(ToolJournal, method))
+
+
+# ---------------------------------------------------------------------------
+# W1-IMPL-01 (T-101): payload v2 — the optional `effect` ride and the shell
+# pre-call manifest fields. DENIED never carries either.
+# ---------------------------------------------------------------------------
+
+from paa.effects.spec import (  # noqa: E402 - module lives above; kept beside its tests
+    CompensationAction,
+    CompensationSpec,
+    EffectKind,
+    EffectSpec,
+)
+
+
+def _remove_comp(path: str) -> CompensationSpec:
+    return CompensationSpec(action=CompensationAction.REMOVE, path=path)
+
+
+def _write_effect() -> EffectSpec:
+    return EffectSpec.for_tool_call(
+        str(uuid.UUID("12345678123456781234567812345678")),
+        1,
+        EffectKind.FILE_WRITE,
+        _remove_comp("a.txt"),
+        session_id="sess-1",
+        call_id="call-1",
+    )
+
+
+class TestPayloadV2EffectRide:
+    async def test_proposed_payload_v2_without_optional_fields(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The v2 shape of an effect-free row: the ten v1 keys plus the new
+        version, nothing else — absent, not null, for the optional fields."""
+        journal, cid = _journal(ledger)
+        await journal.before(_ctx(tool="write_file"))
+        rows = await ledger.read_correlation(cid)
+        assert rows[0].payload == {
+            "v": 2,
+            "session_id": "sess-1",
+            "call_id": "call-1",
+            "tool": "write_file",
+            "args_sha256": _ctx().args_sha256,
+            "args_preview_redacted": _ctx().args_preview_redacted,
+            "isolation_level": "NONE",
+            "pre_sha256": None,
+            "post_sha256": None,
+            "patch_sha256": None,
+        }
+        assert "effect" not in rows[0].payload
+        assert "workspace_manifest_ref" not in rows[0].payload
+
+    async def test_before_rides_the_effect(self, ledger: LedgerStore) -> None:
+        journal, cid = _journal(ledger)
+        ctx = _ctx(tool="write_file", effect=_write_effect())
+        await journal.before(ctx)
+        rows = await ledger.read_correlation(cid)
+        assert rows[0].payload["effect"] == _write_effect().to_payload()
+        ok, problems = await ledger.verify_chain(cid)
+        assert ok, problems
+
+    async def test_completed_and_failed_ride_the_effect(
+        self, ledger: LedgerStore
+    ) -> None:
+        journal, cid = _journal(ledger)
+        ctx = _ctx(call_id="c-ok", effect=_write_effect())
+        await journal.after(ctx, True, "e" * 64)
+        ctx_fail = _ctx(call_id="c-fail", effect=_write_effect())
+        await journal.after(ctx_fail, False, None)
+        rows = await ledger.read_correlation(cid)
+        completed, failed = rows[0], rows[1]
+        assert completed.event_type is EventType.TOOL_CALL_COMPLETED
+        assert completed.payload["effect"] == _write_effect().to_payload()
+        assert failed.event_type is EventType.TOOL_CALL_FAILED
+        assert failed.payload["effect"] == _write_effect().to_payload()
+
+    async def test_denied_never_carries_effect_or_manifest_fields(
+        self, ledger: LedgerStore
+    ) -> None:
+        """A denied call never executed: its row is the v1 key set at v2,
+        whatever the ctx carries."""
+        journal, cid = _journal(ledger)
+        ctx = _ctx(
+            effect=_write_effect(),
+            workspace_manifest_ref="a" * 64,
+            workspace_manifest_hash="b" * 64,
+        )
+        await journal.denied(ctx, "permission denied")
+        rows = await ledger.read_correlation(cid)
+        assert rows[0].event_type is EventType.TOOL_CALL_DENIED
+        assert rows[0].payload == {
+            "v": 2,
+            "session_id": "sess-1",
+            "call_id": "call-1",
+            "tool": "read_file",
+            "reason": "permission denied",
+        }
+
+    async def test_before_rides_manifest_fields(self, ledger: LedgerStore) -> None:
+        journal, cid = _journal(ledger)
+        ctx = _ctx(
+            workspace_manifest_ref="a" * 64,
+            workspace_manifest_hash="b" * 64,
+        )
+        await journal.before(ctx)
+        rows = await ledger.read_correlation(cid)
+        assert rows[0].payload["workspace_manifest_ref"] == "a" * 64
+        assert rows[0].payload["workspace_manifest_hash"] == "b" * 64
+        assert "effect" not in rows[0].payload
+
+    async def test_completed_does_not_repeat_manifest_fields(
+        self, ledger: LedgerStore
+    ) -> None:
+        journal, cid = _journal(ledger)
+        ctx = _ctx(workspace_manifest_ref="a" * 64, workspace_manifest_hash="b" * 64)
+        await journal.after(ctx, True, "e" * 64)
+        rows = await ledger.read_correlation(cid)
+        assert "workspace_manifest_ref" not in rows[0].payload
+        assert "workspace_manifest_hash" not in rows[0].payload

@@ -120,7 +120,7 @@ Coverage statement: all 12 assigned directories were visited; every file was at 
 - Confidence: confirmed
 - Category: testing
 - Component: src/paa/ledger/replay.py
-- Location: tests/ledger/test_replay.py:22-29 (`make` passes `payload={}`), 246-297 (the property builds `make(cid, et, i+1)` — no payload, no attempt, no discriminator)
+- Location: tests/ledger/test_replay.py:23-30 (`make` passes `payload={}`), 246-298 (the property builds `make(cid, et, i+1)` — no payload, no attempt, no discriminator)
 - Root cause: the strategy generates *event types* only; payloads are fixed empty dicts.
 - Trigger: replaying a real lineage whose rows were written by another version, or a corrupted row: `EXECUTION_COMPLETED` without `step_index`, `STATE_ROLLBACK_TRIGGERED` without `restored_step_index`, non-int counters, huge strings.
 - Expected: "replay never raises on any ordering" to include the payload dimension — recovery meets malformed histories, and the property's docstring (tests/ledger/test_replay.py:291) claims exactly that.

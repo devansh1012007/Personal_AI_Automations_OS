@@ -185,6 +185,26 @@ class PipelineCtx:
             "ctx.sub_run", "sub_run", {"name": name, "input": dict(task_input)}
         )
 
+    # -- journalled, capability-less (the declared-effects door) -------------
+
+    async def declare_effects(self, effects: list[Mapping[str, Any]]) -> Any:
+        """Declare workspace effects this run created or modified.
+
+        Each entry is ``{"path": <workspace-relative posix path>,
+        "action": "created"|"modified"}``. The call is journalled (it
+        burns a seq like every other ctx call) but carries no capability:
+        declaring is the run's own honesty duty, and the host does the
+        trusting work — it validates the whole declare against the run's
+        workspace jail and records the effects it mints itself on this
+        call's own row, so the child never supplies ids or owners. A
+        refused declare answers a named wire error (nothing half-recorded);
+        v1 carries one declared effect per declare call, so a run declaring
+        K effects issues K calls.
+        """
+        return await self._call(
+            "ctx.effects.declare", None, {"effects": [dict(entry) for entry in effects]}
+        )
+
     # -- determinism aids and heartbeat (always served) ----------------------
 
     async def now(self) -> str:
@@ -201,7 +221,9 @@ class PipelineCtx:
 
 
 #: What a pipeline is: one callable handed the ``ctx`` object, returning
-#: the final-result mapping (``status``/``summary``/``metrics``/``artifacts``).
+#: the final-result mapping (``status``/``summary``/``metrics``/``artifacts``,
+#: and optionally ``effects`` — the declarations the host's declare door
+#: validates and journals; see ``PipelineCtx.declare_effects``).
 #: Stated after the class it names: a type alias is a runtime assignment,
 #: so a forward reference here would be a :class:`NameError` the moment the
 #: module is imported — ``from __future__ import annotations`` defers only
@@ -222,6 +244,16 @@ def _final_result(raw: Any) -> dict[str, Any]:
     a failed result, not an ``unhashable type`` crash) and metrics are
     bounded to the JSON scalars the host's own fold carries, so the folded
     result always encodes.
+
+    The ``effects`` field (P-104) passes through **verbatim, unchecked**:
+    the SDK cannot validate declarations — the no-``paa`` boundary puts
+    validation at the host's door — so the fold carries the list the wire
+    is to carry. What it does check is encodability: a list ``json.dumps`
+    cannot encode degrades to a *named* failure here ("effects" in the
+    summary) rather than the generic unencodable-reply fold, because "the
+    pipeline declared something unspeakable" is a different failure from
+    "the reply could not be written". A pipeline that never declares keeps
+    the old shape byte-identical: no ``effects`` key on the reply.
     """
     if not isinstance(raw, Mapping):
         return {"status": "failed", "summary": "pipeline returned no result object"}
@@ -250,6 +282,19 @@ def _final_result(raw: Any) -> dict[str, Any]:
             kept.append(entry)
         if kept:
             out["artifacts"] = kept
+    effects = raw.get("effects")
+    if effects is not None:
+        try:
+            json.dumps(effects)
+        except (TypeError, ValueError):
+            return {
+                "status": "failed",
+                "summary": (
+                    "pipeline result carries an effects field that cannot "
+                    "encode on the wire"
+                ),
+            }
+        out["effects"] = effects
     return out
 
 

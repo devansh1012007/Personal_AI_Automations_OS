@@ -11,15 +11,19 @@ no snapshot, no cache, and no recovery rule to write.
 Two derivations:
 
 * :meth:`EffectRegistry.effects_for_scope` — the effect-ownership graph's
-  rows for one scope, **newest-first** (rollback unwinds in reverse
-  application order, the VISION appendix's LIFO disposal rule);
+  rows for one scope, **newest-first by the row's ``state_version``** (the
+  ledger's own replay order; rollback unwinds in reverse application
+  order, the VISION appendix's LIFO disposal rule). The state_version —
+  not ``owner.seq`` — is the ordering key since the TOOL_CALL producer
+  arrived: the facade path journals ``PIPELINE_CALL_*`` and ``TOOL_CALL_*``
+  rows onto one correlation with two independent seq counters, so owner
+  seqs are ambiguous there while state_versions are monotonic per lineage;
 * :meth:`EffectRegistry.compensated_effect_ids` — the set of effect ids
   whose compensation is *recorded as completed* anywhere in the ledger,
-  derived by scanning ``PIPELINE_CALL_COMPLETED`` rows for the
-  ``compensates`` field the rollback service writes. This is the
-  idempotency set: it is recomputed from the ledger on every run, never
-  held in process state, which is what makes a crash-resume free of
-  double compensation.
+  derived by scanning effect-bearing rows for the ``compensates`` field
+  the rollback service writes. This is the idempotency set: it is
+  recomputed from the ledger on every run, never held in process state,
+  which is what makes a crash-resume free of double compensation.
 
 Both readings resolve blobbed rows through the blob store when one is
 supplied (a call result past the 8 KB inline limit blobs the whole
@@ -67,10 +71,20 @@ _SCAN_LIMIT: Final = 10_000
 #: every row there will ever be.
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=UTC)
 
-#: The one event type whose payloads can carry the ``effect`` field in v1
-#: (ADR-0054). Kept as a module constant so the registry and the journal
-#: door cannot drift on which vocabulary owns effects.
-EFFECT_BEARING_EVENT_TYPES: Final = (EventType.PIPELINE_CALL_COMPLETED,)
+#: The event types whose payloads can carry the ``effect`` field. Kept as
+#: a module constant so the registry and the journals cannot drift on which
+#: vocabulary owns effects: the pipeline door (ADR-0054), the coder's
+#: TOOL_CALL_COMPLETED producer rows, and TOOL_CALL_FAILED for the recovery
+#: sweep's effect-carrying closes (the window-2 carry). PROPOSED and DENIED
+#: are deliberately absent — a not-yet-executed call's effect must never
+#: read as compensable (the window-1 phantom rule: the sweep closes an
+#: orphaned PROPOSED as FAILED *with* the carried effect, and that close —
+#: not the PROPOSED row — is what the registry reads).
+EFFECT_BEARING_EVENT_TYPES: Final = (
+    EventType.PIPELINE_CALL_COMPLETED,
+    EventType.TOOL_CALL_COMPLETED,
+    EventType.TOOL_CALL_FAILED,
+)
 
 
 class EffectRegistryError(PaaError):
@@ -139,14 +153,19 @@ class EffectRegistry:
             ) from exc
 
     async def effects_for_scope(self, scope: uuid.UUID) -> list[ScopeEffect]:
-        """The scope's effects, newest-first (highest owner seq first).
+        """The scope's effects, newest-first (highest state_version first).
 
         Rows of the scope's own lineage are read in replay order and
         returned in reverse, so a rollback walks them in the opposite
         order the effects were applied — the LIFO disposal rule the VISION
-        appendix states for owned effects. Malformed ``effect`` fields
-        read as no effect (the spec's total-reader rule); a blobbed row
-        that cannot be resolved refuses the whole derivation.
+        appendix states for owned effects. The ordering key is the row's
+        ``state_version`` (monotonic, unique per lineage, and identical to
+        seq-order for pure-pipeline scopes): on a facade lineage the
+        pipeline and tool journals carry two independent seq counters, so
+        ``owner.seq`` — display-only since the TOOL_CALL producer arrived —
+        would order such a scope wrongly. Malformed ``effect`` fields read
+        as no effect (the spec's total-reader rule); a blobbed row that
+        cannot be resolved refuses the whole derivation.
         """
         events = await self._store.read_correlation(scope)
         found: list[ScopeEffect] = []
@@ -164,18 +183,25 @@ class EffectRegistry:
                     state_version=event.state_version,
                 )
             )
-        found.sort(key=lambda item: item.spec.owner.seq, reverse=True)
+        # state_version desc; a row without one (never produced by the
+        # store) sorts oldest rather than crashing the sort.
+        found.sort(
+            key=lambda item: item.state_version if item.state_version is not None else -1,
+            reverse=True,
+        )
         return found
 
     async def compensated_effect_ids(self) -> set[str]:
         """Every effect id whose completed compensation is in the ledger.
 
-        Scans ``PIPELINE_CALL_COMPLETED`` rows across all lineages for the
+        Scans effect-bearing rows across all lineages for the
         ``compensates`` field (the rollback service writes it on every
         compensation it records). The set is the idempotency oracle: an
         effect in it is skipped by any later rollback, whatever process,
         whatever reboot — because the fact lives in the ledger, not in
-        memory.
+        memory. The scan walks the widened effect-bearing vocabulary
+        (pipeline and TOOL_CALL rows); volume is bounded by the saturation
+        refusal below.
         """
         rows = await self._store.events_since(
             _EPOCH, event_types=EFFECT_BEARING_EVENT_TYPES, limit=_SCAN_LIMIT

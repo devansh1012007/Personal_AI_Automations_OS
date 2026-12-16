@@ -5,7 +5,7 @@ plus the **recovery boot sweep** (`src/paa/ledger/recovery.py`) that runs before
 the daemon accepts work. There is no separate worker process, cron scheduler,
 or external message broker — the queue lives inside the relational SQLite DB by
 default (Redis optional), and the ledger is authoritative over the queue
-(`AGENTS.md:33`, `recovery.py:11`).
+(`AGENTS.md:33`, `recovery.py:9`).
 
 ## 1. The Daemon
 
@@ -41,34 +41,34 @@ interval and drains nothing (`daemon.py:154`).
 
 ## 2. Recovery boot sweep
 
-`RecoveryEngine.boot_sweep()` (`recovery.py:991`), invoked by
+`RecoveryEngine.boot_sweep()` (`recovery.py:1168`), invoked by
 `ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:875`) and by `Runtime.build()`
 (`runtime.py:575`) and `Daemon.start()` (`daemon.py:91`):
 
 1. `verify_all_chains()` — hash-chain integrity across all lineages; problems
-   are **reported, never auto-repaired** (`recovery.py:1000`).
+   are **reported, never auto-repaired** (`recovery.py:1173-1183`).
 2. `open_correlations()` — reads open lineages from the **head projection**
    (`is_terminal = 0`), never from the queue (`ledger/store.py:353`).
 3. For each head: `project()` → `TaskProjection`:
-   - terminal → `ALREADY_TERMINAL` (repair head projection) (`recovery.py:1052`).
+   - terminal → `ALREADY_TERMINAL` (repair head projection) (`recovery.py:1283-1287`).
    - `AWAITING_HUMAN` → `PARKED_HUMAN`; a crash is never interpreted as consent
-     (`recovery.py:1156`).
-   - `attempts >= max_attempts` → `TASK_ABANDONED` (`recovery.py:1169`).
+     (`recovery.py:1419-1429`).
+   - `attempts >= max_attempts` → `TASK_ABANDONED` (`recovery.py:1431-1439`).
    - `_reconcile_workspace()` — compare disk vs checkpoint manifest; on drift,
      `STATE_ROLLBACK_TRIGGERED` + restore + `ROLLED_BACK`; else `RESUMED`
-     (`recovery.py:1172`).
+     (`recovery.py:1552`).
    - `_requeue()` — enqueue to `StreamName.ORCHESTRATOR_CORE` with `resume_phase`
      and `resume_step_index`; enqueue failure is logged, non-fatal
-     (`recovery.py:1333`).
+     (`recovery.py:1686-1704`).
    - `_record_sweep()` — appends `RECOVERY_REPLAY_COMPLETED` audit event,
      suppressed if the latest event is already one (idempotent sweeps;
-     `src/paa/ledger/recovery.py:1214`).
+     `src/paa/ledger/recovery.py:1479`).
 
 `RecoveryOutcome`: `RESUMED`, `ROLLED_BACK`, `PARKED_HUMAN`, `ABANDONED`,
-`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:93`).
+`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:125-128`).
 
 Idempotent by design — running the sweep twice yields the same end state
-(`recovery.py:17`).
+(`recovery.py:20`).
 
 ## 3. Events as the job backbone
 
@@ -99,9 +99,9 @@ lineages. The event vocabulary (`src/paa/core/types.py:122`):
 - Per-step retry budget `max_step_retries` (default 2) in
   the pipeline's `_execute_steps` (`src/paa/pipelines/builtin.py:806`).
 - Queue `max_delivery_attempts` (default 3) governs message redelivery
-  (`config.py:659`).
+  (`config.py:685`).
 - Recovery `max_attempts` (default 3, from `QueueSettings.max_delivery_attempts`)
-  governs re-queue retries; beyond it → `TASK_ABANDONED` (`recovery.py:1169`).
+  governs re-queue retries; beyond it → `TASK_ABANDONED` (`recovery.py:1431-1439`).
 
 ## 5. Concurrency controls
 
@@ -121,9 +121,9 @@ lineages. The event vocabulary (`src/paa/core/types.py:122`):
 | Task run exception | Logged, message nacked (redelivery) (`daemon.py:170`) |
 | Orchestrator `PaaError` | `EXECUTION_FAILED` event, re-project, return error (`src/paa/agents/orchestrator.py:467`) |
 | Sandbox step failure | `VALIDATION_FAILED`; retry up to budget (`src/paa/pipelines/builtin.py:812`) |
-| Recovery single lineage failure | Logged as `UNRECOVERABLE`; sweep continues (`recovery.py:1015`) |
-| Hash-chain problem | Reported in `RecoveryReport.chain_problems`, never repaired (`recovery.py:1000`) |
-| Queue enqueue failure in recovery | Logged, non-fatal; ledger already records the task as open (`recovery.py:1363`) |
+| Recovery single lineage failure | Logged as `UNRECOVERABLE`; sweep continues (`recovery.py:1214-1225`) |
+| Hash-chain problem | Reported in `RecoveryReport.chain_problems`, never repaired (`recovery.py:1173-1183`) |
+| Queue enqueue failure in recovery | Logged, non-fatal; ledger already records the task as open (`recovery.py:1699-1704`) |
 
 ## 7. What is NOT present (honest gaps)
 

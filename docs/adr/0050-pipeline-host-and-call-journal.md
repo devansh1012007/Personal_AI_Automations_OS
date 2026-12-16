@@ -79,7 +79,7 @@ Three rules follow from that block and are as load-bearing as the block
 itself:
 
 1. **Ledger-before-effect, inherited unchanged.** `PROPOSED` is appended
-   before execution — the same ordering `coder/loop.py:218` already applies to
+   before execution — the same ordering `coder/loop.py:225` already applies to
    every tool call and the same ordering the whole runtime rests on. A crash
    between `PROPOSED` and the outcome is therefore *recoverable in principle*
    and *classifiable in fact*, because the `PROPOSED` row carries the

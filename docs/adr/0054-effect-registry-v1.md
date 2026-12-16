@@ -182,3 +182,51 @@ The two structural decisions — effects as fields on the rows that
 performed them, and compensation as new authorized work on fresh
 lineages — should not move at all; reverting either reopens the
 second store or the history edit this record exists to prevent.
+
+## Amendment 2026-12-15 (run 20261215-p1-make-undo-real, T-101): effect payload v2 — the v2 changes this record named, landed
+
+This record's "to move back" list named exactly what v2 had to arrive
+with: widened owners **with their own producer**, the payload version
+bump, and replay-total readers. All three landed, and the decision
+records it so the v1 text above reads as history, not as the current
+contract (the living contract is
+[`../modules/effects.md`](../modules/effects.md)):
+
+- **`EFFECT_PAYLOAD_VERSION = 2`** (`src/paa/effects/spec.py:79`);
+  readers branch on `v` and accept 1 and 2 forever, everything else reads
+  as no effect (the total-reader rule above, unchanged).
+- **Kinds widen**: `file_delete` (a workspace file was removed —
+  compensation puts the bytes *and* the permission mode back) and
+  `workspace_drift` (coarse whole-tree marker; no platform producer mints
+  one yet — the shell's post-run drift instrument is Wave 2's).
+- **Actions widen**: `recreate` (bytes AND mode) and `restore_snapshot`
+  (whole-tree restore to a recorded manifest, executed only under an
+  explicit coarse authorization). The construction invariant table (which
+  fields each action requires/refuses) lives in effects.md; every
+  violation is refused at construction and reads as *no compensation* in
+  `from_payload` — the total-reader discipline extended, not relaxed.
+- **Owners widen to the tool-call rows**: `OWNER_EVENT_TYPES` =
+  `{PIPELINE_CALL_COMPLETED, TOOL_CALL_COMPLETED, TOOL_CALL_FAILED}`
+  (`src/paa/effects/spec.py:94`); `TOOL_CALL_PROPOSED` and
+  `TOOL_CALL_DENIED` are deliberately excluded (the window-1 phantom
+  rule: a not-yet-executed call's effect must never read as compensable).
+  `OwnerRef` gains an optional `discriminator` — null for pipeline
+  owners, `f"{session_id}:{call_id}:{kind}"` for tool-call owners — and
+  a suffix that does not match the owner kind is refused at construction.
+- **Effect ids stay deterministic per owner family**: pipeline owners
+  keep `effect_id_for(lineage, seq)` byte-identical; tool-call owners
+  derive `sha256("{lineage}|{session}:{call}")`
+  (`effect_id_for_tool_call`, `src/paa/effects/spec.py:183`) — the two
+  materials are provably disjoint, which is what keeps the facade
+  lineage (one correlation, two independent seq counters) collision-free.
+- **Ordering leaves `owner.seq`**: `effects_for_scope` sorts by the row's
+  `state_version` (monotonic per lineage; identical to seq order for pure
+  pipeline scopes, so the v1 goldens hold) — the facade lineage's two
+  seq counters made seq-ordering ambiguous.
+- **The sweep carries the effect**: window 2 (kill between mutation and
+  COMPLETED) re-serializes the PROPOSED's effect through the total reader
+  and copies it onto the FAILED close (`close_interrupted_calls`,
+  `src/paa/ledger/recovery.py:754`) — refuse-don't-guess, never verbatim.
+- **Scope still coincides with the owner lineage** for every producer
+  that exists today; the task-to-lineages resolution remains the
+  operator's (unchanged v1 boundary, restated in effects.md).

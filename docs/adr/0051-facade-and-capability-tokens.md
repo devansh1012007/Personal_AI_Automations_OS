@@ -131,7 +131,7 @@ code the host did not write.
 Every capability call, regardless of transport, passes in order: capability
 token check → budget/mode check → journal `PROPOSED` (ADR-0050) → execution →
 outcome row. The coder loop's ordering
-(`coder/loop.py:218`: PRE hook → `PROPOSED` → permission → prompt → execute →
+(`coder/loop.py:225`: PRE hook → `PROPOSED` → permission → prompt → execute →
 outcome) is the `use_skill` instance of this ladder; the MCP client's
 framing (`skills/adapters/mcp.py:336`'s read loop) and request/response
 correlation (`skills/adapters/mcp.py:449`) is the transport P3

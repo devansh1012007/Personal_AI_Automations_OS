@@ -397,9 +397,41 @@ class TestInternalFault:
         completed = next(e for e in events if e.event_type.value == "TOOL_CALL_COMPLETED")
         for row in (proposed, completed):
             payload = row.payload
-            assert payload["v"] == 1
+            # v2 since the T-101 effect bump (ADR-0046 rule 4: field additions
+            # cannot enter inside v=1; the golden bump in the same commit is
+            # the intended tripwire).
+            assert payload["v"] == 2
             assert payload["tool"] == "sessions_list"
             assert ":" not in payload["call_id"]
+        # The v2 contract, pinned key-set-exact on the MCP door: the v1 key
+        # sets are byte-identical in name and type, and the optional ``effect``
+        # / manifest fields are ABSENT — never null — on this effect-free call
+        # (the MCP journal builds a bare ToolCtx with no capture seam, so
+        # nothing rides). A regression that loses a key, nulls the optional
+        # fields, or grows a phantom effect fails here; the *present*-side
+        # shape of those fields is the ledger goldens' pin
+        # (tests/ledger/test_coder_events.py GOLDEN_PROPOSED_WITH_EFFECT et al.).
+        assert set(proposed.payload) == {
+            "v",
+            "session_id",
+            "call_id",
+            "tool",
+            "args_sha256",
+            "args_preview_redacted",
+            "isolation_level",
+            "pre_sha256",
+            "post_sha256",
+            "patch_sha256",
+        }
+        assert set(completed.payload) == {
+            "v",
+            "session_id",
+            "call_id",
+            "tool",
+            "result_sha256",
+            "args_sha256",
+            "isolation_level",
+        }
         assert proposed.payload["isolation_level"] == "NONE"
         assert completed.payload["result_sha256"]
         # One call, one lineage, proposed strictly before the outcome.

@@ -7,19 +7,19 @@ read from the current working directory.
 ## Configuration precedence
 
 **explicit kwargs > environment (`PAA_*`) > `.env` file > defaults**
-(`config.py:7`). `get_settings()` is `lru_cache`d (`config.py:490`); callers
-that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:990`).
+(`config.py:7`). `get_settings()` is `lru_cache`d (`config.py:516`); callers
+that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1016`).
 
 ## Two-layer .env reading
 
 `.env` is read by **two** layers:
-1. **pydantic-settings** for `PAA_*` settings fields (`config.py:390`).
-2. **`dotenv_value(name)`** (`config.py:949`) for variables that are *not*
+1. **pydantic-settings** for `PAA_*` settings fields (`config.py:416`).
+2. **`dotenv_value(name)`** (`config.py:975`) for variables that are *not*
    settings fields — chiefly each provider's API key, named per registry row
    (`registry.ProviderSpec.api_key_env`). It parses `.env` **without** writing
    to `os.environ` (which would inject every `PAA_*` line into the process,
    including test runs). Environment still wins; `reset_dotenv_cache()` exists
-   for tests that chdir (`config.py:500`).
+   for tests that chdir (`config.py:526`).
 
 ## `paa init` — the guided way to write this file
 
@@ -63,8 +63,8 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `mcp` | `MCPSettings()` | SPEC 2 W4 MCP server |
 
 `_propagate_home` re-roots storage paths when `home` is overridden directly
-(`config.py:442`). `ensure_directories()` creates all state dirs
-(`config.py:886`).
+(`config.py:468`). `ensure_directories()` creates all state dirs
+(`config.py:912`).
 
 ### `StorageSettings`
 
@@ -91,7 +91,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `vault_path` | `~/.paa/vault` | World model |
 | `workspace_root` | `~/.paa/workspaces` | Sandbox jail root |
 | `zstd_level` | `3` (1–22) | CAS compression |
-| `zstd_level` validator | ge=1, le=22 | `config.py:138` |
+| `zstd_level` validator | ge=1, le=22 | `config.py:139` |
 | `all_paths()` | — | Directories that must exist before boot |
 
 The pre-ADR-0026 names — `minio_endpoint`, `minio_bucket`, `minio_secure`,
@@ -224,6 +224,16 @@ The chat surface (SPEC 2 §3.1 C4.1–C4.3), offline-first by default.
 | `recall_k` | `5` (ge=0) | How many semantic facts a turn's recall may consult |
 | `persona` | `"You are PAA, a local-first assistant with persistent memory."` | First thing packed into every bundle and first thing a small ceiling evicts |
 
+### `EffectsSettings` (`PAA_EFFECTS__*`)
+
+The effect ledger's capture-side honest limits (P-106): the envelope a
+prior-state capture is bounded by, so a rollback's restorability claim
+never rests on an unbounded read.
+
+| Field | Default | Notes |
+|---|---|---|
+| `max_capture_bytes` | `1048576` (1 MiB, gt=0) | Per-file prior-state capture cap. A prior state larger than this is *refused before reading* — a named refusal, never a silent drop: under a rollback-required posture the mutation is refused (`CaptureCapExceeded`), under any other posture the effect is recorded `irreversible` with the decision's named reason. Rendered by `paa doctor`'s `capture cap` row. Deliberately mirrors `SandboxSettings.max_capture_bytes` (the stdout/stderr cap, a different section and env key) — the same spelling for the same-shaped limit |
+
 ## Environment variable reference
 
 | Variable | Where read | Purpose |
@@ -240,6 +250,7 @@ The chat surface (SPEC 2 §3.1 C4.1–C4.3), offline-first by default.
 | `PAA_OBSERVABILITY__*` | pydantic-settings | Logging/tracing |
 | `PAA_CHAT__*` | pydantic-settings | Chat surface (model, budget, session fence) |
 | `PAA_MCP__*` | pydantic-settings | MCP server (token env name, default session) |
+| `PAA_EFFECTS__*` | pydantic-settings | Effect prior-state capture cap (`max_capture_bytes`, the row above) |
 | `PAA_API_HOST` / `PAA_API_PORT` | pydantic-settings | API bind |
 | `PAA_MCP_TOKEN` | `dotenv_value` via `cli/mcp.py` | The MCP token **value** (the variable *named* by `PAA_MCP__TOKEN_ENV`, default `PAA_MCP_TOKEN`) |
 | `ANTHROPIC_API_KEY` | `dotenv_value` via registry | Escalation provider key |
@@ -285,10 +296,10 @@ Provider `api_key_env` tuples are defined per row in `registry.py:_SPECS`
 
 ## Validation
 
-- `SettingsConfigDict(validate_default=True)` (`config.py:586`) — defaults are
+- `SettingsConfigDict(validate_default=True)` (`config.py:612`) — defaults are
   validated too.
 - `extra="ignore"` — unknown `PAA_*` fields are ignored, not errors
-  (`config.py:889`).
+  (`config.py:915`).
 - A variable defined in `.env.example` but never consumed by the application
   is **not** an active runtime setting.
 
