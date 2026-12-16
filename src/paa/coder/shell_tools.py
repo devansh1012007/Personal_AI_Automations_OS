@@ -67,8 +67,9 @@ from paa.coder.workspace import (
     assert_inside_workspace,
     is_protected,
 )
-from paa.config import SandboxSettings
-from paa.core.errors import SandboxError
+from paa.config import SandboxSettings, get_settings
+from paa.core.errors import SandboxError, ValidationError
+from paa.effects.files import workspace_backup_dir
 from paa.ledger.events import BlobStoreLike, canonical_json, store_blob_bytes
 from paa.sandbox._win32 import IS_WINDOWS
 from paa.sandbox.base import IsolationLevel, Sandbox, SandboxResult, SandboxSpec
@@ -357,8 +358,10 @@ class BashTool:
             "additionalProperties": False,
         }
 
-    def capture_pre_manifest(self, blob_store: BlobStoreLike) -> tuple[str, str]:
-        """Capture the workspace's pre-call manifest and store it as a blob.
+    def capture_pre_manifest(
+        self, blob_store: BlobStoreLike, *, effect_id: str
+    ) -> tuple[str, str]:
+        """Capture the workspace's pre-call manifest, mirror it, store it as a blob.
 
         The P-103 pre-capture half (build spec §3.5), invoked by the loop's
         journal-ctx build BEFORE the PROPOSED row is written, so the
@@ -369,13 +372,23 @@ class BashTool:
         document — relative paths only, digests only, never file content and
         never an absolute path.
 
-        Post-run drift detection and any ``workspace_drift`` effect are
-        Wave 2's (W2-IMPL-01); this method deliberately mints no effect.
+        ``effect_id`` is the deterministic id of the ``workspace_drift`` effect
+        this call carries (the loop derives it from the call's identity before
+        the shell runs — T-103 D1-A: candidate-at-capture, settle-at-outcome).
+        The capture ALSO mirrors the tree via :meth:`WorkspaceSnapshot.backup`
+        into ``workspace_backup_dir(get_settings().home, effect_id)`` — the
+        deterministic ``<paa-home>/workspace-backups/<effect_id>`` rule, so the
+        payload never carries an absolute path and a rollback's coarse walk
+        derives the same directory from the effect id alone. Writing the mirror
+        BEFORE the mutation is what makes the crash-window carry actually
+        restorable; a mirror that cannot be written is a capture failure (the
+        call is refused, never executed unrestorable — the T-101 discipline).
+        Retention expectation: one mirror per shell call (≈ workspace size per
+        call) — a re-capture of the same call overwrites the same directory; a
+        hash-keyed dedupe is the future lever if that ever matters.
 
-        Skipped files (unreadable, symlinked) surface in the debug log only:
-        the recorded manifest is inert data this wave (nothing restores from
-        it yet), and the restore-time honesty boundary belongs to the drift
-        owner who will execute the restore.
+        The post-run drift decision is the loop's settle step (T-103), fed by
+        the symmetric :meth:`capture_post_manifest` capability.
         """
         snapshot = WorkspaceSnapshot.capture(self._ws.root)
         if snapshot.skipped:
@@ -384,6 +397,18 @@ class BashTool:
                 count=len(snapshot.skipped),
                 paths=list(snapshot.skipped[:5]),
             )
+        try:
+            snapshot.backup(workspace_backup_dir(get_settings().home, effect_id))
+        except (OSError, ValidationError) as exc:
+            # A mirror that cannot be written is a capture failure, not a
+            # proceed: the same refusal discipline as an uncapturable file
+            # prior — the call is denied before PROPOSED, the disk untouched.
+            # ``backup`` raises OSError (unwritable target) or ValidationError
+            # (a partial mirror must never be trusted for restore).
+            raise SandboxError(
+                f"the pre-call snapshot backup could not be written: {exc}",
+                path=str(self._ws.root),
+            ) from exc
         document = canonical_json(
             {
                 "entries": dict(snapshot.entries),
@@ -397,6 +422,34 @@ class BashTool:
             manifest_hash=snapshot.manifest_hash[:12],
         )
         return str(descriptor["sha256"]), snapshot.manifest_hash
+
+    def capture_post_manifest(self) -> WorkspaceSnapshot:
+        """Capture the workspace's post-call manifest (the drift-settle half).
+
+        The symmetric twin of :meth:`capture_pre_manifest`, invoked by the
+        loop's settle step AFTER the shell ran and BEFORE the outcome row is
+        written (T-103). The post-call state is transient evidence — nothing
+        restores from it — so this capture stores no blob and writes no mirror:
+        the drift decision is the manifest-hash comparison the loop performs,
+        and on drift the confirmed effect's compensation keeps referencing the
+        *pre-call* pair.
+
+        Skipped files (unreadable, symlinked) surface in the debug log only,
+        exactly as at capture time.
+        """
+        snapshot = WorkspaceSnapshot.capture(self._ws.root)
+        if snapshot.skipped:
+            log.debug(
+                "coder.bash.post_manifest_skipped",
+                count=len(snapshot.skipped),
+                paths=list(snapshot.skipped[:5]),
+            )
+        log.debug(
+            "coder.bash.post_manifest",
+            files=len(snapshot.entries),
+            manifest_hash=snapshot.manifest_hash[:12],
+        )
+        return snapshot
 
     def preflight(
         self,

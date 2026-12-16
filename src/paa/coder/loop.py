@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import hashlib
+import json
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -43,8 +44,14 @@ from paa.coder.hooks import HookContext, HookEvent, HookRegistry
 from paa.coder.permissions import PermissionOutcome, ToolPermissionPolicy
 from paa.coder.session import Session, Turn, TurnRole
 from paa.coder.workspace import Workspace
-from paa.core.errors import SandboxError
-from paa.effects.spec import EffectSpec
+from paa.core.errors import PaaError, SandboxError
+from paa.effects.spec import (
+    CompensationAction,
+    CompensationSpec,
+    EffectKind,
+    EffectSpec,
+    effect_id_for_tool_call,
+)
 from paa.sandbox.base import IsolationLevel
 
 __all__ = [
@@ -344,6 +351,11 @@ class AgentLoop:
         #    (ledger-before-side-effect by construction). A capture failure
         #    is a refusal, not a proceed: DENIED alone (the hook-block
         #    discipline — no PROPOSED row exists yet), disk untouched.
+        #    T-103: for the shell, the capture seam also mints the
+        #    workspace_drift *candidate* (its pre-call compensation data is
+        #    exactly what the capture produced) — durable on PROPOSED for the
+        #    crash windows; the post-call settle (step 7) confirms it on drift
+        #    or clears it, so a no-drift outcome row mints nothing.
         capture_refusal: str | None = None
         if self._journal is not None and journal_ctx is not None:
             journal_ctx, capture_refusal = self._capture_for_journal(
@@ -402,10 +414,15 @@ class AgentLoop:
                 # did not execute) and in ``failed_calls``.
                 return CallOutcome.FAILED
 
-            # 7. Journal COMPLETED. Inside the arm (see step 4): a cancel
-            #    torn mid-write must fall into the shielded FAILED close
-            #    below instead of leaving the PROPOSED row outcome-less.
+            # 7. Drift settle (T-103), then journal COMPLETED. The settle
+            #    re-hashes the workspace once the tool has returned and, before
+            #    the outcome row lands, confirms the drift candidate on drift
+            #    or clears it (a read-only call's outcome row mints nothing).
+            #    Inside the arm (see step 4): a cancel torn mid-write must fall
+            #    into the shielded FAILED close below instead of leaving the
+            #    PROPOSED row outcome-less.
             if self._journal is not None and journal_ctx is not None:
+                journal_ctx = self._settle_workspace_drift(tool, journal_ctx)
                 await self._journal.after(
                     journal_ctx,
                     True,
@@ -506,29 +523,61 @@ class AgentLoop:
         manifest_ref: str | None = None
         manifest_hash: str | None = None
         try:
-            # P-103 pre-capture ONLY, via the tool's own optional
+            # P-103 pre-capture + T-103 candidate, via the tool's own optional
             # capability (the duck-typed pattern isolation_level_of
-            # established): the manifest reference is durable in PROPOSED
-            # before the shell runs. Post-run drift detection and any
-            # workspace_drift effect are Wave 2's — nothing mints one here.
+            # established): the pre-call manifest is mirrored, stored, and
+            # referenced, and the workspace_drift *candidate* is minted here —
+            # BEFORE the PROPOSED row — because the sweep's window-2 carry
+            # reads exactly that row's effect field: a kill between the shell
+            # mutation and the COMPLETED write must leave the effect durable
+            # for the sweep to carry (fail-first (e) of T-103). The candidate
+            # is never compensable from PROPOSED (the registry reads
+            # COMPLETED/FAILED rows only); the post-call settle (step 7)
+            # confirms it on drift or clears it, so a no-drift call's outcome
+            # row mints nothing.
             pre_manifest = getattr(tool, "capture_pre_manifest", None)
             if callable(pre_manifest):
-                manifest_ref, manifest_hash = pre_manifest(blob_store)
-            # P-101: the file tools' prior capture. A target whose state no
-            # effect can capture honestly (a directory, an unreadable
-            # prior) raises — the refusal below keeps the disk untouched.
-            from paa.coder.fs_write_tools import plan_file_effect
+                # The candidate's id is derivable pre-call: it is a pure
+                # function of the call's identity, so the capture can write
+                # the snapshot backup tree at the deterministic per-effect
+                # location before the shell runs.
+                effect_id = effect_id_for_tool_call(
+                    str(lineage), journal_ctx.session_id, journal_ctx.call_id
+                )
+                manifest_ref, manifest_hash = pre_manifest(
+                    blob_store, effect_id=effect_id
+                )
+                effect = EffectSpec.for_tool_call(
+                    str(lineage),
+                    self._journalled_seq,
+                    EffectKind.WORKSPACE_DRIFT,
+                    CompensationSpec(
+                        action=CompensationAction.RESTORE_SNAPSHOT,
+                        manifest_ref=manifest_ref,
+                        manifest_hash=manifest_hash,
+                    ),
+                    session_id=journal_ctx.session_id,
+                    call_id=journal_ctx.call_id,
+                )
+            else:
+                # P-101: the file tools' prior capture. A target whose state no
+                # effect can capture honestly (a directory, an unreadable
+                # prior) raises — the refusal below keeps the disk untouched.
+                # (Exclusive by capability: a tool advertising the shell
+                # capability is drift-instrumented — shell calls carry exactly
+                # the one effect field, never both vocabularies.)
+                from paa.coder.fs_write_tools import plan_file_effect
 
-            effect = plan_file_effect(
-                self._workspace,
-                tool.name,
-                arguments,
-                blob_store,
-                lineage=str(lineage),
-                session_id=journal_ctx.session_id,
-                call_id=journal_ctx.call_id,
-                seq=self._journalled_seq,
-            )
+                effect = plan_file_effect(
+                    self._workspace,
+                    tool.name,
+                    arguments,
+                    blob_store,
+                    lineage=str(lineage),
+                    session_id=journal_ctx.session_id,
+                    call_id=journal_ctx.call_id,
+                    seq=self._journalled_seq,
+                )
         except (SandboxError, OSError, ValueError) as exc:
             # A blob store that fails, a prior that cannot be read, a
             # target that cannot be captured: refuse the call with a
@@ -555,6 +604,115 @@ class AgentLoop:
                 kind=effect.kind.value,
             )
         return ctx, None
+
+    def _settle_workspace_drift(self, tool: Tool, journal_ctx: ToolCtx) -> ToolCtx:
+        """The T-103 drift settle: confirm or clear the PROPOSED-time candidate.
+
+        Runs after the tool returned and before the outcome row is written —
+        the post-call half of D1 option A (build spec §3.5). Only a ctx that
+        carries the shell's pre-call manifest pair can settle; everything else
+        passes through unchanged.
+
+        The decision is content, not syntax: a post-call capture through the
+        tool's symmetric ``capture_post_manifest`` capability, compared by
+        manifest hash. Equal → the candidate is cleared via ``dataclasses.replace``
+        (a read-only call's outcome rows mint nothing — the brief's "read-only
+        shells mint nothing", honored on every compensable surface). Different →
+        the candidate is confirmed: it already carries exactly the drift effect's
+        shape (owner = this call, ``RESTORE_SNAPSHOT`` referencing the pre-call
+        manifest pair, ``path=None``), so it rides the COMPLETED row as-is.
+
+        Failure policy — refuse-don't-guess, never the reverse: a post-capture
+        that raises (the only thing ``WorkspaceSnapshot.capture`` raises is a
+        vanished root; unreadable files are skipped-and-surfaced) or a tool
+        that somehow advertises the pre-capability without the post one leaves
+        the mutation state unverified, and an unverified state never reads as
+        verified-clean — the candidate stays, with a warning. The same policy
+        governs the raise/cancel arms in ``_handle_call`` (no post-capture is
+        attempted there): the candidate rides FAILED, and the compensation is
+        idempotent-in-outcome if the world turns out to be already-prior.
+        """
+        pre_ref = journal_ctx.workspace_manifest_ref
+        pre_hash = journal_ctx.workspace_manifest_hash
+        if pre_ref is None or pre_hash is None:
+            # Not drift-instrumented: file tools and capability-less tools
+            # carry no manifest pair, so there is no candidate to settle.
+            return journal_ctx
+        post_capture = getattr(tool, "capture_post_manifest", None)
+        if not callable(post_capture):
+            log.warning(
+                "coder.drift_settle_unavailable",
+                tool=tool.name,
+                detail="pre-manifest captured but no post-capture capability",
+            )
+            return journal_ctx
+        try:
+            post = post_capture()
+        except (SandboxError, OSError, ValueError) as exc:
+            log.warning(
+                "coder.bash.post_manifest_failed",
+                tool=tool.name,
+                reason=str(exc)[:300],
+            )
+            return journal_ctx
+        if post.manifest_hash == pre_hash:
+            log.debug(
+                "coder.bash.no_drift",
+                tool=tool.name,
+                manifest_hash=pre_hash[:12],
+            )
+            return replace(journal_ctx, effect=None)
+        detail = self._drift_detail(pre_ref, post.entries)
+        log.info(
+            "coder.bash.drift",
+            tool=tool.name,
+            pre_manifest_hash=pre_hash[:12],
+            post_manifest_hash=post.manifest_hash[:12],
+            post_files=len(post.entries),
+            added=detail["added"] if detail is not None else None,
+            removed=detail["removed"] if detail is not None else None,
+            modified=detail["modified"] if detail is not None else None,
+        )
+        return journal_ctx
+
+    def _drift_detail(
+        self, pre_ref: str, post_entries: Mapping[str, str]
+    ) -> dict[str, int] | None:
+        """The pre/post added/removed/modified counts for the drift log.
+
+        A drift-only blob get (the report's settle seam): the pre-call
+        manifest blob the candidate's compensation references is fetched
+        only once drift was already detected on the manifest hashes, and
+        diffed against the post-capture's entries so the drift log says
+        what actually moved — added, removed, modified counts over the
+        entry keys, the same material :meth:`WorkspaceSnapshot.diff`
+        computes for the recovery engine. Any failure — a missing blob,
+        unreadable JSON, a malformed document — is logged and returns
+        ``None``: the drift decision is already made on the hashes, and a
+        detail failure never changes it (the log degrades, the row does
+        not).
+        """
+        blob_store = getattr(self._journal, "blob_store", None)
+        if blob_store is None:
+            return None
+        try:
+            raw = blob_store.get(pre_ref)
+            document = json.loads(raw.decode("utf-8"))
+            entries = document["entries"]
+            if not isinstance(entries, dict):
+                return None
+        except (PaaError, OSError, ValueError, KeyError, TypeError) as exc:
+            log.warning("coder.bash.drift_detail_failed", reason=str(exc)[:300])
+            return None
+        pre_keys = set(entries)
+        post_keys = set(post_entries)
+        return {
+            "added": len(post_keys - pre_keys),
+            "removed": len(pre_keys - post_keys),
+            "modified": sum(
+                1 for key in pre_keys & post_keys if entries[key] != post_entries[key]
+            ),
+        }
 
     @staticmethod
     def _isolation_for(tool: Tool) -> IsolationLevel:
@@ -677,12 +835,20 @@ class ToolCtx:
       calls that touch nothing capturable. The journal serialises it
       onto PROPOSED and copies it onto COMPLETED/FAILED; DENIED never
       carries one (a denied call never executed).
-    * ``workspace_manifest_ref`` / ``workspace_manifest_hash`` — (v2,
-      P-103 pre-capture ONLY) the pre-call workspace manifest blob the
-      shell's capability captured and its hash; durable in PROPOSED
-      before the shell runs. Deliberately not repeated on the outcome
-      rows: PROPOSED is the crash-window record, and the Wave-2 drift
-      effect will carry the pair on its own row.
+    * ``workspace_manifest_ref`` / ``workspace_manifest_hash`` — (v2, P-103 +
+      T-103) the pre-call workspace manifest blob the shell's capability
+      captured and its hash, durable in PROPOSED before the shell runs —
+      together with the ``workspace_drift`` *candidate* effect minted at
+      capture time (T-103 D1-A: candidate-at-capture, settle-at-outcome).
+      PROPOSED is the crash-window record — the sweep's window-2 carry reads
+      exactly its ``effect`` field — and the candidate is never compensable
+      from PROPOSED (the registry reads COMPLETED/FAILED rows only). The
+      post-call settle confirms the candidate onto COMPLETED on drift or
+      clears it (``dataclasses.replace(..., effect=None)``), so a read-only
+      call's outcome rows mint nothing; on the raise/cancel arms the
+      unverified candidate rides FAILED (refuse-don't-guess). The manifest
+      fields themselves are never repeated on outcome rows: the drift
+      effect's compensation carries the pair.
     """
 
     session_id: str
