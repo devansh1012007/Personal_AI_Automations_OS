@@ -1143,3 +1143,59 @@ class TestThreadSurfaceHardening:
 
         assert result.exit_code == 2
         assert "thread refused" in result.stdout
+
+
+class TestServeUnattendedSandbox:
+    """P2-1 through the serve door: the daemon boot refuses the degrade.
+
+    ``paa serve`` is unattended by definition — nobody watches a daemon —
+    so the runtime it builds is acquired with ``unattended=True``: with
+    only the process backend available and the escape hatch unset, the
+    boot refuses by name, nothing is started, and the exit is 1 (the
+    serve door's own refusal code).
+    """
+
+    def test_serve_refuses_the_silent_subprocess_degrade(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import uvicorn
+
+        monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
+        monkeypatch.delenv("PAA_ALLOW_PROCESS_SANDBOX", raising=False)
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        served: list[str] = []
+
+        async def fake_serve(self: uvicorn.Server) -> None:  # pragma: no cover
+            served.append(str(self.config.host))
+
+        monkeypatch.setattr(uvicorn.Server, "serve", fake_serve)
+
+        result = runner.invoke(app, ["serve"])
+
+        assert result.exit_code == 1, result.output
+        assert "serve refused" in result.output
+        assert "PAA_ALLOW_PROCESS_SANDBOX=1" in result.output
+        assert served == []
+
+    def test_serve_with_the_escape_hatch_boots(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import uvicorn
+
+        monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
+        monkeypatch.setenv("PAA_ALLOW_PROCESS_SANDBOX", "1")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        async def fake_serve(self: uvicorn.Server) -> None:
+            return None
+
+        monkeypatch.setattr(uvicorn.Server, "serve", fake_serve)
+
+        result = runner.invoke(app, ["serve"])
+
+        assert result.exit_code == 0, result.output

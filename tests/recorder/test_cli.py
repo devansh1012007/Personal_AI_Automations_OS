@@ -436,3 +436,69 @@ class TestRecordProxy:
             ["record", "proxy", "--run-dir", str(tmp_path / "nowhere")],
         )
         assert result.exit_code == 2
+
+
+class TestRecordRunUnattended:
+    """P2-1 through the front door: ``--unattended`` refuses the degrade.
+
+    The fixture pins ``PAA_SANDBOX__BACKEND=subprocess`` (an explicit
+    choice, never refused); these tests drop that pin so the backend is
+    ``auto`` — which, with no container backend on the host, lands on
+    subprocess and is exactly the silent degrade the flag refuses.
+    """
+
+    def test_unattended_refuses_the_silent_subprocess_degrade(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
+        monkeypatch.delenv("PAA_ALLOW_PROCESS_SANDBOX", raising=False)
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+        ws = tmp_path / "ws"
+        ws.mkdir()
+
+        result = runner.invoke(
+            app,
+            ["record", "run", "--workspace", str(ws), "--unattended", "--", "true"],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "record refused" in result.output
+        assert "PAA_ALLOW_PROCESS_SANDBOX=1" in result.output
+        assert "advisory containment" in result.output
+
+    def test_unattended_with_the_escape_hatch_runs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
+        monkeypatch.setenv("PAA_ALLOW_PROCESS_SANDBOX", "1")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+        ws = tmp_path / "ws"
+        ws.mkdir()
+
+        result = runner.invoke(
+            app,
+            ["record", "run", "--workspace", str(ws), "--no-attest", "--json",
+             "--unattended", "--", "true"],
+        )
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert payload["state"] == "clean_exit"
+
+    def test_interactive_runs_keep_the_degrade(self, tmp_path: Path) -> None:
+        """Without ``--unattended`` the run degrades loudly and proceeds —
+        the fixture's explicit subprocess pin makes this deterministic."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+
+        result = runner.invoke(
+            app,
+            ["record", "run", "--workspace", str(ws), "--no-attest", "--json",
+             "--", "true"],
+        )
+
+        assert result.exit_code == 0, result.output

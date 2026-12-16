@@ -112,7 +112,9 @@ def _run(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
-async def _build_runtime(*, run_recovery: bool = False) -> Runtime:
+async def _build_runtime(
+    *, run_recovery: bool = False, unattended: bool = False
+) -> Runtime:
     # Imported here rather than at module scope: the runtime pulls in the
     # agent hierarchy, the ledger and the storage stack, and a CLI that only
     # prints its version should not pay for that. The annotation names the
@@ -128,7 +130,10 @@ async def _build_runtime(*, run_recovery: bool = False) -> Runtime:
     # traceback. ``get_settings`` is cached, so this is the same object
     # ``Runtime.build`` reads — the pre-flight costs a dictionary hit.
     _settings_or_refuse()
-    return await Runtime.build(run_recovery=run_recovery)
+    # ``unattended`` rides to the sandbox acquire (P2-1): the daemon door
+    # refuses an advisory-containment degrade; every interactive caller
+    # keeps the default (and the warning).
+    return await Runtime.build(run_recovery=run_recovery, unattended=unattended)
 
 
 # ---------------------------------------------------------------------------
@@ -887,7 +892,18 @@ def serve(
         # daemon, or left a half-started server behind to be cleaned up.
         bind_host = _resolve_bind_host(host, settings)
 
-        rt = await _build_runtime(run_recovery=False)
+        # The unattended daemon boot (P2-1): the shared runtime refuses an
+        # advisory-containment degrade — named, exit 1, nothing started —
+        # unless PAA_ALLOW_PROCESS_SANDBOX=1 (the escape hatch the message
+        # carries). The refusal lands *before* the daemon, the API or the
+        # database is opened, mirroring the bind-address discipline above.
+        from paa.sandbox import ProcessSandboxRefused
+
+        try:
+            rt = await _build_runtime(run_recovery=False, unattended=True)
+        except ProcessSandboxRefused as exc:
+            console.print(f"[red]serve refused:[/red] {exc}")
+            raise typer.Exit(1) from exc
         daemon = Daemon(rt)
         api = create_app(rt)
 

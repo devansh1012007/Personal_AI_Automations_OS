@@ -1070,6 +1070,19 @@ class Settings(BaseSettings):
     #: is exactly the check that caught it being invisible.
     allow_non_loopback: bool = False
 
+    #: Escape hatch for the unattended advisory-containment refusal (P2-1).
+    #:
+    #: ``backend="auto"`` degrades to the subprocess backend when no
+    #: namespace-or-better backend is healthy — advisory containment (a
+    #: workspace jail, same kernel, user and network stack as the host;
+    #: ADR-0006). An *unattended* door (the ``paa serve`` daemon, a
+    #: ``paa record run --unattended`` CI wrap) refuses that degrade unless
+    #: this flag is set explicitly, because nobody is watching to see the
+    #: warning. Environment spelling is exactly the plan's name:
+    #: ``PAA_ALLOW_PROCESS_SANDBOX=1``. Interactive runs keep the warning and
+    #: never hit the refusal.
+    allow_process_sandbox: bool = False
+
     @model_validator(mode="before")
     @classmethod
     def _normalise_home(cls, data: Any) -> Any:
