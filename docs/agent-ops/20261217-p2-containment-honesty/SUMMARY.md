@@ -1,6 +1,6 @@
 # SUMMARY — run 20261217-p2-containment-honesty (Phase 2: Containment honesty)
 
-**Branch:** `ops/20261217-p2-containment-honesty` · **BASE_SHA:** `5f8b2c9` (= main at PR #27, the P1 close-out) · **Close-out:** 2026-12-17 (waves 0-1 closed; independent review dispositioned; PR pending).
+**Branch:** `ops/20261217-p2-containment-honesty` · **BASE_SHA:** `5f8b2c9` (= main at PR #27, the P1 close-out) · **Close-out:** 2026-12-16T22:41Z — **merged as PR #28** (merge commit `9c8f818`), CI 16/16 green pre-merge on head `751593d`.
 
 ## What this run delivered
 
