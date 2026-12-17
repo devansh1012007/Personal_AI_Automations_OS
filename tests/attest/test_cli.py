@@ -305,6 +305,69 @@ class TestRefusalsAndLabels:
         assert "AWS access key" in result.output
         assert secret not in result.output
 
+    def test_a_group_readable_key_is_refused_by_the_attest_build_door(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """A group-readable default-path key meets the build door's refusal
+        line, not a traceback.
+
+        Ledger row 8's door gap (ops/20261217-trackb-boundary-mediums): the
+        group-readable-key refusal was pinned only at the unit level
+        (tests/attest/test_bundle.py:600) — no test drove it through
+        ``paa attest build``, where the PaaError escaped uncaught before
+        the key load moved inside the try boundary."""
+        first = runner.invoke(
+            app,
+            ["attest", "build", "--workspace", str(git_ws), "--goal", "ship the feature"],
+        )
+        assert first.exit_code == 0, first.output
+        # The green build generated the default-path key 0o600 …
+        key_file = home / "attest" / "attest-key.json"
+        assert key_file.is_file()
+        mode = key_file.stat().st_mode & 0o777
+        assert mode == 0o600
+        key_file.chmod(0o640)
+
+        # … so the chmod is the only variable that changed: the same door
+        # refuses to load the key it just wrote — exit 2 and the refusal
+        # line naming the key, never the uncaught-PaaError traceback.
+        result = runner.invoke(
+            app,
+            ["attest", "build", "--workspace", str(git_ws), "--goal", "ship the feature"],
+        )
+        assert result.exit_code == 2
+        assert "attest refused" in result.output
+        assert str(key_file) in result.output
+        assert "group/world accessible" in result.output
+        assert "mode 640" in result.output
+        assert "Traceback" not in result.output
+
+    def test_the_insecure_fallback_flag_does_not_bypass_a_readable_key(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """The flag accepts a forgeable algorithm, never a file permission:
+        a group-readable key is refused with it too, because anyone who
+        read the file can forge either way."""
+        first = runner.invoke(
+            app,
+            ["attest", "build", "--workspace", str(git_ws), "--goal", "ship the feature"],
+        )
+        assert first.exit_code == 0, first.output
+        (home / "attest" / "attest-key.json").chmod(0o640)
+
+        result = runner.invoke(
+            app,
+            [
+                "attest", "build",
+                "--workspace", str(git_ws),
+                "--goal", "ship the feature",
+                "--insecure-fallback-signing",
+            ],
+        )
+        assert result.exit_code == 2
+        assert "attest refused" in result.output
+        assert "group/world accessible" in result.output
+
     def test_a_started_bundle_is_refused_by_verify(
         self, git_ws: Path, home: Path
     ) -> None:
