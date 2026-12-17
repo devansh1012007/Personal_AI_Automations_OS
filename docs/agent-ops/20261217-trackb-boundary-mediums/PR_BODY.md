@@ -44,9 +44,8 @@ plus a LOW row sharing the dryrun site, equally fixed.
 - Full suite green (the campaign SUMMARY names the count).
 - The two DECIDED residuals (row 3 `warn`-decides-nothing; row 23's three-homes
   recursion split) are recorded in W0-INV as accepted design, not open defects.
-- Note for reviewers: a local `status.py --check` read 7,817 twice while the full suite
-  ran concurrently; every isolated rerun (idle / under mypy load / concurrent ruff)
-  reads 7,819 = the README's current value, so no README change was made — CI's
-  status job is the arbiter.
+- The README status block is regenerated (7,817 → 7,819): the two door tests added to
+  the collected count, and the committed block was one regen behind — caught by the
+  CI status job on the first check, fixed in the follow-up commit.
 
 Small, honest, and ledger-only: no production code changes in this PR.
