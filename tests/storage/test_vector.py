@@ -17,6 +17,7 @@ import importlib.util
 import itertools
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -38,6 +39,7 @@ from paa.storage.vector import (
     get_embedder,
     get_vector_store,
 )
+from paa.storage.vector.store import check_rfc_collection_width, payload_matches
 
 HAS_QDRANT = importlib.util.find_spec("qdrant_client") is not None
 HAS_SENTENCE_TRANSFORMERS = importlib.util.find_spec("sentence_transformers") is not None
@@ -178,6 +180,62 @@ async def test_ensure_collection_rejects_a_width_change(store: VectorStore) -> N
     assert excinfo.value.substrate in {"qdrant", "numpy"}
 
 
+def test_a_collection_created_in_a_race_is_width_checked(tmp_path: Path) -> None:
+    """The benign-race path runs the same width check as the pre-existence path.
+
+    Embedded mode is single-process, so the create race is server-only — and
+    a server is exactly where an independent writer exists. A process that
+    loses the race used to accept whatever collection the winner had made;
+    the same width refusal runs on both paths now, so a mismatched-width
+    collection is refused as loudly as it would have been before the race.
+    The client is a stub: the race needs no Qdrant, only the check-then-act
+    around it.
+    """
+
+    class _RacingClient:
+        """``collection_exists`` is False until ``create_collection`` loses the race."""
+
+        def __init__(self) -> None:
+            self.exists = False
+
+        def collection_exists(self, name: str) -> bool:
+            return self.exists
+
+        def create_collection(self, **kwargs: Any) -> None:
+            # Another writer created the collection between this process's
+            # existence check and its create call.
+            self.exists = True
+            raise RuntimeError("simulated concurrent create")
+
+        def get_collection(self, name: str) -> Any:
+            # The collection the winner made is 768-wide; this process asked
+            # for 384.
+            return SimpleNamespace(
+                config=SimpleNamespace(params=SimpleNamespace(vectors=SimpleNamespace(size=768)))
+            )
+
+        def close(self) -> None:
+            pass
+
+    class _AnyParams:
+        """Stands in for the qdrant models the create call is built with."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+    store = QdrantVectorStore(path=tmp_path / "qd")
+    store._client = _RacingClient()
+    store._models = SimpleNamespace(
+        VectorParams=_AnyParams,
+        Distance=SimpleNamespace(COSINE="cosine"),
+        HnswConfigDiff=_AnyParams,
+    )
+    with pytest.raises(StorageError, match="different vector width") as excinfo:
+        store._sync_ensure("active_facts", 384, hnsw_m=16, ef_construct=100)
+    assert excinfo.value.details["existing_dimensions"] == 768
+    assert excinfo.value.details["requested_dimensions"] == 384
+
+
 async def test_rfc_collections_are_provisioned(open_store: StoreOpener) -> None:
     store = await open_store()
     await store.ensure_rfc_collections()
@@ -285,6 +343,50 @@ async def test_filter_membership(store: VectorStore) -> None:
         filters={"memory_scope": ["global", "session-b"]},
     )
     assert set(ids_of(hits)) == {"fact-north", "fact-east", "fact-south"}
+
+
+async def test_filter_matches_any_element_of_an_array_payload(store: VectorStore) -> None:
+    """A stored array matches a scalar filter on any of its elements.
+
+    A real Qdrant server matches a filter value against any element of a
+    stored array payload; the numpy backend's evaluator fans the comparison
+    out the same way, so a stored ``{"tags": ["a", "b"]}`` filters
+    identically on both backends. Before the fan-out existed, the array
+    matched on Qdrant and matched nothing on numpy — a backend-parity bug
+    that silently changed which facts recall.
+    """
+    await seed(store)
+    await store.upsert(
+        COLLECTION,
+        [
+            VectorPoint(
+                id="fact-tagged",
+                vector=unit(0.9, 0.1),
+                payload={"tags": ["deploy", "platform"]},
+            ),
+        ],
+    )
+    hits = await store.search(COLLECTION, unit(1.0, 0.0), limit=10, filters={"tags": "deploy"})
+    assert ids_of(hits) == ["fact-tagged"]
+    hits = await store.search(COLLECTION, unit(1.0, 0.0), limit=10, filters={"tags": "platform"})
+    assert ids_of(hits) == ["fact-tagged"]
+    hits = await store.search(COLLECTION, unit(1.0, 0.0), limit=10, filters={"tags": "nope"})
+    assert hits == []
+
+
+def test_payload_matches_fans_out_over_array_payloads() -> None:
+    """The numpy evaluator's fan-out, pinned at the unit level.
+
+    Tuples are included with lists: a payload round-tripped from JSON
+    arrives as a list, but Python callers hand tuples just as freely, and
+    both shapes must see the same match.
+    """
+    accepted = {"tags": ("deploy",)}
+    assert payload_matches({"tags": ["deploy", "platform"]}, accepted)
+    assert payload_matches({"tags": ("deploy",)}, accepted)
+    assert not payload_matches({"tags": ["invoice"]}, accepted)
+    # a field absent from the payload never matches, array or not
+    assert not payload_matches({}, accepted)
 
 
 async def test_multiple_filter_fields_are_anded(store: VectorStore) -> None:
@@ -435,6 +537,28 @@ async def test_upsert_rejects_a_reserved_payload_key(store: VectorStore) -> None
         await store.upsert(
             COLLECTION,
             [VectorPoint(id="sneaky", vector=unit(1.0), payload={"__paa_point_id": "spoof"})],
+        )
+
+
+async def test_upsert_rejects_a_bool_payload_value(store: VectorStore) -> None:
+    """Refusing bool *filter* values does not close the divergence hole alone.
+
+    ``True == 1`` in Python and in embedded Qdrant, and a real server's
+    typed payload index disagrees — so a stored bool quietly changes
+    meaning the day ``qdrant_url`` is set. The filter rule is mirrored for
+    payloads at the upsert boundary: a bool is refused bare or nested
+    inside a list. Flags travel as "true"/"false" strings, or as ints
+    used consistently.
+    """
+    with pytest.raises(StorageError, match="bool payload values are refused"):
+        await store.upsert(
+            COLLECTION,
+            [VectorPoint(id="flagged", vector=unit(1.0), payload={"enabled": True})],
+        )
+    with pytest.raises(StorageError, match="bool payload values are refused"):
+        await store.upsert(
+            COLLECTION,
+            [VectorPoint(id="flagged", vector=unit(1.0), payload={"flags": ["on", False]})],
         )
 
 
@@ -631,6 +755,33 @@ def test_rfc_collection_specs_match_the_rfc() -> None:
 def test_collection_width_matches_the_configured_embedder() -> None:
     """A 384-dim collection and a 768-dim encoder is a silent-corruption bug."""
     assert ModelSettings().embedding_dimensions == ACTIVE_FACTS.dimensions
+
+
+def test_the_width_check_names_the_collections_an_embedder_cannot_feed() -> None:
+    """The boot-time half of the 384-vs-settings equation refuses loudly.
+
+    The RFC collection specs hard-code ``dimensions=384`` while the embedder
+    width is a configurable setting; :func:`check_rfc_collection_width` is
+    what compares the two halves, at wiring time. A 768-wide embedder is
+    refused with the offending collections named — instead of booting and
+    then failing every upsert, swallowed per batch, with recall silently
+    empty and the misconfiguration never surfaced where it is actionable.
+    """
+    # the shipped default feeds every RFC collection
+    check_rfc_collection_width(ACTIVE_FACTS.dimensions)
+
+    with pytest.raises(StorageError) as excinfo:
+        check_rfc_collection_width(768)
+    assert excinfo.value.details["embedder_dimensions"] == 768
+    assert excinfo.value.details["mismatched_collections"] == [
+        spec.name for spec in RFC_COLLECTIONS
+    ]
+
+
+def test_get_embedder_refuses_a_width_the_rfc_collections_cannot_take() -> None:
+    """The wiring check runs before any encoder is chosen or loaded."""
+    with pytest.raises(StorageError, match="does not match the RFC collection specs"):
+        get_embedder(ModelSettings(embedding_dimensions=768))
 
 
 @pytest.mark.requires_vector
@@ -958,6 +1109,36 @@ async def test_hash_embeddings_round_trip_through_a_store(tmp_path: Path) -> Non
         assert ids_of(hits)[-1] == "f2"
     finally:
         await store.close()
+
+
+def test_the_real_encoder_reports_a_width_mismatch_as_a_storage_error(
+    monkeypatch: Any,
+) -> None:
+    """The reshape sits inside the guarded region, not after it.
+
+    The load-time width guard in ``_load`` is skipped when a model reports
+    no sentence-embedding dimension (or lies about one), so an unexpected
+    encoder output shape used to escape the reshape as a bare ``ValueError``
+    — which sails past every ``except StorageError`` handler between the
+    encoder and the ledger. The reshape now raises the same ``StorageError``
+    the load guard raises. A stub model keeps the test free of
+    sentence-transformers.
+    """
+    from paa.storage.vector import SentenceTransformerEmbedder
+
+    class _StubModel:
+        def encode(self, texts: list[str], **kwargs: Any) -> Any:
+            # A 6-wide output for a 384-wide request: the shape no load-time
+            # guard caught.
+            return np.zeros((len(texts), 6), dtype=np.float32)
+
+    embedder = SentenceTransformerEmbedder("stub-model", 384)
+    monkeypatch.setattr(embedder, "_load", lambda: _StubModel())
+
+    with pytest.raises(StorageError, match="width does not match") as excinfo:
+        embedder._encode(["one", "two"])
+    assert excinfo.value.substrate == "embeddings"
+    assert excinfo.value.details["configured_dimensions"] == 384
 
 
 # ---------------------------------------------------------------------------
