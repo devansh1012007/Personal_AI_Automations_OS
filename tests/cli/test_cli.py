@@ -1380,3 +1380,108 @@ class TestEvalDuplicateHarnesses:
         assert isinstance(argv, list)
         assert argv.count("--harnesses") == 1  # the reproduce line inherits the dedup
         assert argv.count("claude-code") == 1
+
+
+class TestFlagRefusalsBeforeAnythingIsBuilt:
+    """Bad flag values refuse at the door with a named line, no traceback.
+
+    A validation that happens after the settings are loaded or the runtime
+    is built has already paid for the thing it was meant to prevent — the
+    same lesson the modality guard on ``paa agent`` pins.
+    """
+
+    def test_a_negative_max_steps_refuses_before_anything_is_built(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import paa.config
+
+        def _boom() -> object:  # pragma: no cover - must never be reached
+            raise AssertionError("settings were loaded before --max-steps was checked")
+
+        monkeypatch.setattr(paa.config, "get_settings", _boom)
+        result = runner.invoke(app, ["agent", "hi", "--max-steps", "-3"])
+
+        assert result.exit_code == 1
+        assert "--max-steps must be non-negative" in result.output
+        assert not isinstance(result.exception, ValueError)
+
+    def test_an_unknown_submit_modality_refuses_without_a_traceback(self) -> None:
+        result = runner.invoke(app, ["submit", "hi", "--modality", "bogus"])
+
+        assert result.exit_code == 1
+        assert "unknown modality 'bogus'" in result.output
+        assert "SIMPLE, STANDARD, COMPLEX, MAX" in result.output
+        assert not isinstance(result.exception, ValueError)
+
+    def test_a_zero_or_negative_memory_ceiling_is_a_usage_error(self) -> None:
+        """``--memory-mb 0`` is refused by the flag itself: no traceback.
+
+        The recorder's MemoryCap model would raise a bare pydantic
+        ValidationError after the flag was parsed; ``min=1`` moves the
+        refusal to the usage door, where a bad flag belongs.
+        """
+        result = runner.invoke(app, ["record", "run", "--memory-mb", "0", "--", "echo"])
+
+        assert result.exit_code == 2
+        assert "Invalid value for '--memory-mb'" in result.output
+        assert "greater than or equal to 1" in result.output
+
+
+@pytest.mark.requires_api
+@pytest.mark.skipif(
+    not HAS_API_EXTRA,
+    reason="fastapi/uvicorn is not installed (needs the api extra)",
+)
+class TestServePortPrecedence:
+    """``--port 0`` is a real choice (OS-assigned), never the configured port.
+
+    ``port or settings.api_port`` cannot tell an unset flag from an explicit
+    zero — the None sentinel is the fix, and this pin holds both sides of
+    the precedence: unset means configured, explicit means explicit.
+    """
+
+    def _invoke_serve(self, monkeypatch: pytest.MonkeyPatch, *args: str) -> list[int]:
+        import uvicorn
+
+        from paa.sandbox.docker_backend import DockerSandbox
+        from paa.sandbox.wsl_backend import WslSandbox
+
+        async def _unhealthy(self: object) -> bool:
+            return False
+
+        monkeypatch.setattr(DockerSandbox, "healthcheck", _unhealthy)
+        monkeypatch.setattr(WslSandbox, "healthcheck", _unhealthy)
+
+        ports: list[int] = []
+
+        async def fake_serve(self: uvicorn.Server) -> None:
+            ports.append(int(self.config.port))
+
+        monkeypatch.setattr(uvicorn.Server, "serve", fake_serve)
+
+        result = runner.invoke(app, ["serve", *args])
+        assert result.exit_code == 0, result.output
+        return ports
+
+    def test_an_explicit_port_zero_survives(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
+        monkeypatch.setenv("PAA_ALLOW_PROCESS_SANDBOX", "1")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        assert self._invoke_serve(monkeypatch, "--port", "0") == [0]
+
+    def test_an_unset_port_still_means_the_configured_port(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
+        monkeypatch.setenv("PAA_ALLOW_PROCESS_SANDBOX", "1")
+        monkeypatch.delenv("PAA_API__PORT", raising=False)
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        assert self._invoke_serve(monkeypatch) == [8787]
