@@ -335,6 +335,71 @@ class TestRun:
         assert any(p.get("tool") == "check_runtime" for p in proposed)
         assert any(p.get("tool") == "check_runtime" for p in completed)
 
+    def test_plan_mode_on_this_door_refuses_the_runtime_mutators(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The pipeline door's plan mode is as tight as the coder CLI's.
+
+        ``_run_coder_pipeline`` mints its own ``ToolPermissionPolicy`` with an
+        explicit ``mutating_tools`` override — without the runtime mutators in
+        that override, ``submit_task``/``run_task``/``remember_fact`` sail
+        through in ``--mode plan`` (the permission widening the coder CLI's
+        identical door does not have). The echo model proposes one
+        ``submit_task`` call; the door must journal the denial and never the
+        execution, then still finish the run.
+        """
+        from paa.models.echo_provider import EchoProvider
+
+        original_render = EchoProvider._render
+
+        def _propose_submit_task(self: EchoProvider, request: Any) -> str:
+            schema = getattr(request, "json_schema", None)
+            if isinstance(schema, dict) and "tool_calls" in schema.get("properties", {}):
+                return (
+                    '{"text": "", "tool_calls": '
+                    '[{"name": "submit_task", "arguments": {"goal": "shadow task"}}]}'
+                )
+            return original_render(self, request)
+
+        monkeypatch.setattr(EchoProvider, "_render", _propose_submit_task)
+        run = runner.invoke(
+            app,
+            [
+                "pipeline", "run", "coder.tool-loop",
+                "--goal", "record a shadow task",
+                "--mode", "plan",
+            ],
+        )
+        assert run.exit_code == 0
+        correlation = next(
+            line.split("correlation:")[1].strip()
+            for line in run.stdout.splitlines()
+            if line.startswith("correlation:")
+        )
+
+        async def rows() -> list[tuple[str, dict[str, Any]]]:
+            from paa.config import get_settings
+            from paa.ledger.store import LedgerStore
+            from paa.storage.relational.database import Database
+
+            db = Database(get_settings().storage.sqlite_path)
+            await db.connect()
+            try:
+                events = await LedgerStore(db).read_correlation(uuid.UUID(correlation))
+            finally:
+                await db.close()
+            return [(e.event_type.value, dict(e.payload)) for e in events]
+
+        got = asyncio.run(rows())
+        denied = [payload for kind, payload in got if kind == "TOOL_CALL_DENIED"]
+        completed = [payload for kind, payload in got if kind == "TOOL_CALL_COMPLETED"]
+        assert any(
+            p.get("tool") == "submit_task" and "plan" in str(p.get("reason", ""))
+            for p in denied
+        )
+        # Denied means never executed: no completed row may carry the tool.
+        assert not any(p.get("tool") == "submit_task" for p in completed)
+
     def test_a_bracket_bearing_coder_summary_prints_literally(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
