@@ -212,3 +212,43 @@ class TestQuarantineKpi:
         kpis = await self._snapshot_kpis(db, ledger)
         assert "quarantine 1" in kpis
 
+
+
+class TestCuratorDegradeRedaction:
+    async def test_a_settings_failure_is_logged_redacted(
+        self,
+        db: Database,
+        ledger: LedgerStore,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The curator line's degrade redacts like its twin (LOW L-1 row 577).
+
+        ``_build_signals``' degrade scrubbed its exception text before the
+        structured log because a failure can quote the env values it choked
+        on; the curator line's twin degrade logged the raw text. Both land
+        in PAA_HOME/logs/runtime.log, so both must go through ``redact``.
+        """
+        wiring = ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            model=EchoChatModel(),
+        )
+
+        def _boom() -> Any:
+            raise RuntimeError("tier.dry_run refused: api_key=sk-abcdef123456")
+
+        monkeypatch.setattr("paa.config.get_settings", _boom)
+        with capture_logs() as events:
+            _kpis, _funnel, curator, _facts = await wiring.memory_snapshot()
+
+        # Degrade-never-raise holds: the line renders with the default flag.
+        assert "dry_run=True" in curator
+        logged = [
+            e for e in events if e.get("event") == "chat_tui.tier_settings_unavailable"
+        ]
+        assert logged, "the degrade must still be logged"
+        error = str(logged[0].get("error", ""))
+        assert "sk-abcdef123456" not in error
+        assert "***REDACTED***" in error

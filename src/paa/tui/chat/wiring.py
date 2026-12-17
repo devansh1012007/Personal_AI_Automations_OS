@@ -281,7 +281,12 @@ class ChatWiring:
         except Exception as exc:
             # Degrade-never-raise: the curator line still renders, it just
             # reports the default rather than the deployment's own flag.
-            log.warning("chat_tui.tier_settings_unavailable", error=str(exc))
+            # ``redact`` like the twin degrade in ``_build_signals``: a
+            # settings failure can quote the env values it choked on, and
+            # this lands in PAA_HOME/logs/runtime.log.
+            log.warning(
+                "chat_tui.tier_settings_unavailable", error=redact(str(exc))
+            )
         curator = (
             "curator: not running inside chat (decay/consolidation are the nightly "
             f"curator's phases) · tier sweeper dry_run={dry_run}"
