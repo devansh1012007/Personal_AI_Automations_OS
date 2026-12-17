@@ -161,3 +161,95 @@ class TestTheExplicitContract:
 
         assert isinstance(sb, DockerSandbox)
         assert probed == []
+
+
+class TestTheUnattendedRefusal:
+    """P2-1: an unattended door does not get the silent degrade.
+
+    The plan's acceptance is exact: "an unattended run with only the
+    process backend refuses by name; with the explicit flag it runs."
+    The refusal names the backend, the containment class and the escape
+    hatch, so an operator reading it can act without reading ADR-0006
+    first. The signal is the ``unattended`` keyword the *entry point*
+    passes — the serve daemon and the ``--unattended`` record door —
+    never an environment sniff (plan-review F-007).
+    """
+
+    async def test_unattended_with_only_subprocess_refuses_by_name(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        answers = {"docker": [False], "wsl": [False]}
+        _fake_healthcheck(monkeypatch, DockerSandbox, answers)
+        _fake_healthcheck(monkeypatch, WslSandbox, answers)
+
+        from paa.sandbox import ProcessSandboxRefused
+
+        with pytest.raises(ProcessSandboxRefused) as refused:
+            await get_sandbox(SandboxSettings(backend="auto"), unattended=True)
+
+        assert refused.value.backend == "subprocess"
+        assert refused.value.isolation == "PROCESS"
+        message = str(refused.value)
+        assert "subprocess" in message
+        assert "advisory containment" in message
+        assert "PAA_ALLOW_PROCESS_SANDBOX=1" in message
+        assert "unattended" in message
+
+    async def test_unattended_with_the_escape_hatch_runs_and_warns(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With the explicit flag it runs — and still says what it landed on."""
+        answers = {"docker": [False], "wsl": [False]}
+        _fake_healthcheck(monkeypatch, DockerSandbox, answers)
+        _fake_healthcheck(monkeypatch, WslSandbox, answers)
+
+        with structlog.testing.capture_logs() as logs:
+            sb = await get_sandbox(
+                SandboxSettings(backend="auto"),
+                unattended=True,
+                allow_process_sandbox=True,
+            )
+
+        assert isinstance(sb, SubprocessSandbox)
+        assert sb.isolation_level is IsolationLevel.PROCESS
+        warnings = [
+            e for e in logs if e["event"] == "sandbox.weak_isolation_selected"
+        ]
+        assert len(warnings) == 1
+        assert warnings[0]["backend"] == "subprocess"
+
+    async def test_unattended_with_real_containment_available_never_refuses(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        answers = {"docker": [True], "wsl": [True]}
+        _fake_healthcheck(monkeypatch, DockerSandbox, answers)
+        _fake_healthcheck(monkeypatch, WslSandbox, answers)
+
+        sb = await get_sandbox(SandboxSettings(backend="auto"), unattended=True)
+
+        assert isinstance(sb, DockerSandbox)
+
+    async def test_an_explicit_subprocess_choice_is_never_the_unattended_refusal(
+        self,
+    ) -> None:
+        """``backend="subprocess"`` is the operator's own explicit choice:
+        no healthcheck, no refusal — the loud failure at run time is what
+        they asked for."""
+        sb = await get_sandbox(
+            SandboxSettings(backend="subprocess"), unattended=True
+        )
+
+        assert isinstance(sb, SubprocessSandbox)
+
+    async def test_interactive_runs_keep_the_warning_and_never_refuse(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The default caller — an interactive session — degrades loudly,
+        exactly as before the unattended refusal existed."""
+        answers = {"docker": [False], "wsl": [False]}
+        _fake_healthcheck(monkeypatch, DockerSandbox, answers)
+        _fake_healthcheck(monkeypatch, WslSandbox, answers)
+
+        sb = await get_sandbox(SandboxSettings(backend="auto"))
+
+        assert isinstance(sb, SubprocessSandbox)

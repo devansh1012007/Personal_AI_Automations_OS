@@ -125,6 +125,7 @@ class TestObserveCommand:
             "LD_PRELOAD=/tmp/evil.so",
             "HOME=/tmp/attacker",
             "PYTHONPATH=/tmp/attacker",
+            "PAA_RECURSION_DEPTH=0",
         ],
     )
     def test_reserved_child_env_keys_are_refused(self, assignment: str) -> None:

@@ -65,7 +65,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    `ValidationArtifact` with `source_files`, `patch`, `payload(+schema)`,
    `workspace_path=settings.storage.workspace_root` — and **never** sets `run_tests` or
    `expected_manifest_hash`; `DeterministicValidationEngine()` is constructed with no sandbox
-   (`runtime.py:984`), so `test_runner` is `None`. The wired gate therefore runs at most
+   (`runtime.py:991`), so `test_runner` is `None`. The wired gate therefore runs at most
    schema → AST → patch. Check order and short-circuit semantics verified
    (`src/paa/validation/engine.py:228-259`); empty-artifact → FAIL verified (`src/paa/validation/engine.py:263-264`).
 2. **Critic consumption** (`reasoning.py:310-321 _deterministic`): catches any engine exception
@@ -410,7 +410,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   re-reported here).
 - Impact: the exact hole ADR-0035 closed (position/format-dependent verdicts on an
   unrecoverable operation) is reopenable by how the command is spelled; SAFE mode's
-  "hard-block anything unrecoverable" promise (policy.py:233) fails for these forms.
+  "hard-block anything unrecoverable" promise (policy.py:246) fails for these forms.
 - Recommended fix: per-value scanning (flatten each step value to its own scanned line) or
   a pattern tolerant of trailing tokens/quotes, e.g.
   `\bDELETE\s+FROM\s+[\w."'` + backtick + `\[\]]+` with the ADR-0035 terminator set; decide the

@@ -342,7 +342,29 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   verifier-side `paa verify --expect-head` (A-009, designated additive follow-up), the
   trusted-checkout workflow_run/merge-queue pattern, P2 / multi-user G1 / H4 / H5 gates.
 
-### Active campaign: P1-MAKE-UNDO-REAL — the next-phases spec, Phase 1 (2026-12-15, closed locally 2026-12-16 — PR pending operator auth)
+### Closed campaign: P2-CONTAINMENT-HONESTY — the next-phases spec, Phase 2 (2026-12-17, closed — merged as PR #28)
+
+- Run dir: `docs/agent-ops/20261217-p2-containment-honesty/`; adopted plan:
+  `docs/plans/2026-12-15-paa-next-phases.md` §4 (P2-1..P2-6; D2/D3/D4 by the
+  plan's recommendations). Branch: `ops/20261217-p2-containment-honesty` @ BASE
+  `5f8b2c9`.
+- Scope: the unattended advisory-containment refusal (P2-1), the isolation
+  fact on the bundle/doctor/report surfaces (P2-2), the cross-process
+  RecursionGuard wiring (P2-3), the per-run tool-call quota with a ledger
+  record (P2-4), API bearer auth on the mutating routes (P2-5), the lockdown
+  reorder + the four pattern widenings (P2-6).
+- Verification: every workstream fail-first RED at BASE; independent review
+  REV-1 APPROVE-WITH-CHANGES (1B/2M/7m/4n) with the blocker + both majors
+  FIXED in the improvement pass (598f408); ruff clean; mypy clean (269
+  files); conventions 76/76 after ~90 citation re-anchors; status --check
+  green (regen committed); full-suite numbers in the PR body.
+- Status: **CLOSED — merged as PR #28** (`9c8f818`, 2026-12-16T22:41:53Z); CI
+  16/16 green pre-merge on head `751593d` (the gate-minimal shape caught one
+  unguarded uvicorn import in the new serve tests; the api-extra skip guard
+  landed and the rerun went green). Disclosed: the cost ceiling (no
+  signal at the recorder seam), the mandate-event v1 decision, the other
+  unattended doors, `Scope.tool_call_limit`'s missing API grant path — all
+  recorded in SUMMARY.md with reasons.
 
 - Run dir: `docs/agent-ops/20261215-p1-make-undo-real/`; adopted plan:
   `docs/plans/2026-12-15-paa-next-phases.md` §3 (this campaign executes Phase 1 only;
@@ -361,9 +383,14 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   mutants caught). Run interrupted twice by infra and recovered both times (insured
   backups + recovery agents; the lost untracked files recreated with fail-first
   evidence) — see SUMMARY.md.
-- Status: waves 0-2 CLOSED on the branch; PR body ready
-  (`PR_BODY.md`); merge blocked on operator auth (PAT rotation pending — the P0 audit
-  recommendation; the old chat-exposed token must NOT be reused).
+- Status: **CLOSED — merged as PR #24** (merge commit `10ae2aac`, 2026-12-16T10:08:45Z);
+  CI 16/16 green pre-merge on head `3e04e9f8` (required 8/8: gate minimal/dev/all,
+  status --check, coverage floor 84, pip-audit, packaging, embed separation);
+  post-merge verify on main: ruff clean / mypy clean 269 files / status --check green /
+  main CI run 49771581782 success 15m21s. Rider merges in the same close-out:
+  PR #19 conflict resolution (`f914acbd` zero-delta vs main) merged as `f7dd5e05`;
+  design-lab PR #23 merged as `f7aaacc4`. Phase 2 (Containment honesty, P2-1..P2-6)
+  is the next campaign — plan §4. The PAT-rotation operator item (P0-1/A-001) stays open.
 
 ### Active campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, closed — merged as PR #21)
 

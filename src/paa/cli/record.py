@@ -139,6 +139,22 @@ def record_run(
     as_json: bool = typer.Option(
         False, "--json", help="Print the run's summary as JSON."
     ),
+    unattended: bool = typer.Option(
+        False,
+        "--unattended",
+        help="Declare this wrap unattended (CI/automation): refuse the "
+        "silent advisory-containment degrade instead of warning "
+        "(P2-1). Nobody is watching a CI wrap; the refusal is the point. "
+        "Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
+    ),
+    tool_call_limit: int | None = typer.Option(
+        None,
+        "--tool-call-limit",
+        min=0,
+        help="Per-run tool-call quota (P2-4): the (N+1)th mediated call is "
+        "refused deterministically with a policy_denied ledger event. "
+        "Default: unbounded.",
+    ),
 ) -> None:
     """Record one harness session: contained, journalled, attested at close."""
     from paa.config import get_settings
@@ -226,8 +242,20 @@ def record_run(
         recorder_mode = mode
 
     async def _run() -> RecordOutcome:
+        from paa.sandbox import ProcessSandboxRefused
+
         settings = get_settings()
-        sandbox = await get_sandbox(settings.sandbox)
+        try:
+            # ``--unattended`` is the explicit entry-point opt-out the plan
+            # review demands (F-007): CI and automation declare it; an
+            # interactive run never passes it and keeps the warning.
+            sandbox = await get_sandbox(
+                settings.sandbox,
+                unattended=unattended,
+                allow_process_sandbox=settings.allow_process_sandbox,
+            )
+        except ProcessSandboxRefused as exc:
+            raise PaaError(str(exc)) from exc
         core = RecorderCore(sandbox, home=settings.home)
         return await core.record(
             command,
@@ -241,6 +269,7 @@ def record_run(
                 deny=tuple(deny or []),
                 ask=tuple(ask or []),
                 profile=profile_obj.value if profile_obj is not None else None,
+                tool_call_limit=tool_call_limit,
             ),
             child_env=child_env,
             goal=goal,
@@ -309,16 +338,30 @@ def record_proxy(
     run_dir: Path = typer.Option(
         ..., "--run-dir", help="The recorded run's directory (its record.json)."
     ),
+    unattended: bool = typer.Option(
+        False,
+        "--unattended",
+        help="Declare this proxy unattended (CI/automation): refuse the "
+        "silent advisory-containment degrade instead of warning (P2-1). "
+        "Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
+    ),
 ) -> None:
     """Serve the run's mediated toolset over MCP stdio (the harness spawns this)."""
     from paa.config import get_settings
     from paa.core.errors import PaaError
     from paa.recorder.proxy import RecordProxy
-    from paa.sandbox import get_sandbox
+    from paa.sandbox import ProcessSandboxRefused, get_sandbox
 
     async def _serve() -> None:
         settings = get_settings()
-        sandbox = await get_sandbox(settings.sandbox)
+        try:
+            sandbox = await get_sandbox(
+                settings.sandbox,
+                unattended=unattended,
+                allow_process_sandbox=settings.allow_process_sandbox,
+            )
+        except ProcessSandboxRefused as exc:
+            raise PaaError(str(exc)) from exc
         proxy = RecordProxy(run_dir, sandbox)
         reader = await _stdin_reader()
         await proxy.serve(reader, _StdoutSink())

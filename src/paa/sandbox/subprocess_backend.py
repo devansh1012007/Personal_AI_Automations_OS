@@ -872,7 +872,12 @@ class SubprocessSandboxSession(SandboxSession):
                 count=len(spec.read_only_mounts),
             )
 
-        env = build_child_env(spec, workspace=workspace)
+        env = build_child_env(
+            spec,
+            workspace=workspace,
+            # P2-3: the operator's cross-process recursion ceiling.
+            recursion_ceiling=self._sandbox._settings.absolute_recursion_ceiling,
+        )
         started = time.perf_counter()
 
         job = _WindowsJobObject(spec.memory_mb)
@@ -1112,7 +1117,12 @@ class SubprocessSandbox(Sandbox):
                 count=len(spec.read_only_mounts),
             )
 
-        env = build_child_env(spec, workspace=workspace)
+        env = build_child_env(
+            spec,
+            workspace=workspace,
+            # P2-3: the operator's cross-process recursion ceiling.
+            recursion_ceiling=self._settings.absolute_recursion_ceiling,
+        )
 
         job = _WindowsJobObject(spec.memory_mb)
         job_active = job.create()

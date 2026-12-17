@@ -55,7 +55,14 @@ Security posture is loopback-first by construction:
 - **Only** the runtime's ingestion API publishes a host port, bound to
   `127.0.0.1:8787`. `Settings._enforce_loopback` refuses a non-loopback
   `api_host` unless `PAA_ALLOW_NON_LOOPBACK=1` is set deliberately, so a typo
-  cannot expose the runtime.
+  cannot expose the runtime. The compose deployment sets that flag (the
+  container's bind is the bridge address, not the host's), and P2-5 pairs it
+  with a hard requirement: `PAA_API_TOKEN` must be set (the compose `:?`
+  guard makes an unset token a loud failure), and every mutating request —
+  task submit, gate approval, correction, signal, memory drain — must carry
+  `Authorization: Bearer <token>`. Inside the container the API is reachable
+  from the tool bridge, which is exactly why the token is required there even
+  though the host-side port stays loopback.
 - PostgreSQL, Redis, Qdrant and the object store publish **no host ports**.
   They are reachable only from the `paa` container over the internal `paa_net`
   bridge. The object store's console is not published at all: the `seaweedfs`

@@ -7,7 +7,7 @@ to `MUTATION_COMMITTED`. All paths verified against `src/paa/agents/orchestrator
 
 | Trigger | Entry | File |
 |---|---|---|
-| CLI | `paa submit "fix the login bug"` | `cli/main.py:137` → `Runtime.submit()` |
+| CLI | `paa submit "fix the login bug"` | `cli/main.py:142` → `Runtime.submit()` |
 | API | `POST /tasks?run=true` | `api/app.py:107` → `Runtime.submit()` + `Runtime.run()` |
 | Programmatic | `rt.submit_and_run("...")` | `runtime.py:564` |
 
@@ -77,7 +77,7 @@ is durable before any work (`orchestrator.py` docstring).
 1. Skip if `policy_decision` already present (resume).
 2. `PolicyRiskAgent.run(message, ctx)` (`policy.py:161`):
    - Permissions check (:218), LOCKDOWN network (`:202`), irreversible ops
-     under SAFE (`:230`), paths (`:230`), operator rules from DB (:243),
+     under SAFE (`:343`), paths (`:428`), operator rules from DB (:243),
      anti-goals (cosine ≥ 0.82 or phrase match, `:270`).
    - Risk score [0,1]; `_needs_gate()` decides human-gate need by mode (`:318`).
 3. Blocked → `POLICY_BLOCKED` (or `SECURITY_VIOLATION` on anti-goal) → phase

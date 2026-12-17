@@ -116,6 +116,11 @@ services:
       # in the plan's validation section, not quietly left as a footnote.
       PAA_API_HOST: 0.0.0.0
       PAA_ALLOW_NON_LOOPBACK: "1"
+      # P2-5 (D2): a non-loopback edge must authenticate every mutating
+      # request against a token the operator set — the `:?` guard makes an
+      # unset token a loud compose failure instead of a settings-validator
+      # traceback at container boot. See .env.example.
+      PAA_API_TOKEN: ${PAA_API_TOKEN:?PAA_API_TOKEN must be set — see .env.example}
       PAA_API_PORT: "8787"
       PAA_STORAGE__BACKEND_RELATIONAL: postgres
       # Every substitution here is REQUIRED. A bare ${VAR} substitutes the

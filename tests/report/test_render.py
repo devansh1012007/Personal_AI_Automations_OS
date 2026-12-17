@@ -514,3 +514,38 @@ class TestFromVerification:
         result, bundle_dir = verified  # type: ignore[assignment]
         report = from_verification(result, bundle_dir, trust="trusted (pinned by --trust)")
         assert "trust trusted (pinned by --trust)" in render_text(report).splitlines()[10]
+
+
+class TestTheAdvisoryContainmentLabel:
+    """P2-2: the §6.2 report's item 5 renders the containment *class* —
+    "advisory containment" for the process backend — from the same
+    ``real_containment`` fact the bundle and the doctor read."""
+
+    def _outcome_with_class(self, tmp_path: Path, real: bool) -> str:
+        import json as _json
+
+        from paa.report.model import from_record_outcome
+
+        outcome = _outcome(tmp_path)
+        summary_path = outcome.run_dir / "record.json"
+        summary = _json.loads(summary_path.read_text(encoding="utf-8"))
+        summary["containment"]["real_containment"] = real
+        if real:
+            summary["containment"]["backend"] = "docker"
+            summary["containment"]["isolation_level"] = "NAMESPACE"
+        summary_path.write_text(_json.dumps(summary), encoding="utf-8")
+        report = from_record_outcome(outcome)
+        return render_text(report)
+
+    def test_a_process_backend_reports_advisory_containment(
+        self, tmp_path: Path
+    ) -> None:
+        text = self._outcome_with_class(tmp_path, real=False)
+        assert "advisory containment" in text
+
+    def test_a_real_backend_reports_no_advisory_label(
+        self, tmp_path: Path
+    ) -> None:
+        text = self._outcome_with_class(tmp_path, real=True)
+        assert "advisory containment" not in text
+

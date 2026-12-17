@@ -1070,6 +1070,29 @@ class Settings(BaseSettings):
     #: is exactly the check that caught it being invisible.
     allow_non_loopback: bool = False
 
+    #: Escape hatch for the unattended advisory-containment refusal (P2-1).
+    #:
+    #: ``backend="auto"`` degrades to the subprocess backend when no
+    #: namespace-or-better backend is healthy — advisory containment (a
+    #: workspace jail, same kernel, user and network stack as the host;
+    #: ADR-0006). An *unattended* door (the ``paa serve`` daemon, a
+    #: ``paa record run --unattended`` CI wrap) refuses that degrade unless
+    #: this flag is set explicitly, because nobody is watching to see the
+    #: warning. Environment spelling is exactly the plan's name:
+    #: ``PAA_ALLOW_PROCESS_SANDBOX=1``. Interactive runs keep the warning and
+    #: never hit the refusal.
+    allow_process_sandbox: bool = False
+
+    #: The ingestion API's bearer token (P2-5, D2). When set (env
+    #: ``PAA_API_TOKEN``), the API's mutating endpoints require exactly this
+    #: value in ``Authorization: Bearer <token>``; when unset, the app
+    #: resolves the token from ``PAA_HOME/api-token`` at boot — reading it
+    #: if present, generating and storing it (mode 0600) if not — because
+    #: any local user can otherwise approve a gate on a loopback bind.
+    #: Non-loopback binds refuse to start without the explicit env value
+    #: (``_enforce_api_auth``, the loopback rule's sibling).
+    api_token: str | None = None
+
     @model_validator(mode="before")
     @classmethod
     def _normalise_home(cls, data: Any) -> Any:
@@ -1119,6 +1142,25 @@ class Settings(BaseSettings):
                 f"api_host {self.api_host!r} is not loopback. The runtime is "
                 "single-user and local-first; set PAA_ALLOW_NON_LOOPBACK=1 to "
                 "override deliberately."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _enforce_api_auth(self) -> Settings:
+        """A non-loopback bind requires the explicit API token (P2-5).
+
+        The plan's rule, stated as a refusal rather than a warning: with
+        ``PAA_ALLOW_NON_LOOPBACK=1`` the edge is reachable off-host, and a
+        generated file token the operator never read is not authentication
+        for that posture — the token must be the one they set, by name,
+        ``PAA_API_TOKEN``.
+        """
+        if self.allow_non_loopback and not self.api_token:
+            raise ValueError(
+                "PAA_ALLOW_NON_LOOPBACK=1 refuses to start without PAA_API_TOKEN: "
+                "a non-loopback edge must authenticate requests against a token "
+                "the operator set explicitly, not a generated file token they "
+                "never read"
             )
         return self
 

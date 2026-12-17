@@ -10,13 +10,13 @@ the CLI and API are both thin edges over the same `Runtime` object
 
 | Entry point | File | What it does |
 |---|---|---|
-| `paa submit "goal"` | `cli/main.py:137` | Builds a `Runtime`, submits a task, optionally runs it to completion, then closes |
+| `paa submit "goal"` | `cli/main.py:142` | Builds a `Runtime`, submits a task, optionally runs it to completion, then closes |
 | `paa run <id>` | `cli/main.py:178` | Drives an already-submitted task to a terminal state |
 | `paa status <id>` | `cli/main.py:194` | Shows the replayed projection of a task |
 | `paa ledger <id>` | `cli/main.py:220` | Walks a task's event chain (explainability) |
-| `paa gate <id> --approve/--reject` | `cli/main.py:266` | Clears a task parked on a human gate |
+| `paa gate <id> --approve/--reject` | `cli/main.py:271` | Clears a task parked on a human gate |
 | `paa recover` | `cli/main.py:300` | Runs the post-crash boot sweep |
-| `paa doctor` | `cli/main.py:311` | Reports which backends/sandbox are actually live, plus the chat model, MCP token env and TUI extra |
+| `paa doctor` | `cli/main.py:316` | Reports which backends/sandbox are actually live, plus the chat model, MCP token env and TUI extra |
 | `paa serve [host] [port]` | `cli/main.py:616` | Starts FastAPI API + background daemon over one shared runtime |
 | `paa agent "prompt"` | `src/paa/cli/coder.py:44` | Tool-using coder loop over the runtime |
 | `paa memory <subcommand>` | `cli/main.py:1002` | Facts/search/signals/drain/world-model reads over the memory subsystem |

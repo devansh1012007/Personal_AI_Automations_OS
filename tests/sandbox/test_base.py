@@ -303,3 +303,38 @@ def test_a_backend_reporting_no_network_fact_says_unknown() -> None:
     blocks it: the row still renders, as unknown."""
     rows = sandbox_report_rows({"backend": "docker", "isolation_level": "VM"})
     assert dict(rows)["network"].startswith("unknown")
+
+
+def test_the_process_backend_is_rendered_as_advisory_containment() -> None:
+    """P2-2: the containment class is its own row, read from the backend's
+    own ``real_containment`` fact — "advisory containment" is the phrase the
+    plan requires the doctor and the report to use for the process backend."""
+    rows = sandbox_report_rows(
+        {
+            "backend": "subprocess",
+            "isolation_level": "PROCESS",
+            "real_containment": False,
+        }
+    )
+    value = dict(rows)["containment"]
+    assert value.startswith("advisory containment")
+    assert "workspace jail" in value
+    assert "docs/adr/0006" in value
+
+
+def test_a_real_containment_backend_is_rendered_as_real() -> None:
+    rows = sandbox_report_rows(
+        {
+            "backend": "docker",
+            "isolation_level": "NAMESPACE",
+            "real_containment": True,
+        }
+    )
+    assert dict(rows)["containment"].startswith("real containment")
+
+
+def test_a_backend_that_omits_the_containment_fact_gets_no_row() -> None:
+    """No fact, no row — a guessed containment class is exactly the false
+    claim the honesty pass exists to prevent."""
+    rows = sandbox_report_rows({"backend": "docker", "isolation_level": "VM"})
+    assert "containment" not in dict(rows)

@@ -278,10 +278,13 @@ class SandboxSpec(BaseModel):
     """Delegation depth that produced this spec, carried here so the ledger
     and the watchdog can attribute resource use to a nesting level. Enforced
     in production by :mod:`paa.agents.delegation` (its own ``DelegationGraph``
-    /``DelegationRegistry``) and ``paa.pipelines.compose``;
-    :class:`paa.sandbox.recursion.RecursionGuard` states the RFC §11
-    semantics but is not wired into any production path (see the wiring note
-    in ``paa/sandbox/recursion.py``)."""
+    /``DelegationRegistry``) and ``paa.pipelines.compose`` — while
+    :class:`paa.sandbox.recursion.RecursionGuard` enforces the *cross-process*
+    boundary (P2-3): the ``PAA_RECURSION_DEPTH`` child-env count that refuses
+    a chain of PAA-wrapped processes nesting past the operator's
+    ``absolute_recursion_ceiling`` (see :func:`build_child_env`; the count
+    guards the *confused* chain — a hostile child can rewrite its own env,
+    which is the PROCESS threat model's honest boundary)."""
 
     parent_task_id: str | None = None
 
@@ -697,11 +700,21 @@ RESERVED_CHILD_ENV: frozenset[str] = frozenset(
         "USERPROFILE",
         "APPDATA",
         "LOCALAPPDATA",
+        # The cross-process recursion depth (P2-3): the sandbox owns it
+        # exclusively — it *writes* it for every child and every env door
+        # (observe --env, record run --env, the eval harness allowlist)
+        # refuses it, so a harness cannot forge the depth it runs at.
+        "PAA_RECURSION_DEPTH",
     }
 )
 
 
-def build_child_env(spec: SandboxSpec, *, workspace: Path | None = None) -> dict[str, str]:
+def build_child_env(
+    spec: SandboxSpec,
+    *,
+    workspace: Path | None = None,
+    recursion_ceiling: int = 4,
+) -> dict[str, str]:
     """Construct the child environment from scratch.
 
     Never derived from ``os.environ`` by copy-and-delete — that pattern fails
@@ -712,6 +725,20 @@ def build_child_env(spec: SandboxSpec, *, workspace: Path | None = None) -> dict
     ``TEMP``/``TMPDIR`` are pointed at the workspace so a workload that writes
     scratch files keeps them inside the jail instead of scattering them through
     the host temp directory, where they outlive the sandbox.
+
+    **The cross-process recursion depth (P2-3).** Every child env carries
+    ``PAA_RECURSION_DEPTH`` = this process's own depth + 1, and a spawn that
+    would cross ``recursion_ceiling`` is refused by
+    :class:`paa.sandbox.recursion.RecursionGuard` — the wiring this module's
+    docstring asked for, at the one boundary every backend shares (the env
+    builder). The depth is read from *this* process's environment, so it
+    accumulates down a chain of PAA-wrapped processes: a harness this sandbox
+    spawned that invokes ``paa`` again inherits the count, and *its* sandbox
+    refuses the next hop past the ceiling. The in-process guards are the other
+    two homes: :class:`paa.agents.delegation.DelegationRegistry` for agent
+    delegation and ``paa.pipelines.compose.MAX_COMPOSITION_DEPTH`` for
+    pipeline composition — this check covers the cross-process seam they
+    cannot see.
     """
     env: dict[str, str] = {}
     ws = str(workspace) if workspace is not None else str(spec.workspace_path)
@@ -751,10 +778,80 @@ def build_child_env(spec: SandboxSpec, *, workspace: Path | None = None) -> dict
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
 
+    # -- the cross-process recursion depth (P2-3) ---------------------------
+    from paa.core.errors import RecursionGuardError
+    from paa.core.types import ComplexityModality
+    from paa.sandbox.recursion import RecursionGuard
+
+    parent_depth = _own_recursion_depth()
+    child_depth = parent_depth + 1
+    # The boundary carries no task modality, so the guard runs on the MAX
+    # profile — the least-lowering profile — and the binding limit is the
+    # operator's ``recursion_ceiling`` (the guard's ``min`` still applies,
+    # per its own rule that a profile may only lower, never raise).
+    guard = RecursionGuard(
+        modality=ComplexityModality.MAX, absolute_ceiling=recursion_ceiling
+    )
+    try:
+        guard.check_depth(child_depth)
+    except RecursionGuardError as exc:
+        raise SandboxError(
+            "the cross-process recursion ceiling is exhausted; this spawn is "
+            "refused — a chain of PAA-wrapped processes has nested deeper "
+            "than the operator's ceiling allows",
+            depth=child_depth,
+            ceiling=guard.depth_ceiling,
+            env_var=RECURSION_DEPTH_ENV,
+        ) from exc
+    env[RECURSION_DEPTH_ENV] = str(child_depth)
+
     # Caller allowlist wins — passing a secret deliberately is the supported
-    # way to give a workload a credential it genuinely needs.
+    # way to give a workload a credential it genuinely needs. The recursion
+    # depth is the one exception that re-asserts afterwards: it is a
+    # sandbox-owned fact (RESERVED_CHILD_ENV), and a caller that forged it
+    # through the Python API would hand the next PAA process a lie about
+    # where it sits in the chain.
     env.update(spec.env)
+    env[RECURSION_DEPTH_ENV] = str(child_depth)
     return env
+
+
+#: The env var carrying the cross-process recursion depth (P2-3). The value
+#: is the depth the CHILD occupies in a chain of PAA-wrapped processes; a
+#: process at depth 0 is one an operator started directly. Reserved
+#: (``RESERVED_CHILD_ENV``): only the sandbox writes it, every env door
+#: refuses it by name.
+RECURSION_DEPTH_ENV = "PAA_RECURSION_DEPTH"
+
+
+def _own_recursion_depth() -> int:
+    """This process's own depth in the cross-process chain.
+
+    Read from the environment the process was handed: an operator-run
+    ``paa`` has none (depth 0); a ``paa`` invoked *inside* a sandboxed child
+    inherits the count the spawning sandbox wrote. A malformed value is
+    refused rather than guessed — the name is reserved, so only a forge or
+    a bug can produce one, and both deserve a named error over a shrug.
+    """
+    raw = os.environ.get(RECURSION_DEPTH_ENV)
+    if raw is None:
+        return 0
+    try:
+        depth = int(raw)
+    except ValueError as exc:
+        raise SandboxError(
+            f"the environment carries a malformed {RECURSION_DEPTH_ENV}="
+            f"{raw!r}; the name is sandbox-owned and a well-formed value is "
+            "the only thing that can be there",
+            env_var=RECURSION_DEPTH_ENV,
+        ) from exc
+    if depth < 0:
+        raise SandboxError(
+            f"the environment carries a negative {RECURSION_DEPTH_ENV}={raw!r}; "
+            "depths start at zero and the name is sandbox-owned",
+            env_var=RECURSION_DEPTH_ENV,
+        )
+    return depth
 
 
 class Sandbox(abc.ABC):
@@ -972,6 +1069,25 @@ def sandbox_report_rows(facts: Mapping[str, Any]) -> list[tuple[str, str]]:
 
     level = str(facts.get("isolation_level", "?"))
     rows: list[tuple[str, str]] = [("sandbox", f"{backend} ({level})")]
+
+    # P2-2: the containment *class* is its own row — "advisory containment"
+    # for the process backend, "real containment" for namespace isolation —
+    # because "subprocess (PROCESS)" alone asks the operator to remember what
+    # ADR-0006 says. Rendered from the backend's own ``real_containment``
+    # fact; a backend whose self-report omits it gets no row rather than a
+    # guessed one.
+    real_containment = facts.get("real_containment")
+    if isinstance(real_containment, bool):
+        if real_containment:
+            rows.append(("containment", "real containment — namespace isolation engaged"))
+        else:
+            rows.append(
+                (
+                    "containment",
+                    "advisory containment — workspace jail only; same kernel, "
+                    "user and network stack as the host (docs/adr/0006)",
+                )
+            )
 
     # Network posture is its own row, separate from the isolation level,
     # because a process-level sandbox is not network isolation (SPEC §8.2.6):
