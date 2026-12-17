@@ -343,6 +343,26 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Archive (finished rows)
 
+### Closed campaign: P2-MEDIUM-VERIFY — the audit ledger's MEDIUM reconciliation, wave 1 (2026-12-18, closed — merged as the wave-1 PR)
+
+- Run dir: `docs/agent-ops/20261218-p2m-verify/`; plan basis:
+  `docs/audit/remediation/phase-p2-p3-medium-low.md` (the P2 module-batch recipe).
+  Branch: `ops/20261218-p2m-verify-w1` @ BASE `d33c98d`.
+- Scope: the 51 open MEDIUM rows in storage (222-241), tui (246-262) and coder
+  (116-129), verified module batch by module batch by three isolated-worktree
+  subagents against the live tree (handling code read per row, covering tests run).
+- Verdict: all 51 ALREADY-FIXED by the earlier P2 wave series (WS-M1 `ff05510`,
+  WS-M2 `036ac0a`, WS-M4 `ec66b76`) — the rows had never been flipped. Every
+  row's covering test named and run; evidence per row in
+  `reports/W1-storage.md` / `reports/W1-tui.md` / `reports/W1-coder.md`.
+- Disposition: rows flipped to `FIXED-ON-TOUCH` with the fix commits cited;
+  remediation README "Status at a glance" and progress.md updated (remaining:
+  517 = 129 MEDIUM + 388 LOW). No production or test file changed; the
+  reconciliation is the deliverable. Waves 2-4 continue the sweep (cli,
+  pipelines, skills, models, memory, validation, marketplace, agents,
+  improvement, tests, chat, evals, thread, acp, api, the small modules).
+
+
 ### Archived campaign: EVRT — the evidence-runtime implementation (2026-12-13, closed 2026-12-14)
 
 - Run dir: `docs/agent-ops/20261204-evidence-runtime/` (SUMMARY.md is the close-out; plan:

@@ -9,9 +9,9 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
 |---|---|---|---|---|---|---|
 | CRITICAL | 4 | 4 | 0 | 0 | 0 | Phase P0 (integration) — done |
 | HIGH | 69 | 36 | 33 | 0 | 0 | Phase P1 - 12 workstreams — done |
-| MEDIUM | 211 | 1 | 0 | 30 | 180 | Phase P2 - module batches |
+| MEDIUM | 211 | 1 | 0 | 81 | 129 | Phase P2 - module batches |
 | LOW | 389 | 0 | 0 | 1 | 388 | Phase P3 - themed sweeps |
-| **Total** | **673** | **41** | **33** | **31** | **568** | 8-week roadmap |
+| **Total** | **673** | **41** | **33** | **82** | **517** | 8-week roadmap |
 
 - The 38 commits already on this branch (`audit/automated-fixes`, PR #5) resolve
   41 findings: 4 CRITICAL, 36 HIGH, 1 MEDIUM. Mapping: see `plan-data.json` ->
@@ -26,6 +26,12 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
   fix commits) — the fixes had landed in earlier campaigns without the rows being
   flipped. The `line_after_pull` column now carries the current line of the handling
   code. Boundary MEDIUMs remaining: **zero** (the plan §9 rule-2 target).
+- **`FIXED-ON-TOUCH` (2026-12-18, the P2 wave-1 reconciliation):** 51 more rows
+  (storage 222-241, tui 246-262, coder 116-129) verified fixed in the live tree by
+  the campaign `docs/agent-ops/20261218-p2m-verify/` — the earlier P2 wave series
+  (WS-M1 `ff05510`, WS-M2 `036ac0a`, WS-M4 `ec66b76`) had closed them without the
+  rows being flipped. Row-by-row live file:line evidence and the covering tests:
+  `docs/agent-ops/20261218-p2m-verify/reports/W1-*.md`. MEDIUMs remaining: **129**.
 - Branch integration (PR #5 onto updated main) is milestone M0 and must precede
   new fix work.
 
