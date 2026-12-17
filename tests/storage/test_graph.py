@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -731,3 +732,92 @@ async def test_graph_rename_refreshes_the_fold_for_resolution(db: Database) -> N
     assert resolved.id == "graph-2"
     assert resolved.match == "exact"
 
+
+
+# ---------------------------------------------------------------------------
+# Connect-time partial state (kuzu only — SQLite holds no engine handles)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.requires_graph
+@pytest.mark.skipif(not kuzu_available(), reason="the 'graph' extra is not installed")
+async def test_a_failed_connection_open_tears_the_engine_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``kuzu.Connection`` failure must not leave the engine resident.
+
+    ``_connect_sync`` opens the engine (``kuzu.Database``) before opening the
+    connection. Tearing the connection down before re-raising matters because
+    a leaked engine keeps the database directory's file lock: every later
+    re-open attempt would fail on ``kuzu.Database()`` until someone called
+    ``close()`` — the store permanently unusable, with no handle left to
+    close and no trace of why. The teardown makes the retry a fresh open,
+    which is the idempotency ``ensure_schema`` documents.
+    """
+    import kuzu
+
+    from paa.storage.graph.kuzu_backend import KuzuGraphStore
+
+    store = KuzuGraphStore(tmp_path / "graph")
+
+    def refusing_connection(db: Any) -> Any:
+        raise RuntimeError("engine refused the connection")
+
+    monkeypatch.setattr(kuzu, "Connection", refusing_connection)
+    with pytest.raises(StorageError, match="could not open the kuzu database"):
+        await store.ensure_schema()
+    monkeypatch.undo()
+
+    assert store._db is None, "the engine was leaked behind the failed connection"
+    assert store._conn is None
+
+    # The retry is a fresh open, not a doomed one against a leaked engine.
+    await store.ensure_schema()
+    try:
+        entity = await store.upsert_entity("a", "concept", "alpha")
+        assert entity.id == "a"
+    finally:
+        await store.close()
+
+
+@pytest.mark.requires_graph
+@pytest.mark.skipif(not kuzu_available(), reason="the 'graph' extra is not installed")
+async def test_a_failed_ddl_tears_both_handles_down_for_a_clean_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A DDL failure must not leave a connected store with a half-built schema.
+
+    ``_connect_sync`` sets ``_conn`` before applying the DDL, so a retried
+    ``ensure_schema`` would early-return on it and never re-run the DDL — the
+    store reporting itself connected with no Entity table, the first
+    traversal dying with a confusing engine error instead of the original
+    connect failure. Tearing both handles down makes the retry re-open and
+    re-apply the DDL from scratch.
+    """
+    from paa.storage.graph.kuzu_backend import KuzuGraphStore
+
+    store = KuzuGraphStore(tmp_path / "graph")
+    attempts = {"n": 0}
+    original_ddl = KuzuGraphStore._apply_ddl_sync
+
+    def failing_once(self: KuzuGraphStore) -> None:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise RuntimeError("DDL exploded")
+        return original_ddl(self)
+
+    monkeypatch.setattr(KuzuGraphStore, "_apply_ddl_sync", failing_once)
+    with pytest.raises(RuntimeError, match="DDL exploded"):
+        await store.ensure_schema()
+    monkeypatch.undo()
+
+    assert store._conn is None, "the connection survived a half-built schema"
+    assert store._db is None, "the engine survived a half-built schema"
+
+    # The retry re-opens and re-applies the DDL from scratch.
+    await store.ensure_schema()
+    try:
+        entity = await store.upsert_entity("a", "concept", "alpha")
+        assert entity.id == "a"
+    finally:
+        await store.close()
