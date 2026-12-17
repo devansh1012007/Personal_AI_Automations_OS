@@ -1493,3 +1493,127 @@ class TestTheGraphNeighbourRead:
 
         assert [n.entity.id for n in neighbours] == [str(entity_id)]
         assert isinstance(neighbours[0].entity.id, str)
+
+
+class TestTheClosedConnectionIsTranslated:
+    """A bare ``ValueError`` from aiosqlite is a driver error, not ours.
+
+    Closing an aiosqlite connection while a statement or fetch is in flight
+    raises a bare ``ValueError`` ("Connection closed"), not an ``sqlite3``
+    exception. The statement boundary catches ``Exception`` on the server
+    substrate; the SQLite boundary catching only ``sqlite3.Error`` would be
+    the one place a closed connection escaped translation and reached a
+    repository as a raw driver error.
+    """
+
+    async def test_a_connection_closed_under_a_fetch_is_translated(self, tmp_path: Any) -> None:
+        db = Database(tmp_path / "paa.db")
+        await db.connect()
+        try:
+            conn = db._write_conn
+            assert conn is not None
+
+            class _ClosedCursor:
+                rowcount = -1
+
+                async def fetchall(self) -> list[Any]:
+                    raise ValueError("Connection closed")
+
+                async def fetchone(self) -> Any:
+                    raise ValueError("Connection closed")
+
+                async def fetchmany(self, size: int) -> list[Any]:
+                    raise ValueError("Connection closed")
+
+                async def close(self) -> None:
+                    return None
+
+            async def _closing_execute(sql: str, params: Any = ()) -> _ClosedCursor:
+                return _ClosedCursor()
+
+            conn.execute = _closing_execute  # type: ignore[method-assign]
+            with pytest.raises(StorageError):
+                async with db.transaction() as tx, tx.execute("SELECT 1") as cur:
+                    await cur.fetchall()
+        finally:
+            await db.close()
+
+
+class TestTheCancelledRollback:
+    """A cancellation landing *during* the ROLLBACK is the ambiguous state too.
+
+    ``except Exception`` cannot see ``CancelledError`` (it is a
+    ``BaseException`` since 3.8), so a cancellation during the undo used to
+    leave the write connection's transaction state unknown and unreplaced —
+    and the next writer refused with "cannot start a transaction within a
+    transaction". The signal is re-raised (swallowing it turns task shutdown
+    into a hang), but the connection is replaced the same way a failed
+    rollback's is.
+    """
+
+    async def test_a_cancellation_during_the_rollback_propagates_and_replaces(
+        self, tmp_path: Any
+    ) -> None:
+        db = Database(tmp_path / "paa.db")
+        await db.connect()
+        try:
+            stale = db._write_conn
+            assert stale is not None
+            original = stale.execute
+
+            async def _rollback_is_cancelled(sql: str, *args: Any, **kwargs: Any) -> Any:
+                if sql == "ROLLBACK":
+                    raise asyncio.CancelledError()
+                return await original(sql, *args, **kwargs)
+
+            stale.execute = _rollback_is_cancelled  # type: ignore[method-assign]
+            with pytest.raises(asyncio.CancelledError):
+                async with db.transaction() as tx:
+                    await tx.execute("INSERT INTO no_such_table (x) VALUES (?)", (1,))
+
+            # The ambiguous connection is gone, not handed back to the next writer.
+            assert db._write_conn is not stale
+
+            stale.execute = original  # type: ignore[method-assign]
+            await db.execute(
+                "INSERT INTO hot_serving_entity_index "
+                "(id, class, canonical_name, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                ("e1", "concept", "E1", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
+            )
+            rows = await db.fetch_all("SELECT id FROM hot_serving_entity_index")
+            assert [r["id"] for r in rows] == ["e1"]
+        finally:
+            await db.close()
+
+
+class TestVacuum:
+    """VACUUM runs outside a transaction, on a connection taken under the lock.
+
+    The connection is taken *under* the write lock — the same invariant
+    ``transaction()`` follows — so a concurrent failed rollback's connection
+    replacement cannot strand this VACUUM on a stale, closed connection.
+    """
+
+    async def test_vacuum_runs_and_leaves_the_database_usable(self, tmp_path: Any) -> None:
+        db = Database(tmp_path / "paa.db")
+        await db.connect()
+        try:
+            await db.execute(
+                "INSERT INTO hot_serving_entity_index "
+                "(id, class, canonical_name, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                ("e1", "concept", "E1", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
+            )
+
+            await db.vacuum()
+
+            rows = await db.fetch_all("SELECT id FROM hot_serving_entity_index")
+            assert [r["id"] for r in rows] == ["e1"]
+        finally:
+            await db.close()
+
+    async def test_vacuum_before_a_connect_says_so_plainly(self, tmp_path: Any) -> None:
+        db = Database(tmp_path / "paa.db")
+        with pytest.raises(StorageError, match="not connected"):
+            await db.vacuum()
