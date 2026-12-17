@@ -1,5 +1,4 @@
 """Graph substrate tests.
-
 Every behavioural test is parametrised across both backends. That is the point:
 the runtime picks a backend at boot, so a behaviour that holds only on SQLite is
 a latent production bug on a machine that happens to have the graph extra
