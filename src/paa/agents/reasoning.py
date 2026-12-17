@@ -144,7 +144,7 @@ class StrategicPlanner(Agent):
                         "execution_steps": steps,
                         "step_requirements": raw.get("step_requirements", {}),
                     },
-                    tokens_consumed=int(raw.get("_tokens", 0)),
+                    tokens_consumed=_plan_call_tokens(prompt, raw),
                     confidence=0.8,
                 )
             except Exception as exc:
@@ -666,3 +666,29 @@ class WorkerCell(Agent):
                 ),
             )
         return self._scratch[key]
+
+
+def _plan_call_tokens(prompt: str, result: dict[str, Any]) -> int:
+    """Charge a planning call from what it actually sent and received.
+
+    The result used to carry ``tokens_consumed=int(raw.get("_tokens", 0))``
+    — and ``_tokens`` is a key no model-layer component ever provides. The
+    router hands back the parsed plan, every provider hands back the parsed
+    plan, and neither stamps usage into the payload, so the read was always
+    ``0``: planning was free, ``AgentContext.tokens_spent`` never moved, and
+    a modality's token ceiling could not stop a planner that kept planning.
+
+    The model seam (:class:`ModelLike`) returns one dict by design — widening
+    it to carry usage would widen every provider behind it. The honest charge
+    the planner can compute on its own is the size of the two things it
+    holds: the prompt it sent and the plan it got back, measured with the
+    shared character estimator (the same deterministic approximation the
+    gatherer uses to hold packets under their ceiling). It over- and
+    under-counts real BPE tokens, but it moves in the right direction with
+    real work, it is reproducible on the same machine, and it makes the
+    budget enforcement in ``Agent.run`` live for the planning call.
+    """
+    from paa.context.budget import CharEstimator
+
+    estimator = CharEstimator.from_settings()
+    return estimator.estimate(prompt) + estimator.estimate(json.dumps(result))

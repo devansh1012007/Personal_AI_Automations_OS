@@ -161,6 +161,108 @@ class TestPlannerAsksForCommands:
         assert "command" in prompt, "the prompt never asks for an argv list"
 
 
+class TestPlannerTokenAccounting:
+    """A model-backed plan must cost something the budget can see.
+
+    The result used to carry ``tokens_consumed=int(raw.get("_tokens", 0))``,
+    and ``_tokens`` is a key no model-layer component ever writes — the
+    router returns the parsed plan, the providers return the parsed plan,
+    and neither stamps usage into it. So every planning call was free: the
+    context budget never moved, and a modality's token ceiling could not
+    stop a planner, however large the prompt and the plan it produced.
+
+    The charge now comes from the two things the planner actually holds —
+    the prompt it sent and the plan it got back — measured with the shared
+    character estimator, the same honest approximation the gatherer uses to
+    hold packets under their ceiling. Budget enforcement then happens in
+    ``Agent.run`` exactly as for any other agent.
+    """
+
+    async def test_a_model_backed_plan_charges_the_budget(self) -> None:
+        model = ScriptedModel(
+            {
+                "execution_steps": [
+                    {
+                        "index": 0,
+                        "action": "write the file",
+                        "command": ["python3", "-c", "pass"],
+                    }
+                ],
+                "step_requirements": {},
+            }
+        )
+        planner = StrategicPlanner(model=model)
+        ctx = _ctx()
+
+        result = await planner.run(_msg(MessageType.PLAN_PROPOSAL, {"goal": "x"}), ctx)
+
+        assert result.ok
+        assert result.tokens_consumed > 0, "a model-backed plan must cost tokens"
+        assert ctx.tokens_spent == result.tokens_consumed, "the charge must reach the budget"
+
+    async def test_the_charge_grows_with_the_plan_received(self) -> None:
+        def model(steps: int) -> ScriptedModel:
+            return ScriptedModel(
+                {
+                    "execution_steps": [
+                        {"index": i, "action": f"step {i}: " + "detail " * 40}
+                        for i in range(steps)
+                    ],
+                    "step_requirements": {},
+                }
+            )
+
+        small = await StrategicPlanner(model=model(1)).run(
+            _msg(MessageType.PLAN_PROPOSAL, {"goal": "x"}), _ctx()
+        )
+        # COMPLEX's node ceiling is 7 (TestPlannerBounds), so six steps is
+        # the largest plan this modality will accept.
+        large = await StrategicPlanner(model=model(6)).run(
+            _msg(MessageType.PLAN_PROPOSAL, {"goal": "x"}), _ctx()
+        )
+
+        assert small.ok and large.ok
+        assert large.tokens_consumed > small.tokens_consumed, (
+            "the charge must track the plan the model actually produced"
+        )
+
+    async def test_planning_past_the_budget_fails_structured(self) -> None:
+        """With the charge live, a token-starved context yields a structured
+        failure — the very enforcement the zero-charge read made dead."""
+        planner = StrategicPlanner(
+            model=ScriptedModel(
+                {
+                    "execution_steps": [{"index": 0, "action": "a"}],
+                    "step_requirements": {},
+                }
+            )
+        )
+        ctx = AgentContext(
+            correlation_id=uuid.uuid4(),
+            modality=ComplexityModality.COMPLEX,
+            permission_mode=PermissionMode.AUTO,
+            tokens_budget=1,  # the planning prompt alone costs far more than one token
+        )
+
+        result = await planner.run(_msg(MessageType.PLAN_PROPOSAL, {"goal": "x"}), ctx)
+
+        assert not result.ok
+        assert (result.error or {}).get("error_type") == "BudgetExceededError"
+
+    async def test_the_deterministic_fallback_costs_nothing(self) -> None:
+        """No model call, no charge — the budget line stays honest."""
+        planner = StrategicPlanner(model=None)
+        ctx = _ctx()
+
+        result = await planner.run(
+            _msg(MessageType.PLAN_PROPOSAL, {"goal": "do A then do B"}), ctx
+        )
+
+        assert result.ok
+        assert result.tokens_consumed == 0
+        assert ctx.tokens_spent == 0
+
+
 class TestCriticOverride:
     """The deterministic verdict is authoritative and can only downgrade."""
 
