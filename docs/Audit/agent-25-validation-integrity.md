@@ -96,13 +96,13 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    `truncated_output`) → `parse` (203-287). Honest-pass invariant `ok` (82-93) requires
    pytest present ∧ collected ∧ exit 0 ∧ passed>0 — verified against the "missing pytest" and
    "no tests collected" traps.
-8. **Scenario J (bundle claims success)**: `verify_bundle` (verify.py:508-885): manifest door
+8. **Scenario J (bundle claims success)**: `verify_bundle` (verify.py:584-987): manifest door
    (313-374) → blob index vs signed sections/evidence rows (376-476) → chain re-walk
    (478-501) → signature over canonical signed header incl. blobs+notes+claims (503-564,
    signed header 524-537) → key door (566-591) → optional workspace door (593-595, 653-712) →
    summary with observed/asserted test counts and warnings (597-639). Builder side:
    observed rows must cite evidence bytes carried by the bundle
-   (`bundle.py` observed-row validation, `verify.py:455-461` cites-undeclared-evidence check).
+   (`bundle.py` observed-row validation, `verify.py:748-756` cites-undeclared-evidence check).
    CLI prints warnings + observed/asserted split (cli/attest.py:478-491).
 9. **Git integrity gate** (ADR-0047): `_preflight` (git_tools.py:320-363: rev-parse root
    equality) → `repo_config_gate` (git_integrity.py:244-311: `git config --local --list -z
@@ -663,7 +663,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   the honest builder, rows are `asserted`, `exit_code: null` (bundle.py asserted-row
   construction), verify returns ok=True plus the warning "every test row is asserted…" and
   `observed_tests=0`; a fabricated *observed* row is caught only when its evidence digest
-  is absent from the index (verify.py:455-461). A re-signed bundle with a fresh self-asserted
+  is absent from the index (verify.py:748-756). A re-signed bundle with a fresh self-asserted
   key verifies intact with the "self-asserted key" wording (verify.py:567-575), and
   `hmac-dev-fallback` bundles fail signature outright (format.py:147-158 — correct fail-closed
   behavior, with the forgeability warning at verify.py:602-606).
@@ -755,7 +755,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    through `engine._check_tests`) — I read the result model, not every backend; the fail-
    closed catch at reasoning.py:313-317 contains the risk, but a dedicated test is missing.
 4. **`paa.observe.bundle.snapshot_manifest`** used by the verifier's workspace door
-   (verify.py:681) — its excludes/symlink policy vs `WorkspaceSnapshot.capture` may differ;
+   (verify.py:999) — its excludes/symlink policy vs `WorkspaceSnapshot.capture` may differ;
    a cross-agent question for the observe owner.
 5. **ADR-0035's parked items** (`git push -f` spelling, `rm -rfv`, schema-qualified tables,
    `TRUNCATE` without `TABLE`) are recorded as open in the ADR; I did not re-report them as

@@ -88,6 +88,7 @@ from paa.attest.format import (
     verify_attestation_signature,
 )
 from paa.ledger.events import canonical_json
+from paa.marketplace.signing import signing_is_secure
 
 __all__ = [
     "STATE_INCOMPLETE",
@@ -834,16 +835,31 @@ def verify_bundle(
         signature_problems.append("signature claims disagree with the signed claims")
     if str(signature.get("signed_over") or "") != signed_over:
         signature_problems.append("signed_over does not match the signed header")
+    # P3-drill fix-on-touch (Track B honesty): a missing ed25519 backend is
+    # NOT a signature that "does not verify" — on a clean machine without
+    # the cryptography extra, the old refusal stated a falsehood (the
+    # signature does verify; the BACKEND is absent). The named truth:
+    # the signature cannot be checked HERE, and installing the extra is
+    # the act that makes the check possible. Still fail-closed — an
+    # unverifiable signature is never a green verdict.
+    ed25519_backend_absent = claim_algorithm == "ed25519" and not signing_is_secure()
     if not verify_attestation_signature(
         signed_bytes,
         str(signature.get("value_b64") or ""),
         claim_public,
         claim_algorithm,
     ):
-        signature_problems.append(
-            "signature does not verify under the declared algorithm "
-            f"({claim_algorithm or 'unlabelled'})"
-        )
+        if ed25519_backend_absent:
+            signature_problems.append(
+                "the ed25519 signing backend is unavailable (install the "
+                "cryptography extra, e.g. paa[attest]): the signature cannot "
+                "be checked on this machine — refuse, never guess"
+            )
+        else:
+            signature_problems.append(
+                "signature does not verify under the declared algorithm "
+                f"({claim_algorithm or 'unlabelled'})"
+            )
     if signature_problems:
         checks.append(CheckResult("signature", False, _summary(signature_problems)))
     else:

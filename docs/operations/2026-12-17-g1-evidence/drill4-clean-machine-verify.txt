@@ -1,0 +1,33 @@
+✓ manifest: paa-attest-bundle/1, final, id dd6eb3d7501d43e7b0af0284
+✓ blobs: 6 signed index entries match their bytes
+✓ chain: root reproduced from sections
+✓ signature: ed25519 over the signed header holds
+✓ key: self-asserted key (no --trust pin supplied): integrity is checked, origin
+is not claimed
+✓ consistency: no embedded observe bundles to cross-check (not applicable)
+VERIFIED_WITH_WARNINGS bundle dd6eb3d7501d43e7b0af0284 chain 459f1fe66803… key 
+6ab07a22d39e… (ed25519)
+warning: git reports an empty working-tree diff: status and diff are both empty,
+which means clean or that git saw nothing to report
+1. Outcome and run ID: VERIFIED_WITH_WARNINGS · bundle dd6eb3d7501d43e7b0af0284
+2. Repository and final commit/diff identity: /tmp/p3-drills/ws · head 
+ab316c009d38a6c3860ab58d340e686e66180dc1 · 0 commits
+3. Mandate basis and requester assurance: goal drill: one flipped byte · basis 
+explicit · requester cli:operator · assurance asserted
+4. Policy profile/version: label ASK · version sha256:0089f75097a3
+5. Harness name/version and sandbox backend/level: missing (the attested bundle 
+carries no harness identity (read the run's flight record for the command and 
+containment))
+6. Capture tier and mediation coverage: missing (the bundle embeds no evidence 
+rows, so no capture tier is signed)
+7. Changes detected: clean (0 commits, 0 status lines)
+8. Commands/tests and exact exit statuses: missing (no commands or tests are 
+recorded in the bundle)
+9. Approvals and policy denials: 0 approval(s) recorded
+10. Unknown/missing evidence: git reports an empty working-tree diff: status and
+diff are both empty, which means clean or that git saw nothing to report
+11. Bundle location, digest and signer/trust status: bundle 
+/tmp/p3-drills/bundle · id dd6eb3d7501d43e7b0af0284 · chain root 
+459f1fe668035c3a42eb0f9084392673c867a3b1773810614d6a67c279838269 · signed key 
+6ab07a22d39eabcfd1e4f7eaf34f947970127de85224192b13417071671db351 (ed25519) · 
+trust self-asserted

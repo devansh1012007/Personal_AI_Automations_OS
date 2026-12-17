@@ -1,0 +1,30 @@
+{
+  "artifacts": {},
+  "chain_root": "genesis",
+  "containment": {},
+  "counts": {},
+  "created_at": "2026-12-17T14:16:38.397+00:00",
+  "events": 0,
+  "harness": [
+    "sleep",
+    "60"
+  ],
+  "honesty": {
+    "mediated": "tool calls the harness routed through the record proxy are policy-checked, contained and journalled as tool_call/tool_result events \u2014 the run's only T2 surface",
+    "observed": "everything the harness did outside the proxy is visible only as manifest and git deltas in the observe bundle \u2014 the T1 floor; the flight record never infers a tool call from a file change",
+    "resume": "none \u2014 the recorder classifies the state a crash leaves behind; nothing re-runs"
+  },
+  "phase": "started",
+  "policy": {
+    "allow": [],
+    "ask": [],
+    "ask_resolution": "denied_unattended",
+    "deny": [],
+    "mode": "ask"
+  },
+  "policy_digest": "845ad444006cdfeb2f6d450b2ce4f513d61c900b89437ca0743ed14e50d09056",
+  "recorder_version": "paa-recorder/4.2.0",
+  "run_id": "a8a0abcd21c74d6385977d82e4c8287d",
+  "schema": "paa-record/1",
+  "workspace": "/tmp/p3-drills/ws"
+}
