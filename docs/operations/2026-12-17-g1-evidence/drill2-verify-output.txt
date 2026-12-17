@@ -1,0 +1,11 @@
+✓ manifest: paa-attest-bundle/1, final, id dd6eb3d7501d43e7b0af0284
+✗ blobs: section:diff: content does not hash to its name; section:diff: section 
+is not UTF-8 JSON (JSONDecodeError); section:diff: signed blob missing from 
+index 51c15b02fedf
+✓ chain: root reproduced from sections
+✓ signature: ed25519 over the signed header holds
+✓ key: self-asserted key (no --trust pin supplied): integrity is checked, origin
+is not claimed
+✓ consistency: no embedded observe bundles to cross-check (not applicable)
+INVALID bundle dd6eb3d7501d43e7b0af0284 chain 459f1fe66803… key 6ab07a22d39e… 
+(ed25519)

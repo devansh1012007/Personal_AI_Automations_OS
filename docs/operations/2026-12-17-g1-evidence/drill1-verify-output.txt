@@ -1,0 +1,10 @@
+  ok  schema
+  ok  sequence
+  ok  chain
+  ok  summary
+  ok  torn tail
+  FAILED  finalised
+
+4 events, chain root 001ac77604626b78…, phase started
+- the record was never finalised — the run died before its last word 
+(phase=started is the crash marker)

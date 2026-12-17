@@ -738,3 +738,60 @@ class TestSummary:
         assert result.observed_tests == 0
         assert result.asserted_tests == 1
         assert any("asserted" in w for w in result.warnings)
+
+
+class TestTheMissingBackendRefusal:
+    """P3-drill fix-on-touch (Track B honesty): a missing ed25519 backend
+    must not be reported as a signature that "does not verify" — that
+    statement is false on a clean machine without the cryptography
+    extra (the P3-4 drill caught it live: the same bundle verified exit 3
+    on the dev venv and INVALID on the wheel-only venv, with the false
+    reason). The refusal names the backend absence instead."""
+
+    def test_a_missing_backend_names_itself_not_a_false_verdict(
+        self, built: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Simulate the clean machine: the backend absent makes
+        verify_attestation_signature refuse (False) — the dev venv has
+        cryptography, so both seams are faked to the clean-machine's
+        values (the P3-4 drill observed the real pair live)."""
+        from paa.attest import verify as verify_mod
+
+        monkeypatch.setattr(verify_mod, "signing_is_secure", lambda: False)
+        monkeypatch.setattr(
+            verify_mod, "verify_attestation_signature", lambda *a, **k: False
+        )
+        result = verify_bundle(built)
+        assert result.ok is False
+        check = _check(result, "signature")
+        assert check.ok is False
+        assert "signing backend is unavailable" in check.detail
+        assert "cannot be checked on this machine" in check.detail
+        # the FALSE statement must be gone:
+        assert "does not verify under the declared algorithm" not in check.detail
+
+    def test_a_present_backend_keeps_the_true_refusal(
+        self, built: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With the backend present, a genuinely broken signature keeps the
+        original wording (the tamper matrix owns that path); only the
+        backend-absent case changes its vocabulary."""
+        from paa.attest import verify as verify_mod
+
+        monkeypatch.setattr(
+            verify_mod, "signing_is_secure", lambda: True
+        )
+        # break the signature value without breaking the signed header
+        manifest_path = built / "manifest.json"
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        sig = raw["signature"]
+        sig["value_b64"] = (
+            "AAAA" + sig["value_b64"][4:]
+            if isinstance(sig.get("value_b64"), str)
+            else sig.get("value_b64")
+        )
+        manifest_path.write_text(json.dumps(raw, indent=2, sort_keys=True), encoding="utf-8")
+        result = verify_bundle(built)
+        check = _check(result, "signature")
+        assert check.ok is False
+        assert "does not verify under the declared algorithm" in check.detail
