@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,8 @@ from paa.storage.coldlake import (
     ContentAddressedStore,
     SignalRepository,
 )
-from paa.storage.coldlake.cas import export_to_file
+from paa.storage.coldlake.cas import STAGING_GRACE_SECONDS, export_to_file
+from paa.storage.coldlake.errors import BlobFailure, MalformedRequest, NotFound
 from paa.storage.relational.database import Database
 
 # ---------------------------------------------------------------------------
@@ -319,6 +321,130 @@ def test_put_stream_leaves_no_staging_files(cas: ContentAddressedStore) -> None:
         cas.put_stream(io.BytesIO(b"payload"), size=999)
 
     assert list((cas.root / "staging").glob("*.part")) == []
+
+
+def test_put_stream_blames_a_codec_failure_on_the_substrate_even_with_a_hint(
+    cas: ContentAddressedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``ZstdError`` is the caller's size mistake only when the bytes disagree.
+
+    The hint makes the failure a ``MalformedRequest`` only when the bytes
+    actually read disagree with it. The codec failing with every byte already
+    handed to it — an allocation failure inside the compressor, say — is the
+    substrate failing, and reporting that as a malformed request would point
+    the caller at their own ``size`` for something that is not theirs and does
+    not fail identically on a retry.
+    """
+
+    class _FailingWriter:
+        def write(self, chunk: bytes) -> int:
+            raise zstandard.ZstdError("allocation failed inside the codec")
+
+        def __enter__(self) -> _FailingWriter:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    class _FailingCompressor:
+        """Duck-typed stand-in for ``ZstdCompressor``.
+
+        Not a subclass: zstandard's types are C extension types with
+        non-standard GC semantics, and a segfault under the interpreter's
+        garbage collector is not a result, whatever it proves.
+        """
+
+        def __init__(self, level: int) -> None:
+            self.level = level
+
+        def stream_writer(self, sink: object, size: int, closefd: bool) -> _FailingWriter:
+            return _FailingWriter()
+
+    monkeypatch.setattr(zstandard, "ZstdCompressor", _FailingCompressor)
+
+    # 12 bytes are read (one chunk) before the codec raises, so the bytes
+    # read agree with the hint: the mismatch clause must not fire.
+    with pytest.raises(StorageError, match="could not be compressed") as caught:
+        cas.put_stream(io.BytesIO(b"twelve bytes"), size=12)
+
+    assert isinstance(caught.value, BlobFailure)
+    assert not isinstance(caught.value, MalformedRequest)
+
+
+def test_put_stream_reports_a_source_read_failure_as_a_payload_read(
+    cas: ContentAddressedStore,
+) -> None:
+    """The caller's stream failing is not the blob substrate failing.
+
+    An ``OSError`` raised by the *source* — a host file that vanished
+    mid-stream — used to fall into ``put_stream``'s staging-write handler
+    and surface as ``NotFound("blob not found")`` with the staging path
+    blamed: the vocabulary's judgement that the *archive* is missing a blob,
+    made about a payload the archive never even saw.
+    """
+
+    class _DyingSource(io.RawIOBase):
+        def read(self, size: int = -1) -> bytes:
+            raise OSError(errno.ENOENT, "host file vanished")
+
+    with pytest.raises(StorageError, match="payload source could not be read") as caught:
+        cas.put_stream(_DyingSource())  # type: ignore[arg-type]
+
+    assert caught.value.details.get("op") == "read"
+    assert not isinstance(caught.value, NotFound), (
+        "the archive was blamed for a host-file read"
+    )
+
+
+def test_delete_answers_false_when_the_blob_vanishes_mid_delete(
+    cas: ContentAddressedStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The already-deleted race is a ``False``, not the ``NotFound`` translation.
+
+    A concurrent ``delete()`` or GC sweep can remove the blob between the
+    lookup and the ``unlink``. The contract — "a blob that is not there is
+    not an error; the answer is False" — makes that a ``False``, while the
+    ``OSError`` translation would raise ``NotFound`` for an unlink that, in
+    effect, succeeded (someone else did it).
+    """
+    ref = cas.put(b"delete-race")
+    real_unlink = Path.unlink
+
+    def vanishing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.suffix == ".zst" and "blobs" in self.parts:
+            raise FileNotFoundError(errno.ENOENT, "gone", str(self))
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", vanishing_unlink)
+    try:
+        assert cas.delete(ref.sha256) is False
+    finally:
+        monkeypatch.undo()
+
+
+def test_clear_staging_spares_a_part_file_an_in_flight_write_is_using(
+    cas: ContentAddressedStore,
+) -> None:
+    """The sweep's contract is 'abandoned by a crash', not 'open right now'.
+
+    A ``.part`` younger than :data:`STAGING_GRACE_SECONDS` may belong to an
+    in-flight ``put_stream``: on POSIX the unlink would succeed under the
+    open handle and the writer's own ``stat`` of the scratch file would then
+    fail, turning a healthy write into ``NotFound("blob not found")``. Only
+    a ``.part`` past the grace period is swept.
+    """
+    young = cas.root / "staging" / "in-flight.part"
+    old = cas.root / "staging" / "abandoned.part"
+    young.write_bytes(b"being written right now")
+    old.write_bytes(b"left behind by a crash")
+    aged = time.time() - STAGING_GRACE_SECONDS - 60
+    os.utime(old, (aged, aged))
+
+    removed = cas.clear_staging()
+
+    assert removed == 1
+    assert young.exists(), "the sweep deleted a staging file an in-flight write owns"
+    assert not old.exists()
 
 
 # ---------------------------------------------------------------------------
