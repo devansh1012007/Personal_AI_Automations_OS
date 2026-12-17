@@ -479,6 +479,85 @@ def _claude_child_env(task: EvalTask, workspace: Path) -> dict[str, str]:
     return env
 
 
+def _droid_command(task: EvalTask, workspace: Path) -> tuple[str, ...]:
+    """The droid command factory: launcher script, cheaply refused.
+
+    Same refusal boundary as claude-code: a binary-less machine gets the
+    named refusal, not a spawn. The launcher (evals/harnesses/droid.py) is
+    the unmediated T1 path the P5-A spike proved live.
+    """
+    script = _harness_script("droid.py")
+    override = os.environ.get("PAA_EVAL_HARNESS_BIN", "")
+    if not (
+        (override and Path(override).is_file()) or shutil.which("droid")
+    ):
+        raise EvalError(
+            "the droid adapter cannot run: no droid binary — set "
+            "PAA_EVAL_HARNESS_BIN to an absolute path or put 'droid' on the "
+            "operator PATH (the P5-A spike's own resolution: the installer "
+            "lands it in ~/.local/bin, SHA-verified, never piped to a shell)"
+        )
+    return (sys.executable, "-u", str(script))
+
+
+def _droid_child_env(task: EvalTask, workspace: Path) -> dict[str, str]:
+    """The droid child env: the BYOK door the spike named, nothing else."""
+    env: dict[str, str] = {
+        "PAA_EVAL_HARNESS_RANGE": DROID.version_range,
+    }
+    for name in DROID.env_allowlist:
+        if name in os.environ:
+            env[name] = os.environ[name]
+    leaked = RESERVED_CHILD_ENV.intersection(env)
+    if leaked:
+        raise EvalError(
+            f"the droid adapter's child env would carry reserved "
+            f"key(s) {', '.join(sorted(leaked))} — the sandbox owns PATH, "
+            "HOME, temp and loader variables; this is a bug in the adapter, "
+            "not an operator error"
+        )
+    return env
+
+
+DROID = register_adapter(
+    HarnessAdapter(
+        harness_id="droid",
+        mediation="observed",
+        evidence_tier="T1",
+        description=(
+            "The Factory droid CLI, the P5-A spike's wrap row: the spike "
+            "(2026-12-17, version 1.36.0) proved live that `paa record run -- "
+            "droid exec` wraps the process under a SandboxSession with the "
+            "T1 observe bundle and the honest 11-item summary, and that the "
+            "ACP door boots (paa acp client -- droid acp completes the "
+            "handshake to droid's named auth refusal). The T2 mediation "
+            "(droid's MCP servers pointed at the record proxy) is wired on "
+            "both sides but UNVERIFIED live — it needs an authenticated "
+            "session, the operator-gated half of the spike. Registered "
+            "honestly: unmediated, T1, until that verification lands."
+        ),
+        command=_droid_command,
+        child_env=_droid_child_env,
+        version_range=">=1.36.0,<2.0.0",
+        env_allowlist=("FACTORY_API_KEY", "PAA_EVAL_HARNESS_BIN"),
+        known_bypasses=(
+            "every droid tool call runs droid-side and never crosses PAA's "
+            "policy proxy: the evidence for this adapter is T1 observation "
+            "(manifest/git deltas) plus the recorded flight record, never a "
+            "mediated policy decision — the spike's own status, stated as the "
+            "adapter's tier instead of discovered by the reviewer",
+            "the T2 upgrade path exists on BOTH sides and is named here, not "
+            "hidden: droid's settings carry MCP servers (its folder-trust "
+            "model lists them), PAA ships `paa record proxy`; and `droid acp` "
+            "speaks the same ACP the `paa acp client` mediates — the spike "
+            "proved the handshake up to droid's authentication refusal. Both "
+            "doors need an authenticated session (FACTORY_API_KEY or /login) "
+            "before the mediated claim can be made honestly",
+        ),
+    )
+)
+
+
 CLAUDE_CODE = register_adapter(
     HarnessAdapter(
         harness_id="claude-code",
