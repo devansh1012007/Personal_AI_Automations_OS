@@ -411,3 +411,44 @@ def test_the_version_log_statement_is_the_files_own_text() -> None:
     statement = tables["schema_migrations"].statement
     assert statement in text
     assert statement.startswith("CREATE TABLE IF NOT EXISTS schema_migrations")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("BEGIN\n  UPDATE keep_me SET id = NEW.id;\n", id="begin-never-closed"),
+        pytest.param(
+            "BEGIN\n"
+            "  UPDATE keep_me SET id = CASE WHEN 1 THEN NEW.id;\n"
+            "END;\n",
+            id="case-eats-the-triggers-end",
+        ),
+    ],
+)
+def test_a_trigger_body_that_never_closes_is_an_error(body: str) -> None:
+    """An unterminated body is refused, not swallowed.
+
+    A stream that ends while a body is still open reads every later
+    statement as part of the unterminated trigger: the parsed set silently
+    loses them all — a phantom-*missing* table that weakens the runner's
+    completeness check instead of being reported. Both shapes the ledger
+    row names reach that state: a ``BEGIN`` without its ``END``, and a
+    ``CASE`` inside the body without its own ``END`` — the trigger's
+    ``END`` is spent closing the ``CASE``, so the body itself never
+    closes and the trailing statements vanish into it.
+
+    A ``CASE`` in the trigger *header* is deliberately not an unterminated
+    body: a PostgreSQL function trigger's ``WHEN`` clause can legally hold
+    one and has no ``BEGIN`` body at all, so a header that never reaches
+    ``BEGIN`` ends at the next ``;`` like any other statement.
+    """
+    sql = (
+        "CREATE TABLE keep_me (id TEXT);\n"
+        f"CREATE TRIGGER trg AFTER INSERT ON keep_me {body}"
+        "CREATE TABLE lost_table (id TEXT);\n"
+    )
+    with pytest.raises(SchemaParseError) as caught:
+        parse_tables(sql, source="probe.sql")
+    message = str(caught.value)
+    assert "probe.sql" in message
+    assert "never closes" in message
