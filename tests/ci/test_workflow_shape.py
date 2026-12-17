@@ -690,7 +690,7 @@ class TestTheTrustedWorkflowRunGate:
         assert 'conclusion="success"' in text
         assert '"absent-broken" ]; then' in text.replace("elif [", "if [")
         assert "the delivery run did not complete" in text
-        assert "did not verify" in text
+        assert "never verified" in text
         assert "no attested bundle delivered" in text
 
     def test_the_discard_filter_names_the_pull_request_events_only(self):

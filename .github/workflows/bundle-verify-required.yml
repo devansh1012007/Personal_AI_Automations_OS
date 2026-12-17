@@ -121,18 +121,23 @@ jobs:
               -H "Authorization: Bearer $GITHUB_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100") || body='{"artifacts":[]}'
-            present=$(printf '%s' "$body" | python3 -c '
-              import json, sys
-              try:
-                data = json.load(sys.stdin)
-              except Exception:
-                print("false"); raise SystemExit(0)
-              arts = [
-                a for a in data.get("artifacts", [])
-                if a.get("name") == "attested-bundle" and not a.get("expired")
-              ]
-              print("true" if arts else "false")
-            ')
+            # The index rides argv, not stdin: the heredoc feeds python's
+            # program (REV-1 found the pipe form feeding stdin twice and
+            # silently probing absent-honest for a present artifact).
+            present=$(python3 - "$body" <<'PY'
+          import json, sys
+          try:
+              data = json.loads(sys.argv[1])
+          except Exception:
+              print("false")
+              raise SystemExit(0)
+          arts = [
+              a for a in data.get("artifacts", [])
+              if a.get("name") == "attested-bundle" and not a.get("expired")
+          ]
+          print("true" if arts else "false")
+          PY
+            )
             if [ "$present" = "true" ]; then
               verdict="artifact"
             else
@@ -223,12 +228,16 @@ jobs:
             conclusion="failure"
             title="refused: the delivery run did not complete"
           elif [ "$PROBE_VERDICT" = "artifact" ]; then
-            if [ "$VERIFY_OUTCOME" = "failure" ] || [ "$VERIFY_OUTCOME" = "cancelled" ]; then
-              conclusion="failure"
-              title="refused: the attested bundle did not verify (see the verify step's named refusal)"
-            else
+            # REV-1 hardening: success ONLY on an explicit success outcome —
+            # a skipped/cancelled/not-run verify (an upstream checkout or
+            # download step failed) means the bundle was delivered but
+            # never judged, and fail-closed is the only honest verdict.
+            if [ "$VERIFY_OUTCOME" = "success" ]; then
               conclusion="success"
               title="verified: the attested bundle held, bound to this run's head"
+            else
+              conclusion="failure"
+              title="refused: the delivery was never verified (verify outcome: ${VERIFY_OUTCOME:-not run}) -- see the job's steps"
             fi
           fi
           summary_lines="probe: $PROBE_VERDICT; verify outcome: ${VERIFY_OUTCOME:-not run}"
@@ -266,17 +275,19 @@ jobs:
       - name: fail the job on a refused verify (the verdict of record)
         # The check run is the PR-visible verdict; this job's own color
         # must agree with it. A red check with a green job would be the
-        # dishonest signal this workflow exists to remove.
+        # dishonest signal this workflow exists to remove. REV-1: the same
+        # fail-closed rule as the posting — with an artifact delivered, any
+        # verify outcome other than an explicit success reds the job.
         if: ${{ always() }}
         env:
           PROBE_VERDICT: ${{ steps.probe.outputs.verdict }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
         run: |
-          if [ "$PROBE_VERDICT" = "artifact" ] && [ "$VERIFY_OUTCOME" = "failure" ]; then
-            echo "the trusted gate refuses this delivery; the job fails with the check run"
+          if [ "$PROBE_VERDICT" = "absent-broken" ]; then
             exit 1
           fi
-          if [ "$PROBE_VERDICT" = "absent-broken" ]; then
+          if [ "$PROBE_VERDICT" = "artifact" ] && [ "$VERIFY_OUTCOME" != "success" ]; then
+            echo "the trusted gate did not verify this delivery (outcome: ${VERIFY_OUTCOME:-not run}); the job fails with the check run"
             exit 1
           fi
           echo "trusted gate verdict recorded"
