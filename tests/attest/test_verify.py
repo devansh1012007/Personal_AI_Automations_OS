@@ -795,3 +795,91 @@ class TestTheMissingBackendRefusal:
         check = _check(result, "signature")
         assert check.ok is False
         assert "does not verify under the declared algorithm" in check.detail
+class TestTheExpectedHeadDoor:
+    """P4-1 (A-009, the verifier side): bind the bundle's signed diff head
+    to an expected commit sha. The plan's acceptance sentence is one line:
+    *a bundle with a different head exits non-zero with a named reason*.
+    The refusal vocabulary mirrors the report-side binding
+    (binding_check.py cmd_check) so the two doors speak one language."""
+
+    @staticmethod
+    def _head(ws: Path) -> str:
+        out = subprocess.run(
+            ["git", "-C", str(ws), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return out.stdout.strip()
+
+    def test_the_right_head_passes_and_names_the_door(
+        self, built: Path, git_ws: Path
+    ) -> None:
+        result = verify_bundle(built, expect_head=self._head(git_ws))
+        assert result.ok, [c.detail for c in result.checks]
+        check = _check(result, "expected-head")
+        assert check.ok
+        assert "bound to the expected head" in check.detail
+
+    def test_a_different_head_is_refused_by_name(
+        self, built: Path
+    ) -> None:
+        """The acceptance line itself: a valid bundle for the wrong run is
+        refused — the door, not a traceback, and never a silent green."""
+        wrong = "1" * 40
+        result = verify_bundle(built, expect_head=wrong)
+        assert result.ok is False
+        assert result.state == "INVALID"
+        check = _check(result, "expected-head")
+        assert check.ok is False
+        assert "head mismatch" in check.detail
+        assert "produced on a different commit" in check.detail
+
+    def test_no_expectation_runs_no_door(self, built: Path) -> None:
+        """Backward compatibility (the A-009 note: the option is additive):
+        absent option, no check row, the historical verdict unchanged."""
+        result = verify_bundle(built)
+        assert result.ok
+        rows = [c for c in result.checks if c.name == "expected-head"]
+        assert rows == []
+
+    def test_a_shape_invalid_expectation_is_refused_by_name(
+        self, built: Path
+    ) -> None:
+        result = verify_bundle(built, expect_head="main")
+        check = _check(result, "expected-head")
+        assert check.ok is False
+        assert "not a full 40/64-hex commit sha" in check.detail
+        assert "main" in check.detail
+
+    def test_a_bundle_without_a_git_head_refuses_by_name(
+        self, tmp_path: Path
+    ) -> None:
+        """git was unavailable at build time (available: false, head
+        absent): commit binding cannot be checked, and the door must say
+        so rather than skip silently — the operator asked for a binding
+        the bundle cannot honor."""
+        ws = tmp_path / "plain-workspace"
+        ws.mkdir()
+        (ws / "README.md").write_text("no git here\n", encoding="utf-8")
+        build_bundle(
+            out_dir=tmp_path / "bundle",
+            workspace=ws,
+            goal="no git here",
+            key=load_or_generate_key(tmp_path / "home" / "key.json"),
+        )
+        result = verify_bundle(tmp_path / "bundle", expect_head="a" * 40)
+        check = _check(result, "expected-head")
+        assert check.ok is False
+        assert "no attested git head" in check.detail
+
+    def test_the_expectation_is_normalized_before_comparison(
+        self, built: Path, git_ws: Path
+    ) -> None:
+        """The report-side door lowercases and strips; the verifier side
+        must agree, so an uppercased expectation of the true head still
+        binds."""
+        head = self._head(git_ws).upper()
+        result = verify_bundle(built, expect_head=f"  {head} ")
+        assert result.ok, [c.detail for c in result.checks]
+        assert _check(result, "expected-head").ok
