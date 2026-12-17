@@ -397,6 +397,52 @@ class TestReflectionWindow:
         )
         assert report.truncated is False
 
+    async def test_a_capped_scan_tallies_the_newest_events(self, ledger, monkeypatch) -> None:
+        """A LIMIT cut below the match count must keep the *newest* matches.
+
+        The scan is asked newest-first precisely so the cap evicts the
+        window's oldest events: the pass exists to learn from this week's
+        friction, and this week's friction is what happened most recently.
+        The ascending cut this test guards against kept the stale tail —
+        task one's correction — and dropped task two's correction *and*
+        rollback (the recent friction) with no signal beyond ``truncated``,
+        so the tally itself must prove which slice the cap kept.
+        """
+        import paa.improvement.reflection as reflection
+        from paa.core.types import EventType, new_correlation_id
+        from paa.ledger.events import LedgerEvent
+
+        async def task(correction: bool, rollback: bool) -> None:
+            cid = new_correlation_id()
+            await ledger.append(
+                LedgerEvent.create(
+                    cid,
+                    EventType.TASK_REQUESTED,
+                    payload={"request": {"goal": "deploy the service"}},
+                )
+            )
+            if correction:
+                await ledger.append(LedgerEvent.create(cid, EventType.USER_CORRECTION))
+            if rollback:
+                await ledger.append(
+                    LedgerEvent.create(cid, EventType.STATE_ROLLBACK_TRIGGERED)
+                )
+
+        await task(correction=True, rollback=False)  # the window's stale tail
+        await task(correction=True, rollback=True)  # the recent friction
+
+        monkeypatch.setattr(reflection, "_ANALYSIS_EVENT_LIMIT", 3)
+        report = await reflection.ReflectionEngine(ledger).analyze_window(
+            since=utc_now() - timedelta(days=7)
+        )
+
+        assert report.truncated is True
+        deploy = next(d for d in report.domains if d.domain == "deploy")
+        assert (deploy.corrections, deploy.rollbacks) == (1, 1), (
+            "the cap kept task two (the newest trio); task one's correction "
+            "is the event the cap exists to evict"
+        )
+
     async def test_a_poisoned_domain_does_not_abort_the_pass(
         self, ledger, tmp_path, monkeypatch
     ) -> None:
