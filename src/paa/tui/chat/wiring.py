@@ -224,6 +224,11 @@ class ChatWiring:
             resilient=resilient,
             sandbox=self.sandbox,
             extensions=self.extensions,
+            # The switch changes the model, nothing else — the wiring's own
+            # ceiling must ride along, or the *second* ``/model`` would read
+            # ``None`` here and hand the new service the process-wide
+            # settings instead of the runtime's.
+            context_settings=self.context_settings,
         )
 
     # -- read-only substrate views --------------------------------------------
