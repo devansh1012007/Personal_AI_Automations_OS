@@ -113,20 +113,20 @@ MEDIUM,src/paa/cli/pipeline.py,705,705,"`builtin.observe` registry door lets the
 MEDIUM,src/paa/cli/record.py,272,398,`paa record verify` crashes with a raw traceback on a non-UTF-8 `record.json` instead of reporting a verdict,w1_a21,1,FIXED-ON-TOUCH,be7697c
 MEDIUM,src/paa/cli/thread.py,180,180,captured harness stdout/stderr rendered through rich markup: `MarkupError` crash and tag injection on untrusted output,w1_a22,1,REMAINING,
 MEDIUM,src/paa/cli/thread.py,428,428,`paa thread list` is the only thread verb without the `PaaError` boundary; one corrupt/foreign JSON file in `<home>/threads/` turns the listing into an unhandled traceback,w1_a22,1,REMAINING,
-MEDIUM,src/paa/coder/commands.py,188,188,`/mode` with no argument silently swallows the input,w1_a23,1,REMAINING,
-MEDIUM,src/paa/coder/fs_read_tools.py,533,533,"`grep` executes a model-supplied regex with no timeout, blocking the event loop indefinitely",cross_a09,1,REMAINING,
-MEDIUM,src/paa/coder/fs_read_tools.py,555,555,"564, 667-669 — grep computes workspace-relative paths against an un-resolved root; with a non-canonical root it silently scans nothing or falsely reports ""path not found""",w1_a24,1,REMAINING,
-MEDIUM,src/paa/coder/fs_write_tools.py,341,341,"347,519-541 — `apply_patch` loads patch-target files of unbounded size into memory (the module's own memory-bound invariant is not honoured by the path it calls into)",cross_a09,1,REMAINING,
-MEDIUM,src/paa/coder/git_integrity.py,158,158,"attributes scan strips at the first `#`, but git treats mid-line `#` as literal (filter attributes become invisible)",w1_a25,1,REMAINING,
-MEDIUM,src/paa/coder/hooks.py,164,164,`command_hook` leaks the child process when its 30 s timeout fires,"cross_a09,w1_a26",2,REMAINING,
-MEDIUM,src/paa/coder/journal.py,302,302,"write_file `post_sha256` prediction hashes raw content, not the tool's LF-normalised output",w1_a26,1,REMAINING,
-MEDIUM,src/paa/coder/journal.py,478,478,DENIED payload carries an unbounded `reason`; oversized reason aborts the run or blobs the row into a stub the recovery sweep cannot read,w1_a26,1,REMAINING,
-MEDIUM,src/paa/coder/loop.py,163,163,`HookResult` from USER_PROMPT_SUBMIT is discarded; a blocking prompt hook fail-opens,w1_a27,1,REMAINING,
-MEDIUM,src/paa/coder/loop.py,220,220,session transcript records PRE-hook (unredacted) arguments; hook redaction never reaches the transcript or the model window,w1_a27,1,REMAINING,
-MEDIUM,src/paa/coder/permissions.py,174,174,"default `_MUTATING_TOOLS` misses submit_task/run_task/remember_fact, so the plan-mode guarantee is broken on the coder pipeline path",w1_a28,1,REMAINING,
-MEDIUM,src/paa/coder/session.py,157,157,`compact()` keeps a turn tail in memory that resume cannot reconstruct; the compacted window silently shrinks after a crash+resume,w1_a29,1,REMAINING,
-MEDIUM,src/paa/coder/session.py,211,211,`Session.resume` crashes on the torn final line it exists to survive,"cross_a09,w1_a29",2,REMAINING,
-MEDIUM,src/paa/coder/shell_tools.py,187,187,"combined 64 KB output cap enforced in characters, so the payload can carry ~128 KB with no truncation mark","cross_a09,w1_a30",2,REMAINING,
+MEDIUM,src/paa/coder/commands.py,188,188,`/mode` with no argument silently swallows the input,w1_a23,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/fs_read_tools.py,533,533,"`grep` executes a model-supplied regex with no timeout, blocking the event loop indefinitely",cross_a09,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/fs_read_tools.py,555,555,"564, 667-669 — grep computes workspace-relative paths against an un-resolved root; with a non-canonical root it silently scans nothing or falsely reports ""path not found""",w1_a24,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/fs_write_tools.py,341,341,"347,519-541 — `apply_patch` loads patch-target files of unbounded size into memory (the module's own memory-bound invariant is not honoured by the path it calls into)",cross_a09,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/git_integrity.py,158,158,"attributes scan strips at the first `#`, but git treats mid-line `#` as literal (filter attributes become invisible)",w1_a25,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/hooks.py,164,164,`command_hook` leaks the child process when its 30 s timeout fires,"cross_a09,w1_a26",2,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/journal.py,302,302,"write_file `post_sha256` prediction hashes raw content, not the tool's LF-normalised output",w1_a26,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/journal.py,478,478,DENIED payload carries an unbounded `reason`; oversized reason aborts the run or blobs the row into a stub the recovery sweep cannot read,w1_a26,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/loop.py,163,163,`HookResult` from USER_PROMPT_SUBMIT is discarded; a blocking prompt hook fail-opens,w1_a27,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/loop.py,220,220,session transcript records PRE-hook (unredacted) arguments; hook redaction never reaches the transcript or the model window,w1_a27,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/permissions.py,174,174,"default `_MUTATING_TOOLS` misses submit_task/run_task/remember_fact, so the plan-mode guarantee is broken on the coder pipeline path",w1_a28,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/session.py,157,157,`compact()` keeps a turn tail in memory that resume cannot reconstruct; the compacted window silently shrinks after a crash+resume,w1_a29,1,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/session.py,211,211,`Session.resume` crashes on the torn final line it exists to survive,"cross_a09,w1_a29",2,FIXED-ON-TOUCH,ec66b76
+MEDIUM,src/paa/coder/shell_tools.py,187,187,"combined 64 KB output cap enforced in characters, so the payload can carry ~128 KB with no truncation mark","cross_a09,w1_a30",2,FIXED-ON-TOUCH,ec66b76
 MEDIUM,src/paa/config.py,277,277,"`MemorySettings.decay_sweep_interval_hours`, `curation_window_start_hour` and `use_count_reinforcement` are dead knobs: read nowhere, daemon hardcodes the cadence, and the operations docs advertise them as live","cross_a01,cross_a02",2,REMAINING,
 MEDIUM,src/paa/config.py,893,893,"`PAA_HOME` taken from env/`.env` bypasses `_default_home()` normalization, silently re-rooting all state into a literal `~` directory or the CWD",w1_a31,1,REMAINING,
 MEDIUM,src/paa/config.py,959,959,"`PAA_HOME` from the environment is never expanded/resolved, and `_propagate_home` then rewrites the *correct* storage defaults to raw paths",cross_a02,1,REMAINING,
@@ -219,47 +219,47 @@ MEDIUM,src/paa/skills/adapters/native.py,157,157,timeout does not stop a running
 MEDIUM,src/paa/skills/contracts.py,149,149,skill *input* validation enforces a far narrower keyword subset than the shared table blesses at registration; sibling `validate_output` is dead,cross_a03,1,REMAINING,
 MEDIUM,src/paa/skills/secrets.py,300,300,"cipher selection ignores the persisted store `magic`, so changing the `cryptography` availability bricks every stored secret","cross_a11,w2_a45",2,REMAINING,
 MEDIUM,src/paa/skills/usa.py,204,204,"secret proxy binds the mode's full grant set; the contract's declared `SECRET_READ` is never enforced for secret access, so omitting it from a contract grants secrets instead of withholding them",w2_a45,1,REMAINING,
-MEDIUM,src/paa/storage/coldlake/artifacts.py,123,123,"async surface blocks the event loop: sync CAS I/O is run inline in every async method, contrary to the BlobStore contract's stated discipline",w2_a47,1,REMAINING,
-MEDIUM,src/paa/storage/coldlake/artifacts.py,275,275,"verify() raises MalformedRequest on a damaged `blob_uri`, breaking its documented no-raise sweep contract",w2_a47,1,REMAINING,
-MEDIUM,src/paa/storage/coldlake/cas.py,571,571,`total_bytes()` raises `NotFound` on the exact benign race its own comment calls tolerable,w2_a48,1,REMAINING,
-MEDIUM,src/paa/storage/coldlake/cas.py,725,725,"`export_to_file` runs `mkdir` outside the translation boundary, letting a raw `OSError` escape",w2_a48,1,REMAINING,
-MEDIUM,src/paa/storage/coldlake/signals.py,158,158,blocking sync CAS I/O on the event loop inside async record() (and payload_bytes),w3_a01,1,REMAINING,
-MEDIUM,src/paa/storage/coldlake/signals.py,243,243,claim_unprocessed can double-claim on the PostgreSQL backend,w3_a01,1,REMAINING,
-MEDIUM,src/paa/storage/graph/kuzu_backend.py,296,296,"`upsert_edge` keys the merge on (from, to, rel_type) only, diverging from the ABC contract and the SQLite backend, which key on (from, to, rel_type, valid_from)","cross_a05,w3_a03",2,REMAINING,
-MEDIUM,src/paa/storage/graph/sqlite_backend.py,109,109,"SQLite can hold parallel live edges per (from, to, rel_type); kuzu structurally cannot, so the two backends return different results for identical input",w3_a03,1,REMAINING,
-MEDIUM,src/paa/storage/queue/redis_backend.py,260,260,"_promote_delayed deletes the delayed body before republishing, creating a message-loss window",w3_a05,1,REMAINING,
-MEDIUM,src/paa/storage/queue/redis_backend.py,359,359,"ack of a delayed message deletes its body even after losing the `zrem` race, silently destroying a message being promoted",w3_a05,1,REMAINING,
-MEDIUM,src/paa/storage/queue/redis_backend.py,364,364,"ack does xack before xdel; a failure between them strands the entry in the stream forever, permanently inflating depth/backpressure",w3_a05,1,REMAINING,
-MEDIUM,src/paa/storage/queue/redis_backend.py,452,452,"reclaim_expired counts entries it does not act on, breaking the ""Returns how many moved"" contract","cross_a05,w3_a05",2,REMAINING,
-MEDIUM,src/paa/storage/queue/sqlite_backend.py,457,457,`SqliteDistributedLock` breaks on the PostgreSQL substrate: TIMESTAMPTZ column compared to an ISO string raises TypeError,cross_a04,1,REMAINING,
-MEDIUM,src/paa/storage/relational/database.py,506,506,`_reader()` returns checked-out connections into a pool that `close()` may have torn down (AttributeError / poisoned pool on reconnect),w3_a08,1,REMAINING,
-MEDIUM,src/paa/storage/relational/migrations.py,1488,1488,"STRICT-table CHECK re-validation wedge is only half-repaired (v6 `attributes`, and the same class for v5 `provenance` / v2 `raw_payload`)",w3_a48,1,REMAINING,
-MEDIUM,src/paa/storage/relational/postgres.py,783,783,"migration transaction boundary flattens non-driver errors, diverging from the SQLite path and from this file's own boundary rule","cross_a04,w3_a10",2,REMAINING,
-MEDIUM,src/paa/storage/relational/schema_parser.py,249,249,"Unterminated block comment silently swallows the rest of the schema file (no error), shrinking the parsed table set",w3_a11,1,REMAINING,
-MEDIUM,src/paa/storage/relational/schema_postgres.sql,220,220,"pg_trgm GIN indexes target the raw columns, but every trigram query runs on the *_norm columns; the indexes can never be used","cross_a04,w3_a39",2,REMAINING,
-MEDIUM,src/paa/storage/vector/numpy_backend.py,136,136,"close() lets flush failures raise, violating the ""shutdown path must not raise while unwinding"" contract (diverges from Qdrant backend)","cross_a05,w3_a12",2,REMAINING,
-MEDIUM,src/paa/storage/vector/store.py,292,292,"float32 norm overflow silently produces an all-zero ""unit"" vector",w3_a13,1,REMAINING,
+MEDIUM,src/paa/storage/coldlake/artifacts.py,123,123,"async surface blocks the event loop: sync CAS I/O is run inline in every async method, contrary to the BlobStore contract's stated discipline",w2_a47,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/coldlake/artifacts.py,275,275,"verify() raises MalformedRequest on a damaged `blob_uri`, breaking its documented no-raise sweep contract",w2_a47,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/coldlake/cas.py,571,571,`total_bytes()` raises `NotFound` on the exact benign race its own comment calls tolerable,w2_a48,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/coldlake/cas.py,725,725,"`export_to_file` runs `mkdir` outside the translation boundary, letting a raw `OSError` escape",w2_a48,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/coldlake/signals.py,158,158,blocking sync CAS I/O on the event loop inside async record() (and payload_bytes),w3_a01,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/coldlake/signals.py,243,243,claim_unprocessed can double-claim on the PostgreSQL backend,w3_a01,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/graph/kuzu_backend.py,296,296,"`upsert_edge` keys the merge on (from, to, rel_type) only, diverging from the ABC contract and the SQLite backend, which key on (from, to, rel_type, valid_from)","cross_a05,w3_a03",2,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/graph/sqlite_backend.py,109,109,"SQLite can hold parallel live edges per (from, to, rel_type); kuzu structurally cannot, so the two backends return different results for identical input",w3_a03,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/queue/redis_backend.py,260,260,"_promote_delayed deletes the delayed body before republishing, creating a message-loss window",w3_a05,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/queue/redis_backend.py,359,359,"ack of a delayed message deletes its body even after losing the `zrem` race, silently destroying a message being promoted",w3_a05,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/queue/redis_backend.py,364,364,"ack does xack before xdel; a failure between them strands the entry in the stream forever, permanently inflating depth/backpressure",w3_a05,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/queue/redis_backend.py,452,452,"reclaim_expired counts entries it does not act on, breaking the ""Returns how many moved"" contract","cross_a05,w3_a05",2,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/queue/sqlite_backend.py,457,457,`SqliteDistributedLock` breaks on the PostgreSQL substrate: TIMESTAMPTZ column compared to an ISO string raises TypeError,cross_a04,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/relational/database.py,506,506,`_reader()` returns checked-out connections into a pool that `close()` may have torn down (AttributeError / poisoned pool on reconnect),w3_a08,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/relational/migrations.py,1488,1488,"STRICT-table CHECK re-validation wedge is only half-repaired (v6 `attributes`, and the same class for v5 `provenance` / v2 `raw_payload`)",w3_a48,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/relational/postgres.py,783,783,"migration transaction boundary flattens non-driver errors, diverging from the SQLite path and from this file's own boundary rule","cross_a04,w3_a10",2,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/relational/schema_parser.py,249,249,"Unterminated block comment silently swallows the rest of the schema file (no error), shrinking the parsed table set",w3_a11,1,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/relational/schema_postgres.sql,220,220,"pg_trgm GIN indexes target the raw columns, but every trigram query runs on the *_norm columns; the indexes can never be used","cross_a04,w3_a39",2,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/vector/numpy_backend.py,136,136,"close() lets flush failures raise, violating the ""shutdown path must not raise while unwinding"" contract (diverges from Qdrant backend)","cross_a05,w3_a12",2,FIXED-ON-TOUCH,ff05510 0291135
+MEDIUM,src/paa/storage/vector/store.py,292,292,"float32 norm overflow silently produces an all-zero ""unit"" vector",w3_a13,1,FIXED-ON-TOUCH,ff05510 0291135
 MEDIUM,src/paa/thread/engine.py,159,159,"166, 290, 382-391 — concurrent run_segment loses stints: stale load→run→save-back breaks the engine's own two-process safety claim, and the ledger silently drops the real outcome",w3_a14,1,REMAINING,
 MEDIUM,src/paa/thread/handoff.py,233,233,failed `git status` silently reported as a clean tree,w3_a17,1,REMAINING,
 MEDIUM,src/paa/thread/harness.py,88,88,fake-harness argv is host-path bound; unusable under the auto-preferred DockerSandbox,w3_a17,1,REMAINING,
 MEDIUM,src/paa/thread/record.py,273,273,UnicodeDecodeError escapes the ThreadError refusal path,w3_a18,1,REMAINING,
-MEDIUM,src/paa/tui/chat/app.py,445,445,"447,848-850 (vs chat/loop.py:713-743) — the TUI bounds its cold-lake scan to the newest N signals *across all sessions* while the facade's episodic read is unbounded, so the surfaces can disagree about the same session's history",cross_a12,1,REMAINING,
-MEDIUM,src/paa/tui/chat/app.py,445,445,"459 (and 848-862) — resume/recent-turn window is a global channel head, so older sessions resume with a missing/empty transcript",w3_a20,1,REMAINING,
-MEDIUM,src/paa/tui/chat/journal.py,55,55,"every startup unconditionally rotates log generations, silently destroying history regardless of size",w3_a21,1,REMAINING,
-MEDIUM,src/paa/tui/chat/plain.py,258,258,"Ctrl+C cancel returns to the prompt before the shielded cancel completes; the ""one turn at a time"" guard is defeated",w3_a22,1,REMAINING,
-MEDIUM,src/paa/tui/chat/plain.py,390,390,slash-command submissions are unguarded: any substrate error kills the whole REPL with a raw traceback,w3_a22,1,REMAINING,
-MEDIUM,src/paa/tui/chat/render.py,36,36,"carriage return (0x0D) passes `sanitize`, so hostile text can rewrite the terminal line on the plain surface",w3_a22,1,REMAINING,
-MEDIUM,src/paa/tui/chat/screens.py,78,78,"`_BACK_BINDING` targets `app.back_to_chat`, an action that does not exist",w3_a23,1,REMAINING,
-MEDIUM,src/paa/tui/chat/screens.py,363,363,memory fact table sorts stringified cell values; citation counts mis-sort (9 ranks above 10+),w3_a23,1,REMAINING,
-MEDIUM,src/paa/tui/chat/screens.py,480,480,Policy/Ledger screens crash the whole app if opened before session setup finishes,w3_a23,1,REMAINING,
-MEDIUM,src/paa/tui/chat/screens.py,849,849,"Loop Console tables keyed by bare name raise DuplicateKey when a name repeats, crashing the app",w3_a23,1,REMAINING,
-MEDIUM,src/paa/tui/chat/widgets.py,352,352,"`_refresh_block` computes `old` from cached strips (`0` when none), corrupting the prefix-sum table for plain streaming blocks",w3_a24,1,REMAINING,
-MEDIUM,src/paa/tui/chat/wiring.py,107,107,"116,179-187 (vs chat/service.py:126-128,271-277; tui/chat/console.py:429-437) — the TUI never wires the extension surface into its `ChatService`, so capabilities installed by the app's own Loop Console are unusable in the chat that installed them",cross_a12,1,REMAINING,
-MEDIUM,src/paa/tui/chat/wiring.py,227,227,quarantine KPI silently capped at 100 (`len()` over a `LIMIT 100` fetch),w3_a25,1,REMAINING,
-MEDIUM,src/paa/tui/dashboard.py,110,110,"summary reads `runtime_info.get('mode')` but the builder supplies `policy_mode`; ""mode: ?"" is rendered forever",w3_a25,1,REMAINING,
-MEDIUM,src/paa/tui/dashboard.py,337,337,"status error lines read wrong dict keys (`event_type`/`reason` instead of `event`/`message`); every error renders as ""- ?: """,w3_a25,1,REMAINING,
-MEDIUM,src/paa/tui/dispatcher.py,107,107,113 (vs runner.py:445-447) — the `gate --note` value is silently discarded; the runner looks for a key the dispatcher never emits,cross_a12,1,REMAINING,
-MEDIUM,src/paa/tui/runner.py,281,281,"`awaiting_gates` count scans only the 50 *oldest* open lineages, so it undercounts when more than 50 tasks are open",w3_a26,1,REMAINING,
+MEDIUM,src/paa/tui/chat/app.py,445,445,"447,848-850 (vs chat/loop.py:713-743) — the TUI bounds its cold-lake scan to the newest N signals *across all sessions* while the facade's episodic read is unbounded, so the surfaces can disagree about the same session's history",cross_a12,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/app.py,445,445,"459 (and 848-862) — resume/recent-turn window is a global channel head, so older sessions resume with a missing/empty transcript",w3_a20,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/journal.py,55,55,"every startup unconditionally rotates log generations, silently destroying history regardless of size",w3_a21,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/plain.py,258,258,"Ctrl+C cancel returns to the prompt before the shielded cancel completes; the ""one turn at a time"" guard is defeated",w3_a22,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/plain.py,390,390,slash-command submissions are unguarded: any substrate error kills the whole REPL with a raw traceback,w3_a22,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/render.py,36,36,"carriage return (0x0D) passes `sanitize`, so hostile text can rewrite the terminal line on the plain surface",w3_a22,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/screens.py,78,78,"`_BACK_BINDING` targets `app.back_to_chat`, an action that does not exist",w3_a23,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/screens.py,363,363,memory fact table sorts stringified cell values; citation counts mis-sort (9 ranks above 10+),w3_a23,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/screens.py,480,480,Policy/Ledger screens crash the whole app if opened before session setup finishes,w3_a23,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/screens.py,849,849,"Loop Console tables keyed by bare name raise DuplicateKey when a name repeats, crashing the app",w3_a23,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/widgets.py,352,352,"`_refresh_block` computes `old` from cached strips (`0` when none), corrupting the prefix-sum table for plain streaming blocks",w3_a24,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/wiring.py,107,107,"116,179-187 (vs chat/service.py:126-128,271-277; tui/chat/console.py:429-437) — the TUI never wires the extension surface into its `ChatService`, so capabilities installed by the app's own Loop Console are unusable in the chat that installed them",cross_a12,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/chat/wiring.py,227,227,quarantine KPI silently capped at 100 (`len()` over a `LIMIT 100` fetch),w3_a25,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/dashboard.py,110,110,"summary reads `runtime_info.get('mode')` but the builder supplies `policy_mode`; ""mode: ?"" is rendered forever",w3_a25,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/dashboard.py,337,337,"status error lines read wrong dict keys (`event_type`/`reason` instead of `event`/`message`); every error renders as ""- ?: """,w3_a25,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/dispatcher.py,107,107,113 (vs runner.py:445-447) — the `gate --note` value is silently discarded; the runner looks for a key the dispatcher never emits,cross_a12,1,FIXED-ON-TOUCH,036ac0a
+MEDIUM,src/paa/tui/runner.py,281,281,"`awaiting_gates` count scans only the 50 *oldest* open lineages, so it undercounts when more than 50 tasks are open",w3_a26,1,FIXED-ON-TOUCH,036ac0a
 MEDIUM,src/paa/validation/ast_scanner.py,680,680,`input()`/`breakpoint()` counted as dynamic execution → false CRITICAL `obfuscation_signal`,w3_a28,1,REMAINING,
 MEDIUM,src/paa/validation/patch.py,521,521,DELETE hunks are never matched against file content,w3_a29,1,REMAINING,
 MEDIUM,src/paa/validation/schema_validator.py,271,271,"`const`/`enum` compare with Python `==`, so `1`, `true` and `0`/`false` are interchangeable in all three validators","cross_a03,w3_a30",2,REMAINING,
