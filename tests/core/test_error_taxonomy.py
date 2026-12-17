@@ -12,6 +12,10 @@ future producer (or consumer) keeps the fields the taxonomy promises.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
+import paa
 from paa.core.errors import LedgerError, PaaError, ReplayIntegrityError
 
 
@@ -41,3 +45,29 @@ class TestReplayIntegrityError:
         assert ReplayIntegrityError.__doc__ is not None
         assert "No code path raises this today" in ReplayIntegrityError.__doc__
         assert "paa.ledger.recovery" in ReplayIntegrityError.__doc__
+
+    def test_no_module_promises_the_raise_any_more(self) -> None:
+        """The raise promise is out of the whole tree, not just the class.
+
+        Fixing the class docstring was not the end of it: the promise
+        migrated — the workspace-manifest module docstring kept saying "a
+        mismatch raises ``ReplayIntegrityError``" while the sweep healed
+        and recorded a rollback instead. A sentence that promises the raise
+        anywhere under ``src/`` is the same lie, so a scan refuses it:
+        adding a real producer is a code change that lands together with
+        the docstring that announces it, never with a stale promise.
+        """
+        promise = re.compile(
+            r"\braise(?:s|d)?\b[^\n]{0,80}\bReplayIntegrityError\b", re.IGNORECASE
+        )
+        src = Path(paa.__file__).resolve().parent
+        stale = [
+            str(path.relative_to(src.parent))
+            for path in sorted(src.rglob("*.py"))
+            if promise.search(path.read_text(encoding="utf-8"))
+        ]
+        assert not stale, (
+            f"{stale} promise a ReplayIntegrityError raise; the recovery sweep "
+            "heals drift and records STATE_ROLLBACK_TRIGGERED, and no module "
+            "may claim otherwise until a producer actually exists"
+        )

@@ -9,8 +9,11 @@ are silent, and both corrupt every later decision made from the projection.
 :class:`WorkspaceSnapshot` is the comparison point:
 ``TaskProjection.checkpoint_manifest_hash`` holds the manifest hash at the last
 verified checkpoint, and the recovery engine recomputes it after a restart. A
-mismatch raises :class:`~paa.core.errors.ReplayIntegrityError` instead of
-resuming onto a workspace that has silently drifted.
+mismatch is never resumed over: the sweep (:mod:`paa.ledger.recovery`) restores
+the checkpoint and records a ``STATE_ROLLBACK_TRIGGERED`` event for the human.
+:class:`~paa.core.errors.ReplayIntegrityError` has no producer in the tree
+today — the class is reserved vocabulary (its own docstring says so) for a
+mismatch a caller decides must not be healed silently.
 
 Determinism is the whole contract
 ---------------------------------
