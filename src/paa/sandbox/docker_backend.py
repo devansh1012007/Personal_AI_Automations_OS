@@ -956,7 +956,12 @@ class DockerSandbox(Sandbox):
         # container's path or they point at a directory that does not exist
         # there, and a tool that writes to "its home" writes nowhere.
         for key, value in sorted(
-            build_child_env(spec, workspace=_CONTAINER_WORKSPACE).items()
+            build_child_env(
+                spec,
+                workspace=_CONTAINER_WORKSPACE,
+                # P2-3: the operator's cross-process recursion ceiling.
+                recursion_ceiling=self._settings.absolute_recursion_ceiling,
+            ).items()
         ):
             if key in _WINDOWS_ONLY_ENV_KEYS:
                 continue  # Windows-only bootstrap keys are meaningless in Linux

@@ -713,3 +713,154 @@ class _null_sink:
 
     async def drain(self) -> None:
         return None
+
+
+class TestTheToolCallQuota:
+    """P2-4: the per-run tool-call quota, refused deterministically.
+
+    The quota is a run-level budget, not a judgement about the command:
+    the (limit+1)th mediated call is refused with a ``policy_denied``
+    ledger event (resolution ``denied_quota``, the limit and count
+    named), counted against *executed* calls so a policy-denied attempt
+    never burns quota it did not spend.
+    """
+
+    def test_the_call_after_the_limit_is_refused_with_a_ledger_record(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        run_dir = _record(
+            tmp_path,
+            policy={
+                "mode": "ask",
+                "allow": ["bash(echo *)"],
+                "deny": [],
+                "ask": [],
+                "tool_call_limit": 1,
+            },
+        )
+        proxy = _make_proxy(run_dir, sandbox)
+        _init(proxy)
+
+        first = _call(proxy, "bash", {"argv": ["echo", "one"]})
+        assert first["result"]["isError"] is False
+
+        second = _call(proxy, "bash", {"argv": ["echo", "two"]})
+        assert second["error"]["code"] == -32002
+        assert "quota is exhausted" in str(second["error"].get("message"))
+        assert "denied_quota" in str(second["error"].get("data"))
+
+        denials = [
+            e
+            for e in proxy._record.events()
+            if e["kind"] == "policy_denied"
+            and e["data"].get("resolution") == "denied_quota"
+        ]
+        assert len(denials) == 1
+        data = denials[0]["data"]
+        assert data["limit"] == 1
+        assert data["executed_calls"] == 1
+        assert "tool_call_limit" in data["reason"] or "1 call" in data["reason"]
+        # exactly one call executed; the refused attempt left no result
+        results = [e for e in proxy._record.events() if e["kind"] == "tool_result"]
+        assert len(results) == 1
+
+    def test_a_zero_limit_refuses_the_very_first_call(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        run_dir = _record(
+            tmp_path,
+            policy={
+                "mode": "ask",
+                "allow": ["bash(echo *)"],
+                "deny": [],
+                "ask": [],
+                "tool_call_limit": 0,
+            },
+        )
+        proxy = _make_proxy(run_dir, sandbox)
+        _init(proxy)
+
+        reply = _call(proxy, "bash", {"argv": ["echo", "nope"]})
+        assert reply["error"]["code"] == -32002
+        assert "quota is exhausted" in str(reply["error"].get("message"))
+        assert not [e for e in proxy._record.events() if e["kind"] == "tool_result"]
+
+    def test_a_quota_denial_does_not_burn_the_quota_of_a_policy_denial(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        """Policy-denied attempts are not executed and do not count: the
+        quota measures work the run actually did."""
+        run_dir = _record(
+            tmp_path,
+            policy={
+                "mode": "ask",
+                "allow": ["bash(echo *)"],
+                "deny": ["bash(rm *)"],
+                "ask": [],
+                "tool_call_limit": 1,
+            },
+        )
+        proxy = _make_proxy(run_dir, sandbox)
+        _init(proxy)
+
+        denied = _call(proxy, "bash", {"argv": ["rm", "-rf", "x"]})
+        assert denied["error"]["code"] == -32002
+        allowed = _call(proxy, "bash", {"argv": ["echo", "spend"]})
+        assert allowed["result"]["isError"] is False
+
+    def test_the_count_is_shared_across_proxies_through_the_record(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        """Two proxies serving one run count against the same quota: the
+        record is the shared state, not the instance."""
+        run_dir = _record(
+            tmp_path,
+            policy={
+                "mode": "ask",
+                "allow": ["bash(echo *)"],
+                "deny": [],
+                "ask": [],
+                "tool_call_limit": 2,
+            },
+        )
+        first = _make_proxy(run_dir, sandbox)
+        _init(first)
+        assert _call(first, "bash", {"argv": ["echo", "a"]})["result"]["isError"] is False
+        assert _call(first, "bash", {"argv": ["echo", "b"]})["result"]["isError"] is False
+
+        second = _make_proxy(run_dir, sandbox)
+        _init(second)
+        reply = _call(second, "bash", {"argv": ["echo", "c"]})
+        assert reply["error"]["code"] == -32002
+        assert "quota is exhausted" in str(reply["error"].get("message"))
+
+    def test_a_run_without_a_quota_is_unbounded(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        run_dir = _record(
+            tmp_path,
+            policy={"mode": "ask", "allow": ["bash(echo *)"], "deny": [], "ask": []},
+        )
+        proxy = _make_proxy(run_dir, sandbox)
+        _init(proxy)
+        for i in range(3):
+            reply = _call(proxy, "bash", {"argv": ["echo", str(i)]})
+            assert reply["result"]["isError"] is False
+
+    def test_a_corrupt_quota_in_the_summary_is_refused_loudly(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        run_dir = _record(
+            tmp_path,
+            policy={
+                "mode": "ask",
+                "allow": [],
+                "deny": [],
+                "ask": [],
+                "tool_call_limit": "two",
+            },
+        )
+        from paa.recorder.record import RecordError
+
+        with pytest.raises(RecordError, match="not a non-negative integer"):
+            _make_proxy(run_dir, sandbox)

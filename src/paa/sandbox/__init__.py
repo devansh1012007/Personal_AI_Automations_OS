@@ -47,6 +47,7 @@ __all__ = [
     "DryRunSandbox",
     "HeartbeatTracker",
     "IsolationLevel",
+    "ProcessSandboxRefused",
     "RecursionGuard",
     "ResourceSample",
     "ResourceWatchdog",
@@ -72,6 +73,32 @@ log = structlog.get_logger(__name__)
 #: Preference order for ``backend="auto"``, strongest containment first.
 #: Docker (possibly gVisor) beats WSL2 namespaces beats a bare host process.
 _AUTO_ORDER = ("docker", "wsl", "subprocess")
+
+
+class ProcessSandboxRefused(Exception):
+    """An unattended door was offered advisory containment (P2-1).
+
+    Raised by :func:`get_sandbox` when ``unattended=True``, the ``auto``
+    walk can only land on a backend without real containment, and the
+    ``PAA_ALLOW_PROCESS_SANDBOX`` escape hatch is unset. The message names
+    the backend and the hatch; callers render it as their own named
+    refusal. A ``PaaError`` subclass would import the core error module
+    into the sandbox package at module scope — this module deliberately
+    imports nothing from ``paa.core`` — so the class stands alone and the
+    CLI doors translate it.
+    """
+
+    def __init__(self, *, backend: str, isolation: str) -> None:
+        self.backend = backend
+        self.isolation = isolation
+        super().__init__(
+            f"auto can only select the {backend!r} backend ({isolation} isolation — "
+            "advisory containment: a workspace jail, same kernel, user and "
+            "network stack as the host, docs/adr/0006) and this run is "
+            "unattended; nobody is watching the degradation. Set "
+            "PAA_ALLOW_PROCESS_SANDBOX=1 to accept advisory containment "
+            "explicitly, or configure a real backend (docker/wsl)"
+        )
 
 
 def build_backend(name: str, settings: SandboxSettings | None = None) -> Sandbox:
@@ -104,7 +131,12 @@ def build_backend(name: str, settings: SandboxSettings | None = None) -> Sandbox
             )
 
 
-async def get_sandbox(settings: SandboxSettings | None = None) -> Sandbox:
+async def get_sandbox(
+    settings: SandboxSettings | None = None,
+    *,
+    unattended: bool = False,
+    allow_process_sandbox: bool = False,
+) -> Sandbox:
     """Select a backend per :attr:`SandboxSettings.backend`.
 
     Async because ``"auto"`` must actually *probe* — asking whether Docker is
@@ -121,9 +153,20 @@ async def get_sandbox(settings: SandboxSettings | None = None) -> Sandbox:
     PROCESS-level isolation precisely because that silence would otherwise be
     the dangerous part.
 
+    **Unattended doors do not get the silent degrade (P2-1).** When
+    ``unattended=True`` — the ``paa serve`` daemon, a CI-shaped
+    ``paa record run --unattended`` — and the walk can only land on a
+    backend without real containment, the factory *refuses* with
+    :class:`ProcessSandboxRefused` (naming the backend and the
+    ``PAA_ALLOW_PROCESS_SANDBOX`` escape hatch) instead of returning
+    advisory containment nobody is watching. The signal is an explicit
+    entry-point declaration, never an environment sniff (plan-review F-007).
+
     An explicitly named backend is returned **without** a healthcheck: an
     operator who wrote ``backend="docker"`` wants a loud failure at run time,
-    not a silent downgrade to something weaker than they asked for.
+    not a silent downgrade to something weaker than they asked for — and the
+    unattended refusal never fires for an explicitly named backend either:
+    ``backend="subprocess"`` is the operator's own explicit choice.
     """
     settings = settings or SandboxSettings()
 
@@ -148,6 +191,14 @@ async def get_sandbox(settings: SandboxSettings | None = None) -> Sandbox:
             continue
 
         if not backend.isolation_level.is_real_containment:
+            if unattended and not allow_process_sandbox:
+                # P2-1: the unattended refusal — nobody is watching to see
+                # the warning, so the degrade stops here, by name, with the
+                # escape hatch named. Interactive callers keep the warning.
+                raise ProcessSandboxRefused(
+                    backend=backend.name,
+                    isolation=backend.isolation_level.name,
+                )
             log.warning(
                 "sandbox.weak_isolation_selected",
                 backend=backend.name,

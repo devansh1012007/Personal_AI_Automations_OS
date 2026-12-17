@@ -555,6 +555,43 @@ def _observed_row(summary: dict[str, Any], blob_sha: str) -> dict[str, Any]:
     }
 
 
+def _isolation_payload(isolation: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalise a caller's sandbox facts into the mandate section's row.
+
+    The three fields are the backend's own ``describe()`` vocabulary —
+    ``backend``, ``isolation_level`` (the enum name) and ``real_containment``
+    — so the bundle says exactly what the ledger's ``child_spawned`` event
+    and the run summaries say, and a reader can reconcile all three. A
+    caller who passes a mapping missing any of the three is refused loudly:
+    an isolation row that half-names its backend is exactly the quietly
+    false containment claim Phase 2 exists to remove.
+    """
+    backend = isolation.get("backend")
+    level = isolation.get("isolation_level")
+    real = isolation.get("real_containment")
+    if not isinstance(backend, str) or not backend:
+        raise PaaError(
+            "the bundle's isolation fact needs a non-empty 'backend' — the "
+            "weakest-backend honesty claim names the backend it ran on"
+        )
+    if not isinstance(level, str) or not level:
+        raise PaaError(
+            f"the bundle's isolation fact for {backend!r} needs an "
+            "'isolation_level' — the rank a reader reconciles against the "
+            "ledger's child_spawned event"
+        )
+    if not isinstance(real, bool):
+        raise PaaError(
+            f"the bundle's isolation fact for {backend!r} needs a boolean "
+            "'real_containment' — the advisory/real distinction is the claim"
+        )
+    return {
+        "backend": backend,
+        "isolation_level": level,
+        "real_containment": real,
+    }
+
+
 def build_bundle(
     *,
     out_dir: Path,
@@ -570,6 +607,7 @@ def build_bundle(
     extra_evidence: Iterable[tuple[str, Path, dict[str, Any]]] = (),
     observed_command_rows: Iterable[Mapping[str, Any]] = (),
     approvals: Iterable[Approval] = (),
+    isolation: Mapping[str, Any] | None = None,
     key: KeyFile,
 ) -> BuildResult:
     """Build one attested change bundle at ``out_dir``.
@@ -587,6 +625,15 @@ def build_bundle(
     the record blob's digest. Both are held to the same rule the
     observed/asserted split states: a row may only claim ``observed``
     when a blob in *this* bundle backs its ``evidence_sha256``.
+
+    Phase 2 (P2-2) adds ``isolation``: the sandbox facts of the run the
+    bundle attests — the backend's own ``describe()`` mapping. When
+    passed, the mandate section carries an ``isolation`` row naming the
+    backend, its isolation level and whether that is real containment,
+    so a reviewer reads *advisory containment* off the bundle itself
+    instead of inferring it from a log line. When omitted (the standalone
+    ``paa attest`` path, which runs no process), the key is absent — a
+    golden shape is never widened with a null.
     """
     from paa.config import get_settings
     from paa.ledger.mandate import explicit_mandate
@@ -823,8 +870,21 @@ def build_bundle(
     snapshot = snapshot_manifest(workspace)
     git_facts = _git_facts(workspace, diff_since)
 
+    mandate_section: dict[str, Any] = {
+        "v": 1,
+        "goal": goal,
+        **mandate.granted_payload(),
+    }
+    if isolation is not None:
+        # P2-2: the run-context fact rides the signed mandate section as
+        # an additive key — present when the builder was told one, absent
+        # otherwise, never a null-widened golden. The verifier checks
+        # digests and the chain, not the mandate's key set, so an older
+        # verifier still verifies this bundle.
+        mandate_section["isolation"] = _isolation_payload(isolation)
+
     sections: dict[str, dict[str, Any]] = {
-        "mandate": {"v": 1, "goal": goal, **mandate.granted_payload()},
+        "mandate": mandate_section,
         "diff": {
             "v": 1,
             "workspace": str(workspace),

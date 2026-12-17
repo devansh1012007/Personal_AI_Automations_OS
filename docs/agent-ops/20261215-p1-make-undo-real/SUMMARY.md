@@ -1,6 +1,6 @@
 # SUMMARY — run 20261215-p1-make-undo-real (Phase 1: Make undo real)
 
-**Branch:** `ops/20261215-p1-make-undo-real` · **BASE_SHA:** `35def25` (= origin/main at campaign open, the PR #22 merge) · **Close-out:** 2026-12-16 (waves closed; PR pending operator auth).
+**Branch:** `ops/20261215-p1-make-undo-real` · **BASE_SHA:** `35def25` (= origin/main at campaign open, the PR #22 merge) · **Close-out:** 2026-12-16 (waves closed; **merged as PR #24**, merge commit `10ae2aac` — CI 16/16 green pre-merge, main CI run 49771581782 success 15m21s post-merge; local post-merge verify: ruff clean / mypy clean 269 files / `scripts/status.py --check` green).
 
 ## What this run delivered
 

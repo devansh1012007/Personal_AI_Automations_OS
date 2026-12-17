@@ -205,7 +205,7 @@ from that version.
 | `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:772` |
 | `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1069` |
 | `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:568` |
-| `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:156` |
+| `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:153` |
 | `CLI paa ledger` | calls `read_correlation` + `verify_chain` | Terminal explainability | `cli/main.py:220` |
 | `Database` | used by `LedgerStore` | SQLite persistence | `storage/relational/database.py:111` |
 

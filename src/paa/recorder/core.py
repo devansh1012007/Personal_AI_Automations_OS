@@ -133,6 +133,11 @@ class PolicySpec:
     # digest itself, and ``policy_from_summary`` (which reads four keys)
     # rebuilds old and new records alike.
     profile: str | None = None
+    # The run's per-run tool-call quota (P2-4): ``None`` = unbounded. The
+    # proxy reads it from the summary and refuses the (limit+1)th mediated
+    # call deterministically, with a ``policy_denied`` ledger event — the
+    # same additive-key discipline as ``profile``.
+    tool_call_limit: int | None = None
 
     def to_json(self) -> dict[str, Any]:
         spec: dict[str, Any] = {
@@ -144,6 +149,8 @@ class PolicySpec:
         }
         if self.profile is not None:
             spec["profile"] = self.profile
+        if self.tool_call_limit is not None:
+            spec["tool_call_limit"] = self.tool_call_limit
         return spec
 
     def __post_init__(self) -> None:
@@ -159,6 +166,10 @@ class PolicySpec:
             # design: the vocabulary mirrors the recorder via a test, not
             # an import.
             resolve(self.profile)
+        if self.tool_call_limit is not None and self.tool_call_limit < 0:
+            raise PaaError(
+                f"tool_call_limit must be non-negative, got {self.tool_call_limit}"
+            )
 
 
 def child_env_for_run(run_id: str, run_dir: Path, workspace: Path) -> dict[str, str]:
@@ -427,6 +438,10 @@ class RecorderCore:
             {
                 "backend": result.backend,
                 "isolation_level": result.isolation_level.name,
+                # P2-2: the same class fact the bundle's isolation row, the
+                # doctor's containment row and the report's advisory label
+                # read — one vocabulary, four surfaces.
+                "real_containment": result.isolation_level.is_real_containment,
                 "memory_enforcement": result.memory_enforcement,
                 "mediated": "tool calls through the record proxy only",
                 "unmediated": (
@@ -557,6 +572,10 @@ class RecorderCore:
                 )
             ],
             observed_command_rows=command_rows,
+            # P2-2: the sandbox the run actually used rides the signed
+            # mandate section, so a reviewer reads the containment class
+            # off the bundle instead of inferring it from a log line.
+            isolation=self._sandbox.describe(),
             key=key,
         )
         return built.bundle_dir, built.bundle_id

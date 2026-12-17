@@ -269,6 +269,7 @@ class TestRecordRun:
                         "PYTHONPATH",
                         "TMP",
                         "DYLD_INSERT_LIBRARIES",
+                        "PAA_RECURSION_DEPTH",
                     }
                 )
             ],
@@ -436,3 +437,112 @@ class TestRecordProxy:
             ["record", "proxy", "--run-dir", str(tmp_path / "nowhere")],
         )
         assert result.exit_code == 2
+
+
+class TestRecordRunUnattended:
+    """P2-1 through the front door: ``--unattended`` refuses the degrade.
+
+    The fixture pins ``PAA_SANDBOX__BACKEND=subprocess`` (an explicit
+    choice, never refused); these tests drop that pin so the backend is
+    ``auto`` — which, with no container backend on the host, lands on
+    subprocess and is exactly the silent degrade the flag refuses.
+    """
+
+    @staticmethod
+    def _no_container_backends(monkeypatch: pytest.MonkeyPatch) -> None:
+        """Pin the walk's probes: no docker, no WSL (REV-1 M-10).
+
+        The auto walk probes the *host*; a docker-capable CI runner would
+        otherwise turn the refusal test into a pass-through. Faking the
+        healthchecks makes the test hermetic — the walk lands on
+        subprocess deterministically, whatever the host has.
+        """
+        from paa.sandbox.docker_backend import DockerSandbox
+        from paa.sandbox.wsl_backend import WslSandbox
+
+        async def _unhealthy(self: object) -> bool:
+            return False
+
+        monkeypatch.setattr(DockerSandbox, "healthcheck", _unhealthy)
+        monkeypatch.setattr(WslSandbox, "healthcheck", _unhealthy)
+
+    def test_unattended_refuses_the_silent_subprocess_degrade(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
+        monkeypatch.delenv("PAA_ALLOW_PROCESS_SANDBOX", raising=False)
+        self._no_container_backends(monkeypatch)
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+        ws = tmp_path / "ws"
+        ws.mkdir()
+
+        result = runner.invoke(
+            app,
+            ["record", "run", "--workspace", str(ws), "--unattended", "--", "true"],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "record refused" in result.output
+        assert "PAA_ALLOW_PROCESS_SANDBOX=1" in result.output
+        assert "advisory containment" in result.output
+
+    def test_unattended_with_the_escape_hatch_runs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
+        monkeypatch.setenv("PAA_ALLOW_PROCESS_SANDBOX", "1")
+        self._no_container_backends(monkeypatch)
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+        ws = tmp_path / "ws"
+        ws.mkdir()
+
+        result = runner.invoke(
+            app,
+            ["record", "run", "--workspace", str(ws), "--no-attest", "--json",
+             "--unattended", "--", "true"],
+        )
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert payload["state"] == "clean_exit"
+
+    def test_interactive_runs_keep_the_degrade(self, tmp_path: Path) -> None:
+        """Without ``--unattended`` the run degrades loudly and proceeds —
+        the fixture's explicit subprocess pin makes this deterministic."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+
+        result = runner.invoke(
+            app,
+            ["record", "run", "--workspace", str(ws), "--no-attest", "--json",
+             "--", "true"],
+        )
+
+        assert result.exit_code == 0, result.output
+
+
+class TestPolicySpecToolCallLimit:
+    """P2-4: the quota stamps the run's recorded policy additively."""
+
+    def test_a_set_limit_rides_to_json(self) -> None:
+        from paa.recorder.core import PolicySpec
+
+        spec = PolicySpec(mode="ask", tool_call_limit=5)
+        assert spec.to_json()["tool_call_limit"] == 5
+
+    def test_an_unset_limit_stamps_nothing(self) -> None:
+        from paa.recorder.core import PolicySpec
+
+        spec = PolicySpec(mode="ask")
+        assert "tool_call_limit" not in spec.to_json()
+
+    def test_a_negative_limit_is_refused_at_construction(self) -> None:
+        from paa.core.errors import PaaError
+        from paa.recorder.core import PolicySpec
+
+        with pytest.raises(PaaError, match="tool_call_limit"):
+            PolicySpec(mode="ask", tool_call_limit=-1)

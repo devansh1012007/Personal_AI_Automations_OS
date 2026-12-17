@@ -507,3 +507,42 @@ class TestOrchestratorHeadEmission:
         cid = await orchestrator.submit(TaskRequest(goal="do something"))
         events = await ledger.read_correlation(cid)
         assert events[0].event_type is EventType.TASK_REQUESTED
+
+
+class TestTheToolCallLimit:
+    """P2-4: the mandate scope carries the per-run tool-call quota.
+
+    Golden-safe additive, exactly the ``pipelines`` precedent: emitted
+    only when the grant set it, absent otherwise, never a null widening
+    the golden shape.
+    """
+
+    def test_a_set_limit_rides_the_scope_payload(self) -> None:
+        mandate = explicit_mandate(
+            kind="cli",
+            requester_id="operator",
+            policy=PolicySettings(mode=PermissionMode.ASK),
+            workspace="/tmp/ws",
+            tool_call_limit=25,
+        )
+        payload = mandate.granted_payload(session_id=None)
+        assert payload["scope"]["tool_call_limit"] == 25
+
+    def test_an_unset_limit_leaves_the_golden_scope_unchanged(self) -> None:
+        mandate = explicit_mandate(
+            kind="cli",
+            requester_id="operator",
+            policy=PolicySettings(mode=PermissionMode.ASK),
+            workspace="/tmp/ws",
+        )
+        payload = mandate.granted_payload(session_id=None)
+        assert "tool_call_limit" not in payload["scope"]
+        assert payload["scope"] == {
+            "workspace": "/tmp/ws",
+            "permission_mode": "ASK",
+            "budget": None,
+        }
+
+    def test_a_negative_limit_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="tool_call_limit"):
+            Scope(tool_call_limit=-1)

@@ -99,7 +99,8 @@ def client(runtime: Runtime) -> Any:
 
     from paa.api import create_app
 
-    return TestClient(create_app(runtime))
+    app = create_app(runtime)
+    return TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
 
 
 @pytest.fixture
@@ -108,7 +109,8 @@ def lockdown_client(lockdown_runtime: Runtime) -> Any:
 
     from paa.api import create_app
 
-    return TestClient(create_app(lockdown_runtime))
+    app = create_app(lockdown_runtime)
+    return TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
 
 
 class TestSubmitWithMandate:

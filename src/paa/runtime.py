@@ -777,8 +777,15 @@ class Runtime:
         model_adapter: Any = None,
         run_recovery: bool = True,
         enable_optional_backends: bool = True,
+        unattended: bool = False,
     ) -> Runtime:
         """Construct and start a runtime from configuration.
+
+        ``unattended=True`` (the ``paa serve`` daemon) propagates to the
+        sandbox acquire: an unattended boot refuses an advisory-containment
+        degrade instead of silently landing on the subprocess backend
+        (P2-1) — unless ``PAA_ALLOW_PROCESS_SANDBOX=1`` is set. Interactive
+        CLI boots keep the default and keep the warning.
 
         ``model_router=None`` builds the configured provider (Ollama local,
         Anthropic escalation by default).
@@ -861,7 +868,7 @@ class Runtime:
             # (``paa doctor``) has to ask the sandbox what containment it would
             # actually deliver, and reaching into the worker's private attribute
             # to do that is how a diagnostic ends up lying.
-            sandbox = await _acquire_sandbox(settings)
+            sandbox = await _acquire_sandbox(settings, unattended=unattended)
 
             agents = await _build_agents(
                 settings=settings,
@@ -1149,7 +1156,7 @@ def _build_memory_creator(
     )
 
 
-async def _acquire_sandbox(settings: Settings) -> Any:
+async def _acquire_sandbox(settings: Settings, *, unattended: bool = False) -> Any:
     """Select a sandbox backend without letting a slow probe stall boot.
 
     ``get_sandbox("auto")`` probes docker then WSL; a cold WSL VM can take
@@ -1164,16 +1171,32 @@ async def _acquire_sandbox(settings: Settings) -> Any:
     gives out first and it can clean up after itself. A shorter outer
     bound would cancel the inner wait instead, and a cancelled wait leaves
     the daemon's child process running.
+
+    **Unattended boots do not degrade silently (P2-1).** When
+    ``unattended=True`` and ``PAA_ALLOW_PROCESS_SANDBOX`` is unset, a probe
+    timeout or failure *refuses* rather than falls back to subprocess:
+    the daemon nobody is watching is the exact hazard the refusal exists
+    for. Interactive boots keep the fast degrade.
     """
     import asyncio
 
     from paa.config import SandboxSettings
-    from paa.sandbox import get_sandbox
+    from paa.sandbox import ProcessSandboxRefused, get_sandbox
 
     try:
         return await asyncio.wait_for(
-            get_sandbox(settings.sandbox), timeout=_SANDBOX_PROBE_BOUND_SECONDS
+            get_sandbox(
+                settings.sandbox,
+                unattended=unattended,
+                allow_process_sandbox=settings.allow_process_sandbox,
+            ),
+            timeout=_SANDBOX_PROBE_BOUND_SECONDS,
         )
+    except ProcessSandboxRefused:
+        # The walk itself refused (unattended + weak backend): pass the
+        # refusal through untouched — the message already names the
+        # backend, the advisory containment and the escape hatch.
+        raise
     except TimeoutError:
         # A bare TimeoutError carries no message, and this log line is the
         # one that announces a containment downgrade. It has to say *why*.
@@ -1186,6 +1209,8 @@ async def _acquire_sandbox(settings: Settings) -> Any:
         )
     except Exception as exc:
         log.warning("runtime.sandbox_probe_fell_back_to_subprocess", error=str(exc))
+    if unattended and not settings.allow_process_sandbox:
+        raise ProcessSandboxRefused(backend="subprocess", isolation="PROCESS")
     try:
         return await get_sandbox(SandboxSettings(backend="subprocess"))
     except Exception as inner:

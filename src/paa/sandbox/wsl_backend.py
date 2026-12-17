@@ -761,7 +761,12 @@ class WslSandbox(Sandbox):
         # The child env is passed through WSLENV-free explicit assignment via
         # `env -i`, so the distro's own environment is not inherited either.
         # Same rule as the host backend: build from empty, never subtract.
-        child_env = build_child_env(spec, workspace=workspace)
+        child_env = build_child_env(
+            spec,
+            workspace=workspace,
+            # P2-3: the operator's cross-process recursion ceiling.
+            recursion_ceiling=self._settings.absolute_recursion_ceiling,
+        )
         # A NAME that is not a POSIX identifier cannot be passed through the
         # `env -i` command line safely (see _ENV_KEY_PATTERN): drop it loudly
         # rather than interpolate it unquoted into the shell string.

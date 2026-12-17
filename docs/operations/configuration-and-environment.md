@@ -50,6 +50,8 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `home` | `~/.paa` (or `PAA_HOME`) | Roots all state; deliberately outside the repo |
 | `api_host` | `127.0.0.1` | Loopback enforced unless `PAA_ALLOW_NON_LOOPBACK=1` |
 | `api_port` | `8787` | |
+| `allow_process_sandbox` | `False` | Unattended doors refuse the advisory-containment degrade unless `PAA_ALLOW_PROCESS_SANDBOX=1` |
+| `api_token` | `None` | The mutating endpoints' bearer token; resolved from `PAA_HOME/api-token` (0600) when unset (P2-5) |
 | `storage` | `StorageSettings()` | |
 | `context` | `ContextSettings()` | |
 | `memory` | `MemorySettings()` | |
@@ -239,7 +241,10 @@ never rests on an unbounded read.
 | Variable | Where read | Purpose |
 |---|---|---|
 | `PAA_HOME` | `config._default_home()` | State root |
-| `PAA_ALLOW_NON_LOOPBACK` | `config._enforce_loopback` | Override loopback bind |
+| `PAA_ALLOW_NON_LOOPBACK` | `config._enforce_loopback` | Override loopback bind (requires `PAA_API_TOKEN`) |
+| `PAA_ALLOW_PROCESS_SANDBOX` | `sandbox.get_sandbox` | Accept advisory containment on unattended doors |
+| `PAA_API_TOKEN` | `api/app.py:resolve_api_token` | Explicit bearer token for the mutating endpoints |
+| `PAA_RECURSION_DEPTH` | `sandbox.base.build_child_env` | Cross-process spawn depth (sandbox-owned; reserved) |
 | `PAA_STORAGE__*` | pydantic-settings | Storage backend selection & paths |
 | `PAA_CONTEXT__*` | pydantic-settings | Context budgets |
 | `PAA_MEMORY__*` | pydantic-settings | Memory decay/pruning |
@@ -282,7 +287,7 @@ Provider `api_key_env` tuples are defined per row in `registry.py:_SPECS`
 2. Optionally `cp .env.example .env` and set provider keys.
 3. `.venv/bin/python -m pytest tests/ -q` (`AGENTS.md:11`).
 4. `paa doctor` to confirm which backends are actually live, plus the chat
-   model resolution, the MCP token env and the TUI extra (`cli/main.py:311`).
+   model resolution, the MCP token env and the TUI extra (`cli/main.py:593`).
 
 ## Deployment vs development
 
