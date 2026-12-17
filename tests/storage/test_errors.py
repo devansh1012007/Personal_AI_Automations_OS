@@ -1617,3 +1617,79 @@ class TestVacuum:
         db = Database(tmp_path / "paa.db")
         with pytest.raises(StorageError, match="not connected"):
             await db.vacuum()
+
+
+class TestTheServerConnectLock:
+    """The server substrate's ``connect()`` is serialised like the SQLite one's.
+
+    Two tasks may call ``connect()`` at once — a runtime that shares the
+    object across coroutines — and without the lock both would pass the
+    fast-path check before either finished opening, each opening its own
+    pool while the first leaked every connection in it. The lock is
+    driver-free to prove: the pool construction needs psycopg, the
+    check-then-act does not.
+    """
+
+    async def test_overlapping_connects_open_one_pool(self, monkeypatch: Any) -> None:
+        from paa.storage.relational.postgres import PostgresDatabase
+
+        db = PostgresDatabase("postgresql://paa:paa@127.0.0.1:1/postgres")
+        calls = {"n": 0}
+
+        async def fake_connect() -> None:
+            calls["n"] += 1
+            await asyncio.sleep(0.01)
+            db._pool = object()
+
+        monkeypatch.setattr(db, "_connect", fake_connect)
+        await asyncio.gather(*(db.connect() for _ in range(3)))
+
+        assert calls["n"] == 1, "each racing connect opened its own pool"
+        assert db._pool is not None
+
+
+class TestTheMigrationLockCursor:
+    """The advisory-lock cursor is closed, like every cursor this layer takes.
+
+    An advisory lock takes no result set, and an unclosed cursor is a
+    connection resource held for the life of the session — the same rule the
+    dialect's ``lock_correlation`` states for the session-held cursor it
+    takes its own advisory lock through.
+    """
+
+    async def test_the_lock_takes_its_cursor_in_a_with_block(self) -> None:
+        from paa.storage.relational.postgres import (
+            PostgresDatabase,
+            _PostgresMigrationTransport,
+        )
+
+        class _RecordingCursor:
+            def __init__(self) -> None:
+                self.executed: list[str] = []
+                self.closed = False
+
+            async def execute(self, sql: str, params: Any = ()) -> None:
+                self.executed.append(sql)
+
+            async def __aenter__(self) -> _RecordingCursor:
+                return self
+
+            async def __aexit__(self, *exc: object) -> None:
+                self.closed = True
+
+        class _RecordingConnection:
+            def __init__(self) -> None:
+                self._cursor = _RecordingCursor()
+
+            def cursor(self) -> _RecordingCursor:
+                return self._cursor
+
+        transport = _PostgresMigrationTransport(
+            PostgresDatabase("postgresql://paa:paa@127.0.0.1:1/postgres")
+        )
+        transport._conn = _RecordingConnection()
+
+        await transport._lock()
+
+        assert "pg_advisory_lock" in transport._conn._cursor.executed[0]
+        assert transport._conn._cursor.closed, "the lock's cursor was left open"
