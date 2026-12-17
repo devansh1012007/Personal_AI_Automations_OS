@@ -40,6 +40,9 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from paa.cli.init_wizard import (
+    _FILE_HEADER,
+    SettingEntry,
+    _apply_entry,
     append_setting,
     env_file_values,
     replace_setting,
@@ -576,3 +579,123 @@ class TestTheDoor:
         plain = _plain(result.stdout)
         assert "paa pipeline new my-first-loop" in plain
         assert env_file_values(tmp_path / ".env")["PAA_POLICY__MODE"] == "ASK"
+
+
+class TestTheWriterBoundaries:
+    """The lines the replace walk must not eat, and the values it must quote.
+
+    The file header is written directly adjacent to the first key's block,
+    so an unbounded walk up from a key line would delete the contract along
+    with the why-block; and every value the wizard quotes back — from the
+    environment or from ``.env`` — is operator data, never markup.
+    """
+
+    def test_the_replacement_never_eats_the_file_header(self, tmp_path: Path) -> None:
+        target = tmp_path / ".env"
+        target.write_text(
+            _FILE_HEADER + "# operator why\nPAA_POLICY__MODE=ASK\n",
+            encoding="utf-8",
+        )
+
+        replace_setting(target, "PAA_POLICY__MODE", "AUTO", ("new why",))
+
+        text = target.read_text(encoding="utf-8")
+        assert _FILE_HEADER.strip() in text  # the contract survives the walk
+        assert "# operator why" not in text  # the key's own block is replaced
+        assert "# new why" in text
+        assert env_file_values(target)["PAA_POLICY__MODE"] == "AUTO"
+
+    async def test_a_bracket_shaped_env_value_renders_literally(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An environment value rich would read as markup still prints whole.
+
+        Driven at the ``_apply_entry`` seam, not the full walk: a
+        bracket-shaped ``PAA_POLICY__MODE`` is also an invalid settings
+        literal, so the config door would refuse the run before the walk
+        ever reports — the reporting half this row names is this function.
+        Without the escape, rich raises on the closing tag (or swallows the
+        text after an opening one) and the assertion cannot hold.
+        """
+        monkeypatch.setenv("PAA_POLICY__MODE", "LOCKDOWN[/red]")
+        console, buf = _console()
+
+        _apply_entry(console, tmp_path / ".env", _policy_entry(), interactive=False)
+
+        out = _plain(buf.getvalue())
+        assert "already set: PAA_POLICY__MODE=LOCKDOWN[/red]" in out
+        assert "(from your environment — it wins over .env, left as-is)" in out
+        assert not (tmp_path / ".env").exists()  # reported, never rewritten
+
+    async def test_a_bracket_shaped_dotenv_value_renders_literally(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _fresh_environment(monkeypatch, tmp_path)
+        (tmp_path / ".env").write_text(
+            "PAA_POLICY__MODE=ASK[/x]\n", encoding="utf-8"
+        )
+        console, buf = _console()
+
+        _apply_entry(console, tmp_path / ".env", _policy_entry(), interactive=False)
+
+        out = _plain(buf.getvalue())
+        assert "already set: PAA_POLICY__MODE=ASK[/x]" in out
+        assert "(from .env — left untouched)" in out
+
+    async def test_an_exported_but_empty_value_is_set_not_unset(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``PAA_POLICY__MODE=`` in the environment is set, not absent.
+
+        pydantic-settings reads an exported-but-empty value as ``""``, so a
+        walk that treated it as unset would write the default underneath it
+        — the silent no-op the report exists to prevent. The ``is not None``
+        check reports it instead, and writes nothing.
+        """
+        _fresh_environment(monkeypatch, tmp_path)
+        monkeypatch.setenv("PAA_POLICY__MODE", "")
+        console, buf = _console()
+
+        _apply_entry(console, tmp_path / ".env", _policy_entry(), interactive=False)
+
+        out = _plain(buf.getvalue())
+        assert "already set: PAA_POLICY__MODE= (from your environment" in out
+        assert not (tmp_path / ".env").exists()
+
+    async def test_a_non_utf8_env_file_refuses_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A legacy-bytes ``.env`` is a named refusal, not a traceback.
+
+        The decode error fires on the door's *first* read of the file — the
+        settings build, before the walk — so the guard has to cover that
+        read too, not only the walk's own write-failure catch.
+        """
+        _fresh_environment(monkeypatch, tmp_path)
+        (tmp_path / ".env").write_bytes(b"# legacy bytes \xff\xfe not utf-8\n")
+        console, buf = _console()
+
+        assert await run_wizard(console) == 1
+
+        out = _plain(buf.getvalue())
+        assert "init refused" in out
+        assert "cannot read" in out
+
+
+def _policy_entry() -> SettingEntry:
+    """One checklist entry, fabricated for the ``_apply_entry`` seam.
+
+    The seam tests the reporting half of the walk without a settings build:
+    a fabricated entry is the same shape the checklist hands the walk, and
+    keeps the markup/empty-value pins off the config door's own refusals.
+    Kept at the file's tail: the docs lock cites this file's help-text
+    block by line number, and a helper above it would shift the citation.
+    """
+    return SettingEntry(
+        key="PAA_POLICY__MODE",
+        value="ASK",
+        why=(
+            "ASK prompts before every state-changing call — the honest "
+            "first-run posture.",
+        ),
+    )

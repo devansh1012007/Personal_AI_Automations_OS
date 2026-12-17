@@ -600,6 +600,7 @@ async def run_wizard(console: Console, *, interactive: bool = False) -> int:
 
     from paa.config import get_settings
 
+    env_path = Path.cwd() / _ENV_FILENAME
     try:
         settings = get_settings()
     except ValidationError as exc:
@@ -607,6 +608,16 @@ async def run_wizard(console: Console, *, interactive: bool = False) -> int:
         # Escaped like every report here: the detail embeds operator
         # configuration values, and rich reads brackets as markup.
         console.print(f"[red]invalid configuration:[/red] {rich.markup.escape(detail)}")
+        return 1
+    except (OSError, UnicodeDecodeError) as exc:
+        # The settings build is the door's *first* read of the operator's
+        # ``.env`` — pydantic-settings reads the same file the walk writes,
+        # so a legacy or binary .env raises UnicodeDecodeError (a ValueError,
+        # not an OSError) here, before the walk's own write-failure catch
+        # exists. A file the wizard cannot even read must meet the same
+        # named refusal, not a traceback: nothing has been written yet, so
+        # "cannot read" is the honest half of the walk's "cannot write".
+        console.print(f"[red]init refused:[/red] cannot read {env_path}: {exc}")
         return 1
 
     from paa.runtime import Runtime
@@ -627,7 +638,6 @@ async def run_wizard(console: Console, *, interactive: bool = False) -> int:
         )
         return 1
 
-    env_path = Path.cwd() / _ENV_FILENAME
     steps = _checklist(settings)
     console.print("[bold]paa init[/bold] — the onboarding wizard")
     console.print(
