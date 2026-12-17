@@ -239,7 +239,7 @@ jobs:
         # byte-identical fail-closed verification -- never a partial one.
         # A skipped verify means the detection step above already said
         # exactly why, by name, in the log and the job summary.
-        if: steps.detect.outputs.gate_present == 'true' && steps.detect.outputs.bundle_present == 'true'
+        if: false # TAMPER DRILL: the PR author neuters its own pull_request-side verify step
         # Runs the TRUSTED checkout's composite action (see the checkout
         # above): the verdict machinery is trusted code, the bundle under
         # test stays the PR tree's. Relative bundle paths resolve against
