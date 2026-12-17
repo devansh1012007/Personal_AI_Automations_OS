@@ -45,14 +45,15 @@
 #      this action does not pretend to enforce one.
 #
 #   3. "check repository and commit binding" -> the `expected_head`
-#      input and binding_check.py's `check` subcommand (ORCH decision
-#      A-009: REPORT-SIDE this wave). The paa-report/1 payload's item 2
-#      -- the signed diff identity the verifier graded -- must carry
-#      exactly one full commit sha equal to the CI event's head. A
-#      mismatch, a missing identity, or a missing expected head all
-#      refuse by name. The signature over the bundle protects the head
-#      value; the verifier-side `paa verify --expect-head` option is
-#      the designated follow-up (backward-compatible when it lands).
+#      input, enforced by BOTH doors since P4-1: the verifier-side
+#      `paa verify --expect-head` binds the signed diff section's
+#      git.head to the expected sha inside the door (A-009's designated
+#      follow-up, now landed), and binding_check.py's `check`
+#      subcommand binds the paa-report/1 payload's item 2 identity line.
+#      A mismatch, a missing identity, or a missing expected head all
+#      refuse by name -- in the door first, in the report second; one
+#      refusal vocabulary. The signature over the bundle protects the
+#      head value.
 #      Deliberately NOT wired: `paa verify --workspace` -- the PR
 #      checkout is GitHub's merge ref, which legitimately differs from
 #      the producer's workspace; binding the HEAD SHA is the honest
@@ -123,11 +124,13 @@ inputs:
     default: ""
   paa_pin:
     description: >-
-      The pinned paa to install and verify with: a tagged release
-      (`v<semver>`) or a full 40-hex commit digest. Defaults to the tagged
-      release matching the product version. Anything else is a refusal.
+      The pinned paa to install and verify with: a full 40-hex commit
+      digest (the stronger, immutable pin -- the P4-1 default, carrying
+      the verifier-side --expect-head door) or a tagged release
+      (`v<semver>`; a movable ref, accepted but weaker). Anything else
+      is a refusal.
     required: false
-    default: "v4.2.0"
+    default: "75de5d641595d24dae74d772cdff961c5bb9d528"
   strict:
     description: >-
       "true" (default): any state other than VERIFIED fails, including the
@@ -236,16 +239,24 @@ runs:
       # 0/1/2 with no §6.3 contract, and a warnings-graded verdict must never be
       # derived from it. The exit code is captured (not failed on) so the
       # verdict gate below owns the fail-closed decision with a named state.
+      # P4-1: --expect-head binds the bundle's signed diff head to the
+      # caller-supplied commit sha inside the door itself (A-009's
+      # verifier-side half, now landed); the report-side binding_check
+      # below stays as the second door over the rendered identity. An
+      # empty expectation refuses inside the door by name -- commit
+      # binding cannot be skipped.
       env:
         PAA_BUNDLE: ${{ inputs.bundle }}
         PAA_TRUST: ${{ inputs.signer_public_key_b64 }}
+        PAA_EXPECTED_HEAD: ${{ inputs.expected_head }}
       shell: bash
       run: |
         report="$RUNNER_TEMP/paa-report.json"
         err="$RUNNER_TEMP/paa-verify.err"
         exit_file="$RUNNER_TEMP/paa-verify.exit"
         set +e
-        paa verify "$PAA_BUNDLE" --trust "$PAA_TRUST" --json > "$report" 2> "$err"
+        paa verify "$PAA_BUNDLE" --trust "$PAA_TRUST" \
+          --expect-head "$PAA_EXPECTED_HEAD" --json > "$report" 2> "$err"
         code=$?
         set -e
         printf '%s' "$code" > "$exit_file"

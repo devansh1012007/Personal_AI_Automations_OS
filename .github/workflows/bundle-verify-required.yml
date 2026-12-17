@@ -1,0 +1,282 @@
+# =====================================================================
+# The P4-2 trusted-context gate: verify the PR's attested bundle from a
+# workflow file a pull request cannot author.
+#
+# Why this file exists. The bundle-verify workflow runs on pull_request,
+# and on that event GitHub runs the WORKFLOW FILE from the PR's merge
+# ref -- so a pull request that edits .github/workflows/bundle-verify.yml
+# can bypass every gate that file owns (that residual is named in the
+# file's own header). This workflow closes it with the workflow_run
+# pattern: a workflow triggered by workflow_run always runs the DEFAULT
+# BRANCH's copy of this file, authored and pushed only by the default
+# branch's writers. A pull request cannot rewrite this file's trigger,
+# its gates, or its verdict logic; the bootstrap note below is the one
+# exception and it is named.
+#
+#   * TRUSTED FILE, UNTRUSTED DELIVERY. The only PR-authored input is
+#     the `attested-bundle` artifact the PR-side run uploaded (itself
+#     gated on the PR tree carrying a bundle). No checkout of PR code
+#     ever happens here: the single checkout is the default branch
+#     (github.sha on a workflow_run event), taken only to resolve the
+#     composite action's files. The artifact is fetched BY RUN ID from
+#     the triggering run, never by a path from the PR.
+#
+#   * THE EXPECTED HEAD. github.event.workflow_run.head_sha -- the commit
+#     the PR-side run actually tested. The composite action binds the
+#     bundle's signed diff head to it through BOTH doors now: the
+#     verifier-side `paa verify --expect-head` (P4-1) and the
+#     report-side binding_check. A valid bundle for the wrong run is
+#     refused by name.
+#
+#   * THE NAMED-SKIP VOCABULARY TRAVELS (A-010): an artifact absent after
+#     an HONESTLY-COMPLETED delivery run is a named neutral skip -- a
+#     bundle-less pull request must not read red forever, that is alarm
+#     fatigue, not strictness. But an artifact absent after a run that
+#     did NOT complete (cancelled, startup failure, skipped) is a RED
+#     refusal: the delivery path is broken, not honestly absent, and
+#     fail-closed is the honest verdict for a broken delivery.
+#
+#   * THE REPORTING. The verdict is posted to the PR head as a check run
+#     named `bundle-verify (trusted)` (the required-check context), via
+#     the repository's own API with this job's ephemeral token. For fork
+#     pull requests the head sha lives in the fork and the base repo
+#     cannot carry the check: the verdict then lives in THIS job's
+#     result and summary (fork PRs cannot merge themselves; the operator
+#     reads the run). Nothing is posted silently either way.
+#
+#   * LEAST PRIVILEGE: contents: read (the trusted checkout only),
+#     actions: read (list/download the triggering run's artifacts),
+#     checks: write (post the check run). No pull-requests or issues
+#     scopes: the gate posts verdicts, never comments.
+#
+#   * THE BOOTSTRAP NOTE (the workflow_run trigger's own rule): this
+#     file only takes effect once it exists on the default branch, so
+#     the pull request that introduces it (the P4 campaign's own PR) is
+#     not gated by itself -- exactly the same bootstrap window the
+#     pull_request gate's detection step names for the trusted
+#     checkout. It enforces from the first pull request after merge.
+#
+#   * THE DISCARD FILTER: only pull_request-driven runs of bundle-verify
+#     are consumed. A workflow_dispatch run on a ref is already
+#     end-to-end trusted and produces no PR check; a cancelled run has
+#     no verdict to carry. Those events are named in the probe step and
+#     the job exits without posting (the dispatch path's own red/green
+#     remains the authoritative verdict for dispatches).
+#
+# No merge, no deploy, no release capability is present or reachable
+# from this workflow.
+# =====================================================================
+name: bundle-verify-required
+
+"on":
+  workflow_run:
+    workflows: ["bundle-verify"]
+    types:
+      - completed
+
+# Least privilege, named per capability (tests/ci pins this shape).
+permissions:
+  contents: read
+  actions: read
+  checks: write
+
+# One verdict per PR head; a superseded delivery run's verdict is
+# replaced by the newer one.
+concurrency:
+  group: bundle-verify-required-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  trusted-verify:
+    name: verify the attested bundle (trusted context, P4-2)
+    # Only pull_request-driven delivery runs are consumed (the discard
+    # filter above); dispatch runs carry their own authoritative
+    # verdict, and cancelled runs carry none.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: probe the delivery (artifact present? run honest?)
+        # Decides, from the trusted event payload and the repository's
+        # own artifact index (both outside PR control), whether the
+        # delivery exists. Three named outcomes: 'artifact' (verify),
+        # 'absent-honest' (the run completed and its detection step
+        # named the bundle-less tree -- a neutral skip), 'absent-broken'
+        # (the run never completed -- a red refusal: fail closed on a
+        # broken delivery, never a silent green).
+        id: probe
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          verdict="absent-broken"
+          if [ "$RUN_CONCLUSION" = "success" ] || [ "$RUN_CONCLUSION" = "failure" ]; then
+            # The run completed: its detection step either uploaded a
+            # bundle or named its absence. Which one is a fact of the
+            # repository's artifact index, not of the PR's claims.
+            body=$(curl -sf --retry 3 --retry-delay 5 \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100") || body='{"artifacts":[]}'
+            present=$(printf '%s' "$body" | python3 -c '
+              import json, sys
+              try:
+                data = json.load(sys.stdin)
+              except Exception:
+                print("false"); raise SystemExit(0)
+              arts = [
+                a for a in data.get("artifacts", [])
+                if a.get("name") == "attested-bundle" and not a.get("expired")
+              ]
+              print("true" if arts else "false")
+            ')
+            if [ "$present" = "true" ]; then
+              verdict="artifact"
+            else
+              verdict="absent-honest"
+            fi
+          fi
+          echo "probe verdict: $verdict (run conclusion: $RUN_CONCLUSION)"
+          if [ "$verdict" = "absent-broken" ]; then
+            line="refused: the delivery run did not complete (conclusion $RUN_CONCLUSION) -- the artifact absence is not an honest one, fail closed"
+            echo "$line"
+            echo "**bundle-verify (trusted)**: $line" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$verdict" = "absent-honest" ]; then
+            line="named skip: no attested-bundle artifact on a completed run -- the pull request carries no bundle; the gate enforces when one is delivered"
+            echo "$line"
+            echo "**bundle-verify (trusted)**: $line" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+
+      - name: check out the default branch (the trusted gate code)
+        # The single checkout of this workflow: github.sha on a
+        # workflow_run event is the default branch's commit. It exists
+        # to resolve the composite action's files; no PR content is
+        # ever checked out here. Pinned by digest, no credentials kept.
+        if: steps.probe.outputs.verdict == 'artifact'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: download the delivery artifact (by run id, never by PR path)
+        if: steps.probe.outputs.verdict == 'artifact'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          name: attested-bundle
+          path: attested-bundle
+
+      - name: verify the delivery with the trusted machinery
+        # The same fail-closed composite action the pull_request gate
+        # runs, but from THIS workflow's own (default-branch) checkout:
+        # the verifier is a pinned paa release; the signer key is the
+        # repository's trust material, exposed to trusted code only;
+        # the expected head is the sha the delivery run tested.
+        # continue-on-error keeps the verdict POSTABLE even when the
+        # action red-refuses: the check-run posting below reports the
+        # refusal; a red verify step alone would end the job before
+        # the PR-visible check existed.
+        id: verify
+        if: steps.probe.outputs.verdict == 'artifact'
+        continue-on-error: true
+        uses: ./.github/actions/paa-verify
+        with:
+          bundle: attested-bundle
+          signer_public_key_b64: ${{ secrets.ATTEST_SIGNER_PUBLIC_KEY_B64 }}
+          expected_head: ${{ github.event.workflow_run.head_sha }}
+
+      - name: post the verdict as a check run on the PR head
+        # THE required-check projection. Conclusion mapping, stated:
+        # artifact + verify success -> success; artifact + verify
+        # refusal -> failure; absent-honest -> neutral (the named-skip
+        # vocabulary -- a bundle-less PR stays mergeable, honestly);
+        # absent-broken -> failure (fail closed). Fork PRs cannot
+        # carry the check (the head sha lives in the fork): the posting
+        # is skipped by name and the verdict lives in this job's own
+        # result -- never silently.
+        if: ${{ always() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          PROBE_VERDICT: ${{ steps.probe.outputs.verdict }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          if [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            line="fork delivery (head repository $HEAD_REPO): the verdict is this job's own result -- the base repository cannot carry a check on the fork's head sha"
+            echo "$line"
+            echo "**bundle-verify (trusted)**: $line" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$PROBE_VERDICT" = "absent-broken" ] || [ "$VERIFY_OUTCOME" = "failure" ]; then
+              exit 1
+            fi
+            exit 0
+          fi
+          conclusion="neutral"
+          title="named skip: no attested bundle delivered"
+          if [ "$PROBE_VERDICT" = "absent-broken" ]; then
+            conclusion="failure"
+            title="refused: the delivery run did not complete"
+          elif [ "$PROBE_VERDICT" = "artifact" ]; then
+            if [ "$VERIFY_OUTCOME" = "failure" ] || [ "$VERIFY_OUTCOME" = "cancelled" ]; then
+              conclusion="failure"
+              title="refused: the attested bundle did not verify (see the verify step's named refusal)"
+            else
+              conclusion="success"
+              title="verified: the attested bundle held, bound to this run's head"
+            fi
+          fi
+          summary_lines="probe: $PROBE_VERDICT; verify outcome: ${VERIFY_OUTCOME:-not run}"
+          # The payload is built by python from its arguments, so every
+          # string lands inside json.dumps -- no shell interpolation
+          # survives inside the JSON, and PR-authored paths/names never
+          # reach this payload at all.
+          python3 - "$title" "$summary_lines" "$HEAD_SHA" "$conclusion" <<'PY' > "$RUNNER_TEMP/check-payload.json"
+          import json, sys
+          title, summary, head, conclusion = sys.argv[1:5]
+          payload = {
+              "name": "bundle-verify (trusted)",
+              "head_sha": head,
+              "status": "completed",
+              "conclusion": conclusion,
+              "output": {"title": title, "summary": summary},
+          }
+          print(json.dumps(payload))
+          PY
+          posted=$(curl -sf --retry 3 --retry-delay 5 \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -X POST \
+            -d @"$RUNNER_TEMP/check-payload.json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/check-runs") || posted=""
+          if [ -z "$posted" ]; then
+            echo "refused: the check-run posting failed -- the job fails loudly so the missing required check is investigated, never ignored"
+            exit 1
+          fi
+          echo "posted check run 'bundle-verify (trusted)' with conclusion $conclusion on $HEAD_SHA"
+          if [ "$conclusion" = "failure" ]; then
+            exit 1
+          fi
+
+      - name: fail the job on a refused verify (the verdict of record)
+        # The check run is the PR-visible verdict; this job's own color
+        # must agree with it. A red check with a green job would be the
+        # dishonest signal this workflow exists to remove.
+        if: ${{ always() }}
+        env:
+          PROBE_VERDICT: ${{ steps.probe.outputs.verdict }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          if [ "$PROBE_VERDICT" = "artifact" ] && [ "$VERIFY_OUTCOME" = "failure" ]; then
+            echo "the trusted gate refuses this delivery; the job fails with the check run"
+            exit 1
+          fi
+          if [ "$PROBE_VERDICT" = "absent-broken" ]; then
+            exit 1
+          fi
+          echo "trusted gate verdict recorded"

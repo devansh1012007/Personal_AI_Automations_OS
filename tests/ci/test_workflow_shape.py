@@ -42,6 +42,8 @@ CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 TRUSTED_CHECKOUT_DIR = "paa-verify-trusted"
 TRUSTED_ACTION_USES = f"uses: ./{TRUSTED_CHECKOUT_DIR}/.github/actions/paa-verify"
 
+TRUSTED_WF = REPO_ROOT / ".github" / "workflows" / "bundle-verify-required.yml"
+
 # Capability tokens chosen precisely enough that prose in these files can
 # never carry them: each names an ACTION (a trigger, an API scope, a merge
 # or deploy command, a wrong door), not a topic. The files' own prose says
@@ -58,12 +60,23 @@ FORBIDDEN_TOKENS = (
     "contents: write",         # a widened permission floor
     "pull-requests: write",
     "issues: write",
-    "actions/upload-artifact", # posting anything is not this action's job
+)
+# The composite action and its README additionally must not ship the
+# artifact posting surface: uploading is the WORKFLOW's delivery job
+# (P4-2 wired it into bundle-verify.yml by name); the action judges
+# bundles, it does not deliver them.
+ACTION_FORBIDDEN_TOKENS = (
+    *FORBIDDEN_TOKENS,
+    "actions/upload-artifact",  # the action must not upload anything
 )
 
 
 def _workflow_text() -> str:
     return WORKFLOW.read_text(encoding="utf-8")
+
+
+def _trusted_wf_text() -> str:
+    return TRUSTED_WF.read_text(encoding="utf-8")
 
 
 def _action_text() -> str:
@@ -115,20 +128,29 @@ class TestThePermissionFloor:
         assert match is not None, "the workflow must declare permissions: contents: read"
 
     def test_no_permission_goes_wider(self):
-        for path in (WORKFLOW, ACTION):
+        for path in (WORKFLOW, ACTION, TRUSTED_WF):
             code = _code_text(path)
             for token in ("contents: write", "pull-requests: write", "issues: write"):
                 assert token not in code, f"{path.name}: {token}"
 
 
 class TestNoMergeOrDeployCapability:
-    def test_no_forbidden_capability_token_in_either_file(self):
+    def test_no_forbidden_capability_token_in_any_gate_file(self):
         # The action's README is in the loop too (R-W4-005): the raw
         # orchestrator guard greps all of .github/, so a verbatim capability
         # token must not ride in prose any more than in a live line.
-        for path in (WORKFLOW, ACTION, ACTION_README):
+        # P4-2 scope amendment, stated: `actions/upload-artifact` is
+        # forbidden in the composite action and its README (the action
+        # judges, it does not deliver) and is ALLOWED — by name, digest-
+        # pinned — in the two workflow files, whose delivery job it became
+        # in P4-2. The other tokens stay forbidden everywhere.
+        for path in (WORKFLOW, TRUSTED_WF):
             code = _code_text(path)
             for token in FORBIDDEN_TOKENS:
+                assert token not in code, f"forbidden capability token in {path.name}: {token!r}"
+        for path in (ACTION, ACTION_README):
+            code = _code_text(path)
+            for token in ACTION_FORBIDDEN_TOKENS:
                 assert token not in code, f"forbidden capability token in {path.name}: {token!r}"
 
 
@@ -146,7 +168,7 @@ class TestTheVerifyDoor:
 
 class TestThePins:
     def test_every_third_party_action_is_pinned_by_digest(self):
-        for text in (_workflow_text(), _action_text()):
+        for text in (_workflow_text(), _action_text(), _trusted_wf_text()):
             for line in _uses_lines(text):
                 ref = line.split("uses:", 1)[1].strip()
                 if ref.startswith("./"):
@@ -154,7 +176,7 @@ class TestThePins:
                 assert re.search(r"@[0-9a-f]{40}(?:\s|$)", ref), f"unpinned action: {ref!r}"
 
     def test_the_digests_match_the_house_convention(self):
-        # The workflow carries the checkout/setup-python pins; the composite
+        # The workflows carry the checkout/setup-python pins; the composite
         # action itself has no third-party uses (run steps only).
         ci = CI.read_text(encoding="utf-8")
         house = {
@@ -164,11 +186,25 @@ class TestThePins:
         workflow = _workflow_text()
         for action, digest in house.items():
             assert f"{action}@{digest}" in workflow, f"{action} must pin {digest[:12]}…"
+        # The trusted workflow reuses the same checkout digest (the one
+        # trusted checkout of the default branch); the artifact pair is
+        # digest-pinned by the global pin test and additionally asserted
+        # per side so a tag-pinned regression fails with the file named:
+        # upload on the delivery workflow, download on the trusted gate.
+        trusted = _trusted_wf_text()
+        assert f"actions/checkout@{house['actions/checkout']}" in trusted
+        for artifact_action, body in (
+            ("actions/upload-artifact", workflow),
+            ("actions/download-artifact", trusted),
+        ):
+            assert re.search(
+                rf"uses: {re.escape(artifact_action)}@[0-9a-f]{{40}}", body
+            ), f"{artifact_action} must stay digest-pinned where it is used"
         assert not _uses_lines(_action_text()), (
             "the composite action must not introduce another action dependency"
         )
 
-    def test_the_paa_pin_default_is_a_tagged_release_not_a_mutable_ref(self):
+    def test_the_paa_pin_default_is_an_immutable_pin_not_a_mutable_ref(self):
         text = _action_text()
         match = re.search(
             r'^  paa_pin:\n(?:.*\n)*?    default: "([^"]+)"$', text, re.M
@@ -176,8 +212,15 @@ class TestThePins:
         assert match is not None, "paa_pin must declare a default"
         default = match.group(1)
         assert default != "main"
-        assert re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", default), (
-            f"the default pin must be a tagged release, got {default!r}"
+        # P4-1 hardened the default: the pinned release must carry the
+        # verifier-side --expect-head door, so the default moved from the
+        # v4.2.0 tag to the 40-hex commit digest that introduced it — the
+        # stronger pin the action docs themselves name. A tag remains a
+        # valid INPUT (the resolve step accepts both shapes); the DEFAULT
+        # is the digest now, and a mutable ref fails the lock as before.
+        assert re.fullmatch(r"[0-9a-f]{40}", default), (
+            f"the P4 default pin must be the 40-hex digest that carries "
+            f"--expect-head, got {default!r}"
         )
 
 
@@ -529,3 +572,164 @@ class TestTheNamedSkipVocabulary:
         # ...and the fail-closed arm the dispatch falls through to is still
         # the action's own refusal gate, untouched (T-W4-002's posture).
         assert "refuse a missing bundle (fail closed)" in _action_text()
+
+
+class TestTheTrustedWorkflowRunGate:
+    """P4-2/P4-3: the workflow_run gate a pull request cannot author.
+
+    On FAIL BEFORE: the file did not exist at BASE, so this whole class is
+    RED there by construction (the reader raises FileNotFoundError); the
+    trusted-gate properties below are the new-file pins, the same
+    discipline the module docstring declares for the original T-011
+    shape lock. The properties are the plan's P4-2/P4-3 items:
+
+      * trigger authenticity -- the workflow_run trigger means GitHub runs
+        THIS file from the default branch, never the PR's merge ref;
+      * no checkout of untrusted refs (the only checkout is the default
+        branch; no pull_request context anywhere in the file);
+      * artifact provenance -- the delivery is consumed BY RUN ID from
+        the triggering run, never by a path the PR names;
+      * least privilege -- exactly contents: read, actions: read,
+        checks: write, each named per capability;
+      * required-check reporting -- the posted check run's name and its
+        fail-closed conclusion mapping, stated literally;
+      * the upload counterpart in bundle-verify.yml -- gated on the
+        detection step's bundle_present, digest-pinned, error on no
+        files;
+      * the P4-1 door wiring -- the composite action passes
+        --expect-head to the verify door.
+    """
+
+    def test_the_trigger_is_workflow_run_on_the_bundle_verify_workflow(self):
+        text = _trusted_wf_text()
+        assert '"on":' in text, "the house convention: the on key is quoted"
+        match = re.search(r'^"on":\n((?:[ \t]+.*\n|\n)+)', text, re.M)
+        assert match is not None
+        block = match.group(1)
+        triggers = set(re.findall(r"^  ([a-z_]+):", block, re.M))
+        assert triggers == {"workflow_run"}, (
+            f"the trusted gate must trigger on workflow_run ONLY (that is "
+            f"the authenticity property), got {triggers}"
+        )
+        assert 'workflows: ["bundle-verify"]' in block
+        assert "- completed" in block
+
+    def test_no_pull_request_context_reaches_the_trusted_file(self):
+        # The trusted file never reads pull_request event context: the
+        # delivery facts come from the workflow_run payload. A
+        # pull_request-shaped reference here would mean PR-authored data
+        # entering the trusted verdict path.
+        code = _code_text(TRUSTED_WF)
+        assert "pull_request." not in code
+        assert "github.event.pull_request" not in code
+
+    def test_the_single_checkout_is_the_default_branch(self):
+        text = _trusted_wf_text()
+        checkouts = [
+            line for line in _uses_lines(text)
+            if line.startswith("uses: actions/checkout")
+        ]
+        assert len(checkouts) == 1, (
+            "the trusted gate checks out exactly once (the default branch, "
+            "the trusted gate code) -- never PR content"
+        )
+        # no ref input on the checkout: the workflow_run default ref IS
+        # the default branch commit; a ref: wired to event data would be
+        # the untrusted-checkout regression this gate exists to refuse.
+        after = text.split("uses: actions/checkout", 1)[1]
+        step_body = after.split("- name:", 1)[0]
+        assert "ref:" not in step_body
+        assert "persist-credentials: false" in step_body
+
+    def test_the_delivery_is_consumed_by_run_id_not_by_pr_path(self):
+        text = _trusted_wf_text()
+        assert "run-id: ${{ github.event.workflow_run.id }}" in text, (
+            "the artifact must be consumed by the triggering run's id"
+        )
+        assert "name: attested-bundle" in text
+        # The bundle handed to the verifier is the fixed downloaded path,
+        # not any value the PR chose.
+        assert "bundle: attested-bundle" in text
+
+    def test_permissions_are_exactly_the_three_named_scopes(self):
+        text = _trusted_wf_text()
+        match = re.search(
+            r"^permissions:\n((?:  [a-z-]+: (?:read|write)\n)+)", text, re.M
+        )
+        assert match is not None, "the trusted gate must declare permissions"
+        scopes = dict(
+            re.findall(r"^  ([a-z-]+): (read|write)$", match.group(1), re.M)
+        )
+        assert scopes == {
+            "contents": "read",
+            "actions": "read",
+            "checks": "write",
+        }, f"least privilege is the three named scopes, got {scopes}"
+
+    def test_the_expected_head_is_the_delivery_runs_head(self):
+        text = _trusted_wf_text()
+        assert (
+            "expected_head: ${{ github.event.workflow_run.head_sha }}" in text
+        ), "the binding must target the sha the delivery run tested"
+
+    def test_the_check_run_is_posted_with_the_required_context_name(self):
+        text = _trusted_wf_text()
+        assert '"bundle-verify (trusted)"' in text, (
+            "the posted check run carries the required-check context name"
+        )
+        assert "check-runs" in text, "the posting is the repository's own API"
+
+    def test_the_conclusion_mapping_is_fail_closed(self):
+        # The mapping literals, pinned: absent-honest -> neutral (the
+        # A-010 named-skip vocabulary), absent-broken -> failure, verify
+        # refusal -> failure, success -> success. A loosened mapping
+        # fails the lock with the branch named.
+        text = _trusted_wf_text()
+        assert 'conclusion="neutral"' in text
+        assert 'conclusion="failure"' in text
+        assert 'conclusion="success"' in text
+        assert '"absent-broken" ]; then' in text.replace("elif [", "if [")
+        assert "the delivery run did not complete" in text
+        assert "did not verify" in text
+        assert "no attested bundle delivered" in text
+
+    def test_the_discard_filter_names_the_pull_request_events_only(self):
+        text = _trusted_wf_text()
+        assert "github.event.workflow_run.event == 'pull_request'" in text
+        assert "github.event.workflow_run.conclusion != 'cancelled'" in text
+
+    def test_the_upload_step_is_gated_on_the_detection_output(self):
+        text = _workflow_text()
+        match = re.search(
+            r"- name: upload the bundle for the trusted workflow_run gate \(P4-2\)\n"
+            r"(.*?)(?=\n      - name: )",
+            text,
+            re.S,
+        )
+        assert match is not None, "the delivery upload step must exist"
+        body = match.group(1)
+        assert "steps.detect.outputs.bundle_present == 'true'" in body, (
+            "the upload must be gated on the detection step's output"
+        )
+        assert "github.event_name == 'pull_request'" in body, (
+            "only the pull_request path delivers"
+        )
+        assert "if-no-files-found: error" in body
+        assert "name: attested-bundle" in body
+
+    def test_the_action_passes_the_expect_head_door(self):
+        # P4-1 wiring: the composite action's verify step binds the door
+        # itself, not only the report-side binding_check.
+        text = _action_text()
+        assert '--expect-head "$PAA_EXPECTED_HEAD"' in text, (
+            "the verify door must receive the expected head (A-009's "
+            "verifier-side half)"
+        )
+        assert "PAA_EXPECTED_HEAD: ${{ inputs.expected_head }}" in text
+
+    def test_the_only_secret_is_the_trust_material(self):
+        text = _trusted_wf_text()
+        secrets = re.findall(r"secrets\.([A-Z0-9_]+)", text)
+        assert secrets == ["ATTEST_SIGNER_PUBLIC_KEY_B64"], (
+            f"the trusted gate carries only the trust material, got {secrets}"
+        )

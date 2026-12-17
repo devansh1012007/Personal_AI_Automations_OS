@@ -89,6 +89,18 @@
 #     on a pull_request event. On workflow_dispatch it falls back to
 #     github.sha (the commit the run was dispatched on).
 #
+#   * the artifact delivery for the trusted gate (P4-2): when the tree
+#     under test carries a bundle, the run uploads it as the
+#     `attested-bundle` artifact -- the delivery the
+#     `bundle-verify-required` workflow_run gate (whose file lives on
+#     the default branch and is therefore NOT PR-authored) consumes by
+#     run id. The upload is gated on the detection step's bundle_present
+#     alone (not on gate_present), so the trusted gate can verify a
+#     bundle even during the bootstrap window when the base ref does not
+#     yet carry the gate files. A bundle-less PR uploads nothing, and
+#     the trusted gate names that absence honestly (the A-010
+#     vocabulary travels with the delivery, not just the tree).
+#
 # No merge, no deploy, no release capability is present or reachable
 # from this workflow.
 # =====================================================================
@@ -104,7 +116,7 @@ name: bundle-verify
       paa_pin:
         description: "Pinned paa to verify with (v<semver> tag or 40-hex commit digest)"
         required: false
-        default: "v4.2.0"
+        default: "75de5d641595d24dae74d772cdff961c5bb9d528"
       strict:
         description: "Fail on any state other than VERIFIED (true, default) or accept VERIFIED_WITH_WARNINGS (false)"
         required: false
@@ -201,6 +213,22 @@ jobs:
           echo "gate_present=$gate_present" >> "$GITHUB_OUTPUT"
           echo "bundle_present=$bundle_present" >> "$GITHUB_OUTPUT"
 
+      - name: upload the bundle for the trusted workflow_run gate (P4-2)
+        # The delivery the trusted gate consumes by run id. Gated on
+        # bundle_present ALONE (never on gate_present): the trusted gate
+        # on the default branch must be able to verify a bundle even when
+        # the base ref does not yet carry the gate files (the bootstrap
+        # window). Only the pull_request path uploads -- a dispatch on a
+        # ref is already end-to-end trusted and produces no PR check.
+        if: >-
+          github.event_name == 'pull_request' &&
+          steps.detect.outputs.bundle_present == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: attested-bundle
+          path: attested-bundle
+          if-no-files-found: error
+
       - name: set up python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -230,9 +258,11 @@ jobs:
           # github.sha would be the wrong identity on a pull_request event).
           expected_head: ${{ github.event.pull_request.head.sha || github.sha }}
           # P1.1 bullet 1: the verifier is a pinned release, never the code
-          # under test. Default = the tagged release; see the action's docs
-          # for the tag-vs-digest trust tradeoff.
-          paa_pin: ${{ inputs.paa_pin || 'v4.2.0' }}
+          # under test. P4-1 hardened the default to the 40-hex commit
+          # digest that carries the verifier-side --expect-head door
+          # (the stronger pin per the action's own tag-vs-digest note);
+          # a v<semver> tag stays a valid dispatch input shape.
+          paa_pin: ${{ inputs.paa_pin || '75de5d641595d24dae74d772cdff961c5bb9d528' }}
           # Strict default, pinned verbatim (T-W4-002): exit 3
           # (VERIFIED_WITH_WARNINGS) is a red step. An operator may set
           # strict: false on a dispatch to accept a warned pass; the summary
