@@ -255,3 +255,51 @@ class TestSkillsMcp:
         listed = runner.invoke(app, ["skills", "list"])
         assert listed.exit_code == 0, listed.stdout
         assert "echo v0.1.0" in listed.stdout
+
+
+class TestInstallFlagBoundaries:
+    """The install door's flag refusals, and the literalness of its text.
+
+    ``--personal`` reads the personal skills dir instead of any named path —
+    taking both is a contradiction the door refuses to guess about. And
+    every operator-typed token (a source path, a ``--name`` filter) reaches
+    the console escaped: rich reads brackets as markup, so a ``[/...]``-
+    shaped value must render literally rather than swallow text or crash
+    the door with a MarkupError.
+    """
+
+    def test_personal_refuses_an_explicit_source_path(self, tmp_path: Path) -> None:
+        result = runner.invoke(app, ["skills", "install", "--personal", str(tmp_path)])
+
+        assert result.exit_code == 2
+        assert "--personal cannot take a source path" in result.output
+        assert "drop one of the two" in result.output
+
+    def test_a_bracket_shaped_source_name_renders_literally(
+        self, tmp_path: Path
+    ) -> None:
+        """A ``[...]``-shaped source path is data, not markup.
+
+        The name need not exist for the door to quote it back: an empty
+        discovery still reports where it looked, and the report must show
+        the path the operator typed.
+        """
+        ghost = tmp_path / "ghostpkg[/dim]"
+        result = runner.invoke(app, ["skills", "install", str(ghost)])
+
+        assert result.exit_code == 0, result.output
+        flattened = " ".join(result.output.split())
+        assert "no skills discovered in" in flattened
+        assert "ghostpkg[/dim]'" in flattened
+
+    def test_a_bracket_shaped_name_refusal_renders_literally(
+        self, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "empty"
+        source.mkdir()
+        result = runner.invoke(
+            app, ["skills", "install", str(source), "--name", "x[/red]"]
+        )
+
+        assert result.exit_code == 1
+        assert "no skill named 'x[/red]' in that source" in result.output
