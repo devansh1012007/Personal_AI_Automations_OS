@@ -133,7 +133,7 @@ back, and `paa verify` refuses it. Writes are atomic against a **process crash**
 splice). There is no file/parent-directory `fsync`, so this is not a
 power-loss durability guarantee.
 
-## Verification — the five doors
+## Verification — the doors
 
 `paa verify <dir>` (offline; reads the bundle and nothing else):
 
@@ -144,6 +144,7 @@ power-loss durability guarantee.
 | `chain` | The re-walked sections reproduce `chain_root`. | A substituted, renamed or reordered section. |
 | `signature` | The claim fields agree with the signed copies, `signed_over` reproduces the signed bytes, and the signature verifies under the declared algorithm with the embedded public key. | Any manifest edit after signing, including an algorithm downgrade. |
 | `key` | With `--trust <key>`: the embedded key **is** the pinned one. Without: reported `self-asserted`, never `trusted`. | A re-signed bundle from a different key. |
+| `expected-head` (P4-1, optional) | With `--expect-head <sha>`: the signed diff section's `git.head` **is** exactly the expected 40/64-hex commit sha — *a valid bundle for the wrong run is refused by name*. | A bundle from a different commit, a bundle whose git was absent, a non-sha expectation. |
 
 **Integrity and origin are separate facts, on purpose.** A bundle re-signed by
 an attacker's key is *intact* (the signature covers exactly what was signed)
@@ -155,6 +156,16 @@ The optional `--workspace <dir>` check recomputes that directory's content
 manifest and compares it to the diff section's, naming the drift
 (created/modified/deleted) instead of a bare mismatch — "verify on a clean
 checkout" means *this checkout, shown to match or shown how it doesn't*.
+
+The optional `--expect-head <sha>` check (P4-1, A-009's verifier-side half,
+now landed) takes the expected commit sha from a trusted source outside the
+bundle — the CI event's head, a base-ref file, a signed PR annotation, a
+dispatch input — and binds the bundle's signed diff identity to it. The
+refusal vocabulary is the same one the report-side binding speaks
+(`binding_check.py check`): a missing expectation, a shape-invalid sha, a
+bundle whose git was unavailable at build time, and a head mismatch each
+refuse by name. Absent option, no check row — the door is exactly as
+backward-compatible as A-009 required.
 
 ## The exit-code contract (§6.3)
 
@@ -268,18 +279,18 @@ spec's P1.1 (NEW_PRODUCT_SPEC.md:284-292) as named mechanisms:
   honest verdict there is a red step ("trust material unavailable"), never a
   silently self-asserted pass. There is no repo-level trust policy file in
   the runtime yet; the action does not pretend to enforce one.
-- **Repository and commit binding.** ORCH decision A-009: report-side this
-  wave. `binding_check.py check` reads the `paa-report/1` payload the JSON
-  door emitted and requires item 2 — the §6.2 *signed* diff identity — to
-  carry exactly one full commit sha equal to the CI event's head
-  (`github.event.pull_request.head.sha`). A mismatch, an absent or
-  non-`signed` identity, or a missing expected head all refuse by name. The
-  bundle's signature protects the head value; the verifier-side
-  `paa verify --expect-head <sha>` option is the designated follow-up
-  (backward-compatible when it lands). `--workspace` is deliberately not
-  wired: the PR checkout is GitHub's merge ref, which legitimately differs
-  from the producer's workspace — a workspace diff there would be a false
-  red, not an honest check.
+- **Repository and commit binding.** ORCH decision A-009, completed by
+  P4-1: **both** doors now bind. The verifier-side `paa verify --expect-head
+  <sha>` (wired by the action since P4-1) binds the signed diff section's
+  `git.head` inside the door itself; `binding_check.py check` reads the
+  `paa-report/1` payload the JSON door emitted and requires item 2 — the §6.2
+  *signed* diff identity — to carry exactly one full commit sha equal to the
+  CI event's head (`github.event.pull_request.head.sha`). A mismatch, an
+  absent or non-`signed` identity, or a missing expected head all refuse by
+  name — one refusal vocabulary, two doors.
+  `--workspace` is deliberately not wired: the PR checkout is GitHub's merge
+  ref, which legitimately differs from the producer's workspace — a workspace
+  diff there would be a false red, not an honest check.
 - **A concise check summary.** The action writes `$GITHUB_STEP_SUMMARY`:
   the verdict plus the §6.2 items that matter (outcome/run id, changes
   detected, bundle digest and signer/trust status), every value an inert,

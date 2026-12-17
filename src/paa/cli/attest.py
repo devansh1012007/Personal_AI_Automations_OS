@@ -379,6 +379,13 @@ def verify(
         None, "--workspace", "-w", help="Also check this checkout against the "
         "attested manifest."
     ),
+    expect_head: str | None = typer.Option(
+        None,
+        "--expect-head",
+        help="Bind the bundle to this commit sha (full 40/64-hex): the signed "
+        "diff head must carry exactly it, so a valid bundle for the wrong "
+        "run is refused by name (P4-1).",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Print the verdict as JSON."),
 ) -> None:
     """Verify an attested change bundle offline: hashes, chain, signature,
@@ -387,7 +394,9 @@ def verify(
     from paa.report.escape import _console_text
 
     try:
-        result = verify_bundle(bundle_dir, trust_key=trust, workspace=workspace)
+        result = verify_bundle(
+            bundle_dir, trust_key=trust, workspace=workspace, expect_head=expect_head
+        )
     except (
         AttributeError,
         OSError,

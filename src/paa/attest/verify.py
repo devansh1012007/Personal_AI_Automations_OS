@@ -124,6 +124,10 @@ MAX_BLOB_BYTES = 64 * 1024 * 1024
 MAX_MANIFEST_DEPTH = 64
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+#: P4-1: the two git commit digest shapes (40-hex SHA-1, 64-hex SHA-256
+#: repositories), the same pair binding_check.py's ``_FULL_SHA_RE`` names —
+#: the two doors must accept the same expectations.
+_FULL_SHA_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 
 #: The shape of a legal evidence index role: ``evidence:<door>:<ref>`` —
 #: the door names which builder input stored the blob (``observe`` for
@@ -344,6 +348,77 @@ def _resolve_trust_key(trust_key: str) -> str | None:
     return str(candidate) if candidate else None
 
 
+def _expected_head_check(
+    parsed_sections: dict[str, dict[str, Any]],
+    expect_head: str,
+) -> CheckResult:
+    """P4-1 (A-009, the verifier side): bind the signed diff head to the
+    expected commit sha.
+
+    The expectation comes from a trusted source outside the bundle (the
+    CI event's head sha, a base-ref file, a signed PR annotation or a
+    dispatch input — the plan's P4-1 list); the head it is compared
+    against is the diff section's ``git.head``, which rides the chain and
+    the signature, so a bundle cannot relabel itself past this door
+    without breaking integrity. The refusal vocabulary mirrors the
+    report-side binding (``binding_check.py``'s ``cmd_check``) on
+    purpose: one refusal language, two doors — the report-side door binds
+    the *rendered report's* identity line, this one the signed section
+    itself, and a reviewer who reads both should never meet two
+    vocabularies for the same fact.
+
+    ``expect_head`` of ``None`` means the caller asked for no binding:
+    the check does not run at all (backward compatibility is the A-009
+    note's own condition). Every non-None value — empty, shape-invalid,
+    or simply not the bundle's head — is a failed check with a named
+    reason, never a silent pass and never an exception: an operator who
+    asked for commit binding gets a named verdict, not a traceback.
+    The sha shapes are the two git digests (40-hex SHA-1, 64-hex SHA-256
+    repositories), matched case-insensitively after a strip, exactly as
+    the report-side door normalizes. ``expect_head`` is a ``str`` by the
+    caller's guard (``verify_bundle`` appends this check only for a
+    non-None expectation): ``None`` means no binding was requested and
+    runs no door at all.
+    """
+    expected = expect_head.strip().lower()
+    if not expected:
+        return CheckResult(
+            "expected-head",
+            False,
+            "no expected head provided: commit binding cannot be skipped -- "
+            "pass a full 40/64-hex commit sha to --expect-head",
+        )
+    if not _FULL_SHA_RE.fullmatch(expected):
+        return CheckResult(
+            "expected-head",
+            False,
+            f"expected head is not a full 40/64-hex commit sha: {expected!r}",
+        )
+    diff_section = parsed_sections.get("diff") or {}
+    diff_git = _mapping(diff_section.get("git"))
+    head = str(diff_git.get("head") or "").strip().lower()
+    if not head:
+        return CheckResult(
+            "expected-head",
+            False,
+            "bundle carries no attested git head (git was unavailable when "
+            "it was built): commit binding cannot be checked",
+        )
+    if head != expected:
+        return CheckResult(
+            "expected-head",
+            False,
+            f"head mismatch: bundle head {head[:12]}… != expected "
+            f"{expected[:12]}… -- the bundle was produced on a different "
+            "commit than expected",
+        )
+    return CheckResult(
+        "expected-head",
+        True,
+        f"bundle head is bound to the expected head {expected[:12]}…",
+    )
+
+
 def _consistency_check(
     bundle_dir: Path,
     parsed_sections: dict[str, dict[str, Any]],
@@ -510,13 +585,18 @@ def verify_bundle(
     *,
     trust_key: str | None = None,
     workspace: Path | None = None,
+    expect_head: str | None = None,
 ) -> VerificationResult:
     """Verify one attested change bundle, offline, against its own bytes.
 
     ``trust_key`` is a public key in base64 (or the path of a key file
     / public-key file carrying one); when given, the embedded key must
     match it or the ``key`` check fails. ``workspace`` adds the
-    checkout-equivalence check. Neither argument reaches for a database.
+    checkout-equivalence check. ``expect_head`` (P4-1) adds the
+    commit-binding door: the signed diff head must carry exactly this
+    sha, so *a valid bundle for the wrong run is refused by name*.
+    ``None`` (the default) runs no binding — the historical verdict is
+    unchanged. None of the arguments reaches for a database.
     """
     checks: list[CheckResult] = []
     manifest_path = bundle_dir / "manifest.json"
@@ -808,6 +888,10 @@ def verify_bundle(
 
     # -- the consistency door: evidence bound to the attested identity -------
     checks.append(_consistency_check(bundle_dir, parsed_sections, evidence_rows))
+
+    # -- the expected-head door (P4-1): the signed identity bound to the run --
+    if expect_head is not None:
+        checks.append(_expected_head_check(parsed_sections, expect_head))
 
     # -- the summary, so the verdict quotes what it verified ----------------
     test_entries = _rows((parsed_sections.get("tests") or {}).get("entries"))
