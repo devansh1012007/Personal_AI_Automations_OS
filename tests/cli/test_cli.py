@@ -1485,3 +1485,53 @@ class TestServePortPrecedence:
         reset_settings_cache()
 
         assert self._invoke_serve(monkeypatch) == [8787]
+
+
+class TestAttestMdFenceFlattening:
+    """The verify fence's path goes through the canonical flattener.
+
+    ``_plain_text`` and ``_console_text`` are one discipline with two
+    halves: the markdown-bound half flattens every C0 control, DEL **and
+    the C1 range** (U+0080-U+009F) before the value reaches a template —
+    the same coverage the console-bound half applies. A C1 byte in a
+    bundle path used to survive the plain half while the console half
+    stripped it; the parity holds both ways now.
+    """
+
+    def test_the_md_verify_fence_flattens_c0_del_and_c1(self) -> None:
+        from paa.cli.attest import _md_command
+
+        hostile = "a\u0000b\u007fc\u0085d\u009fe"
+        block = _md_command(Path(f"bundles/{hostile}"))
+
+        # Every control became a space; nothing terminal- or template-
+        # shaping survives into the pasted command.
+        assert "paa verify bundles/a b c d e" in block
+        for char in ("\u0000", "\u007f", "\u0085", "\u009f"):
+            assert char not in block
+
+
+class TestObserveReservedLoaderKeys:
+    """The observe door's ``--env`` refuses the loader-injection names.
+
+    ``LD_AUDIT`` and the macOS ``DYLD_LIBRARY_PATH`` / ``DYLD_FRAMEWORK_PATH``
+    pair sit in the canonical reserved set beside ``LD_PRELOAD`` and
+    ``DYLD_INSERT_LIBRARIES`` — the set every ``--env`` door shares, so an
+    observed child cannot be handed a preload or a library redirect under a
+    name the older set missed.
+    """
+
+    @pytest.mark.parametrize(
+        "assignment",
+        [
+            "LD_AUDIT=/tmp/evil.so",
+            "ld_audit=/tmp/evil.so",
+            "DYLD_LIBRARY_PATH=/tmp/evil",
+            "DYLD_FRAMEWORK_PATH=/tmp/evil",
+        ],
+    )
+    def test_the_loader_names_are_refused(self, assignment: str) -> None:
+        result = runner.invoke(app, ["observe", "--env", assignment, "--", "true"])
+        assert result.exit_code == 2
+        assert "reserved child key" in result.output
+        assert "/tmp/evil" not in result.output
