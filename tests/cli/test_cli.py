@@ -1227,3 +1227,156 @@ class TestServeUnattendedSandbox:
         result = runner.invoke(app, ["serve"])
 
         assert result.exit_code == 0, result.output
+
+
+class TestAttestDefaultBundleNaming:
+    """The default bundle directory names the build to microsecond precision.
+
+    A per-second stamp made two same-second builds silently clobber the
+    first bundle's signed manifest — the second ``attest build`` wrote into
+    the directory the first already signed. The microseconds in the stamp
+    are the fix; this pin holds the default path to them.
+    """
+
+    def test_two_same_second_builds_get_two_directories(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import paa.attest.bundle as bundle_module
+        from paa.attest.bundle import BuildResult
+
+        seen: list[Path] = []
+
+        def _stub_key(path: Path, allow_insecure: bool = False) -> object:
+            return object()
+
+        def _stub_build(out_dir: Path, **kwargs: object) -> BuildResult:
+            seen.append(out_dir)
+            return BuildResult(
+                bundle_dir=out_dir,
+                bundle_id="b-1",
+                chain_root="r-1",
+                key_id="0123456789abcdef",
+                algorithm="ed25519",
+                section_sizes={"manifest": 1},
+                evidence_count=0,
+                observed_tests=0,
+                asserted_tests=0,
+                warnings=(),
+            )
+
+        monkeypatch.setattr(bundle_module, "load_or_generate_key", _stub_key)
+        monkeypatch.setattr(bundle_module, "build_bundle", _stub_build)
+
+        first = runner.invoke(app, ["attest", "build", "--goal", "x"])
+        assert first.exit_code == 0, first.output
+        second = runner.invoke(app, ["attest", "build", "--goal", "x"])
+        assert second.exit_code == 0, second.output
+
+        assert len(seen) == 2
+        first_dir, second_dir = seen
+        # Distinct even back to back: the stamp carries microseconds, so a
+        # same-second default-path build cannot reuse — and overwrite — the
+        # first bundle's directory.
+        assert first_dir != second_dir
+        # The leaf is the stamp: date, T, clock, microseconds (%f) — 21 chars.
+        assert len(first_dir.name) == 21, first_dir.name
+
+
+class TestAttestPrOutWrite:
+    """An unwritable ``--out`` is a named refusal, not a traceback.
+
+    Verification has already run by the time the body is written; an
+    unwritable path must not replace the completed work with a bare
+    OSError traceback.
+    """
+
+    def test_an_unwritable_out_path_refuses_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import paa.attest.verify as verify_module
+        import paa.cli.attest as attest_module
+        from paa.attest.verify import CheckResult, VerificationResult
+
+        def _pretends_clean(
+            directory: Path, **kwargs: object
+        ) -> VerificationResult:
+            return VerificationResult(
+                ok=True, checks=(CheckResult("manifest", True, "clean"),)
+            )
+
+        monkeypatch.setattr(verify_module, "verify_bundle", _pretends_clean)
+        monkeypatch.setattr(attest_module, "_pr_body", lambda *a, **k: "body")
+
+        # A file where the --out parent directory should be: the write
+        # cannot succeed on any platform.
+        blocker = tmp_path / "blocker.txt"
+        blocker.write_text("a file, not a directory", encoding="utf-8")
+
+        result = runner.invoke(
+            app,
+            ["attest", "pr", str(tmp_path), "--out", str(blocker / "sub" / "body.md")],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "pr refused" in result.stdout
+        assert "cannot write body" in result.stdout
+
+
+class TestEvalDuplicateHarnesses:
+    """A repeated ``--harnesses`` value dedupes instead of dying misleadingly.
+
+    The matrix runs one adapter per distinct harness id; handing it the same
+    adapter twice tripped the one-pair-one-workspace guard and blamed a
+    re-run that never happened. The door dedupes order-preservingly, and
+    the reproduce line inherits the dedup.
+    """
+
+    def test_a_repeated_harness_runs_once_and_reproduces_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from collections.abc import Sequence
+
+        import paa.evals.runner as evals_runner
+        from paa.evals.harnesses import HarnessAdapter
+        from paa.evals.runner import EvalReport
+        from paa.evals.tasks import EvalTask
+
+        seen: dict[str, object] = {}
+
+        async def fake_run_matrix(
+            self: object,
+            selected: Sequence[EvalTask],
+            adapters: Sequence[HarnessAdapter],
+            *,
+            argv: Sequence[str],
+            timeout_s: float,
+        ) -> EvalReport:
+            seen["adapters"] = list(adapters)
+            seen["argv"] = list(argv)
+            return EvalReport(
+                eval_id="eval-test",
+                correlation_id=uuid.uuid4(),
+                argv=tuple(argv),
+                rows=[],
+            )
+
+        monkeypatch.setattr(evals_runner.EvalRunner, "run_matrix", fake_run_matrix)
+
+        result = runner.invoke(
+            app,
+            [
+                "eval", "run",
+                "--tasks", "reverse-util",
+                "--harnesses", "claude-code",
+                "--harnesses", "claude-code",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        adapters = seen["adapters"]
+        assert isinstance(adapters, list)
+        assert len(adapters) == 1  # one pair, not a duplicated workspace
+        argv = seen["argv"]
+        assert isinstance(argv, list)
+        assert argv.count("--harnesses") == 1  # the reproduce line inherits the dedup
+        assert argv.count("claude-code") == 1
