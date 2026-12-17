@@ -277,6 +277,19 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   **done in Wave 9** (C9.3 the RPC host + ADR-0055 freezing `paa-pipeline/1`,
   C9.4 `builtin.mcp-host`, C9.5 the authoring kit); the hosted marketplace
   (P5) shipped on the operator's explicit order (C9.1) — the ask lifted the gate.
+- ~~P4 (CI enforcement hardening): the verifier-side `paa verify
+  --expect-head` (A-009) and the trusted workflow_run pattern~~ → **done
+  2026-12-17, PR #31** (the P4 campaign row above); branch protection
+  carries `bundle-verify (trusted)`; the tamper drill (PR #33, closed
+  unmerged) is the live acceptance evidence.
+- ~~P5 (the integration spikes)~~ → **the spike round done 2026-12-17,
+  PR #32**: the droid adapter registered (T1, version-ranged) with the
+  authenticated continuation named; CodeLayer documented honestly as a
+  non-integration until an operator session.
+- P3's real run (G1) + P6 (pilot, kill gate G-B) + P7 (team product) stay
+  operator-gated by the plan's own rules: model key, reviewer, Docker host,
+  recruitment. The instruments are in place (run book, reviewer sheet,
+  live_server_pass, ADR-0058 proposals, the droid continuation).
 - ~~P5-lite (the `pipeline` package kind, local-dir + pinned-git distribution,
   signed `.paapkg` through the five gates)~~ → **done in Wave 8** (C8.6); publishing
   to a hub and the loop economy followed in Wave 9 (C9.1) — what stays conditional
@@ -341,6 +354,55 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 - Residual, operator-gated by design: §10 pilot criteria, §11 open decisions, the
   verifier-side `paa verify --expect-head` (A-009, designated additive follow-up), the
   trusted-checkout workflow_run/merge-queue pattern, P2 / multi-user G1 / H4 / H5 gates.
+
+### Closed campaign: P4-CI-ENFORCEMENT — the next-phases spec, Phase 4 (2026-12-17, closed — merged as PR #31)
+
+- Run dir: `docs/agent-ops/20261217-p4-ci-enforcement/`; adopted plan:
+  `docs/plans/2026-12-15-paa-next-phases.md` §6 (P4-1..P4-4). Branch:
+  `ops/20261217-p4-ci-enforcement` @ BASE `195fdf1`; merged as `eac791f`.
+- Scope: the verifier-side `paa verify --expect-head` door (A-009, both
+  doors now bind; the composite action passes the option; the default paa_pin
+  hardened to the WS-1 40-hex digest), the trusted `workflow_run` gate
+  (`bundle-verify-required.yml`: file from the default branch, artifact
+  consumed BY RUN ID, the `bundle-verify (trusted)` check-run posting with
+  the A-010 named-skip vocabulary), the shape tests + the executed-script
+  tests (16, stubbed curl), the marketplace readiness checklist, and the
+  Track B boundary disposition (6 fixed-with-tests / 17 open, the zero-by-P4
+  target honestly not met).
+- REV-1 APPROVE-WITH-CHANGES with both majors fixed in-campaign (the probe's
+  stdin double-feed — found by EXECUTING the script; the skipped→green
+  mapping). Branch protection now requires 9 contexts including
+  `bundle-verify (trusted)`.
+- Live evidence after merge: PR #32 carried the trusted gate's first real
+  run (absent-honest → neutral named-skip check, satisfies protection,
+  PR merged); the tamper drill PR #33 proved the acceptance line — its own
+  gate tampered green, the trusted check RED (`trust material unavailable` —
+  the repo has no ATTEST_SIGNER_PUBLIC_KEY_B64 secret yet, the named
+  fail-closed refusal), BLOCKED, closed unmerged. Full close-out in the
+  campaign SUMMARY.md.
+
+### Closed campaign: P3-RUNNABLE + P5-SPIKES — Phases 3 (runnable subset) and 5 (2026-12-17, closed — merged as PR #32)
+
+- Run dirs: `docs/agent-ops/20261217-p3-runnable-drills/`,
+  `docs/agent-ops/20261217-p5-integration-spikes/`; merged as `2f35022d`.
+- P3 scope: the G1 drill floor live (kill −9 → truthful partial record;
+  flipped byte → named refusal; non-cooperating harness → T1 floor with
+  zero mediated events; clean-machine verify from the built wheel —
+  container deviation stated), the missing-backend honesty fix (drill
+  catch, 2 tests), the reviewer sheet, ADR-0058 (the nine §11 defaults,
+  PROPOSED — owner confirms), the operator-gated items documented with
+  their instruments. Evidence pack:
+  `docs/operations/2026-12-17-g1-evidence/`.
+- P5 scope: the droid spike (installer inspected not piped; wrap proven T1
+  live; ACP handshake to droid's named auth refusal; the DROID adapter
+  registered observed/T1 with version range + FACTORY_API_KEY allowlist +
+  launcher + 8 stub tests) and the CodeLayer statement (the three wrappers,
+  the approval-coexistence question, the honest negative result).
+- Operator-gated remainder, do not re-derive: the real G1 run (model key),
+  the reviewer's five answers, live_server_pass on a Docker host, the
+  ADR-0058 confirmations, and the droid authenticated continuation
+  (FACTORY_API_KEY). P6 (pilot recruitment, kill gate G-B) is human-gated
+  by design; P7 waits on G-B.
 
 ### Closed campaign: P2-CONTAINMENT-HONESTY — the next-phases spec, Phase 2 (2026-12-17, closed — merged as PR #28)
 
