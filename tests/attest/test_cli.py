@@ -367,6 +367,7 @@ class TestRefusalsAndLabels:
         assert result.exit_code == 2
         assert "attest refused" in result.output
         assert "group/world accessible" in result.output
+        assert "Traceback" not in result.output
 
     def test_a_started_bundle_is_refused_by_verify(
         self, git_ws: Path, home: Path

@@ -17,6 +17,13 @@ here is the authoritative one — 30 rows, not 29.
 
 ## Row-by-row verdicts
 
+Citation shift note (post-door-test): the two door tests committed in `abeda59` inserted
+63 lines mid-file in `tests/attest/test_cli.py`, shifting that file's older citations below
+line 308 by +63 (row 9's anti-swap tests now live at :616/:591/:654/:666). Blame-pruning
+note: where `git blame` over a region also names the repo's initial squash import
+(`9631b5e`), the table and the ledger's `fix_commits` record the *fix* commits only — the
+squash attribution carries no fix semantics and is deliberately pruned.
+
 | # | finding (path:line in ledger) | verdict | live handling (current lines) | covering tests | fix commit(s) (blame) |
 |---|---|---|---|---|---|
 | 1 | policy.py:69 forbidden-root bare substring | FIXED | `agents/policy.py:116-119` boundary lookarounds `_FORBIDDEN_ROOT_PATTERNS`, applied `_check_paths:439-441` | `tests/agents/test_policy.py:620-676` (TestPathGuards, :636 long-token case) | 62b8100 |
@@ -27,7 +34,7 @@ here is the authoritative one — 30 rows, not 29.
 | 6 | attest/bundle.py:670 extra_evidence run_id | FIXED | `attest/bundle.py:795-802` no-`run_id` refusal; empty-`run_id` observe half :522-531 | `test_bundle.py:487-535` | 64ddae1 |
 | 7 | attest/bundle.py:670 evidence bypasses secret scan | FIXED | `attest/bundle.py:786-787` bytes scanned; :845 observed command rows scanned | `test_bundle.py:441-473` | 63c5a0e, 64ddae1 |
 | 8 | cli/attest.py:148 PaaError escapes | FIXED | `cli/attest.py:182-206` key load inside the try boundary → `typer.Exit(2)` | unit: `test_bundle.py:600-621`; **CLI-door test absent → W1 adds it** | 9c30f92, be7697c, cc39089 |
-| 9 | cli/attest.py:261 anti-swap AttributeError | FIXED | `cli/attest.py:331-350` re-verify wrap catches `AttributeError`; first verify :313-324 | `tests/attest/test_cli.py:553` (+ :528/:591/:603) | 66b4339, be7697c, cc39089 |
+| 9 | cli/attest.py:261 anti-swap AttributeError | FIXED | `cli/attest.py:331-350` re-verify wrap catches `AttributeError`; first verify :313-324 | `tests/attest/test_cli.py:616` (+ :591/:654/:606, shifted by the door tests) | 66b4339, be7697c, cc39089 |
 | 10 | cli/record.py:272 non-UTF-8 record.json traceback | FIXED | `cli/record.py:396-404` `UnicodeDecodeError` caught in the verify door, "A traceback is not a verdict" | recorder CLI suite | be7697c |
 | 11 | ledger/events.py:60 naive datetime env-dependent | FIXED | `ledger/events.py:57-73` naive datetime refused loudly in `_json_fallback` | `tests/ledger/test_store.py:869-911` (host-independence class) | f5d6745, 9631b5e |
 | 12 | ledger/recovery.py:1373 restore point resets step 0 | FIXED | `ledger/recovery.py:1617-1647` `restored_step_index` + mark hash; disagreement half :1601-1616; replay fold `replay.py:303-305` | `tests/ledger/test_recovery.py:1150/:1172/:1197` | f5d6745, 03f635a |
@@ -41,7 +48,7 @@ here is the authoritative one — 30 rows, not 29.
 | 20 | recorder/tools.py:344 non-OSError escape | FIXED | `recorder/tools.py:269-304` `SandboxError`/`ValueError` → ToolExecution results | `test_proxy.py:374/:387` | 1b9d815, 64ddae1 |
 | 21 | sandbox/docker_backend.py:1148 unbounded docker logs | FIXED | `docker_backend.py:1685-1745` `_collect_logs` streams via `_read_capped` (:1639-1683), drains-but-not-stores past cap, concurrent reads, wedged-client kill | `tests/sandbox/test_docker_backend.py:2151/:2178/:2201/:2130` | 1df502e, 4a0f761 |
 | 22 | sandbox/dryrun_backend.py:93 env divergence | FIXED | `dryrun_backend.py:113-126` `build_child_env` with resolved workspace in the record | `tests/sandbox/test_dryrun_backend.py:44/:75` | 03f635a, 1df502e |
-| 23 | sandbox/recursion.py:119 guard unwired | FIXED | `sandbox/base.py:781-806` RecursionGuard at the cross-process seam (P2-3), `PAA_RECURSION_DEPTH` reserved (:703-708, re-asserted :814-815) | `tests/sandbox/test_recursion.py:293-394` (7 tests) | 9f1015d |
+| 23 | sandbox/recursion.py:119 guard unwired | FIXED | wiring in `sandbox/base.py:781-806` (P2-3); the ledger's re-anchored line 27 is this module's own three-homes docstring — the in-file anchor the module carries for the DECIDED split | `tests/sandbox/test_recursion.py:293-394` (7 tests) | 9f1015d |
 | 24 | subprocess_backend.py:912 timeout mislabel + grandchild | FIXED | `subprocess_backend.py:1305-1334` poll-based `_await_exit_by_poll`; group killed first unconditionally :974-987; `_kill_tree:1426-1481` no early return | `tests/sandbox/test_subprocess_backend.py:561/:593/:629+/:213` | 7169a50 |
 | 25 | subprocess_backend.py:1286 `_collect` data loss | FIXED | `subprocess_backend.py:1393-1422` caller-owned accumulator survives reader cancellation; call sites :740-742, :1027-1029 | `test_subprocess_backend.py:709` | 1df502e |
 | 26 | subprocess_backend.py:1293 cancel swallowed | FIXED | `subprocess_backend.py:1410-1414` only `TimeoutError` caught; CancelledError re-raises; call-site handlers :989-1009/:1252-1270 reap-and-reraise | `test_subprocess_backend.py:820`; `test_cancellation.py:178` | 1df502e |
