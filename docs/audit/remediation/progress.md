@@ -50,3 +50,21 @@ report; fix commits blame-cited per row). Rows flipped to `FIXED-ON-TOUCH` with
 **Boundary MEDIUMs remaining: zero** — the plan §9 rule-2 target, now measured against
 live code instead of stale rows. The 180 open MEDIUMs sit outside the security boundary
 modules; the 388 open LOWs stay for the P3 themed sweeps / judgement triage.
+
+## P2 wave-1 reconciliation (2026-12-18)
+
+Campaign `docs/agent-ops/20261218-p2m-verify/` (wave 1: storage, tui, coder —
+three isolated-worktree subagent verifications, row-by-row evidence in
+`reports/W1-*.md`): all 51 open MEDIUM rows in those modules (storage 222-241,
+tui 246-262, coder 116-129) verified fixed in the live tree by the earlier P2
+wave series (WS-M1 `ff05510`, WS-M2 `036ac0a`, WS-M4 `ec66b76`); every covering
+test run and passing; rows flipped to `FIXED-ON-TOUCH`. No production or test
+file changed — the reconciliation is the deliverable.
+
+| Severity | Total | Fixed | Remaining |
+|---|---|---|---|
+| CRITICAL | 4 | 4 | 0 |
+| HIGH | 69 | 69 | 0 |
+| MEDIUM | 211 | 82 | 129 |
+| LOW | 389 | 1 | 388 |
+| **Total** | **673** | **156** | **517** |
