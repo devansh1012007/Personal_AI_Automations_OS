@@ -72,47 +72,47 @@ HIGH,src/paa/validation/engine.py,245,245,test suite runs even when earlier chec
 HIGH,src/paa/validation/patch.py,395,395,removed lines starting with `-- ` are misparsed as new file headers; valid patches are rejected,w3_a29,1,FIXED-P1,58a51fb
 HIGH,src/paa/validation/schema_validator.py,393,393,multipleOf check raises OverflowError/ValueError instead of returning a verdict,w3_a30,1,FIXED-PR5,6b9da65
 HIGH,tests/cli/test_cli.py,517,517,"`test_agent_handles_model_error` never raises `ModelUnavailableError`; it raises `TypeError`, and its assertions pass by accident",w4_a24,1,FIXED-PR5,da6b33f
-MEDIUM,.env.example,34,34,documented `PAA_STORAGE__S3_ENDPOINT` override is silently ignored: docker-compose.yml hardcodes it and `environment:` beats `env_file`,w3_a38,1,REMAINING,
-MEDIUM,deploy/fetch-images.sh,313,313,"319 (with 337-348, 622-626, 741-774) — empty `profiles:` block escapes the reader's refusal when a second compose file follows; service silently vanishes from the plan with exit 0",w3_a36,1,REMAINING,
-MEDIUM,pyproject.toml,154,154,ruff `ignore` selector `ASYNC240` does not exist in ruff versions the file's own floor admits; lint gate hard-fails,w3_a38,1,REMAINING,
-MEDIUM,src/paa/acp/client.py,603,603,silent 64 KB truncation of agent file reads (`served.truncated` dropped),w1_a02,1,REMAINING,
-MEDIUM,src/paa/acp/fs.py,112,112,"capped-slice decode falsely refuses a valid UTF-8 file as ""binary"" when the 64 KB cap splits a multi-byte character",w1_a02,1,REMAINING,
-MEDIUM,src/paa/agents/base.py,369,369,"budget exhaustion raises out of `run()` instead of returning a structured failure, violating `run()`'s own guarantee",w1_a04,1,REMAINING,
-MEDIUM,src/paa/agents/context_agents.py,332,332,a negative-cosine vector hit raises pydantic ValidationError and fails the whole planner context build,w1_a05,1,REMAINING,
-MEDIUM,src/paa/agents/context_agents.py,428,428,WorkerContextBuilder is wired but unreachable; the worker context boundary is never enforced at runtime,w1_a05,1,REMAINING,
-MEDIUM,src/paa/agents/delegation.py,112,112,"release() never decrements _node_count; the ""expanded-node ceiling"" ratchets monotonically and eventually refuses legitimate sequential delegations",w1_a05,1,REMAINING,
-MEDIUM,src/paa/agents/delegation.py,129,129,"release() deletes a shared edge unconditionally, lifting the cycle guard while an identical concurrent delegation is still live",w1_a05,1,REMAINING,
+MEDIUM,.env.example,34,34,documented `PAA_STORAGE__S3_ENDPOINT` override is silently ignored: docker-compose.yml hardcodes it and `environment:` beats `env_file`,w3_a38,1,FIXED-ON-TOUCH,8e8cd63
+MEDIUM,deploy/fetch-images.sh,313,313,"319 (with 337-348, 622-626, 741-774) — empty `profiles:` block escapes the reader's refusal when a second compose file follows; service silently vanishes from the plan with exit 0",w3_a36,1,FIXED-ON-TOUCH,93a41a1
+MEDIUM,pyproject.toml,154,154,ruff `ignore` selector `ASYNC240` does not exist in ruff versions the file's own floor admits; lint gate hard-fails,w3_a38,1,FIXED-ON-TOUCH,ee201d5
+MEDIUM,src/paa/acp/client.py,603,603,silent 64 KB truncation of agent file reads (`served.truncated` dropped),w1_a02,1,FIXED-ON-TOUCH,16e3e71
+MEDIUM,src/paa/acp/fs.py,112,112,"capped-slice decode falsely refuses a valid UTF-8 file as ""binary"" when the 64 KB cap splits a multi-byte character",w1_a02,1,FIXED-ON-TOUCH,16e3e71
+MEDIUM,src/paa/agents/base.py,369,369,"budget exhaustion raises out of `run()` instead of returning a structured failure, violating `run()`'s own guarantee",w1_a04,1,FIXED-ON-TOUCH,62b8100
+MEDIUM,src/paa/agents/context_agents.py,332,332,a negative-cosine vector hit raises pydantic ValidationError and fails the whole planner context build,w1_a05,1,FIXED-ON-TOUCH,62b8100
+MEDIUM,src/paa/agents/context_agents.py,428,428,"WorkerContextBuilder is wired but unreachable; the worker context boundary is never enforced at runtime — wontfix-documented (2026-12-18 wave 3): available-but-unwired builder, stated in its own docstring; the wiring point is the pipelines/builtin.py execute stage; boundary behavior when run is tested",w1_a05,1,WONTFIX-DOCUMENTED,
+MEDIUM,src/paa/agents/delegation.py,112,112,"release() never decrements _node_count; the ""expanded-node ceiling"" ratchets monotonically and eventually refuses legitimate sequential delegations",w1_a05,1,FIXED-ON-TOUCH,62b8100
+MEDIUM,src/paa/agents/delegation.py,129,129,"release() deletes a shared edge unconditionally, lifting the cycle guard while an identical concurrent delegation is still live",w1_a05,1,FIXED-ON-TOUCH,62b8100
 MEDIUM,src/paa/agents/policy.py,69,116,"78, 243-245 — forbidden-root check is a bare substring match with no boundary, so ordinary plans are hard-blocked in every mode",w1_a06,1,FIXED-ON-TOUCH,62b8100
 MEDIUM,src/paa/agents/policy.py,248,174,path-traversal check only inspects *quoted* substrings; argv-list plans (the shape `_render` deliberately normalizes to) bypass it,w1_a06,1,FIXED-ON-TOUCH,05d5ee5 850dfd1
 MEDIUM,src/paa/agents/policy.py,253,479,operator-authored rule severities `gate` and `warn` are silently no-ops (fail-open on operator intent),w1_a06,1,FIXED-ON-TOUCH,62b8100
-MEDIUM,src/paa/agents/reasoning.py,120,120,"planner reads `_tokens` from the model result, a key no model-layer component ever provides; token budgeting for planning is always zero",w1_a07,1,REMAINING,
-MEDIUM,src/paa/agents/reasoning.py,455,455,`or 30.0` silently overrides MAX's documented unbounded wall clock,"cross_a14,w1_a07",2,REMAINING,
-MEDIUM,src/paa/api/app.py,222,222,POST /signals turns a client error (non-JSON string payload) into an unhandled 500,w1_a09,1,REMAINING,
-MEDIUM,src/paa/api/app.py,390,390,`_signal_repo` rebuilds the blob store (and a fresh S3 client) on every request,w1_a09,1,REMAINING,
+MEDIUM,src/paa/agents/reasoning.py,120,120,"planner reads `_tokens` from the model result, a key no model-layer component ever provides; token budgeting for planning is always zero",w1_a07,1,FIXED-ON-TOUCH,bb7d502
+MEDIUM,src/paa/agents/reasoning.py,455,455,`or 30.0` silently overrides MAX's documented unbounded wall clock,"cross_a14,w1_a07",2,FIXED-ON-TOUCH,62b8100
+MEDIUM,src/paa/api/app.py,222,222,POST /signals turns a client error (non-JSON string payload) into an unhandled 500,w1_a09,1,FIXED-ON-TOUCH,16e3e71
+MEDIUM,src/paa/api/app.py,390,390,`_signal_repo` rebuilds the blob store (and a fresh S3 client) on every request,w1_a09,1,FIXED-ON-TOUCH,16e3e71
 MEDIUM,src/paa/attest/bundle.py,111,111,"the ""secret assignment"" pattern misses `+`/`-`-prefixed unified-diff lines, so secrets added in the diff pass the scan",w1_a10,1,FIXED-ON-TOUCH,64ddae1 f5555b6
 MEDIUM,src/paa/attest/bundle.py,585,664,phase-1 skeleton unconditionally overwrites an existing final manifest; a failed rebuild destroys the previously signed bundle,w1_a10,1,FIXED-ON-TOUCH,64ddae1
 MEDIUM,src/paa/attest/bundle.py,670,795,extra_evidence rows without `run_id` (and observe bundles with an empty `run_id`) produce signed bundles that fail the project's own verifier,w1_a10,1,FIXED-ON-TOUCH,64ddae1
 MEDIUM,src/paa/attest/bundle.py,670,786,689 & 698-727 — extra_evidence bytes and observed command rows bypass the secret scan entirely,w1_a10,1,FIXED-ON-TOUCH,63c5a0e 64ddae1
-MEDIUM,src/paa/chat/extensions.py,672,672,"`_latest_staged` picks the ""highest"" version by lexicographic path-name max, misordering semver",w1_a13,1,REMAINING,
-MEDIUM,src/paa/chat/extensions.py,856,856,mandate_permissions is enforced on the capability catalogue but not on the dispatch path,w1_a13,1,REMAINING,
-MEDIUM,src/paa/chat/extensions.py,871,871,a skill result that is `ok` but `output_valid=False` is journalled as a failure yet returned and rendered as a success to the model; an unserializable output crashes the turn after the call succeeded,cross_a12,1,REMAINING,
-MEDIUM,src/paa/chat/loop.py,1054,1054,"directive rounds pass only the current round's skill result, dropping earlier rounds from the prompt","cross_a12,w1_a13",2,REMAINING,
+MEDIUM,src/paa/chat/extensions.py,672,672,"`_latest_staged` picks the ""highest"" version by lexicographic path-name max, misordering semver",w1_a13,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/chat/extensions.py,856,856,mandate_permissions is enforced on the capability catalogue but not on the dispatch path,w1_a13,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/chat/extensions.py,871,871,a skill result that is `ok` but `output_valid=False` is journalled as a failure yet returned and rendered as a success to the model; an unserializable output crashes the turn after the call succeeded,cross_a12,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/chat/loop.py,1054,1054,"directive rounds pass only the current round's skill result, dropping earlier rounds from the prompt","cross_a12,w1_a13",2,FIXED-ON-TOUCH,64ddae1
 MEDIUM,src/paa/cli/attest.py,148,182,PaaError from key loading escapes `attest_build` uncaught (try block starts too late),w1_a16,1,FIXED-ON-TOUCH,9c30f92 be7697c cc39089
 MEDIUM,src/paa/cli/attest.py,261,331,"274,441-473 — the `attest_pr` anti-swap re-verification can itself crash with an uncaught `AttributeError` on a swapped manifest",w1_a16,1,FIXED-ON-TOUCH,66b4339 be7697c cc39089
-MEDIUM,src/paa/cli/chat.py,84,84,"88,121-126,154 — user-controlled values printed through Rich with markup enabled → `MarkupError` traceback instead of the clean refusal",w1_a16,1,REMAINING,
-MEDIUM,src/paa/cli/coder.py,153,153,"`--resume <unknown-id>` silently ""resumes"" an empty session",w1_a17,1,REMAINING,
-MEDIUM,src/paa/cli/coder.py,154,154,resume path crashes on a torn transcript line (unhandled JSONDecodeError),w1_a17,1,REMAINING,
-MEDIUM,src/paa/cli/eval.py,163,163,`--all` produce a reproduce line the command itself refuses,w1_a17,1,REMAINING,
-MEDIUM,src/paa/cli/init_wizard.py,173,173,"interactive ""replace"" silently no-ops on dotenv-parseable but non-canonical key lines, while reporting success",w1_a18,1,REMAINING,
+MEDIUM,src/paa/cli/chat.py,84,84,"88,121-126,154 — user-controlled values printed through Rich with markup enabled → `MarkupError` traceback instead of the clean refusal",w1_a16,1,FIXED-ON-TOUCH,be7697c
+MEDIUM,src/paa/cli/coder.py,153,153,"`--resume <unknown-id>` silently ""resumes"" an empty session",w1_a17,1,FIXED-ON-TOUCH,be7697c
+MEDIUM,src/paa/cli/coder.py,154,154,resume path crashes on a torn transcript line (unhandled JSONDecodeError),w1_a17,1,FIXED-ON-TOUCH,be7697c
+MEDIUM,src/paa/cli/eval.py,163,163,`--all` produce a reproduce line the command itself refuses,w1_a17,1,FIXED-ON-TOUCH,be7697c
+MEDIUM,src/paa/cli/init_wizard.py,173,173,"interactive ""replace"" silently no-ops on dotenv-parseable but non-canonical key lines, while reporting success",w1_a18,1,FIXED-ON-TOUCH,be7697c
 MEDIUM,src/paa/cli/main.py,165,165,"`submit`/`run` assume `TaskOutcome`, but `Runtime.run` can return `PipelineResult` → AttributeError after the task already ran",w1_a19,1,FIXED-PR5,7010901
-MEDIUM,src/paa/cli/main.py,411,413,`paa doctor` (and every one-shot command) dies with a raw `ValidationError` traceback on invalid settings; only `serve` has the clean refusal,"cross_a02,w1_a19",2,REMAINING,
-MEDIUM,src/paa/cli/pipeline.py,537,537,model reply printed through rich markup: a reply containing `[/bold]` crashes the CLI after the turn was journalled as completed,w1_a20,1,REMAINING,
-MEDIUM,src/paa/cli/pipeline.py,575,575,coder one-shot never journals `run_failed`; a failed run leaves a dangling `PIPELINE_RUN_STARTED` and dumps a traceback,w1_a20,1,REMAINING,
-MEDIUM,src/paa/cli/pipeline.py,587,587,pipeline-door plan mode allows `submit_task`/`run_task`/`remember_fact` (permission widening vs the coder CLI's identical door),w1_a20,1,REMAINING,
-MEDIUM,src/paa/cli/pipeline.py,705,705,"`builtin.observe` registry door lets the shared driver's documented `PaaError` escape uncaught, crashing with a traceback where the sibling door refuses cleanly",w1_a20,1,REMAINING,
+MEDIUM,src/paa/cli/main.py,411,413,`paa doctor` (and every one-shot command) dies with a raw `ValidationError` traceback on invalid settings; only `serve` has the clean refusal,"cross_a02,w1_a19",2,FIXED-ON-TOUCH,be7697c
+MEDIUM,src/paa/cli/pipeline.py,537,537,model reply printed through rich markup: a reply containing `[/bold]` crashes the CLI after the turn was journalled as completed,w1_a20,1,FIXED-ON-TOUCH,be7697c
+MEDIUM,src/paa/cli/pipeline.py,575,575,coder one-shot never journals `run_failed`; a failed run leaves a dangling `PIPELINE_RUN_STARTED` and dumps a traceback,w1_a20,1,FIXED-ON-TOUCH,be7697c
+MEDIUM,src/paa/cli/pipeline.py,587,587,pipeline-door plan mode allows `submit_task`/`run_task`/`remember_fact` (permission widening vs the coder CLI's identical door),w1_a20,1,FIXED-ON-TOUCH,be7697c 4af494d
+MEDIUM,src/paa/cli/pipeline.py,705,705,"`builtin.observe` registry door lets the shared driver's documented `PaaError` escape uncaught, crashing with a traceback where the sibling door refuses cleanly",w1_a20,1,FIXED-ON-TOUCH,be7697c
 MEDIUM,src/paa/cli/record.py,272,398,`paa record verify` crashes with a raw traceback on a non-UTF-8 `record.json` instead of reporting a verdict,w1_a21,1,FIXED-ON-TOUCH,be7697c
-MEDIUM,src/paa/cli/thread.py,180,180,captured harness stdout/stderr rendered through rich markup: `MarkupError` crash and tag injection on untrusted output,w1_a22,1,REMAINING,
-MEDIUM,src/paa/cli/thread.py,428,428,`paa thread list` is the only thread verb without the `PaaError` boundary; one corrupt/foreign JSON file in `<home>/threads/` turns the listing into an unhandled traceback,w1_a22,1,REMAINING,
+MEDIUM,src/paa/cli/thread.py,180,180,captured harness stdout/stderr rendered through rich markup: `MarkupError` crash and tag injection on untrusted output,w1_a22,1,FIXED-ON-TOUCH,be7697c
+MEDIUM,src/paa/cli/thread.py,428,428,`paa thread list` is the only thread verb without the `PaaError` boundary; one corrupt/foreign JSON file in `<home>/threads/` turns the listing into an unhandled traceback,w1_a22,1,FIXED-ON-TOUCH,be7697c
 MEDIUM,src/paa/coder/commands.py,188,188,`/mode` with no argument silently swallows the input,w1_a23,1,FIXED-ON-TOUCH,ec66b76
 MEDIUM,src/paa/coder/fs_read_tools.py,533,533,"`grep` executes a model-supplied regex with no timeout, blocking the event loop indefinitely",cross_a09,1,FIXED-ON-TOUCH,ec66b76
 MEDIUM,src/paa/coder/fs_read_tools.py,555,555,"564, 667-669 — grep computes workspace-relative paths against an un-resolved root; with a non-canonical root it silently scans nothing or falsely reports ""path not found""",w1_a24,1,FIXED-ON-TOUCH,ec66b76
@@ -127,79 +127,79 @@ MEDIUM,src/paa/coder/permissions.py,174,174,"default `_MUTATING_TOOLS` misses su
 MEDIUM,src/paa/coder/session.py,157,157,`compact()` keeps a turn tail in memory that resume cannot reconstruct; the compacted window silently shrinks after a crash+resume,w1_a29,1,FIXED-ON-TOUCH,ec66b76
 MEDIUM,src/paa/coder/session.py,211,211,`Session.resume` crashes on the torn final line it exists to survive,"cross_a09,w1_a29",2,FIXED-ON-TOUCH,ec66b76
 MEDIUM,src/paa/coder/shell_tools.py,187,187,"combined 64 KB output cap enforced in characters, so the payload can carry ~128 KB with no truncation mark","cross_a09,w1_a30",2,FIXED-ON-TOUCH,ec66b76
-MEDIUM,src/paa/config.py,277,277,"`MemorySettings.decay_sweep_interval_hours`, `curation_window_start_hour` and `use_count_reinforcement` are dead knobs: read nowhere, daemon hardcodes the cadence, and the operations docs advertise them as live","cross_a01,cross_a02",2,REMAINING,
-MEDIUM,src/paa/config.py,893,893,"`PAA_HOME` taken from env/`.env` bypasses `_default_home()` normalization, silently re-rooting all state into a literal `~` directory or the CWD",w1_a31,1,REMAINING,
-MEDIUM,src/paa/config.py,959,959,"`PAA_HOME` from the environment is never expanded/resolved, and `_propagate_home` then rewrites the *correct* storage defaults to raw paths",cross_a02,1,REMAINING,
-MEDIUM,src/paa/context/allocator.py,159,159,"huge JSON integer payload raises OverflowError, which escapes the poison handler and crashes the pass",w1_a32,1,REMAINING,
-MEDIUM,src/paa/core/errors.py,84,84,`ReplayIntegrityError` is documented as raised on checkpoint drift but has no producer; recovery heals drift silently instead,"cross_a03,w1_a35",2,REMAINING,
-MEDIUM,src/paa/core/json_schema.py,269,269,"empty `type` array passes the shape walk, so a broken contract is silently applied instead of reported",w1_a35,1,REMAINING,
-MEDIUM,src/paa/docsgraph.py,331,331,"cross-line code span: shorthand in the span's second half is silently dropped, contradicting the module's documented contract",w1_a37,1,REMAINING,
-MEDIUM,src/paa/docssite/render.py,160,160,"`extract_matrix_section` ends the slice at `#`/`##` lines inside fenced code blocks, truncating the matrix section mid-fence",w1_a39,2,REMAINING,
-MEDIUM,src/paa/docssite/render_gate.py,123,123,external citation-link gate verifies far less than its documented contract (fails open),w1_a40,1,REMAINING,
-MEDIUM,src/paa/evals/runner.py,470,470,"run_matrix promises ""the task set's order, not the caller's"" but iterates the caller's sequences verbatim",cross_a13,1,REMAINING,
-MEDIUM,src/paa/evals/scoring.py,230,233,semantics tasks let the subject rewrite its own grading suite (tests_pass can be laundered),w1_a44,1,REMAINING,
-MEDIUM,src/paa/evals/tasks.py,159,159,text-mode layout breaks the byte-exact intent contract on Windows (newline translation),cross_a13,1,REMAINING,
-MEDIUM,src/paa/evals/tasks.py,159,159,`layout()` silently overwrites fixture bytes with suite bytes on a fixture/tests path collision,w1_a45,1,REMAINING,
-MEDIUM,src/paa/improve/gitcommit.py,244,244,"path jail does not refuse directories or `.` despite its own refusal message, so git pathspec expansion stages unapproved files",w1_a46,1,REMAINING,
-MEDIUM,src/paa/improve/proposal.py,154,154,text-mode write translates newlines on Windows; landed bytes never match the attested `content_sha256`,w1_a47,1,REMAINING,
-MEDIUM,src/paa/improve/validation.py,199,199,`copy_repo` silently skips unreadable directories; gates then validate an incomplete tree and can pass green,w1_a48,1,REMAINING,
-MEDIUM,src/paa/improvement/distillation.py,113,113,"recipes are registered with no smoke test when `sandbox_tester=None` (default), contradicting the documented invariant",w2_a01,1,REMAINING,
-MEDIUM,src/paa/improvement/optimizer.py,120,120,"unfinished runs (exit_code NULL) are scored as failures, dragging skill weights down",w2_a02,1,REMAINING,
-MEDIUM,src/paa/improvement/reflection.py,281,281,`until` is accepted but never applied as an event filter; the report misstates the analyzed window,w2_a02,1,REMAINING,
-MEDIUM,src/paa/improvement/reflection.py,282,282,"silent 10,000-event LIMIT keeps the *oldest* events; recent friction is dropped without any signal",w2_a02,1,REMAINING,
-MEDIUM,src/paa/improvement/reflection.py,337,337,352 + 368-375 + 413-422 — a single unsanitized domain string can abort the entire weekly pass (plain ValueError from the fence is not caught),w2_a02,1,REMAINING,
+MEDIUM,src/paa/config.py,277,277,"`MemorySettings.decay_sweep_interval_hours`, `curation_window_start_hour` and `use_count_reinforcement` are dead knobs: read nowhere, daemon hardcodes the cadence, and the operations docs advertise them as live","cross_a01,cross_a02",2,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/config.py,893,893,"`PAA_HOME` taken from env/`.env` bypasses `_default_home()` normalization, silently re-rooting all state into a literal `~` directory or the CWD",w1_a31,1,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/config.py,959,959,"`PAA_HOME` from the environment is never expanded/resolved, and `_propagate_home` then rewrites the *correct* storage defaults to raw paths",cross_a02,1,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/context/allocator.py,159,159,"huge JSON integer payload raises OverflowError, which escapes the poison handler and crashes the pass",w1_a32,1,FIXED-ON-TOUCH,56f8a77
+MEDIUM,src/paa/core/errors.py,84,84,`ReplayIntegrityError` is documented as raised on checkpoint drift but has no producer; recovery heals drift silently instead,"cross_a03,w1_a35",2,FIXED-ON-TOUCH,1968d14
+MEDIUM,src/paa/core/json_schema.py,269,269,"empty `type` array passes the shape walk, so a broken contract is silently applied instead of reported",w1_a35,1,FIXED-ON-TOUCH,07700a2
+MEDIUM,src/paa/docsgraph.py,331,331,"cross-line code span: shorthand in the span's second half is silently dropped, contradicting the module's documented contract",w1_a37,1,FIXED-ON-TOUCH,342fd06
+MEDIUM,src/paa/docssite/render.py,160,160,"`extract_matrix_section` ends the slice at `#`/`##` lines inside fenced code blocks, truncating the matrix section mid-fence",w1_a39,2,FIXED-ON-TOUCH,b4ae76b
+MEDIUM,src/paa/docssite/render_gate.py,123,123,external citation-link gate verifies far less than its documented contract (fails open),w1_a40,1,FIXED-ON-TOUCH,b4ae76b
+MEDIUM,src/paa/evals/runner.py,470,470,"run_matrix promises ""the task set's order, not the caller's"" but iterates the caller's sequences verbatim",cross_a13,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/evals/scoring.py,230,233,semantics tasks let the subject rewrite its own grading suite (tests_pass can be laundered),w1_a44,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/evals/tasks.py,159,159,text-mode layout breaks the byte-exact intent contract on Windows (newline translation),cross_a13,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/evals/tasks.py,159,159,`layout()` silently overwrites fixture bytes with suite bytes on a fixture/tests path collision,w1_a45,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/improve/gitcommit.py,244,244,"path jail does not refuse directories or `.` despite its own refusal message, so git pathspec expansion stages unapproved files",w1_a46,1,FIXED-ON-TOUCH,f478deb
+MEDIUM,src/paa/improve/proposal.py,154,154,text-mode write translates newlines on Windows; landed bytes never match the attested `content_sha256`,w1_a47,1,FIXED-ON-TOUCH,56f8a77
+MEDIUM,src/paa/improve/validation.py,199,199,`copy_repo` silently skips unreadable directories; gates then validate an incomplete tree and can pass green,w1_a48,1,FIXED-ON-TOUCH,f478deb
+MEDIUM,src/paa/improvement/distillation.py,113,113,"recipes are registered with no smoke test when `sandbox_tester=None` (default), contradicting the documented invariant",w2_a01,1,FIXED-ON-TOUCH,56f8a77
+MEDIUM,src/paa/improvement/optimizer.py,120,120,"unfinished runs (exit_code NULL) are scored as failures, dragging skill weights down",w2_a02,1,FIXED-ON-TOUCH,56f8a77
+MEDIUM,src/paa/improvement/reflection.py,281,281,`until` is accepted but never applied as an event filter; the report misstates the analyzed window,w2_a02,1,FIXED-ON-TOUCH,56f8a77
+MEDIUM,src/paa/improvement/reflection.py,282,282,"silent 10,000-event LIMIT keeps the *oldest* events; recent friction is dropped without any signal",w2_a02,1,FIXED-ON-TOUCH,56f8a77 473b842
+MEDIUM,src/paa/improvement/reflection.py,337,337,352 + 368-375 + 413-422 — a single unsanitized domain string can abort the entire weekly pass (plain ValueError from the fence is not caught),w2_a02,1,FIXED-ON-TOUCH,56f8a77
 MEDIUM,src/paa/ledger/events.py,60,57,canonical JSON is environment-dependent for naive datetimes (`astimezone` treats naive as local time),w2_a03,1,FIXED-ON-TOUCH,f5d6745
 MEDIUM,src/paa/ledger/recovery.py,1373,1617,rollback restore point doesn't track the checkpoint actually restored; `min(completed_steps)` resets all task progress to step 0,w2_a04,1,FIXED-ON-TOUCH,f5d6745 03f635a
 MEDIUM,src/paa/ledger/store.py,92,72,"Strict `EventType(row[...])` parsing in the head projection aborts the whole boot sweep on one unknown/corrupt row, contradicting the sweep's own totality design",cross_a10,1,FIXED-ON-TOUCH,1c9ffa3
 MEDIUM,src/paa/ledger/store.py,261,290,"stored payload serialization (`dumps`) diverges from the digest serializer (`canonical_json`), so verify_chain reports false tampering for payloads holding datetime/set/BaseModel values",w2_a05,1,FIXED-ON-TOUCH,c5274c3
 MEDIUM,src/paa/ledger/store.py,355,377,"`open_correlations` (LIMIT, oldest-first) combined with never-closing audit lineages silently drops the newest open lineages from the boot sweep",cross_a10,1,FIXED-ON-TOUCH,0ca52cb f5d6745
 MEDIUM,src/paa/ledger/store.py,454,548,"`verify_all_chains` keys its report with the raw `correlation_id`, which is a `uuid.UUID` on the PostgreSQL substrate; the boot sweep then crashes with `TypeError` when reporting chain problems",w2_a05,1,FIXED-ON-TOUCH,1c9ffa3
-MEDIUM,src/paa/marketplace/installer.py,262,262,staging I/O failures crash the install instead of refusing (gate contract says a crash here is a refusal),w2_a06,1,REMAINING,
-MEDIUM,src/paa/marketplace/installer.py,298,298,"same-version reinstall updates only `installed_at`/`signature_state`, leaving stale `manifest`, `content_hash`, `signature` and `trust_score` attesting the old bytes","cross_a11,w2_a06",2,REMAINING,
-MEDIUM,src/paa/marketplace/package.py,278,278,"from_directory silently drops every file *named* manifest.json, not just the root one",w2_a07,1,REMAINING,
-MEDIUM,src/paa/marketplace/package.py,342,342,"the zip-slip guard misses Windows drive-absolute member paths, which the smoke gate and staging write verbatim","cross_a11,w2_a07",2,REMAINING,
-MEDIUM,src/paa/marketplace/registry_client.py,368,368,_load_index catches only JSONDecodeError; a non-UTF-8 or unreadable index.json crashes search instead of degrading,w2_a07,1,REMAINING,
-MEDIUM,src/paa/marketplace/registry_client.py,434,434,publish writes outside the hub directory when the manifest name/version contains path separators (path traversal),w2_a07,1,REMAINING,
-MEDIUM,src/paa/mcp/protocol.py,262,262,negative `Content-Length` crashes the read loop (missing `length < 0` guard the client adapter has),w2_a09,1,REMAINING,
-MEDIUM,src/paa/memory/contradiction.py,231,231,"`resolve()` for `""challenger""`/`""both""` never materialises the challenger; memory keeps only the degraded incumbent",w2_a11,1,REMAINING,
-MEDIUM,src/paa/memory/creator.py,981,981,"LLMFactExtractor skips predicate canonicalisation and article stripping, defeating contradiction detection across paths",w2_a11,1,REMAINING,
-MEDIUM,src/paa/memory/creator.py,1252,1252,contradiction check and commit are separate transactions (TOCTOU): two concurrent creators can both write a contradictory pair,w2_a11,1,REMAINING,
-MEDIUM,src/paa/memory/creator.py,1312,1312,"transient/system failures permanently marked `malformed`, valid signal never ingested",w2_a11,1,REMAINING,
-MEDIUM,src/paa/memory/facts.py,848,848,"`add_fact`/`upsert_entity` write paths have no NUL guard, while every read path refuses NUL and the module documents the crash this causes",w2_a13,1,REMAINING,
-MEDIUM,src/paa/memory/facts.py,919,919,"`supersede` silently overwrites an existing `superseded_by` pointer, corrupting the provenance chain",w2_a13,1,REMAINING,
-MEDIUM,src/paa/memory/tier.py,230,230,`discriminator=fact_id + to_tier` is a TypeError on Postgres (`uuid.UUID + str`),w2_a14,1,REMAINING,
-MEDIUM,src/paa/models/anthropic_provider.py,144,144,"`complete()` with `request.json_schema` forces a tool call and then discards the tool payload, returning an empty `text`",w2_a16,1,REMAINING,
-MEDIUM,src/paa/models/base.py,246,246,`redact()` misses JSON-quoted and space-separated `api_key` forms,w2_a17,1,REMAINING,
-MEDIUM,src/paa/models/base.py,610,610,boolean JSON Schemas are treated as no-ops everywhere in the validator,w2_a17,1,REMAINING,
-MEDIUM,src/paa/models/base.py,675,675,`additionalProperties: false` not enforced when `properties` is absent or empty,w2_a17,1,REMAINING,
-MEDIUM,src/paa/models/gemini_provider.py,126,126,credential resolution ignores the CWD `.env` that every sibling reader of the same variables honours; documented `.env` workflow silently dead for Gemini,w2_a18,1,REMAINING,
-MEDIUM,src/paa/models/gemini_provider.py,237,237,"schema projection forwards constructs Gemini rejects (list-typed `type`, non-string `enum`), producing the promised-never 400","cross_a06,w2_a18",2,REMAINING,
-MEDIUM,src/paa/models/registry.py,388,388,"explicit `api_key_env` override skips the `.env` lookup, unlike the spec-default path in the same expression",w2_a20,1,REMAINING,
-MEDIUM,src/paa/models/router.py,405,405,"406, 441-442 — `complete`/`complete_structured` default `permission_mode=ASK`, bypassing the fail-closed LOCKDOWN default the constructor establishes",cross_a06,1,REMAINING,
-MEDIUM,src/paa/observability/logging.py,131,131,stdlib half of `configure_logging` never reconfigures: `logging.basicConfig` without `force=True` is a no-op on the second call,w2_a21,1,REMAINING,
-MEDIUM,src/paa/observability/runs.py,446,446,`skill_stats` uses two unsnapshoted queries; `correction_rate` can exceed 1.0,w2_a22,1,REMAINING,
-MEDIUM,src/paa/observability/tracing.py,433,433,OTLP bridge provider is never flushed or shut down; tail spans are silently lost at process exit,w2_a23,1,REMAINING,
-MEDIUM,src/paa/observe/bundle.py,121,121,snapshot_manifest has no error tolerance: unreadable file crashes the whole observation; unreadable directory is silently omitted,w2_a24,1,REMAINING,
-MEDIUM,src/paa/observe/observer.py,145,145,"killed_reason ""start_timeout"" is misclassified as the CLI dying to a signal",w2_a24,1,REMAINING,
-MEDIUM,src/paa/observe/observer.py,287,287,"git_after is unguarded against SandboxError, unlike git_before; a sandbox start failure after the child ran destroys the finished run's evidence",w2_a24,1,REMAINING,
-MEDIUM,src/paa/pipelines/builtin.py,371,371,`check_policy` is the only capability method that skips its grant check,w2_a26,1,REMAINING,
-MEDIUM,src/paa/pipelines/compose.py,269,269,"max_sub_runs grant halves the static limit, not the remaining count; documented grant-accounting invariant is violated",w2_a27,1,REMAINING,
-MEDIUM,src/paa/pipelines/compose.py,493,493,498 (Runtime door) — mandate pipeline scope is enforced on the manager's selection but dropped for its children,cross_a08,1,REMAINING,
-MEDIUM,src/paa/pipelines/compose.py,755,755,"`default_host_runners` returns stub runners that report COMPLETED without executing any child, contradicting the door that consumes them",cross_a08,1,REMAINING,
-MEDIUM,src/paa/pipelines/packages.py,329,329,"capability review renders conformance ""RED"" for packages that legitimately pass with `n/a` checks","cross_a08,w2_a29",2,REMAINING,
-MEDIUM,src/paa/pipelines/packages.py,593,593,"the ""moving ref"" refusal only catches bare branch names; revision expressions (`HEAD^`, `HEAD~1`, `ref@{n}`) resolve to moving commits and bypass it",w2_a29,1,REMAINING,
-MEDIUM,src/paa/pipelines/packages.py,800,800,"hub install never verifies the *served* package is the name/version it resolved; registry fetch is suffix-matched, so the wrong archive is served",w2_a29,1,REMAINING,
-MEDIUM,src/paa/pipelines/replay.py,267,267,`ServedToolResults.from_transcript` crashes on the torn final line a crash can leave in its own input,w2_a30,1,REMAINING,
-MEDIUM,src/paa/pipelines/rpc_host.py,193,193,"runtime-range comparison is unpadded, refusing valid manifests the repo's own semantics accept",cross_a08,1,REMAINING,
-MEDIUM,src/paa/pipelines/rpc_host.py,567,567,"bare `StreamReader()` default 64 KiB line limit kills the run on any large legitimate child frame, with a misleading ""child exited"" verdict",w2_a31,1,REMAINING,
-MEDIUM,src/paa/pipelines/rpc_host.py,1156,1156,`cancel()` can escape with `ConnectionError`/`PipelineDivergedError` instead of resolving the run as cancelled; a cancel during the handshake yields a raw `ConnectionError` verdict,w2_a31,1,REMAINING,
+MEDIUM,src/paa/marketplace/installer.py,262,262,staging I/O failures crash the install instead of refusing (gate contract says a crash here is a refusal),w2_a06,1,FIXED-ON-TOUCH,0ca52cb
+MEDIUM,src/paa/marketplace/installer.py,298,298,"same-version reinstall updates only `installed_at`/`signature_state`, leaving stale `manifest`, `content_hash`, `signature` and `trust_score` attesting the old bytes","cross_a11,w2_a06",2,FIXED-ON-TOUCH,f5d6745
+MEDIUM,src/paa/marketplace/package.py,278,278,"from_directory silently drops every file *named* manifest.json, not just the root one",w2_a07,1,FIXED-ON-TOUCH,f5d6745
+MEDIUM,src/paa/marketplace/package.py,342,342,"the zip-slip guard misses Windows drive-absolute member paths, which the smoke gate and staging write verbatim","cross_a11,w2_a07",2,FIXED-ON-TOUCH,f5d6745
+MEDIUM,src/paa/marketplace/registry_client.py,368,368,_load_index catches only JSONDecodeError; a non-UTF-8 or unreadable index.json crashes search instead of degrading,w2_a07,1,FIXED-ON-TOUCH,f5d6745
+MEDIUM,src/paa/marketplace/registry_client.py,434,434,publish writes outside the hub directory when the manifest name/version contains path separators (path traversal),w2_a07,1,FIXED-ON-TOUCH,f5d6745
+MEDIUM,src/paa/mcp/protocol.py,262,262,negative `Content-Length` crashes the read loop (missing `length < 0` guard the client adapter has),w2_a09,1,FIXED-ON-TOUCH,c93170e
+MEDIUM,src/paa/memory/contradiction.py,231,231,"`resolve()` for `""challenger""`/`""both""` never materialises the challenger; memory keeps only the degraded incumbent",w2_a11,1,FIXED-ON-TOUCH,14f498b
+MEDIUM,src/paa/memory/creator.py,981,981,"LLMFactExtractor skips predicate canonicalisation and article stripping, defeating contradiction detection across paths",w2_a11,1,FIXED-ON-TOUCH,14f498b
+MEDIUM,src/paa/memory/creator.py,1252,1252,contradiction check and commit are separate transactions (TOCTOU): two concurrent creators can both write a contradictory pair,w2_a11,1,FIXED-ON-TOUCH,14f498b
+MEDIUM,src/paa/memory/creator.py,1312,1312,"transient/system failures permanently marked `malformed`, valid signal never ingested",w2_a11,1,FIXED-ON-TOUCH,14f498b
+MEDIUM,src/paa/memory/facts.py,848,848,"`add_fact`/`upsert_entity` write paths have no NUL guard, while every read path refuses NUL and the module documents the crash this causes",w2_a13,1,FIXED-ON-TOUCH,14f498b
+MEDIUM,src/paa/memory/facts.py,919,919,"`supersede` silently overwrites an existing `superseded_by` pointer, corrupting the provenance chain",w2_a13,1,FIXED-ON-TOUCH,14f498b
+MEDIUM,src/paa/memory/tier.py,230,230,`discriminator=fact_id + to_tier` is a TypeError on Postgres (`uuid.UUID + str`),w2_a14,1,FIXED-ON-TOUCH,14f498b
+MEDIUM,src/paa/models/anthropic_provider.py,144,144,"`complete()` with `request.json_schema` forces a tool call and then discards the tool payload, returning an empty `text`",w2_a16,1,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/models/base.py,246,246,`redact()` misses JSON-quoted and space-separated `api_key` forms,w2_a17,1,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/models/base.py,610,610,boolean JSON Schemas are treated as no-ops everywhere in the validator,w2_a17,1,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/models/base.py,675,675,`additionalProperties: false` not enforced when `properties` is absent or empty,w2_a17,1,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/models/gemini_provider.py,126,126,credential resolution ignores the CWD `.env` that every sibling reader of the same variables honours; documented `.env` workflow silently dead for Gemini,w2_a18,1,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/models/gemini_provider.py,237,237,"schema projection forwards constructs Gemini rejects (list-typed `type`, non-string `enum`), producing the promised-never 400","cross_a06,w2_a18",2,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/models/registry.py,388,388,"explicit `api_key_env` override skips the `.env` lookup, unlike the spec-default path in the same expression",w2_a20,1,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/models/router.py,405,405,"406, 441-442 — `complete`/`complete_structured` default `permission_mode=ASK`, bypassing the fail-closed LOCKDOWN default the constructor establishes",cross_a06,1,FIXED-ON-TOUCH,93a41a1
+MEDIUM,src/paa/observability/logging.py,131,131,stdlib half of `configure_logging` never reconfigures: `logging.basicConfig` without `force=True` is a no-op on the second call,w2_a21,1,FIXED-ON-TOUCH,cd46e6a
+MEDIUM,src/paa/observability/runs.py,446,446,`skill_stats` uses two unsnapshoted queries; `correction_rate` can exceed 1.0,w2_a22,1,FIXED-ON-TOUCH,cd46e6a
+MEDIUM,src/paa/observability/tracing.py,433,433,OTLP bridge provider is never flushed or shut down; tail spans are silently lost at process exit,w2_a23,1,FIXED-ON-TOUCH,cd46e6a
+MEDIUM,src/paa/observe/bundle.py,121,121,snapshot_manifest has no error tolerance: unreadable file crashes the whole observation; unreadable directory is silently omitted,w2_a24,1,FIXED-ON-TOUCH,1b9d815
+MEDIUM,src/paa/observe/observer.py,145,145,"killed_reason ""start_timeout"" is misclassified as the CLI dying to a signal",w2_a24,1,FIXED-ON-TOUCH,1b9d815
+MEDIUM,src/paa/observe/observer.py,287,287,"git_after is unguarded against SandboxError, unlike git_before; a sandbox start failure after the child ran destroys the finished run's evidence",w2_a24,1,FIXED-ON-TOUCH,1b9d815
+MEDIUM,src/paa/pipelines/builtin.py,371,371,`check_policy` is the only capability method that skips its grant check,w2_a26,1,FIXED-ON-TOUCH,e4eb163
+MEDIUM,src/paa/pipelines/compose.py,269,269,"max_sub_runs grant halves the static limit, not the remaining count; documented grant-accounting invariant is violated",w2_a27,1,FIXED-ON-TOUCH,e4eb163
+MEDIUM,src/paa/pipelines/compose.py,493,493,498 (Runtime door) — mandate pipeline scope is enforced on the manager's selection but dropped for its children,cross_a08,1,FIXED-ON-TOUCH,56f8a77
+MEDIUM,src/paa/pipelines/compose.py,755,755,"`default_host_runners` returns stub runners that report COMPLETED without executing any child, contradicting the door that consumes them",cross_a08,1,FIXED-ON-TOUCH,e4eb163
+MEDIUM,src/paa/pipelines/packages.py,329,329,"capability review renders conformance ""RED"" for packages that legitimately pass with `n/a` checks","cross_a08,w2_a29",2,FIXED-ON-TOUCH,e4eb163
+MEDIUM,src/paa/pipelines/packages.py,593,593,"the ""moving ref"" refusal only catches bare branch names; revision expressions (`HEAD^`, `HEAD~1`, `ref@{n}`) resolve to moving commits and bypass it",w2_a29,1,FIXED-ON-TOUCH,e4eb163
+MEDIUM,src/paa/pipelines/packages.py,800,800,"hub install never verifies the *served* package is the name/version it resolved; registry fetch is suffix-matched, so the wrong archive is served",w2_a29,1,FIXED-ON-TOUCH,e4eb163
+MEDIUM,src/paa/pipelines/replay.py,267,267,`ServedToolResults.from_transcript` crashes on the torn final line a crash can leave in its own input,w2_a30,1,FIXED-ON-TOUCH,e4eb163
+MEDIUM,src/paa/pipelines/rpc_host.py,193,193,"runtime-range comparison is unpadded, refusing valid manifests the repo's own semantics accept",cross_a08,1,FIXED-ON-TOUCH,e4eb163
+MEDIUM,src/paa/pipelines/rpc_host.py,567,567,"bare `StreamReader()` default 64 KiB line limit kills the run on any large legitimate child frame, with a misleading ""child exited"" verdict",w2_a31,1,FIXED-ON-TOUCH,e4eb163
+MEDIUM,src/paa/pipelines/rpc_host.py,1156,1156,`cancel()` can escape with `ConnectionError`/`PipelineDivergedError` instead of resolving the run as cancelled; a cancel during the handshake yields a raw `ConnectionError` verdict,w2_a31,1,FIXED-ON-TOUCH,e4eb163
 MEDIUM,src/paa/recorder/proxy.py,328,584,"`tool_result` journals argv uncapped, defeating the record's stated ""not a dump"" cap and enabling the > 1 MiB wedge",w2_a34,1,FIXED-ON-TOUCH,64ddae1
 MEDIUM,src/paa/recorder/record.py,610,794,"`verify_record` leaves `chain_ok=True` for three chain-defect classes; `paa record verify` prints ""chain ok"" for a broken chain","cross_a10,w2_a34",2,FIXED-ON-TOUCH,63c5a0e 64ddae1
 MEDIUM,src/paa/recorder/tools.py,305,342,`read_file` loads the whole file into memory before the read cap is checked,w2_a35,1,FIXED-ON-TOUCH,64ddae1
 MEDIUM,src/paa/recorder/tools.py,344,269,"non-OSError write failures escape `execute_tool`'s ""every path produces a ToolExecution"" contract",w2_a35,1,FIXED-ON-TOUCH,1b9d815 64ddae1
-MEDIUM,src/paa/runtime.py,86,86,"outer sandbox-probe bound (30s) is shorter than the worst-case `""auto""` probe walk (docker 20s + WSL 15s = 35s), so the outer cancel — the exact leak the bound exists to prevent — can still happen","cross_a02,w2_a35",2,REMAINING,
-MEDIUM,src/paa/runtime.py,252,252,`Runtime.close()` never closes the queue's client (Redis deployment leaks a socket),w2_a35,1,REMAINING,
-MEDIUM,src/paa/runtime.py,446,446,"a failed or needs-human `builtin.manager` composition is recorded in `hot_serving_execution_runs` as a clean success (`exit_code=0`, no `outcome.phase` on the span)","cross_a01,w2_a35",2,REMAINING,
+MEDIUM,src/paa/runtime.py,86,86,"outer sandbox-probe bound (30s) is shorter than the worst-case `""auto""` probe walk (docker 20s + WSL 15s = 35s), so the outer cancel — the exact leak the bound exists to prevent — can still happen","cross_a02,w2_a35",2,FIXED-ON-TOUCH,9c10768
+MEDIUM,src/paa/runtime.py,252,252,`Runtime.close()` never closes the queue's client (Redis deployment leaks a socket),w2_a35,1,FIXED-ON-TOUCH,9c10768
+MEDIUM,src/paa/runtime.py,446,446,"a failed or needs-human `builtin.manager` composition is recorded in `hot_serving_execution_runs` as a clean success (`exit_code=0`, no `outcome.phase` on the span)","cross_a01,w2_a35",2,FIXED-ON-TOUCH,123417f
 MEDIUM,src/paa/sandbox/docker_backend.py,1148,1685,`max_capture_bytes` does not bound memory on the Docker backend: `docker logs` output is fully buffered before the cap is applied,w2_a37,1,FIXED-ON-TOUCH,1df502e 4a0f761
 MEDIUM,src/paa/sandbox/dryrun_backend.py,93,113,"recorded env is not the env real backends construct, contradicting the class's stated purpose",w2_a38,1,FIXED-ON-TOUCH,03f635a 1df502e
 MEDIUM,src/paa/sandbox/recursion.py,119,27,"RecursionGuard/DelegationGraph are never wired into any production path; live RFC §11 enforcement is a separate, drifting implementation",w2_a38,1,FIXED-ON-TOUCH,9f1015d
@@ -209,16 +209,16 @@ MEDIUM,src/paa/sandbox/subprocess_backend.py,1293,1410,"`_collect` swallows exte
 MEDIUM,src/paa/sandbox/wsl_backend.py,156,343,"a negative healthcheck is cached forever, so one transient probe failure permanently downgrades containment",w2_a40,1,FIXED-ON-TOUCH,1df502e
 MEDIUM,src/paa/sandbox/wsl_backend.py,177,366,"182, 215-218 — `_probe`/`_has_tool` leak the child `wsl.exe` on timeout/cancellation (no kill, unread PIPE)",w2_a40,1,FIXED-ON-TOUCH,1df502e
 MEDIUM,src/paa/sandbox/wsl_backend.py,329,770,`spec.env` **keys** are interpolated into the `sh -c` string unquoted,"cross_a07,w2_a40",2,FIXED-ON-TOUCH,1df502e
-MEDIUM,src/paa/skills/adapters/claw_hub.py,170,170,"valueless frontmatter key swallows all following same-indent keys, silently corrupting the contract",w2_a42,1,REMAINING,
-MEDIUM,src/paa/skills/adapters/claw_hub.py,230,230,unbounded recursion in flow parsing turns one malformed SKILL.md line into a RecursionError that aborts whole-hub discovery,w2_a42,1,REMAINING,
-MEDIUM,src/paa/skills/adapters/claw_hub.py,337,337,declared sub-directory entrypoint collapses to its basename; every invocation then runs a non-existent path,w2_a42,1,REMAINING,
-MEDIUM,src/paa/skills/adapters/mcp.py,519,519,"`list_tools` ignores `nextCursor` pagination, so tools beyond the first page are silently never discovered",w2_a42,1,REMAINING,
-MEDIUM,src/paa/skills/adapters/mcp.py,638,638,"initialize handshake uses a fixed 10 s budget that ignores the caller's timeout, and `discover()` lets its TimeoutError escape uncaught",w2_a42,1,REMAINING,
-MEDIUM,src/paa/skills/adapters/native.py,150,150,native skills can read any secret the mode grants; the contract's `env_allowlist` (and even a declared `SECRET_READ` requirement) is not enforced on the only live secret path,cross_a11,1,REMAINING,
-MEDIUM,src/paa/skills/adapters/native.py,157,157,timeout does not stop a running native skill; work continues after `ok=False` is reported,w2_a43,1,REMAINING,
-MEDIUM,src/paa/skills/contracts.py,149,149,skill *input* validation enforces a far narrower keyword subset than the shared table blesses at registration; sibling `validate_output` is dead,cross_a03,1,REMAINING,
-MEDIUM,src/paa/skills/secrets.py,300,300,"cipher selection ignores the persisted store `magic`, so changing the `cryptography` availability bricks every stored secret","cross_a11,w2_a45",2,REMAINING,
-MEDIUM,src/paa/skills/usa.py,204,204,"secret proxy binds the mode's full grant set; the contract's declared `SECRET_READ` is never enforced for secret access, so omitting it from a contract grants secrets instead of withholding them",w2_a45,1,REMAINING,
+MEDIUM,src/paa/skills/adapters/claw_hub.py,170,170,"valueless frontmatter key swallows all following same-indent keys, silently corrupting the contract",w2_a42,1,FIXED-ON-TOUCH,248221b
+MEDIUM,src/paa/skills/adapters/claw_hub.py,230,230,unbounded recursion in flow parsing turns one malformed SKILL.md line into a RecursionError that aborts whole-hub discovery,w2_a42,1,FIXED-ON-TOUCH,248221b
+MEDIUM,src/paa/skills/adapters/claw_hub.py,337,337,declared sub-directory entrypoint collapses to its basename; every invocation then runs a non-existent path,w2_a42,1,FIXED-ON-TOUCH,248221b
+MEDIUM,src/paa/skills/adapters/mcp.py,519,519,"`list_tools` ignores `nextCursor` pagination, so tools beyond the first page are silently never discovered",w2_a42,1,FIXED-ON-TOUCH,248221b
+MEDIUM,src/paa/skills/adapters/mcp.py,638,638,"initialize handshake uses a fixed 10 s budget that ignores the caller's timeout, and `discover()` lets its TimeoutError escape uncaught",w2_a42,1,FIXED-ON-TOUCH,248221b
+MEDIUM,src/paa/skills/adapters/native.py,150,150,native skills can read any secret the mode grants; the contract's `env_allowlist` (and even a declared `SECRET_READ` requirement) is not enforced on the only live secret path,cross_a11,1,FIXED-ON-TOUCH,248221b
+MEDIUM,src/paa/skills/adapters/native.py,157,157,timeout does not stop a running native skill; work continues after `ok=False` is reported,w2_a43,1,FIXED-ON-TOUCH,248221b
+MEDIUM,src/paa/skills/contracts.py,149,149,skill *input* validation enforces a far narrower keyword subset than the shared table blesses at registration; sibling `validate_output` is dead,cross_a03,1,FIXED-ON-TOUCH,248221b
+MEDIUM,src/paa/skills/secrets.py,300,300,"cipher selection ignores the persisted store `magic`, so changing the `cryptography` availability bricks every stored secret","cross_a11,w2_a45",2,FIXED-ON-TOUCH,248221b
+MEDIUM,src/paa/skills/usa.py,204,204,"secret proxy binds the mode's full grant set; the contract's declared `SECRET_READ` is never enforced for secret access, so omitting it from a contract grants secrets instead of withholding them",w2_a45,1,FIXED-ON-TOUCH,248221b
 MEDIUM,src/paa/storage/coldlake/artifacts.py,123,123,"async surface blocks the event loop: sync CAS I/O is run inline in every async method, contrary to the BlobStore contract's stated discipline",w2_a47,1,FIXED-ON-TOUCH,ff05510 0291135
 MEDIUM,src/paa/storage/coldlake/artifacts.py,275,275,"verify() raises MalformedRequest on a damaged `blob_uri`, breaking its documented no-raise sweep contract",w2_a47,1,FIXED-ON-TOUCH,ff05510 0291135
 MEDIUM,src/paa/storage/coldlake/cas.py,571,571,`total_bytes()` raises `NotFound` on the exact benign race its own comment calls tolerable,w2_a48,1,FIXED-ON-TOUCH,ff05510 0291135
@@ -239,10 +239,10 @@ MEDIUM,src/paa/storage/relational/schema_parser.py,249,249,"Unterminated block c
 MEDIUM,src/paa/storage/relational/schema_postgres.sql,220,220,"pg_trgm GIN indexes target the raw columns, but every trigram query runs on the *_norm columns; the indexes can never be used","cross_a04,w3_a39",2,FIXED-ON-TOUCH,ff05510 0291135
 MEDIUM,src/paa/storage/vector/numpy_backend.py,136,136,"close() lets flush failures raise, violating the ""shutdown path must not raise while unwinding"" contract (diverges from Qdrant backend)","cross_a05,w3_a12",2,FIXED-ON-TOUCH,ff05510 0291135
 MEDIUM,src/paa/storage/vector/store.py,292,292,"float32 norm overflow silently produces an all-zero ""unit"" vector",w3_a13,1,FIXED-ON-TOUCH,ff05510 0291135
-MEDIUM,src/paa/thread/engine.py,159,159,"166, 290, 382-391 — concurrent run_segment loses stints: stale load→run→save-back breaks the engine's own two-process safety claim, and the ledger silently drops the real outcome",w3_a14,1,REMAINING,
-MEDIUM,src/paa/thread/handoff.py,233,233,failed `git status` silently reported as a clean tree,w3_a17,1,REMAINING,
-MEDIUM,src/paa/thread/harness.py,88,88,fake-harness argv is host-path bound; unusable under the auto-preferred DockerSandbox,w3_a17,1,REMAINING,
-MEDIUM,src/paa/thread/record.py,273,273,UnicodeDecodeError escapes the ThreadError refusal path,w3_a18,1,REMAINING,
+MEDIUM,src/paa/thread/engine.py,159,159,"166, 290, 382-391 — concurrent run_segment loses stints: stale load→run→save-back breaks the engine's own two-process safety claim, and the ledger silently drops the real outcome",w3_a14,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/thread/handoff.py,233,233,failed `git status` silently reported as a clean tree,w3_a17,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/thread/harness.py,88,88,fake-harness argv is host-path bound; unusable under the auto-preferred DockerSandbox,w3_a17,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/thread/record.py,273,273,UnicodeDecodeError escapes the ThreadError refusal path,w3_a18,1,FIXED-ON-TOUCH,64ddae1
 MEDIUM,src/paa/tui/chat/app.py,445,445,"447,848-850 (vs chat/loop.py:713-743) — the TUI bounds its cold-lake scan to the newest N signals *across all sessions* while the facade's episodic read is unbounded, so the surfaces can disagree about the same session's history",cross_a12,1,FIXED-ON-TOUCH,036ac0a
 MEDIUM,src/paa/tui/chat/app.py,445,445,"459 (and 848-862) — resume/recent-turn window is a global channel head, so older sessions resume with a missing/empty transcript",w3_a20,1,FIXED-ON-TOUCH,036ac0a
 MEDIUM,src/paa/tui/chat/journal.py,55,55,"every startup unconditionally rotates log generations, silently destroying history regardless of size",w3_a21,1,FIXED-ON-TOUCH,036ac0a
@@ -260,29 +260,29 @@ MEDIUM,src/paa/tui/dashboard.py,110,110,"summary reads `runtime_info.get('mode')
 MEDIUM,src/paa/tui/dashboard.py,337,337,"status error lines read wrong dict keys (`event_type`/`reason` instead of `event`/`message`); every error renders as ""- ?: """,w3_a25,1,FIXED-ON-TOUCH,036ac0a
 MEDIUM,src/paa/tui/dispatcher.py,107,107,113 (vs runner.py:445-447) — the `gate --note` value is silently discarded; the runner looks for a key the dispatcher never emits,cross_a12,1,FIXED-ON-TOUCH,036ac0a
 MEDIUM,src/paa/tui/runner.py,281,281,"`awaiting_gates` count scans only the 50 *oldest* open lineages, so it undercounts when more than 50 tasks are open",w3_a26,1,FIXED-ON-TOUCH,036ac0a
-MEDIUM,src/paa/validation/ast_scanner.py,680,680,`input()`/`breakpoint()` counted as dynamic execution → false CRITICAL `obfuscation_signal`,w3_a28,1,REMAINING,
-MEDIUM,src/paa/validation/patch.py,521,521,DELETE hunks are never matched against file content,w3_a29,1,REMAINING,
-MEDIUM,src/paa/validation/schema_validator.py,271,271,"`const`/`enum` compare with Python `==`, so `1`, `true` and `0`/`false` are interchangeable in all three validators","cross_a03,w3_a30",2,REMAINING,
-MEDIUM,src/paa/validation/schema_validator.py,348,348,"`items` is applied to positions already governed by `prefixItems` (2020-12 deviation), rejecting valid payloads","cross_a03,w3_a30",2,REMAINING,
-MEDIUM,src/paa/validation/schema_validator.py,419,419,"unsupported_keywords treats property names and annotation values as keywords, rejecting valid schemas","cross_a03,w3_a30",2,REMAINING,
-MEDIUM,src/paa/validation/workspace.py,364,364,"restore() installs corrupted backup bytes into the target before verifying, clobbering the live file",w3_a31,1,REMAINING,
-MEDIUM,src/paa/validation/workspace.py,364,364,restore() trusts manifest keys unvalidated: absolute or `..` keys escape `target_root` (path traversal write),w3_a31,1,REMAINING,
-MEDIUM,src/paa_pipeline/client.py,317,317,success-path run reply sits outside the crash-fold `try`; a non-JSON-serializable pipeline result kills the run task and the host gets no answer,w3_a32,1,REMAINING,
-MEDIUM,tests/agents/test_orchestrator.py,1025,1025,"""resume-skips-done"" test never simulates a resume; the skip branch it names is exercised by nothing",w4_a13,1,REMAINING,
+MEDIUM,src/paa/validation/ast_scanner.py,680,680,`input()`/`breakpoint()` counted as dynamic execution → false CRITICAL `obfuscation_signal`,w3_a28,1,FIXED-ON-TOUCH,e232daa
+MEDIUM,src/paa/validation/patch.py,521,521,DELETE hunks are never matched against file content,w3_a29,1,FIXED-ON-TOUCH,e232daa
+MEDIUM,src/paa/validation/schema_validator.py,271,271,"`const`/`enum` compare with Python `==`, so `1`, `true` and `0`/`false` are interchangeable in all three validators","cross_a03,w3_a30",2,FIXED-ON-TOUCH,e232daa
+MEDIUM,src/paa/validation/schema_validator.py,348,348,"`items` is applied to positions already governed by `prefixItems` (2020-12 deviation), rejecting valid payloads","cross_a03,w3_a30",2,FIXED-ON-TOUCH,e232daa
+MEDIUM,src/paa/validation/schema_validator.py,419,419,"unsupported_keywords treats property names and annotation values as keywords, rejecting valid schemas","cross_a03,w3_a30",2,FIXED-ON-TOUCH,e232daa
+MEDIUM,src/paa/validation/workspace.py,364,364,"restore() installs corrupted backup bytes into the target before verifying, clobbering the live file",w3_a31,1,FIXED-ON-TOUCH,e232daa
+MEDIUM,src/paa/validation/workspace.py,364,364,restore() trusts manifest keys unvalidated: absolute or `..` keys escape `target_root` (path traversal write),w3_a31,1,FIXED-ON-TOUCH,e232daa
+MEDIUM,src/paa_pipeline/client.py,317,317,success-path run reply sits outside the crash-fold `try`; a non-JSON-serializable pipeline result kills the run task and the host gets no answer,w3_a32,1,FIXED-ON-TOUCH,d0b3113
+MEDIUM,tests/agents/test_orchestrator.py,1025,1025,"""resume-skips-done"" test never simulates a resume; the skip branch it names is exercised by nothing",w4_a13,1,FIXED-ON-TOUCH,ec9751f
 MEDIUM,tests/attest/test_verify.py,384,376,"signed_over is never flipped ""alone""; the second assertion of `test_flipping_key_id_or_signed_over_alone_fails` is vacuous",w4_a27,1,FIXED-ON-TOUCH,64ddae1 f5555b6
-MEDIUM,tests/cli/test_cli.py,131,131,"`test_doctor_reports_backends` asserts `""sqlite""` via structlog boot noise on stdout, not via any doctor row",w4_a24,1,REMAINING,
-MEDIUM,tests/cli/test_cli.py,658,658,`os.utime` manipulation in `test_continue_resumes_the_most_recent_transcript` is inert; the mtime recency path it appears to control is never exercised,w4_a24,1,REMAINING,
-MEDIUM,tests/cli/test_memory.py,121,121,"`test_prints_no_facts_when_entity_has_none` seeds a fact onto the entity it queries, so its named branch is never exercised",w4_a45,1,REMAINING,
-MEDIUM,tests/coder/test_git_tools.py,499,499,"hook test is vacuous: hooks never made executable, so ""hooks never execute"" is untestable by this test",w4_a26,1,REMAINING,
-MEDIUM,tests/coder/test_recovery_chaos.py,736,736,resume-classification assertions are vacuous (boilerplate always satisfies them),w4_a20,1,REMAINING,
-MEDIUM,tests/improvement/test_reflection_wiring_p013.py,342,342,curation-lock probe cannot detect a tick that never acquires the lock,w4_a47,1,REMAINING,
-MEDIUM,tests/integration/conftest.py,96,96,`integration_home` never resets the settings cache at teardown,w4_a05,1,REMAINING,
-MEDIUM,tests/pipelines/test_coder_pipeline.py,690,690,`test_true_is_not_one` cannot detect the bool-1 regression it is named after,w4_a29,1,REMAINING,
-MEDIUM,tests/skills/test_mcp.py,243,243,"`os.kill(pid, 0)` orphan probe kills the target on Windows, making the no-orphan assertions vacuous",w4_a17,1,REMAINING,
-MEDIUM,tests/storage/test_entity_normalisation_p003.py,900,900,gated PostgreSQL test asserts row order over a tied `ORDER BY created_at`,w4_a18,1,REMAINING,
-MEDIUM,tests/storage/test_migrations.py,298,298,"reversal helpers and docstrings are stale for schema versions 5–7; the ""v1/v2/v3"" databases the tests build are chimeric (old log, current shape)",w4_a10,1,REMAINING,
-MEDIUM,tests/storage/test_runtime_sql_matches_schema.py,593,593,"the ""reads exactly one table"" gate passes for a query that reads a CTE (or catalog) alongside a real table, so unqualified select items get checked against the wrong table",w4_a21,1,REMAINING,
-MEDIUM,tests/tui/test_dashboard.py,123,123,"test_ledger_with_events never asserts the rendered timestamp, so it passes over a malformed strftime in the SUT (ledger time column renders `03:%:05`)",w4_a30,1,REMAINING,
+MEDIUM,tests/cli/test_cli.py,131,131,"`test_doctor_reports_backends` asserts `""sqlite""` via structlog boot noise on stdout, not via any doctor row",w4_a24,1,FIXED-ON-TOUCH,598f408
+MEDIUM,tests/cli/test_cli.py,658,658,`os.utime` manipulation in `test_continue_resumes_the_most_recent_transcript` is inert; the mtime recency path it appears to control is never exercised,w4_a24,1,FIXED-ON-TOUCH,598f408
+MEDIUM,tests/cli/test_memory.py,121,121,"`test_prints_no_facts_when_entity_has_none` seeds a fact onto the entity it queries, so its named branch is never exercised",w4_a45,1,FIXED-ON-TOUCH,00854c7
+MEDIUM,tests/coder/test_git_tools.py,499,499,"hook test is vacuous: hooks never made executable, so ""hooks never execute"" is untestable by this test",w4_a26,1,FIXED-ON-TOUCH,f478deb
+MEDIUM,tests/coder/test_recovery_chaos.py,736,736,resume-classification assertions are vacuous (boilerplate always satisfies them),w4_a20,1,FIXED-ON-TOUCH,19a1e6d
+MEDIUM,tests/improvement/test_reflection_wiring_p013.py,342,342,curation-lock probe cannot detect a tick that never acquires the lock,w4_a47,1,FIXED-ON-TOUCH,56f8a77
+MEDIUM,tests/integration/conftest.py,96,96,`integration_home` never resets the settings cache at teardown,w4_a05,1,FIXED-ON-TOUCH,d9a261d
+MEDIUM,tests/pipelines/test_coder_pipeline.py,690,690,`test_true_is_not_one` cannot detect the bool-1 regression it is named after,w4_a29,1,FIXED-ON-TOUCH,e4eb163
+MEDIUM,tests/skills/test_mcp.py,243,243,"`os.kill(pid, 0)` orphan probe kills the target on Windows, making the no-orphan assertions vacuous",w4_a17,1,FIXED-ON-TOUCH,dc6b9f4
+MEDIUM,tests/storage/test_entity_normalisation_p003.py,900,900,gated PostgreSQL test asserts row order over a tied `ORDER BY created_at`,w4_a18,1,FIXED-ON-TOUCH,c71e261
+MEDIUM,tests/storage/test_migrations.py,298,298,"reversal helpers and docstrings are stale for schema versions 5–7; the ""v1/v2/v3"" databases the tests build are chimeric (old log, current shape)",w4_a10,1,FIXED-ON-TOUCH,ff05510
+MEDIUM,tests/storage/test_runtime_sql_matches_schema.py,593,593,"the ""reads exactly one table"" gate passes for a query that reads a CTE (or catalog) alongside a real table, so unqualified select items get checked against the wrong table",w4_a21,1,FIXED-ON-TOUCH,c71e261
+MEDIUM,tests/tui/test_dashboard.py,123,123,"test_ledger_with_events never asserts the rendered timestamp, so it passes over a malformed strftime in the SUT (ledger time column renders `03:%:05`)",w4_a30,1,FIXED-ON-TOUCH,e12c30c
 LOW,.github/workflows/ci.yml,29,29,stale `python` rationale: the cited code no longer runs `python` by default,w3_a33,1,REMAINING,
 LOW,.github/workflows/ci.yml,551,551,compose/base-tag drift claim not actually enforced,w3_a33,1,REMAINING,
 LOW,deploy/docker/daemon.json,6,6,`--host-uds=all` grants untrusted sandbox workers more than the documented need,w3_a35,1,REMAINING,

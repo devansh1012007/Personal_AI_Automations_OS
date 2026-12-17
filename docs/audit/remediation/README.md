@@ -9,9 +9,9 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
 |---|---|---|---|---|---|---|
 | CRITICAL | 4 | 4 | 0 | 0 | 0 | Phase P0 (integration) — done |
 | HIGH | 69 | 36 | 33 | 0 | 0 | Phase P1 - 12 workstreams — done |
-| MEDIUM | 211 | 1 | 0 | 81 | 129 | Phase P2 - module batches |
+| MEDIUM | 211 | 1 | 0 | 209 | 0 | Phase P2 - module batches — done (1 wontfix-documented) |
 | LOW | 389 | 0 | 0 | 1 | 388 | Phase P3 - themed sweeps |
-| **Total** | **673** | **41** | **33** | **82** | **517** | 8-week roadmap |
+| **Total** | **673** | **41** | **33** | **210** | **388** | 8-week roadmap |
 
 - The 38 commits already on this branch (`audit/automated-fixes`, PR #5) resolve
   41 findings: 4 CRITICAL, 36 HIGH, 1 MEDIUM. Mapping: see `plan-data.json` ->
@@ -32,6 +32,14 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
   (WS-M1 `ff05510`, WS-M2 `036ac0a`, WS-M4 `ec66b76`) had closed them without the
   rows being flipped. Row-by-row live file:line evidence and the covering tests:
   `docs/agent-ops/20261218-p2m-verify/reports/W1-*.md`. MEDIUMs remaining: **129**.
+- **`FIXED-ON-TOUCH` (2026-12-18, the P2 waves 2-4 reconciliation):** the last 128
+  open MEDIUM rows verified fixed live (`reports/W2.md`, `W3.md`, `W4.md`); two
+  real gaps were found and closed: row 88 (the planner never charged its model
+  call against the budget — `bb7d502`) and four missing covering-test pins
+  (rows 75/77/134/202, PR audit/p2m-small) plus row 111's door-level pin and
+  row 149's newest-window pin. Row 82 is `WONTFIX-DOCUMENTED` (available-but-unwired
+  builder, stated in its own docstring). **MEDIUMs remaining: zero**; the open
+  ledger is the 388 LOWs for the P3 themed sweeps.
 - Branch integration (PR #5 onto updated main) is milestone M0 and must precede
   new fix work.
 

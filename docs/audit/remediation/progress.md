@@ -68,3 +68,34 @@ file changed — the reconciliation is the deliverable.
 | MEDIUM | 211 | 82 | 129 |
 | LOW | 389 | 1 | 388 |
 | **Total** | **673** | **156** | **517** |
+
+## P2 waves 2-4 reconciliation (2026-12-18) — MEDIUMs closed
+
+The same campaign continued the sweep: wave 2 (cli 12, pipelines 11, skills 10),
+wave 3 (models+memory 15, validation+marketplace 13, agents+improvement 12),
+wave 4 (tests 14, chat/evals/thread/acp/api 16, small modules 26) — 129 rows.
+All but two verified ALREADY-FIXED live (the WS-M5..M15 series and the recovery
+re-applies had closed them; the ledger had not been flipped). The two real gaps:
+
+- **row 88 (agents/reasoning.py):** `StrategicPlanner.plan` read a `_tokens` key
+  no provider sets — planning calls were never charged against the context
+  budget. Fixed test-first (`bb7d502`, PR audit/p2m-agents-improvement): the
+  planner now charges the shared CharEstimator over prompt sent + plan received.
+- **four missing covering-test pins** (rows 75, 77, 134's contract statement,
+  202) landed on `audit/p2m-small`, plus row 111's door-level pin
+  (`audit/p2m-cli`, merged PR #38) and row 149's newest-window pin.
+
+Row 82 (WorkerContextBuilder available-but-unwired, documented in its own
+docstring) is `WONTFIX-DOCUMENTED` per the plan's judgement-item rule; the
+wiring point is named in the ledger row.
+
+| Severity | Total | Fixed | Remaining |
+|---|---|---|---|
+| CRITICAL | 4 | 4 | 0 |
+| HIGH | 69 | 69 | 0 |
+| MEDIUM | 211 | 210 | 0 (1 wontfix-documented) |
+| LOW | 389 | 1 | 388 |
+| **Total** | **673** | **284** | **388** |
+
+**MEDIUMs remaining: zero.** The open ledger is the 388 LOWs for the P3 themed
+sweeps (doc drift, error-message quality, dead code, judgement triage).

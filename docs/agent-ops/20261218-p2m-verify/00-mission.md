@@ -32,3 +32,23 @@ Gate evidence (each worktree): ruff 0 findings; mypy 0 in 269 files; module
 suite 0 failed (storage 692 passed/246 skipped, tui 219 passed/1 xfailed,
 coder 643 passed/1 skipped); conventions 76 passed. No production or test file
 changed in wave 1 — the branch carries the reconciliation only.
+
+## Waves 2-4 (2026-12-18) — the remaining 129 rows: 128 ALREADY-FIXED, 1 real bug fixed, 1 wontfix-documented
+
+- `wave2` — cli (12, fixed by `be7697c`; row 111's door-level pin added,
+  merged as PR #38), pipelines (11, `e4eb163`/`56f8a77`), skills (10,
+  `248221b`). → `reports/W2.md`
+- `wave3` — models+memory (15, `93a41a1`/`14f498b`), validation+marketplace
+  (13, `e232daa`/`f5d6745`/`0ca52cb`), agents+improvement (12, `62b8100`/
+  `56f8a77`) — with **row 88 a REAL still-open bug**: the strategic planner
+  read a `_tokens` key no provider sets, so planning was free against the
+  context budget; fixed test-first (`bb7d502`, PR #39). Row 149's
+  newest-window pin added (`473b842`). Row 82 `WONTFIX-DOCUMENTED`. → `reports/W3.md`
+- `wave4` — tests (14, mutation-checked covering tests), chat/evals/thread/
+  acp/api (16, `16e3e71`/`64ddae1`), small modules (26; four covering-test
+  pins + the row-134 contract statement added, PR #40). → `reports/W4.md`
+
+Campaign totals: 180 MEDIUM rows dispositioned — 179 `FIXED-ON-TOUCH`
+(fix commits cited per row; test-pin commits from this campaign where the
+covering test was missing), 1 `WONTFIX-DOCUMENTED` (row 82). **MEDIUMs
+remaining: zero.** The open ledger is the 388 LOWs for the P3 themed sweeps.
