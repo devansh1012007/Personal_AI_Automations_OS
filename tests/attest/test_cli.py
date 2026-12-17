@@ -876,3 +876,83 @@ class TestThePaaReportDoors:
         assert "**Repository and final commit/diff identity**" in body
         assert "operator approved" in body
         assert "trust self-asserted" in body
+
+
+class TestVerifyExpectHeadDoor:
+    """P4-1 at the CLI seam: the option the plan names
+    (`paa verify --expect-head <hash>`), the acceptance line being
+    *exits non-zero with a named reason* for a bundle whose head is not
+    the expectation."""
+
+    def _head_of(self, ws: Path) -> str:
+        import subprocess
+
+        out = subprocess.run(
+            ["git", "-C", str(ws), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return out.stdout.strip()
+
+    def test_the_right_head_exits_zero(self, git_ws: Path, home: Path) -> None:
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        head = self._head_of(git_ws)
+        result = runner.invoke(
+            app,
+            ["verify", str(bundle_dir), "--expect-head", head],
+        )
+        # The same T1-only bundle the round-trip suite grades
+        # VERIFIED_WITH_WARNINGS: the door row is the assertion here, the
+        # exit stays in the §6.3 family that carried before the option.
+        assert result.exit_code in (0, 3), result.output
+        assert "expected-head" in result.output
+        assert "bound to the expected head" in result.output
+
+    def test_a_wrong_head_exits_nonzero_with_the_named_reason(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """The plan's acceptance sentence, pinned at the CLI seam: a valid
+        bundle for the wrong run refuses by name and exits non-zero."""
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        wrong = "b" * 40
+        result = runner.invoke(
+            app,
+            ["verify", str(bundle_dir), "--expect-head", wrong],
+        )
+        assert result.exit_code == 1, result.output
+        assert "expected-head" in result.output
+        assert "head mismatch" in result.output
+        assert "produced on a different commit" in result.output
+
+    def test_a_shape_invalid_head_exits_nonzero_by_name(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        result = runner.invoke(
+            app,
+            ["verify", str(bundle_dir), "--expect-head", "main"],
+        )
+        assert result.exit_code == 1, result.output
+        assert "not a full 40/64-hex commit sha" in result.output
+
+    def test_the_json_door_carries_the_check_row(
+        self, git_ws: Path, home: Path
+    ) -> None:
+        """The composite action consumes the JSON door; the new check must
+        ride the same payload the action already parses."""
+        test_bundle = _observe_a_fake_test_run(git_ws, home)
+        bundle_dir = _attest(git_ws, home, test_bundle)
+        head = self._head_of(git_ws)
+        result = runner.invoke(
+            app,
+            ["verify", str(bundle_dir), "--expect-head", head, "--json"],
+        )
+        assert result.exit_code in (0, 3), result.output
+        payload = json.loads(result.output[result.output.index("{"):])
+        names = [c["name"] for c in payload["checks"]]
+        assert "expected-head" in names
+        assert payload["checks"][names.index("expected-head")]["ok"] is True
