@@ -296,6 +296,12 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   is the commercial layer (payments, reputation), not signed distribution.
 - C5.1/G1 real-model S1: PENDING, operator-blocking (no model key in this sandbox);
   run book in `docs/operations/2026-11-09-next-spec/g1-decision.md`.
+- Track B rule 2 (zero open MEDIUMs in boundary modules): **MET 2026-12-17, PR #35**
+  — the W0-INV reconciliation found all 30 boundary MEDIUMs already fixed live; the
+  ledger now says so (31 rows FIXED-ON-TOUCH, `line_after_pull` re-anchored). The
+  number to report from now on is the boundary count (zero), not total REMAINING
+  (568: 180 off-boundary MEDIUMs for module batches, 388 LOWs for themed sweeps).
+
 
 ### Deliverables of the Wave 7 campaign (download/ artifacts)
 
@@ -467,3 +473,22 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   read-only investigation (W0-INV-01, W0-INV-02) + independent plan review (W0-REV-PLAN);
   Wave 1 = surface fixes (F-17-07, hygiene trio, doc sweep); Wave 2 = board move +
   lockfile (the two DEEP items). Evidence: run ledger, `gates/`, `reports/`.
+
+### Closed campaign: TRACKB-BOUNDARY-MEDIUMS — the plan §9 rule-2 reconciliation (2026-12-17, closed — merged as PR #35)
+
+- Run dir: `docs/agent-ops/20261217-trackb-boundary-mediums/`; merged as `15740d1`.
+- W0-INV verified all 30 boundary-module REMAINING MEDIUMs against the live tree
+  (`1edf7c9`): **all 30 were already fixed** (fixes landed in earlier campaigns
+  without the rows being flipped); row-by-row file:line evidence, covering tests,
+  blame-cited commits. Two DECIDED residuals recorded (row 3 `warn` decides nothing
+  by design; row 23's three-homes recursion split).
+- The flip: 31 ledger rows (30 MEDIUM + the co-site LOW) → `FIXED-ON-TOUCH`,
+  `line_after_pull` re-anchored to the handling code, `fix_commits` cited; README
+  status table gains the on-touch column (673 → 105 fixed / 568 remaining).
+  **Boundary MEDIUMs remaining: zero** — the §9 rule-2 target, measured against live
+  code. Track B rule 5 from now on: report the boundary count (zero), not 568.
+- The one coverage gap closed: the `paa attest build` CLI-door test (a group-readable
+  key refused, exit 2, no traceback; the fallback flag never softens a permission
+  refusal) — plus the README status regen CI's status job caught (7,817 → 7,819).
+- The 180 open MEDIUMs sit outside the boundary; the 388 LOWs wait for the P3 themed
+  sweeps / judgement triage (Track B rules 3-4).

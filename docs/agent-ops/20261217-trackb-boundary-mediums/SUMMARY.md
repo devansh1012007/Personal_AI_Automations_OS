@@ -24,7 +24,7 @@ make the README/progress numbers tell the same story.
 | T-REV-1 | independent review: **APPROVE-WITH-CHANGES** — all 31 citations re-verified against live code/tests/git; "zero boundary MEDIUMs" independently re-counted at 0; CSV hygiene pass (673 rows, exactly 31 differ, only the three intended fields); 2 minors + 4 notes, all dispositioned | the review report (in the orchestrator's records); T-REV-1 row in `01-work-ledger.md` |
 | T-IMPR-1 | both minors fixed (mission scope count 29→30 + the reconciliation-wave wording; work-ledger rows) + notes applied (citation re-anchors for the +63-line door-test insertion, the blame-pruning note, the Traceback guard on the second door test) | this commit |
 | T-GATE-FINAL | ruff `src tests` → "All checks passed!" (0 findings); mypy `src` → "Success: no issues found in 269 source files"; full suite → exit code 0, progress-derived **7,572 passed + 246 skipped + 1 xfailed = 7,819 collected**; the attest scope suites green throughout; the README status block regenerated 7,817→7,819 for the two door tests (CI's status job caught the stale block on the first PR check — the repo's own convention, cf. the 6f50025 regen) | the gate transcript (commands + results above) |
-| T-MERGE | PR opened from `PR_BODY.md`, CI green, merged, board row + this SUMMARY | the merge commit + the board row this campaign appends |
+| T-MERGE | merged as **PR #35** (`15740d1`, 2026-12-17); CI 17/17 pass + the named bundle-verify skip; the status check green after the README regen | `15740d1`; the board row this campaign appends |
 
 ## The known-left after this campaign
 

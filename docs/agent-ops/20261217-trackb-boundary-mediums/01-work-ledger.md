@@ -8,7 +8,7 @@
 | T-REV-1 | all | review | 2 | DONE — APPROVE-WITH-CHANGES (0 blockers, 0 majors, 2 minors docs-staleness, 4 notes); all 31 citations independently verified, "zero boundary MEDIUMs" independently confirmed at 0, CSV hygiene pass | — | reports/REV-1 verdict (in campaign SUMMARY) |
 | T-IMPR-1 | all | improve | 2 | DONE — both minors (mission scope/wave wording) + notes applied (citation re-anchors, Traceback guard, blame-pruning note) | (the wave-2 commit) | SUMMARY.md |
 | T-GATE-FINAL | all | gate | 2 | DONE — ruff 0 / mypy 0 (269 files) / full suite exit 0 (7,572 passed + 246 skipped + 1 xfailed = 7,819 collected) / status --check reads 7,819 = README in every isolated rerun | — | SUMMARY.md |
-| T-MERGE | all | ops | 2 | PENDING | — | — |
+| T-MERGE | all | ops | 2 | DONE — merged as PR #35 (15740d1) 2026-12-17; CI 17/17 pass + 1 named bundle-verify skip; status (--check) green after the README regen (7,819) | 15740d1 | SUMMARY.md |
 
 ## Rules
 
