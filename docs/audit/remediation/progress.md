@@ -29,3 +29,24 @@ shapes, coverage floor, pip-audit, packaging (build + twine), README
 status lock, embed-image parity. Deployment (deploy.yml) publishes the
 docssite to GitHub Pages on main, and on v* tags: dist + SBOM + GitHub
 Release, and GHCR images with pinned-tag parity assertions.
+
+## Track B rule-2 reconciliation (2026-12-17)
+
+Campaign `docs/agent-ops/20261217-trackb-boundary-mediums/` (W0-INV + ledger flip):
+all 30 open boundary-module MEDIUMs (sandbox, policy, ledger, attest/verify, recorder —
+`effects` had none) — plus the LOW sharing the dryrun site — verified fixed in the live
+tree with row-by-row file:line evidence and covering tests (see the campaign's W0-INV
+report; fix commits blame-cited per row). Rows flipped to `FIXED-ON-TOUCH` with
+`line_after_pull` re-anchored to the handling code's current lines.
+
+| Severity | Total | Fixed | Remaining |
+|---|---|---|---|
+| CRITICAL | 4 | 4 | 0 |
+| HIGH | 69 | 69 | 0 |
+| MEDIUM | 211 | 31 | 180 |
+| LOW | 389 | 1 | 388 |
+| **Total** | **673** | **105** | **568** |
+
+**Boundary MEDIUMs remaining: zero** — the plan §9 rule-2 target, now measured against
+live code instead of stale rows. The 180 open MEDIUMs sit outside the security boundary
+modules; the 388 open LOWs stay for the P3 themed sweeps / judgement triage.

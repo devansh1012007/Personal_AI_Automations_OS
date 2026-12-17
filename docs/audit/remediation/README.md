@@ -5,13 +5,13 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
 
 ## Status at a glance
 
-| Severity | Total | Fixed (PR #5) | Fixed (P1) | Remaining | Planned in |
-|---|---|---|---|---|---|
-| CRITICAL | 4 | 4 | 0 | 0 | Phase P0 (integration) — done |
-| HIGH | 69 | 36 | 33 | 0 | Phase P1 - 12 workstreams — done |
-| MEDIUM | 211 | 1 | 0 | 210 | Phase P2 - module batches |
-| LOW | 389 | 0 | 0 | 389 | Phase P3 - themed sweeps |
-| **Total** | **673** | **41** | **33** | **599** | 8-week roadmap |
+| Severity | Total | Fixed (PR #5) | Fixed (P1) | Fixed (on-touch) | Remaining | Planned in |
+|---|---|---|---|---|---|---|
+| CRITICAL | 4 | 4 | 0 | 0 | 0 | Phase P0 (integration) — done |
+| HIGH | 69 | 36 | 33 | 0 | 0 | Phase P1 - 12 workstreams — done |
+| MEDIUM | 211 | 1 | 0 | 30 | 180 | Phase P2 - module batches |
+| LOW | 389 | 0 | 0 | 1 | 388 | Phase P3 - themed sweeps |
+| **Total** | **673** | **41** | **33** | **31** | **568** | 8-week roadmap |
 
 - The 38 commits already on this branch (`audit/automated-fixes`, PR #5) resolve
   41 findings: 4 CRITICAL, 36 HIGH, 1 MEDIUM. Mapping: see `plan-data.json` ->
@@ -19,6 +19,13 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
 - The post-pull re-validation checked the 44 findings whose files changed
   upstream: **none was fixed upstream**, all remain actionable with shifted line
   numbers (see `findings-ledger.csv` columns `line_after_pull` / `status`).
+- **`FIXED-ON-TOUCH` (2026-12-17, the Track B rule-2 reconciliation):** the 31 rows
+  (30 boundary MEDIUMs + the LOW sharing the dryrun site) were verified fixed in the
+  live tree by the campaign `docs/agent-ops/20261217-trackb-boundary-mediums/`
+  (W0-INV report: row-by-row live file:line evidence, covering tests, blame-cited
+  fix commits) — the fixes had landed in earlier campaigns without the rows being
+  flipped. The `line_after_pull` column now carries the current line of the handling
+  code. Boundary MEDIUMs remaining: **zero** (the plan §9 rule-2 target).
 - Branch integration (PR #5 onto updated main) is milestone M0 and must precede
   new fix work.
 

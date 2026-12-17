@@ -82,23 +82,23 @@ MEDIUM,src/paa/agents/context_agents.py,332,332,a negative-cosine vector hit rai
 MEDIUM,src/paa/agents/context_agents.py,428,428,WorkerContextBuilder is wired but unreachable; the worker context boundary is never enforced at runtime,w1_a05,1,REMAINING,
 MEDIUM,src/paa/agents/delegation.py,112,112,"release() never decrements _node_count; the ""expanded-node ceiling"" ratchets monotonically and eventually refuses legitimate sequential delegations",w1_a05,1,REMAINING,
 MEDIUM,src/paa/agents/delegation.py,129,129,"release() deletes a shared edge unconditionally, lifting the cycle guard while an identical concurrent delegation is still live",w1_a05,1,REMAINING,
-MEDIUM,src/paa/agents/policy.py,69,69,"78, 243-245 — forbidden-root check is a bare substring match with no boundary, so ordinary plans are hard-blocked in every mode",w1_a06,1,REMAINING,
-MEDIUM,src/paa/agents/policy.py,248,248,path-traversal check only inspects *quoted* substrings; argv-list plans (the shape `_render` deliberately normalizes to) bypass it,w1_a06,1,REMAINING,
-MEDIUM,src/paa/agents/policy.py,253,253,operator-authored rule severities `gate` and `warn` are silently no-ops (fail-open on operator intent),w1_a06,1,REMAINING,
+MEDIUM,src/paa/agents/policy.py,69,116,"78, 243-245 — forbidden-root check is a bare substring match with no boundary, so ordinary plans are hard-blocked in every mode",w1_a06,1,FIXED-ON-TOUCH,62b8100
+MEDIUM,src/paa/agents/policy.py,248,174,path-traversal check only inspects *quoted* substrings; argv-list plans (the shape `_render` deliberately normalizes to) bypass it,w1_a06,1,FIXED-ON-TOUCH,05d5ee5 850dfd1
+MEDIUM,src/paa/agents/policy.py,253,479,operator-authored rule severities `gate` and `warn` are silently no-ops (fail-open on operator intent),w1_a06,1,FIXED-ON-TOUCH,62b8100
 MEDIUM,src/paa/agents/reasoning.py,120,120,"planner reads `_tokens` from the model result, a key no model-layer component ever provides; token budgeting for planning is always zero",w1_a07,1,REMAINING,
 MEDIUM,src/paa/agents/reasoning.py,455,455,`or 30.0` silently overrides MAX's documented unbounded wall clock,"cross_a14,w1_a07",2,REMAINING,
 MEDIUM,src/paa/api/app.py,222,222,POST /signals turns a client error (non-JSON string payload) into an unhandled 500,w1_a09,1,REMAINING,
 MEDIUM,src/paa/api/app.py,390,390,`_signal_repo` rebuilds the blob store (and a fresh S3 client) on every request,w1_a09,1,REMAINING,
-MEDIUM,src/paa/attest/bundle.py,111,111,"the ""secret assignment"" pattern misses `+`/`-`-prefixed unified-diff lines, so secrets added in the diff pass the scan",w1_a10,1,REMAINING,
-MEDIUM,src/paa/attest/bundle.py,585,585,phase-1 skeleton unconditionally overwrites an existing final manifest; a failed rebuild destroys the previously signed bundle,w1_a10,1,REMAINING,
-MEDIUM,src/paa/attest/bundle.py,670,670,extra_evidence rows without `run_id` (and observe bundles with an empty `run_id`) produce signed bundles that fail the project's own verifier,w1_a10,1,REMAINING,
-MEDIUM,src/paa/attest/bundle.py,670,670,689 & 698-727 — extra_evidence bytes and observed command rows bypass the secret scan entirely,w1_a10,1,REMAINING,
+MEDIUM,src/paa/attest/bundle.py,111,111,"the ""secret assignment"" pattern misses `+`/`-`-prefixed unified-diff lines, so secrets added in the diff pass the scan",w1_a10,1,FIXED-ON-TOUCH,64ddae1 f5555b6
+MEDIUM,src/paa/attest/bundle.py,585,664,phase-1 skeleton unconditionally overwrites an existing final manifest; a failed rebuild destroys the previously signed bundle,w1_a10,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/attest/bundle.py,670,795,extra_evidence rows without `run_id` (and observe bundles with an empty `run_id`) produce signed bundles that fail the project's own verifier,w1_a10,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/attest/bundle.py,670,786,689 & 698-727 — extra_evidence bytes and observed command rows bypass the secret scan entirely,w1_a10,1,FIXED-ON-TOUCH,63c5a0e 64ddae1
 MEDIUM,src/paa/chat/extensions.py,672,672,"`_latest_staged` picks the ""highest"" version by lexicographic path-name max, misordering semver",w1_a13,1,REMAINING,
 MEDIUM,src/paa/chat/extensions.py,856,856,mandate_permissions is enforced on the capability catalogue but not on the dispatch path,w1_a13,1,REMAINING,
 MEDIUM,src/paa/chat/extensions.py,871,871,a skill result that is `ok` but `output_valid=False` is journalled as a failure yet returned and rendered as a success to the model; an unserializable output crashes the turn after the call succeeded,cross_a12,1,REMAINING,
 MEDIUM,src/paa/chat/loop.py,1054,1054,"directive rounds pass only the current round's skill result, dropping earlier rounds from the prompt","cross_a12,w1_a13",2,REMAINING,
-MEDIUM,src/paa/cli/attest.py,148,164,PaaError from key loading escapes `attest_build` uncaught (try block starts too late),w1_a16,1,REMAINING,
-MEDIUM,src/paa/cli/attest.py,261,281,"274,441-473 — the `attest_pr` anti-swap re-verification can itself crash with an uncaught `AttributeError` on a swapped manifest",w1_a16,1,REMAINING,
+MEDIUM,src/paa/cli/attest.py,148,182,PaaError from key loading escapes `attest_build` uncaught (try block starts too late),w1_a16,1,FIXED-ON-TOUCH,9c30f92 be7697c cc39089
+MEDIUM,src/paa/cli/attest.py,261,331,"274,441-473 — the `attest_pr` anti-swap re-verification can itself crash with an uncaught `AttributeError` on a swapped manifest",w1_a16,1,FIXED-ON-TOUCH,66b4339 be7697c cc39089
 MEDIUM,src/paa/cli/chat.py,84,84,"88,121-126,154 — user-controlled values printed through Rich with markup enabled → `MarkupError` traceback instead of the clean refusal",w1_a16,1,REMAINING,
 MEDIUM,src/paa/cli/coder.py,153,153,"`--resume <unknown-id>` silently ""resumes"" an empty session",w1_a17,1,REMAINING,
 MEDIUM,src/paa/cli/coder.py,154,154,resume path crashes on a torn transcript line (unhandled JSONDecodeError),w1_a17,1,REMAINING,
@@ -110,7 +110,7 @@ MEDIUM,src/paa/cli/pipeline.py,537,537,model reply printed through rich markup: 
 MEDIUM,src/paa/cli/pipeline.py,575,575,coder one-shot never journals `run_failed`; a failed run leaves a dangling `PIPELINE_RUN_STARTED` and dumps a traceback,w1_a20,1,REMAINING,
 MEDIUM,src/paa/cli/pipeline.py,587,587,pipeline-door plan mode allows `submit_task`/`run_task`/`remember_fact` (permission widening vs the coder CLI's identical door),w1_a20,1,REMAINING,
 MEDIUM,src/paa/cli/pipeline.py,705,705,"`builtin.observe` registry door lets the shared driver's documented `PaaError` escape uncaught, crashing with a traceback where the sibling door refuses cleanly",w1_a20,1,REMAINING,
-MEDIUM,src/paa/cli/record.py,272,272,`paa record verify` crashes with a raw traceback on a non-UTF-8 `record.json` instead of reporting a verdict,w1_a21,1,REMAINING,
+MEDIUM,src/paa/cli/record.py,272,398,`paa record verify` crashes with a raw traceback on a non-UTF-8 `record.json` instead of reporting a verdict,w1_a21,1,FIXED-ON-TOUCH,be7697c
 MEDIUM,src/paa/cli/thread.py,180,180,captured harness stdout/stderr rendered through rich markup: `MarkupError` crash and tag injection on untrusted output,w1_a22,1,REMAINING,
 MEDIUM,src/paa/cli/thread.py,428,428,`paa thread list` is the only thread verb without the `PaaError` boundary; one corrupt/foreign JSON file in `<home>/threads/` turns the listing into an unhandled traceback,w1_a22,1,REMAINING,
 MEDIUM,src/paa/coder/commands.py,188,188,`/mode` with no argument silently swallows the input,w1_a23,1,REMAINING,
@@ -148,12 +148,12 @@ MEDIUM,src/paa/improvement/optimizer.py,120,120,"unfinished runs (exit_code NULL
 MEDIUM,src/paa/improvement/reflection.py,281,281,`until` is accepted but never applied as an event filter; the report misstates the analyzed window,w2_a02,1,REMAINING,
 MEDIUM,src/paa/improvement/reflection.py,282,282,"silent 10,000-event LIMIT keeps the *oldest* events; recent friction is dropped without any signal",w2_a02,1,REMAINING,
 MEDIUM,src/paa/improvement/reflection.py,337,337,352 + 368-375 + 413-422 — a single unsanitized domain string can abort the entire weekly pass (plain ValueError from the fence is not caught),w2_a02,1,REMAINING,
-MEDIUM,src/paa/ledger/events.py,60,60,canonical JSON is environment-dependent for naive datetimes (`astimezone` treats naive as local time),w2_a03,1,REMAINING,
-MEDIUM,src/paa/ledger/recovery.py,1373,1373,rollback restore point doesn't track the checkpoint actually restored; `min(completed_steps)` resets all task progress to step 0,w2_a04,1,REMAINING,
-MEDIUM,src/paa/ledger/store.py,92,92,"Strict `EventType(row[...])` parsing in the head projection aborts the whole boot sweep on one unknown/corrupt row, contradicting the sweep's own totality design",cross_a10,1,REMAINING,
-MEDIUM,src/paa/ledger/store.py,261,261,"stored payload serialization (`dumps`) diverges from the digest serializer (`canonical_json`), so verify_chain reports false tampering for payloads holding datetime/set/BaseModel values",w2_a05,1,REMAINING,
-MEDIUM,src/paa/ledger/store.py,355,355,"`open_correlations` (LIMIT, oldest-first) combined with never-closing audit lineages silently drops the newest open lineages from the boot sweep",cross_a10,1,REMAINING,
-MEDIUM,src/paa/ledger/store.py,454,454,"`verify_all_chains` keys its report with the raw `correlation_id`, which is a `uuid.UUID` on the PostgreSQL substrate; the boot sweep then crashes with `TypeError` when reporting chain problems",w2_a05,1,REMAINING,
+MEDIUM,src/paa/ledger/events.py,60,57,canonical JSON is environment-dependent for naive datetimes (`astimezone` treats naive as local time),w2_a03,1,FIXED-ON-TOUCH,f5d6745
+MEDIUM,src/paa/ledger/recovery.py,1373,1617,rollback restore point doesn't track the checkpoint actually restored; `min(completed_steps)` resets all task progress to step 0,w2_a04,1,FIXED-ON-TOUCH,f5d6745 03f635a
+MEDIUM,src/paa/ledger/store.py,92,72,"Strict `EventType(row[...])` parsing in the head projection aborts the whole boot sweep on one unknown/corrupt row, contradicting the sweep's own totality design",cross_a10,1,FIXED-ON-TOUCH,1c9ffa3
+MEDIUM,src/paa/ledger/store.py,261,290,"stored payload serialization (`dumps`) diverges from the digest serializer (`canonical_json`), so verify_chain reports false tampering for payloads holding datetime/set/BaseModel values",w2_a05,1,FIXED-ON-TOUCH,c5274c3
+MEDIUM,src/paa/ledger/store.py,355,377,"`open_correlations` (LIMIT, oldest-first) combined with never-closing audit lineages silently drops the newest open lineages from the boot sweep",cross_a10,1,FIXED-ON-TOUCH,0ca52cb f5d6745
+MEDIUM,src/paa/ledger/store.py,454,548,"`verify_all_chains` keys its report with the raw `correlation_id`, which is a `uuid.UUID` on the PostgreSQL substrate; the boot sweep then crashes with `TypeError` when reporting chain problems",w2_a05,1,FIXED-ON-TOUCH,1c9ffa3
 MEDIUM,src/paa/marketplace/installer.py,262,262,staging I/O failures crash the install instead of refusing (gate contract says a crash here is a refusal),w2_a06,1,REMAINING,
 MEDIUM,src/paa/marketplace/installer.py,298,298,"same-version reinstall updates only `installed_at`/`signature_state`, leaving stale `manifest`, `content_hash`, `signature` and `trust_score` attesting the old bytes","cross_a11,w2_a06",2,REMAINING,
 MEDIUM,src/paa/marketplace/package.py,278,278,"from_directory silently drops every file *named* manifest.json, not just the root one",w2_a07,1,REMAINING,
@@ -193,22 +193,22 @@ MEDIUM,src/paa/pipelines/replay.py,267,267,`ServedToolResults.from_transcript` c
 MEDIUM,src/paa/pipelines/rpc_host.py,193,193,"runtime-range comparison is unpadded, refusing valid manifests the repo's own semantics accept",cross_a08,1,REMAINING,
 MEDIUM,src/paa/pipelines/rpc_host.py,567,567,"bare `StreamReader()` default 64 KiB line limit kills the run on any large legitimate child frame, with a misleading ""child exited"" verdict",w2_a31,1,REMAINING,
 MEDIUM,src/paa/pipelines/rpc_host.py,1156,1156,`cancel()` can escape with `ConnectionError`/`PipelineDivergedError` instead of resolving the run as cancelled; a cancel during the handshake yields a raw `ConnectionError` verdict,w2_a31,1,REMAINING,
-MEDIUM,src/paa/recorder/proxy.py,328,342,"`tool_result` journals argv uncapped, defeating the record's stated ""not a dump"" cap and enabling the > 1 MiB wedge",w2_a34,1,REMAINING,
-MEDIUM,src/paa/recorder/record.py,610,644,"`verify_record` leaves `chain_ok=True` for three chain-defect classes; `paa record verify` prints ""chain ok"" for a broken chain","cross_a10,w2_a34",2,REMAINING,
-MEDIUM,src/paa/recorder/tools.py,305,305,`read_file` loads the whole file into memory before the read cap is checked,w2_a35,1,REMAINING,
-MEDIUM,src/paa/recorder/tools.py,344,344,"non-OSError write failures escape `execute_tool`'s ""every path produces a ToolExecution"" contract",w2_a35,1,REMAINING,
+MEDIUM,src/paa/recorder/proxy.py,328,584,"`tool_result` journals argv uncapped, defeating the record's stated ""not a dump"" cap and enabling the > 1 MiB wedge",w2_a34,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/recorder/record.py,610,794,"`verify_record` leaves `chain_ok=True` for three chain-defect classes; `paa record verify` prints ""chain ok"" for a broken chain","cross_a10,w2_a34",2,FIXED-ON-TOUCH,63c5a0e 64ddae1
+MEDIUM,src/paa/recorder/tools.py,305,342,`read_file` loads the whole file into memory before the read cap is checked,w2_a35,1,FIXED-ON-TOUCH,64ddae1
+MEDIUM,src/paa/recorder/tools.py,344,269,"non-OSError write failures escape `execute_tool`'s ""every path produces a ToolExecution"" contract",w2_a35,1,FIXED-ON-TOUCH,1b9d815 64ddae1
 MEDIUM,src/paa/runtime.py,86,86,"outer sandbox-probe bound (30s) is shorter than the worst-case `""auto""` probe walk (docker 20s + WSL 15s = 35s), so the outer cancel — the exact leak the bound exists to prevent — can still happen","cross_a02,w2_a35",2,REMAINING,
 MEDIUM,src/paa/runtime.py,252,252,`Runtime.close()` never closes the queue's client (Redis deployment leaks a socket),w2_a35,1,REMAINING,
 MEDIUM,src/paa/runtime.py,446,446,"a failed or needs-human `builtin.manager` composition is recorded in `hot_serving_execution_runs` as a clean success (`exit_code=0`, no `outcome.phase` on the span)","cross_a01,w2_a35",2,REMAINING,
-MEDIUM,src/paa/sandbox/docker_backend.py,1148,1158,`max_capture_bytes` does not bound memory on the Docker backend: `docker logs` output is fully buffered before the cap is applied,w2_a37,1,REMAINING,
-MEDIUM,src/paa/sandbox/dryrun_backend.py,93,106,"recorded env is not the env real backends construct, contradicting the class's stated purpose",w2_a38,1,REMAINING,
-MEDIUM,src/paa/sandbox/recursion.py,119,119,"RecursionGuard/DelegationGraph are never wired into any production path; live RFC §11 enforcement is a separate, drifting implementation",w2_a38,1,REMAINING,
-MEDIUM,src/paa/sandbox/subprocess_backend.py,912,912,"armed-timeout path mislabels a successfully completed run as `timed_out`/`killed_reason=""timeout""` and `_kill_tree` (line 1314) then refuses to kill the surviving grandchild tree",w2_a39,1,REMAINING,
-MEDIUM,src/paa/sandbox/subprocess_backend.py,1286,1288,"`_collect` discards output the reader already captured when it times out (call sites :732 one-shot stderr, :961-962 `run_within` stdout/stderr) — silent data loss","cross_a07,w2_a39",2,REMAINING,
-MEDIUM,src/paa/sandbox/subprocess_backend.py,1293,1293,"`_collect` swallows external cancellation, converting a cancelled `run_within` into a normal return",w2_a39,1,REMAINING,
-MEDIUM,src/paa/sandbox/wsl_backend.py,156,166,"a negative healthcheck is cached forever, so one transient probe failure permanently downgrades containment",w2_a40,1,REMAINING,
-MEDIUM,src/paa/sandbox/wsl_backend.py,177,187,"182, 215-218 — `_probe`/`_has_tool` leak the child `wsl.exe` on timeout/cancellation (no kill, unread PIPE)",w2_a40,1,REMAINING,
-MEDIUM,src/paa/sandbox/wsl_backend.py,329,339,`spec.env` **keys** are interpolated into the `sh -c` string unquoted,"cross_a07,w2_a40",2,REMAINING,
+MEDIUM,src/paa/sandbox/docker_backend.py,1148,1685,`max_capture_bytes` does not bound memory on the Docker backend: `docker logs` output is fully buffered before the cap is applied,w2_a37,1,FIXED-ON-TOUCH,1df502e 4a0f761
+MEDIUM,src/paa/sandbox/dryrun_backend.py,93,113,"recorded env is not the env real backends construct, contradicting the class's stated purpose",w2_a38,1,FIXED-ON-TOUCH,03f635a 1df502e
+MEDIUM,src/paa/sandbox/recursion.py,119,27,"RecursionGuard/DelegationGraph are never wired into any production path; live RFC §11 enforcement is a separate, drifting implementation",w2_a38,1,FIXED-ON-TOUCH,9f1015d
+MEDIUM,src/paa/sandbox/subprocess_backend.py,912,1305,"armed-timeout path mislabels a successfully completed run as `timed_out`/`killed_reason=""timeout""` and `_kill_tree` (line 1314) then refuses to kill the surviving grandchild tree",w2_a39,1,FIXED-ON-TOUCH,7169a50
+MEDIUM,src/paa/sandbox/subprocess_backend.py,1286,1417,"`_collect` discards output the reader already captured when it times out (call sites :732 one-shot stderr, :961-962 `run_within` stdout/stderr) — silent data loss","cross_a07,w2_a39",2,FIXED-ON-TOUCH,1df502e
+MEDIUM,src/paa/sandbox/subprocess_backend.py,1293,1410,"`_collect` swallows external cancellation, converting a cancelled `run_within` into a normal return",w2_a39,1,FIXED-ON-TOUCH,1df502e
+MEDIUM,src/paa/sandbox/wsl_backend.py,156,343,"a negative healthcheck is cached forever, so one transient probe failure permanently downgrades containment",w2_a40,1,FIXED-ON-TOUCH,1df502e
+MEDIUM,src/paa/sandbox/wsl_backend.py,177,366,"182, 215-218 — `_probe`/`_has_tool` leak the child `wsl.exe` on timeout/cancellation (no kill, unread PIPE)",w2_a40,1,FIXED-ON-TOUCH,1df502e
+MEDIUM,src/paa/sandbox/wsl_backend.py,329,770,`spec.env` **keys** are interpolated into the `sh -c` string unquoted,"cross_a07,w2_a40",2,FIXED-ON-TOUCH,1df502e
 MEDIUM,src/paa/skills/adapters/claw_hub.py,170,170,"valueless frontmatter key swallows all following same-indent keys, silently corrupting the contract",w2_a42,1,REMAINING,
 MEDIUM,src/paa/skills/adapters/claw_hub.py,230,230,unbounded recursion in flow parsing turns one malformed SKILL.md line into a RecursionError that aborts whole-hub discovery,w2_a42,1,REMAINING,
 MEDIUM,src/paa/skills/adapters/claw_hub.py,337,337,declared sub-directory entrypoint collapses to its basename; every invocation then runs a non-existent path,w2_a42,1,REMAINING,
@@ -269,7 +269,7 @@ MEDIUM,src/paa/validation/workspace.py,364,364,"restore() installs corrupted bac
 MEDIUM,src/paa/validation/workspace.py,364,364,restore() trusts manifest keys unvalidated: absolute or `..` keys escape `target_root` (path traversal write),w3_a31,1,REMAINING,
 MEDIUM,src/paa_pipeline/client.py,317,317,success-path run reply sits outside the crash-fold `try`; a non-JSON-serializable pipeline result kills the run task and the host gets no answer,w3_a32,1,REMAINING,
 MEDIUM,tests/agents/test_orchestrator.py,1025,1025,"""resume-skips-done"" test never simulates a resume; the skip branch it names is exercised by nothing",w4_a13,1,REMAINING,
-MEDIUM,tests/attest/test_verify.py,384,384,"signed_over is never flipped ""alone""; the second assertion of `test_flipping_key_id_or_signed_over_alone_fails` is vacuous",w4_a27,1,REMAINING,
+MEDIUM,tests/attest/test_verify.py,384,376,"signed_over is never flipped ""alone""; the second assertion of `test_flipping_key_id_or_signed_over_alone_fails` is vacuous",w4_a27,1,FIXED-ON-TOUCH,64ddae1 f5555b6
 MEDIUM,tests/cli/test_cli.py,131,131,"`test_doctor_reports_backends` asserts `""sqlite""` via structlog boot noise on stdout, not via any doctor row",w4_a24,1,REMAINING,
 MEDIUM,tests/cli/test_cli.py,658,658,`os.utime` manipulation in `test_continue_resumes_the_most_recent_transcript` is inert; the mtime recency path it appears to control is never exercised,w4_a24,1,REMAINING,
 MEDIUM,tests/cli/test_memory.py,121,121,"`test_prints_no_facts_when_entity_has_none` seeds a fact onto the entity it queries, so its named branch is never exercised",w4_a45,1,REMAINING,
@@ -495,7 +495,7 @@ LOW,src/paa/sandbox/base.py,277,277,`SandboxSpec.recursion_depth` names a guard 
 LOW,src/paa/sandbox/docker_backend.py,131,131,"`_is_root_user` raises an unhandled `ValueError` on a non-decimal digit string (`isdigit()` true, `int()` fails)",w2_a37,1,REMAINING,
 LOW,src/paa/sandbox/docker_backend.py,562,573,"`healthcheck()` passes with the sandbox image absent, contradicting ""can run work right now""",cross_a07,1,REMAINING,
 LOW,src/paa/sandbox/docker_backend.py,1623,1634,`_force_kill` leaks the `docker kill` client process on overrun,"cross_a07,w2_a37",2,REMAINING,
-LOW,src/paa/sandbox/dryrun_backend.py,93,106,"`build_child_env(spec)` called twice; `env_keys` derived from a second, independent dict",w2_a38,1,REMAINING,
+LOW,src/paa/sandbox/dryrun_backend.py,93,113,"`build_child_env(spec)` called twice; `env_keys` derived from a second, independent dict",w2_a38,1,FIXED-ON-TOUCH,03f635a 1df502e
 LOW,src/paa/sandbox/subprocess_backend.py,1034,1034,tautological cwd-jail check in `open()` (dead code that claims a protection it cannot provide),w2_a39,1,REMAINING,
 LOW,src/paa/sandbox/subprocess_backend.py,1336,1336,"`_kill_tree` derives the pgid at kill time via `os.getpgid(proc.pid)`, violating the file's own ""remember the pgid"" invariant",w2_a39,1,REMAINING,
 LOW,src/paa/sandbox/wsl_backend.py,331,342,Windows-only bootstrap var `NUMBER_OF_PROCESSORS` leaks into the distro env despite the filter's intent,w2_a40,1,REMAINING,
