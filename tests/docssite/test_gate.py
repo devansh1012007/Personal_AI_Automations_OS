@@ -10,13 +10,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from paa.docssite import __main__ as door
+from paa.docssite import layout
 from paa.docssite.links import CitationLink
 from paa.docssite.render import RenderOptions, RenderResult, render_site
 from paa.docssite.render_gate import (
     _citation_links_hold,
     _layout_literals,
     _sentence_shaped,
+    _uninspected_layout_strings,
     run_gates,
 )
 
@@ -157,3 +161,68 @@ def test_the_gate_uses_the_options_it_was_given(tmp_path: Path) -> None:
     assert not held  # the minimal tree has no matrix document: defects refuse
     # ...and the citation gate ran with the custom options (no crash, named evidence).
     assert any(line.startswith("[FAIL] defects") for line in lines)
+
+
+
+def _internal(href: str) -> CitationLink:
+    return CitationLink(
+        page="modules/x.html",
+        document="docs/modules/x.md",
+        line=4,
+        line_end=4,
+        citation="sibling.md:2",
+        path="docs/sibling.md",
+        target="docs/sibling.md",
+        first=2,
+        last=2,
+        href=href,
+        internal=True,
+    )
+
+
+def test_the_no_prose_walk_sees_fstrings_and_refuses_other_shapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The walk is total over layout.py's module-level string assignments.
+
+    A plain constant is walked, an f-string is walked as the join of its
+    literal parts (the interpolations are runtime data), and any other
+    string-bearing shape — a tuple of labels, a dict, a concatenation — is
+    refused with named evidence instead of silently bypassing the boundary.
+    """
+    module = tmp_path / "layout.py"
+    module.write_text(
+        'LABEL = "ok label"\n'
+        'GREETING = f"hello {LABEL} end"\n'
+        'PAIR = ("one label", "two label")\n'
+        "PLAIN = 7\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(layout, "__file__", str(module))
+
+    literals = dict(_layout_literals())
+    assert literals[1] == "ok label"
+    # The f-string contributes its literal parts; the interpolation is data.
+    assert literals[2] == "hello  end"
+    # The non-string assignment never enters the walk and needs no refusal.
+    assert 3 not in literals
+
+    refused = _uninspected_layout_strings()
+    assert refused == ["layout.py:3 (uninspected string assignment)"]
+
+
+def test_an_internal_href_climbing_past_the_site_root_is_named_evidence() -> None:
+    """A malformed internal href refuses with evidence, never IndexError.
+
+    The same walk the crosslink suite performs is mirrored in the gate —
+    and an href with one ``..`` too many resolves to ``None`` there, which
+    the caller turns into the named ``climbs past the site root`` line. A
+    bare ``parts.pop()`` on the empty stack would crash the door instead.
+    """
+    broken = _citation_links_hold(
+        _empty_result([_internal("../../../../outside.html")]), RenderOptions()
+    )
+    assert len(broken) == 1
+    assert "modules/x.html: ../../../../outside.html climbs past the site root" in (
+        broken[0]
+    )
