@@ -266,3 +266,19 @@ class TestTheReportShape:
         assert first.verdict == second.verdict
         assert first.verdict.verdict_sha256() == second.verdict.verdict_sha256()
         assert first.task_sha256 == second.task_sha256
+
+
+class TestTheEvalIdJail:
+    def test_an_eval_id_is_jailed_to_one_safe_path_component(self, home: Path) -> None:
+        """``eval_dir_for`` is the choke point every id-keyed path (the
+        workspace tree, report.json) rides, so the jail here is the jail
+        everywhere: separators, parent segments and free text cannot walk
+        a workspace or a report outside ``home/eval/``."""
+        from paa.core.errors import PaaError
+        from paa.sandbox.subprocess_backend import SubprocessSandbox
+
+        runner = EvalRunner(SubprocessSandbox(), home=home)
+        assert runner.eval_dir_for("matrix-1") == home / "eval" / "matrix-1"
+        for hostile in ("../escape", "a/b", ".", "..", "a b", "a\\b", ""):
+            with pytest.raises(PaaError, match="jail-safe"):
+                runner.eval_dir_for(hostile)
