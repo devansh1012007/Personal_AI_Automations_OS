@@ -990,3 +990,42 @@ class TestBoundedRefusal:
         assert "…" in payload["error"]  # the cut is marked
         assert len(payload["error"]) < 400  # the whole refusal stays bounded
 
+
+
+# ---------------------------------------------------------------------------
+# The timeout kill path: guarded so the poll→kill race can never surface
+# as a mislabeled spawn failure.
+# ---------------------------------------------------------------------------
+
+
+class TestRunGitTimeoutKillPath:
+    async def test_timeout_kills_the_child_and_reports_the_timeout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A timeout is reported as a value, never as a spawn failure.
+
+        A child that exits in the poll→kill window makes ``proc.kill()``
+        raise ``ProcessLookupError`` — an ``OSError`` every caller maps to
+        "git executable could not be started". Both kill sites are guarded
+        against exactly that race. ``Process.wait`` is slowed past the
+        patched ceiling so the ``wait_for`` fires deterministically, and
+        the child's own speed can no longer decide the outcome.
+        """
+        from paa.coder import git_tools as gt
+
+        ws = _make_repo(tmp_path)
+        monkeypatch.setattr(gt, "_GIT_TIMEOUT_SECONDS", 0.05)
+        real_wait = asyncio.subprocess.Process.wait
+
+        async def slow_wait(self: asyncio.subprocess.Process) -> int:
+            await asyncio.sleep(0.5)
+            return await real_wait(self)
+
+        monkeypatch.setattr(asyncio.subprocess.Process, "wait", slow_wait)
+
+        result = await gt._run_git(
+            ("git", "--no-pager", "rev-parse", "--show-toplevel"), cwd=ws.root
+        )
+
+        assert result.timed_out is True
+        assert isinstance(result.exit_code, int)

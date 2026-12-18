@@ -367,3 +367,40 @@ def _transcript(directory: Path, session_id: str, created_at: str) -> Path:
         Turn(TurnRole.USER, "hello", created_at=created_at),
     )
     return directory / f"{session_id}.jsonl"
+
+
+class TestCompositionFailureClosesTheRuntime:
+    async def test_a_failure_after_runtime_build_closes_the_runtime(
+        self, agent_settings: Settings, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Every composition failure after ``Runtime.build`` closes it.
+
+        A transcript dir that is an existing *file* makes the session's
+        ``mkdir`` raise inside ``build`` — after the runtime is open and
+        before ``build()`` returns anything. The caller's ``finally`` never
+        runs (there is no agent to close), so ``build`` itself must close
+        the runtime it opened, or every failed build leaks one.
+        """
+        from paa.runtime import Runtime
+
+        blocker = tmp_path / "not-a-dir"
+        blocker.write_text("a file where a transcript dir must be", encoding="utf-8")
+
+        real_close = Runtime.close
+        closed: list[bool] = []
+
+        async def spy_close(self: Runtime) -> None:
+            closed.append(True)
+            await real_close(self)
+
+        monkeypatch.setattr(Runtime, "close", spy_close)
+
+        with pytest.raises(FileExistsError):
+            await CoderAgent.build(
+                agent_settings,
+                model=ScriptedModel(),
+                transcript_dir=blocker,
+            )
+
+        assert closed == [True]

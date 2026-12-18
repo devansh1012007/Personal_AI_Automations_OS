@@ -676,3 +676,24 @@ class TestNaming:
             assert schema["type"] == "object"
             assert schema["required"] == required
             assert schema["additionalProperties"] is False
+
+
+class TestBuilderWorkspaceSessionAgreement:
+    def test_session_bound_to_a_different_tree_is_refused(self, ws: Workspace) -> None:
+        """A ``session`` bound to another tree makes the ``workspace`` arg dead.
+
+        Every tool jails against ``session.workspace``, so passing a
+        ``workspace`` that disagrees with the session would silently jail
+        all writes to the session's tree. The builder refuses the
+        disagreement instead of honouring it silently.
+        """
+        other_root = ws.root.parent / "other-tree"
+        other_root.mkdir()
+        other_session = FsWriteSession(Workspace(root=other_root))
+
+        with pytest.raises(ValueError, match="different workspace"):
+            build_fs_write_tools(ws, session=other_session)
+
+    def test_matching_session_is_accepted_and_used(self, ws: Workspace) -> None:
+        tools = build_fs_write_tools(ws, session=FsWriteSession(ws))
+        assert set(tools) == {"write_file", "edit_file", "apply_patch"}

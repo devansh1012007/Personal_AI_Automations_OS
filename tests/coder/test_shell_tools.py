@@ -550,3 +550,33 @@ class TestPermissions:
         policy = ToolPermissionPolicy(mode=PermissionMode.ASK)
         decision = policy.evaluate(st.BASH_TOOL_NAME, {"command": "echo hi"})
         assert decision.needs_prompt is True
+
+
+class TestSeveranceCannotGrantTheNetwork:
+    async def test_require_severance_plus_allow_network_is_refused_before_any_process(
+        self, tmp_path: Path
+    ) -> None:
+        """The contradictory request is refused, not honoured silently.
+
+        ``require_network_severance=True`` exists to deny the network;
+        ``allow_network=True`` grants it. Before the up-front refusal this
+        combination ran with full network access — the result honestly said
+        ``network_severed=False``, but the call had already run.
+        """
+        dry = DryRunSandbox(stdout="should-not-appear")
+        tool = st.BashTool(_ws(tmp_path), sandbox=dry)
+
+        payload = _payload(
+            await tool.run(
+                {
+                    "command": "echo hi",
+                    "allow_network": True,
+                    "require_network_severance": True,
+                }
+            )
+        )
+
+        assert payload["ok"] is False
+        assert "grants the network" in str(payload["error"])
+        assert payload["allow_network"] is True
+        assert dry.invocations == []
