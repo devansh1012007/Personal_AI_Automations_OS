@@ -1,0 +1,62 @@
+[
+  {
+    "name": "D1a MCP discover: 2 tools mapped to contracts",
+    "ok": true,
+    "detail": "contracts=['echo', 'add']"
+  },
+  {
+    "name": "D1b MCP invoke echo tool returns structured output",
+    "ok": true,
+    "detail": "ok=True output={\"echoed\": \"hello paa\"} latency=54ms"
+  },
+  {
+    "name": "D1c MCP invoke add tool (19+23=42)",
+    "ok": true,
+    "detail": "ok=True output={\"sum\": 42}"
+  },
+  {
+    "name": "D1d MCP hang becomes timeout sample within budget",
+    "ok": true,
+    "detail": "ok=False wall=0.50s error=\"MCP tool timed out: MCP request 'initialize' timed out after 0.5s\""
+  },
+  {
+    "name": "D2a claw_hub discover reads SKILL.md frontmatter",
+    "ok": true,
+    "detail": "contracts=['wordcount']"
+  },
+  {
+    "name": "D2b claw_hub invoke under sandbox returns validated output",
+    "ok": true,
+    "detail": "ok=True output={\"words\": 5, \"chars\": 25} exit=0"
+  },
+  {
+    "name": "D2c USA dispatch of claw_hub skill end-to-end",
+    "ok": true,
+    "detail": "ok=True schema_valid=True output={\"words\": 3, \"chars\": 28} reliability=1.00 adapter=claw_hub"
+  },
+  {
+    "name": "D3 nvidia/nemotron-3.5-lightning:free",
+    "ok": true,
+    "detail": "latency=2.6s schema_valid=True reliability=0.55"
+  },
+  {
+    "name": "D3 nvidia/nemotron-3.5-super-vl:free",
+    "ok": true,
+    "detail": "latency=1.0s schema_valid=True reliability=0.55"
+  },
+  {
+    "name": "D3 nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "ok": true,
+    "detail": "latency=2.0s schema_valid=True reliability=0.55"
+  },
+  {
+    "name": "D3 recursive/flint-v1.1:free",
+    "ok": true,
+    "detail": "latency=19.6s schema_valid=True reliability=0.55"
+  },
+  {
+    "name": "D3 z-ai/glm-5.3:free",
+    "ok": true,
+    "detail": "latency=4.5s schema_valid=True reliability=0.55"
+  }
+]
