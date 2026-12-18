@@ -83,6 +83,7 @@ import structlog
 from paa.core.errors import PaaError
 from paa.skills.adapters.base import SkillAdapter
 from paa.skills.adapters.claw_hub import ClawHubAdapter
+from paa.skills.adapters.marketplace import MarketplaceAdapter
 from paa.skills.adapters.mcp import McpServerAdapter
 from paa.skills.adapters.native import NativeAdapter
 
@@ -156,6 +157,10 @@ def adapter_for(name: Literal["claw_hub"]) -> type[ClawHubAdapter]: ...
 
 
 @overload
+def adapter_for(name: Literal["marketplace"]) -> type[MarketplaceAdapter]: ...
+
+
+@overload
 def adapter_for(name: Literal["mcp_server"]) -> type[McpServerAdapter]: ...
 
 
@@ -178,7 +183,7 @@ def adapter_for(name: str) -> AdapterFactory:
     so a plugin distribution is reachable without anyone remembering to
     warm it — and a name that is genuinely unknown still refuses loudly.
 
-    The overloads above type the three builtin names to their classes: the
+    The overloads above type the four builtin names to their classes: the
     duplicate refusal plus the lazy seed make that an invariant, so a
     caller keeps the concrete constructor (and the methods only that
     adapter publishes) without reaching for a cast. Any other name — which
@@ -281,6 +286,7 @@ def _ensure_builtin_adapters() -> None:
             _seeded_builtins = True
             for name, factory in (
                 ("claw_hub", ClawHubAdapter),
+                ("marketplace", MarketplaceAdapter),
                 ("mcp_server", McpServerAdapter),
                 ("native", NativeAdapter),
             ):

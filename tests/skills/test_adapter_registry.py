@@ -3,7 +3,7 @@
 The four promises the surface makes, each pinned with its reversal:
 
 * **a third adapter joins in-process and dispatches** — a factory that is
-  none of the three builtins, registered under its own name, is handed
+  none of the four builtins, registered under its own name, is handed
   back by ``adapter_for`` and drives a real USA dispatch. Reversal: if the
   dispatch took the builtin ``NativeAdapter`` instead, the bound callable
   would not exist and the result would be ``ok=False`` with an empty
@@ -50,11 +50,11 @@ if TYPE_CHECKING:
     from paa.sandbox.base import Sandbox
 
 #: The names the builtins must hold once the registry has been touched.
-_BUILTIN_NAMES = ("claw_hub", "mcp_server", "native")
+_BUILTIN_NAMES = ("claw_hub", "marketplace", "mcp_server", "native")
 
 
 class _ThirdPartyAdapter(SkillAdapter):
-    """A fourth modality the host never shipped: an in-process echo.
+    """A fifth modality the host never shipped: an in-process echo.
 
     Implements the adapter contract directly — extends no builtin — so the
     dispatch test proves the registry serves *any* implementation, and
@@ -158,9 +158,10 @@ def _patch_entry_points(
 
 
 class TestBuiltins:
-    def test_first_use_registers_the_three_builtins(self, pristine_registry) -> None:
+    def test_first_use_registers_the_four_builtins(self, pristine_registry) -> None:
         assert registry_module._FACTORIES == {}  # nothing registered at import
         assert adapter_for("claw_hub") is ClawHubAdapter
+        assert adapter_for("marketplace") is registry_module.MarketplaceAdapter
         assert adapter_for("mcp_server") is registry_module.McpServerAdapter
         assert adapter_for("native") is NativeAdapter
 

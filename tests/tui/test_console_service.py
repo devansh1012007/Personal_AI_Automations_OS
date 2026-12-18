@@ -427,7 +427,9 @@ class TestInstallAndActivate:
         ]
         (row,) = rows
         assert row.signature == "unverified"
-        assert row.provider == "claw_hub"
+        # PLAN:marketplace-adapter:C03 — five-gate installs activate as the
+        # marketplace provider now.
+        assert row.provider == "marketplace"
 
     async def test_a_no_activate_install_shows_staged_and_activates_later(
         self, paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path

@@ -164,7 +164,18 @@ class TestDiscoverInstallActivateUse:
         assert report.activation.skill_name == "greeter"
         assert report.activation.pipeline is None  # not a kind: coding skill
         registry = SkillRegistry(db)
-        assert await registry.get("greeter") is not None
+        activated = await registry.get("greeter")
+        assert activated is not None
+        # PLAN:marketplace-adapter:T07 — bytes that reached the registry
+        # through the five-gate install flow activate as the marketplace
+        # provider, with the staged location as provenance; a personal
+        # drop-zone skill (claw_hub) is no longer indistinguishable from
+        # a gated install.
+        assert activated.provider == "marketplace"
+        assert activated.source_uri is not None
+        assert activated.source_uri.startswith("file:")
+        assert activated.invocation.working_dir is not None
+        assert str(surface.staged_dir("greeter", "1.0.0")) in activated.invocation.working_dir
         assert report.lineage is not None
         events = await ledger.read_correlation(report.lineage)
         assert [e.event_type for e in events] == [
