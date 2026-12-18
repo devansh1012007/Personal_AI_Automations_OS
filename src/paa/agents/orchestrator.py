@@ -35,8 +35,8 @@ from paa.agents.dispatch import (
     DispatchRefusal,
     DispatchTask,
     SubagentAssignment,
-    dispatch as dispatch_subagent,
 )
+from paa.agents.dispatch import dispatch as dispatch_subagent
 from paa.agents.manifest import SubagentManifest, SubagentRegistry, shipped_registry
 from paa.core.errors import PaaError, RecursionGuardError
 from paa.core.types import (
