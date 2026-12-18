@@ -1138,3 +1138,87 @@ class TestTheThreadSafety:
         # The unlabelled series is one; the 500 labelled shards are one each.
         assert registry.get_counter("user_correction_frequency") == pytest.approx(1.0)
         assert sum(registry.snapshot()["counters"].values()) == pytest.approx(501.0)
+
+
+class TestTheRenderedKeyIsInjective:
+    """Two distinct series must never render as one snapshot key.
+
+    ``x="1", y="2"`` and ``x="1,y=2"`` used to render identically — the
+    snapshot dict comprehension kept only the later series and the other
+    silently vanished from the published telemetry. The escape table makes
+    the rendering injective while leaving the plain ``name{k=v}`` shape
+    every in-repo value renders to byte-identical.
+    """
+
+    def test_a_comma_in_a_value_does_not_swallow_a_sibling_series(self) -> None:
+        registry = MetricsRegistry()
+        registry.gauge("context_utility_score", 1.0, **{"x": "1,y=2"})
+        registry.gauge("context_utility_score", 2.0, x="1", y="2")
+
+        gauges = registry.snapshot()["gauges"]
+        assert len(gauges) == 2, gauges
+        assert gauges["context_utility_score{x=1\\,y\\=2}"] == pytest.approx(1.0)
+        assert gauges["context_utility_score{x=1,y=2}"] == pytest.approx(2.0)
+
+    def test_the_escaping_is_reversible_and_backslash_safe(self) -> None:
+        registry = MetricsRegistry()
+        registry.gauge("context_utility_score", 3.0, **{"x": "a\\b"})
+
+        assert registry.snapshot()["gauges"]["context_utility_score{x=a\\\\b}"] == (
+            pytest.approx(3.0)
+        )
+
+
+class TestTheFirstObservationValidatesBeforeInserting:
+    """A refused first observation must not leave a phantom series behind.
+
+    ``observe`` used to create the histogram and then validate, so a first
+    observation the ``Histogram`` refused (a non-finite value) left an
+    empty count-0 series riding every later snapshot into the telemetry
+    column — a series nobody ever observed into.
+    """
+
+    def test_a_refused_first_observation_leaves_no_series(self) -> None:
+        registry = MetricsRegistry()
+
+        with pytest.raises(ValueError):
+            registry.observe("graph_traversal_latency", float("nan"))
+
+        assert registry.snapshot()["histograms"] == {}
+
+    def test_a_healthy_first_observation_still_records(self) -> None:
+        registry = MetricsRegistry()
+        registry.observe("graph_traversal_latency", 1.0)
+
+        summary = registry.snapshot()["histograms"]["graph_traversal_latency"]
+        assert summary["count"] == 1
+
+
+class TestTheHistogramReadIsDetached:
+    """A public read cannot escape the registry's lock discipline.
+
+    ``get_histogram`` hands back a field-wise copy built under the lock —
+    mutating it neither updates nor races the registry's series, so all
+    updates still go through ``observe``/``timer``.
+    """
+
+    def test_mutating_the_copy_leaves_the_series_alone(self) -> None:
+        registry = MetricsRegistry()
+        registry.observe("graph_traversal_latency", 1.0)
+
+        copy = registry.get_histogram("graph_traversal_latency")
+        assert copy is not None
+        copy.observe(999.0)
+
+        summary = registry.snapshot()["histograms"]["graph_traversal_latency"]
+        assert summary["count"] == 1
+        assert summary["max"] == pytest.approx(1.0)
+
+    def test_the_copy_carries_the_observations_the_series_holds(self) -> None:
+        registry = MetricsRegistry()
+        registry.observe("graph_traversal_latency", 2.0)
+        registry.observe("graph_traversal_latency", 4.0)
+
+        copy = registry.get_histogram("graph_traversal_latency")
+        assert copy is not None
+        assert sorted(copy.samples) == [2.0, 4.0]

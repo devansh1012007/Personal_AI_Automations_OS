@@ -41,3 +41,39 @@ class TestTheTypeKeywordShape:
         assert errors, "the empty type array passed the shape walk"
         assert "type" in errors[0].path
         assert "expects" in errors[0].message
+
+
+class TestTheDepthBound:
+    """A legally-shaped schema may nest arbitrarily deep; the walk may not.
+
+    ``_walk_schema_shape`` recurses once per nesting level, so an
+    unbounded walk turns a pathological (or self-referential) schema into
+    a ``RecursionError`` at skill registration — a crash where the gate
+    owes a report. Past :data:`_MAX_SCHEMA_DEPTH` the walk reports one
+    ``schema_error`` at the node it refused to enter and stops.
+    """
+
+    def test_a_schema_nested_past_the_cap_is_a_bounded_report_not_a_crash(
+        self,
+    ) -> None:
+        schema: dict = {"type": "object"}
+        node = schema
+        for _ in range(1200):
+            child: dict = {"type": "object"}
+            node["properties"] = {"a": child}
+            node = child
+
+        errors = schema_shape_errors(schema)
+        assert errors, "a 1200-deep schema walked clean"
+        assert all(e["schema_error"] is True for e in errors)
+        assert "deeper than" in errors[0].message
+
+    def test_a_self_referential_schema_is_a_bounded_report_not_a_crash(
+        self,
+    ) -> None:
+        schema: dict = {"type": "object"}
+        schema["properties"] = {"self": schema}
+
+        errors = schema_shape_errors(schema)
+        assert errors, "a cyclic schema walked clean"
+        assert all(e["schema_error"] is True for e in errors)
