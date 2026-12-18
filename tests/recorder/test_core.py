@@ -16,14 +16,20 @@ hash chain on disk) → attested bundle (real Ed25519 signature) →
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
+import os
 import sys
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from paa.attest.verify import verify_bundle
-from paa.recorder.core import PolicySpec, RecorderCore
+from paa.recorder.core import PolicySpec, RecorderCore, _StdinRelay
 from paa.recorder.record import verify_record
 from paa.sandbox.subprocess_backend import SubprocessSandbox
 
@@ -337,3 +343,53 @@ class TestHonestLabels:
         assert markers["PAA_RECORD_RUN_ID"] == outcome.run_id
         assert markers["PAA_RECORD_RUN_DIR"] == str(outcome.run_dir)
         assert "record proxy --run-dir" in markers["PAA_RECORD_PROXY_CMD"]
+
+
+class TestTheStdinRelay:
+    """The interactive door's pump thread: ``stop()`` must be able to end
+    it. A relay parked in a blocking ``read1`` outlives the run, and the
+    operator's next keystroke is pumped into a closed session and
+    swallowed — the defect the poll loop exists to close."""
+
+    def test_stop_ends_a_relay_with_no_pending_input_within_one_poll_tick(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        read_fd, write_fd = os.pipe()  # kept open and empty: nothing to read
+        fake_stdin = SimpleNamespace(
+            isatty=lambda: True,
+            buffer=io.BufferedReader(io.FileIO(read_fd, "rb")),
+        )
+        monkeypatch.setattr(sys, "stdin", fake_stdin)
+
+        class _Session:
+            async def write(self, data: bytes) -> None:  # pragma: no cover
+                raise AssertionError("no keystroke was ever sent")
+
+        loop = asyncio.new_event_loop()
+        loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+        loop_thread.start()
+        try:
+            relay = _StdinRelay(_Session(), loop)
+            relay.start()
+            pump = _wait_for_pump_thread()
+            assert pump is not None
+            relay.stop()
+            pump.join(timeout=5.0)
+            assert not pump.is_alive()
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            loop_thread.join(timeout=5.0)
+            loop.close()
+            os.close(write_fd)
+            fake_stdin.buffer.close()
+
+
+def _wait_for_pump_thread() -> threading.Thread | None:
+    """The relay's daemon thread, by its name, once it has actually started."""
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        for thread in threading.enumerate():
+            if thread.name == "paa-record-stdin":
+                return thread
+        time.sleep(0.01)
+    return None

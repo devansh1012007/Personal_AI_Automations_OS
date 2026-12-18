@@ -29,9 +29,10 @@ import pytest
 import structlog
 
 from paa.config import SandboxSettings
-from paa.sandbox import get_sandbox
+from paa.sandbox import build_backend, get_sandbox
 from paa.sandbox.base import IsolationLevel
 from paa.sandbox.docker_backend import DockerSandbox
+from paa.sandbox.dryrun_backend import DryRunSandbox
 from paa.sandbox.subprocess_backend import SubprocessSandbox
 from paa.sandbox.wsl_backend import WslSandbox
 
@@ -253,3 +254,36 @@ class TestTheUnattendedRefusal:
         sb = await get_sandbox(SandboxSettings(backend="auto"))
 
         assert isinstance(sb, SubprocessSandbox)
+
+
+class TestBuildBackendRefusalVocabulary:
+    def test_the_unknown_backend_refusal_does_not_offer_auto(self) -> None:
+        """``build_backend``'s ValueError must not list "auto" as expected.
+
+        "auto" is a value of ``SandboxSettings.backend`` resolved by
+        :func:`get_sandbox` — the only entry point that can *probe* it — and
+        is deliberately absent from ``build_backend``'s match. Naming it in
+        the refusal sent a caller who passed the setting straight through in
+        a circle: the message claimed to expect the very value the function
+        rejects. The refusal names the four constructible backends and
+        points "auto" at the resolver instead.
+        """
+        with pytest.raises(ValueError, match="unknown sandbox backend 'auto'") as excinfo:
+            build_backend("auto")
+        message = str(excinfo.value)
+        assert "subprocess" in message and "wsl" in message
+        assert "docker" in message and "dryrun" in message
+        # "auto" appears only as the pointer to get_sandbox, never as an
+        # accepted spelling of build_backend's own contract.
+        assert "get_sandbox() for backend='auto'" in message
+        assert "expected one of subprocess, wsl, docker, dryrun, auto" not in message
+
+    def test_every_listed_backend_is_actually_constructible(self) -> None:
+        """The refusal's promised set is the truth: each name builds."""
+        for name, cls in (
+            ("subprocess", SubprocessSandbox),
+            ("wsl", WslSandbox),
+            ("docker", DockerSandbox),
+            ("dryrun", DryRunSandbox),
+        ):
+            assert isinstance(build_backend(name), cls)

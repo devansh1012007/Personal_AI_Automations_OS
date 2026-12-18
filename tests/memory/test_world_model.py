@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from paa.memory.world_model import BeliefDocument, WorldModel
+from paa.memory.world_model import BeliefDocument, EpisodeSummary, WorldModel
 
 
 @pytest.fixture
@@ -133,3 +133,21 @@ class TestEpisodicCompression:
         summaries = world.compress_episodes(["z", "z"], min_pattern_support=2)
         md = world.render_summaries(summaries)
         assert "###" in md
+
+    def test_render_renders_the_documented_playbook_level(self, world: WorldModel) -> None:
+        """``playbook`` is a documented ``EpisodeSummary`` level, so it renders.
+
+        No producer creates one today (``compress_episodes`` emits
+        observation/pattern/principle only), but a hand- or future-produced
+        playbook rung must not silently vanish from the markdown — and it
+        renders *above* the principle rung, the highest abstraction first.
+        """
+        summaries = [
+            EpisodeSummary(level="principle", text="Failures repeat on Fridays", evidence_count=3),
+            EpisodeSummary(level="playbook", text="Freeze deploys on Fridays", evidence_count=1),
+        ]
+        md = world.render_summaries(summaries)
+
+        assert "### Playbooks" in md
+        assert "- Freeze deploys on Fridays" in md
+        assert md.index("### Playbooks") < md.index("### Principles")

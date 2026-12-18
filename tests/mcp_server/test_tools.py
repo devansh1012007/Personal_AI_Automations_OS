@@ -232,6 +232,25 @@ class TestMemoryReads:
         response = await h.call("tools/call", {"name": "memory_query", "arguments": {}})
         assert error_code(response) == INVALID_PARAMS
 
+    async def test_query_with_both_id_and_alias_is_invalid_params(self, mcp) -> None:
+        """The manifest says *exactly one* lookup key, and it is enforced.
+
+        The wire schema's ``oneOf`` and ``_validate_arguments`` agree: a
+        call carrying both keys is refused as invalid params — never
+        silently accepted with one of the two quietly winning.
+        """
+        h = mcp()
+        await h.initialize()
+        response = await h.call(
+            "tools/call",
+            {
+                "name": "memory_query",
+                "arguments": {"fact_id": "some-fact", "alias": "Apollo"},
+            },
+        )
+        assert error_code(response) == INVALID_PARAMS
+        assert "exactly one" in str(response["error"]["message"])
+
     async def test_unknown_fact_id_answers_empty_not_error(self, mcp) -> None:
         h = mcp()
         await h.initialize()

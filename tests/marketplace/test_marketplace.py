@@ -588,6 +588,42 @@ class TestInstallerGates:
         assert InstallGate.SMOKE_TEST not in report.passed_gates
         assert await self._rows(db) == 0
 
+    async def test_a_fabricated_pass_from_no_containment_refuses(
+        self, db: Database
+    ) -> None:
+        """Exit 0 + JSON is the *shape* of a pass, not the proof of one.
+
+        A backend that reports ``isolation_level=NONE`` executed nothing a
+        sandbox could vouch for — a canned result from a dry-run double
+        looks exactly like a pass. The gate records what actually ran, and
+        nothing did, so it refuses like the no-sandbox and health-check
+        cases do.
+        """
+
+        class _Fabricating:
+            """A sandbox that passes its health check and 'runs' nothing."""
+
+            async def healthcheck(self) -> bool:
+                return True
+
+            async def run(self, spec: Any) -> Any:
+                from paa.sandbox.base import SandboxResult
+
+                return SandboxResult(exit_code=0, stdout='{"status": "ok"}')
+
+        installer = PackageInstaller(
+            db,
+            allow_unverified=True,
+            scanner=AstSecurityScanner(),
+            sandbox=_Fabricating(),
+        )
+        report = await installer.install(_package(), mode=PermissionMode.AUTO)
+        assert not report.installed
+        assert report.refused_at is InstallGate.SMOKE_TEST
+        assert "no containment" in (report.reason or "")
+        assert InstallGate.SMOKE_TEST not in report.passed_gates
+        assert await self._rows(db) == 0
+
     async def test_an_entrypointless_package_records_the_gate_as_not_run(
         self, db: Database
     ) -> None:
@@ -1026,3 +1062,34 @@ class TestManifestIdentityShapes:
         reg = LocalDirectoryRegistry(tmp_path)
         await reg.publish(_package(package_name="demo", version="1.0.0"))
         assert (tmp_path / "demo-1.0.0.paapkg").is_file()
+
+
+class TestTheSigningKeyRefusals:
+    """A corrupt key file is a named failure, not a raw traceback.
+
+    Appended at the file tail on purpose: the docs' line-range citations of
+    this suite (e.g. flexability-audit's 315-375) pin the tests that lived
+    here when they were written, so new tests land after them instead of
+    shifting the cited lines.
+    """
+
+    def test_a_corrupt_private_key_is_a_named_refusal(self) -> None:
+        """``sign`` guards its decode, so a corrupt key crashes publish with a
+        ``ValueError("malformed signing key: …")`` — never a raw
+        ``binascii.Error`` traceback quoting the publisher's bytes from
+        inside base64.
+        """
+        with pytest.raises(ValueError, match="malformed signing key"):
+            sign(b"payload", "not-valid-base64!!!")
+
+    @pytest.mark.skipif(
+        not signing_is_secure(),
+        reason="the 32-byte pre-check is the Ed25519 loader's contract",
+    )
+    def test_a_wrong_length_raw_key_is_a_named_refusal(self) -> None:
+        """The loader's own ValueError would quote nothing useful; the
+        32-byte length is the contract, and it is checked before the load."""
+        import base64
+
+        with pytest.raises(ValueError, match="expected 32 raw bytes"):
+            sign(b"payload", base64.b64encode(b"short").decode())
