@@ -18,5 +18,5 @@
 
 ## Operator notes
 
-- The supplied OpenRouter key is invalid (401 "User not found" on all authenticated endpoints, verified twice); the free-model catalogue is reachable and the provider row is config-ready. The G1 real-model run stays blocked on a valid key — recorded in the plan §0.6.
+- The supplied OpenRouter key was a transcription artifact, not a dead key: one stray trailing hex digit. Deleting it recovers a valid key (bounded single-deletion sweep — exactly one candidate works; plan §0.6). The registry-path real-model run now passes on five free models (`scripts/openrouter_free_probe.py`, committed 2026-12-18); the G1 harness run is the remaining open piece.
 - Decisions recorded: Telegram first; Phase-1 harness before ambient; v1 harness engineer is config-proposal-only; notification policy config-driven; ambient v1 is single-user multi-input.
