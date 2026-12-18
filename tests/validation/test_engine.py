@@ -427,3 +427,77 @@ async def test_the_worst_severity_is_reported(workspace: Path) -> None:
     assert report.findings
     assert report.findings[0].severity.value == "CRITICAL"
     assert report.findings[0].rule == "denied_import"
+
+
+# -- the loop keeps running while the filesystem is hashed --------------------
+
+
+async def test_validate_lets_the_event_loop_breathe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The filesystem checks run in a worker thread (row 591).
+
+    ``validate`` was ``async`` in name only: the drift check reads whole
+    trees and hashes every file synchronously, stalling the event loop for
+    the whole scan while in-flight sandbox runs make no progress. A
+    heartbeat coroutine ticking every 5 ms proves the loop is free while a
+    250 ms hash runs — zero ticks is the stalled-loop answer.
+    """
+    import asyncio
+    import time
+
+    slow_root = tmp_path / "workspace"
+    slow_root.mkdir()
+    (slow_root / "file.txt").write_text("hello\n", encoding="utf-8")
+    real_capture = WorkspaceSnapshot.capture
+
+    def slow_capture(*args: object, **kwargs: object) -> WorkspaceSnapshot:
+        time.sleep(0.25)
+        return real_capture(*args, **kwargs)
+
+    monkeypatch.setattr(WorkspaceSnapshot, "capture", slow_capture)
+
+    ticks = 0
+
+    async def heartbeat() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.005)
+            ticks += 1
+
+    engine = DeterministicValidationEngine()
+    artifact = ValidationArtifact(
+        workspace_path=slow_root,
+        expected_manifest_hash="0" * 64,
+    )
+
+    beat = asyncio.ensure_future(heartbeat())
+    try:
+        report = await engine.validate(artifact)
+    finally:
+        beat.cancel()
+
+    assert report.verdict is ValidationVerdict.FAIL  # "0"*64 is not our hash
+    assert ticks >= 5, (
+        f"the event loop got {ticks} ticks during a 250ms hash — it stalled"
+    )
+
+
+async def test_a_hash_without_a_workspace_skips_with_the_true_reason() -> None:
+    """The skip reason states the actual cause (row 592).
+
+    Only the workspace is missing, but the reason used to be the no-hash
+    wording — "no expected manifest hash supplied" — misstating which
+    configuration half is broken and hiding the misconfiguration. (F10)
+    """
+    engine = DeterministicValidationEngine()
+    artifact = ValidationArtifact(expected_manifest_hash="0" * 64)
+
+    report = await engine.validate(artifact)
+
+    drift = next(check for check in report.checks if check.name == "workspace_drift")
+    assert drift.skipped
+    assert (
+        drift.skip_reason
+        == "an expected manifest hash was supplied but no workspace to hash"
+    )
