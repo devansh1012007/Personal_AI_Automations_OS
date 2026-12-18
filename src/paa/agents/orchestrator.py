@@ -30,6 +30,14 @@ import structlog
 
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.delegation import DelegationEdge, DelegationRegistry
+from paa.agents.dispatch import (
+    DispatchMandate,
+    DispatchRefusal,
+    DispatchTask,
+    SubagentAssignment,
+    dispatch as dispatch_subagent,
+)
+from paa.agents.manifest import SubagentManifest, SubagentRegistry, shipped_registry
 from paa.core.errors import PaaError, RecursionGuardError
 from paa.core.types import (
     MODALITY_PROFILES,
@@ -60,6 +68,34 @@ if TYPE_CHECKING:
 __all__ = ["BackpressureLike", "ChiefOrchestrator", "TaskOutcome", "TaskRequest"]
 
 log = structlog.get_logger(__name__)
+
+_AGENT_MANIFEST_IDS: dict[str, str] = {
+    "worker": "worker",
+    "critic": "critic",
+    "strategic_planner": "strategic_planner",
+    "coding": "coding_specialist",
+}
+_AGENT_REQUIRED_CAPABILITIES: dict[str, frozenset[str]] = {
+    "worker": frozenset({"refactor"}),
+    "critic": frozenset({"review"}),
+    "strategic_planner": frozenset({"planning"}),
+    "coding": frozenset({"refactor"}),
+}
+
+
+def _dispatch_policy_profile(ctx: AgentContext) -> PolicyProfile:
+    """Resolve the effective policy posture used by deterministic dispatch."""
+    if ctx.policy_profile is not None:
+        return ctx.policy_profile
+    return {
+        PermissionMode.AUTO: PolicyProfile.WORKSPACE_WRITE,
+        PermissionMode.ASK: PolicyProfile.ASK_ON_SENSITIVE,
+        PermissionMode.SAFE: PolicyProfile.WORKSPACE_WRITE,
+        PermissionMode.HIGH_RISK: PolicyProfile.ASK_ON_SENSITIVE,
+        PermissionMode.READ_ONLY: PolicyProfile.READ_ONLY,
+        PermissionMode.SUPERVISED: PolicyProfile.READ_ONLY,
+        PermissionMode.LOCKDOWN: PolicyProfile.CI_VERIFY_ONLY,
+    }[ctx.permission_mode]
 
 #: The prefix of a human-gate question's discriminator. A gate request is a
 #: *question*, and the discriminator is that question's identity: the stage
@@ -207,6 +243,7 @@ class ChiefOrchestrator:
         policy_profile: PolicyProfile | None = None,
         max_step_retries: int = 2,
         tracer: Tracer | None = None,
+        subagent_registry: SubagentRegistry | None = None,
     ) -> None:
         self._ledger = ledger
         self._queue = queue
@@ -226,6 +263,11 @@ class ChiefOrchestrator:
         # place the tracer is handed in, so a run through the runtime's own
         # door is a run whose spans carry the correlation identity.
         self._tracer = tracer
+        # One registry is the authority for in-process specialists. It is
+        # shared for the process lifetime so concurrency reservations cannot
+        # drift between separate delegation calls.
+        self._subagent_registry = subagent_registry or shipped_registry()
+        self._agent_manifest_ids: dict[str, str] = {}
 
         self._agents: dict[str, Agent] = {}
         for agent in (
@@ -264,8 +306,61 @@ class ChiefOrchestrator:
 
     # -- registry ----------------------------------------------------------
 
-    def register(self, agent: Agent) -> None:
-        """Add an agent and give it a back-reference for delegation."""
+    def register(
+        self, agent: Agent, *, manifest: SubagentManifest | None = None
+    ) -> None:
+        """Register an implementation and its manifest as one operation.
+
+        Shipped specialists bind to their reviewed registry rows. Additional
+        in-process agents get a conservative, read-only invocation manifest
+        unless the operator supplies an explicit manifest. External harnesses
+        use ThreadEngine or the ACP client, not a Python Agent instance.
+        """
+        if manifest is not None:
+            if manifest.harness_kind != "internal":
+                raise PaaError(
+                    "a Python Agent implementation requires an internal manifest",
+                    agent=agent.name,
+                    manifest=manifest.id,
+                    harness_kind=manifest.harness_kind,
+                )
+            known_ids = self._subagent_registry.ids()
+            if manifest.id in known_ids:
+                if self._subagent_registry.get(manifest.id) != manifest:
+                    raise PaaError(
+                        "manifest id is already registered with different facts",
+                        manifest=manifest.id,
+                    )
+            else:
+                self._subagent_registry.register(manifest)
+            manifest_id = manifest.id
+        else:
+            manifest_id = self._agent_manifest_ids.get(agent.name)
+            if manifest_id is None:
+                shipped_id = _AGENT_MANIFEST_IDS.get(agent.name)
+                if shipped_id in self._subagent_registry.ids():
+                    manifest_id = shipped_id
+                else:
+                    # Unknown extensions are invocable but do not gain write
+                    # authority merely by appearing in the Python registry.
+                    manifest_id = f"internal.{agent.name}"
+                    if manifest_id not in self._subagent_registry.ids():
+                        self._subagent_registry.register(
+                            SubagentManifest(
+                                id=manifest_id,
+                                version="1",
+                                capabilities=frozenset(),
+                                harness_kind="internal",
+                                mediation_mode="in-process",
+                                evidence_tier="T2",
+                                resume="ledger-replay",
+                                write_scope=frozenset(),
+                                env_allowlist=frozenset(),
+                                known_bypass_paths=frozenset(),
+                                expertise="labelled",
+                            )
+                        )
+        self._agent_manifest_ids[agent.name] = manifest_id
         self._agents[agent.name] = agent
         agent._orchestrator = self
         if agent._ledger is None:
@@ -709,20 +804,101 @@ class ChiefOrchestrator:
             )
             return AgentResult.failure(exc)
 
-        message = AgentMessage(
-            task_id=child_ctx.task_id,
-            parent_task_id=ctx.task_id,
-            correlation_id=ctx.correlation_id,
-            session_id=ctx.session_id,
-            sender=sender,
-            recipient=target,
-            intent=intent,
-            payload=payload,
-            recursion_depth=child_ctx.recursion_depth,
-        )
+        decision: SubagentAssignment | DispatchRefusal | None = None
         try:
+            manifest_id = self._agent_manifest_ids.get(target)
+            if manifest_id is None:
+                return AgentResult.failure(
+                    PaaError(
+                        "delegation target has no registered subagent manifest",
+                        target=target,
+                    )
+                )
+
+            required = _AGENT_REQUIRED_CAPABILITIES.get(target, frozenset())
+            policy_profile = _dispatch_policy_profile(ctx)
+            allowed_write_scope = (
+                frozenset({"workspace"})
+                if policy_profile
+                in {PolicyProfile.WORKSPACE_WRITE, PolicyProfile.ASK_ON_SENSITIVE}
+                else frozenset()
+            )
+            decision = dispatch_subagent(
+                DispatchTask(
+                    task_id=str(child_ctx.task_id),
+                    required_capabilities=required,
+                    preferred_manifest_id=manifest_id,
+                ),
+                self._subagent_registry,
+                DispatchMandate(
+                    policy=policy_profile,
+                    allowed_write_scope=allowed_write_scope,
+                ),
+            )
+            if isinstance(decision, DispatchRefusal):
+                await self.emit(
+                    ctx.correlation_id,
+                    EventType.SUBAGENT_DISPATCH_REFUSED,
+                    session_id=ctx.session_id,
+                    payload={
+                        "v": 1,
+                        "task_id": str(child_ctx.task_id),
+                        "manifest_id": decision.manifest_id,
+                        "reason": decision.reason,
+                    },
+                    modality=ctx.modality,
+                    role=AgentRole.ORCHESTRATOR,
+                    attempt=0,
+                    discriminator=(
+                        f"subagent-dispatch:{ctx.task_id}:{target}:"
+                        f"{child_ctx.recursion_depth}:refused"
+                    ),
+                )
+                return AgentResult.failure(
+                    PaaError(
+                        "subagent dispatch refused",
+                        reason=decision.reason,
+                        manifest_id=decision.manifest_id,
+                    )
+                )
+
+            await self.emit(
+                ctx.correlation_id,
+                EventType.SUBAGENT_DISPATCH_ASSIGNED,
+                session_id=ctx.session_id,
+                payload={
+                    "v": 1,
+                    "task_id": str(child_ctx.task_id),
+                    "manifest_id": decision.manifest_id,
+                    "harness_kind": decision.harness_kind,
+                    "mediation_mode": decision.mediation_mode,
+                    "evidence_tier": decision.evidence_tier,
+                    "expertise": decision.expertise,
+                    "required_capabilities": sorted(required),
+                },
+                modality=ctx.modality,
+                role=AgentRole.ORCHESTRATOR,
+                attempt=0,
+                discriminator=(
+                    f"subagent-dispatch:{ctx.task_id}:{target}:"
+                    f"{child_ctx.recursion_depth}:assigned"
+                ),
+            )
+            message = AgentMessage(
+                task_id=child_ctx.task_id,
+                parent_task_id=ctx.task_id,
+                correlation_id=ctx.correlation_id,
+                session_id=ctx.session_id,
+                sender=sender,
+                recipient=target,
+                intent=intent,
+                payload=payload,
+                recursion_depth=child_ctx.recursion_depth,
+            )
             return await agent.run(message, child_ctx)
         finally:
+            if isinstance(decision, SubagentAssignment):
+                self._subagent_registry.release(decision.manifest_id)
             graph.release(edge)
 
     # -- human gates -------------------------------------------------------
