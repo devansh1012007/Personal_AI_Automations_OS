@@ -12,9 +12,9 @@
 #
 #   * `.[dev]`, not `.`. The `dev` extra resolves `paa[api]`,
 #     `paa[s3]`, `paa[attest]` and `paa[tui]` itself, and without them
-#     `tests/api/conftest.py`, `tests/attest/conftest.py`,
-#     `tests/storage/test_s3_live.py` and `tests/tui/conftest.py` skip
-#     their whole directories at import ("needs the extra"). A suite that
+#     `tests/api/conftest.py`, `tests/attest/conftest.py` and
+#     `tests/storage/test_s3_live.py` skip their whole directories; the
+#     tui conftest skips the Textual-importing modules. A suite that
 #     skips says nothing about the thing it was written for, and it says
 #     it quietly — which is the quietest way to not test something.
 #
