@@ -156,6 +156,44 @@ def _extension_surface(runtime: Runtime) -> ChatExtensionSurface | None:
     return _surface(runtime, allow_unverified=False)
 
 
+_PROVIDER_ENV_ALLOWLIST = frozenset(
+    {
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "MISTRAL_API_KEY",
+        "GROQ_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "XAI_API_KEY",
+        "TOGETHER_API_KEY",
+        "FIREWORKS_API_KEY",
+        "PERPLEXITY_API_KEY",
+    }
+)
+
+
+def _provider_environment(names: list[str] | None) -> dict[str, str]:
+    """Forward only explicitly named provider credentials to an ACP child."""
+    import os
+
+    requested = list(dict.fromkeys(names or []))
+    unsupported = sorted(set(requested) - _PROVIDER_ENV_ALLOWLIST)
+    if unsupported:
+        raise ValueError(
+            "only allowlisted provider credential names may be forwarded: "
+            + ", ".join(unsupported)
+        )
+    missing = [name for name in requested if not os.environ.get(name)]
+    if missing:
+        raise ValueError(
+            "requested provider credentials are not set in the environment: "
+            + ", ".join(missing)
+        )
+    return {name: os.environ[name] for name in requested}
+
+
 @app.command("client")
 def client(
     agent_command: list[str] = typer.Argument(
@@ -186,6 +224,11 @@ def client(
     ask: list[str] = typer.Option(
         None, "--ask", help="Force-ask rule (resolves to a recorded denial)."
     ),
+    pass_env: list[str] = typer.Option(
+        None,
+        "--pass-env",
+        help="Forward an explicitly named provider credential (allowlisted; repeatable).",
+    ),
     unattended: bool = typer.Option(
         False,
         "--unattended",
@@ -214,6 +257,11 @@ def client(
         deny=list(deny or []),
         ask=list(ask or []),
     )
+    try:
+        child_env = _provider_environment(pass_env)
+    except ValueError as exc:
+        console.print(f"[red]acp client refused:[/red] {exc}")
+        raise typer.Exit(2) from exc
 
     async def _run() -> str:
         settings = get_settings()
@@ -232,7 +280,7 @@ def client(
         try:
             acp = AcpClient(agent_command, policy=policy, ledger=runtime.ledger)
             try:
-                await acp.start(sandbox, workspace=workspace.resolve())
+                await acp.start(sandbox, workspace=workspace.resolve(), env=child_env)
 
                 async def render(update: dict[str, Any]) -> None:
                     _render_update(console, update)
@@ -263,6 +311,61 @@ def client(
         raise typer.Exit(1) from exc
     colour = "green" if stop == "end_turn" else "yellow"
     console.print(f"[{colour}]stop reason: {stop or 'none'}[/{colour}]")
+
+
+@app.command("opencode")
+def opencode(
+    prompt: str = typer.Option(..., "--prompt", help="The one prompt turn to drive."),
+    workspace: Path = typer.Option(
+        Path.cwd(),
+        "--workspace",
+        help="Workspace jail used by the OpenCode ACP session.",
+    ),
+    timeout_s: float = typer.Option(120.0, "--timeout", help="Budget on the prompt turn, seconds."),
+    mode: str = typer.Option(
+        "ask", "--mode", help="Policy mode for mediated tool calls: ask, accept_edits, plan, bypass."
+    ),
+    allow: list[str] = typer.Option(None, "--allow", help="Pre-allow rule, repeatable."),
+    deny: list[str] = typer.Option(None, "--deny", help="Deny rule; deny always wins."),
+    ask: list[str] = typer.Option(None, "--ask", help="Force-ask rule; unattended asks are refused."),
+    pass_env: list[str] = typer.Option(
+        None,
+        "--pass-env",
+        help="Explicit provider credential to forward (for example OPENROUTER_API_KEY).",
+    ),
+    unattended: bool = typer.Option(
+        False,
+        "--unattended",
+        help="Refuse if the selected sandbox degrades to advisory process containment.",
+    ),
+) -> None:
+    """Drive the verified OpenCode ACP server through PAA's T2 mediator.
+
+    This is distinct from the existing one-shot `opencode run` harness
+    binding. Provider credentials are forwarded only when their environment
+    variable names are explicitly selected from PAA's fixed allowlist.
+    """
+    from paa.acp.opencode import resolve_opencode_acp_command
+    from paa.core.errors import PaaError
+
+    try:
+        command = resolve_opencode_acp_command()
+    except PaaError as exc:
+        console.print(f"[red]opencode ACP refused:[/red] {exc}")
+        raise typer.Exit(2) from exc
+
+    client(
+        agent_command=list(command),
+        workspace=workspace,
+        prompt=prompt,
+        timeout_s=timeout_s,
+        mode=mode,
+        allow=allow,
+        deny=deny,
+        ask=ask,
+        pass_env=pass_env,
+        unattended=unattended,
+    )
 
 
 def _render_update(out: Console, update: dict[str, Any]) -> None:
