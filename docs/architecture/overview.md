@@ -192,8 +192,8 @@ These are deliberate, documented, and cited in source:
 
 | Deviation | Where | Rationale |
 |---|---|---|
-| Embedded SQLite/Qdrant/Kuzu instead of Postgres/Redis/S3 | ADR-0001–0005, `config.py:71` | Target machine has ~3.5 GB free RAM, no Docker |
-| gVisor unavailable; pluggable sandbox | ADR-0006, `config.py:413` | Windows target, no runsc |
+| Embedded SQLite/Qdrant/Kuzu instead of Postgres/Redis/S3 | ADR-0001–0005, `config.py:73` | Target machine has ~3.5 GB free RAM, no Docker |
+| gVisor unavailable; pluggable sandbox | ADR-0006, `config.py:415` | Windows target, no runsc |
 | Provider-agnostic models; explicit escalation | ADR-0007/0015, `config.py:502` | vLLM needs CUDA + 8.5 GB VRAM |
 | Idempotency key includes `attempt` + `discriminator` | ADR-0008, `src/paa/ledger/events.py:104` | Retries must be possible |
 | Head projection replaces partial recovery index | ADR-0010, `ledger/store.py:48` | Partial index never shrinks |

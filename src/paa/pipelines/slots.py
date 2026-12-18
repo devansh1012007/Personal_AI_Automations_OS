@@ -498,6 +498,69 @@ def _mcp_host_declaration() -> PipelineDeclaration:
     )
 
 
+def _acp_client_declaration() -> PipelineDeclaration:
+    """``builtin.acp-client``: the T2 ACP mediator, pipeline #8 (spec §6 P6).
+
+    PAA spawns an external ACP agent behind a :class:`~paa.sandbox.base.
+    SandboxSession` and mediates the two things the agent can ask of its
+    client — ``session/request_permission`` (answered by the deterministic
+    :class:`~paa.coder.permissions.ToolPermissionPolicy`, never a model)
+    and ``fs/read_text_file`` (answered from the jailed workspace) —
+    journaling every mediated ask and read (the T2 evidence the
+    ADR-0060 vocabulary names). The three declared facts follow the
+    spec §6 row for ``acp-client``:
+
+    * the capability ask is **empty** — there is nothing to grant. The
+      adapter's boundary work (mediation, journalling) is its own; an
+      agent's *mind* is foreign and PAA does not think, recall or commit
+      on its behalf (ADR-0051: declare, never widen);
+    * ``resume = "none"`` — PAA does not control the agent's loop, so
+      the run cannot honour the replay contract and the host refuses to
+      mark it recoverable;
+    * the tier is **T2 for the mediated actions only** — every permission
+      ask and file read the agent makes crosses the mediated boundary and
+      is journalled, while whatever the agent does natively inside its own
+      process is unobserved, and the declaration does not pretend
+      otherwise.
+
+    The knobs bound the exchange: the agent command to spawn (required —
+    an unconfigured run refuses by name, it does not guess an agent),
+    the one exchange's wall budget and the child's memory ceiling.
+    """
+    return PipelineDeclaration(
+        name="builtin.acp-client",
+        version="4.1.0",
+        requires_runtime=">=4.1,<5",
+        description=(
+            "the T2 ACP-client mediator: spawn a configured external ACP "
+            "agent in the sandbox for one exchange, mediate its permission "
+            "asks and file reads, journal the boundary (T2 for the "
+            "mediated actions only; resume='none' — the agent's loop is "
+            "not PAA's to replay)"
+        ),
+        capabilities={},
+        params={
+            "agent_command": ParamSpec(
+                type="str", default="",
+                description=(
+                    "the ACP agent's command line to spawn in the sandbox "
+                    "(shlex-split); a run without it refuses"
+                ),
+            ),
+            "timeout_s": ParamSpec(
+                type="int", default=600, minimum=1, maximum=86400,
+                description="the one exchange's wall-clock budget in seconds",
+            ),
+            "memory_mb": ParamSpec(
+                type="int", default=512, minimum=16, maximum=65536,
+                description="the spawned agent's memory ceiling in MB",
+            ),
+        },
+        resume="none",
+        evidence_tier="T2",
+    )
+
+
 BUILTIN_DECLARATIONS: dict[str, PipelineDeclaration] = {
     _builtin_declaration().name: _builtin_declaration(),
     _chat_declaration().name: _chat_declaration(),
@@ -506,6 +569,7 @@ BUILTIN_DECLARATIONS: dict[str, PipelineDeclaration] = {
     _manager_declaration().name: _manager_declaration(),
     _improve_declaration().name: _improve_declaration(),
     _mcp_host_declaration().name: _mcp_host_declaration(),
+    _acp_client_declaration().name: _acp_client_declaration(),
 }
 
 

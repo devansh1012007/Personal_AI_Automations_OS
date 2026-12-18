@@ -44,11 +44,11 @@ Major subsystems:
 Primary entry points:
 
 * `paa submit "goal"` — submit and run one task to completion (`cli/main.py:144`)
-* `paa serve` — FastAPI API + background daemon (`cli/main.py:872`)
+* `paa serve` — FastAPI API + background daemon (`cli/main.py:1039`)
 * `paa doctor` — report live backends/sandbox plus the chat model, MCP token env and TUI extra (`cli/main.py:593`)
 * `paa recover` — post-crash boot sweep (`cli/main.py:575`)
 * `paa ledger <id>` — walk a task's event chain (`cli/main.py:268`)
-* `paa memory <subcommand>` — facts/search/signals/drain/world-model (`cli/main.py:1143`)
+* `paa memory <subcommand>` — facts/search/signals/drain/world-model (`cli/main.py:1186`)
 * `paa observe -- <cmd>` — run any CLI under observation, leave the T1 evidence bundle (`src/paa/cli/observe.py:136`)
 * `paa record run -- <cmd>` — the flight recorder: the harness under the evidence boundary, tool calls through the MCP policy proxy, the attested bundle at close (`src/paa/cli/record.py:83`)
 * `paa record verify <run-dir>` — the flight record's own chain: schema, sequence, every link (`src/paa/cli/record.py:322`)
@@ -61,6 +61,9 @@ The composition root is `Runtime.build()` (`src/paa/runtime.py:772`).
 
 ## B. Start here
 
+- [user_guide.md](user_guide.md) — the beginner path: install, first run, the five
+  commands that matter, modes, memory, inspecting work, safety rails, evidence,
+  troubleshooting.
 - [Architecture overview](architecture/overview.md) — design patterns, the ledger-is-truth invariant, degradation philosophy.
 - [Repository map](architecture/repository-map.md) — directory tree, module ownership, entry points.
 - [Component interactions](architecture/component-interactions.md) — how major subsystems connect and depend on one another.
@@ -84,7 +87,7 @@ Module-specific deep dives
 - [modules/ledger.md](modules/ledger.md)
 - [modules/agents.md](modules/agents.md)
 - [modules/context.md](modules/context.md)
-- [modules/memory.md](modules/memory.md) — VectorEmbeddingSink wired with drain of the pending-embedding backlog, touch-on-recall retention (`last_queried_at`/`use_count`), `MemoryCurator` scheduled in the daemon, extractor drop counters, explicit-only `prune_confidence_floor` / deprecated `decay_lambda`; end-to-end (restart + paraphrase recall) proof in `tests/memory/test_e2e_remember_recall.py`. Run summary in [SUMMARY.md](agent-ops/20261106-memory-remembering-agent/SUMMARY.md); operator runbook *Memory curation* in [deployment-and-runtime](operations/deployment-and-runtime.md).
+- [modules/memory.md](modules/memory.md) — VectorEmbeddingSink wired with drain of the pending-embedding backlog, touch-on-recall retention (`last_queried_at`/`use_count`), `MemoryCurator` scheduled in the daemon, extractor drop counters, explicit-only `prune_confidence_floor` / deprecated `decay_lambda`; end-to-end (restart + paraphrase recall) proof in `tests/memory/test_e2e_remember_recall.py`. Run summary in [SUMMARY.md](agent-ops/archive/20261106-memory-remembering-agent/SUMMARY.md); operator runbook *Memory curation* in [deployment-and-runtime](operations/deployment-and-runtime.md).
 - [modules/models.md](modules/models.md)
 - [modules/sandbox.md](modules/sandbox.md)
 - [modules/validation.md](modules/validation.md)
@@ -143,15 +146,15 @@ Existing (pre-existing) documents retained in `docs/`:
 - [deployment/docker.md](deployment/docker.md)
 - [adr/README.md](adr/README.md) — ADR index (0001–0018 and 0019–0026, 0028–0035; 0027 reserved); bodies on disk: 0008, 0010, 0015, 0019–0026, 0028–0035.
 - [memory-polish/plans/Plan1.md](memory-polish/plans/Plan1.md) — dated memory-polish proposal (in scope for the `path:line` lock).
-- [MCP_AND_PLUGINS.md](<plans and audits/MCP_AND_PLUGINS.md>), [flexability-audit.md](<plans and audits/flexability-audit.md>), [w3-w5.md](<plans and audits/w3-w5.md>), [w6-w7-w9.md](<plans and audits/w6-w7-w9.md>) — dated proposals/audits (in scope for the `path:line` lock).
+- [MCP_AND_PLUGINS.md](<plans and audits/MCP_AND_PLUGINS.md>), [flexability-audit.md](<plans and audits/flexability-audit.md>) — dated proposals/audits (in scope for the `path:line` lock). The executed wave plans `w3-w5.md` and `w6-w7-w9.md` (plus the divergent legacy snapshot of the latter) were archived 2026-12-18 to [plans/archive/](plans/archive/README.md) — executed plans are provenance, excluded from the lock, and excluded from `docs/plans` scope by the same rule.
 
 Aspirational RFC proposals at `docs/` root (vision docs, not normative build specs; no ADR adopts them):
-- [A Disciplined System for Computational Attention Allocation.md](<A Disciplined System for Computational Attention Allocation.md>) — attention-allocation vision; its scorer formula deviates from the live implementation per ADR-0012 (index-only; see [SUMMARY.md](agent-ops/20261106-memory-remembering-agent/SUMMARY.md) §8, do not treat the doc's formula as normative).
-- [Core Architecture Specification and Production Runtime RFC.md](<Core Architecture Specification and Production Runtime RFC.md>) — runtime RFC v4.0+v4.1 in one file; not fully integrated (21 specialists empty, markdown vault 11/13 missing; see [SUMMARY.md](agent-ops/20261106-memory-remembering-agent/SUMMARY.md) §8, do not treat the doc as a normative spec).
+- [A Disciplined System for Computational Attention Allocation.md](<A Disciplined System for Computational Attention Allocation.md>) — attention-allocation vision; its scorer formula deviates from the live implementation per ADR-0012 (index-only; see [SUMMARY.md](agent-ops/archive/20261106-memory-remembering-agent/SUMMARY.md) §8, do not treat the doc's formula as normative).
+- [Core Architecture Specification and Production Runtime RFC.md](<Core Architecture Specification and Production Runtime RFC.md>) — runtime RFC v4.0+v4.1 in one file; not fully integrated (21 specialists empty, markdown vault 11/13 missing; see [SUMMARY.md](agent-ops/archive/20261106-memory-remembering-agent/SUMMARY.md) §8, do not treat the doc as a normative spec).
 
 Agent-ops run 20261106-memory-remembering-agent (run trail, excluded from the `path:line` conventions lock):
-- [SUMMARY.md](agent-ops/20261106-memory-remembering-agent/SUMMARY.md) — run outcome (C01–C07 closed; §K install/launch not done at summary time).
-- [01-work-ledger.md](agent-ops/20261106-memory-remembering-agent/01-work-ledger.md) — per-wave dispositions; gates under `agent-ops/20261106-memory-remembering-agent/gates/`.
+- [SUMMARY.md](agent-ops/archive/20261106-memory-remembering-agent/SUMMARY.md) — run outcome (C01–C07 closed; §K install/launch not done at summary time).
+- [01-work-ledger.md](agent-ops/archive/20261106-memory-remembering-agent/01-work-ledger.md) — per-wave dispositions; gates under `agent-ops/archive/20261106-memory-remembering-agent/gates/`.
 
 ## D. How to trace a feature
 
@@ -177,7 +180,7 @@ downstream consumers, then update the corresponding flow trace and this index.
 - `src/paa/agents/specialists/` is an empty package.
 - The marketplace/skills/coder layers import cleanly but are not yet wired into the
   orchestrator's main task path (no built-in file-edit/bash/web skills).
-- Windows-host baseline for the 20261106-memory-remembering-agent run: `mypy` 3 pre-existing errors (`sandbox/subprocess_backend.py:1320`, win32) and 12 pre-existing pytest failures (see `00-mission.md` in the run folder; Linux CI gate is zero per AGENTS.md). Scoped gates for C01–C07 were green; the full `pytest tests/` suite was not run to completion in the final gate (see the run [SUMMARY.md](agent-ops/20261106-memory-remembering-agent/SUMMARY.md) §5/§14).
+- Windows-host baseline for the 20261106-memory-remembering-agent run: `mypy` 3 pre-existing errors (`sandbox/subprocess_backend.py:1320`, win32) and 12 pre-existing pytest failures (see `00-mission.md` in the run folder; Linux CI gate is zero per AGENTS.md). Scoped gates for C01–C07 were green; the full `pytest tests/` suite was not run to completion in the final gate (see the run [SUMMARY.md](agent-ops/archive/20261106-memory-remembering-agent/SUMMARY.md) §5/§14).
 
 The [documentation audit](reviews/documentation-audit.md) records coverage, unresolved
 questions, and remaining gaps.

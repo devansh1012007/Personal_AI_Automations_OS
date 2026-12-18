@@ -417,7 +417,7 @@ the alias rung's alone — which is also why the alias rung carries no
   with the engine's `lower()` — ASCII-only on SQLite, locale-aware on
   PostgreSQL. For text outside ASCII the two substrates can still hold
   different candidate sets, and can still answer differently. This is the
-  limitation `docs/plans/w3-w5.md` §1.6 records, and it is not removed
+  limitation `docs/plans/archive/w3-w5.md` §1.6 records, and it is not removed
   here. The count proxy is portable **for ASCII text**; outside it the
   counts differ — measured, the row `"CAFÉ NOIR"` against the term
   `"café"` counts **1** on SQLite and **2** on PostgreSQL — so the cut is

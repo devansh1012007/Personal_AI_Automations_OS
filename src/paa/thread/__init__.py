@@ -36,6 +36,14 @@ summary is, never the record itself.
 **No rollback promises.** A segment that crashed is closed as
 ``interrupted`` and the thread moves on; nothing here reverts the
 workspace. The evidence of what happened is the chain, not a restore.
+The crash close now also records the workspace manifest truth (verdict
+``CLEAN``/``DRIFTED``/``UNKNOWN``), and resuming onto a blocking verdict
+requires the caller's explicit acknowledge — see
+:mod:`paa.thread.engine`.
+
+**Parallel work enters through the gate.** :mod:`paa.thread.merge_gate`
+is the improve-gate shape over subagent worktrees: propose → validate →
+human gate (digest-bound approval) → apply, fail closed.
 """
 
 from paa.thread.engine import SegmentOutcome, ThreadEngine, create_worktree
@@ -43,6 +51,16 @@ from paa.thread.errors import ThreadError
 from paa.thread.handoff import HandoffPacket, assemble_handoff, collect_git_summary
 from paa.thread.harness import BindingContext, HarnessBinding, get_binding, known_harnesses
 from paa.thread.journal import ThreadJournal
+from paa.thread.merge_gate import (
+    MergeApproval,
+    MergeProposal,
+    MergeValidator,
+    ValidatorOutcome,
+    apply,
+    approve,
+    propose_merge,
+    validate,
+)
 from paa.thread.record import (
     Segment,
     ThreadRecord,
@@ -56,6 +74,9 @@ __all__ = [
     "BindingContext",
     "HandoffPacket",
     "HarnessBinding",
+    "MergeApproval",
+    "MergeProposal",
+    "MergeValidator",
     "Segment",
     "SegmentOutcome",
     "ThreadEngine",
@@ -63,12 +84,17 @@ __all__ = [
     "ThreadJournal",
     "ThreadRecord",
     "ThreadStatus",
+    "ValidatorOutcome",
+    "apply",
+    "approve",
     "assemble_handoff",
     "collect_git_summary",
     "create_worktree",
     "get_binding",
     "known_harnesses",
     "load_thread",
+    "propose_merge",
     "save_thread",
     "thread_path",
+    "validate",
 ]

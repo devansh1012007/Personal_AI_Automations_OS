@@ -74,7 +74,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Root cause: `dotenv_value` deliberately never writes `os.environ`; OpenAI-compatible providers resolve the key at build time through `ProviderSpec.resolved_api_key()` (which consults `.env`), but `AnthropicProvider` and `GeminiProvider` re-read the key from `os.environ` at request time, so the promised workflow silently does not apply to them.
 - Trigger: operator puts `ANTHROPIC_API_KEY=…` (or `GEMINI_API_KEY`) in `.env` (the shipped `.env.example` workflow) and sets chat/escalation provider to `anthropic`/`gemini`.
 - Expected: `paa doctor` reports the key per its charter ("never overstates"), and the first turn succeeds.
-- Actual: doctor prints `anthropic ok (ANTHROPIC_API_KEY set)`; the first real turn fails with `ModelUnavailableError: no API key is configured for the escalation provider` (anthropic_provider.py:120-129). Gemini same. OpenAI-kind rows work, making the failure provider-dependent and maximally confusing.
+- Actual: doctor prints `anthropic ok (ANTHROPIC_API_KEY set)`; the first real turn fails with `ModelUnavailableError: no API key is configured for the escalation provider` (anthropic_provider.py:122-131). Gemini same. OpenAI-kind rows work, making the failure provider-dependent and maximally confusing.
 - Impact: the documented first configuration path for frontier escalation is broken with a diagnostic that actively lies; recovery requires the operator to guess that only `export` works.
 - Recommended fix: make `AnthropicProvider`/`GeminiProvider` resolve env→`dotenv_value` like the registry's openai path (or resolve once at build), and have the doctor derive "set" from the same resolution the provider will actually use.
 - Missing test: doctor row (or provider unit test) for a key present **only** in `.env` — every existing doctor test sets the key in `os.environ` (tests/cli/test_doctor.py:92-120), so the lie is invisible to the suite.
@@ -99,7 +99,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Category: ux / consistency
 - Component: cli/main.py (doctor et al.) vs serve/init
 - Location: src/paa/cli/main.py:575-576 (`doctor` calls `get_settings()` unguarded), src/paa/cli/main.py:965-984 (`_settings_or_refuse`, the only guard) and init_wizard.py:455-460; also unguarded at chat.py:100 (`_resolved_settings`), chat.py:152 (theme door), acp.py:91 (`Runtime.build`), src/paa/cli/mcp.py:148, eval.py:176, thread.py:126, skills.py:75 (`Runtime.build`).
-- Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:960-975); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
+- Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:962-976); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
 - Expected: the doctor's own charter — test_doctor.py:125 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
 - Actual: raw pydantic `ValidationError` traceback on stderr, exit 1, from the very command whose job is diagnosing misconfiguration. Same shape for chat/tui/mcp/eval/thread/skills/agent.
@@ -112,7 +112,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency / correctness
 - Component: cli/main.py, cli/pipeline.py
-- Location: src/paa/cli/main.py:164-171 (submit prints yellow `phase:` + error, raises nothing), main.py:186-191 (run), src/paa/cli/pipeline.py:428-432 (task pipeline door); contrast src/paa/cli/record.py:218-219, observe.py:197-198, thread.py:199-201 (`0` only for a clean subject), and `TaskOutcome.ok` = `phase is COMMITTED` (src/paa/agents/orchestrator.py:178-179).
+- Location: src/paa/cli/main.py:172-179 (submit prints yellow `phase:` + error, raises nothing), main.py:186-191 (run), src/paa/cli/pipeline.py:428-432 (task pipeline door); contrast src/paa/cli/record.py:218-219, observe.py:197-198, thread.py:199-201 (`0` only for a clean subject), and `TaskOutcome.ok` = `phase is COMMITTED` (src/paa/agents/orchestrator.py:178-179).
 - Root cause: the task door treats "drove the task to a terminal state" as success; every evidence surface (observe/record/eval/thread) explicitly takes the opposite, documented rule — "exit 0 only for a clean exit; a crashed subject is a successful observation".
 - Trigger: `paa submit "…" && next-step` in a script, where the task ends FAILED/BLOCKED/AWAITING_HUMAN.
 - Expected: one convention. Either submit exits 1 on `not outcome.ok` (like record/observe/thread, whose docstrings state the rule) or the task door documents why its exit is the command's fate, not the subject's.
@@ -126,7 +126,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed (absence) / likely (damage)
 - Category: correctness / operations
 - Component: cli/main.py serve + daemon.py
-- Location: src/paa/cli/main.py:734-778 (serve: settings → bind → build → `daemon.start()` → uvicorn); src/paa/daemon.py:91-113 (start/stop — no lock, no pid file; repo-wide grep for pidfile/flock/lockf finds only `recorder/record.py:442` and Docker).
+- Location: src/paa/cli/main.py:777-821 (serve: settings → bind → build → `daemon.start()` → uvicorn); src/paa/daemon.py:91-113 (start/stop — no lock, no pid file; repo-wide grep for pidfile/flock/lockf finds only `recorder/record.py:442` and Docker).
 - Root cause: the daemon was written as an in-process component of one `paa serve`; the only accidental guard against two instances is uvicorn's port collision, which any change of `PAA_API_PORT`/`--port` bypasses.
 - Trigger: operator starts `paa serve` twice (second terminal, different port, or systemd + manual).
 - Expected: a second instance refuses with "already running (pid X)" or takes over via a lock, per the skill's daemon-lifecycle checklist.
@@ -168,7 +168,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency
 - Component: cli (cross-command)
-- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:168-172,233–235; src/paa/cli/record.py:144-153,178–180; observe.py:177-186,201–203; attest.py:194-206,230–242; pipeline publish (main.py:1429-1430). refusal→1: main.py:160-162 (submit mandate), main.py:271-277 (ledger anomaly), skills.py:160-163; usage→1: coder.py:104-143 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
+- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:168-172,233–235; src/paa/cli/record.py:144-153,178–180; observe.py:197-204,201–203; attest.py:194-206,230–242; pipeline publish (main.py:1596-1597). refusal→1: main.py:160-162 (submit mandate), main.py:271-277 (ledger anomaly), skills.py:160-163; usage→1: coder.py:104-143 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
 - Root cause: each wave set its own local contract (some documented in docstrings and pinned by tests — rollback 0/1/2 in src/paa/cli/main.py:314-320; thread "observe/record rule" in thread.py:31-33), but no shared rule was ever stated for the whole CLI, and `paa agent` never states one.
 - Trigger: any script branching on exit codes across commands.
 - Expected: one stated convention (e.g. typer's 2=usage; 1=refused/failed subject) in the CLI's module docstring, honored everywhere.
@@ -196,7 +196,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: docs
 - Component: cli/pipeline.py
-- Location: src/paa/cli/pipeline.py:48 (`help="List, inspect, run and trace pipelines."`) vs the registered commands `new` (src/paa/cli/pipeline.py:873), `install`/`publish`/`test` (src/paa/cli/main.py:1256,1121,1230).
+- Location: src/paa/cli/pipeline.py:48 (`help="List, inspect, run and trace pipelines."`) vs the registered commands `new` (src/paa/cli/pipeline.py:873), `install`/`publish`/`test` (src/paa/cli/main.py:1381,1121,1230).
 - Trigger: `paa pipeline --help`.
 - Expected/Actual: the help names 4 of 7 verbs; a newcomer can miss the entire package platform (new/install/publish/test).
 - Recommended fix: "List, inspect, run, trace, author, install, publish and conformance-test pipelines."
@@ -207,7 +207,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: docs / ux
 - Component: README + cli/main.py
-- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:1135 (`entity: str = typer.Argument(...)`).
+- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:1260 (`entity: str = typer.Argument(...)`).
 - Trigger: a new user pastes the README line.
 - Expected: either the README shows `paa memory facts <entity>` or the command lists something useful with no argument.
 - Actual: typer usage error, exit 2.
@@ -334,5 +334,5 @@ The command surface is unusually well-engineered for a project this size: comman
 2. **Double-boot-recovery under F-17-05**: whether concurrent `orchestrator.boot()` sweeps are idempotent is recovery-engine territory (wave-1 recovery owners); my finding only establishes no guard exists.
 3. **`GeminiProvider` build-path nuance**: `build_provider` passes `api_key_env` *names* into the provider (src/paa/models/registry.py:384-396), so the dotenv lookup in `spec.resolved_api_key()` is never used for gemini; F-17-01 covers it, but the router's healthcheck semantics for credential-less frontier providers belong to the models/chat agents (18) to judge.
 4. **`settings.chat.model` composite spellings**: doctor resolves bare provider names ("anthropic"); whether `provider:model` composite spellings exist elsewhere and would be mis-parsed by `resolve_spec` is chat-loop territory (agent 18) — src/paa/chat/loop.py:343/379 suggests `build_provider(settings.model)` handles it; I did not verify the composite grammar.
-5. **uvicorn `--port 0`** silently becomes the settings port (`port or settings.api_port`, main.py:751) — noted in passing; no finding filed as it borders on deliberate.
+5. **uvicorn `--port 0`** silently becomes the settings port (`port or settings.api_port`, main.py:794) — noted in passing; no finding filed as it borders on deliberate.
 6. **ACP real-world conformance** remains the ADR's own stated open item (0053 lines 137–155): this audit can confirm internal consistency, not field-level agreement with agentclientprotocol.com.

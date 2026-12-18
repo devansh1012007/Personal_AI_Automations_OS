@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import enum
 import hashlib
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -136,9 +137,16 @@ class Scope:
     overlay never widens them, and nothing auto-scores); ``tool_call_limit``
     is the per-run tool-call quota the grant covers (``None`` when
     unbounded — P2-4: enforced as a deterministic refusal at the
-    recorder proxy seam, where every mediated call is counted). Anything
+    recorder proxy seam, where every mediated call is counted);
+    ``cost_ceiling_usd`` is the optional spend ceiling the grant covers
+    (``None`` when unlimited — P2-4: enforced at the same recorder proxy
+    seam, refused deterministically as ``COST_CEILING_EXCEEDED`` when the
+    run's cumulative *estimated* cost crosses it; the estimate is usage
+    tokens at the configured per-token prices, a floor over reported
+    usage, never the bill — an external CLI that reports nothing keeps
+    the ceiling from ever tripping, and the record says so). Anything
     narrower than the work it describes is a claim the ledger cannot
-    defend — these five fields are all of it.
+    defend — these six fields are all of it.
     """
 
     workspace: str | None = None
@@ -146,6 +154,7 @@ class Scope:
     budget: int | None = None
     pipelines: tuple[str, ...] | None = None
     tool_call_limit: int | None = None
+    cost_ceiling_usd: float | None = None
 
     def __post_init__(self) -> None:
         if self.budget is not None and self.budget < 0:
@@ -154,6 +163,16 @@ class Scope:
             raise ValueError(
                 "mandate tool_call_limit must be non-negative, "
                 f"got {self.tool_call_limit}"
+            )
+        if self.cost_ceiling_usd is not None and self.cost_ceiling_usd < 0:
+            raise ValueError(
+                "mandate cost_ceiling_usd must be non-negative, "
+                f"got {self.cost_ceiling_usd}"
+            )
+        if self.cost_ceiling_usd is not None and not math.isfinite(self.cost_ceiling_usd):
+            raise ValueError(
+                "mandate cost_ceiling_usd must be a finite number; "
+                f"got {self.cost_ceiling_usd!r}"
             )
         if self.pipelines is not None and not self.pipelines:
             raise ValueError(
@@ -186,6 +205,13 @@ def scope_payload(scope: Scope) -> dict[str, Any]:
         # P2-4: additive like ``pipelines`` — present when the grant set it,
         # absent otherwise, never a null widening the golden shape.
         payload["tool_call_limit"] = scope.tool_call_limit
+    if scope.cost_ceiling_usd is not None:
+        # P2-4 (the cost half): the same additive discipline. The float is
+        # rounded to a stable precision before it is hashed, so a ceiling
+        # spelled ``10.0`` and one spelled ``10.0000000001`` — the same
+        # operator intent, differing only in float noise — stamp as one
+        # value and hash to one payload.
+        payload["cost_ceiling_usd"] = round(scope.cost_ceiling_usd, 6)
     return payload
 
 
@@ -305,6 +331,7 @@ def explicit_mandate(
     budget: int | None = None,
     pipelines: list[str] | None = None,
     tool_call_limit: int | None = None,
+    cost_ceiling_usd: float | None = None,
 ) -> Mandate:
     """An explicitly asserted mandate, stamped with the effective policy.
 
@@ -323,6 +350,7 @@ def explicit_mandate(
             budget=budget,
             pipelines=tuple(pipelines) if pipelines is not None else None,
             tool_call_limit=tool_call_limit,
+            cost_ceiling_usd=cost_ceiling_usd,
         ),
     )
 

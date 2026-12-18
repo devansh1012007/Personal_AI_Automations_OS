@@ -23,6 +23,16 @@ The C6.5 / P4-lite surface over :mod:`paa.pipelines.registry`:
   proven through the closed parser before success is reported
   (:mod:`paa.pipelines.scaffold`); refusals name their reason, and the
   install door (``cli/main.py``) is what makes the result runnable.
+* ``fork`` — layer 5 of the customisation ladder (spec §4): derive a
+  new manifest + entry from a registered pipeline's declaration, with
+  the provenance note the closed contract can carry (header comment and
+  description prefix). Same conventions, same parse-back lock, same
+  exit contract as ``new``.
+* ``diff`` — a readable, structural diff of two registered pipelines'
+  declarations (id, name, trust, capabilities, entry, resources, and
+  the rest of the manifest vocabulary). Exit codes carry the verdict:
+  0 identical, 1 different, 2 refused — so a script can diff two forks
+  without parsing rendered tables.
 """
 
 from __future__ import annotations
@@ -360,6 +370,16 @@ def run(
                 frozenset(),
                 frozenset(),
             ),
+            # The ACP mediator honours its three declared knobs (the
+            # agent command, the exchange's wall budget, the child's
+            # memory ceiling) and nothing else — its capability ask is
+            # empty, so an overlay that tries to open one is refused as
+            # a widening.
+            "builtin.acp-client": (
+                frozenset(declaration.params),
+                frozenset(),
+                frozenset(),
+            ),
         }
         h_params, h_slots, h_limits = honoured.get(
             row.name, (frozenset(), frozenset(), frozenset())
@@ -396,30 +416,86 @@ def run(
         console.print(f"[dim]overlay applied: {sorted(overlay.slots) or 'no slots'}, "
                       f"{sorted(overlay.limits) or 'no limits'} tightened[/dim]")
 
+    _run(
+        _dispatch_selected(
+            row, goal, params=params, overlay=overlay, allow=allow, mode=mode,
+            yes=yes, gates=gate,
+        )
+    )
+
+
+async def _dispatch_selected(
+    row: Any,
+    goal: str,
+    *,
+    params: dict[str, Any] | None = None,
+    overlay: Overlay | None = None,
+    allow: list[str] | None = None,
+    mode: str = "ask",
+    yes: bool = False,
+    gates: list[str] | None = None,
+) -> None:
+    """Drive the selected row on its own one-shot driver — the one table.
+
+    Every door that routes a goal through a named pipeline (this verb's
+    ``run``, and ``paa submit --pipeline`` via :func:`route_through_pipeline`)
+    comes through here, so the two doors cannot drift apart on which
+    pipeline runs on which driver. A row neither table knows lands in the
+    named refusal: the builtins are not the only names these doors can be
+    asked to run.
+    """
+    if params is None:
+        params = {}
     if row.name == "builtin.plan-execute-critique":
-        _run(_run_task_pipeline(row.name, goal, allow))
+        await _run_task_pipeline(row.name, goal, allow)
     elif row.name == "builtin.chat":
-        _run(_run_chat_pipeline(goal, params, overlay, declaration))
+        await _run_chat_pipeline(goal, params, overlay, row.declaration)
     elif row.name == "coder.tool-loop":
-        _run(_run_coder_pipeline(goal, params, mode, yes))
+        await _run_coder_pipeline(goal, params, mode, yes)
     elif row.name == "builtin.observe":
-        _run(_run_observe_pipeline(goal, params))
+        await _run_observe_pipeline(goal, params)
     elif row.name == "builtin.manager":
-        _run(_run_manager_pipeline(goal, params, declaration, overlay, allow))
+        await _run_manager_pipeline(goal, params, row.declaration, overlay, allow)
     elif row.name == "improve.reflection-loop":
-        _run(_run_improve_pipeline(goal, params, gate))
+        await _run_improve_pipeline(goal, params, gates)
     elif row.name == "builtin.mcp-host":
-        _run(_run_mcp_host_pipeline(goal))
+        await _run_mcp_host_pipeline(goal)
+    elif row.name == "builtin.acp-client":
+        await _run_acp_client_pipeline(goal, params)
     else:
-        # Reachable: select() also returns installed rows (trust "installed",
-        # registered runnable by the registry) which pass the runnable check
-        # above and land here — the builtins are not the only names this door
-        # can be asked to run.
         console.print(
             f"[red]no run path for {row.name!r} — installed pipelines run "
             "through the sandboxed adapter / RPC transport, not this door (P3)[/red]"
         )
         raise typer.Exit(1)
+
+
+async def route_through_pipeline(
+    name: str, goal: str, *, allow: list[str] | None = None
+) -> None:
+    """Route one goal through a named pipeline — the submit door's path.
+
+    ``paa submit --pipeline <name>`` lands here after its own flag checks:
+    the same explicit, mandate-scoped selection ``paa pipeline run`` runs
+    (the named pipeline *is* the mandate's scope — a run the operator did
+    not name never happens from this door), the same runnable refusal for
+    a local manifest, and the same driver table. Selection is never scored
+    and the scope is never widened here.
+    """
+    registry = PipelineRegistry.default()
+    try:
+        row = select(name, registry=registry, allowed=allow)
+    except PipelineSelectionError as exc:
+        console.print(f"[red]pipeline refused:[/red] {exc.message}")
+        raise typer.Exit(1) from exc
+    if not row.runnable:
+        console.print(
+            f"[red]{row.name} is a local manifest[/red] — listed and inspected, "
+            "not executed: running an out-of-process pipeline is the RPC "
+            "transport's work (P3)."
+        )
+        raise typer.Exit(1)
+    await _dispatch_selected(row, goal, allow=allow)
 
 
 async def _run_task_pipeline(name: str, goal: str, allow: list[str] | None) -> None:
@@ -802,6 +878,78 @@ async def _run_observe_pipeline(goal: str, params: dict[str, Any]) -> None:
         raise typer.Exit(1)
 
 
+async def _run_acp_client_pipeline(goal: str, params: dict[str, Any]) -> None:
+    """One ``builtin.acp-client`` exchange through the registry's own door.
+
+    The goal is the prompt the configured agent is driven with; the knobs
+    come from the declaration's params (``agent_command`` is required — a
+    run without one refuses by name, it does not guess an agent). The
+    sandbox is the configured backend's, the workspace is the process's
+    own directory, and the run journals on its own lineage exactly as
+    ``builtin.observe``'s door does — the transcript is attested by hash,
+    never carried as text.
+    """
+    from paa.cli.main import _build_runtime
+    from paa.config import get_settings
+    from paa.core.types import new_correlation_id
+    from paa.models.base import redact
+    from paa.pipelines.acp_client import AcpClientPipeline, AcpExchangeFacade
+    from paa.pipelines.base import PipelineTask
+    from paa.pipelines.journal import CallJournal
+    from paa.sandbox import get_sandbox
+
+    settings = get_settings()
+    sandbox = await get_sandbox(settings.sandbox)
+    rt = await _build_runtime()
+    try:
+        run_id = new_correlation_id()
+        journal = CallJournal(rt.ledger, run_id)
+        await journal.run_started(
+            AcpClientPipeline.name,
+            AcpClientPipeline.version,
+            run_kind="acp-exchange",
+            resume="none",
+            evidence_tier="T2",
+        )
+        try:
+            facade = AcpExchangeFacade(
+                sandbox=sandbox,
+                journal=journal,
+                workspace=Path(".").resolve(),
+                ledger=rt.ledger,
+            )
+            task = PipelineTask(
+                correlation_id=run_id, session_id=None, goal=goal, params=params
+            )
+            result = await AcpClientPipeline().run(task, facade)
+        except Exception as exc:
+            # The chat door's pattern: a refusal or a failed exchange must
+            # close the run row it opened and reach the operator as a
+            # named message, not a traceback. The reason is redacted
+            # (exception text can carry secret-shaped values) and escaped
+            # (it is data, never console markup).
+            reason = redact(f"{type(exc).__name__}: {exc}")
+            await journal.run_failed(reason)
+            console.print(f"[red]run failed:[/red] {rich.markup.escape(reason)}")
+            raise typer.Exit(1) from exc
+        await journal.run_completed(result.status.value, metrics=dict(result.metrics))
+        colour = "green" if result.status.value == "completed" else "yellow"
+        console.print(
+            f"[{colour}]{result.status.value}[/{colour}] "
+            f"{rich.markup.escape(result.summary)}"
+        )
+        transcript = next(
+            (a.sha256 for a in result.artifacts if a.kind == "acp_transcript"), None
+        )
+        if transcript:
+            console.print(f"[dim]transcript: {transcript}[/dim]")
+        console.print(f"[dim]correlation: {run_id}[/dim]")
+        if result.status.value != "completed":
+            raise typer.Exit(1)
+    finally:
+        await rt.close()
+
+
 async def _run_improve_pipeline(
     goal: str, params: dict[str, Any], gates: list[str] | None
 ) -> None:
@@ -998,3 +1146,217 @@ def new(
         f"  4. `paa pipeline install {report.directory} --allow-unverified` — "
         "gates, conformance, review; then it is runnable"
     )
+
+
+# ---------------------------------------------------------------------------
+# fork — the authoring door's layer-5 twin (spec §4, P4.2)
+# ---------------------------------------------------------------------------
+
+
+@app.command()
+def fork(
+    source: str = typer.Argument(
+        ..., help="The registered pipeline to fork (any trust level)."
+    ),
+    name: str = typer.Argument(
+        ..., help="The fork's name; it becomes the directory's name."
+    ),
+    path: Path | None = typer.Option(
+        None,
+        "--path",
+        help="The parent directory to fork under (default: "
+        "PAA_HOME/pipelines, the registry's local dir — `paa pipeline "
+        "list` sees the row the moment it lands).",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Overwrite the fork's own four files when the target "
+        "exists — never anything else, and never another pipeline's "
+        "manifest.",
+    ),
+) -> None:
+    """Fork a registered pipeline: manifest + entry derived from its ask.
+
+    Layer 5 of the customisation ladder (spec §4): copy a pipeline and
+    edit it when the layers below are not enough. The fork's manifest
+    carries the source's declaration vocabulary — capabilities, limits,
+    params, slots, resume — under a new name, with the provenance note
+    ("forked from <source>") in the manifest metadata the closed contract
+    can carry: the header comment and the description prefix. An unknown
+    source refuses by name; the same parse-back lock and exit contract as
+    ``new`` apply. Exit codes: 0 forked, 1 refused (the reason is named),
+    2 usage.
+    """
+    from paa.config import get_settings
+    from paa.pipelines.scaffold import ScaffoldError, fork_pipeline
+
+    registry = PipelineRegistry.default()
+    row = registry.get(source)
+    if row is None:
+        known = ", ".join(sorted(r.name for r in registry.list())) or "(none)"
+        console.print(
+            f"[red]no registered pipeline named {source!r} to fork[/red] — {known}"
+        )
+        raise typer.Exit(1)
+
+    parent = path if path is not None else get_settings().home / "pipelines"
+    try:
+        report = fork_pipeline(source, row.declaration, name, parent, force=force)
+    except ScaffoldError as exc:
+        console.print(f"[red]fork refused:[/red] {exc.message}")
+        raise typer.Exit(1) from exc
+
+    console.print(
+        f"[green]forked[/green] {report.source} -> {report.name} -> "
+        f"{report.directory}"
+    )
+    for filename in report.files:
+        console.print(f"  {filename}")
+    console.print("next steps:")
+    console.print(
+        f"  1. edit {report.directory / 'pipeline.py'} — the fork runs your "
+        "code, not the source's"
+    )
+    console.print(
+        f"  2. `paa pipeline diff {source} {report.name}` — see exactly what "
+        "the fork declares"
+    )
+    console.print(
+        f"  3. `paa pipeline list` — the registry reads {report.name} (trust: local)"
+    )
+    console.print(
+        f"  4. `paa pipeline install {report.directory} --allow-unverified` — "
+        "gates, conformance, review; then it is runnable"
+    )
+
+
+# ---------------------------------------------------------------------------
+# diff — the structural compare (P4.2)
+# ---------------------------------------------------------------------------
+
+
+def _entry_of(row: Any) -> str:
+    """Where the row's work happens: the manifest's [run], or in-process.
+
+    A builtin has no manifest file; a local or installed row's [run]
+    section (minus ``resume``, which the declaration carries) is the
+    entry the installer's sandbox would drive. Pure local reads — diff
+    never executes anything.
+    """
+    if row.trust == "builtin":
+        return "in-process"
+    import tomllib
+
+    try:
+        parsed = tomllib.loads(Path(row.source).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return "unreadable manifest"
+    run = {
+        key: value
+        for key, value in parsed.get("run", {}).items()
+        if key != "resume"
+    }
+    if not run:
+        return "(no entry declared)"
+    return rich.markup.escape(repr(run))
+
+
+def _diff_rows(row_a: Any, row_b: Any) -> list[tuple[str, str, str, bool]]:
+    """The compared fields, in reading order: (field, value_a, value_b, same).
+
+    The field set is the manifest's own vocabulary plus the registry's
+    two facts (trust, source) — structural, renderable, and the same
+    order for every pair, so two diffs of the same pair are byte-stable.
+    """
+    d_a, d_b = row_a.declaration, row_b.declaration
+
+    def capabilities_of(d: Any) -> str:
+        return repr({key: d.capabilities[key] for key in sorted(d.capabilities)})
+
+    def limits_of(d: Any) -> str:
+        return repr(
+            {key: getattr(d.limits, key) for key in
+             ("max_tokens", "max_wall_s", "max_calls", "max_sub_runs")}
+        )
+
+    def params_of(d: Any) -> str:
+        return repr(
+            {
+                key: (
+                    spec.type,
+                    spec.default,
+                    spec.minimum,
+                    spec.maximum,
+                )
+                for key, spec in sorted(d.params.items())
+            }
+        )
+
+    def slots_of(d: Any) -> str:
+        return repr(
+            {key: (slot.interface, slot.default) for key, slot in sorted(d.slots.items())}
+        )
+
+    fields: list[tuple[str, str, str]] = [
+        ("name", d_a.name, d_b.name),
+        ("version", d_a.version, d_b.version),
+        ("trust", row_a.trust, row_b.trust),
+        ("source", row_a.source, row_b.source),
+        ("description", d_a.description, d_b.description),
+        ("requires_runtime", d_a.requires_runtime, d_b.requires_runtime),
+        ("resume", d_a.resume, d_b.resume),
+        ("evidence_tier", d_a.evidence_tier, d_b.evidence_tier),
+        ("capabilities", capabilities_of(d_a), capabilities_of(d_b)),
+        ("limits", limits_of(d_a), limits_of(d_b)),
+        ("params", params_of(d_a), params_of(d_b)),
+        ("slots", slots_of(d_a), slots_of(d_b)),
+        ("entry", _entry_of(row_a), _entry_of(row_b)),
+    ]
+    return [
+        (field, value_a, value_b, value_a == value_b)
+        for field, value_a, value_b in fields
+    ]
+
+
+@app.command()
+def diff(
+    a: str = typer.Argument(..., help="The first registered pipeline."),
+    b: str = typer.Argument(..., help="The second registered pipeline."),
+    quiet: bool = typer.Option(
+        False,
+        "--quiet",
+        help="Print nothing; the exit code is the whole answer (scripting mode).",
+    ),
+) -> None:
+    """A readable, structural diff of two pipelines' declarations.
+
+    Compares what the registry holds for each: identity (name, version),
+    trust and source, and the manifest vocabulary — capabilities, limits
+    (resources), params, slots, resume, evidence tier and the entry.
+    Pure local reads; nothing runs.
+
+    Exit codes, the contract scripts can rely on: 0 the two are
+    structurally identical, 1 they differ, 2 refused (an unknown name).
+    ``--quiet`` prints nothing and keeps the same codes.
+    """
+    registry = PipelineRegistry.default()
+    row_a = registry.get(a)
+    row_b = registry.get(b)
+    if row_a is None or row_b is None:
+        unknown = a if row_a is None else b
+        known = ", ".join(sorted(r.name for r in registry.list())) or "(none)"
+        console.print(f"[red]no registered pipeline named {unknown!r}[/red] — {known}")
+        raise typer.Exit(2)
+
+    rows = _diff_rows(row_a, row_b)
+    if not quiet:
+        console.print(f"[bold]{a}[/bold] vs [bold]{b}[/bold]")
+        for field, value_a, value_b, same in rows:
+            if same:
+                console.print(f"  = {field}: {value_a}")
+            else:
+                console.print(f"  [red]- {field}: {rich.markup.escape(value_a)}[/red]")
+                console.print(f"  [green]+ {field}: {rich.markup.escape(value_b)}[/green]")
+    differing = any(not same for _, _, _, same in rows)
+    raise typer.Exit(1 if differing else 0)

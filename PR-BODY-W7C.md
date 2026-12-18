@@ -49,7 +49,7 @@ tree without them).
 ## Reviewer notes
 
 - Wave 7 status after this PR: **closed** — C7.1 ✅ C7.2 ✅ C7.3 ✅ C7.4 ✅ C7.5 ✅ C7.6 ✅.
-- The implementation reports are `docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-01..07`
+- The implementation reports are `docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-01..07`
   (observe, attest, record, skip-sweep, evals, thread, acp); ADR-0053 records the ACP v1 scope.
 - Honest ceilings, stated where they are enforced: the evals adapters and the thread harness
   bindings are scripted fakes (the registry is the plug-in point for real harnesses when keys

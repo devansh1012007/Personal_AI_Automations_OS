@@ -35,8 +35,8 @@ skipped, 4 xfailed, 1 failed (environmental). Re-measure with the commands in th
 **True now.** The spine (ledger, replay, recovery, storage, context, sandbox,
 validation, agents, memory, models, skills) is built and tested. One task flows from
 request to commit through the composition root, survives a mid-execution stall, and
-holds the token ceiling. The `paa` CLI, loopback API, daemon, and an experimental ACP
-server exist.
+holds the token ceiling. The `paa` CLI, loopback API, daemon, and ACP v1 (Wave 7,
+ADR-0053) exist.
 
 **Not true yet.**
 
@@ -45,11 +45,11 @@ server exist.
   (The coder's jailed file, shell, and git tools exist and carried the S1
   fixture run — one line, one fixture — but no real project has been worked
   through them yet.)
-- The coder loop is not ledger-integrated, so it gets neither crash recovery nor
-  hash-chained history.
-- Tasks do not record **who requested them or under which policy**.
-- Third-party agents cannot be hosted, and no supported way exists to replace the
-  agentic loop.
+- In-sandbox third-party hosting breadth: a third-party agent can be hosted behind
+  PAA's boundary (the mediated ACP client and `paa record`, ADR-0053/0060), but that
+  path has been proven on drills and demos only — no arbitrary real harness has been
+  driven through a real task end to end, and what crosses the boundary unobserved is
+  still unmeasured. No supported way exists to replace the built-in agentic loop.
 
 The honest summary: *a well-engineered runtime that has not yet done real work for a
 real person.* The sequence below is ordered to fix that first.
@@ -74,13 +74,13 @@ trustworthy.*
 
 | # | Task | Effort | Done when | Origin |
 |---|---|---|---|---|
-| H1.1 | **File, shell, and git tools** as permissioned skills run through the sandbox: read, write, anchored edit, glob, grep, bash, git status/diff/commit. Destructive git operations require a gate. | **XL** | Each tool has permission-profile tests; path traversal is refused; a denied tool call is a ledger event; the tools work under the subprocess, WSL2, and Docker backends. | PAA |
-| H1.2 | **Wire the coder loop into the ledger.** Every tool call and result becomes an event; the loop resumes after a crash. | **L** | `kill -9` mid-turn, restart, and `paa ledger <id>` shows an unbroken chain that resumes without repeating a completed side effect. | PAA, flexibility audit |
+| H1.1 | **DONE — file, shell, and git tools** as permissioned skills run through the sandbox: read, write, anchored edit, glob, grep, bash, git status/diff/commit. Destructive git operations require a gate. | **XL** | Each tool has permission-profile tests; path traversal is refused; a denied tool call is a ledger event; the tools work under the subprocess, WSL2, and Docker backends. | PAA |
+| H1.2 | **DONE — the coder loop is ledger-integrated** (coder/journal.py: every tool call and result is an event; the loop resumes after a crash). | **L** | `kill -9` mid-turn, restart, and `paa ledger <id>` shows an unbroken chain that resumes without repeating a completed side effect. | PAA, flexibility audit |
 | H1.3 | **Real-model end to end.** Drive one task with a frontier provider through configuration, record cost and failure modes. | **M** | A documented run from request to `MUTATION_COMMITTED`, with the trace and the failures it hit. | PAA |
-| H1.4 | **Mandates.** New events `TRIGGER_RECEIVED`, `ELIGIBILITY_DECIDED` (strength: explicit or inferred; matched rules), `MANDATE_GRANTED` (policy version, scope, requester identity). `POST /tasks` and the CLI require a requester and basis. | **M–L** | A task with no mandate is refused; a policy change that bears on a live task is recorded and delivered to it rather than silently ignored; `paa ledger` shows the mandate at the head of the chain. | DS doc 001, 002 |
-| H1.5 | **Asynchronous tool calls with cancellation.** Long commands return immediately and deliver results as events; the loop accepts new input mid-run; a cancel stops running work. | **L** | A 10-minute command does not block a new instruction; cancel kills the process tree and writes a ledger event; ACP cancel works. | DS §4.1 |
+| H1.4 | **Mandates — v0 done.** `MANDATE_GRANTED` / `MANDATE_REFUSED` (policy version, scope, requester identity) landed (ledger/mandate.py, ADR-0046); `POST /tasks` and the CLI require a requester and basis. `TRIGGER_RECEIVED` and `ELIGIBILITY_DECIDED` (strength: explicit or inferred; matched rules) land in the 2026-12-18 ambient-orchestrator campaign (ADR-0061). | **M–L** | A task with no mandate is refused; a policy change that bears on a live task is recorded and delivered to it rather than silently ignored; `paa ledger` shows the mandate at the head of the chain. | DS doc 001, 002 |
+| H1.5 | **Asynchronous tool calls with cancellation — cancellation done** (`coder/loop.py` stops running work and writes the ledger record); accepting new input mid-run is still open. | **L** | A 10-minute command does not block a new instruction; cancel kills the process tree and writes a ledger event; ACP cancel works. | DS §4.1 |
 | H1.6 | **Lifecycle fault tests** for the failure classes the prototype hit: retry after authorisation changed, stop while preparing a workspace, partial workspace after a failed prepare, event poll that reports success while skipping items, duplicate trigger. | **M** | Property and chaos tests fail on each injected fault and pass on the implementation. | DS field |
-| H1.7 | **Documentation truth.** One script prints the status block (source size, test totals, outcome counts); README, VISION, and ROADMAP quote its output. | **S** | CI fails if the README's numbers disagree with the script. | PAA |
+| H1.7 | **DONE — documentation truth.** One script prints the status block (source size, test totals, outcome counts); README, VISION, and ROADMAP quote its output. | **S** | CI fails if the README's numbers disagree with the script. | PAA |
 
 **Exit:** `paa agent "fix the failing test"` reads, edits, runs the tests, and commits;
 each step and the task's mandate are in the ledger and survive `kill -9`.
@@ -95,8 +95,8 @@ results, versioned envelope, rule of three.
 
 | # | Task | Effort | Done when | Origin |
 |---|---|---|---|---|
-| H2.1 | **Harden the ACP server**: streaming, cancellation, editor context (mentions, working directory), a CI test that stdout stays protocol-clean. | **M** | Zed and one other ACP client drive a session with streamed output and working cancel. | PAA |
-| H2.2 | **Event envelope v1**: versioned envelope, payload upcasters, a compatibility policy, JSONL export. | **M–L** | Golden-file tests for v1; a fixture ledger replays across a deliberate schema bump. | PAA |
+| H2.1 | **ACP v1 shipped** (Wave 7, ADR-0053: `paa acp serve` + the mediated client). Hardening (streaming, cancellation, editor context) and a Zed-driven session remain unverified — no Zed client has driven a real session through it yet. | **M** | Zed and one other ACP client drive a session with streamed output and working cancel. | PAA |
+| H2.2 | **Event envelope v1 — payload `v` exists** (events carry a version field); the compatibility policy, payload upcasters, and JSONL export land in the 2026-12-18 ambient-orchestrator campaign. | **M–L** | Golden-file tests for v1; a fixture ledger replays across a deliberate schema bump. | PAA |
 | H2.3 | **Out-of-process hooks** (before/after tool use, at commit, at a gate), JSON in and out, tighten-only. | **M** | A hook can block a call but cannot unblock one policy denied. | PAA |
 | H2.4 | **Per-task workspace isolation by default**: a worktree or directory per task, a recorded prepare step, detection of partial workspaces, cleanup on stop. | **M** | Stopping a task mid-prepare leaves no orphan process or half-built directory. | DS doc 003 |
 | H2.5 | **Credential broker.** Shell, git, and CLI commands can use secrets the model never sees. | **L** | A canary secret never appears in the ledger, logs, or model context during a task that uses it. | DS §8.4, PAA secrets design |
@@ -114,12 +114,12 @@ crash restores the workspace to the last checkpoint.
 
 | # | Task | Effort | Done when | Origin |
 |---|---|---|---|---|
-| H3.1 | **Attested change bundle and `paa verify`.** Contains the mandate, diff, commands run, test results, approvals, and hash chain, and verifies offline without trusting the producer. | **L–XL** | A bundle altered by one byte fails verification; a reviewer can verify one on a machine without PAA's database. | PAA + DS doc 001 |
-| H3.2 | **Accept modes per policy**: `off`, `observe` (record "would accept", start nothing), `auto`. Explicit requests work in every mode; unrequested work needs a written rule and starts in observe. | **M** | In observe mode a proactive candidate produces a ledger record and no task; switching to auto starts work under the matched rule. | DS doc 002 |
-| H3.3 | **Watchdog v1 (deterministic).** From the ledger: no progress events within a window, repeated identical tool calls, spend without a changed diff, a task parked past its deadline. | **M** | Each condition is detected in a chaos test and produces an escalation event. | DS §6 |
+| H3.1 | **DONE — attested change bundle and `paa verify`.** Contains the mandate, diff, commands run, test results, approvals, and hash chain, and verifies offline without trusting the producer. | **L–XL** | A bundle altered by one byte fails verification; a reviewer can verify one on a machine without PAA's database. | PAA + DS doc 001 |
+| H3.2 | **Accept modes per policy — still open** (no `accept`/`observe` mode exists in `PermissionMode`); the accept-mode layer lands in the 2026-12-18 ambient-orchestrator campaign — update this row when it does. Explicit requests work in every mode today; unrequested work has no trigger source yet. | **M** | In observe mode a proactive candidate produces a ledger record and no task; switching to auto starts work under the matched rule. | DS doc 002 |
+| H3.3 | **Watchdog v1 (deterministic, ledger-side) — the resource watchdog is shipped (`sandbox/watchdog.py`); the ledger-stall watchdog lands in the 2026-12-18 ambient-orchestrator campaign.** From the ledger: no progress events within a window, repeated identical tool calls, spend without a changed diff, a task parked past its deadline. | **M** | Each condition is detected in a chaos test and produces an escalation event. | DS §6 |
 | H3.4 | **Attention ledger.** Record every human interruption (question, gate, notification) as an event and report attention per accepted change. | **M** | `paa report attention` shows interruptions per task and per accepted change over a period. | DS §1, B6 |
 | H3.5 | **Replay to regression test**: turn a recorded failure into a repeatable test. | **L** | A recorded failed run re-executes deterministically from the ledger and fails identically. | PAA |
-| H3.6 | **Evaluation harness**: compare agents and configurations on your own repository with deterministic verification. | **XL** | Two agents run the same ten tasks and are scored by tests, not by self-report. | PAA |
+| H3.6 | **DONE — evaluation harness** (`paa eval`: cross-harness tasks, deterministic five-check scoring, the adversarial corpus). | **XL** | Two agents run the same ten tasks and are scored by tests, not by self-report. | PAA |
 | H3.7 | **Codebase intelligence, minimal**: symbol index and blast radius, only as far as H3.1 and H3.6 require. | **L** | Attested bundles list affected symbols for a change. | PAA |
 | H3.8 | **Watchdog v2 (model-based drift judgement)**, only if H3.3 misses real stalls. | **L** | Drift detected in recorded runs where v1 was silent, with a measured false-positive rate. | DS §6 |
 | H3.9 | **Validation trial** with about ten engineers. | calendar time | The [decision table](VISION.md#validation-and-kill-criteria) is applied. | PAA |

@@ -33,17 +33,34 @@ No rollback is attempted or implied anywhere in this module. A crashed
 segment is *closed as interrupted*; the workspace it half-wrote is the
 operator's to inspect with the ledger and the recorder's artifacts, not
 something this engine quietly reverts.
+
+**Crash truth** (ambient-orchestrator spec §1 item 2): the interrupted
+close now also records the workspace manifest truth. Every segment start
+captures the workspace's deterministic content manifest (the same
+:class:`~paa.validation.workspace.WorkspaceSnapshot` vocabulary the
+recovery sweep trusts) and persists it as an artifact beside the handoff
+packets; an ``interrupted`` close re-manifests the workspace and records
+the verdict — ``CLEAN`` (the digests match: nothing the half-run wrote
+survived as unowned work), ``DRIFTED`` (they differ: the half-finished
+work is real and unowned, and the drift names it), or ``UNKNOWN`` (truth
+could not be computed — the reason is stated, never swallowed). Resuming
+onto a blocking verdict requires the caller's explicit
+``acknowledge_workspace=True`` — journaled on the resuming stint's
+``THREAD_SEGMENT_STARTED`` row — so no resume ever happens silently "as
+if nothing happened".
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from paa.config import PolicySettings
 from paa.context.gatherer import BoundedContextGatherer, ContextElement
@@ -63,12 +80,20 @@ from paa.thread.record import (
     load_thread,
     save_thread,
 )
+from paa.validation.workspace import WorkspaceSnapshot
 
 __all__ = [
+    "DRIFT_NAME_CAP",
+    "MANIFEST_SCHEMA",
+    "VERDICT_CLEAN",
+    "VERDICT_DRIFTED",
+    "VERDICT_UNKNOWN",
     "SegmentOutcome",
     "ThreadEngine",
     "ThreadMemorySource",
     "create_worktree",
+    "manifest_artifact_path",
+    "save_manifest_artifact",
 ]
 
 
@@ -248,6 +273,246 @@ async def create_worktree(target: Path, *, branch: str, path: Path) -> Path:
     return path
 
 
+# ---------------------------------------------------------------------------
+# Workspace crash truth — the manifest pair and its verdict
+# ---------------------------------------------------------------------------
+
+#: The workspace verdicts, as recorded in the segment's ``workspace_state``
+#: dict and on the interrupted close's ledger row. Three words, three facts,
+#: never folded into one "fine":
+#:
+#: * ``CLEAN`` — start and interrupt manifest digests are equal: nothing the
+#:   half-run wrote survived as unowned work; the workspace the next stint
+#:   inherits is the one the crashed stint found.
+#: * ``DRIFTED`` — the digests differ: the half-finished work is real and
+#:   unowned, and the drift names it (bounded, with a truncation flag).
+#: * ``UNKNOWN`` — truth could not be computed; ``unknown_reason`` says why.
+#:   Surfaced, never swallowed.
+VERDICT_CLEAN: str = "CLEAN"
+VERDICT_DRIFTED: str = "DRIFTED"
+VERDICT_UNKNOWN: str = "UNKNOWN"
+
+#: The verdicts a resume must explicitly acknowledge
+#: (``run_segment(..., acknowledge_workspace=True)``): a drifted workspace is
+#: unowned half-finished work, and an unknown one is a tree nobody can vouch
+#: for — neither is resumable "as if nothing happened".
+_BLOCKING_VERDICTS: frozenset[str] = frozenset({VERDICT_DRIFTED, VERDICT_UNKNOWN})
+
+#: The workspace manifest artifact's identity tag. Additive changes only
+#: within ``/1`` — same rule as the thread record and the handoff packet.
+MANIFEST_SCHEMA = "paa-thread-manifest/1"
+
+#: How many drifted paths are *named* per drift class (added/removed/modified).
+#: Beyond the cap the drift's ``total`` still counts them and ``truncated``
+#: says so — a bounded row that admits it is bounded, the git-summary rule.
+DRIFT_NAME_CAP: int = 20
+
+
+def _manifest_capture(workspace: Path) -> tuple[dict[str, str], tuple[str, ...], dict[str, Any]]:
+    """The workspace's deterministic content manifest, captured host-side.
+
+    The same :class:`~paa.validation.workspace.WorkspaceSnapshot` vocabulary
+    the recovery sweep trusts — content-only, order-independent, newline-safe
+    — captured directly rather than through the sandbox: the control plane
+    reading its own workspace is the same split ``create_worktree`` states.
+    Returns the entries (for diffing and artifact persistence), the skipped
+    paths (an unreadable file is a gap in the guarantee, surfaced), and the
+    bounded summary the record and the ledger row carry. A capture that
+    fails (a workspace that is not a directory, an unreadable tree) returns
+    **no entries and an error summary** — the failure is the finding, never
+    an affirmative claim about a tree nobody could see.
+    """
+    try:
+        snapshot = WorkspaceSnapshot.capture(workspace)
+    except OSError as exc:
+        return {}, (), {
+            "manifest_sha256": None,
+            "file_count": None,
+            "skipped_count": None,
+            "error": f"workspace manifest capture failed: {exc}",
+        }
+    return (
+        dict(snapshot.entries),
+        tuple(snapshot.skipped),
+        {
+            "manifest_sha256": snapshot.manifest_hash,
+            "file_count": snapshot.file_count,
+            "skipped_count": len(snapshot.skipped),
+            "error": None,
+        },
+    )
+
+
+def manifest_artifact_path(home: Path, thread_id: str, segment_id: str) -> Path:
+    """Where one segment's start manifest artifact lives — beside the packets."""
+    return Path(home) / "threads" / "manifests" / thread_id / f"{segment_id}.json"
+
+
+def save_manifest_artifact(
+    home: Path,
+    thread_id: str,
+    segment_id: str,
+    *,
+    entries: Mapping[str, str],
+    skipped: Sequence[str],
+    manifest_sha256: str,
+) -> Path:
+    """Write one segment's start manifest atomically; returns the path.
+
+    The packets' write discipline: temp file beside the target, then
+    ``replace`` — a crash leaves either the whole previous artifact or the
+    whole new one. The artifact holds the full ``{path: sha256}`` entries so
+    a later interrupted close can *diff* against the start manifest, not
+    merely compare digests; its own identity is the manifest hash the
+    segment row records, re-verified on every read.
+    """
+    path = manifest_artifact_path(home, thread_id, segment_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": MANIFEST_SCHEMA,
+        "thread_id": thread_id,
+        "segment_id": segment_id,
+        "manifest_sha256": manifest_sha256,
+        "skipped": list(skipped),
+        "entries": dict(entries),
+    }
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
+    return path
+
+
+def _load_manifest_artifact(path: Path, expected_sha256: str) -> dict[str, str]:
+    """The entries a manifest artifact vouches for, digest-verified.
+
+    A missing, unreadable, foreign-tagged or malformed artifact is refused —
+    and so is one whose entries no longer hash to the digest the segment
+    recorded, because a diff against tampered baseline bytes would be a
+    fabricated truth, which is the one thing crash truth must never be.
+    The refusal is the ``UNKNOWN`` verdict's raw material, not an error to
+    hide.
+    """
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ThreadError(
+            f"no readable workspace manifest artifact at {path}: {exc}",
+            path=str(path),
+        ) from exc
+    if not isinstance(raw, dict) or raw.get("schema") != MANIFEST_SCHEMA:
+        found = raw.get("schema") if isinstance(raw, dict) else type(raw).__name__
+        raise ThreadError(
+            f"{path} is not a {MANIFEST_SCHEMA} workspace manifest artifact",
+            path=str(path),
+            schema=found,
+        )
+    entries = raw.get("entries")
+    if not isinstance(entries, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in entries.items()
+    ):
+        raise ThreadError(
+            f"{path} is a malformed {MANIFEST_SCHEMA} artifact (entries)",
+            path=str(path),
+        )
+    typed = {str(key): str(value) for key, value in entries.items()}
+    if WorkspaceSnapshot.hash_manifest(typed) != expected_sha256:
+        raise ThreadError(
+            f"{path} does not hash to the digest the segment recorded — the "
+            "start manifest the diff would use is not the one the stint began from",
+            path=str(path),
+            expected=expected_sha256,
+        )
+    return typed
+
+
+def _interrupt_workspace_state(
+    *,
+    segment: Segment,
+    interrupt_entries: Mapping[str, str],
+    interrupt_info: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The crash truth dict an ``interrupted`` close writes, verdict included.
+
+    Composed from the stint's own start block (carried since it was opened)
+    and this close's re-manifestation. The verdict arms, in the order they
+    are decided:
+
+    1. no start manifest was recorded (a legacy stint opened before
+       crash-truth existed, or a start capture that failed) → ``UNKNOWN``;
+    2. the workspace could not be re-manifested now → ``UNKNOWN``, the
+       capture error named;
+    3. digests equal → ``CLEAN``;
+    4. digests differ → ``DRIFTED``, with the drift named from the
+       digest-verified start artifact's own bytes — bounded per class, with
+       ``total`` and ``truncated`` beyond the cap;
+    5. the start artifact cannot be read or no longer hashes to the digest
+       the stint recorded → ``UNKNOWN``: a diff against an unverifiable
+       baseline would be fabricated truth.
+
+    Every arm leaves ``unknown_reason`` either ``None`` or a stated reason —
+    the verdict is never a bare word.
+    """
+    carried = segment.workspace_state if segment.workspace_state is not None else {}
+    start_block = carried.get("start") if isinstance(carried.get("start"), dict) else None
+    state: dict[str, Any] = {
+        "start": dict(start_block) if start_block is not None else None,
+        "interrupt": dict(interrupt_info),
+        "drift": None,
+        "unknown_reason": None,
+    }
+    if (
+        start_block is None
+        or not isinstance(start_block.get("manifest_sha256"), str)
+        or start_block.get("error") is not None
+    ):
+        state["verdict"] = VERDICT_UNKNOWN
+        state["unknown_reason"] = (
+            "the interrupted stint recorded no start workspace manifest"
+            if start_block is None
+            else f"the start manifest was never captured: {start_block.get('error')}"
+        )
+        return state
+    start_sha = str(start_block["manifest_sha256"])
+    if isinstance(interrupt_info.get("error"), str):
+        state["verdict"] = VERDICT_UNKNOWN
+        state["unknown_reason"] = (
+            "the workspace could not be re-manifested at interrupt: "
+            f"{interrupt_info['error']}"
+        )
+        return state
+    interrupt_sha = str(interrupt_info["manifest_sha256"])
+    if interrupt_sha == start_sha:
+        state["verdict"] = VERDICT_CLEAN
+        return state
+    # DRIFTED needs the start *entries*, not just the digest — they live in
+    # the artifact the start block names, re-verified against the digest
+    # before a single drift path is claimed from them.
+    artifact_path = start_block.get("manifest_path")
+    if not isinstance(artifact_path, str):
+        state["verdict"] = VERDICT_UNKNOWN
+        state["unknown_reason"] = (
+            "the start manifest artifact path was never recorded — the drift "
+            "cannot be named without fabricating the baseline"
+        )
+        return state
+    try:
+        start_entries = _load_manifest_artifact(Path(artifact_path), start_sha)
+    except ThreadError as exc:
+        state["verdict"] = VERDICT_UNKNOWN
+        state["unknown_reason"] = f"the start manifest could not be diffed: {exc.message}"
+        return state
+    diff = WorkspaceSnapshot.diff(start_entries, dict(interrupt_entries))
+    state["verdict"] = VERDICT_DRIFTED
+    state["drift"] = {
+        "added": list(diff.added[:DRIFT_NAME_CAP]),
+        "removed": list(diff.removed[:DRIFT_NAME_CAP]),
+        "modified": list(diff.modified[:DRIFT_NAME_CAP]),
+        "total": diff.total,
+        "truncated": diff.total > DRIFT_NAME_CAP,
+    }
+    return state
+
+
 class ThreadEngine:
     """The lifecycle: create, run a segment, swap, list, show.
 
@@ -392,8 +657,17 @@ class ThreadEngine:
         timeout_s: float = 600.0,
         memory_mb: int = 512,
         quiet: bool = False,
+        acknowledge_workspace: bool = False,
     ) -> SegmentOutcome:
-        """Open a segment, hand off, run the harness, close the segment."""
+        """Open a segment, hand off, run the harness, close the segment.
+
+        ``acknowledge_workspace`` is the explicit resume decision: when the
+        thread's trailing stint closed ``interrupted`` with a blocking
+        workspace verdict (``DRIFTED`` or ``UNKNOWN``), the resume is
+        refused without it — and with it, the acknowledged verdict is
+        journaled on this stint's STARTED row and stamped on the segment,
+        so the decision is a recorded fact, never free-text optimism.
+        """
         thread = self.load(thread_id)
         self._refuse_closed(thread)
         harness_name = self._resolve_harness(thread, harness)
@@ -401,12 +675,41 @@ class ThreadEngine:
         binding.ensure_backend_can_run(self._sandbox)
         await self._close_dangling(thread)
 
+        # Auto-resume honesty: the stint this call opens resumes the thread,
+        # and a trailing interrupted stint with a blocking workspace verdict
+        # gates it. The gate runs before any journal row for the new stint,
+        # so a refused resume leaves no STARTED row behind it — only the
+        # interrupted close (already persisted) and the refusal itself.
+        acknowledged = self._gate_resume(thread, acknowledge_workspace)
+
         segment_id = uuid.uuid4().hex
         workspace = Path(thread.workspace)
 
+        # Crash truth, start half: the workspace manifest the stint begins
+        # from, captured before the spawn and persisted as an artifact the
+        # interrupted close can diff against. Captured before the harness
+        # touches anything — a digest captured after the work started would
+        # be the drift, not the baseline.
+        entries, skipped, manifest_info = await asyncio.to_thread(_manifest_capture, workspace)
+        manifest_file: Path | None = None
+        if manifest_info["error"] is None:
+            manifest_file = save_manifest_artifact(
+                self._home,
+                thread.id,
+                segment_id,
+                entries=entries,
+                skipped=skipped,
+                manifest_sha256=str(manifest_info["manifest_sha256"]),
+            )
+        start_state: dict[str, Any] = {
+            **dict(manifest_info),
+            "manifest_path": str(manifest_file) if manifest_file is not None else None,
+        }
+
         # The handoff is assembled and persisted before the segment event,
         # because the event carries the packet's hash: the row on the chain
-        # commits to bytes that already exist on disk.
+        # commits to bytes that already exist on disk. The manifest artifact
+        # is persisted for the same reason — the STARTED row names its digest.
         memory_elements = await self._memory_for(thread)
         ledger_tail = await self._ledger.read_correlation(thread.correlation_id())
         git_summary = await collect_git_summary(self._sandbox, workspace)
@@ -426,6 +729,8 @@ class ThreadEngine:
             harness=harness_name,
             packet_sha256=packet.sha256(),
             workspace=thread.workspace,
+            workspace_manifest=start_state,
+            resume_acknowledged=acknowledged,
         )
         segment = Segment(
             segment_id=segment_id,
@@ -434,6 +739,8 @@ class ThreadEngine:
             packet_sha256=packet.sha256(),
             packet_path=str(packet_file),
             owner_pid=os.getpid(),
+            workspace_state={"start": start_state},
+            resume_acknowledged_workspace=acknowledged,
         )
         thread.open_segment(segment)
         save_thread(self._home, thread)
@@ -548,6 +855,7 @@ class ThreadEngine:
         timeout_s: float = 600.0,
         memory_mb: int = 512,
         quiet: bool = False,
+        acknowledge_workspace: bool = False,
     ) -> SegmentOutcome:
         """Sugar for the demo verb: record the transition, then run.
 
@@ -556,6 +864,11 @@ class ThreadEngine:
         here), this row names the hand-over, and the new segment's STARTED
         row follows it. Swapping to the binding already in use is allowed
         and recorded as what it is: a fresh stint under the same hand.
+
+        The resume gate runs **before** the swap row is journaled: a swap
+        onto a drifted/unknown workspace refused for want of the explicit
+        acknowledge leaves no transition row dangling over a stint that
+        never started — the refusal is the only new fact on the chain.
         """
         thread = self.load(thread_id)
         self._refuse_closed(thread)
@@ -568,6 +881,7 @@ class ThreadEngine:
         last = thread.segments[-1]
         from_harness = last.harness
         await self._close_dangling(thread)
+        self._gate_resume(thread, acknowledge_workspace)
         await ThreadJournal(self._ledger, thread.correlation_id()).harness_swapped(
             from_harness=from_harness,
             to_harness=harness,
@@ -580,6 +894,7 @@ class ThreadEngine:
             timeout_s=timeout_s,
             memory_mb=memory_mb,
             quiet=quiet,
+            acknowledge_workspace=acknowledge_workspace,
         )
 
     # -- internals ----------------------------------------------------------
@@ -603,6 +918,55 @@ class ThreadEngine:
             )
         return name
 
+    def _gate_resume(self, thread: ThreadRecord, acknowledge_workspace: bool) -> str | None:
+        """The auto-resume honesty gate; returns the verdict acknowledged.
+
+        A resume is any stint this engine opens after a trailing stint that
+        closed ``interrupted``. When that trailing stint's crash truth was
+        blocking (``DRIFTED`` — the half-run left unowned work; ``UNKNOWN``
+        — nobody can vouch for the tree), the resume is refused unless the
+        caller passed ``acknowledge_workspace=True``: the acknowledged
+        verdict comes back so the new stint's STARTED row and segment
+        record it as the decision it was. A ``CLEAN`` verdict, a completed
+        trailing stint, or a legacy interrupted stint whose close predates
+        crash truth (no verdict recorded on it) resumes without an
+        acknowledge — the last because the gate can only bind claims to
+        verdicts that exist, and rewriting a closed segment is the one
+        thing the record never does.
+
+        The refusal is deterministic and names the drift it refuses onto:
+        the caller reads what they are being asked to acknowledge before
+        they acknowledge it.
+        """
+        if not thread.segments:
+            return None
+        last = thread.segments[-1]
+        if last.ended_reason != "interrupted":
+            return None
+        state = last.workspace_state if last.workspace_state is not None else {}
+        verdict = state.get("verdict")
+        if verdict not in _BLOCKING_VERDICTS:
+            return None
+        if acknowledge_workspace:
+            return str(verdict)
+        raw_start = state.get("start")
+        raw_interrupt = state.get("interrupt")
+        start_block = raw_start if isinstance(raw_start, dict) else {}
+        interrupt_block = raw_interrupt if isinstance(raw_interrupt, dict) else {}
+        raise ThreadError(
+            f"the previous stint was interrupted with a {verdict} workspace — "
+            "resuming requires the explicit acknowledge_workspace decision; "
+            "there is no resume as if nothing happened",
+            reason=f"RESUME_WORKSPACE_{verdict}",
+            thread_id=thread.id,
+            segment_id=last.segment_id,
+            verdict=verdict,
+            start_manifest_sha256=start_block.get("manifest_sha256"),
+            interrupt_manifest_sha256=interrupt_block.get("manifest_sha256"),
+            drift=state.get("drift"),
+            unknown_reason=state.get("unknown_reason"),
+        )
+
     async def _close_dangling(self, thread: ThreadRecord) -> None:
         """Close a segment a crash left open, as ``interrupted``.
 
@@ -613,6 +977,14 @@ class ThreadEngine:
         v1: a thread that is never touched again keeps its open segment
         visible in ``paa thread show``, which is the honest alternative to
         a boot-time guess.
+
+        The close is also where crash truth is written: the workspace is
+        re-manifested exactly once, here, and the verdict — computed from
+        the stint's start manifest and this capture — rides both the
+        ``THREAD_SEGMENT_ENDED`` row and the segment record (see
+        :func:`_interrupt_workspace_state` for the arms). The capture is
+        the *interrupt* truth, taken before the next stint can touch
+        anything; nothing else in the close moves the workspace.
 
         Two live-stint guards keep that honesty from misfiring on the
         class contract's own two-process story: a segment this process is
@@ -638,6 +1010,14 @@ class ThreadEngine:
             return
         started = datetime.fromisoformat(dangling.started_at)
         duration_ms = max(0.0, (datetime.now(UTC) - started).total_seconds() * 1000)
+        interrupt_entries, _skipped, interrupt_info = await asyncio.to_thread(
+            _manifest_capture, Path(thread.workspace)
+        )
+        workspace_state = _interrupt_workspace_state(
+            segment=dangling,
+            interrupt_entries=interrupt_entries,
+            interrupt_info=interrupt_info,
+        )
         await ThreadJournal(self._ledger, thread.correlation_id()).segment_ended(
             dangling.segment_id,
             harness=dangling.harness,
@@ -646,6 +1026,7 @@ class ThreadEngine:
             timed_out=False,
             duration_ms=duration_ms,
             record_run_dir=None,
+            workspace_state=workspace_state,
         )
         thread.close_segment(
             dangling.segment_id,
@@ -655,6 +1036,7 @@ class ThreadEngine:
             timed_out=False,
             duration_ms=duration_ms,
             record_run_dir=None,
+            workspace_state=workspace_state,
         )
         save_thread(self._home, thread)
 

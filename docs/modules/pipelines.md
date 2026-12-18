@@ -103,7 +103,7 @@ layouts and the package flow share; off-contract manifests are named in
 `local_errors`, never silently dropped.
 
 ### `pipelines/conformance.py` — the six-check standard
-`CHECK_NAMES` (`pipelines/conformance.py:78`): double-run call-sequence
+`CHECK_NAMES` (`pipelines/conformance.py:80`): double-run call-sequence
 equality, divergence halt, unknown-outcome never auto-repeats, cancel within
 grace, budget exhaustion, no secrets in journal. Each vocabulary instantiates
 the checks in its own terms and may mark a check `n/a` with a pointer to
@@ -246,7 +246,7 @@ The named-conformance map `NAMED_CONFORMANCE_RUNNERS`
 (`pipelines/conformance.py:2284`) is THE contract every caller resolves a
 pipeline name through — the Loop Console and the CLI door both; a pipeline
 registered without a runner earns `no_runner_report`
-(`:2296`) — RED, never missing. `run_named_conformance` (`:2315`) drives
+(`:2828`) — RED, never missing. `run_named_conformance` (`:2315`) drives
 one name on a caller-provided throwaway ledger; `paa pipeline test
 <name|all>` renders the standard's own `render_reports` and exits 0/1.
 The door drives the in-process runners; the sandboxed and RPC transports
@@ -315,7 +315,7 @@ coverage (ADR-0046; `tests/ledger/test_pipeline_package_events.py`).
 ### `pipelines/scaffold.py` — the authoring kit (C9.5, the spec's P7)
 `scaffold_pipeline` (`pipelines/scaffold.py:501`) renders the four files a
 new pipeline starts from — manifest, entrypoint, README, test skeleton
-(`SCAFFOLD_FILES`, `:72`) — into `PAA_HOME/pipelines/<name>/` (the
+(`SCAFFOLD_FILES`, `:76`) — into `PAA_HOME/pipelines/<name>/` (the
 registry's local dir, so the row is listable the moment it lands) or an
 operator's `--path`. The parse-back lock (`:549`): the manifest just
 written is parsed back through the same closed parser before success is

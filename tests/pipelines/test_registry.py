@@ -100,21 +100,23 @@ class TestTheRegistry:
         assert [r.name for r in rows] == list(BUILTIN_DECLARATIONS)
         assert all(r.trust == "builtin" and r.runnable for r in rows)
 
-    def test_the_two_external_harness_adapters_declare_their_facts(self) -> None:
-        """Pipelines #4 and #7 differ from the in-process five in the same
-        two rows.
+    def test_the_external_harness_adapters_declare_their_facts(self) -> None:
+        """Pipelines #4, #7 and #8 differ from the in-process five in the
+        same two rows.
 
         ``resume = "none"`` (the spec §6 rule for external-harness
         adapters — the host refuses to mark such a run recoverable) and
         a declared honesty tier (``T1`` observed for the observer, ``T2``
-        mediated for the mcp session) are the declarations' own
-        statements, so a reader never has to infer recoverability from a
-        pipeline's name.
+        mediated for the mcp session and the ACP client) are the
+        declarations' own statements, so a reader never has to infer
+        recoverability from a pipeline's name.
         """
         registry = PipelineRegistry(local_dir=None)
         observe = registry.get("builtin.observe")
         mcp_host = registry.get("builtin.mcp-host")
+        acp_client = registry.get("builtin.acp-client")
         assert observe is not None and mcp_host is not None
+        assert acp_client is not None
         assert observe.declaration.resume == "none"
         assert observe.declaration.evidence_tier == "T1"
         assert observe.declaration.capabilities == {}
@@ -127,10 +129,17 @@ class TestTheRegistry:
             "recall": True,
             "remember": True,
         }
+        assert acp_client.declaration.resume == "none"
+        assert acp_client.declaration.evidence_tier == "T2"
+        # The mediator's ask is empty: the boundary work (deterministic
+        # permission verdicts, jailed reads, journalling) is its own, and
+        # an agent's mind is foreign (ADR-0051: declare, never widen).
+        assert acp_client.declaration.capabilities == {}
         others = [
             r.declaration
             for r in registry.list()
-            if r.name not in ("builtin.observe", "builtin.mcp-host")
+            if r.name
+            not in ("builtin.observe", "builtin.mcp-host", "builtin.acp-client")
         ]
         assert all(d.resume == "journal" for d in others)
         assert all(d.evidence_tier == "in-process" for d in others)

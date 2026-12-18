@@ -1,0 +1,11 @@
+# ADR-0059: Subagent manifests and the deterministic dispatcher
+
+- **Status:** Accepted (operator-delegated, 2026-12-18)
+- **Context:** The ambient-orchestrator spec asks for orchestrator-assigned subagents including external harnesses (Claude Code, Codex, OpenCode). The repo already holds control-plane pieces: `ChiefOrchestrator` for control, the thread engine for harness swaps, the ACP client for spawning external agents, the MCP client for connectors. Adding a third orchestration concept would multiply the pile; the pipeline platform already froze `paa-pipeline/1` (ADR-0055) and the facade pattern (ADR-0051/0052).
+- **Decision:**
+  1. Subagents are registry rows (`SubagentManifest`), not a new runtime. The manifest carries: id, version, capability list (for example refactor, test-fix, review, research, calendar-read), harness kind (`internal | acp | command`), mediation mode, evidence tier, resume policy, write scope, concurrency cap, wall-clock limit, spend cap, env allowlist, known bypass paths.
+  2. Assignment is code. The dispatcher matches a subtask's required capability against manifests, then checks mandate, policy profile, budget and concurrency. A refusal is recorded, not negotiated. A model cannot talk its way into an action.
+  3. "Expert" is earned, not labelled: a manifest may list a capability, but routing to it is trusted only after the routing eval (labelled subtasks, deterministic assertions, threshold 95% at the operator's Gate 2) and the outcome eval agree. Until then the expertise is a claim, and the manifest says so.
+  4. Concurrency starts at 1 and never exceeds 2 in v1. Wall-clock is enforced in PAA; spend is enforced at the provider where PAA cannot see token counts (see ADR-0060's honesty rule), and surfaced as a deterministic refusal when PAA can (internal providers).
+- **Consequences:** the planner produces plan content only; dispatch decisions are Python. The registry refuses a row whose harness it cannot launch with its declared facts — a registry that names a harness it cannot run is a registry that lies (the reason the fake-only registry predates this ADR). Routing eval shape lands with the manifests; the 50-task corpus runs at Gate 2.
+- **References:** `docs/plans/2026-12-18-ambient-orchestrator.md`; ADR-0051, ADR-0052, ADR-0055, ADR-0060.

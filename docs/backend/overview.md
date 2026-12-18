@@ -10,16 +10,16 @@ the CLI and API are both thin edges over the same `Runtime` object
 
 | Entry point | File | What it does |
 |---|---|---|
-| `paa submit "goal"` | `cli/main.py:142` | Builds a `Runtime`, submits a task, optionally runs it to completion, then closes |
+| `paa submit "goal"` | `cli/main.py:143` | Builds a `Runtime`, submits a task, optionally runs it to completion, then closes |
 | `paa run <id>` | `cli/main.py:178` | Drives an already-submitted task to a terminal state |
 | `paa status <id>` | `cli/main.py:194` | Shows the replayed projection of a task |
 | `paa ledger <id>` | `cli/main.py:220` | Walks a task's event chain (explainability) |
 | `paa gate <id> --approve/--reject` | `cli/main.py:271` | Clears a task parked on a human gate |
 | `paa recover` | `cli/main.py:300` | Runs the post-crash boot sweep |
 | `paa doctor` | `cli/main.py:316` | Reports which backends/sandbox are actually live, plus the chat model, MCP token env and TUI extra |
-| `paa serve [host] [port]` | `cli/main.py:616` | Starts FastAPI API + background daemon over one shared runtime |
+| `paa serve [host] [port]` | `cli/main.py:659` | Starts FastAPI API + background daemon over one shared runtime |
 | `paa agent "prompt"` | `src/paa/cli/coder.py:44` | Tool-using coder loop over the runtime |
-| `paa memory <subcommand>` | `cli/main.py:1002` | Facts/search/signals/drain/world-model reads over the memory subsystem |
+| `paa memory <subcommand>` | `cli/main.py:1127` | Facts/search/signals/drain/world-model reads over the memory subsystem |
 | `paa chat` | `src/paa/cli/chat.py:211` | The chat surface — Textual TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:139` | Stdio MCP server exposing memory + chat as tools (SPEC 2 W4) |
 | `paa tui` | `cli/main.py:784` | Interactive dashboard |
@@ -54,9 +54,9 @@ There is no HTTP "business" API surface beyond ingestion. The backend is driven
 by:
 
 1. **CLI one-shot commands** — each builds a `Runtime` (`Runtime.build()`),
-   performs one operation, prints, and closes (`cli/main.py:115`).
+   performs one operation, prints, and closes (`cli/main.py:116`).
 2. **`paa serve`** — builds one `Runtime`, starts a `Daemon` and a FastAPI app
-   over it (`cli/main.py:616`). The API delegates to the same `Runtime`.
+   over it (`cli/main.py:659`). The API delegates to the same `Runtime`.
 3. **Programmatic `Runtime`** — `async with await Runtime.build() as rt:
    cid = await rt.submit(...); outcome = await rt.run(cid)`
    (`runtime.py:156`).

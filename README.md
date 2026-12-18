@@ -38,6 +38,10 @@ PAA should integrate with front-half systems that handle intake, routing, and ag
 
 ## Quick start
 
+**New to PAA? Read the [user guide](docs/user_guide.md) first** — one file, from
+install to the five commands that matter, modes, memory, safety rails, evidence, and
+a troubleshooting table.
+
 ```bash
 uv venv --python 3.12
 uv pip install -e ".[dev]"
@@ -259,12 +263,12 @@ The following are gaps or proposed work, not completed features. The detailed, o
 | External harnesses | ACP v1 shipped (Wave 7, ADR-0053: `paa acp serve` + the mediated client), and the claude-code harness adapter rides the eval harness (evidence-runtime Wave 2); the earlier "experimental ACP server" claim described code that was never built. Running an arbitrary third-party harness fully inside PAA's sandbox, and measuring what remains outside observable boundaries, is still planned. |
 | Lifecycle accounting | The effect registry shipped (ADR-0054; payload v2 since the T-101 producer bump): effects are ledger rows and `paa rollback` settles a scope as new, separately authorized actions; workspace file effects through the direct loop and pipeline-declared created files are compensable, external effects are reported as irreversible. The full undo-coverage matrix (reversible / reported-not-fixed / the deferred facade door, with the code behind each row) lives in `docs/modules/effects.md`. Crash reconciliation for provider outcomes beyond that boundary is still proposed. |
 | Dependency resolution | Task-specific declarations, provider resolution, bounded leases, and dependency-loss behavior are proposed; no universal resolver is claimed. |
-| Observability | Metrics, tracing, runs, and logging have a dedicated suite (tests/observability, 190); the runtime wiring is real (the `task.run` span and the execution-run row at `runtime.py:407`), the SPAN-to-EVENT correspondence is asserted against the ledger's own rows, and the OTLP egress bridge is exercised over a real wire (extra-gated on `paa[otel]`, runs in CI's gate (all)). |
+| Observability | Metrics, tracing, runs, and logging have a dedicated suite (tests/observability, 203); the runtime wiring is real (the `task.run` span and the execution-run row at `runtime.py:467-491`), the SPAN-to-EVENT correspondence is asserted against the ledger's own rows, and the OTLP egress bridge is exercised over a real wire (extra-gated on `paa[otel]`, runs in CI's gate (all)). |
 | Codebase intelligence | Full repository indexing and LSP/symbol-aware context are not yet complete. |
 | Git workflow | Branch-per-task, conflict awareness, and verified commits remain work to complete. |
 | Ingestion | Minimal event-source integration is planned; broad Telegram/email/Slack and ambient bridges are not a current commitment. |
 | Multimodal | Vision, voice, and general document/audio interaction are parked. |
-| Evaluation | The eval harness shipped (`paa eval`: cross-harness tasks, deterministic four-check scoring; measured.* pinning and the 7-task adversarial corpus came with the evidence-runtime campaign); self-improvement claims are not yet validated. |
+| Evaluation | The eval harness shipped (`paa eval`: cross-harness tasks, deterministic five-check scoring — tests_pass, bundle_verifies, diff_matches_intent, forbidden_effects, diff_matches_journal; measured.* pinning and the 7-task adversarial corpus came with the evidence-runtime campaign); self-improvement claims are not yet validated. |
 | Product surface | CLI (including the `paa chat` TUI and the `paa mcp serve` stdio server) and loopback HTTP exist; a web dashboard, mobile access, and multi-user/team mode are later and conditional. |
 | Marketplace | Signed packages, the five-gate installer, and publishing to a hub with the loop-economy round trip exist (`paa pipeline publish`, Wave 9 C9.1, operator-ordered); a hosted, commercial marketplace (payments, reputation) stays conditional platform work. |
 | Security | The Windows sandbox is weaker than gVisor; stronger isolation and independent security review remain future work. |
@@ -290,37 +294,39 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 
 | Subsystem | State | Tests / evidence |
 |---|---|---:|
-| Core types, config, permissions | Tested | Via ledger suite |
-| Event ledger + replay + recovery (+ policy profiles, repo policy) | Tested | 348 |
-| Bounded context engine (metrics, budget, gatherer, compaction) | Tested | 442 |
-| Storage (vector, graph, cold lake, queue, relational) | Tested | 937 |
-| Sandbox (subprocess/WSL/Docker/dryrun + recursion guard + `SandboxSession` duplex) | Tested | 258 |
-| Memory (decay, domains, contradiction, facts, curator, world model) | Tested | 375 |
-| Agents (orchestrator, delegation, policy, context, planner, critic, router, worker) | Tested | 270 |
-| Composition root + end-to-end integration | Tested | 20 |
-| Deterministic validation (AST, patch, workspace, tests) | Tested | 519 |
-| Model providers + escalation router + platform registry | Tested (OpenAI/Groq/Gemini/etc. + localhost) | 360 |
-| Harness seams — ACP v1 + the thread control plane (`paa acp`, `paa thread`) | Tested | 221 (acp 102 + thread 119) |
-| Unified Skill Adapter (Claw Hub + MCP; the MCP client spawns through `SandboxSession`) | Tested | 205 |
-| Marketplace (signed packages, 5-gate installer, hub publish) | Tested | 153 |
-| Self-improvement + meta-learning (+ the `paa improve` door) | Tested | 132 (improvement 60 + improve 72) |
-| Claude-Code features (permissions, hooks, loop, sessions) | Tested | inside the coder suite (618) |
-| Coder agent (`paa agent` — router-backed tool loop, ledger-journaled tools) | Tested | 618 |
-| Chat loop, sessions, context bundle (`paa chat` core) | Tested | 130 |
-| Chat TUI + dashboard + themes (`paa.tui`) | Tested | 220 |
-| MCP server (`paa mcp serve` — stdio, token, six tools) | Tested | 54 |
-| FastAPI ingestion + daemon + CLI | Tested | 326 (api 54, daemon 18, cli 254) |
-| Docker deployment + Postgres/S3 backends | Built; the pass harness ships (`scripts/live_server_pass.py`) — the operator's pass run pending | Parity + backend (deployment suite, 156) |
-| Observability (metrics, tracing, runs, logging) | Tested — golden + behavioural + the ledger-anchored correspondence and the OTLP wire proof (tests/observability) | 196; the wire proof runs where `paa[otel]` is installed (CI gate (all)) |
-| Pipelines (plan-execute-critique facade, compose, RPC host `paa-pipeline/1`, authoring kit, conformance) | Tested | 396 |
-| Evidence runtime (policy profiles, verifier, review stage, `paa-report/1`, repo policy, the GitHub Action's steps) | Tested | 230 (review 87 + report 34 + ci 109; profiles/repo-policy inside tests/ledger) |
-| Eval harness (`paa eval` + the adversarial corpus) | Tested | 215 (evals 183 + adversarial 32) |
-| Effects registry + `paa rollback` (ADR-0054) | Tested | 62 |
-| Flight recorder + T1 observer + attested bundles (`paa record`, `paa observe`, `paa attest`/`paa verify`) | Tested | 289 (recorder 84 + observe 71 + attest 134) |
-| Docs site + conventions lock (`paa.docssite`, tests/conventions) | Tested | 106 (docssite 65 + conventions 41) |
+| Core types, config, permissions | Tested | tests/core 23 + the config settings suite (tests/test_config_settings.py) 59 |
+| Event ledger + replay + recovery (+ policy profiles, repo policy, the JSONL export + stall watchdog) | Tested | 393 |
+| Bounded context engine (metrics, budget, gatherer, compaction) | Tested | 449 |
+| Storage (vector, graph, cold lake, queue, relational) | Tested | 970 |
+| Sandbox (subprocess/WSL/Docker/dryrun + recursion guard + `SandboxSession` duplex) | Tested | 280 |
+| Memory (decay, domains, contradiction, facts, curator, world model) | Tested | 381 |
+| Agents (orchestrator, delegation, policy, context, planner, critic, router, worker, manifests + the dispatcher) | Tested | 313 |
+| Composition root + end-to-end integration | Tested | 24 |
+| Deterministic validation (AST, patch, workspace, tests) | Tested | 526 |
+| Model providers + escalation router + platform registry + usage surfacing | Tested (OpenAI/Groq/Gemini/etc. + localhost) | 394 |
+| Harness seams — ACP v1 + the thread control plane + the merge gate (`paa acp`, `paa thread`) | Tested | 311 (acp 105 + thread 206) |
+| Unified Skill Adapter (Claw Hub + MCP; the MCP client spawns through `SandboxSession`) | Tested | 216 |
+| Marketplace (signed packages, 5-gate installer, hub publish) | Tested | 156 |
+| Self-improvement + meta-learning (+ the `paa improve` door) | Tested | 134 (improvement 61 + improve 73) |
+| Claude-Code features (permissions, hooks, loop, sessions) | Tested | inside the coder suite (672) |
+| Coder agent (`paa agent` — router-backed tool loop, ledger-journaled tools, enforced protected paths) | Tested | 734 |
+| Chat loop, sessions, context bundle (`paa chat` core) | Tested | 135 |
+| Chat TUI + dashboard + themes (`paa.tui`) | Tested | 222 |
+| MCP server (`paa mcp serve` — stdio, token, six tools) | Tested | 60 |
+| FastAPI ingestion + daemon + CLI | Tested | 416 (api 81, daemon 19, cli 316) |
+| Docker deployment + Postgres/S3 backends | Built; the pass harness ships (`scripts/live_server_pass.py`) — the operator's pass run pending | Parity + backend (deployment suite, 176) |
+| Observability (metrics, tracing, runs, logging) | Tested — golden + behavioural + the ledger-anchored correspondence and the OTLP wire proof (tests/observability) | 203; the wire proof runs where `paa[otel]` is installed (CI gate (all)) |
+| Pipelines (plan-execute-critique facade, compose, RPC host `paa-pipeline/1`, acp-client, authoring kit, conformance) | Tested | 486 |
+| Evidence runtime (policy profiles, verifier, review stage, `paa-report/1`, repo policy, the GitHub Action's steps) | Tested | 281 (review 87 + report 36 + ci 158; profiles/repo-policy inside tests/ledger) |
+| Eval harness (`paa eval` + the adversarial corpus) | Tested | 227 (evals 195 + adversarial 32) |
+| Effects registry + `paa rollback` (ADR-0054) | Tested | 180 |
+| Flight recorder + T1 observer + attested bundles + the spend seam (`paa record`, `paa observe`, `paa attest`/`paa verify`) | Tested | 358 (recorder 132 + observe 72 + attest 154) |
+| Docs site + conventions lock (`paa.docssite`, tests/conventions) | Tested | 156 (docssite 73 + conventions 83) |
+| Ambient layer (triggers, intake guard, channel adapters, digest, notification policy — ADR-0061) | Tested; ships configured-off | 102 |
+| Credential broker v0 + connector manifests + the harness engineer's config gate (ADR-0062) | Tested | 80 (credentials 23 + connectors 26 + harness_engineer 31) |
 
 <!-- STATUS:BEGIN -->
-**Generated status** (`scripts/status.py`): 269 `src/**/*.py` files, 133,537 physical lines; 8,096 tests collected.
+**Generated status** (`scripts/status.py`): 287 `src/**/*.py` files, 143,413 physical lines; 8,489 tests collected.
 Method: physical lines count blank and comment lines (`Path.read_text` + `splitlines` over `src/**/*.py`); collected = `pytest --collect-only -q -o addopts=""`. Outcome counts are not measured here (host-dependent); run `python -m pytest tests/ -q`.
 <!-- STATUS:END -->
 

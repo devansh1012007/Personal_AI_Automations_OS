@@ -86,7 +86,7 @@ Supporting files — read substantially (the sections bearing on queue/cold-lake
 - Confidence: likely
 - Category: correctness / ops
 - Component: storage.coldlake (minio_backend factory)
-- Location: src/paa/storage/coldlake/minio_backend.py:589-598 (`boto3.client(...)` — no `region_name`), :1225-1256 (`_blob_store_from_settings` passes none), src/paa/config.py:112-123 (no region setting exists), docker-compose.yml:128-142 (endpoint/bucket/credentials set, no `AWS_DEFAULT_REGION` anywhere in the repo — `rg AWS_DEFAULT_REGION` returns nothing)
+- Location: src/paa/storage/coldlake/minio_backend.py:589-598 (`boto3.client(...)` — no `region_name`), :1225-1256 (`_blob_store_from_settings` passes none), src/paa/config.py:114-125 (no region setting exists), docker-compose.yml:128-142 (endpoint/bucket/credentials set, no `AWS_DEFAULT_REGION` anywhere in the repo — `rg AWS_DEFAULT_REGION` returns nothing)
 - Root cause: `S3BlobStore.__init__` accepts `region` but the only production factory, `_blob_store_from_settings`, has no setting to pass. botocore raises `NoRegionError` when building an S3 client without a region, even with `endpoint_url` supplied. Every other construction site in the repository passes a region explicitly (tests/storage/conftest.py:342, tests/storage/test_s3_live.py:244,367,413 — `region_name="us-east-1"`), which is evidence the authors knew one is required.
 - Trigger: `backend_coldlake=s3` (the advertised Docker topology, compose line 131) with the environment compose actually ships.
 - Expected: the cold lake comes up with the stack, or fails loudly with an actionable configuration error.
@@ -213,7 +213,7 @@ Supporting files — read substantially (the sections bearing on queue/cold-lake
 - Confidence: confirmed
 - Category: robustness
 - Component: storage.coldlake
-- Location: src/paa/storage/coldlake/cas.py:229-257 (`put` holds the whole payload; no cap), :259-363 (`put_stream` unbounded), minio_backend.py:849-874 (`put` likewise; boto3 single-put implicitly caps at 5 GiB), config.py:93-135 (no blob-size setting; `max_capture_bytes` at config.py:493 belongs to the sandbox)
+- Location: src/paa/storage/coldlake/cas.py:229-257 (`put` holds the whole payload; no cap), :259-363 (`put_stream` unbounded), minio_backend.py:849-874 (`put` likewise; boto3 single-put implicitly caps at 5 GiB), config.py:93-135 (no blob-size setting; `max_capture_bytes` at config.py:495 belongs to the sandbox)
 - Root cause: ADR-0031 budgets container start/work, not blob sizes; the BlobStore contract (base.py) declares no limit and no error for one.
 - Trigger: a caller archiving a pathologically large file (the API's signal path reads the whole body first, so HTTP-layer limits apply upstream, but MCP/chat callers go direct).
 - Expected: the skill's checklist item "size limits (ADR-0031 budgets), empty-content blobs". Empty blobs round-trip correctly and are tested (test_s3_live.py:584; oversized-path coverage in test_coldlake.py:402-459); limit+1 bytes has no defined behaviour.

@@ -1,6 +1,0 @@
-W1-IMPL-01-T-002R	tests/attest/
-W1-IMPL-01-T-002R	tests/recorder/
-W1-IMPL-01-T-002R	src/paa/recorder/record.py
-W1-IMPL-01-T-002R	docs/interfaces/attested-bundle-spec.md
-W1-IMPL-01-T-002R	docs/modules/eval.md
-ORCH	docs/agent-ops/20261204-evidence-runtime/

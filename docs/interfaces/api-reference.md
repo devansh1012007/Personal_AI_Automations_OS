@@ -70,7 +70,7 @@ minimal install.
 
 ### `GET /tasks/{correlation_id}`
 **Handler:** `api/app.py:237`
-**Response:** `TaskStatusResponse` (`api/schemas.py:73`)
+**Response:** `TaskStatusResponse` (`api/schemas.py:81`)
 ```json
 {
   "correlation_id": "uuid",
@@ -120,7 +120,7 @@ explainability endpoint — walk the causal chain backwards via `causation_id`.
 
 ### `POST /signals`
 **Handler:** `api/app.py:418`
-**Request:** `SignalRequest` (`api/schemas.py:95`)
+**Request:** `SignalRequest` (`api/schemas.py:103`)
 ```json
 { "channel": "string (min 1)", "payload": {...}, "external_id": "string|null" }
 ```
@@ -145,9 +145,9 @@ FastAPI):
 |---|---|---|
 | `TaskRequestBody` | goal, modality?, required_slots?, workspace_path?, target_agent?, run (bool, default false) | `schemas.py:51` |
 | `TaskSubmitResponse` | correlation_id, phase, queued | `schemas.py:67` |
-| `TaskStatusResponse` | correlation_id, phase, modality, plan_steps, completed_steps, current_step_index, attempts, tokens_consumed, awaiting_reason?, policy_reason?, errors[], is_terminal | `schemas.py:73` |
+| `TaskStatusResponse` | correlation_id, phase, modality, plan_steps, completed_steps, current_step_index, attempts, tokens_consumed, awaiting_reason?, policy_reason?, errors[], is_terminal | `schemas.py:81` |
 | `GateRequest` | approved, note? | `schemas.py:88` |
-| `SignalRequest` | channel, payload, external_id? | `schemas.py:95` |
+| `SignalRequest` | channel, payload, external_id? | `schemas.py:103` |
 | `SignalResponse` | signal_id, channel, duplicate | `schemas.py:103` |
 | `LedgerEventView` | sequence_id?, state_version?, event_type, agent_role?, recorded_at, payload | `schemas.py:145` |
 | `HealthResponse` | status, version, backends{}, open_tasks | `schemas.py:156` |

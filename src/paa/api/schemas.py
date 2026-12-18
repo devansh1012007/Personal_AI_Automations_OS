@@ -39,6 +39,12 @@ class MandateRequestBody(BaseModel):
     is asserted — recorded, never authenticated — which the mandate
     payload records with the same honesty (`identity_assurance` stays
     ``"asserted"``).
+
+    ``tool_call_limit`` and ``cost_ceiling_usd`` (P2-4) carry the run's
+    quotas into the mandate's scope: a non-negative integer / a finite
+    non-negative price, or ``None`` for unbounded — the same vocabulary
+    :class:`paa.ledger.mandate.Scope` validates at construction, so the
+    API edge cannot mint a mandate the ledger would refuse.
     """
 
     kind: str = Field(min_length=1)
@@ -46,6 +52,8 @@ class MandateRequestBody(BaseModel):
     basis: Literal["explicit", "inferred", "implicit"] = "explicit"
     workspace: str | None = None
     budget: int | None = Field(default=None, ge=0)
+    tool_call_limit: int | None = Field(default=None, ge=0)
+    cost_ceiling_usd: float | None = Field(default=None, ge=0)
 
 
 class TaskRequestBody(BaseModel):

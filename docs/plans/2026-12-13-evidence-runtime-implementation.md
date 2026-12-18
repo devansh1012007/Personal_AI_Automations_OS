@@ -1,6 +1,6 @@
 # Plan: Implement the PAA Evidence Runtime specs — resume campaign 20261204-evidence-runtime
 
-- Status: CLOSED — all five wave gates merged (PRs #12, #13, #14, #15, #16, #17); close-out PR #18; evidence anchor: docs/agent-ops/20261204-evidence-runtime/SUMMARY.md (coverage table, gate table, final gate state main `3d74f34`, ruff 0 / mypy 0 (267 files) / pytest exit 0).
+- Status: CLOSED — all five wave gates merged (PRs #12, #13, #14, #15, #16, #17); close-out PR #18; evidence anchor: docs/agent-ops/archive/20261204-evidence-runtime/SUMMARY.md (coverage table, gate table, final gate state main `3d74f34`, ruff 0 / mypy 0 (267 files) / pytest exit 0).
 - Tier: L
 - Repo state: branch `main`, commit `d1772bd`, date 2026-12-13 (local clone fast-forwarded from stale `8f9ff37`; clean tree; matches origin/main)
 - Spec: `NEW_PRODUCT_SPEC.md` (repo root, 677 lines, 2026-12-04) — primary; later-phase specs mapped gated: `docs/plans/2026-11-27-multi-user-design.md`, `docs/ROADMAP.md` H4/H5, NPS P2/§10/§11/§13.3
@@ -9,7 +9,7 @@
 
 ## A. Problem, goal, success criteria
 
-- Problem (why now): `NEW_PRODUCT_SPEC.md` (NPS) is the current product direction; its implementation campaign (`docs/agent-ops/20261204-evidence-runtime/`) stalled after Wave 1 when the audit+remediation campaign took the tree (2026-12-05..12, PRs #8–#11, all merged, campaign CLOSED). Recon found Wave 1 actually **executed** (landed via checkpoint `bcc030c` 2026-12-07 + `1abefe2`/`a887bf5`) but the campaign's ledger and W1 reports were never updated (still "IN-PROGRESS, files_changed: 0") — the campaign's own registration is stale, and Waves 2–5 were never dispatched. [FACT docs/agent-ops/20261204-evidence-runtime/01-work-ledger.md; reports/w1-impl/*]
+- Problem (why now): `NEW_PRODUCT_SPEC.md` (NPS) is the current product direction; its implementation campaign (`docs/agent-ops/archive/20261204-evidence-runtime/`) stalled after Wave 1 when the audit+remediation campaign took the tree (2026-12-05..12, PRs #8–#11, all merged, campaign CLOSED). Recon found Wave 1 actually **executed** (landed via checkpoint `bcc030c` 2026-12-07 + `1abefe2`/`a887bf5`) but the campaign's ledger and W1 reports were never updated (still "IN-PROGRESS, files_changed: 0") — the campaign's own registration is stale, and Waves 2–5 were never dispatched. [FACT docs/agent-ops/archive/20261204-evidence-runtime/01-work-ledger.md; reports/w1-impl/*]
 - Goal: close the remaining NPS P0/P1 gaps in verified waves (per the repo's paa-agent-ops protocol), reconcile the stalled campaign's registration, and map the later-phase specs (P2, multi-user, ROADMAP H4/H5) behind their stated gates.
 - Success criteria (observable, per NPS acceptance lines):
   - P0.2: a real named harness adapter registered with version range, env allowlist, capture tier, known-bypass notes, and an opt-in integration job. [NPS:212-231]
@@ -68,7 +68,7 @@ Each wave: paa-agent-ops discipline (briefs → disjoint write-sets → per-task
 
 | ID | File and symbol | WHAT changes | HOW | WHY (ref) | Depends | Verified by | Risk | Revert |
 |---|---|---|---|---|---|---|---|---|
-| T-000 | `docs/agent-ops/20261204-evidence-runtime/{01-work-ledger.md, reports/w1-impl/*, 00-mission.md}` | ledger/reports updated to landed reality; baseline block refreshed | manual edit + commit | paa-agent-ops: ledger is source of truth for resume | none | review + git log | none | git revert |
+| T-000 | `docs/agent-ops/archive/20261204-evidence-runtime/{01-work-ledger.md, reports/w1-impl/*, 00-mission.md}` | ledger/reports updated to landed reality; baseline block refreshed | manual edit + commit | paa-agent-ops: ledger is source of truth for resume | none | review + git log | none | git revert |
 | T-002R | `tests/attest/*`, `tests/recorder/*`, `src/paa/recorder/record.py::verify_record`, `docs/interfaces/attested-bundle-spec.md`, `docs/modules/eval.md` (new) | pin exits 4/5/6, consistency failure path, 4 hostile classes, policy_digest recompute; doc table; eval module doc | new tests in house style; small verify-path change | D5 tier-L: shipped contracts must be pinned | T-000 | new tests named below (H) | low | revert commit |
 | T-005 | `src/paa/ledger/profiles.py` (new), `core/types.py`, `config.py`, `cli/main.py` (sole writer) | four profiles map to enforcement; POLICY_* rows gain profile/digest/target/source; `paa profile` verb | new module + additive payload fields + CLI verb | NPS P0.4 [244-260] | T-002R | profile mapping tests + ledger golden tests | med (public vocabulary) | revert |
 | T-006 | `src/paa/evals/harnesses.py`, `evals/harnesses/<real>.py` (new), `.github/workflows/` (opt-in job), `docs/modules/eval.md` | real harness adapter: version_range, evidence_tier, env allowlist, MCP proxy strategy, lifecycle/cancel, known bypasses | extend HarnessAdapter dataclass + register adapter + workflow_dispatch job | NPS P0.2 [212-231] | Q8 answer | opt-in integration job + adapter unit tests | med (env/secrets) | revert |
@@ -87,7 +87,7 @@ Ordering rationale: W1R pins the already-shipped contracts before anything build
 
 | File | Type | Change IDs | Why | Who depends on it |
 |---|---|---|---|---|
-| `docs/agent-ops/20261204-evidence-runtime/*` | modify | T-000 | campaign registration (excluded from citation lock) | future waves |
+| `docs/agent-ops/archive/20261204-evidence-runtime/*` | modify | T-000 | campaign registration (excluded from citation lock) | future waves |
 | `tests/attest/*`, `tests/recorder/*` | modify | T-002R | pin shipped contracts | CI gate |
 | `src/paa/recorder/record.py` | modify | T-002R | policy_digest recompute in verify path | record verify CLI |
 | `docs/interfaces/attested-bundle-spec.md` | modify | T-002R | exit-code table (code already cites it) | docs citation lock (in scope — must stay accurate) |

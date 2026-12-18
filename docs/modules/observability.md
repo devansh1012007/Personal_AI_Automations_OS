@@ -14,7 +14,7 @@
 
 RFC §10 tracing and metrics. `ObservabilitySettings.enabled` (default `True`),
 `service_name` ("paa-runtime"), `otlp_endpoint` (when None, traces recorded to
-local ledger only — no egress, `config.py:764`), `log_level`, `log_json`,
+local ledger only — no egress, `config.py:766`), `log_level`, `log_json`,
 `trace_retention_days` (30).
 
 ## Internal implementation
@@ -32,14 +32,14 @@ Every module logs via `structlog.get_logger(__name__)` (e.g. `runtime.py:55`,
 | Component | Relationship | Why | Source |
 |---|---|---|---|
 | All modules → structlog | `get_logger(__name__)` | Structured logging | pervasive |
-| `Router` → metrics | `token_usage()` | Per-provider counters | `router.py:175` |
+| `Router` → metrics | `token_usage()` | Per-provider counters | `router.py:176` |
 | `Observability runs` → `Database` | run rows | Execution traces | `runs.py:32` |
 
 ## Runtime behavior
 
 - Logging is the primary observability surface; no metrics export confirmed.
 - `otlp_endpoint=None` means no egress — traces stay in the local ledger
-  (`config.py:764`).
+  (`config.py:766`).
 
 ## Failure behavior
 

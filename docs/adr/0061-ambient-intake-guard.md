@@ -1,0 +1,14 @@
+# ADR-0061: Ambient intake guard — data is never instructions
+
+- **Status:** Accepted (operator-delegated, 2026-12-18)
+- **Context:** The ambient layer (schedules, channel messages, file/git watchers) multiplies injection risk: an inbox is the most hostile input PAA will ever hold. Decision D-1 of the 11-09 spec deferred `TRIGGER_RECEIVED` until a real producer existed; the ambient layer is that producer. Prompt wording is not a defence.
+- **Decision:**
+  1. **Typed intake.** Inbound content is a `TriggerPayload` — structured data with channel, sender, digest of the exact bytes, and an untrusted-source provenance tag. It is never string-interpolated into a prompt as an instruction and never executed. A task exists only if the deterministic eligibility policy creates it under a mandate.
+  2. **Eligibility is code.** A trigger becomes a task only when: the sender/channel is in the config allowlist, a trigger rule matches, and the policy profile admits. An unknown sender creates nothing — the message is surfaced to the digest only. Every decision journals `TRIGGER_RECEIVED` then `ELIGIBILITY_DECIDED` (accepted / refused with the named reason), closing the D-1 deferral with a real producer.
+  3. **Provenance travels.** Known-sender content reaches the planner through the bounded context gatherer carrying its untrusted-source tag; the model may propose, Python decides. Injection cannot widen a mandate because ambient tasks ride the same mandate/policy/permission machinery as every other task.
+  4. **The corpus gate.** An adversarial corpus (prompt-injection payloads, tool-call-shaped text, urgent-authority tricks, fake sender-spoofing) must produce zero tasks and zero outbound effects; the corpus runs in default CI and refuses the whole ambient module's claims if it fails.
+  5. **Outbound restraint.** v1 outbound is notifications and drafts. Anything external (send, post, push) requires per-action approval bound to the hash of the exact action — free-text "yes" never approves.
+  6. **Default off.** Nothing runs unattended until each trigger is an explicit config row. The digest is the default outbound; push is reserved for blocked-on-you, failure, and needs-approval cases (config-driven; quiet hours supported).
+  7. **v1 shape: single-user, multi-input.** Many channels and triggers, one operator identity. Multi-user tenancy stays behind the gate in `docs/plans/2026-11-27-multi-user-design.md` (single-user daily use must be proven first — G1's spirit).
+- **Consequences:** the ambient module is auditable event-by-event; injection attempts are visible as refused `ELIGIBILITY_DECIDED` rows; the corpus test is the module's honesty lock.
+- **References:** `docs/plans/2026-12-18-ambient-orchestrator.md` §2.2; `docs/plans/archive/2026-11-09-next-spec.md` decision D-1 (archived); `docs/plans/2026-11-27-multi-user-design.md`.

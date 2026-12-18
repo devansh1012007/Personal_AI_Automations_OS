@@ -9,6 +9,8 @@
 
 ## 0. Baseline and corrections
 
+[2026-12-18 annotation: §0.1/§0.2 are baseline-historical. P0-2..P0-8, P1 (all), P2 (minus the cost ceiling), P3 drills, P4, P5, Track B landed via PRs #21–#45; the ledger is 673/673 terminal. Open: P0-1 PAT rotation, P2-4 cost ceiling, P3-1/P3-2/P3-5/P3-6 (operator), D5/D6/D7, P6, P7.]
+
 ### 0.1 What was verified against the repo
 
 - No effect producers exist. Nothing outside `src/paa/effects/` calls `capture_prior` or `EffectSpec`, and the coder's write tools attach no effect. `paa rollback` therefore finds nothing to compensate on a real run. Confirmed.
@@ -282,7 +284,7 @@ About ten weeks to the first real evidence about whether anyone wants this. Ever
 
 ## Appendix B — plan review objections and resolutions
 
-Independent review: W0-REV-PLAN, 2026-12-15, verdict **APPROVE WITH CHANGES** (0 BLOCKER / 2 MAJOR / 8 MINOR / 2 NIT; 27 claims audited, all load-bearing P0 claims verified true). Full report: `docs/agent-ops/20261215-p0-safety-hygiene/reports/w0-plan-review/W0-REV-PLAN.md`. Dispositions:
+Independent review: W0-REV-PLAN, 2026-12-15, verdict **APPROVE WITH CHANGES** (0 BLOCKER / 2 MAJOR / 8 MINOR / 2 NIT; 27 claims audited, all load-bearing P0 claims verified true). Full report: `docs/agent-ops/archive/20261215-p0-safety-hygiene/reports/w0-plan-review/W0-REV-PLAN.md`. Dispositions:
 
 | Finding | Severity | Disposition | Resolution |
 |---|---|---|---|

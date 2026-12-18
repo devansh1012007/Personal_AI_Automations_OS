@@ -12,20 +12,27 @@ from __future__ import annotations
 import enum
 import uuid
 from dataclasses import dataclass
-from typing import Final, NewType, cast
+from datetime import datetime
+from typing import Any, Final, NewType, cast
 
 __all__ = [
+    "AMBIENT_CHANNELS",
+    "AMBIENT_CONTENT_PREVIEW_CHARS",
+    "AMBIENT_DECISIONS",
+    "AMBIENT_PAYLOAD_SCHEMA_VERSION",
     "MODALITY_PROFILES",
     "TERMINAL_EVENTS",
     "AgentRole",
     "ComplexityModality",
     "CorrelationId",
+    "EligibilityDecidedPayload",
     "EventType",
     "ModalityProfile",
     "Permission", "PermissionMode",
     "PolicyProfile",
     "SessionId",
     "TaskId",
+    "TriggerReceivedPayload",
     "as_text",
     "as_uuid",
     "new_correlation_id",
@@ -456,6 +463,54 @@ class EventType(str, enum.Enum):
     THREAD_SEGMENT_ENDED = "THREAD_SEGMENT_ENDED"
     THREAD_HARNESS_SWAPPED = "THREAD_HARNESS_SWAPPED"
 
+    # -- ambient intake (ADR-0061) -----------------------------------------
+    # The ambient layer — schedules, channel messages, file/git watchers — is
+    # the producer decision D-1 of the 11-09 spec deferred ``TRIGGER_RECEIVED``
+    # for: an inbox is the most hostile input PAA will ever hold, so the
+    # moment a real producer exists the intake must be typed and journalled.
+    # ADR-0061 closes the deferral: every ambient trigger is recorded as
+    # ``TRIGGER_RECEIVED`` and its deterministic eligibility outcome as
+    # ``ELIGIBILITY_DECIDED``, so an injection attempt is visible as a
+    # refused ``ELIGIBILITY_DECIDED`` row and the module is auditable
+    # event-by-event.
+    #
+    # They are *informational*, never lifecycle: neither moves a task phase,
+    # closes a lineage, nor enters TERMINAL_EVENTS — an intake decision is a
+    # fact about a trigger, not a move of a task's state. The ledger fold's
+    # documented forward-compatibility path (``unknown_events`` + a warning,
+    # replay never aborts) carries them until the fold claims the ambient
+    # vocabulary; the producer journals both events back-to-back per trigger
+    # under the ADR-0008 key (attempt=0, discriminator ``trigger:<id>:<kind>``)
+    # so a redelivered append dedupes and a received-without-decided row is
+    # exactly the crash-between marker the digest surfaces.
+    #
+    # Payload contract (ADR-0046 discipline; every payload carries ``v``,
+    # currently 1; closed vocabularies; identifiers not prose):
+    #
+    #   TRIGGER_RECEIVED    {v, trigger_id, channel, sender, sender_known,
+    #                        content_digest, content_preview, received_at,
+    #                        untrusted_source}
+    #   ELIGIBILITY_DECIDED {v, trigger_id, decision, reason,
+    #                        mandate_id?, requires_approval, decided_at}
+    #
+    # ``channel`` is one of {schedule, telegram, file-watch, git-watch, api}
+    # and ``decision`` one of {task_created, refused_unknown_sender,
+    # refused_no_matching_rule, refused_policy} — both closed here, enforced
+    # by the payload dataclasses below and by the intake guard
+    # (``paa/ambient/intake.py``, the reference producer). ``content_digest``
+    # is the SHA-256 of the exact received bytes — the attestation of what
+    # arrived; ``content_preview`` is a bounded, control-character-stripped
+    # excerpt for the operator digest ONLY. Neither ever becomes an
+    # instruction: inbound content is typed data carried beside its digest,
+    # never string-interpolated into a prompt as an instruction and never
+    # executed (ADR-0061 §1) — a task exists only if the deterministic
+    # eligibility policy creates it under a mandate, and unknown senders
+    # surface in the digest, never as tasks. No payload carries the exact
+    # key ``fact_id`` (the coder/chat/pipeline rule — the tier fold must
+    # ignore an ambient row).
+    TRIGGER_RECEIVED = "TRIGGER_RECEIVED"
+    ELIGIBILITY_DECIDED = "ELIGIBILITY_DECIDED"
+
 
 #: Events after which a correlation is closed and needs no recovery sweep.
 #: Used by the recovery engine to decide which lineages are still in flight.
@@ -478,6 +533,203 @@ TERMINAL_EVENTS: Final[frozenset[EventType]] = frozenset(
         EventType.TASK_ABANDONED,
     }
 )
+
+
+# ---------------------------------------------------------------------------
+# Ambient intake payload contracts (ADR-0061)
+#
+# The typed form of the two ambient ledger payloads. They are *contracts*,
+# not storage: frozen (a decision is a fact, never an in-place edit) and
+# hashable (two records for the same trigger dedupe by value), and each
+# carries ``v`` so the payload dict :meth:`to_payload` renders leads with
+# the schema version, per the ADR-0046 forward-compatibility policy. The
+# reference producer is the intake guard (``paa/ambient/intake.py``); the
+# dataclasses live here so the ledger, the digest and the intake gate name
+# one vocabulary without importing each other.
+# ---------------------------------------------------------------------------
+
+#: Schema version stamped as ``v`` on every ambient payload (ADR-0046).
+AMBIENT_PAYLOAD_SCHEMA_VERSION: Final = 1
+
+#: The closed channel vocabulary of ``TRIGGER_RECEIVED`` (ADR-0061 §7: many
+#: channels, one operator). A channel outside this set is a producer bug,
+#: not a record.
+AMBIENT_CHANNELS: Final[frozenset[str]] = frozenset(
+    {"schedule", "telegram", "file-watch", "git-watch", "api"}
+)
+
+#: The closed decision vocabulary of ``ELIGIBILITY_DECIDED``. Three refusals
+#: name the gate that refused (an unknown sender, no matching rule, the
+#: policy profile); ``task_created`` is the only grant, and it is never
+#: decided by the content — only by sender + rule + policy.
+AMBIENT_DECISIONS: Final[frozenset[str]] = frozenset(
+    {
+        "task_created",
+        "refused_unknown_sender",
+        "refused_no_matching_rule",
+        "refused_policy",
+    }
+)
+
+#: The preview cap, in characters. Tight by design: the preview is operator
+#: display data over the most hostile input the runtime holds, and every
+#: character of it is a character of an untrusted payload.
+AMBIENT_CONTENT_PREVIEW_CHARS: Final = 120
+
+
+def _is_sha256_hex(value: str) -> bool:
+    return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+@dataclass(frozen=True, slots=True)
+class TriggerReceivedPayload:
+    """The ``TRIGGER_RECEIVED`` record: what arrived, from whom, as data.
+
+    ``content_digest`` is the SHA-256 of the exact received bytes — the
+    attestation of what arrived. ``content_preview`` is a bounded,
+    control-character-stripped excerpt whose only consumer is the operator
+    digest; it is display data, never an instruction, and the digest — not
+    the preview — is the identity of the content. ``untrusted_source`` is
+    the ADR-0061 §1 provenance tag: ambient inbound is untrusted by
+    default, and the flag must travel with the content wherever it goes.
+    """
+
+    trigger_id: str
+    channel: str
+    sender: str
+    sender_known: bool
+    content_digest: str
+    content_preview: str
+    received_at: datetime
+    untrusted_source: bool = True
+    v: int = AMBIENT_PAYLOAD_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        if not self.trigger_id or not self.sender:
+            raise ValueError(
+                "a trigger record names its id and its sender: an anonymous "
+                "trigger cannot be audited or refused by name"
+            )
+        if self.channel not in AMBIENT_CHANNELS:
+            raise ValueError(
+                f"unknown ambient channel {self.channel!r}; the vocabulary "
+                f"is {sorted(AMBIENT_CHANNELS)}"
+            )
+        if not _is_sha256_hex(self.content_digest):
+            raise ValueError(
+                "content_digest must be the lowercase sha256 hex of the "
+                "exact received bytes; anything else is not an attestation"
+            )
+        if len(self.content_preview) > AMBIENT_CONTENT_PREVIEW_CHARS:
+            raise ValueError(
+                "content_preview exceeds the operator-display cap; the "
+                "producer truncates, the contract refuses"
+            )
+        if self.received_at.tzinfo is None:
+            raise ValueError(
+                "received_at must be timezone-aware: a naive timestamp would "
+                "make the record depend on the host's local-time rules"
+            )
+        if self.v != AMBIENT_PAYLOAD_SCHEMA_VERSION:
+            raise ValueError(
+                f"unknown ambient payload schema version {self.v!r}; this "
+                f"build speaks v{AMBIENT_PAYLOAD_SCHEMA_VERSION}"
+            )
+
+    def to_payload(self) -> dict[str, Any]:
+        """The ADR-0046 ledger dict for a ``TRIGGER_RECEIVED`` append.
+
+        JSON-safe scalars only: the datetime travels as its UTC ISO form so
+        the canonical bytes the hash chain commits to do not depend on a
+        serialiser's datetime branch.
+        """
+        return {
+            "v": self.v,
+            "trigger_id": self.trigger_id,
+            "channel": self.channel,
+            "sender": self.sender,
+            "sender_known": self.sender_known,
+            "content_digest": self.content_digest,
+            "content_preview": self.content_preview,
+            "received_at": self.received_at.isoformat(),
+            "untrusted_source": self.untrusted_source,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class EligibilityDecidedPayload:
+    """The ``ELIGIBILITY_DECIDED`` record: what the intake gate did, and why.
+
+    ``decision`` is the closed four-value vocabulary in
+    :data:`AMBIENT_DECISIONS`; ``reason`` is the bounded, ledger-safe name
+    of the gate that decided (a classification, never a raw exception or a
+    quote of the content). ``mandate_id`` names the mandate template the
+    created task runs under — present only when ``decision`` is
+    ``task_created``, because a refusal is evidence of a boundary, not of
+    authority (``ledger/mandate.py``'s rule, applied to intake).
+    ``requires_approval`` is the additive v1 flag marking a created task
+    that waits on the operator before it runs.
+    """
+
+    trigger_id: str
+    decision: str
+    reason: str | None
+    decided_at: datetime
+    mandate_id: str | None = None
+    requires_approval: bool = False
+    v: int = AMBIENT_PAYLOAD_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        if not self.trigger_id:
+            raise ValueError(
+                "a decision names the trigger it decided: a refusal without "
+                "a trigger id audits nothing"
+            )
+        if self.decision not in AMBIENT_DECISIONS:
+            raise ValueError(
+                f"unknown eligibility decision {self.decision!r}; the "
+                f"vocabulary is {sorted(AMBIENT_DECISIONS)}"
+            )
+        if self.decision == "task_created" and not self.mandate_id:
+            raise ValueError(
+                "a task_created decision names its mandate: an eligibility "
+                "grant without a mandate reference is not a record the "
+                "ledger can defend"
+            )
+        if self.decision != "task_created" and self.mandate_id is not None:
+            raise ValueError(
+                "a refused decision carries no mandate: a refusal is a "
+                "boundary, not a grant"
+            )
+        if self.decided_at.tzinfo is None:
+            raise ValueError(
+                "decided_at must be timezone-aware: a naive timestamp would "
+                "make the record depend on the host's local-time rules"
+            )
+        if self.v != AMBIENT_PAYLOAD_SCHEMA_VERSION:
+            raise ValueError(
+                f"unknown ambient payload schema version {self.v!r}; this "
+                f"build speaks v{AMBIENT_PAYLOAD_SCHEMA_VERSION}"
+            )
+
+    def to_payload(self) -> dict[str, Any]:
+        """The ADR-0046 ledger dict for an ``ELIGIBILITY_DECIDED`` append.
+
+        ``mandate_id`` is emitted only when a task was created — a refusal
+        renders without the key rather than with a null widening it, the
+        same shape rule ``scope_payload`` applies to mandate scopes.
+        """
+        payload: dict[str, Any] = {
+            "v": self.v,
+            "trigger_id": self.trigger_id,
+            "decision": self.decision,
+            "reason": self.reason,
+            "decided_at": self.decided_at.isoformat(),
+            "requires_approval": self.requires_approval,
+        }
+        if self.mandate_id is not None:
+            payload["mandate_id"] = self.mandate_id
+        return payload
 
 
 # ---------------------------------------------------------------------------
@@ -710,6 +962,45 @@ MODALITY_PROFILES: Final[dict[ComplexityModality, ModalityProfile]] = {
 # ---------------------------------------------------------------------------
 # Agent roles
 # ---------------------------------------------------------------------------
+
+
+class AcceptMode(str, enum.Enum):
+    """How an unattended surface resolves an *ask* (H3.2).
+
+    This is deliberately **not** a second :class:`PermissionMode`. The
+    permission taxonomy governs which capabilities a run is *granted*
+    (the `_MODE_GRANTS` matrix above, consulted by the skill/capability
+    gates); an accept mode governs what a surface does when the policy
+    asks for a *human decision* nobody on the surface can give — the
+    recorder proxy's ask path today, where an ask has always resolved to
+    a recorded denial because there is no human on a stdio pipe.
+
+    The three values are a thin deterministic gate over that one
+    resolution point, not new authority machinery:
+
+    * ``off`` — refuse every ask. The surface's asks resolve to a denial
+      that *names the mode* (``denied_accept_off``), so a reviewer reads
+      "asks were refused by configuration", not "a human was absent".
+    * ``observe`` — record every ask, never auto-approve. The denial rides
+      the same ``policy_denied`` row the proxy has always written, with the
+      mode named beside it: the record keeps proving a human was needed
+      and absent.
+    * ``auto`` — the existing behaviour: the ask still resolves to a
+      recorded denial on an unattended surface, because "auto" cannot mean
+      "approve without a human" anywhere a human is structurally absent.
+      The value exists so a run can *declare* the mode explicitly and the
+      record can pin what the ask policy was.
+
+    Scoping note (H3.2): the interactive ask resolver — the coder loop's
+    confirm callback, which a live operator answers — is a deeper change
+    across protected modules and is deliberately out of this wave; the
+    enum and the off/observe gate land at the recorder proxy's ask path
+    only, where the machinery makes the gate a one-branch check.
+    """
+
+    OFF = "off"
+    OBSERVE = "observe"
+    AUTO = "auto"
 
 
 class AgentRole(str, enum.Enum):

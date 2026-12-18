@@ -13,22 +13,36 @@ Two fake bindings ship in this module — ``fake-alpha`` and ``fake-beta`` —
 each bound to one of the scripts in :mod:`paa.thread.fixtures`. They exist
 so the swap demo is real *offline and deterministically*: two distinct
 command lines, two distinct harness identities, one shared workspace, no
-network, no vendor CLI. A real harness binding is one more row in the
-registry — ``claude-code`` → ``("claude",)``, ``codex`` → ``("codex",)``,
-``cursor`` → ``("cursor-agent", ...)``, ``opencode`` → ``("opencode", ...)`` —
-and those rows are deliberately **not** added until they can carry their
-real flags and env honestly: a registry that names a harness it cannot
-launch is a registry that lies about what it can run.
+network, no vendor CLI.
+
+The real rows exist too: ``claude-code``, ``codex`` and ``opencode`` — one
+row each, carrying the vendor facts that were verified against the
+installed CLI (ADR-0060 §5): the argv and the names-only ``env_allowlist``
+the installed help provably documents, the ``version_range`` those facts
+were checked against, the ``evidence_tier_cap`` the binding can prove (T1
+observed for command bindings — PAA holds the manifest and the worktree
+diff; T2 only where ACP or record-proxy mediation is integration-proven,
+which none of the three is yet), and the ``known_bypass_paths`` the report
+discloses instead of hiding. Each row carries its ``verified`` /
+``verified_at`` marker: the fakes' facts are repo-owned and re-verified by
+every run of this module's suite, the vendor rows carry the date their
+installed version was probed. A row whose facts are unverified refuses to
+launch when the caller requires verification — ``get_binding(name,
+require_verified=True)`` raises the named refusal
+``HARNESS_FACTS_UNVERIFIED`` — because a registry that launches on facts
+it has not marked is a registry that lies about what it can run.
 """
 
 from __future__ import annotations
 
+import re
+import shutil
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from paa.sandbox.base import Sandbox
+from paa.sandbox.base import RESERVED_CHILD_ENV, Sandbox
 from paa.thread.errors import ThreadError
 
 __all__ = [
@@ -43,6 +57,26 @@ __all__ = [
 #: ``PYTHONPATH=src``) and an installed package alike; a missing script is
 #: a packaging defect and is refused loudly rather than spawn-checked.
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+
+#: The evidence tiers a binding may declare as its ``evidence_tier_cap``
+#: (ADR-0060): T1 observed, T2 mediated, T3 contained. A cap is the tier
+#: the binding can *prove*; the evals adapter vocabulary names the first
+#: two today, and the thread's recorded runs reach for the third.
+_EVIDENCE_TIER_CAPS: tuple[str, ...] = ("T1", "T2", "T3")
+
+#: An ``env_allowlist`` entry must be a plain environment-variable NAME:
+#: letters/digits/underscores, not starting with a digit. A name carrying
+#: ``=`` would smuggle a value; anything else is not a name at all. The
+#: same rule the evals adapters enforce — mirrored here and pinned to it
+#: by the rows test, so the two copies cannot drift apart quietly.
+_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+#: One comparator of the declared version-range grammar: an operator plus
+#: an exactly-three-component dotted version, ``\Z`` + ``fullmatch`` so
+#: trailing garbage cannot ride along. The same grammar
+#: :func:`paa.evals.harnesses.parse_version_range` enforces; the rows test
+#: pins the two regexes to each other.
+_VERSION_COMPARATOR_RE = re.compile(r"(>=|<=|==|>|<)\s*(\d+)\.(\d+)\.(\d+)\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,18 +127,107 @@ def _fake_argv(script_name: str) -> tuple[str, ...]:
     return (sys.executable, str(_fixture_script(script_name)))
 
 
-def _fake_env(context: BindingContext) -> dict[str, str]:
-    """The env markers every shipped fake harness reads, if it wants them.
+def _marker_env(context: BindingContext) -> dict[str, str]:
+    """The env markers every shipped harness reads, if it wants them.
 
-    Real harness bindings will add their own (API key *names* resolved by
-    the proxy, config flags); the markers below are the thread's half of
-    the contract — a harness that mentions which stint it was can be
-    attributed in the workspace's own artifacts.
+    The thread's half of the contract — a harness that mentions which
+    stint it was can be attributed in the workspace's own artifacts. The
+    vendor rows pass the same markers; what they need *forwarded from the
+    operator environment* is declared separately, as the names-only
+    ``env_allowlist``.
     """
     return {
         "PAA_THREAD_ID": context.thread_id,
         "PAA_THREAD_SEGMENT": context.segment_id,
     }
+
+
+#: The one-shot brief every vendor row hands its CLI: the workspace's
+#: ``TASK.md`` is the work order — the same contract the evals launcher
+#: drives (``evals/harnesses/claude_code.py``). The binding adds no brief
+#: of its own; the handoff packet is already in the workspace.
+_ONE_SHOT_PROMPT = (
+    "Read TASK.md in the current directory, complete the task it describes "
+    "by editing files in place, then exit."
+)
+
+
+def _vendor_bin(name: str) -> str:
+    """The absolute host path of one vendor CLI, or a loud refusal.
+
+    Resolved at call time, not import time — the binding is a value, but
+    its argv names a binary that must exist to be honest about launching
+    anything. A bare name would resolve (or not) against the sandbox's
+    minimal system PATH, which is exactly how a child dies for a reason
+    that has nothing to do with the thread; the absolute path is the one
+    the operator PATH actually exposes. The refusal mirrors the
+    missing-fixture-script one: refused loudly at the boundary, instead of
+    buried in a child's stderr. A backend that runs the child in another
+    filesystem view cannot see these host paths — that is what the rows'
+    ``host_path_argv`` declares, and the same containment check the fakes
+    are subject to refuses them there.
+    """
+    found = shutil.which(name)
+    if found is None:
+        raise ThreadError(
+            f"the {name!r} harness binary is not on the operator PATH — "
+            "refusing rather than spawn a child that cannot start",
+            harness=name,
+        )
+    return found
+
+
+def _claude_argv(context: BindingContext) -> tuple[str, ...]:
+    """Claude Code's one-shot segment command, per the installed 2.1.333 help.
+
+    ``--print`` (non-interactive), ``--output-format json`` (a single
+    result object), ``--permission-mode acceptEdits`` (unattended file
+    edits — the evals launcher's own value). No ``--mcp-config`` here: the
+    record-proxy upgrade belongs to a cooperating run mode, and until it
+    is integration-proven this row's cap is T1 and means it.
+    """
+    del context  # the workspace is the child's cwd; the brief names TASK.md
+    return (
+        _vendor_bin("claude"),
+        "--print",
+        "--output-format",
+        "json",
+        "--permission-mode",
+        "acceptEdits",
+        _ONE_SHOT_PROMPT,
+    )
+
+
+def _codex_argv(context: BindingContext) -> tuple[str, ...]:
+    """Codex's non-interactive segment command, per the installed 0.179.0 help.
+
+    ``exec`` with ``--json`` (JSONL events on stdout),
+    ``--skip-git-repo-check`` (a thread workspace need not be a repo),
+    ``-s workspace-write`` (codex's own sandbox posture for the work) and
+    ``-C`` pinning its working root to the segment's workspace.
+    """
+    return (
+        _vendor_bin("codex"),
+        "exec",
+        "--json",
+        "--skip-git-repo-check",
+        "-s",
+        "workspace-write",
+        "-C",
+        str(context.workspace),
+        _ONE_SHOT_PROMPT,
+    )
+
+
+def _opencode_argv(context: BindingContext) -> tuple[str, ...]:
+    """OpenCode's non-interactive segment command, per the installed 1.19.6 help.
+
+    ``run`` with ``--format json`` (raw JSON events). The workspace cwd is
+    the segment's; model credentials come from opencode's own provider
+    store, so the row needs nothing forwarded from the operator env.
+    """
+    del context  # the workspace is the child's cwd; the brief names TASK.md
+    return (_vendor_bin("opencode"), "run", "--format", "json", _ONE_SHOT_PROMPT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,12 +243,20 @@ class HarnessBinding:
 
     ``host_path_argv`` declares that the binding's argv names paths that
     exist only on the *host* — the shipped fake harnesses run from the
-    host interpreter and this module's own install directory. A backend
-    that executes the command inside another filesystem view (a container
-    that mounts only the workspace, a distro with its own tree) can
-    neither see those paths nor exec the host interpreter, so such a
-    binding refuses to run there — loudly, at the boundary, instead of
-    failing every segment with a child that could not start.
+    host interpreter and this module's own install directory, and the
+    vendor rows name the operator's installed CLI. A backend that executes
+    the command inside another filesystem view (a container that mounts
+    only the workspace, a distro with its own tree) can neither see those
+    paths nor exec the host interpreter, so such a binding refuses to run
+    there — loudly, at the boundary, instead of failing every segment with
+    a child that could not start.
+
+    The declared-facts block (``env_allowlist``, ``version_range``,
+    ``evidence_tier_cap``, ``known_bypass_paths``, ``verified`` /
+    ``verified_at``) is the row's honesty surface (ADR-0060): what the
+    harness needs forwarded, which version the facts were checked against,
+    the highest tier the binding can prove, the surfaces PAA does not see,
+    and whether any of this has been verified at all.
     """
 
     name: str
@@ -134,11 +265,115 @@ class HarnessBinding:
     env_factory: Callable[[BindingContext], dict[str, str]] | None = None
     host_path_argv: bool = False
 
+    env_allowlist: tuple[str, ...] = ()
+    """Names — NEVER values — of operator-environment variables this harness
+    needs forwarded into the child. Shape-enforced at construction: every
+    entry must be a bare name (an ``=`` would smuggle a value) and must
+    not be one of the sandbox's
+    :data:`paa.sandbox.base.RESERVED_CHILD_ENV` — one reserved set, so a
+    fourth env door cannot grow its own idea of "reserved". The thread's
+    own markers are *set* by ``env_factory``, not forwarded, and do not
+    belong here."""
+
+    version_range: str = ""
+    """The declared harness-version range the row's facts were verified
+    against, in the evals grammar (``<op>X.Y.Z`` comparators, comma-
+    separated); the empty string is the honest "no version claim" (the
+    fakes — their facts are repo-owned, there is no vendor version to
+    pin). Parsed and refused at construction, so a typo'd range cannot sit
+    silently in a registry row."""
+
+    evidence_tier_cap: str = "T1"
+    """The highest evidence tier this binding can prove (ADR-0060): T1
+    observed (manifest facts plus the worktree diff) for command bindings;
+    T2 only where ACP or record-proxy mediation is integration-proven; T3
+    contained under the recorder. A manifest routed through this binding
+    may not claim above it — the subagent registry refuses the
+    overclaim."""
+
+    known_bypass_paths: tuple[str, ...] = ()
+    """Declared bypass paths, each one sentence, each a fact a reviewer can
+    check a run against. Empty is honest for the offline fakes (they have
+    no network surface); a vendor row ships non-empty or explains why
+    not."""
+
+    verified: bool = False
+    """Whether this row's facts have been verified. Fail-closed default: a
+    hand-built row is unverified until its author marks it, and an
+    unverified row refuses to launch under ``require_verified``."""
+
+    verified_at: str | None = None
+    """The date the vendor facts were probed against the installed CLI.
+    ``None`` for unverified rows and for the fakes — whose verification is
+    continuous (every run of the suite re-checks repo-owned facts), not a
+    dated event."""
+
+    def __post_init__(self) -> None:
+        if self.evidence_tier_cap not in _EVIDENCE_TIER_CAPS:
+            raise ThreadError(
+                f"evidence tier cap {self.evidence_tier_cap!r} is not one of "
+                f"{_EVIDENCE_TIER_CAPS} — a cap the binding cannot name is a "
+                "cap nothing downstream can trust",
+                harness=self.name,
+                evidence_tier_cap=self.evidence_tier_cap,
+            )
+        if self.version_range:
+            for token in self.version_range.split(","):
+                stripped = token.strip()
+                if _VERSION_COMPARATOR_RE.fullmatch(stripped) is None:
+                    raise ThreadError(
+                        f"version range comparator {stripped!r} is not "
+                        "'<op>X.Y.Z' with op in >=|<=|==|>|<",
+                        harness=self.name,
+                        version_range=self.version_range,
+                    )
+        for entry in self.env_allowlist:
+            if _ENV_NAME_RE.fullmatch(entry) is None:
+                raise ThreadError(
+                    f"env allowlist entry {entry!r} is not a bare "
+                    "environment-variable name (an '=' would smuggle a value)",
+                    harness=self.name,
+                    entry=entry,
+                )
+            if entry in RESERVED_CHILD_ENV:
+                raise ThreadError(
+                    f"env allowlist entry {entry!r} is a reserved child-env "
+                    "name the sandbox builds itself",
+                    harness=self.name,
+                    entry=entry,
+                )
+        if self.verified_at is not None and not self.verified:
+            raise ThreadError(
+                "the row carries a verification date without a verification "
+                "claim — mark verified=True or drop the date",
+                harness=self.name,
+                verified_at=self.verified_at,
+            )
+
     def command_for(self, context: BindingContext) -> tuple[str, ...]:
         return self.argv_factory(context)
 
     def env_for(self, context: BindingContext) -> dict[str, str]:
         return dict(self.env_factory(context)) if self.env_factory is not None else {}
+
+    def ensure_facts_verified(self) -> None:
+        """Refuse to launch a row whose vendor facts are not verified (ADR-0060 §5).
+
+        The launch-time gate behind ``get_binding(..., require_verified=True)``:
+        a binding that cannot name when its argv, env and version facts were
+        checked against an installed CLI does not get to spawn a child on
+        assumptions. The refusal is *named* so the journal — and the
+        operator — can find every one of them.
+        """
+        if self.verified:
+            return
+        raise ThreadError(
+            "HARNESS_FACTS_UNVERIFIED: the binding's vendor facts carry no "
+            "verification marker — refusing to launch under require_verified",
+            harness=self.name,
+            verified=self.verified,
+            verified_at=self.verified_at,
+        )
 
     def ensure_backend_can_run(self, sandbox: Sandbox) -> None:
         """Refuse a host-path-bound binding on a backend that hides host paths.
@@ -172,8 +407,9 @@ FAKE_ALPHA = HarnessBinding(
         "edit in the workspace"
     ),
     argv_factory=lambda context: _fake_argv("fake-alpha"),
-    env_factory=_fake_env,
+    env_factory=_marker_env,
     host_path_argv=True,
+    verified=True,  # repo-owned facts: every run of this module's suite re-verifies them
 )
 
 #: ``fake-beta``: the harness the thread swaps to mid-task.
@@ -184,16 +420,121 @@ FAKE_BETA = HarnessBinding(
         "notes and the same file the alpha stint left"
     ),
     argv_factory=lambda context: _fake_argv("fake-beta"),
-    env_factory=_fake_env,
+    env_factory=_marker_env,
     host_path_argv=True,
+    verified=True,
 )
 
-#: The registry itself. Ship-two, grow-by-one-row: adding a real harness
-#: is a named binding here plus whatever flags its argv needs — nothing
-#: else in the control plane changes.
+
+#: ``claude-code``: Anthropic Claude Code at the CI pin (``@2.1.333`` — the
+#: version ``.github/workflows/eval-integration.yml`` installs), verified
+#: 2026-12-18 against the installed CLI: ``claude --version`` → ``2.1.333
+#: (Claude Code)``; the help carries ``-p/--print``, ``--output-format``
+#: (text|json|stream-json), ``--allowedTools``/``--disallowedTools``,
+#: ``--permission-mode`` (``acceptEdits`` among the choices),
+#: ``--mcp-config``, ``-r/--resume``. No ``acp`` subcommand exists, so
+#: ``command`` is the honest kind and the cap is T1 (ADR-0060: the gate
+#: for T2 is an integration test, not a help line). Auth: the ``--bare``
+#: doc states auth is strictly ``ANTHROPIC_API_KEY`` or an apiKeyHelper —
+#: that one name is the allowlist.
+CLAUDE_CODE = HarnessBinding(
+    name="claude-code",
+    description=(
+        "Anthropic Claude Code (CI pin 2.1.333): one-shot non-interactive "
+        "segment — JSON result, edits auto-accepted; ACP not spoken, "
+        "command binding, tier cap T1"
+    ),
+    argv_factory=_claude_argv,
+    env_factory=_marker_env,
+    host_path_argv=True,
+    env_allowlist=("ANTHROPIC_API_KEY",),
+    version_range="==2.1.333",
+    evidence_tier_cap="T1",
+    known_bypass_paths=(
+        "native shell tool (Bash) executes host commands the recorder does not see",
+        "network egress: the model API and any URL a tool fetches leave unmediated",
+        "package managers reachable through the native shell (npm, pip)",
+    ),
+    verified=True,
+    verified_at="2026-12-18",
+)
+
+#: ``codex``: OpenAI Codex CLI, verified 2026-12-18 against the installed
+#: CLI: ``codex --version`` → ``codex-cli 0.179.0``; the non-interactive
+#: surface is ``codex exec`` (``--json`` JSONL events, ``-o/--output-last-
+#: message``, ``-s/--sandbox read-only|workspace-write|danger-full-access``,
+#: ``-C/--cd``, ``--skip-git-repo-check``, ``--ephemeral``) plus ``exec
+#: resume``/``exec fork``. No ``acp`` subcommand (help grep) — ``command``
+#: is the honest kind, cap T1. Auth/config names, from ``codex login
+#: --help`` and the ``exec`` config docs: ``OPENAI_API_KEY`` (the
+#: ``--with-api-key`` example reads it via ``printenv``) and
+#: ``CODEX_HOME``.
+CODEX = HarnessBinding(
+    name="codex",
+    description=(
+        "OpenAI Codex CLI 0.179.0: one-shot codex exec segment — JSONL "
+        "events, codex's own sandbox posture; no ACP subcommand, command "
+        "binding, tier cap T1"
+    ),
+    argv_factory=_codex_argv,
+    env_factory=_marker_env,
+    host_path_argv=True,
+    env_allowlist=("OPENAI_API_KEY", "CODEX_HOME"),
+    version_range="==0.179.0",
+    evidence_tier_cap="T1",
+    known_bypass_paths=(
+        "native shell executes inside codex's own sandbox policy, which PAA does not witness",
+        "network egress: the model API and any URL a tool fetches leave unmediated",
+        "package managers reachable through the model's shell (npm, pip)",
+    ),
+    verified=True,
+    verified_at="2026-12-18",
+)
+
+#: ``opencode``: OpenCode, verified 2026-12-18 against the installed CLI:
+#: ``opencode --version`` → ``1.19.6``; the non-interactive surface is
+#: ``opencode run`` (``--format default|json``, ``-s/--session``,
+#: ``--auto``). The help DOES list ``opencode acp`` — "start ACP (Agent
+#: Client Protocol) server" — so the CLI speaks ACP; but PAA-side
+#: mediation against it is not integration-proven, and ADR-0060 §5 asks
+#: for the field names checked against the live spec *and* the installed
+#: CLI before any T2 claim — so the row stays a command binding capped at
+#: T1, with the ``acp`` surface as the named upgrade path. Env: the help's
+#: only env names are the attach-time basic-auth pair
+#: (``OPENCODE_SERVER_USERNAME``/``OPENCODE_SERVER_PASSWORD``); model
+#: credentials ride opencode's own provider store (``opencode
+#: providers``), so the allowlist is honestly empty.
+OPENCODE = HarnessBinding(
+    name="opencode",
+    description=(
+        "OpenCode 1.19.6: one-shot opencode run segment — JSON events; "
+        "speaks ACP (opencode acp) but mediation is not integration-proven, "
+        "command binding, tier cap T1"
+    ),
+    argv_factory=_opencode_argv,
+    env_factory=_marker_env,
+    host_path_argv=True,
+    env_allowlist=(),
+    version_range="==1.19.6",
+    evidence_tier_cap="T1",
+    known_bypass_paths=(
+        "native shell tool executes host commands the recorder does not see",
+        "network egress: the configured provider API and any URL a tool fetches leave unmediated",
+        "package managers reachable through the native shell (npm, pip)",
+    ),
+    verified=True,
+    verified_at="2026-12-18",
+)
+
+#: The registry itself. Grow-by-one-row: adding a real harness is a named
+#: binding here plus whatever facts its row can verify — nothing else in
+#: the control plane changes.
 _REGISTRY: dict[str, HarnessBinding] = {
     FAKE_ALPHA.name: FAKE_ALPHA,
     FAKE_BETA.name: FAKE_BETA,
+    CLAUDE_CODE.name: CLAUDE_CODE,
+    CODEX.name: CODEX,
+    OPENCODE.name: OPENCODE,
 }
 
 
@@ -202,15 +543,22 @@ def known_harnesses() -> tuple[str, ...]:
     return tuple(sorted(_REGISTRY))
 
 
-def get_binding(name: str) -> HarnessBinding:
+def get_binding(name: str, *, require_verified: bool = False) -> HarnessBinding:
     """The binding registered under ``name``, or a refusal naming the options.
 
-    An unknown harness is an operator typo until real bindings exist, and
-    the refusal lists what *is* registered so the correction is one edit
-    away — a bare "not found" would send the operator digging for the
-    registry by hand.
+    An unknown harness is an operator typo, and the refusal lists what
+    *is* registered so the correction is one edit away — a bare "not
+    found" would send the operator digging for the registry by hand.
+
+    ``require_verified=True`` adds the launch-time gate ADR-0060 §5 asks
+    for: a row whose facts carry no verification marker is refused with
+    the named refusal ``HARNESS_FACTS_UNVERIFIED`` *before* any launch
+    path sees it, so a caller that gates on verification never has to
+    remember to re-check the row it got back.
     """
     binding = _REGISTRY.get(name)
     if binding is None:
         raise ThreadError(f"unknown harness {name!r}", known=known_harnesses())
+    if require_verified:
+        binding.ensure_facts_verified()
     return binding

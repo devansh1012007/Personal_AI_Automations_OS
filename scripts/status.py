@@ -18,8 +18,8 @@ Source lines
     does not depend on a ``cloc`` binary being installed. ``cloc`` itself is
     not run: its totals vary with version and flags.
     Why not non-blank lines: the spec's 57,300 figure is physical lines
-    [docs/2026-11-09-next-spec.md:34] while the investigator's 48,879 is
-    non-blank lines [docs/plans/2026-11-09-next-spec-revised.md:201]. The two
+    [docs/plans/archive/2026-11-09-next-spec.md:36] while the investigator's 48,879 is
+    non-blank lines [docs/plans/archive/2026-11-09-next-spec-revised.md:203]. The two
     differ only by whether blank lines count. This script counts them.
     Stability: files are visited in sorted repository-relative order and the
     count is a pure sum, so the result cannot vary with filesystem order.

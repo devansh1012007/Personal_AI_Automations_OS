@@ -6,8 +6,8 @@ Accepted
 
 *Recorded 2026-12-14 by wave 5 of the 20261204-evidence-runtime campaign
 (task T-013, P1.2) over the `evrt/w5-repo-policy` tree. The design record is
-`docs/agent-ops/20261204-evidence-runtime/reports/w5-impl/W5-IMPL-01-T-013.md`;
-the investigation record is `docs/agent-ops/20261204-evidence-runtime/reports/w0r-investigation/W0R-INV-policy.md`
+`docs/agent-ops/archive/20261204-evidence-runtime/reports/w5-impl/W5-IMPL-01-T-013.md`;
+the investigation record is `docs/agent-ops/archive/20261204-evidence-runtime/reports/w0r-investigation/W0R-INV-policy.md`
 (§4.6).*
 
 ## Context

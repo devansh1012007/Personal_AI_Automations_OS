@@ -40,6 +40,8 @@ from paa.models.base import (
     ModelTier,
     ModelUnavailableError,
     StructuredOutputError,
+    StructuredTurn,
+    TurnUsage,
     refuse_malformed_schema,
     validate_against_schema,
 )
@@ -175,7 +177,20 @@ class AnthropicProvider(HttpModelProvider):
     async def complete_structured(
         self, request: CompletionRequest, schema: dict[str, Any]
     ) -> dict[str, Any]:
-        """Force schema conformance with a tool call.
+        """Force schema conformance with a tool call; the payload-only contract.
+
+        Delegates to :meth:`complete_structured_with_usage` — one
+        implementation of the tool path serves both contracts, so the two
+        cannot drift. See that method for the full statement of the
+        behaviour; everything below holds identically on this path.
+        """
+        turn = await self.complete_structured_with_usage(request, schema)
+        return turn.payload
+
+    async def complete_structured_with_usage(
+        self, request: CompletionRequest, schema: dict[str, Any]
+    ) -> StructuredTurn:
+        """Force schema conformance with a tool call, carrying the usage.
 
         Overrides the generic parse-and-retry loop in
         :class:`~paa.models.base.ModelProvider` because the tool path is
@@ -198,6 +213,13 @@ class AnthropicProvider(HttpModelProvider):
         escalation record would say reasoning material went out for a request
         that could never have been answered. So the rule is applied here, from
         the one implementation, rather than re-implemented.
+
+        The Messages API reports usage on every reply (``usage.input_tokens``
+        / ``usage.output_tokens``); each attempt's numbers are read into a
+        :class:`~paa.models.base.TurnUsage` and merged cumulatively onto the
+        returned :class:`~paa.models.base.StructuredTurn` — the burned
+        attempts are spend the caller paid for, exactly as the base class's
+        own loop accounts for its repair attempts.
         """
         refuse_malformed_schema(schema, provider=self.name)
 
@@ -207,9 +229,21 @@ class AnthropicProvider(HttpModelProvider):
 
         errors: list[str] = []
         raw = ""
+        cumulative = TurnUsage()
         for attempt in range(self.max_retries + 1):
             payload = await self._send(body, api_key, request.timeout)
             payload.pop("_latency_ms", None)
+            # The reply's own usage block, read before anything else: the
+            # counts ride every response — error-shaped ones included — and
+            # the burned attempts are spend the caller paid for.
+            raw_usage = payload.get("usage")
+            usage_dict: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+            cumulative = cumulative.merge(
+                TurnUsage(
+                    prompt_tokens=_as_count(usage_dict.get("input_tokens")),
+                    completion_tokens=_as_count(usage_dict.get("output_tokens")),
+                )
+            )
             result = _extract_tool_input(payload)
 
             if result is None:
@@ -220,7 +254,11 @@ class AnthropicProvider(HttpModelProvider):
 
             errors = validate_against_schema(result, schema)
             if not errors:
-                return result
+                return StructuredTurn(
+                    payload=result,
+                    usage=cumulative if cumulative.reported else None,
+                    attempts=attempt + 1,
+                )
             raw = str(result)[:400]
             log.debug("anthropic.tool_input_invalid", attempt=attempt, error_count=len(errors))
 

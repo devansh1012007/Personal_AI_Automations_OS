@@ -121,6 +121,14 @@ def eval_run(
         "--json",
         help="Also write the report JSON to this path (it always lands under PAA_HOME).",
     ),
+    unattended: bool = typer.Option(
+        False,
+        "--unattended",
+        help="Declare this matrix unattended (CI/automation): refuse the "
+        "silent advisory-containment degrade instead of warning (P2-1). "
+        "Nobody is watching a CI matrix; the refusal is the point. "
+        "Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
+    ),
 ) -> None:
     """Run the task x harness matrix and score it with machine checks only."""
 
@@ -128,6 +136,7 @@ def eval_run(
     from paa.evals.harnesses import get_adapter, known_adapters
     from paa.evals.runner import EvalRunner
     from paa.evals.tasks import load_tasks, task_set_root
+    from paa.sandbox import ProcessSandboxRefused
 
     if all_tasks and (tasks or harnesses):
         console.print("[red]--all refuses company:[/red] name it alone, or name selections")
@@ -186,7 +195,15 @@ def eval_run(
         from paa.sandbox import get_sandbox
 
         settings = get_settings()
-        sandbox = await get_sandbox(settings.sandbox)
+        # P2-1 at this door: the ``--unattended`` declaration reaches the
+        # factory, which refuses the advisory-containment degrade instead of
+        # warning — the exact spot the subprocess backend was selected with
+        # only a warning.
+        sandbox = await get_sandbox(
+            settings.sandbox,
+            unattended=unattended,
+            allow_process_sandbox=settings.allow_process_sandbox,
+        )
         rt = await _build_runtime()
         try:
             runner = EvalRunner(sandbox, home=settings.home, ledger=rt.ledger)
@@ -201,6 +218,9 @@ def eval_run(
 
     try:
         report = _run(_matrix())
+    except ProcessSandboxRefused as exc:
+        console.print(f"[red]eval refused: PROCESS_SANDBOX_UNATTENDED[/red] {exc}")
+        raise typer.Exit(2) from exc
     except PaaError as exc:
         console.print(f"[red]eval refused:[/red] {exc.message}")
         raise typer.Exit(2) from exc

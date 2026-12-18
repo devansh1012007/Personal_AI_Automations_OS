@@ -1,6 +1,8 @@
 # Polish roadmap — themes, onboarding, docs site (Wave 9, C9.6)
 
-Status: DESIGN. No production code. The spec's own Wave 9 list names
+Status: Mostly landed (init wizard, themes, docs site, observability
+validation); the Docker live-server pass remains operator-gated. The
+spec's Wave 9 list named
 these rows as cooldown polish (`docs/plans/2026-11-21-next-spec-2.md`
 §8: "themes, `paa init` onboarding wizard, docs site; observability
 validated (C5.5); Docker live-server pass"). This document orders them

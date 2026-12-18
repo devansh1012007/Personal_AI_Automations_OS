@@ -1,5 +1,7 @@
 # SPEC: A universal pipeline platform ("add any loop, customise it")
 
+Status: Landed P0–P5 and most of P6/P7 (frozen protocol ADR-0055). Residuals — pipeline fork/diff verbs, submit/agent --pipeline, the acp-client adapter row, the TypeScript SDK — land in the 2026-12-18 ambient-orchestrator campaign.
+
 *Written 2026-11-21 against `main` @ `5e0a0d8` · Supersedes the delivery phases (not the
 goals) of [EXTENSIBILITY_PIPELINES.md](../EXTENSIBILITY_PIPELINES.md) · Implements
 [VISION.md](../VISION.md) Horizon 5 "pipeline SDK", with the extension rules from the

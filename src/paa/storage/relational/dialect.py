@@ -261,7 +261,7 @@ class Dialect(Protocol):
         The broad candidate set diverges with it: the term ``"izmir"``
         offers the row ``"İZMİR"`` on PostgreSQL and offers nothing on
         SQLite. This is the recorded limitation of
-        ``docs/plans/w3-w5.md`` §1.6, and it is measured — not assumed —
+        ``docs/plans/archive/w3-w5.md`` §1.6, and it is measured — not assumed —
         by ``tests/storage/test_entity_parity.py``.
 
         (The gate can also accept a row that *neither* substrate offers:

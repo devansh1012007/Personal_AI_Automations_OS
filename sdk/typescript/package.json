@@ -1,0 +1,22 @@
+{
+  "name": "@paa/pipeline-client",
+  "version": "0.1.0",
+  "description": "Minimal host-side client for the paa-pipeline/1 protocol: spawn a pipeline child over stdio, drive one run, serve its ctx calls.",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

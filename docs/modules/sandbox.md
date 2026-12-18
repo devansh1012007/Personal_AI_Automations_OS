@@ -188,7 +188,7 @@ under RLock (`:212`).
 ### `watchdog.py` — ResourceWatchdog + HeartbeatTracker
 RSS sampling (psutil → Windows native → /proc → unavailable) with peak-RSS
 enforcement (ADR-0009); heartbeat liveness with miss tolerance
-(`watchdog.py:374`).
+(`sandbox/watchdog.py:374`).
 
 ## Inputs and outputs
 
