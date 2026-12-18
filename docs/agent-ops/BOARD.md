@@ -294,15 +294,21 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   authenticated continuation named; CodeLayer documented honestly as a
   non-integration until an operator session.
 - P3's real run (G1) + P6 (pilot, kill gate G-B) + P7 (team product) stay
-  operator-gated by the plan's own rules: model key, reviewer, Docker host,
-  recruitment. The instruments are in place (run book, reviewer sheet,
-  live_server_pass, ADR-0058 proposals, the droid continuation).
+  operator-gated by the plan's own rules: reviewer, Docker host, recruitment
+  (the model-key item resolved 2026-12-18 — the supplied OpenRouter key
+  recovered and verified, plan 2026-12-18 §0.6). The instruments are in place
+  (run book, reviewer sheet, live_server_pass, ADR-0058 proposals, the droid
+  continuation).
 - ~~P5-lite (the `pipeline` package kind, local-dir + pinned-git distribution,
   signed `.paapkg` through the five gates)~~ → **done in Wave 8** (C8.6); publishing
   to a hub and the loop economy followed in Wave 9 (C9.1) — what stays conditional
   is the commercial layer (payments, reputation), not signed distribution.
-- C5.1/G1 real-model S1: PENDING, operator-blocking (no model key in this sandbox);
-  run book in `docs/operations/2026-11-09-next-spec/g1-decision.md`.
+- C5.1/G1 real-model S1: model-key side RESOLVED 2026-12-18 (the supplied
+  OpenRouter key had one stray trailing hex digit; the recovered key verified
+  working and the registry-path run is green on five free models via
+  `scripts/openrouter_free_probe.py` — plan 2026-12-18 §0.6); the run book's
+  harness + operator session remain,
+  `docs/operations/2026-11-09-next-spec/g1-decision.md`.
 - Track B rule 2 (zero open MEDIUMs in boundary modules): **MET 2026-12-17, PR #35**
   — the W0-INV reconciliation found all 30 boundary MEDIUMs already fixed live; the
   ledger now says so (31 rows FIXED-ON-TOUCH, `line_after_pull` re-anchored). The
@@ -341,8 +347,9 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   ledger-stall watchdog (H3.3); credential broker v0; connector manifests;
   the harness engineer's config-only gate. Docs truth: the sweeps' false
   claims fixed or archived; `docs/user_guide.md` written and indexed.
-- Still open (operator): G1 real-model run (valid key needed — the supplied
-  OpenRouter key is dead), P6/P7, multi-user tenancy.
+- Still open (operator): G1 harness run (the model-key side resolved 2026-12-18 —
+  the supplied OpenRouter key recovered and the registry-path run green on five
+  free models, plan 2026-12-18 §0.6), P6/P7, multi-user tenancy.
 
 ### Closed campaign: P2-MEDIUM-VERIFY — the audit ledger's MEDIUM reconciliation, all 180 rows (2026-12-18, closed — waves landed as PRs #37/#38/#39/#40 + the bookkeeping PR)
 
@@ -438,7 +445,9 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   registered observed/T1 with version range + FACTORY_API_KEY allowlist +
   launcher + 8 stub tests) and the CodeLayer statement (the three wrappers,
   the approval-coexistence question, the honest negative result).
-- Operator-gated remainder, do not re-derive: the real G1 run (model key),
+- Operator-gated remainder, do not re-derive: the real G1 harness run (the
+  model-key side resolved 2026-12-18 — plan 2026-12-18 §0.6; the harness
+  session remains),
   the reviewer's five answers, live_server_pass on a Docker host, the
   ADR-0058 confirmations, and the droid authenticated continuation
   (FACTORY_API_KEY). P6 (pilot recruitment, kill gate G-B) is human-gated
