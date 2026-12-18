@@ -65,7 +65,7 @@ import structlog
 
 from paa.core.errors import StorageError
 from paa.storage.relational.database import Database
-from paa.storage.relational.errors import SchemaVersionError
+from paa.storage.relational.errors import QueryRejected, SchemaVersionError
 from paa.storage.relational.migrations import (
     ARRIVAL_SEQUENCES,
     ARRIVAL_TRIGGERS,
@@ -76,6 +76,7 @@ from paa.storage.relational.migrations import (
     SCHEMA_PLACEHOLDER,
     SCHEMA_VERSION,
     Migration,
+    _is_absent_version_log,
     description_for,
     pending,
     schema_ddl,
@@ -1308,6 +1309,70 @@ async def test_a_refused_database_leaves_nothing_open(future_version_path: Path)
     with pytest.raises(SchemaVersionError):
         await db.connect()
     await db.close()
+
+
+# ---------------------------------------------------------------------------
+# The version log that cannot be read
+# ---------------------------------------------------------------------------
+
+
+def test_only_an_absent_log_table_reads_as_no_log() -> None:
+    """The discriminator accepts only the two "the table is not there" wordings.
+
+    PostgreSQL reports a missing table by SQLSTATE (``42P01``, carried in
+    the neutral error's details); SQLite by message ("no such table").
+    Every other rejection — a missing *function*, a contention loss, a
+    malformed statement — is a real failure and must re-raise, because a
+    database whose log cannot be read is not a database that needs
+    creating.
+    """
+    absent_sqlite = QueryRejected("no such table: schema_migrations", substrate="sqlite")
+    absent_postgres = QueryRejected(
+        "relation does not exist", substrate="postgres", sqlstate="42P01"
+    )
+    assert _is_absent_version_log(absent_sqlite)
+    assert _is_absent_version_log(absent_postgres)
+
+    broken_sqlite = QueryRejected("no such function: version_of", substrate="sqlite")
+    broken_postgres = QueryRejected(
+        "function does not exist", substrate="postgres", sqlstate="42883"
+    )
+    assert not _is_absent_version_log(broken_sqlite)
+    assert not _is_absent_version_log(broken_postgres)
+
+
+async def test_an_unreadable_version_log_is_not_migrated_as_new(tmp_path: Path) -> None:
+    """A log that exists but cannot be read is a failure, not "no log".
+
+    The version-log read sits behind ``except QueryRejected`` because a
+    brand-new database has no log table to read. If every rejection were
+    read that way, a log that exists but cannot answer — here, the log's
+    name given to a view that references a function the database does not
+    have — would come back as "no log", and the runner would set off to
+    create a schema over a database whose state it never actually saw.
+    """
+    path = tmp_path / "paa.db"
+    conn = _raw(path)
+    try:
+        conn.execute("CREATE VIEW schema_migrations AS SELECT version_of()")
+        conn.commit()
+    finally:
+        conn.close()
+
+    db = Database(path)
+    with pytest.raises(StorageError, match="no such function") as caught:
+        await db.connect()
+    await db.close()
+    # the real failure surfaced, not the runner's own refusal vocabulary
+    assert not isinstance(caught.value, SchemaVersionError)
+
+    # and nothing was written behind the failure
+    conn = _raw(path)
+    try:
+        objects = conn.execute("SELECT type, name FROM sqlite_master ORDER BY name").fetchall()
+    finally:
+        conn.close()
+    assert objects == [("view", "schema_migrations")]
 
 
 # ---------------------------------------------------------------------------

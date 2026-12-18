@@ -896,12 +896,36 @@ async def test_redis_lock_release_verifies_the_holder(settings: QueueSettings) -
 # ---------------------------------------------------------------------------
 
 
+class _RecordingPipeline:
+    """The ``MULTI``/``EXEC`` pipeline: commands queue locally, issue together.
+
+    A real transactional pipeline does not send each command when it is
+    handed over — it buffers them and sends them as one ``EXEC``. That is
+    the property the parking test pins, so the fake models it literally:
+    the buffer, not the call order, is what ``execute`` records.
+    """
+
+    def __init__(self, client: _RecordingRedisClient) -> None:
+        self._client = client
+        self._queued: list[str] = []
+
+    def hset(self, key: str, nonce: str, value: str) -> None:
+        self._queued.append("hset")
+
+    def zadd(self, key: str, mapping: dict[str, float]) -> None:
+        self._queued.append("zadd")
+
+    async def execute(self) -> list[Any]:
+        self._client.calls.append("exec:" + ",".join(self._queued))
+        return [1] * len(self._queued)
+
+
 class _RecordingRedisClient:
     """A stand-in for ``redis.asyncio`` that records the commands it is given.
 
-    Only the commands the promotion, cancel, ack and reclaim paths use are
-    modelled, each answered the way a real server answers it. ``calls``
-    preserves the issue order, which is the thing under test.
+    Only the commands the promotion, cancel, ack, reclaim, park and purge
+    paths use are modelled, each answered the way a real server answers it.
+    ``calls`` preserves the issue order, which is the thing under test.
     """
 
     def __init__(self) -> None:
@@ -914,6 +938,32 @@ class _RecordingRedisClient:
         self.pending: dict[str, list[dict[str, Any]]] = {}
         #: The stream rows ``xrange`` answers with, keyed by the range's max.
         self.stream_rows: dict[str, list[tuple[str, dict[str, str]]]] = {}
+        #: What ``xlen`` answers, per key (streams and dead-letter streams).
+        self.xlen_answers: dict[str, int] = {}
+        #: What ``zcard`` answers for the delay zset.
+        self.zcard_answer: int = 0
+        #: The last ``delete``'s keys, in the order the store passed them.
+        self.deleted_keys: list[str] = []
+
+    def pipeline(self, transaction: bool = False) -> _RecordingPipeline:
+        self.calls.append("pipeline:multi" if transaction else "pipeline")
+        return _RecordingPipeline(self)
+
+    async def xgroup_create(self, key: str, group: str, *, id: str, mkstream: bool) -> None:
+        self.calls.append("xgroup_create")
+
+    async def xlen(self, key: str) -> int:
+        self.calls.append("xlen")
+        return self.xlen_answers.get(key, 0)
+
+    async def zcard(self, key: str) -> int:
+        self.calls.append("zcard")
+        return self.zcard_answer
+
+    async def delete(self, *keys: str) -> int:
+        self.calls.append("delete")
+        self.deleted_keys = list(keys)
+        return len(keys)
 
     async def zrangebyscore(
         self, key: str, lo: str, hi: Any, **kwargs: Any
@@ -1103,3 +1153,123 @@ async def test_reclaim_expired_counts_only_the_entries_it_moved() -> None:
     assert client.calls.count("xdel") == 1
     assert client.calls.count("xack") == 1
     assert "xadd:dead" in client.calls
+
+
+async def test_a_delayed_enqueue_parks_the_body_and_the_score_in_one_transaction() -> None:
+    """The body hash and the delay zset score are one MULTI/EXEC, never two writes.
+
+    Issued as two separate round trips, a crash or a failed ``zadd`` after a
+    successful ``hset`` leaves a body in the hash with no zset score:
+    ``_promote_delayed`` can never select it, ``ack`` cannot find its nonce
+    (the caller never got a handle back), and nothing scans the hash — the
+    entry would leak until a full purge of the stream.
+    """
+    client = _RecordingRedisClient()
+    queue = _redis_queue_with_client(client)
+
+    message = await queue.enqueue(WORKERS, {"task": "compile"}, delay_seconds=5)
+
+    assert message.id.startswith(f"{WORKERS.value}#delayed:"), "the handle is a parked one"
+    execs = [c for c in client.calls if c.startswith("exec:")]
+    assert execs == ["exec:hset,zadd"], client.calls
+    assert "pipeline:multi" in client.calls, "the pipeline must be transactional"
+
+
+async def test_purge_counts_the_dead_letters_and_clears_every_side_table() -> None:
+    """The purge's count includes the dead letters its delete removes.
+
+    ``depth()`` deliberately excludes the dead-letter stream, but the delete
+    removes it too — so the count adds the dead letters explicitly or every
+    dead letter present under-reports the purge. The depth-to-delete pair is
+    deliberately *not* atomic (documented): the count is best-effort, and a
+    message enqueued between the two calls is deleted but not counted.
+    """
+    client = _RecordingRedisClient()
+    queue = _redis_queue_with_client(client)
+    client.xlen_answers = {
+        queue._keys.stream(WORKERS): 2,
+        queue._keys.dead(WORKERS): 3,
+    }
+    client.zcard_answer = 1
+
+    removed = await queue.purge(WORKERS)
+
+    assert removed == 6, "live (2) + delayed (1) + dead (3)"
+    assert client.deleted_keys == [
+        queue._keys.stream(WORKERS),
+        queue._keys.delayed(WORKERS),
+        queue._keys.delayed_body(WORKERS),
+        queue._keys.dead(WORKERS),
+    ], "every side table the delay scheme owns is swept"
+
+
+def test_the_package_exports_the_backpressure_verdict() -> None:
+    """``Verdict`` is part of the package's public surface, not just the module's.
+
+    ``BackpressureController.plan`` returns a ``Verdict``, and a caller
+    importing the package — the way the docstring's example imports it —
+    gets the type the plan hands back, not a type it has to go digging for
+    in a private-ish submodule.
+    """
+    import paa.storage.queue as queue_package
+
+    assert "Verdict" in queue_package.__all__
+
+    controller = queue_package.BackpressureController()
+    plan = controller.plan(WORKERS, 0, ComplexityModality.STANDARD)
+    assert type(plan) is queue_package.Verdict
+
+
+async def test_an_explicit_zero_max_attempts_is_refused_not_defaulted(
+    queue: SqliteMessageQueue,
+) -> None:
+    """``None`` means default; an explicit 0 is a caller mistake, refused loudly.
+
+    ``max_attempts or default`` would map an out-of-contract 0 onto a
+    plausible-looking 3 — a caller mistake silently converted into
+    normal-looking behaviour. Passing it through lets ``QueueMessage``'s own
+    validation refuse it at the enqueue call site, where the mistake is
+    visible.
+    """
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        await queue.enqueue(WORKERS, {"task": "compile"}, max_attempts=0)
+
+
+async def test_the_visibility_deadline_is_measured_after_the_lock(
+    queue: SqliteMessageQueue, db: Database
+) -> None:
+    """A ``now`` sampled before the transaction lock would shorten every window.
+
+    ``Database.transaction`` can wait on the process-wide asyncio lock; a
+    deadline anchored to a pre-lock timestamp could already be in the past
+    when the message is handed over, so ``reclaim_expired`` would immediately
+    requeue in-flight work. The claim samples ``now`` after the lock is held,
+    so the winner's visibility window is the full caller-chosen length.
+    """
+    await queue.enqueue(WORKERS, {"task": "compile"})
+
+    lock_started = asyncio.Event()
+
+    async def _hold_the_write_lock() -> None:
+        async with db._write_lock:
+            lock_started.set()
+            await asyncio.sleep(0.3)
+
+    holder = asyncio.create_task(_hold_the_write_lock())
+    try:
+        await lock_started.wait()
+        t0 = utc_now()
+        claimed = await queue.claim(WORKERS, "worker-1", visibility_timeout=2)
+    finally:
+        await holder
+
+    assert len(claimed) == 1
+    window = claimed[0].visible_after - t0
+    # Pre-lock sampling anchors the deadline to t0 (window == 2s); post-lock
+    # sampling adds the ~0.3s the lock was held. The margin is wide enough
+    # to be clock-noise-proof and tight enough to separate the two.
+    assert window >= timedelta(seconds=2, milliseconds=200), (
+        f"the visibility window was shortened by the lock wait: {window}"
+    )
