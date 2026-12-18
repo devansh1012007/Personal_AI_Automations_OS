@@ -652,6 +652,10 @@ VALID_SCHEMA_CASES: list[tuple[dict[str, object], object, int]] = [
     ({"type": "array", "maxItems": 2}, [1, 2, 3], 1),
     ({"type": "array", "uniqueItems": True}, [1, 1], 1),
     ({"type": "array", "uniqueItems": True}, [1, 2], 0),
+    # 1 and True are distinct JSON values: Python equality calls them equal,
+    # and a bool/int mixture must not fail a valid array (row 596).
+    ({"type": "array", "uniqueItems": True}, [1, True], 0),
+    ({"type": "array", "uniqueItems": True}, [True, True], 1),
     ({"type": "object", "minProperties": 1}, {}, 1),
     ({"type": "object", "maxProperties": 1}, {"a": 1, "b": 2}, 1),
     ({"type": "object", "required": ["a"]}, {}, 1),

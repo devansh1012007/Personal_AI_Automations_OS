@@ -418,8 +418,8 @@ def test_a_modify_gaining_a_trailing_newline_keeps_it(tmp_path: Path) -> None:
 
     A hunk whose new side reaches the new end of file and carries no
     no-newline marker describes a newline-terminated file — even when the
-    prior file had no trailing newline. Before the fix this dry run
-    planned ``b"d"`` and the applied file lost the newline.
+    prior file had no trailing newline. Pre-fix, the plan dropped that
+    newline (``b"a\\nb\\nd"``); the assertion below pins the corrected bytes.
     """
     workspace = tmp_path / "workspace"
     workspace.mkdir()

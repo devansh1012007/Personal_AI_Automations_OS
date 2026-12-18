@@ -350,3 +350,36 @@ async def test_a_run_that_cannot_start_the_sandbox_raises(tmp_path: Path) -> Non
 
     with pytest.raises(SandboxError):
         await runner.run(tmp_path)
+
+
+def test_a_missing_third_party_module_is_not_a_missing_runner() -> None:
+    """``pytest_mock`` absent is not ``pytest`` absent (row 597).
+
+    The bare ``No module named pytest`` substring matched any module whose
+    name merely *started* with pytest, so a run missing a third-party
+    ``pytest_*`` plugin was misreported as "pytest is not installed" — a
+    wrong diagnosis pointing at the wrong fix. The quoted traceback form
+    requires the closing quote, and the bare form requires a word boundary.
+    """
+    runner, _ = _runner()
+
+    parsed = runner.parse(
+        _result(
+            exit_code=1,
+            stdout="",
+            stderr="ModuleNotFoundError: No module named 'pytest_mock'",
+        )
+    )
+
+    assert parsed.pytest_available is True
+    assert parsed.tests_collected is True
+    assert (parsed.failure_reason or "") != "pytest is not installed"
+
+    quoted = runner.parse(
+        _result(
+            exit_code=1,
+            stdout="",
+            stderr="ModuleNotFoundError: No module named 'pytest'",
+        )
+    )
+    assert quoted.pytest_available is False

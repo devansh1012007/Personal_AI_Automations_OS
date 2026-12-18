@@ -19,9 +19,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from paa.core.errors import ValidationError
+from paa.validation import workspace as workspace_module
 from paa.validation.workspace import (
     DEFAULT_EXCLUDE_SUFFIXES,
     DEFAULT_EXCLUDES,
@@ -453,3 +456,85 @@ def test_the_snapshot_payload_is_ledger_shaped(tmp_path: Path) -> None:
     assert payload["file_count"] == 1
     assert payload["skipped_count"] == 0
     assert "entries" not in payload
+
+
+# -- the mirror and the restore fail honestly ---------------------------------
+
+
+class _CopyFails:
+    """A ``shutil`` stand-in whose ``copy2`` fails for one named file.
+
+    Replaces the ``shutil`` name inside the workspace module only, so the
+    simulated device failure (ENOSPC, EIO) is deterministic and does not
+    depend on the test user's privileges — a mode-000 file would not stop
+    a root run at all.
+    """
+
+    def __init__(self, victim: str, real_shutil: Any) -> None:
+        self._victim = victim
+        self._real = real_shutil
+
+    def copy2(self, source: Any, destination: Any) -> None:
+        if str(destination).endswith(self._victim):
+            raise OSError(28, "No space left on device")
+        self._real.copy2(source, destination)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+def test_a_backup_that_cannot_mirror_every_file_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partial mirror is worse than no backup (row 598).
+
+    Per-file copy failures were logged and swallowed; ``backup`` returned
+    the target directory as success, and the caller discovered the gap only
+    at restore time — via a manifest hash that no longer described the
+    backup it was handed. The mirror must not be trusted for restore: the
+    refusal is the API-level signal, with the marker still on disk so the
+    partial mirror is diagnosable. (F16)
+    """
+    root = _tree(tmp_path / "ws", {"a.txt": "alpha\n", "b.txt": "beta\n"})
+    snapshot = WorkspaceSnapshot.capture(root)
+    monkeypatch.setattr(
+        workspace_module,
+        "shutil",
+        _CopyFails("a.txt", workspace_module.shutil),
+    )
+
+    with pytest.raises(ValidationError, match="backup is incomplete"):
+        snapshot.backup(tmp_path / "backup")
+
+    marker = tmp_path / "backup" / workspace_module.MANIFEST_HASH_MARKER
+    assert marker.exists()  # the partial mirror stays diagnosable on disk
+
+
+def test_a_restore_copy_failure_is_recorded_not_fatal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy that fails mid-restore becomes a row, not a traceback (row 599).
+
+    ``shutil.copy2`` inside the restore loop was unguarded: one failing
+    copy aborted the whole restore with an ``OSError``, no ``RestoreReport``
+    at all — the caller's recovery engine got an exception where its
+    contract promised a report. The per-file failure is recorded and the
+    walk continues, like every other per-file outcome.
+    """
+    root = _tree(tmp_path / "ws", {"a.txt": "alpha\n", "b.txt": "beta\n"})
+    snapshot = WorkspaceSnapshot.capture(root)
+    backup = snapshot.backup(tmp_path / "backup")
+    (root / "a.txt").write_text("clobbered\n", encoding="utf-8")
+    monkeypatch.setattr(
+        workspace_module,
+        "shutil",
+        _CopyFails("a.txt", workspace_module.shutil),
+    )
+
+    report = WorkspaceSnapshot.restore(snapshot, backup, root)
+
+    assert report.failed == ("a.txt",)
+    assert report.ok is False
+    # The walk continued: the healthy file still came back.
+    assert report.restored == ("b.txt",)
+    assert (root / "b.txt").read_text(encoding="utf-8") == "beta\n"
