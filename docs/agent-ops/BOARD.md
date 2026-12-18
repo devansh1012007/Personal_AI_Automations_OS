@@ -343,24 +343,29 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Archive (finished rows)
 
-### Closed campaign: P2-MEDIUM-VERIFY — the audit ledger's MEDIUM reconciliation, wave 1 (2026-12-18, closed — merged as the wave-1 PR)
+### Closed campaign: P2-MEDIUM-VERIFY — the audit ledger's MEDIUM reconciliation, all 180 rows (2026-12-18, closed — waves landed as PRs #37/#38/#39/#40 + the bookkeeping PR)
 
 - Run dir: `docs/agent-ops/20261218-p2m-verify/`; plan basis:
   `docs/audit/remediation/phase-p2-p3-medium-low.md` (the P2 module-batch recipe).
-  Branch: `ops/20261218-p2m-verify-w1` @ BASE `d33c98d`.
-- Scope: the 51 open MEDIUM rows in storage (222-241), tui (246-262) and coder
-  (116-129), verified module batch by module batch by three isolated-worktree
-  subagents against the live tree (handling code read per row, covering tests run).
-- Verdict: all 51 ALREADY-FIXED by the earlier P2 wave series (WS-M1 `ff05510`,
-  WS-M2 `036ac0a`, WS-M4 `ec66b76`) — the rows had never been flipped. Every
-  row's covering test named and run; evidence per row in
-  `reports/W1-storage.md` / `reports/W1-tui.md` / `reports/W1-coder.md`.
-- Disposition: rows flipped to `FIXED-ON-TOUCH` with the fix commits cited;
-  remediation README "Status at a glance" and progress.md updated (remaining:
-  517 = 129 MEDIUM + 388 LOW). No production or test file changed; the
-  reconciliation is the deliverable. Waves 2-4 continue the sweep (cli,
-  pipelines, skills, models, memory, validation, marketplace, agents,
-  improvement, tests, chat, evals, thread, acp, api, the small modules).
+  Branches: `ops/20261218-p2m-verify-w1` (wave 1 bookkeeping, PR #37) and the
+  batch branches `audit/p2m-cli` (PR #38), `audit/p2m-agents-improvement` (PR #39),
+  `audit/p2m-small` (PR #40), plus this bookkeeping branch (waves 2-4).
+- Scope: ALL 180 open MEDIUM rows (storage, tui, coder, cli, pipelines, skills,
+  models, memory, validation, marketplace, agents, improvement, tests, chat,
+  evals, thread, acp, api, config, improve, observability, observe, runtime,
+  core, docssite, context, docsgraph, mcp, paa_pipeline, deploy, pyproject,
+  .env.example) — verified module batch by module batch by twelve isolated-worktree
+  subagent runs against the live tree (handling code read per row, covering tests
+  run; the tests slice additionally mutation-checked its covering tests).
+- Verdict: 179 of 180 ALREADY-FIXED by the earlier WS-M1..M15 series and the
+  recovery re-applies — the rows had never been flipped. The two real finds:
+  **row 88** (`StrategicPlanner.plan` was free against the context budget —
+  fixed test-first, `bb7d502`) and the missing covering-test pins (rows 75/77/
+  111/134/149/202). Row 82 is `WONTFIX-DOCUMENTED` per the plan's judgement rule.
+- Disposition: rows flipped to `FIXED-ON-TOUCH` with fix commits cited; evidence
+  per row in `reports/W1-*.md` / `W2.md` / `W3.md` / `W4.md`; remediation README
+  and progress.md updated. **MEDIUMs remaining: zero.** The open ledger is the
+  388 LOWs for the P3 themed sweeps.
 
 
 ### Archived campaign: EVRT — the evidence-runtime implementation (2026-12-13, closed 2026-12-14)
