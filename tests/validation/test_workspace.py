@@ -23,10 +23,11 @@ from typing import Any
 
 import pytest
 
+from paa.core.errors import ValidationError
+from paa.validation import workspace as workspace_module
 from paa.validation.workspace import (
     DEFAULT_EXCLUDE_SUFFIXES,
     DEFAULT_EXCLUDES,
-    MANIFEST_HASH_MARKER,
     WorkspaceSnapshot,
     hash_file,
 )
@@ -494,9 +495,6 @@ def test_a_backup_that_cannot_mirror_every_file_is_refused(
     refusal is the API-level signal, with the marker still on disk so the
     partial mirror is diagnosable. (F16)
     """
-    from paa.core.errors import ValidationError
-    from paa.validation import workspace as workspace_module
-
     root = _tree(tmp_path / "ws", {"a.txt": "alpha\n", "b.txt": "beta\n"})
     snapshot = WorkspaceSnapshot.capture(root)
     monkeypatch.setattr(
@@ -508,7 +506,7 @@ def test_a_backup_that_cannot_mirror_every_file_is_refused(
     with pytest.raises(ValidationError, match="backup is incomplete"):
         snapshot.backup(tmp_path / "backup")
 
-    marker = tmp_path / "backup" / MANIFEST_HASH_MARKER
+    marker = tmp_path / "backup" / workspace_module.MANIFEST_HASH_MARKER
     assert marker.exists()  # the partial mirror stays diagnosable on disk
 
 
@@ -523,8 +521,6 @@ def test_a_restore_copy_failure_is_recorded_not_fatal(
     contract promised a report. The per-file failure is recorded and the
     walk continues, like every other per-file outcome.
     """
-    from paa.validation import workspace as workspace_module
-
     root = _tree(tmp_path / "ws", {"a.txt": "alpha\n", "b.txt": "beta\n"})
     snapshot = WorkspaceSnapshot.capture(root)
     backup = snapshot.backup(tmp_path / "backup")
