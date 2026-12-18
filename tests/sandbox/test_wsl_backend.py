@@ -890,8 +890,23 @@ class TestTheEnvAssignmentsAreIdentifierChecked:
 
         wrapped = fake_wsl.run_wrapped_command()
         # The values are distinctive on purpose: a value in the wrapped
-        # string means the key shipped.
-        for value in ("64", "C:\\Windows", ".COM;.EXE;.BAT", "C:\\Temp"):
+        # string means the key shipped. The keys are checked as whole
+        # assignments, not as bare values: an env-assignment is atomic
+        # (``KEY=VALUE``), so a missing assignment proves both halves —
+        # while a bare value probe ("64") false-positives on any host
+        # fragment that happens to embed the same digits (a pytest tmp
+        # counter, a CPU count in a runner env).
+        for key in (
+            "NUMBER_OF_PROCESSORS",
+            "SYSTEMROOT",
+            "WINDIR",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+        ):
+            assert f"{key}=" not in wrapped, f"the bootstrap key {key} reached the distro"
+        # The distinctive payloads did not ship either.
+        for value in ("C:\\Windows", ".COM;.EXE;.BAT", "C:\\Temp"):
             assert value not in wrapped, f"the bootstrap value {value!r} reached the distro"
         # The ordinary name beside them still travels, so the filter is not
         # a blanket silence.
