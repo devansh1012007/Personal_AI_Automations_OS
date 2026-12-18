@@ -30,6 +30,7 @@ from typing import Any
 
 import pytest
 
+from paa.core.errors import PaaError
 from paa.ledger.events import canonical_json
 from paa.mcp.protocol import (
     AUTH_REQUIRED,
@@ -42,6 +43,7 @@ from paa.mcp.protocol import (
     PROTOCOL_VERSION,
     SERVER_NAME,
     encode_frame,
+    wire_code_for,
 )
 from tests.mcp_server.conftest import error_code, structured
 
@@ -459,3 +461,36 @@ class TestInternalFault:
         # ...and no signal exists: the refusal preceded the write.
         signals = [s async for s in h.signals.iter_by_channel("chat.turn", newest_first=True)]
         assert signals == []
+
+
+class TestTheFrozenPipelineWireCodes:
+    """The pipeline table's frozen codes survive the hop through this module.
+
+    ``wire_code_for`` is the one map between the pipeline vocabulary and
+    this wire: dropping a frozen code (-32003/-32004/-32005/-32008) would
+    misclassify that fault as an internal error — a message-redacted
+    -32603 a harness cannot distinguish from a genuine crash.
+    """
+
+    @pytest.mark.parametrize(
+        ("exception_type", "expected_code"),
+        [
+            ("GateRejectedError", -32003),
+            ("PipelineDivergedError", -32004),
+            ("PipelineCancelledError", -32005),
+            ("OutcomeUnknownError", -32008),
+        ],
+    )
+    def test_each_frozen_pipeline_code_maps_to_itself(
+        self, exception_type: str, expected_code: int
+    ) -> None:
+        from paa.pipelines import base as pipeline_base
+
+        if exception_type == "PipelineDivergedError":
+            exc = pipeline_base.PipelineDivergedError(3, "aa", "bb")
+        else:
+            exc = getattr(pipeline_base, exception_type)("the fault")
+        assert wire_code_for(exc) == expected_code
+
+    def test_an_unmapped_paa_error_is_still_an_internal_error(self) -> None:
+        assert wire_code_for(PaaError("not in the table")) == INTERNAL_ERROR
