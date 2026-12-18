@@ -323,11 +323,15 @@ def opencode(
     ),
     timeout_s: float = typer.Option(120.0, "--timeout", help="Budget on the prompt turn, seconds."),
     mode: str = typer.Option(
-        "ask", "--mode", help="Policy mode for mediated tool calls: ask, accept_edits, plan, bypass."
+        "ask",
+        "--mode",
+        help="Policy mode for mediated tool calls: ask, accept_edits, plan, bypass.",
     ),
     allow: list[str] = typer.Option(None, "--allow", help="Pre-allow rule, repeatable."),
     deny: list[str] = typer.Option(None, "--deny", help="Deny rule; deny always wins."),
-    ask: list[str] = typer.Option(None, "--ask", help="Force-ask rule; unattended asks are refused."),
+    ask: list[str] = typer.Option(
+        None, "--ask", help="Force-ask rule; unattended asks are refused."
+    ),
     pass_env: list[str] = typer.Option(
         None,
         "--pass-env",
