@@ -88,7 +88,7 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 
 ## Failure behavior
 
-- Invalid correlation id → `typer.Exit(1)` (`cli/main.py:985`).
+- Invalid correlation id → `typer.Exit(1)` (`cli/main.py:1152`).
 - Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:574-576`).
 - `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:302-303`).
 - Unknown mode → printed red, exit 1 (`cli/main.py:945-946`, `cli/coder.py:138-142`).
