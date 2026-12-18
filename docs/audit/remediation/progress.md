@@ -99,3 +99,23 @@ wiring point is named in the ledger row.
 
 **MEDIUMs remaining: zero.** The open ledger is the 388 LOWs for the P3 themed
 sweeps (doc drift, error-message quality, dead code, judgement triage).
+
+## P3 LOW sweep (2026-12-18) — campaign complete
+
+Twelve worktree batches (L01-L12, PRs #42/#43/#44) dispositioned all 388 open
+LOW rows: 369 verified fixed live (≈84 covering-test pins added, test-only
+commits), 6 REAL fixed in the sweep, 12 `WONTFIX-DOCUMENTED` with rationale
+(row 288 carries the `--host-uds` narrowing recipe as backlog). Row-level
+disposition: `docs/agent-ops/20261218-p2m-verify/reports/W5-low.md`.
+
+| Severity | Total | Fixed | Remaining |
+|---|---|---|---|
+| CRITICAL | 4 | 4 | 0 |
+| HIGH | 69 | 69 | 0 |
+| MEDIUM | 211 | 210 | 0 (1 wontfix-documented) |
+| LOW | 389 | 377 | 0 (12 wontfix-documented) |
+| **Total** | **673** | **660** | **0 (13 wontfix-documented)** |
+
+**Every one of the 673 audit findings now carries a terminal status. The
+remediation campaign is complete** — the plan's remaining work is operator-gated
+by its own rules (G1 real-model run, the P6 pilot, recruitment), not by findings.
