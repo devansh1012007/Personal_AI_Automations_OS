@@ -1419,12 +1419,25 @@ class TestFlagRefusalsBeforeAnythingIsBuilt:
         The recorder's MemoryCap model would raise a bare pydantic
         ValidationError after the flag was parsed; ``min=1`` moves the
         refusal to the usage door, where a bad flag belongs.
+
+        The refusal is rendered through typer's rich error panel, whose
+        wrap points depend on the effective console width of the host
+        (the flag name can wrap inside the box). The assertion strips
+        the ANSI codes and the box chrome, collapses the whitespace and
+        re-joins a hyphen wrap, so the wording is checked, not the
+        renderer's line breaks.
         """
         result = runner.invoke(app, ["record", "run", "--memory-mb", "0", "--", "echo"])
 
+        import re
+
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+        plain = re.sub(r"[│╭─╮╰╯]+", " ", plain)
+        flat = " ".join(plain.split()).replace("- ", "-")
+
         assert result.exit_code == 2
-        assert "Invalid value for '--memory-mb'" in result.output
-        assert "greater than or equal to 1" in result.output
+        assert "Invalid value for '--memory-mb'" in flat
+        assert "greater than or equal to 1" in flat
 
 
 @pytest.mark.requires_api
