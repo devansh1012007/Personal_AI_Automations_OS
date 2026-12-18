@@ -850,8 +850,7 @@ class ChiefOrchestrator:
                     role=AgentRole.ORCHESTRATOR,
                     attempt=0,
                     discriminator=(
-                        f"subagent-dispatch:{ctx.task_id}:{target}:"
-                        f"{child_ctx.recursion_depth}:refused"
+                        f"subagent-dispatch:{child_ctx.task_id}:refused"
                     ),
                 )
                 return AgentResult.failure(
@@ -880,8 +879,7 @@ class ChiefOrchestrator:
                 role=AgentRole.ORCHESTRATOR,
                 attempt=0,
                 discriminator=(
-                    f"subagent-dispatch:{ctx.task_id}:{target}:"
-                    f"{child_ctx.recursion_depth}:assigned"
+                    f"subagent-dispatch:{child_ctx.task_id}:assigned"
                 ),
             )
             message = AgentMessage(
