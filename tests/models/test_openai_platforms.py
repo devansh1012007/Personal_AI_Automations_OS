@@ -162,3 +162,26 @@ async def test_unauthenticated_local_provider_sends_no_auth_header() -> None:
     provider = build_provider("vllm", client=mock_client(recorder))
     await provider.complete(CompletionRequest(messages=(Message.user("ping"),)))
     assert recorder.header("authorization") is None
+
+
+async def test_a_no_models_listing_platform_answers_405_with_healthy() -> None:
+    """Perplexity pins ``models_path`` to its POST-only chat path.
+
+    The healthcheck GETs that path, so the *only* answer the platform can
+    ever give is 405 — read as unhealthy, the provider reported broken
+    forever. With ``no_models_listing`` set, a 405 is reachability (the
+    endpoint exists and routes; only the method is "wrong") and reports
+    healthy; without the flag, a 405 stays unhealthy, as for a platform
+    that genuinely exposes ``/models`` but refused.
+    """
+
+    def method_not_allowed(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(405)
+
+    perplexity = build_provider(
+        "perplexity", client=mock_client(RequestRecorder(method_not_allowed))
+    )
+    assert await perplexity.healthcheck() is True
+
+    openai = build_provider("openai", client=mock_client(RequestRecorder(method_not_allowed)))
+    assert await openai.healthcheck() is False
