@@ -93,7 +93,11 @@ def test_build_local_inference_defaults_to_loopback() -> None:
 
 
 def test_build_local_inference_rejects_a_hosted_backend() -> None:
-    with pytest.raises(UnknownProviderError):
+    # ``openai`` is a *known* provider, so the refusal must state the real
+    # problem ("not a localhost provider") rather than "unknown model
+    # provider 'openai'" — which would list 'openai' among the known rows
+    # in the same breath.
+    with pytest.raises(UnknownProviderError, match="not a localhost provider"):
         build_local_inference("openai")
 
 
