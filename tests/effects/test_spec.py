@@ -120,6 +120,10 @@ class TestCompensationSpec:
             "trail/",
             "nul\x00byte.txt",
             "x" * 1025,
+            # The posix-looking drive-letter form: absolute on the module's
+            # Windows 11 target even though it carries no backslash, so the
+            # backslash rule alone cannot catch it (ledger row 394).
+            "C:/win/path.txt",
         ],
     )
     def test_paths_that_cannot_be_jailed_honestly_are_refused(self, path: str) -> None:
@@ -264,6 +268,63 @@ class TestPayloadRoundTrip:
                     "seq": 1,
                     "event_type": "PIPELINE_CALL_COMPLETED",
                 },
+            },
+            # Type-strict version gate (ADR-0046's v-field rule): ``True``
+            # and ``1.0`` compare equal to 1 but declare no version, so a
+            # payload that is otherwise a well-formed v2 record still reads
+            # as no effect (ledger row 396).
+            {
+                "v": True,
+                "id": _SHA_A,
+                "kind": "irreversible",
+                "scope": str(_LINEAGE),
+                "owner": {
+                    "lineage": str(_LINEAGE),
+                    "seq": 1,
+                    "event_type": "PIPELINE_CALL_COMPLETED",
+                },
+                "compensation": None,
+            },
+            {
+                "v": 1.0,
+                "id": _SHA_A,
+                "kind": "irreversible",
+                "scope": str(_LINEAGE),
+                "owner": {
+                    "lineage": str(_LINEAGE),
+                    "seq": 1,
+                    "event_type": "PIPELINE_CALL_COMPLETED",
+                },
+                "compensation": None,
+            },
+            # An unhashable kind is a TypeError out of the enum lookup on
+            # Python 3.11 (not a ValueError): the total-reader contract
+            # still answers None (ledger row 395).
+            {
+                "v": 1,
+                "id": _SHA_A,
+                "kind": ["file_write"],
+                "scope": str(_LINEAGE),
+                "owner": {
+                    "lineage": str(_LINEAGE),
+                    "seq": 1,
+                    "event_type": "PIPELINE_CALL_COMPLETED",
+                },
+            },
+            # Same total read for an unhashable compensation action: the
+            # broken compensation refuses the whole record, TypeError
+            # included.
+            {
+                "v": 1,
+                "id": _SHA_A,
+                "kind": "irreversible",
+                "scope": str(_LINEAGE),
+                "owner": {
+                    "lineage": str(_LINEAGE),
+                    "seq": 1,
+                    "event_type": "PIPELINE_CALL_COMPLETED",
+                },
+                "compensation": {"action": ["restore"], "path": "x"},
             },
         ],
     )

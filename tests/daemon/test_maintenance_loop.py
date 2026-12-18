@@ -15,7 +15,7 @@ orphans / reconcile never run via the tick).
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -608,3 +608,49 @@ class TestDispatchReapsExpiredClaims:
         assert row["attempts"] == 3
         dead = await queue.dead_letters(StreamName.ORCHESTRATOR_CORE)
         assert [m.id for m in dead] == [msg.id]
+
+    async def test_a_failed_run_nacks_with_a_deferring_retry_delay(
+        self, runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """F07: a deterministically failing task is not re-claimed and
+        fully re-run back-to-back at zero delay.
+
+        The failure path's nack carries a ``retry_delay_seconds`` grown from
+        the claim snapshot's attempts field, so the failed message returns
+        to ``ready`` with a ``visible_after`` strictly in the future — the
+        very next dispatch pass finds nothing claimable. Reversal: dropping
+        the delay (the old bare ``nack(msg.id, ...)``) leaves the message
+        immediately visible again, and a dead-letter-bound task burns its
+        attempt budget in one hot loop.
+        """
+        from paa.storage.queue.base import StreamName
+        from paa.storage.queue.sqlite_backend import SqliteMessageQueue
+
+        queue = SqliteMessageQueue(runtime.db)
+        runtime.queue = queue
+        daemon = Daemon(runtime)
+
+        msg = await queue.enqueue(
+            StreamName.ORCHESTRATOR_CORE, {"correlation_id": str(uuid.uuid4())}
+        )
+
+        async def deterministic_failure(correlation_id: Any) -> None:
+            raise RuntimeError("this task always fails")
+
+        monkeypatch.setattr(runtime, "run", deterministic_failure)
+
+        assert await daemon._claim_and_run() == 1
+        row = await runtime.db.fetch_one(
+            "SELECT status, attempts, visible_after FROM queue_messages WHERE id = ?",
+            (msg.id,),
+        )
+        assert row is not None
+        assert row["status"] == "ready"
+        assert row["attempts"] == 1
+        deferred = datetime.fromisoformat(row["visible_after"])
+        assert deferred > utc_now(), (
+            "the failed task is visible again immediately — the nack rode "
+            "no retry delay, so a dead-letter-bound task hot-loops"
+        )
+        # And the backoff window is honoured: nothing to claim right now.
+        assert await queue.claim(StreamName.ORCHESTRATOR_CORE, "daemon") == []

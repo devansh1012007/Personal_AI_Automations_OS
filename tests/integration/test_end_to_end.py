@@ -450,3 +450,29 @@ class TestIdempotentBoot:
             assert await rt3.ledger.count() == count_after_first
         finally:
             await rt3.close()
+
+
+class TestExplicitEmptyPlan:
+    """``ScriptedModel(steps=[])`` must hand the empty plan through verbatim.
+
+    The fixture once built its steps with ``steps or [...]``, which
+    conflated an explicitly empty plan with "unset" and silently swapped in
+    the default mutating step — so a test of the planner's empty-plan
+    refusal would have exercised the wrong data and passed for the wrong
+    reason. The refusal is real: ``paa/agents/reasoning.py`` raises on
+    ``not steps``, and a run whose planner refuses lands FAILED.
+    """
+
+    async def test_an_explicitly_empty_plan_reaches_the_planners_refusal(
+        self, build_runtime: Any
+    ) -> None:
+        model = ScriptedModel(steps=[])
+        rt = await build_runtime(model=model)
+        try:
+            outcome = await rt.submit_and_run("summarise today's notes")
+            # The default mutating step did NOT run in the empty plan's
+            # place: the planner's refusal is what failed the run.
+            assert outcome.phase is TaskPhase.FAILED
+            assert not outcome.ok
+        finally:
+            await rt.close()
