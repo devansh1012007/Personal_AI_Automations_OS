@@ -339,6 +339,58 @@ def test_every_required_variable_is_documented_in_the_env_example() -> None:
         )
 
 
+def test_the_s3_endpoint_is_an_overridable_interpolation_not_a_literal() -> None:
+    """The documented ``PAA_STORAGE__S3_ENDPOINT`` override re-points the stack.
+
+    The runtime's ``environment:`` entry for the object-store endpoint used
+    to be the literal ``http://seaweedfs:8333``. A value written in a
+    compose ``environment:`` block beats ``env_file``, so the override
+    ``.env.example`` documents was silently ignored: the stack spoke to
+    SeaweedFS no matter what the operator set. Interpolated —
+    ``${PAA_STORAGE__S3_ENDPOINT:-http://seaweedfs:8333}`` — the shell that
+    runs ``docker compose up`` (or the project ``.env``, which feeds
+    interpolation) re-points the stack without editing the compose file,
+    and the SeaweedFS default stands when nothing is set. The endpoint is
+    the protocol's setting, not a constant: the same client and the same
+    test suite then work against either substrate.
+    """
+    entries = [
+        (service, value)
+        for path in COMPOSE_FILES
+        for service, key, value in _environment_entries(path)
+        if key == "PAA_STORAGE__S3_ENDPOINT"
+    ]
+    assert entries, (
+        "no compose file sets PAA_STORAGE__S3_ENDPOINT any more — the "
+        "runtime would read no endpoint at all, and this check would pass "
+        "vacuously"
+    )
+    for service, value in entries:
+        substitutions = _INTERPOLATION.findall(value)
+        assert substitutions, (
+            f"{service}.PAA_STORAGE__S3_ENDPOINT is the literal {value!r}. A "
+            "literal in an ``environment:`` block beats ``env_file``, so the "
+            "override .env.example documents is silently ignored — interpolate "
+            "it with a fallback (${PAA_STORAGE__S3_ENDPOINT:-...}) instead."
+        )
+        assert len(substitutions) == 1, (
+            f"{service}.PAA_STORAGE__S3_ENDPOINT substitutes {substitutions} — "
+            "one endpoint, one substitution"
+        )
+        name, suffix = substitutions[0]
+        assert name == "PAA_STORAGE__S3_ENDPOINT", (
+            f"{service}.PAA_STORAGE__S3_ENDPOINT substitutes ${{{name}}} — the "
+            "variable must be the one .env.example documents"
+        )
+        assert suffix == ":-http://seaweedfs:8333", (
+            f"{service}.PAA_STORAGE__S3_ENDPOINT substitutes "
+            f"${{{name}{suffix}}}. The fallback is the documented default — a "
+            f"bare ${{{name}}} would start the stack with an empty endpoint, "
+            "and any other literal re-hardcodes the constant under another "
+            "spelling."
+        )
+
+
 def test_the_env_example_does_not_claim_the_legacy_names_are_accepted() -> None:
     """The promise and the code cannot drift apart again.
 

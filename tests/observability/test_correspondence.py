@@ -41,6 +41,7 @@ those call sites.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,7 @@ from paa.core.errors import PaaError
 from paa.core.types import TERMINAL_EVENTS, EventType, PermissionMode
 from paa.ledger.replay import TaskPhase
 from paa.observability.tracing import Span, SpanStatus
+from paa.pipelines.base import PipelineStatus
 from paa.runtime import Runtime
 
 #: The sandbox command the scripted step runs — the same minimal new-file
@@ -277,3 +279,39 @@ class TestAFailedRun:
         assert row.exit_code == 1
         assert row.error_detail is not None
         assert "PaaError" in row.error_detail
+
+    async def test_a_folded_failed_composition_is_not_a_clean_success_row(
+        self, runtime: Runtime
+    ) -> None:
+        """A composition that folds to FAILED without raising is a failed row.
+
+        ``run_composition`` returns FAILED and NEEDS_HUMAN results *without
+        raising* — the dispatch's ``except``-walk never sees them — so the
+        run row used to close with ``exit_code=0`` and the span carried no
+        ``outcome.phase`` at all: a failed ``builtin.manager`` composition
+        recorded in ``hot_serving_execution_runs`` as a clean success. The
+        terminal word on that door is the status enum itself, and only
+        COMPLETED closes the row as a success; here the malformed
+        decomposition folds to a named FAILED result, and the span and the
+        row must say so.
+        """
+        cid = await runtime.submit(
+            json.dumps({"delegations": "must be a list of {pipeline, goal} tables"}),
+            pipeline="builtin.manager",
+        )
+
+        result = await runtime.run(cid)
+        assert result.status is PipelineStatus.FAILED
+
+        # -- the span: the folded failure is named, not blank ---------------
+        spans = _spans_for(runtime, cid)
+        assert [s.name for s in spans] == ["task.run"]
+        assert spans[0].attributes["outcome.phase"] == "failed"
+
+        # -- the row: closed as a failure, joined by the same trace id ------
+        rows = await runtime.runs.query_runs(correlation_id=cid)
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.trace_id == spans[0].trace_id
+        assert row.is_finished
+        assert row.exit_code == 1
