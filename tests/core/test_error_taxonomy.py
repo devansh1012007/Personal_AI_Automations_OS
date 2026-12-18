@@ -16,7 +16,14 @@ import re
 from pathlib import Path
 
 import paa
-from paa.core.errors import LedgerError, PaaError, ReplayIntegrityError
+from paa.core.errors import (
+    LedgerError,
+    PaaError,
+    PermissionDeniedError,
+    RecursionGuardError,
+    ReplayIntegrityError,
+    SecurityScanError,
+)
 
 
 class TestReplayIntegrityError:
@@ -71,3 +78,46 @@ class TestReplayIntegrityError:
             "heals drift and records STATE_ROLLBACK_TRIGGERED, and no module "
             "may claim otherwise until a producer actually exists"
         )
+
+
+class TestRecursionGuardCycleRendering:
+    def test_a_cycleless_refusal_renders_an_empty_cycle_everywhere(self) -> None:
+        """``cycle=[]`` is one shape in every rendering, not two.
+
+        ``.cycle`` has always been a list (empty when no cycle closed), but
+        the payload and the string used to render ``cycle=None`` for a
+        depth refusal — reading as "not applicable" in one rendering and
+        "empty" in another. The constructor normalises before the base
+        call, so all three views agree.
+        """
+        exc = RecursionGuardError("the delegation went one floor too deep", depth=4, ceiling=3)
+        assert exc.cycle == []
+        assert exc.to_payload()["cycle"] == []
+        assert "cycle=[]" in str(exc)
+
+    def test_a_cycle_carries_into_every_rendering(self) -> None:
+        exc = RecursionGuardError("cycle", cycle=["a", "b"])
+        assert exc.cycle == ["a", "b"]
+        assert exc.to_payload()["cycle"] == ["a", "b"]
+        assert "cycle=['a', 'b']" in str(exc)
+
+
+class TestPolicySubclassesCarryTheirRule:
+    """``rule`` is the one field every policy refusal shares, so it must
+    ride the structured payload even for the subclasses that bypass
+    ``PolicyViolation.__init__``."""
+
+    def test_a_permission_refusal_records_its_rule(self) -> None:
+        exc = PermissionDeniedError(missing=["write_files"], mode="AUTO")
+        assert exc.rule == "permission_grant"
+        payload = exc.to_payload()
+        assert payload["rule"] == "permission_grant"
+        assert payload["missing"] == ["write_files"]
+        assert payload["mode"] == "AUTO"
+
+    def test_a_scan_refusal_records_its_rule(self) -> None:
+        exc = SecurityScanError([{"rule": "denied_import"}])
+        assert exc.rule == "ast_security_scan"
+        payload = exc.to_payload()
+        assert payload["rule"] == "ast_security_scan"
+        assert payload["finding_count"] == 1

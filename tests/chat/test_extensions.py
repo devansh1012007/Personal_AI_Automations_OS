@@ -23,8 +23,9 @@ from typing import Any
 
 import pytest
 
-from paa.chat.extensions import ChatExtensionSurface, render_capability_lines
+from paa.chat.extensions import ChatExtensionSurface, _read_frontmatter, render_capability_lines
 from paa.chat.loop import ChatReply
+from paa.core.errors import SkillContractError
 from paa.core.types import EventType, PermissionMode
 from paa.ledger.store import LedgerStore
 from paa.marketplace.installer import InstallGate
@@ -572,3 +573,44 @@ class TestMcpToolsAsChatCapabilities:
             "TOOL_CALL_COMPLETED",
         ]
         assert json.loads(turn_rows[0]["payload"])["tool"] == "echo"
+
+
+class TestStagedDirRefusesDotOnlyNames:
+    """``.`` and ``..`` are path segments, not skill names: staged under
+    them the bytes would land outside ``skills/installed/`` (or collapse
+    onto one shared directory), defeating the layout this module documents.
+    The contract's own name pattern keeps dots, so the refusal is exactly
+    the two dot-only segments, before any path is built.
+    """
+
+    @pytest.mark.parametrize("skill_name", [".", ".."])
+    def test_a_dot_only_name_is_refused_before_any_path_is_built(
+        self, skill_name: str, tmp_path: Path
+    ) -> None:
+        surface = ChatExtensionSurface(
+            ledger=LedgerStore(Database(tmp_path / "ledger.db")),
+            db=Database(tmp_path / "ledger.db"),
+            home=tmp_path / "home",
+        )
+        with pytest.raises(SkillContractError, match="dot-only"):
+            surface.staged_dir(skill_name, "1.0.0")
+        # Nothing was built outside installed/ either.
+        assert not (tmp_path / "home" / "skills" / "installed").exists()
+        assert not (tmp_path / "home" / "skills").exists()
+
+
+class TestFrontmatterIsTotal:
+    """``_read_frontmatter`` yields ``{}`` for anything it cannot read —
+    including a present-but-not-UTF-8 SKILL.md (``UnicodeDecodeError`` is a
+    ``ValueError``, not an ``OSError``, so it used to escape the contract
+    and crash the caller).
+    """
+
+    def test_a_non_utf8_skill_md_yields_no_keys(self, tmp_path: Path) -> None:
+        skill_dir = tmp_path / "skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_bytes(b"---\nname: caf\xe9\n---\nbody\n")
+        assert _read_frontmatter(skill_dir) == {}
+
+    def test_a_missing_file_yields_no_keys(self, tmp_path: Path) -> None:
+        assert _read_frontmatter(tmp_path / "nope") == {}

@@ -4,7 +4,7 @@ hardcoded refusal to auto-resolve contradictions."""
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -212,6 +212,21 @@ class TestBudget:
         report = await MemoryCurator(db).run_maintenance(start_phase=CurationPhase.ANALYZE)
         assert CurationPhase.ANALYZE in report.completed_phases
         assert CurationPhase.DECAY not in report.completed_phases
+
+
+class TestNaiveNowRefused:
+    async def test_a_naive_now_is_refused_at_the_door(self, db: Database) -> None:
+        """A naive ``now`` never reaches the phases.
+
+        It would otherwise crash mid-sweep as a raw ``TypeError`` (the naive
+        minus aware subtraction inside ``decay.idle_days``) and *again*
+        inside ``CurationReport.summary()``'s ``finished_at - started_at``
+        subtraction — which sits outside the per-phase guards. The pass
+        validates both sides of that subtraction before any phase runs, with
+        the same ``ValueError`` the decay layer raises.
+        """
+        with pytest.raises(ValueError, match="now must be timezone-aware"):
+            await MemoryCurator(db).run_maintenance(now=datetime(2026, 1, 1))
 
 
 class TestRobustness:

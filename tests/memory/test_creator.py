@@ -22,7 +22,7 @@ from paa.memory.creator import (
     RuleBasedExtractor,
     SignalEnvelope,
 )
-from paa.memory.facts import Fact, FactRepository
+from paa.memory.facts import Fact, FactRepository, trigram_similarity
 from paa.storage.relational.database import Database, to_iso, utc_now
 
 
@@ -1187,3 +1187,59 @@ class TestExtractionDropCounts:
             "claimed", "processed", "ignored", "malformed",
             "quarantined", "errors", "facts_written",
         }
+
+
+class TestFuzzyEntityProvenance:
+    """A trigram entity hit is a *guess*, and the durable record must say so.
+
+    ``_resolve_entities`` annotates the candidate's provenance when the
+    entity resolved through the fuzzy rung (the exact and alias rungs stay
+    unannotated), so a fuzzy link cannot look identical to an exact one
+    once the fact is written — the ``Entity.match`` docstring's own warning,
+    enforced at the write site.
+    """
+
+    async def test_fuzzy_entity_match_is_recorded_on_the_written_fact(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        repo = FactRepository(db)
+        await repo.upsert_entity("project", "Widget Service")
+
+        signal = _row(
+            {
+                "facts": [
+                    {"subject": "Widget Servic", "predicate": "status", "object": "active"}
+                ]
+            }
+        )
+        result = await creator.process_signal(signal)
+
+        assert result.outcome is ProcessingOutcome.PROCESSED
+        fact = await repo.get_fact(result.facts_written[0])
+        assert fact is not None
+        # The fact targets the resolved incumbent entity …
+        assert fact.entity_name == "Widget Service"
+        # … and the guess that linked it is on the record, with its score.
+        assert fact.provenance["entity_match"] == "fuzzy"
+        assert fact.provenance["entity_match_score"] == pytest.approx(
+            trigram_similarity("Widget Servic", "Widget Service")
+        )
+
+    async def test_exact_match_writes_no_match_annotation(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        """The exact rung stays unannotated: provenance names only guesses."""
+        repo = FactRepository(db)
+        await repo.upsert_entity("project", "Widget Service")
+
+        signal = _row(
+            {"facts": [{"subject": "Widget Service", "predicate": "status", "object": "active"}]}
+        )
+        result = await creator.process_signal(signal)
+
+        assert result.outcome is ProcessingOutcome.PROCESSED
+        fact = await repo.get_fact(result.facts_written[0])
+        assert fact is not None
+        assert fact.entity_name == "Widget Service"
+        assert "entity_match" not in fact.provenance
+        assert "entity_match_score" not in fact.provenance
