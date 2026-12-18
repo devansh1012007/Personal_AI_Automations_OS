@@ -27,7 +27,7 @@ import pytest
 from paa.core.errors import PaaError
 from paa.core.types import Permission
 from paa.skills import secrets as secrets_module
-from paa.skills.secrets import _MAGIC_FERNET, _MAGIC_XOR, SecretBroker
+from paa.skills.secrets import _MAGIC_FERNET, _MAGIC_XOR, SecretBroker, SecretValue
 
 _READ = frozenset({Permission.SECRET_READ})
 
@@ -125,3 +125,40 @@ class TestCipherSelectionFollowsMagic:
         monkeypatch.setattr(secrets_module, "_FernetCipher", _NoFernet)
         degraded = SecretBroker(tmp_path / "degraded.json", passphrase="unit-passphrase")
         assert degraded.is_strongly_encrypted is False
+
+
+class TestSecretValueEquality:
+    """The handle's equality contract, at both boundaries where it broke.
+
+    ``hmac.compare_digest`` refuses non-ASCII ``str``, so a credential with an
+    umlaut or a typographic dash used to turn every equality check into a
+    ``TypeError`` — the comparison is now over UTF-8 bytes. And because the
+    hash is name-only, sibling equality has to include the name: objects that
+    compare equal must hash equal, and the same value under different names is
+    unequal and hash-distinct. A ``str`` comparison stays value-only — it is a
+    guess, not a sibling handle.
+    """
+
+    def test_non_ascii_values_compare_without_a_typeerror(self) -> None:
+        umlaut = SecretValue("API_KEY", "pässwörd—dash")
+        same = SecretValue("API_KEY", "pässwörd—dash")
+        other = SecretValue("API_KEY", "a-different-value")
+
+        assert umlaut == same
+        assert umlaut != other
+        # A guess string goes through the same byte comparison.
+        assert (umlaut == "pässwörd—dash") is True
+        assert (umlaut == "a-different-value") is False
+
+    def test_sibling_equality_requires_the_name_and_the_hash_follows(self) -> None:
+        a = SecretValue("A", "same-value")
+        a_twin = SecretValue("A", "same-value")
+        b = SecretValue("B", "same-value")
+
+        assert a == a_twin
+        assert a != b
+        assert hash(a) == hash(a_twin), "objects that compare equal must hash equal"
+        assert hash(a) != hash(b)
+        # The value-only leg of the contract: a guess under any name matches.
+        assert (a == "same-value") is True
+        assert (b == "same-value") is True
