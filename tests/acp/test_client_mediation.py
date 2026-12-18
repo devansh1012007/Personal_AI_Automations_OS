@@ -31,8 +31,8 @@ from typing import Any
 
 import pytest
 
-from paa.acp.client import AcpClient, _select_permission_option
-from paa.acp.protocol import AcpError
+from paa.acp.client import AcpClient, _outcome_sha256, _select_permission_option
+from paa.acp.protocol import INVALID_PARAMS, AcpError
 from paa.coder.fs_read_tools import MAX_READ_BYTES
 from paa.coder.permissions import PermissionMode, ToolPermissionPolicy
 from paa.core.types import EventType
@@ -523,3 +523,63 @@ class TestUnattendedPolicyWiring:
         denied = await tool_events(ledger, EventType.TOOL_CALL_DENIED)
         assert denied[0].payload["tool"] == "unnamed"
         assert "cannot classify" in denied[0].payload["reason"]
+
+
+class TestTheSingleTurnGuard:
+    """One turn runs at a time per session (the docstring's stated rule).
+
+    A second concurrent ``prompt()`` used to register over the first turn's
+    sink and steal its updates; the guard refuses it with ``INVALID_PARAMS``
+    — the same rule the server front enforces — before any state moves.
+    """
+
+    async def test_a_second_prompt_while_a_turn_is_in_flight_is_refused(
+        self,
+    ) -> None:
+        client = AcpClient(("true",), policy=ToolPermissionPolicy(mode=PermissionMode.ASK))
+        client._live_turns.add("session-1")
+        with pytest.raises(AcpError) as raised:
+            await client.prompt("session-1", "hello", on_update=None)
+        assert raised.value.code == INVALID_PARAMS
+        # The refusal does not consume the in-flight registration: the live
+        # turn keeps its guard until its own prompt() unwinds it.
+        assert "session-1" in client._live_turns
+
+
+class TestTheCancelledAllowAttestsTheWirePayload:
+    """An ALLOW verdict with no usable option resolves to ``cancelled``.
+
+    The COMPLETED row's hash must attest the bytes the agent could actually
+    have received — the one payload object built once, sent, and hashed —
+    not a journal-only shape (a hash of bytes that never crossed the wire
+    attests nothing).
+    """
+
+    async def test_the_completed_row_hashes_exactly_what_the_wire_carried(
+        self, ledger, tmp_path
+    ) -> None:
+        client = AcpClient(
+            ("true",),
+            policy=ToolPermissionPolicy(mode=PermissionMode.BYPASS),
+            ledger=ledger,
+        )
+        ask = {
+            "sessionId": "agent-session-9",
+            "toolCall": {
+                "toolCallId": "call-9",
+                "name": "bash",
+                "rawInput": {"command": "git status --short"},
+            },
+            # An allow-kind door the agent did not open for real: the kind
+            # matches but carries no optionId, so nothing is selectable and
+            # the allow verdict resolves to cancelled (a non-empty list —
+            # an empty one is refused as INVALID_PARAMS before the verdict).
+            "options": [{"kind": "allow_once"}],
+        }
+        response = await client._mediate_permission(7, ask)
+        sent = response["result"]
+        assert sent == {"outcome": {"outcome": "cancelled"}}
+
+        completed = await tool_events(ledger, EventType.TOOL_CALL_COMPLETED)
+        assert completed, "the cancelled allow was not attested"
+        assert completed[0].payload["result_sha256"] == _outcome_sha256(sent)

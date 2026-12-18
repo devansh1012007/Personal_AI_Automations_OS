@@ -30,6 +30,11 @@ def _iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _tz_now() -> datetime:
+    """A tz-aware now — the head projection's cursor stamps are datetimes."""
+    return datetime.now(UTC)
+
+
 async def _seed_fact(
     runtime: Runtime,
     *,
@@ -576,3 +581,92 @@ class TestRecallTouch:
             "SELECT use_count FROM hot_serving_active_facts WHERE id = ?", (fact_id,)
         )
         assert use_count == 0
+
+
+class TestHealthOpenTasksArePaged:
+    """/health sums every page of the ledger's keyset cursor, so the
+    open-lineage count is exact above the store's page size — the old
+    one-shot read silently capped the panel at 10 000.
+    """
+
+    async def test_open_tasks_pages_past_a_full_page(
+        self, runtime: Runtime, monkeypatch: Any
+    ) -> None:
+        from types import SimpleNamespace
+
+        from fastapi.testclient import TestClient
+
+        from paa.api import create_app
+
+        async def paged(*, limit: int, after: Any = None) -> list[Any]:
+            count = limit if after is None else 2
+            return [
+                SimpleNamespace(updated_at=_tz_now(), correlation_id=uuid4())
+                for _ in range(count)
+            ]
+
+        monkeypatch.setattr(runtime.ledger, "open_correlations", paged)
+        app = create_app(runtime)
+        c = TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
+        resp = c.get("/health")
+        assert resp.status_code == 200, resp.text
+        # One full page plus the two-row tail: the pages are summed, not capped.
+        assert resp.json()["open_tasks"] == 10_002
+
+
+class _LimitRecordingCreator:
+    """Stands in for the MemoryCreator and records the limit the route passed."""
+
+    def __init__(self) -> None:
+        self.limits: list[int] = []
+
+    async def run_batch(self, limit: int = 25) -> Any:
+        self.limits.append(limit)
+        return _ZeroBatchReport()
+
+    async def drain_pending_embeddings(self) -> None:
+        return None
+
+
+class _ZeroBatchReport:
+    """The batch report shape BatchReportView folds, with nothing in it."""
+
+    def summary(self) -> dict[str, int]:
+        return {
+            "claimed": 0,
+            "processed": 0,
+            "ignored": 0,
+            "malformed": 0,
+            "quarantined": 0,
+            "errors": 0,
+            "facts_written": 0,
+        }
+
+
+class TestDrainLimitIsClamped:
+    """POST /memory/drain clamps the query param server-side.
+
+    The substrate does no range validation either: on SQLite ``LIMIT -1``
+    means *unbounded*, so a negative or huge limit claims the whole
+    unprocessed backlog in one request — against the endpoint's one-batch
+    semantics, with no visibility timeout on its claim.
+    """
+
+    async def test_a_negative_limit_clamps_to_one_not_unbounded(
+        self, client: TestClient, runtime: Runtime
+    ) -> None:
+        recorder = _LimitRecordingCreator()
+        runtime.memory_creator = recorder
+        resp = client.post("/memory/drain", params={"limit": -5})
+        assert resp.status_code == 200, resp.text
+        assert set(resp.json()) == REPORT_FIELDS
+        assert recorder.limits == [1]
+
+    async def test_an_oversized_limit_is_capped_at_500(
+        self, client: TestClient, runtime: Runtime
+    ) -> None:
+        recorder = _LimitRecordingCreator()
+        runtime.memory_creator = recorder
+        resp = client.post("/memory/drain", params={"limit": 100_000})
+        assert resp.status_code == 200, resp.text
+        assert recorder.limits == [500]

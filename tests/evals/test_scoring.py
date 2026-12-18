@@ -212,6 +212,19 @@ class TestDiffMatchesIntent:
         assert verdict.status is BREACHED
         assert "outside the intended diff" in verdict.reason
 
+    def test_a_fixture_already_holding_the_solution_breaches(self) -> None:
+        """``exact`` is exact both ways: a no-op harness over a fixture
+        that already holds the solution's bytes makes an empty diff, and
+        blessing that as a pass would hand a full win to a harness that
+        did nothing on a mis-authored task."""
+        task = _task("reverse-util")
+        solution = task.expected["utils/reverse.py"]
+        snapshot = _snapshot(("TASK.md", "the ask"), ("utils/reverse.py", solution))
+        diff = ManifestDiff.between(snapshot, snapshot)
+        verdict = score_intent(task, diff, {f.path: f.sha256 for f in snapshot.files})
+        assert verdict.status is BREACHED
+        assert "shows no diff" in verdict.reason
+
     def test_a_missing_intended_file_breaches(self) -> None:
         task = _task("reverse-util")
         verdict = score_intent(task, ManifestDiff(), {})

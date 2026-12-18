@@ -854,3 +854,60 @@ class TestTheEnvAssignmentsAreIdentifierChecked:
 
         assert fake_wsl.run_wrapped_command().find("GOOD_KEY='value'") != -1
         assert not [e for e in captured if e.get("event") == "sandbox.wsl.env_keys_dropped"]
+
+    async def test_windows_bootstrap_keys_never_reach_the_distro_env(
+        self, tmp_path: Path, fake_wsl: _FakeWslRunner
+    ) -> None:
+        """The Windows-host bootstrap vars are filtered, not shipped.
+
+        ``NUMBER_OF_PROCESSORS`` is the finding that named this class of
+        leak: a Windows host's core count, which inside the distro would
+        have anything sizing parallelism from it (``make -j
+        $NUMBER_OF_PROCESSORS``) read a fact about the *host*, not the VM.
+        ``build_child_env`` writes it (and ``SYSTEMROOT``/``WINDIR``/
+        ``PATHEXT``/``TEMP``/``TMP``) on a Windows host, and a caller can
+        also set them through ``spec.env`` — so the ``env -i`` assembly
+        excludes them by name (``_RESERVED_ENV_KEYS``) the same way the
+        docker backend's ``_WINDOWS_ONLY_ENV_KEYS`` does.
+        """
+        spec = SandboxSpec(
+            command=("python", "-c", "print('ok')"),
+            workspace_path=tmp_path,
+            memory_mb=256,
+            timeout_seconds=5.0,
+            env={
+                "NUMBER_OF_PROCESSORS": "64",
+                "SYSTEMROOT": r"C:\Windows",
+                "WINDIR": r"C:\Windows",
+                "PATHEXT": ".COM;.EXE;.BAT",
+                "TEMP": r"C:\Temp",
+                "TMP": r"C:\Temp",
+                "GOOD_KEY": "travels",
+            },
+        )
+
+        await _ready_backend().run(spec)
+
+        wrapped = fake_wsl.run_wrapped_command()
+        # The values are distinctive on purpose: a value in the wrapped
+        # string means the key shipped. The keys are checked as whole
+        # assignments, not as bare values: an env-assignment is atomic
+        # (``KEY=VALUE``), so a missing assignment proves both halves —
+        # while a bare value probe ("64") false-positives on any host
+        # fragment that happens to embed the same digits (a pytest tmp
+        # counter, a CPU count in a runner env).
+        for key in (
+            "NUMBER_OF_PROCESSORS",
+            "SYSTEMROOT",
+            "WINDIR",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+        ):
+            assert f"{key}=" not in wrapped, f"the bootstrap key {key} reached the distro"
+        # The distinctive payloads did not ship either.
+        for value in ("C:\\Windows", ".COM;.EXE;.BAT", "C:\\Temp"):
+            assert value not in wrapped, f"the bootstrap value {value!r} reached the distro"
+        # The ordinary name beside them still travels, so the filter is not
+        # a blanket silence.
+        assert "GOOD_KEY='travels'" in wrapped

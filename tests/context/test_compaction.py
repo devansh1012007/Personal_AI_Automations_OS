@@ -379,3 +379,29 @@ def test_budget_must_be_a_non_negative_int(compactor: ContextCompactor, bad: obj
 
 def test_repr_is_informative(compactor: ContextCompactor) -> None:
     assert "max_line_chars=" in repr(compactor)
+
+
+class TestDunderIdentifiersSurvive:
+    """``__`` emphasis is stripped only when it decorates an entire line.
+
+    Space-flanked ``__init__`` is a Python dunder from the tracebacks and
+    pasted files this compactor is fed, not markdown — flanking alone
+    cannot decide it, so only a standalone ``__token__`` line is emphasis
+    and an embedded ``__x__`` inside a larger line survives untouched.
+    """
+
+    def test_a_space_flanked_dunder_is_not_markdown(self, compactor: ContextCompactor) -> None:
+        assert compactor.compact("installing in __init__ now") == "installing in __init__ now"
+
+    def test_an_embedded_dunder_inside_a_larger_line_survives(
+        self, compactor: ContextCompactor
+    ) -> None:
+        assert (
+            compactor.compact("resolve via self.__class__ registry")
+            == "resolve via self.__class__ registry"
+        )
+
+    def test_a_standalone_dunder_line_is_still_emphasis(
+        self, compactor: ContextCompactor
+    ) -> None:
+        assert compactor.compact("__bold__") == "bold"

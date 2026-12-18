@@ -218,6 +218,26 @@ class TestTheScratchCopy:
         assert not (scratch / ".git").exists()
         assert not (scratch / ".pytest_cache").exists()
 
+    async def test_an_executable_gate_script_keeps_its_bit_in_the_scratch(
+        self, tmp_path: Path
+    ) -> None:
+        """``copyfile`` is content-only; the permission bits are carried.
+
+        The destination otherwise lands at 0666 & ~umask, so a
+        repo-relative ``./check.sh`` gate command would fail with exit 126
+        (Permission denied) in the scratch — a deterministically wrong red
+        for a gate that passes in the operator's own checkout.
+        """
+        repo = _repo(tmp_path)
+        script = repo / "check.sh"
+        script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+
+        copy_repo(repo, tmp_path / "scratch" / "repo")
+
+        copied = tmp_path / "scratch" / "repo" / "check.sh"
+        assert copied.stat().st_mode & 0o111, "the exec bit did not survive the copy"
+
     async def test_the_scratch_root_is_rebuilt_on_reuse(self, tmp_path: Path) -> None:
         repo = _repo(tmp_path)
         scratch = tmp_path / "scratch"

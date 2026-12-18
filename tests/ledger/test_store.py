@@ -1099,3 +1099,22 @@ class TestVerifyAllKeysTheReportWithText:
         # is the load-bearing part.
         detail = {k[:8]: v[:2] for k, v in list(report.items())[:5]}
         assert set(detail) == {str(bad)[:8]}
+
+
+class TestTheEmptyDiscriminatorIsRejected:
+    """``discriminator=None`` and ``discriminator=""`` would otherwise map
+    to the same key material (``discriminator or ''``), so two distinct
+    logical events — the discriminator-less event and the
+    explicitly-empty one — would dedupe into one and the second would be
+    silently swallowed as a redelivery. The empty string is refused
+    outright; the key material of stored rows is unchanged.
+    """
+
+    def test_an_empty_discriminator_is_a_value_error(self) -> None:
+        with pytest.raises(ValueError, match="discriminator"):
+            compute_idempotency_key(uuid.uuid4(), EventType.TASK_QUEUED, discriminator="")
+
+    def test_none_and_a_named_discriminator_stay_distinct(self) -> None:
+        cid = uuid.uuid4()
+        bare = compute_idempotency_key(cid, EventType.TASK_QUEUED)
+        assert bare != compute_idempotency_key(cid, EventType.TASK_QUEUED, discriminator="s")

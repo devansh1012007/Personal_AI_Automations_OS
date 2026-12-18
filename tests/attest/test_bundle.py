@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -256,6 +257,27 @@ class TestRefusals:
     def test_the_approval_vocabulary_is_closed(self) -> None:
         with pytest.raises(PaaError, match=r"vocabulary|decision"):
             Approval(approver_kind="cli", approver_id="o", decision="maybe")
+
+    def test_a_duck_typed_approval_is_rebuilt_through_the_closed_vocabulary(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        """A producer cannot sign a row shape ``to_json()`` never validated.
+
+        ``build_bundle`` rebuilds every approval through the ``Approval``
+        constructor, so a duck-typed object whose attributes happen to
+        line up — carrying a decision the closed vocabulary does not
+        hold — is refused loudly at build time instead of being
+        ``to_json()``-ed straight into the signed approvals section.
+        """
+        duck = SimpleNamespace(
+            approver_kind="cli",
+            approver_id="operator",
+            decision="maybe",
+            note="trust me",
+            recorded_at="2026-11-25T00:00:00+00:00",
+        )
+        with pytest.raises(PaaError, match="vocabulary"):
+            _build(git_ws, tmp_path / "bundle", key, approvals=[duck])
 
     def test_an_anonymous_approval_is_refused(self) -> None:
         with pytest.raises(PaaError, match="anonymous"):
