@@ -722,6 +722,21 @@ class TestWorkspaceEquivalence:
         assert "created" in detail and "sneaky.py" in detail
         assert "deleted" in detail and "README.md" in detail
 
+    def test_a_nonexistent_workspace_is_a_failed_walk_not_drift(
+        self, built: Path, tmp_path: Path
+    ) -> None:
+        """A path that is not a directory cannot be a checkout that drifted.
+
+        Walking it would produce an empty manifest and report every
+        attested file as deleted — drift that is really the walk having
+        nothing to walk. The check says what happened instead.
+        """
+        result = verify_bundle(built, workspace=tmp_path / "no-such-checkout")
+        assert result.ok is False
+        detail = str(_check(result, "workspace").detail)
+        assert "could not be walked" in detail
+        assert "drifts" not in detail
+
 
 class TestSummary:
     def test_asserted_only_tests_warn(self, git_ws: Path, tmp_path: Path) -> None:
