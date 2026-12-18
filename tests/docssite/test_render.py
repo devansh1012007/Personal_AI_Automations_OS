@@ -353,3 +353,43 @@ def test_page_title_falls_back_when_no_heading() -> None:
     assert page_title("## Not an h1\n", "fallback") == "fallback"
     assert page_title("no heading at all\n", "fallback") == "fallback"
     assert page_title("# `code` in title\n", "fallback") == "code in title"
+
+
+def test_every_page_title_names_the_site() -> None:
+    """The ``<title>`` carries the site name placeholder, not a hardcode.
+
+    ``{site_name}`` flows from the one constant the nav and the home link
+    already read, so the page title cannot drift from the site's own name
+    the way a hardcoded "paa" would if the site were ever named otherwise.
+    """
+    index = next(page for page in _result().pages if page.kind == KIND_INDEX)
+    assert f"<title>Index — {layout.SITE_NAME}</title>" in index.html
+
+
+def test_the_anchor_escapes_its_text_and_takes_the_href_as_given() -> None:
+    """The anchor contract's asymmetry is the documented one.
+
+    ``text`` is caller-supplied document data: escaped here, so a title
+    with ``&`` or ``<`` renders literally and a call-site escape would
+    double-escape. ``href`` is the caller's already-encoded target:
+    interpolated verbatim, because escaping it would corrupt the URL.
+    """
+    element = layout.anchor("a%20b.html?q=1&amp;x", "A & B <tag>")
+    assert element == '<a href="a%20b.html?q=1&amp;x">A &amp; B &lt;tag&gt;</a>'
+
+
+def test_the_index_groups_markup_matches_the_layout_rules() -> None:
+    """The index page's nesting keeps the layout's selectors live.
+
+    The corpus groups render as ``<li><section>`` inside
+    ``<ul class="index-groups">`` — valid HTML, and the shape the layout's
+    ``.index-groups > li`` and ``.index-group-label`` rules were written
+    for. A bare ``<section>`` under the ``<ul>`` (the old shape) would
+    leave both rules dead.
+    """
+    index = next(page for page in _result().pages if page.kind == KIND_INDEX)
+    assert '<ul class="index-groups"><li><section>' in index.html
+    assert '<h2 class="index-group-label" id=' in index.html
+    # The CSS rules the shape feeds are present in the stylesheet itself.
+    assert ".index-groups > li" in layout._CSS
+    assert ".index-group-label" in layout._CSS

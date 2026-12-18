@@ -855,3 +855,62 @@ class TestManagerRun:
         )
         assert refused.exit_code == 1
         assert "above the declared" in refused.stdout
+
+
+class TestRunInstalledRunnable:
+    def test_an_installed_runnable_pipeline_reaches_the_named_no_run_path(
+        self, tmp_path: Path
+    ) -> None:
+        """A staged (installed) package is runnable and lands on the run door.
+
+        ``select()`` returns installed rows too — trust ``installed``,
+        registered runnable by the registry — so they pass the local-manifest
+        refusal above and reach the final branch: the door names the real
+        reason (the sandboxed adapter / RPC transport), it does not pretend
+        the branch is unreachable or leave the operator with a vague line.
+        """
+        from paa.config import get_settings
+
+        staged = (
+            get_settings().home / "pipelines" / "installed" / "tdd-loop" / "0.1.0"
+        )
+        staged.mkdir(parents=True)
+        (staged / "pipeline.toml").write_text(
+            """
+[pipeline]
+name = "tdd-loop"
+version = "0.1.0"
+protocol = "paa-pipeline/1"
+description = "Write a failing test, make it pass."
+requires_runtime = ">=4.1,<5"
+
+[run]
+command = ["python", "-m", "tdd_loop"]
+resume = "journal"
+
+[capabilities]
+think = { roles = ["worker"] }
+use_skill = ["read_file", "bash"]
+
+[limits]
+max_tokens = 200000
+max_wall_s = 1800
+max_calls = 400
+max_sub_runs = 2
+
+[params]
+max_cycles = { type = "int", default = 5, min = 1, max = 20 }
+
+[slots]
+critic = { interface = "agent/1", default = "agent:critic" }
+""",
+            encoding="utf-8",
+        )
+
+        result = runner.invoke(app, ["pipeline", "run", "tdd-loop", "--goal", "x"])
+
+        assert result.exit_code == 1
+        # Not the local-manifest refusal: the row is installed, runnable.
+        assert "is a local manifest" not in result.stdout
+        assert "no run path for 'tdd-loop'" in result.stdout
+        assert "sandboxed adapter" in result.stdout

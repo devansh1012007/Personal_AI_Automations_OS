@@ -127,10 +127,21 @@ def install(
             if name is not None:
                 discovered = [s for s in discovered if s.contract.skill_name == name]
                 if not discovered:
-                    console.print(f"[red]no skill named {name!r} in that source[/red]")
+                    # Escaped like every skill-derived line here: the name is
+                    # operator input, rich reads brackets as markup, and a
+                    # ``[/...]``-shaped name would replace the refusal with a
+                    # MarkupError crash.
+                    console.print(
+                        f"[red]no skill named "
+                        f"{rich.markup.escape(repr(name))} in that source[/red]"
+                    )
                     raise typer.Exit(1)
             if not discovered:
-                where = "the personal skills dir" if personal else f"{source!r}"
+                where = (
+                    "the personal skills dir"
+                    if personal
+                    else rich.markup.escape(repr(source))
+                )
                 console.print(f"[dim]no skills discovered in {where}[/dim]")
                 return
             for skill in discovered:

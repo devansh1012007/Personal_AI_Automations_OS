@@ -15,6 +15,7 @@ from pathlib import PurePosixPath
 from urllib.parse import quote, unquote
 
 from paa import docsgraph
+from paa.docsgraph import Reference, check_reference
 from paa.docssite.links import site_path_for
 from paa.docssite.render import (
     MATRIX_SITE_PATH,
@@ -177,3 +178,42 @@ def test_a_known_continuation_links_to_its_file_and_line() -> None:
     candidates = docsgraph.resolve(first.path)
     assert link.target == candidates[0].relative_to(REPO_ROOT).as_posix()
     assert (link.first, link.last) == (first.first, first.last)
+
+
+def test_an_inverted_citation_range_is_refused_not_blessed() -> None:
+    """``file.py:10-5`` names no line — the checker says so, named.
+
+    ``first > last`` used to fall through the range checks and bless the
+    citation; the inverted range is its own defect now, distinct from the
+    past-the-end one, so the document author can tell the two apart.
+    """
+    reference = Reference(
+        document="docs/x.md",
+        document_line=1,
+        path="src/paa/docsgraph.py",
+        first=10,
+        last=5,
+    )
+    defect = check_reference(reference)
+    assert defect is not None
+    assert "the line range is inverted" in defect
+
+
+def test_a_zero_citation_is_out_of_range_not_blank() -> None:
+    """``file.py:0`` names no line this file can have.
+
+    A zero first line is out of range — the honest "has N lines" defect —
+    not the "blank" verdict a line-1 lookup would have produced for it.
+    """
+    reference = Reference(
+        document="docs/x.md",
+        document_line=2,
+        path="src/paa/docsgraph.py",
+        first=0,
+        last=0,
+    )
+    defect = check_reference(reference)
+    assert defect is not None
+    assert "has" in defect
+    assert "lines" in defect
+    assert "blank" not in defect

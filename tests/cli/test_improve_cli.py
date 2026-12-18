@@ -339,3 +339,32 @@ class TestTheRegistryDoor:
         assert result.exit_code == 0
         assert "--gate" in _plain(result.stdout)  # the improve-only option IS named
         assert "insecure" not in _plain(result.stdout)  # the fallback flag is NOT
+
+
+class TestTerminalIdentity:
+    """The decision artifact's approver identity resolves on every platform.
+
+    ``USER`` alone does not exist on Windows; the identity comes from
+    :func:`getpass.getuser` (LOGNAME/USER/LNAME/USERNAME, then the pwd
+    database), with the named fallback only when the host offers no
+    identity at all.
+    """
+
+    def test_the_identity_uses_the_platform_lookup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("getpass.getuser", lambda: "ops-user")
+        from paa.cli.improve import _terminal_identity
+
+        assert _terminal_identity() == "ops-user"
+
+    def test_the_identity_falls_back_when_the_host_offers_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _no_user() -> str:
+            raise OSError("no user database on this host")
+
+        monkeypatch.setattr("getpass.getuser", _no_user)
+        from paa.cli.improve import _terminal_identity
+
+        assert _terminal_identity() == "terminal-operator"
