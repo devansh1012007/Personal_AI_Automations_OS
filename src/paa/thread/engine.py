@@ -584,7 +584,7 @@ class ThreadEngine:
         if not title.strip():
             raise ThreadError("a thread needs a non-empty title")
         if default_harness is not None:
-            get_binding(default_harness)  # refuse unknown names at creation
+            get_binding(default_harness, require_verified=True)
         target = workspace.expanduser().resolve()
         if not worktree and not target.is_dir():
             raise ThreadError(
@@ -671,7 +671,7 @@ class ThreadEngine:
         thread = self.load(thread_id)
         self._refuse_closed(thread)
         harness_name = self._resolve_harness(thread, harness)
-        binding = get_binding(harness_name)
+        binding = get_binding(harness_name, require_verified=True)
         binding.ensure_backend_can_run(self._sandbox)
         await self._close_dangling(thread)
 
@@ -684,6 +684,14 @@ class ThreadEngine:
 
         segment_id = uuid.uuid4().hex
         workspace = Path(thread.workspace)
+        context = BindingContext(
+            workspace=workspace, thread_id=thread.id, segment_id=segment_id
+        )
+        argv = binding.command_for(context)
+        env = binding.env_for(context)
+        await binding.verify_installed_version(
+            self._sandbox, binary=argv[0], env=env
+        )
 
         # Crash truth, start half: the workspace manifest the stint begins
         # from, captured before the spawn and persisted as an artifact the
@@ -744,12 +752,6 @@ class ThreadEngine:
         )
         thread.open_segment(segment)
         save_thread(self._home, thread)
-
-        context = BindingContext(
-            workspace=workspace, thread_id=thread.id, segment_id=segment_id
-        )
-        argv = binding.command_for(context)
-        env = binding.env_for(context)
 
         _INFLIGHT_SEGMENTS.add(segment_id)
         try:
