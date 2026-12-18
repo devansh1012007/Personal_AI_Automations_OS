@@ -37,6 +37,7 @@ from paa.pipelines.replay import ReplayedCallFailedError, ReplayView
 from paa.pipelines.sandboxed import (
     ENTRYPOINT_METHOD,
     PIPELINE_ENTRYPOINT,
+    SandboxedPipelineError,
     SandboxedPipelineRunner,
     run_result_shape,
 )
@@ -462,14 +463,44 @@ class TestBoundedResults:
         assert result.metrics == {"n": 3, "ok": True, "name": "echo"}
 
 
-def _declaration() -> Any:
+class TestTheRunTimeCompatibilityGate:
+    """The declaration's ``requires_runtime`` is live on this adapter too.
+
+    Install checked the range at install time; the run re-checks it
+    against the facade version it would serve the run with — the same
+    pre-launch gate the RPC transport applies, so a pipeline installed
+    under one runtime refuses to run under one it cannot speak for.
+    """
+
+    async def test_a_range_that_excludes_the_facade_version_refuses_before_launch(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        staged = _staged_package(tmp_path)
+        sandbox = _ScriptedSandbox(SandboxResult(exit_code=0, stdout="{}", backend="s"))
+        journal = CallJournal(ledger, uuid.uuid4())
+        runner = SandboxedPipelineRunner(
+            sandbox=sandbox,
+            journal=journal,
+            staged=staged,
+            declaration=_declaration(">=99,<100"),
+        )
+
+        with pytest.raises(SandboxedPipelineError, match="excludes this facade version"):
+            await runner.run("g")
+
+        # Nothing ran and nothing was proposed: the refusal precedes both.
+        assert sandbox.specs == []
+        assert await read_call_journal(ledger, journal.run_id) == []
+
+
+def _declaration(requires_runtime: str = ">=4.1,<5") -> Any:
     """The minimal declaration the runner reads (name/version/resume)."""
     from paa.pipelines.slots import PipelineDeclaration
 
     return PipelineDeclaration(
         name="fixture.echo",
         version="1.0.0",
-        requires_runtime=">=4.1,<5",
+        requires_runtime=requires_runtime,
         description="the test fixture",
         trust="installed",
         resume="journal",

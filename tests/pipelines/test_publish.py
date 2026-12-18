@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -321,6 +322,40 @@ class TestPublishRefusals:
         assert "'>=99,<100'" in (report.reason or "")
         assert "excludes the running version" in (report.reason or "")
         assert __version__ in (report.reason or "")
+        assert not (hub / "index.json").exists()
+
+    async def test_a_hub_write_failure_leaves_no_half_written_hub(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An OSError mid-publish refuses cleanly, with no orphaned archive.
+
+        The registry writes the archive before it writes the index, so a
+        failure between the two leaves the ``.paapkg`` on disk — exactly
+        the half-written hub the refusal's "no package file, no index
+        entry" promise forbids. The flow removes the orphaned archive
+        (best-effort: a failing cleanup never masks the refusal).
+        """
+
+        async def dying_publish(self: Any, package: Any) -> None:
+            # The real write order: the archive lands, then the index fails.
+            target = self._dir / (
+                f"{package.manifest.package_name}-{package.manifest.version}.paapkg"
+            )
+            target.write_bytes(b"half-written archive")
+            raise OSError("the hub disk filled")
+
+        monkeypatch.setattr(LocalDirectoryRegistry, "publish", dying_publish)
+        source = _package_dir(tmp_path)
+        hub = tmp_path / "hub"
+
+        report = await publish_pipeline_package(
+            str(source), hub=hub, home=tmp_path / "home", allow_unverified=True
+        )
+
+        assert not report.published
+        assert "could not be written" in (report.reason or "")
+        # Zero trace: the orphaned archive is gone, and no index entry.
+        assert list(hub.glob("*.paapkg")) == []
         assert not (hub / "index.json").exists()
 
     async def test_a_directory_without_a_declaration_refuses(
