@@ -326,6 +326,24 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Archive (finished rows)
 
+### Closed campaign: AMBIENT-ORCHESTRATOR — the ambient orchestrator spec + the docs-truth sweep (2026-12-18, merged as the feat/ambient-orchestrator-v1 PR)
+
+- Plan: `docs/plans/2026-12-18-ambient-orchestrator.md`; ADRs 0059-0062; campaign
+  summary `docs/agent-ops/20261218-ambient-orchestrator/SUMMARY.md`.
+- Landed: shell protected-path enforcement + adversarial suite (flag True);
+  thread crash truth + the worktree merge gate; SubagentManifest + the
+  deterministic dispatcher; verified harness rows claude-code/codex/opencode;
+  the ambient layer (TRIGGER_RECEIVED/ELIGIBILITY_DECIDED — the D-1 producer,
+  intake guard, Telegram adapter config-gated, digest, notification policy);
+  pipeline fork/diff/--pipeline + builtin.acp-client + the TypeScript SDK;
+  usage surfacing + the cost ceiling + tool_call_limit grant path; the
+  unattended refusal on the remaining doors; the JSONL ledger export; the
+  ledger-stall watchdog (H3.3); credential broker v0; connector manifests;
+  the harness engineer's config-only gate. Docs truth: the sweeps' false
+  claims fixed or archived; `docs/user_guide.md` written and indexed.
+- Still open (operator): G1 real-model run (valid key needed — the supplied
+  OpenRouter key is dead), P6/P7, multi-user tenancy.
+
 ### Closed campaign: P2-MEDIUM-VERIFY — the audit ledger's MEDIUM reconciliation, all 180 rows (2026-12-18, closed — waves landed as PRs #37/#38/#39/#40 + the bookkeeping PR)
 
 - Run dir: `docs/agent-ops/archive/20261218-p2m-verify/`; plan basis:

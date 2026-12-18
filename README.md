@@ -295,33 +295,35 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Subsystem | State | Tests / evidence |
 |---|---|---:|
 | Core types, config, permissions | Tested | tests/core 23 + the config settings suite (tests/test_config_settings.py) 59 |
-| Event ledger + replay + recovery (+ policy profiles, repo policy) | Tested | 381 |
+| Event ledger + replay + recovery (+ policy profiles, repo policy, the JSONL export + stall watchdog) | Tested | 393 |
 | Bounded context engine (metrics, budget, gatherer, compaction) | Tested | 449 |
 | Storage (vector, graph, cold lake, queue, relational) | Tested | 970 |
 | Sandbox (subprocess/WSL/Docker/dryrun + recursion guard + `SandboxSession` duplex) | Tested | 280 |
 | Memory (decay, domains, contradiction, facts, curator, world model) | Tested | 381 |
-| Agents (orchestrator, delegation, policy, context, planner, critic, router, worker) | Tested | 285 |
+| Agents (orchestrator, delegation, policy, context, planner, critic, router, worker, manifests + the dispatcher) | Tested | 313 |
 | Composition root + end-to-end integration | Tested | 24 |
 | Deterministic validation (AST, patch, workspace, tests) | Tested | 526 |
-| Model providers + escalation router + platform registry | Tested (OpenAI/Groq/Gemini/etc. + localhost) | 382 |
-| Harness seams — ACP v1 + the thread control plane (`paa acp`, `paa thread`) | Tested | 241 (acp 105 + thread 136) |
+| Model providers + escalation router + platform registry + usage surfacing | Tested (OpenAI/Groq/Gemini/etc. + localhost) | 394 |
+| Harness seams — ACP v1 + the thread control plane + the merge gate (`paa acp`, `paa thread`) | Tested | 311 (acp 105 + thread 206) |
 | Unified Skill Adapter (Claw Hub + MCP; the MCP client spawns through `SandboxSession`) | Tested | 216 |
 | Marketplace (signed packages, 5-gate installer, hub publish) | Tested | 156 |
 | Self-improvement + meta-learning (+ the `paa improve` door) | Tested | 134 (improvement 61 + improve 73) |
 | Claude-Code features (permissions, hooks, loop, sessions) | Tested | inside the coder suite (672) |
-| Coder agent (`paa agent` — router-backed tool loop, ledger-journaled tools) | Tested | 672 |
+| Coder agent (`paa agent` — router-backed tool loop, ledger-journaled tools, enforced protected paths) | Tested | 734 |
 | Chat loop, sessions, context bundle (`paa chat` core) | Tested | 135 |
 | Chat TUI + dashboard + themes (`paa.tui`) | Tested | 222 |
 | MCP server (`paa mcp serve` — stdio, token, six tools) | Tested | 60 |
-| FastAPI ingestion + daemon + CLI | Tested | 403 (api 76, daemon 19, cli 308) |
+| FastAPI ingestion + daemon + CLI | Tested | 416 (api 81, daemon 19, cli 316) |
 | Docker deployment + Postgres/S3 backends | Built; the pass harness ships (`scripts/live_server_pass.py`) — the operator's pass run pending | Parity + backend (deployment suite, 176) |
 | Observability (metrics, tracing, runs, logging) | Tested — golden + behavioural + the ledger-anchored correspondence and the OTLP wire proof (tests/observability) | 203; the wire proof runs where `paa[otel]` is installed (CI gate (all)) |
-| Pipelines (plan-execute-critique facade, compose, RPC host `paa-pipeline/1`, authoring kit, conformance) | Tested | 472 |
+| Pipelines (plan-execute-critique facade, compose, RPC host `paa-pipeline/1`, acp-client, authoring kit, conformance) | Tested | 486 |
 | Evidence runtime (policy profiles, verifier, review stage, `paa-report/1`, repo policy, the GitHub Action's steps) | Tested | 281 (review 87 + report 36 + ci 158; profiles/repo-policy inside tests/ledger) |
 | Eval harness (`paa eval` + the adversarial corpus) | Tested | 227 (evals 195 + adversarial 32) |
 | Effects registry + `paa rollback` (ADR-0054) | Tested | 180 |
-| Flight recorder + T1 observer + attested bundles (`paa record`, `paa observe`, `paa attest`/`paa verify`) | Tested | 358 (recorder 132 + observe 72 + attest 154) |
+| Flight recorder + T1 observer + attested bundles + the spend seam (`paa record`, `paa observe`, `paa attest`/`paa verify`) | Tested | 358 (recorder 132 + observe 72 + attest 154) |
 | Docs site + conventions lock (`paa.docssite`, tests/conventions) | Tested | 156 (docssite 73 + conventions 83) |
+| Ambient layer (triggers, intake guard, channel adapters, digest, notification policy — ADR-0061) | Tested; ships configured-off | 102 |
+| Credential broker v0 + connector manifests + the harness engineer's config gate (ADR-0062) | Tested | 80 (credentials 23 + connectors 26 + harness_engineer 31) |
 
 <!-- STATUS:BEGIN -->
 **Generated status** (`scripts/status.py`): 287 `src/**/*.py` files, 143,414 physical lines; 8,489 tests collected.
