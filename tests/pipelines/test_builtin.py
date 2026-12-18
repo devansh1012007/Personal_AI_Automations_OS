@@ -18,6 +18,7 @@ What these tests pin that tests/agents/test_orchestrator.py does not:
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
@@ -30,6 +31,7 @@ from paa.ledger.store import LedgerStore
 from paa.pipelines.base import (
     Capability,
     CapabilityNotGrantedError,
+    GateQuestion,
     Pipeline,
 )
 from paa.pipelines.builtin import (
@@ -235,6 +237,110 @@ class TestTheFacade:
         replay_facade = orch._facade(ctx)
         replayed = [await replay_facade.random() for _ in range(4)]
         assert replayed == first
+
+
+class _RecordingHost:
+    """A host stub: one answered gate question, every emission recorded.
+
+    The attested-clearance path consults the gate history, then emits the
+    clearance through the host — the emissions are exactly what the
+    audit-trail assertions below read.
+    """
+
+    def __init__(self, gate: GateQuestion) -> None:
+        self._gate = gate
+        self.emits: list[tuple[EventType, dict[str, Any]]] = []
+
+    async def gate_history(self, correlation_id: uuid.UUID) -> list[GateQuestion]:
+        return [self._gate]
+
+    def stage_question(
+        self, questions: list[GateQuestion], role: AgentRole
+    ) -> GateQuestion | None:
+        for question in reversed(questions):
+            if question.role == role.value:
+                return question
+        return None
+
+    async def emit(
+        self,
+        correlation_id: uuid.UUID,
+        event_type: EventType,
+        *,
+        session_id: uuid.UUID | None = None,
+        payload: dict[str, Any] | None = None,
+        modality: Any = None,
+        role: Any = None,
+        attempt: int = 0,
+        discriminator: str | None = None,
+        causation_id: uuid.UUID | None = None,
+    ) -> None:
+        self.emits.append((event_type, dict(payload or {})))
+
+    async def project(self, correlation_id: uuid.UUID) -> TaskProjection:
+        return TaskProjection(correlation_id=str(correlation_id))
+
+
+class TestTheAttestedClearancesRiskScore:
+    """The human-attested clearance carries the number the policy computed.
+
+    The attested ``POLICY_CLEARED`` reads the score out of the gate
+    question's own payload — the lineage's number, recorded when the gate
+    opened — and omits the key entirely when the policy recorded none: an
+    unmeasured score is not a zero, and an invented ``risk_score: 0.0``
+    in the audit trail is worse than a missing one.
+    """
+
+    def _facade(
+        self, gate_payload: dict[str, Any]
+    ) -> tuple[BuiltinPipelineFacade, _RecordingHost]:
+        gate = GateQuestion(
+            role=AgentRole.POLICY_RISK.value,
+            discriminator="plan:1",
+            answered=True,
+            payload=gate_payload,
+        )
+        host = _RecordingHost(gate)
+        ctx = AgentContext(
+            correlation_id=new_correlation_id(), permission_mode=PermissionMode.AUTO
+        )
+        facade = BuiltinPipelineFacade(
+            host,
+            StageAgents(policy=_FakeAgent(AgentRole.POLICY_RISK, {})),
+            ctx,
+        )
+        return facade, host
+
+    async def test_the_policys_number_rides_the_attested_clearance(self) -> None:
+        facade, host = self._facade({"reason": "risky", "risk_score": 0.8})
+        state = TaskProjection(correlation_id=str(facade.correlation_id))
+        await facade.check_policy(state)
+
+        cleared = [
+            payload
+            for event_type, payload in host.emits
+            if event_type is EventType.POLICY_CLEARED
+        ]
+        assert len(cleared) == 1
+        assert cleared[0]["released_by"] == "human"
+        # The score is the gate's own number, not an invented 0.0.
+        assert cleared[0]["risk_score"] == 0.8
+
+    async def test_a_gate_that_recorded_no_score_clears_without_inventing_one(
+        self,
+    ) -> None:
+        facade, host = self._facade({"reason": "gated on judgement alone"})
+        state = TaskProjection(correlation_id=str(facade.correlation_id))
+        await facade.check_policy(state)
+
+        cleared = [
+            payload
+            for event_type, payload in host.emits
+            if event_type is EventType.POLICY_CLEARED
+        ]
+        assert len(cleared) == 1
+        # No recorded score, no key: None means not measured, never zero.
+        assert "risk_score" not in cleared[0]
 
 
 class TestSlotSwap:

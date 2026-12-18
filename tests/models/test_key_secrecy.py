@@ -480,3 +480,25 @@ async def test_a_provider_error_echoing_a_json_key_is_scrubbed() -> None:
         )
 
     assert_no_key_leak(str(excinfo.value), excinfo.value.details)
+
+
+def test_the_bearer_fragment_follows_the_key_parameter() -> None:
+    """``assert_no_key_leak`` derives ``Bearer <prefix>`` from ``key``.
+
+    The helper hardcoded ``"Bearer sk-test"`` — byte-identical only for the
+    default ``FAKE_KEY``. A caller passing ``key=<custom>`` got a no-op
+    bearer check against a credential it never sent, while its own
+    credential's bearer form slipped through unasserted. (row 646)
+    """
+    custom = "sk-CUSTOM0123456789"
+
+    # The custom key's own bearer fragment is a leak, and is caught.
+    with pytest.raises(AssertionError, match="bearer credential leaked"):
+        assert_no_key_leak(f"Bearer {custom[:7]}", key=custom)
+
+    # The default key's bearer fragment was never sent — not a leak here.
+    assert_no_key_leak("Bearer sk-test", key=custom)
+
+    # The custom key itself is still checked, in any shape.
+    with pytest.raises(AssertionError, match="API key leaked"):
+        assert_no_key_leak(f"Bearer {custom}", key=custom)

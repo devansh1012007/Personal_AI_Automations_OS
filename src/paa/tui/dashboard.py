@@ -8,7 +8,6 @@ presentational only.
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime
 from typing import Any
 
@@ -47,16 +46,6 @@ def _phase_colour(phase: TaskPhase, theme: Theme) -> str:
     if token in TOKEN_KINDS:
         return theme.colour(token)
     return theme.colour("dashboard.phase.unknown")
-
-
-def _fmt(value: Any) -> str:
-    if value is None:
-        return "-"
-    if isinstance(value, uuid.UUID):
-        return str(value)
-    if isinstance(value, datetime):
-        return value.strftime("%H:%M:%S")
-    return str(value)
 
 
 def render_help(theme: Theme = DEFAULT_THEME) -> Panel:
@@ -173,8 +162,8 @@ def _panel_no_data(name: str, theme: Theme) -> Panel:
 
 
 def _cell_text(value: Any) -> Text:
-    # ``-`` for null mirrors _fmt's empty rendering; Text keeps hostile
-    # strings literal (see render_dashboard).
+    # ``-`` for null (the same empty rendering the ledger view prints); Text
+    # keeps hostile strings literal (see render_dashboard).
     return Text("-" if value is None else str(value))
 
 

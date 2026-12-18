@@ -104,6 +104,47 @@ class TestPlannerNormalisation:
         ][0]
         assert step["index"] == 0 and step["mutates"] is True and step["risk_profile"] == 0.5
 
+    async def test_a_string_requires_is_dropped_not_char_split(self) -> None:
+        """``requires`` is validated, not coerced.
+
+        The old coercion, ``list(step.get("requires", []))``, turned the string
+        ``"db"`` into ``['d', 'b']`` — two garbage slot names the context
+        builder then matched against, silently corrupting which primitives a
+        step is judged to need. Only a real list of strings passes; anything
+        else is dropped with a named warning.
+        """
+        model = ScriptedModel(
+            {
+                "execution_steps": [
+                    {"index": 0, "action": "go", "requires": "db"},
+                    {"index": 1, "action": "go again", "requires": ["db", 3]},
+                ]
+            }
+        )
+        planner = StrategicPlanner(model=model)
+        result = await planner.run(_msg(MessageType.PLAN_PROPOSAL, {"goal": "x"}), _ctx())
+
+        steps = result.value["execution_steps"]
+        assert steps[0]["requires"] == []
+        assert steps[1]["requires"] == [], "a list with a non-string item is not validated"
+
+    async def test_a_non_bool_mutates_fails_safe_true(self) -> None:
+        """``bool("false")`` is True by luck, but ``bool(0)`` is the unsafe
+        direction: only a real bool passes, anything else gets the fail-safe
+        ``True`` (treat the step as mutating)."""
+        model = ScriptedModel(
+            {
+                "execution_steps": [
+                    {"index": 0, "action": "go", "mutates": "false"},
+                    {"index": 1, "action": "go again", "mutates": 0},
+                ]
+            }
+        )
+        planner = StrategicPlanner(model=model)
+        result = await planner.run(_msg(MessageType.PLAN_PROPOSAL, {"goal": "x"}), _ctx())
+
+        assert all(step["mutates"] is True for step in result.value["execution_steps"])
+
 
 class TestPlannerBounds:
     async def test_plan_exceeding_node_ceiling_fails(self) -> None:
@@ -442,6 +483,47 @@ class TestWorkerTimeoutPassesThrough:
 
         assert result.ok, result
         assert dry.last_invocation["timeout_seconds"] == 30.0
+
+
+class TestWorkerCommandNormalisation:
+    """A string ``command`` is shlex-split into argv, never char-split.
+
+    The bare ``list(str)`` this replaces turned ``"rm -rf /"`` into eight
+    single-character argv tokens — exit-127 garbage in the sandbox, or worse,
+    whatever single-character binary the PATH happened to hold. The policy
+    scanner's contract is to see the same command whether the plan carried it
+    as a string or a list, so the sandbox must receive exactly that argv.
+    """
+
+    async def test_a_string_command_reaches_the_sandbox_as_argv(self) -> None:
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {"step": {"action": "run", "command": "echo hello world"}, "index": 0},
+            ),
+            _ctx(),
+        )
+
+        assert result.ok, result
+        assert dry.last_invocation["command"] == ["echo", "hello", "world"]
+
+    async def test_a_list_command_is_taken_as_is(self) -> None:
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {"step": {"action": "run", "command": ["echo", "one"]}, "index": 0},
+            ),
+            _ctx(),
+        )
+
+        assert result.ok, result
+        assert dry.last_invocation["command"] == ["echo", "one"]
 
 
 class TestWorkerPermissions:

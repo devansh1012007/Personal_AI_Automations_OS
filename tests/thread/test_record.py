@@ -286,3 +286,51 @@ class TestIdentity:
         loaded = load_thread(paa_home, "not-a-uuid")
         with pytest.raises(ValueError):
             loaded.correlation_id()
+
+
+class TestThePathIsAFileName:
+    """``thread_path`` is the one path builder behind load/save/list — a
+    thread id that is not a single file name would re-point the store
+    outside ``<home>/threads`` on reads and writes alike (row 555)."""
+
+    @pytest.mark.parametrize("thread_id", ["../escape", "a/b", "/etc/passwd", "."])
+    def test_an_escaping_id_is_refused_at_the_path(self, paa_home: Path, thread_id: str) -> None:
+        with pytest.raises(ThreadError, match="not a single file name"):
+            thread_path(paa_home, thread_id)
+
+    def test_the_refusal_covers_saving_too(self, paa_home: Path) -> None:
+        record = make_thread()
+        record.id = "../escape"
+        with pytest.raises(ThreadError, match="not a single file name"):
+            save_thread(paa_home, record)
+
+
+def test_concurrent_saves_of_one_thread_never_collide(
+    paa_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The temp file is unique per writer (row 556).
+
+    A fixed ``<id>.json.tmp`` made two processes saving one thread race on
+    the *same* temp file — one writer's half-written body was the other's
+    rename source, and the record could land torn. Each writer now names a
+    temp file of its own; ``replace`` stays the last-writer-wins
+    serialisation the ledger arbitrates.
+    """
+    temp_names: list[str] = []
+    real_replace = Path.replace
+
+    def spy_replace(self: Path, target: Path) -> Path:
+        temp_names.append(self.name)
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", spy_replace)
+
+    record = make_thread()
+    save_thread(paa_home, record)
+    save_thread(paa_home, record)
+
+    assert len(temp_names) == 2
+    assert temp_names[0] != temp_names[1]
+    assert temp_names[0].endswith(".tmp")
+    # The final file is whole either way — one of the two wins intact.
+    assert load_thread(paa_home, record.id).id == record.id

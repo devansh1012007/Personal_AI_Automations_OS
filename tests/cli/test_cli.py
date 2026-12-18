@@ -1227,3 +1227,324 @@ class TestServeUnattendedSandbox:
         result = runner.invoke(app, ["serve"])
 
         assert result.exit_code == 0, result.output
+
+
+class TestAttestDefaultBundleNaming:
+    """The default bundle directory names the build to microsecond precision.
+
+    A per-second stamp made two same-second builds silently clobber the
+    first bundle's signed manifest — the second ``attest build`` wrote into
+    the directory the first already signed. The microseconds in the stamp
+    are the fix; this pin holds the default path to them.
+    """
+
+    def test_two_same_second_builds_get_two_directories(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import paa.attest.bundle as bundle_module
+        from paa.attest.bundle import BuildResult
+
+        seen: list[Path] = []
+
+        def _stub_key(path: Path, allow_insecure: bool = False) -> object:
+            return object()
+
+        def _stub_build(out_dir: Path, **kwargs: object) -> BuildResult:
+            seen.append(out_dir)
+            return BuildResult(
+                bundle_dir=out_dir,
+                bundle_id="b-1",
+                chain_root="r-1",
+                key_id="0123456789abcdef",
+                algorithm="ed25519",
+                section_sizes={"manifest": 1},
+                evidence_count=0,
+                observed_tests=0,
+                asserted_tests=0,
+                warnings=(),
+            )
+
+        monkeypatch.setattr(bundle_module, "load_or_generate_key", _stub_key)
+        monkeypatch.setattr(bundle_module, "build_bundle", _stub_build)
+
+        first = runner.invoke(app, ["attest", "build", "--goal", "x"])
+        assert first.exit_code == 0, first.output
+        second = runner.invoke(app, ["attest", "build", "--goal", "x"])
+        assert second.exit_code == 0, second.output
+
+        assert len(seen) == 2
+        first_dir, second_dir = seen
+        # Distinct even back to back: the stamp carries microseconds, so a
+        # same-second default-path build cannot reuse — and overwrite — the
+        # first bundle's directory.
+        assert first_dir != second_dir
+        # The leaf is the stamp: date, T, clock, microseconds (%f) — 21 chars.
+        assert len(first_dir.name) == 21, first_dir.name
+
+
+class TestAttestPrOutWrite:
+    """An unwritable ``--out`` is a named refusal, not a traceback.
+
+    Verification has already run by the time the body is written; an
+    unwritable path must not replace the completed work with a bare
+    OSError traceback.
+    """
+
+    def test_an_unwritable_out_path_refuses_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import paa.attest.verify as verify_module
+        import paa.cli.attest as attest_module
+        from paa.attest.verify import CheckResult, VerificationResult
+
+        def _pretends_clean(
+            directory: Path, **kwargs: object
+        ) -> VerificationResult:
+            return VerificationResult(
+                ok=True, checks=(CheckResult("manifest", True, "clean"),)
+            )
+
+        monkeypatch.setattr(verify_module, "verify_bundle", _pretends_clean)
+        monkeypatch.setattr(attest_module, "_pr_body", lambda *a, **k: "body")
+
+        # A file where the --out parent directory should be: the write
+        # cannot succeed on any platform.
+        blocker = tmp_path / "blocker.txt"
+        blocker.write_text("a file, not a directory", encoding="utf-8")
+
+        result = runner.invoke(
+            app,
+            ["attest", "pr", str(tmp_path), "--out", str(blocker / "sub" / "body.md")],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "pr refused" in result.stdout
+        assert "cannot write body" in result.stdout
+
+
+class TestEvalDuplicateHarnesses:
+    """A repeated ``--harnesses`` value dedupes instead of dying misleadingly.
+
+    The matrix runs one adapter per distinct harness id; handing it the same
+    adapter twice tripped the one-pair-one-workspace guard and blamed a
+    re-run that never happened. The door dedupes order-preservingly, and
+    the reproduce line inherits the dedup.
+    """
+
+    def test_a_repeated_harness_runs_once_and_reproduces_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from collections.abc import Sequence
+
+        import paa.evals.runner as evals_runner
+        from paa.evals.harnesses import HarnessAdapter
+        from paa.evals.runner import EvalReport
+        from paa.evals.tasks import EvalTask
+
+        seen: dict[str, object] = {}
+
+        async def fake_run_matrix(
+            self: object,
+            selected: Sequence[EvalTask],
+            adapters: Sequence[HarnessAdapter],
+            *,
+            argv: Sequence[str],
+            timeout_s: float,
+        ) -> EvalReport:
+            seen["adapters"] = list(adapters)
+            seen["argv"] = list(argv)
+            return EvalReport(
+                eval_id="eval-test",
+                correlation_id=uuid.uuid4(),
+                argv=tuple(argv),
+                rows=[],
+            )
+
+        monkeypatch.setattr(evals_runner.EvalRunner, "run_matrix", fake_run_matrix)
+
+        result = runner.invoke(
+            app,
+            [
+                "eval", "run",
+                "--tasks", "reverse-util",
+                "--harnesses", "claude-code",
+                "--harnesses", "claude-code",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        adapters = seen["adapters"]
+        assert isinstance(adapters, list)
+        assert len(adapters) == 1  # one pair, not a duplicated workspace
+        argv = seen["argv"]
+        assert isinstance(argv, list)
+        assert argv.count("--harnesses") == 1  # the reproduce line inherits the dedup
+        assert argv.count("claude-code") == 1
+
+
+class TestFlagRefusalsBeforeAnythingIsBuilt:
+    """Bad flag values refuse at the door with a named line, no traceback.
+
+    A validation that happens after the settings are loaded or the runtime
+    is built has already paid for the thing it was meant to prevent — the
+    same lesson the modality guard on ``paa agent`` pins.
+    """
+
+    def test_a_negative_max_steps_refuses_before_anything_is_built(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import paa.config
+
+        def _boom() -> object:  # pragma: no cover - must never be reached
+            raise AssertionError("settings were loaded before --max-steps was checked")
+
+        monkeypatch.setattr(paa.config, "get_settings", _boom)
+        result = runner.invoke(app, ["agent", "hi", "--max-steps", "-3"])
+
+        assert result.exit_code == 1
+        assert "--max-steps must be non-negative" in result.output
+        assert not isinstance(result.exception, ValueError)
+
+    def test_an_unknown_submit_modality_refuses_without_a_traceback(self) -> None:
+        result = runner.invoke(app, ["submit", "hi", "--modality", "bogus"])
+
+        assert result.exit_code == 1
+        assert "unknown modality 'bogus'" in result.output
+        assert "SIMPLE, STANDARD, COMPLEX, MAX" in result.output
+        assert not isinstance(result.exception, ValueError)
+
+    def test_a_zero_or_negative_memory_ceiling_is_a_usage_error(self) -> None:
+        """``--memory-mb 0`` is refused by the flag itself: no traceback.
+
+        The recorder's MemoryCap model would raise a bare pydantic
+        ValidationError after the flag was parsed; ``min=1`` moves the
+        refusal to the usage door, where a bad flag belongs.
+
+        The refusal is rendered through typer's rich error panel, whose
+        wrap points depend on the effective console width of the host
+        (the flag name can wrap inside the box). The assertion strips
+        the ANSI codes and the box chrome, collapses the whitespace and
+        re-joins a hyphen wrap, so the wording is checked, not the
+        renderer's line breaks.
+        """
+        result = runner.invoke(app, ["record", "run", "--memory-mb", "0", "--", "echo"])
+
+        import re
+
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+        plain = re.sub(r"[│╭─╮╰╯]+", " ", plain)
+        flat = " ".join(plain.split()).replace("- ", "-")
+
+        assert result.exit_code == 2
+        assert "Invalid value for '--memory-mb'" in flat
+        assert "greater than or equal to 1" in flat
+
+
+@pytest.mark.requires_api
+@pytest.mark.skipif(
+    not HAS_API_EXTRA,
+    reason="fastapi/uvicorn is not installed (needs the api extra)",
+)
+class TestServePortPrecedence:
+    """``--port 0`` is a real choice (OS-assigned), never the configured port.
+
+    ``port or settings.api_port`` cannot tell an unset flag from an explicit
+    zero — the None sentinel is the fix, and this pin holds both sides of
+    the precedence: unset means configured, explicit means explicit.
+    """
+
+    def _invoke_serve(self, monkeypatch: pytest.MonkeyPatch, *args: str) -> list[int]:
+        import uvicorn
+
+        from paa.sandbox.docker_backend import DockerSandbox
+        from paa.sandbox.wsl_backend import WslSandbox
+
+        async def _unhealthy(self: object) -> bool:
+            return False
+
+        monkeypatch.setattr(DockerSandbox, "healthcheck", _unhealthy)
+        monkeypatch.setattr(WslSandbox, "healthcheck", _unhealthy)
+
+        ports: list[int] = []
+
+        async def fake_serve(self: uvicorn.Server) -> None:
+            ports.append(int(self.config.port))
+
+        monkeypatch.setattr(uvicorn.Server, "serve", fake_serve)
+
+        result = runner.invoke(app, ["serve", *args])
+        assert result.exit_code == 0, result.output
+        return ports
+
+    def test_an_explicit_port_zero_survives(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
+        monkeypatch.setenv("PAA_ALLOW_PROCESS_SANDBOX", "1")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        assert self._invoke_serve(monkeypatch, "--port", "0") == [0]
+
+    def test_an_unset_port_still_means_the_configured_port(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("PAA_SANDBOX__BACKEND", raising=False)
+        monkeypatch.setenv("PAA_ALLOW_PROCESS_SANDBOX", "1")
+        monkeypatch.delenv("PAA_API__PORT", raising=False)
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        assert self._invoke_serve(monkeypatch) == [8787]
+
+
+class TestAttestMdFenceFlattening:
+    """The verify fence's path goes through the canonical flattener.
+
+    ``_plain_text`` and ``_console_text`` are one discipline with two
+    halves: the markdown-bound half flattens every C0 control, DEL **and
+    the C1 range** (U+0080-U+009F) before the value reaches a template —
+    the same coverage the console-bound half applies. A C1 byte in a
+    bundle path used to survive the plain half while the console half
+    stripped it; the parity holds both ways now.
+    """
+
+    def test_the_md_verify_fence_flattens_c0_del_and_c1(self) -> None:
+        from paa.cli.attest import _md_command
+
+        hostile = "a\u0000b\u007fc\u0085d\u009fe"
+        block = _md_command(Path(f"bundles/{hostile}"))
+
+        # Every control became a space; nothing terminal- or template-
+        # shaping survives into the pasted command.
+        assert "paa verify bundles/a b c d e" in block
+        for char in ("\u0000", "\u007f", "\u0085", "\u009f"):
+            assert char not in block
+
+
+class TestObserveReservedLoaderKeys:
+    """The observe door's ``--env`` refuses the loader-injection names.
+
+    ``LD_AUDIT`` and the macOS ``DYLD_LIBRARY_PATH`` / ``DYLD_FRAMEWORK_PATH``
+    pair sit in the canonical reserved set beside ``LD_PRELOAD`` and
+    ``DYLD_INSERT_LIBRARIES`` — the set every ``--env`` door shares, so an
+    observed child cannot be handed a preload or a library redirect under a
+    name the older set missed.
+    """
+
+    @pytest.mark.parametrize(
+        "assignment",
+        [
+            "LD_AUDIT=/tmp/evil.so",
+            "ld_audit=/tmp/evil.so",
+            "DYLD_LIBRARY_PATH=/tmp/evil",
+            "DYLD_FRAMEWORK_PATH=/tmp/evil",
+        ],
+    )
+    def test_the_loader_names_are_refused(self, assignment: str) -> None:
+        result = runner.invoke(app, ["observe", "--env", assignment, "--", "true"])
+        assert result.exit_code == 2
+        assert "reserved child key" in result.output
+        assert "/tmp/evil" not in result.output

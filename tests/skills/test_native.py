@@ -102,6 +102,87 @@ class TestTimeout:
         assert events == ["cancelled"]
 
 
+class TestTimeoutAttribution:
+    """A ``TimeoutError`` the *skill itself* raises is not the dispatch budget's.
+
+    ``socket.timeout`` *is* ``TimeoutError`` since 3.10, so ordinary library
+    code raises the builtin the budget uses. A bare one from the skill used to
+    be misattributed to the budget — and with no budget armed it rendered the
+    nonsensical "native skill exceeded Nones timeout". The adapter re-marks the
+    callable's own as ``_SkillTimeout`` behind the await, so only a genuine
+    budget expiry can carry the "exceeded" message.
+    """
+
+    async def test_the_skill_s_own_timeouterror_is_attributed_to_the_skill(self) -> None:
+        adapter = NativeAdapter()
+
+        def _self_timeout(args: dict[str, Any]) -> dict[str, Any]:
+            raise TimeoutError("socket timed out")
+
+        adapter.register(_contract("self-timeout"), _self_timeout)
+        result = await adapter.invoke(_contract("self-timeout"), {}, sandbox=None, timeout=5.0)
+
+        assert result.ok is False
+        error = result.error or ""
+        assert error.startswith("TimeoutError:"), error
+        assert "exceeded" not in error, error
+
+    async def test_an_unbudgeted_self_timeout_never_says_exceeded_nones(self) -> None:
+        """With no budget armed there is no budget to blame — and no "None"."""
+        adapter = NativeAdapter()
+
+        async def _async_self_timeout(args: dict[str, Any]) -> dict[str, Any]:
+            raise TimeoutError("upstream deadline")
+
+        adapter.register(_contract("async-self-timeout"), _async_self_timeout)
+        result = await adapter.invoke(_contract("async-self-timeout"), {}, sandbox=None)
+
+        assert result.ok is False
+        error = result.error or ""
+        assert error.startswith("TimeoutError:"), error
+        assert "None" not in error, error
+
+
+class TestAwaitableDraining:
+    """A sync callable whose result is an awaitable is drained, not misrouted.
+
+    A callable object whose ``__call__`` is ``async def`` is invisible to
+    ``inspect.iscoroutinefunction``, and so is a plain sync function returning
+    a coroutine. Routing either to the executor alone left an un-awaited
+    coroutine and reported the never-run skill as "must return a dict, got
+    coroutine". The drain honours the module contract "sync or async are both
+    accepted" under one budget.
+    """
+
+    async def test_a_callable_object_with_async_call_is_awaited(self) -> None:
+        adapter = NativeAdapter()
+
+        class _AsyncCallable:
+            async def __call__(self, args: dict[str, Any]) -> dict[str, Any]:
+                return {"kind": "callable-object"}
+
+        adapter.register(_contract("async-callable"), _AsyncCallable())
+        result = await adapter.invoke(_contract("async-callable"), {}, sandbox=None)
+
+        assert result.ok, result
+        assert result.output == {"kind": "callable-object"}
+
+    async def test_a_sync_function_returning_a_coroutine_is_awaited(self) -> None:
+        adapter = NativeAdapter()
+
+        def _returns_coroutine(args: dict[str, Any]) -> Any:
+            async def _coro() -> dict[str, Any]:
+                return {"kind": "coroutine"}
+
+            return _coro()
+
+        adapter.register(_contract("coroutine-returner"), _returns_coroutine)
+        result = await adapter.invoke(_contract("coroutine-returner"), {}, sandbox=None)
+
+        assert result.ok, result
+        assert result.output == {"kind": "coroutine"}
+
+
 class TestExecutorSemantics:
     async def test_sync_skill_sees_the_caller_contextvars(self) -> None:
         """The dedicated executor is a drop-in for ``asyncio.to_thread``.

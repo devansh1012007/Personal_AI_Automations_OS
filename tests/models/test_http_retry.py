@@ -27,6 +27,7 @@ the two ``except`` clauses the difference between them.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -674,3 +675,32 @@ async def test_structured_body_leaves_strict_off_by_default() -> None:
     await opt_in.complete(request)
 
     assert opt_in_recorder.body["response_format"]["json_schema"]["strict"] is True
+
+
+async def test_aclose_and_lazy_creation_exclude_each_other() -> None:
+    """``aclose()`` runs under the client lock, so it cannot race ``_http()``.
+
+    Two tasks that interleave "first call creates the client" with "close it"
+    used to be able to cache a *closed* client — every later call would then
+    fail on a dead connection pool. Whatever the interleaving, the client the
+    provider holds afterwards is either absent (closed and dropped) or open
+    (created after the close), never a closed one kept for reuse.
+    """
+    for round_index in range(20):
+        provider = OllamaProvider("test-model", base_url="http://127.0.0.1:11434")
+
+        async def getter(p: OllamaProvider = provider) -> httpx.AsyncClient:
+            return await p._http()
+
+        async def closer(p: OllamaProvider = provider) -> None:
+            await p.aclose()
+
+        # Alternate which task is scheduled first so both orderings run:
+        # create-then-close and close-then-create.
+        if round_index % 2 == 0:
+            await asyncio.gather(getter(), closer())
+        else:
+            await asyncio.gather(closer(), getter())
+
+        cached = provider._client
+        assert cached is None or not cached.is_closed

@@ -185,6 +185,12 @@ class StubS3Client:
         self.body_failure: Exception | None = None
         #: When true, the namespace is gone and every answer says so.
         self.bucket_missing = False
+        #: Every ``create_bucket`` the store issued, as ``(Bucket, config)``.
+        #: Recorded because ``_ensure_bucket`` is the boot-time path a missing
+        #: bucket takes, and the AWS rule it must satisfy — a
+        #: ``LocationConstraint`` outside us-east-1, nothing otherwise — is
+        #: invisible without reading the call it made.
+        self.create_bucket_calls: list[tuple[str, dict[str, Any] | None]] = []
 
     def _maybe_fail(self) -> None:
         if self.failure is not None:
@@ -277,8 +283,14 @@ class StubS3Client:
             raise _StubNotFound()
         return {}
 
-    def create_bucket(self, *, Bucket: str) -> dict[str, Any]:
+    def create_bucket(
+        self,
+        *,
+        Bucket: str,
+        CreateBucketConfiguration: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         self._maybe_fail()
+        self.create_bucket_calls.append((Bucket, CreateBucketConfiguration))
         return {}
 
 
@@ -291,6 +303,43 @@ def client() -> StubS3Client:
 def store(client: StubS3Client) -> S3BlobStore:
     # Tiny chunk size so "larger than one chunk" costs bytes, not megabytes.
     return S3BlobStore("paa-test", client=client, chunk_size=16)
+
+
+# ---------------------------------------------------------------------------
+# Boot-time bucket creation
+# ---------------------------------------------------------------------------
+
+
+def test_boot_creates_a_missing_bucket_with_the_region_named(client: StubS3Client) -> None:
+    """A bucket created outside us-east-1 carries a LocationConstraint.
+
+    AWS S3 refuses ``create_bucket`` without ``CreateBucketConfiguration``
+    naming the region anywhere but us-east-1 — ``IllegalLocationConstraintException``
+    — which is precisely the boot-time failure ``_ensure_bucket`` exists to
+    prevent. SeaweedFS/MinIO ignore the field, so sending it is harmless
+    there and required on AWS.
+    """
+    client.bucket_missing = True
+
+    S3BlobStore("paa-test", client=client, region="eu-west-1", ensure_bucket=True)
+
+    assert client.create_bucket_calls == [("paa-test", {"LocationConstraint": "eu-west-1"})]
+
+
+@pytest.mark.parametrize("region", [None, "us-east-1"])
+def test_boot_omits_the_region_constraint_where_it_is_an_error(
+    client: StubS3Client, region: str | None
+) -> None:
+    """us-east-1 — and no region at all — must not send a LocationConstraint.
+
+    Sending one *for* us-east-1 is itself an error on AWS, so the omission
+    is the correct half of the same rule.
+    """
+    client.bucket_missing = True
+
+    S3BlobStore("paa-test", client=client, region=region, ensure_bucket=True)
+
+    assert client.create_bucket_calls == [("paa-test", None)]
 
 
 # ---------------------------------------------------------------------------

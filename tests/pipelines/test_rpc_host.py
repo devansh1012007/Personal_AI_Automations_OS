@@ -67,6 +67,7 @@ from paa.pipelines.base import (
 )
 from paa.pipelines.journal import CallJournal, CallOutcome, fingerprint, read_call_journal
 from paa.pipelines.rpc_host import (
+    _WIRE_METHODS,
     TOKENS_ENV,
     RpcPipelineError,
     RpcPipelineHost,
@@ -1158,3 +1159,117 @@ class TestTheChildSideFold:
         result = await _drive_child(pipeline)
         assert result["status"] == "failed"
         assert "effects" in result["summary"]
+
+
+class _FlakyProposedJournal(CallJournal):
+    """A journal whose PROPOSED append fails once, then behaves.
+
+    The double subclasses the real journal, so the retry leg below proves
+    the retry lands in a ledger that never saw the failed write.
+    """
+
+    def __init__(self, ledger: LedgerStore, run_id: uuid.UUID) -> None:
+        super().__init__(ledger, run_id)
+        self.fail_proposed = True
+
+    async def call_proposed(
+        self, seq: int, method: str, params: dict[str, Any]
+    ) -> Any:
+        if self.fail_proposed:
+            self.fail_proposed = False
+            raise OSError("the ledger write failed")
+        return await super().call_proposed(seq, method, params)
+
+
+class TestTheSeqBurnRollsBack:
+    """A PROPOSED append that fails un-burns the seq instead of stranding it.
+
+    The wire seq is validated (and burned) before the append; a journal
+    write that fails must roll the burn back, or the child's retry of the
+    same seq dies on monotonicity forever — a transport that breaks its
+    own seq chain on the first ledger hiccup.
+    """
+
+    def _host(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> tuple[RpcPipelineHost, _FlakyProposedJournal, CapabilitySet]:
+        run_id = uuid.uuid4()
+        grants = CapabilitySet(run_id, (Capability.THINK,))
+        journal = _FlakyProposedJournal(ledger, run_id)
+        host = RpcPipelineHost(
+            sandbox=SubprocessSandbox(),
+            journal=journal,
+            facade=_DeterministicFacade(),
+            grants=grants,
+            declaration=_declaration(),
+            command=(sys.executable, "unused-no-child-is-launched"),
+            workspace=tmp_path,
+        )
+        return host, journal, grants
+
+    async def test_a_failed_append_rolls_the_seq_back_and_the_retry_lands(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        host, journal, grants = self._host(tmp_path, ledger)
+        spec = _WIRE_METHODS["ctx.think"]
+
+        with pytest.raises(OSError):
+            await host._serve_call(1, spec, {"seq": 1, "prompt": "hi"})
+        assert host._last_seq == 0  # the burn rolled back with the failed write
+
+        # The child's retry of the same seq re-passes monotonicity now: the
+        # append lands, the token check passes, the call is journalled. No
+        # child is wired, so the post-journal send raises ConnectionError —
+        # the journal row is what this leg pins.
+        journal.fail_proposed = False
+        token = grants.token_for(Capability.THINK)
+        assert token is not None
+        with pytest.raises(ConnectionError):
+            await host._serve_call(
+                2, spec, {"seq": 1, "token": token.nonce, "prompt": "hi"}
+            )
+        assert host._last_seq == 1
+        records = await read_call_journal(ledger, journal.run_id)
+        assert [(r.seq, r.outcome) for r in records] == [(1, CallOutcome.COMPLETED)]
+
+
+class TestTheClosePropagatesItsOwnCancellation:
+    """A close that is itself cancelled cancels its drain, then re-raises.
+
+    Reaping the child tasks is not permission to absorb the close's own
+    cancellation: a cancellation swallowed here would strand a shutdown
+    that never completes and never says why.
+    """
+
+    def _host(self, tmp_path: Path, ledger: LedgerStore) -> RpcPipelineHost:
+        run_id = uuid.uuid4()
+        return RpcPipelineHost(
+            sandbox=SubprocessSandbox(),
+            journal=CallJournal(ledger, run_id),
+            facade=_DeterministicFacade(),
+            grants=CapabilitySet(run_id, ()),
+            declaration=_declaration(),
+            command=(sys.executable, "unused-no-child-is-launched"),
+            workspace=tmp_path,
+        )
+
+    async def test_a_cancelled_close_cancels_the_drain_then_reraises(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        host = self._host(tmp_path, ledger)
+        blocked = asyncio.Event()
+        serve_task = asyncio.create_task(blocked.wait())
+        host._serve_tasks = {serve_task}
+
+        closer = asyncio.create_task(host._close())
+        await asyncio.sleep(0.05)
+        assert not closer.done()  # inside the drain, not timed out of it
+
+        closer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closer
+        # The drain cancelled the child task before propagating.
+        with pytest.raises(asyncio.CancelledError):
+            await serve_task
+        # Idempotent: the second close answers without re-raising.
+        assert await host._close() is None

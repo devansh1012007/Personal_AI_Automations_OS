@@ -17,8 +17,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+from structlog.testing import capture_logs
+
 from paa.chat.loop import EchoChatModel
-from paa.config import ChatSettings
+from paa.config import ChatSettings, ContextSettings
 from paa.core.types import PermissionMode
 from paa.ledger.store import LedgerStore
 from paa.memory.creator import MemoryCreator
@@ -68,6 +71,30 @@ class TestExtensionSurfaceWiring:
         switched = wiring.with_model("echo")
         assert switched.extensions is wiring.extensions
         assert switched.service._extensions is wiring.extensions
+
+    async def test_with_model_keeps_the_runtime_context_ceiling(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """A /model switch changes the model, nothing else (LOW L-1 row 576).
+
+        The service rebuild already carried ``context_settings``, but the
+        returned wiring dropped the field — so the *second* switch read
+        ``None`` off the wiring and handed the new service the process-wide
+        settings, silently swapping the turn token ceiling mid-session.
+        """
+        ceiling = ContextSettings(token_ceiling=2048)
+        wiring = ChatWiring.from_runtime(
+            _runtime(ledger, db, paa_home, context=ceiling), settings=ChatSettings()
+        )
+        assert wiring.service._context_settings is ceiling
+
+        once = wiring.with_model("echo")
+        assert once.context_settings is ceiling
+        assert once.service._context_settings is ceiling
+
+        twice = once.with_model("echo")
+        assert twice.context_settings is ceiling
+        assert twice.service._context_settings is ceiling
 
     async def test_from_parts_default_and_explicit(
         self, paa_home: Path, db: Database, ledger: LedgerStore
@@ -184,3 +211,44 @@ class TestQuarantineKpi:
         )
         kpis = await self._snapshot_kpis(db, ledger)
         assert "quarantine 1" in kpis
+
+
+
+class TestCuratorDegradeRedaction:
+    async def test_a_settings_failure_is_logged_redacted(
+        self,
+        db: Database,
+        ledger: LedgerStore,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The curator line's degrade redacts like its twin (LOW L-1 row 577).
+
+        ``_build_signals``' degrade scrubbed its exception text before the
+        structured log because a failure can quote the env values it choked
+        on; the curator line's twin degrade logged the raw text. Both land
+        in PAA_HOME/logs/runtime.log, so both must go through ``redact``.
+        """
+        wiring = ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            model=EchoChatModel(),
+        )
+
+        def _boom() -> Any:
+            raise RuntimeError("tier.dry_run refused: api_key=sk-abcdef123456")
+
+        monkeypatch.setattr("paa.config.get_settings", _boom)
+        with capture_logs() as events:
+            _kpis, _funnel, curator, _facts = await wiring.memory_snapshot()
+
+        # Degrade-never-raise holds: the line renders with the default flag.
+        assert "dry_run=True" in curator
+        logged = [
+            e for e in events if e.get("event") == "chat_tui.tier_settings_unavailable"
+        ]
+        assert logged, "the degrade must still be logged"
+        error = str(logged[0].get("error", ""))
+        assert "sk-abcdef123456" not in error
+        assert "***REDACTED***" in error

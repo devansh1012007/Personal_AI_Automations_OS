@@ -707,3 +707,90 @@ class TestOwnerLiveness:
         the stint visible rather than closing it on a guess."""
         assert _owner_alive(0) is True
         assert _owner_alive(-1) is True
+
+
+# -- the worktree is a host-side effect with its own failure modes ------------
+
+
+class TestCreateWorktreeRefusals:
+    """``create_worktree`` execs git directly; each failure mode is refused
+    as a ``ThreadError`` that says what actually went wrong (row 546).
+
+    A missing or broken ``git`` used to escape as the raw ``OSError`` the
+    spawn raised, and neither git spawn had a timeout — a hung git wedged
+    ``paa thread new --worktree`` for good.
+    """
+
+    async def test_a_target_that_is_not_a_repository_is_refused(
+        self, workspace: Path, tmp_path: Path
+    ) -> None:
+        with pytest.raises(ThreadError, match="not a git repository"):
+            await thread_engine_module.create_worktree(
+                workspace, branch="paa-thread/x", path=tmp_path / "wt"
+            )
+
+    async def test_a_missing_git_binary_is_a_thread_error(
+        self, git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        empty = tmp_path / "bin"
+        empty.mkdir()
+        monkeypatch.setenv("PATH", str(empty))
+        with pytest.raises(ThreadError, match="git is unavailable"):
+            await thread_engine_module.create_worktree(
+                git_repo, branch="paa-thread/x", path=tmp_path / "wt"
+            )
+
+    async def test_a_git_that_answers_nothing_is_killed_and_refused(
+        self, git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = tmp_path / "bin"
+        fake.mkdir()
+        (fake / "git").write_text("#!/bin/sh\nwhile :; do :; done\n")
+        (fake / "git").chmod(0o755)
+        monkeypatch.setenv("PATH", str(fake))
+        monkeypatch.setattr(thread_engine_module, "_GIT_TIMEOUT_S", 0.3)
+
+        with pytest.raises(ThreadError, match="did not answer within"):
+            await thread_engine_module.create_worktree(
+                git_repo, branch="paa-thread/x", path=tmp_path / "wt"
+            )
+
+
+async def test_a_failed_worktree_leaves_the_grant_and_birth_rows(
+    engine: ThreadEngine,
+    ledger: LedgerStore,
+    paa_home: Path,
+    workspace: Path,
+    policy: PolicySettings,
+) -> None:
+    """The ledger rows precede the checkout they describe (row 547).
+
+    A ``git worktree add`` failure used to abort *before* any ledger row —
+    a real host-side effect (or its refusal) with nothing on the chain to
+    vouch for it, against the package's "journalled before the effects
+    they describe" invariant. The grant and the birth land first now, so a
+    git failure leaves an attributable lineage: the rows name the workspace
+    the thread was about to get, and neither the worktree nor the record
+    file exists.
+    """
+    with pytest.raises(ThreadError, match="not a git repository"):
+        await engine.create_thread(
+            title="the worktree cannot be added",
+            workspace=workspace,  # a plain directory, not a repository
+            policy=policy,
+            default_harness="fake-alpha",
+            worktree=True,
+        )
+
+    events = await ledger.events_since(datetime(2000, 1, 1, tzinfo=UTC))
+    assert [e.event_type for e in events] == [
+        EventType.MANDATE_GRANTED,
+        EventType.THREAD_CREATED,
+    ]
+    thread_id = events[0].correlation_id
+    # The rows point at the workspace the thread was *about* to get — and
+    # the effect itself never happened.
+    mandate_workspace = events[0].payload["scope"]["workspace"]
+    assert "threads/worktrees" in str(mandate_workspace)
+    assert not Path(mandate_workspace).exists()
+    assert not (paa_home / "threads" / f"{thread_id}.json").exists()

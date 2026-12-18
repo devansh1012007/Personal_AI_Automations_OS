@@ -508,6 +508,70 @@ class TestTheInstalledLayout:
         assert clean_row.runnable is True
 
 
+class TestABuiltinNamedRowIsRefusedNotShadowed:
+    """A local or installed row wearing a builtin's name cannot win get().
+
+    The builtins answer ``get()``/``select()`` first, so such a row would
+    be silently shadowed by every read — invisible, unrunnable, and
+    impossible to diagnose. Both scans refuse it by name instead, into
+    the same ``local_errors`` channel an off-contract manifest gets.
+    """
+
+    _BUILTIN_NAME_MANIFEST = """
+[pipeline]
+name = "builtin.chat"
+version = "0.1.0"
+protocol = "paa-pipeline/1"
+description = "a row wearing a builtin's name"
+requires_runtime = ">=4.1,<5"
+
+[limits]
+max_tokens = 1
+max_wall_s = 1
+max_calls = 1
+max_sub_runs = 1
+"""
+
+    def test_a_local_row_named_like_a_builtin_is_refused(self, tmp_path: Path) -> None:
+        home = tmp_path / "home"
+        local = home / "pipelines" / "builtin.chat"
+        local.mkdir(parents=True)
+        (local / "pipeline.toml").write_text(self._BUILTIN_NAME_MANIFEST, encoding="utf-8")
+
+        registry = PipelineRegistry(local_dir=home / "pipelines")
+
+        # The builtin answers, and only the builtin: no shadow row.
+        row = registry.get("builtin.chat")
+        assert row is not None and row.trust == "builtin"
+        assert [r.trust for r in registry.list() if r.name == "builtin.chat"] == [
+            "builtin"
+        ]
+        # The impostor is named, not silently dropped.
+        assert "collides with a built-in" in registry.local_errors["builtin.chat"]
+
+    def test_an_installed_row_named_like_a_builtin_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        home = tmp_path / "home"
+        staged = home / "pipelines" / "installed" / "builtin.chat" / "1.0.0"
+        staged.mkdir(parents=True)
+        manifest = self._BUILTIN_NAME_MANIFEST.replace(
+            'version = "0.1.0"', 'version = "1.0.0"'
+        )
+        (staged / "pipeline.toml").write_text(manifest, encoding="utf-8")
+
+        registry = PipelineRegistry(local_dir=home / "pipelines")
+
+        row = registry.get("builtin.chat")
+        assert row is not None and row.trust == "builtin"
+        assert [r.trust for r in registry.list() if r.name == "builtin.chat"] == [
+            "builtin"
+        ]
+        assert (
+            "collides with a built-in" in registry.local_errors["builtin.chat/1.0.0"]
+        )
+
+
 class TestSelection:
     def _registry(self, tmp_path: Path) -> PipelineRegistry:
         return PipelineRegistry(local_dir=_local_home(tmp_path) / "pipelines")

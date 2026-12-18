@@ -1168,3 +1168,16 @@ def test_the_malformed_schema_error_is_part_of_the_module_s_public_surface() -> 
     assert models_package.MalformedSchemaError is MalformedSchemaError
     assert models_package.redact_detail is redact_detail
     assert issubclass(MalformedSchemaError, PaaError)
+
+
+def test_a_fractional_minimum_for_an_integer_schema_is_ceiled() -> None:
+    """The smallest *integer* that satisfies a fractional ``minimum``.
+
+    An ``int()`` truncation answered ``1`` for ``minimum: 1.5`` — an instance
+    below the bound, failing the very validation the builder feeds. Ceil is
+    the identity on integral minimums, so the pinned integral case above is
+    unchanged.
+    """
+    assert minimal_instance_for_schema({"type": "integer", "minimum": 1.5}) == 2
+    assert minimal_instance_for_schema({"type": "integer", "minimum": -1.5}) == -1
+    assert minimal_instance_for_schema({"type": "integer", "minimum": 2}) == 2

@@ -522,3 +522,24 @@ def test_site_path_for_is_the_identity_with_the_suffix_swapped() -> None:
     assert site_path_for("docs/modules/ledger.md") == "docs/modules/ledger.html"
     with pytest.raises(ValueError, match="not-a-markdown-source"):
         site_path_for("docs/modules/ledger.txt")
+
+
+def test_a_citation_that_resolves_outside_the_tree_is_skipped(
+    tmp_path: Path,
+) -> None:
+    """A ``..``-bearing citation naming a real out-of-tree file is refused.
+
+    The graph resolves it (the file exists beside the tree), but the
+    external href it would build is a GitHub URL GitHub normalises to a
+    path that does not exist — the silently broken link every gate passes.
+    The site refuses it as the sanctioned ``unresolved`` skip instead, and
+    renders the citation as plain code.
+    """
+    root = _tree(tmp_path)
+    (tmp_path / "outside.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+    linker, html = _link("See `../outside.py:1`.", root=root)
+
+    assert linker.links == []
+    assert [skip.reason for skip in linker.skips] == ["unresolved"]
+    assert linker.skips[0].citation == "../outside.py:1"
+    assert "<a" not in html

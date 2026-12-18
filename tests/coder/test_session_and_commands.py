@@ -200,3 +200,60 @@ class TestCommandRegistry:
     def test_missing_command_dir_is_not_an_error(self, tmp_path: Path) -> None:
         reg = CommandRegistry()
         assert reg.load_markdown_commands(tmp_path / "nope") == 0
+
+    async def test_unreadable_file_is_skipped_and_others_still_load(
+        self, tmp_path: Path
+    ) -> None:
+        """One bad ``*.md`` must not abort the whole custom-command load.
+
+        A non-UTF-8 (or unreadable) file is skipped with a warning so the
+        rest of the operator's commands still register; before the skip, a
+        single bad byte in one file dropped every other custom command.
+        """
+        (tmp_path / "good.md").write_text("Say hello to $ARGUMENTS", encoding="utf-8")
+        (tmp_path / "broken.md").write_bytes(b"\xff\xfe\x00not-utf8")
+
+        reg = CommandRegistry()
+        loaded = reg.load_markdown_commands(tmp_path)
+
+        assert loaded == 1
+        result = await reg.dispatch("/good there")
+        assert result.handled
+        assert "there" in (result.prompt or "")
+
+    async def test_stem_outside_the_dispatch_grammar_is_skipped(
+        self, tmp_path: Path
+    ) -> None:
+        """A stem ``parse_command_line`` can never match is not registered.
+
+        Registering it would count it as loaded while it answered "Unknown
+        command" forever; the loader skips it so the loaded count matches
+        dispatchable reality.
+        """
+        (tmp_path / "my cmd.md").write_text("x", encoding="utf-8")
+        (tmp_path / "v1.2.md").write_text("x", encoding="utf-8")
+        (tmp_path / "real.md").write_text("x", encoding="utf-8")
+
+        reg = CommandRegistry()
+        loaded = reg.load_markdown_commands(tmp_path)
+
+        assert loaded == 1
+        assert reg.names() == ["real"]
+
+    async def test_positional_token_inside_the_arguments_survives_verbatim(
+        self, tmp_path: Path
+    ) -> None:
+        """``$1..$9`` must not re-expand inside substituted argument text.
+
+        Positionals substitute against the template first and ``$ARGUMENTS``
+        is spliced last, so a ``$2`` the *user typed* in their own arguments
+        lands in the prompt as literal text — the re-expansion bug turned it
+        into another positional's value.
+        """
+        (tmp_path / "run.md").write_text("$1 and $ARGUMENTS", encoding="utf-8")
+        reg = CommandRegistry()
+        reg.load_markdown_commands(tmp_path)
+
+        result = await reg.dispatch("/run $2 hello")
+
+        assert result.prompt == "$2 and $2 hello"

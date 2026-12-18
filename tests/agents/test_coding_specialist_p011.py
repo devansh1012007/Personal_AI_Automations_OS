@@ -483,3 +483,40 @@ class TestRoutingContext:
         assert kwargs["permission_mode"] is PermissionMode.SUPERVISED
         assert kwargs["correlation_id"] == cid
         assert kwargs["reason"] == "coding delegation"
+
+
+class TestAnExplicitNullTextKeepsTheDeterministicText:
+    """A provider that ignores ``response_format`` can return ``{"text": null}``.
+
+    ``dict.get``'s default only fires on a *missing* key, so the old
+    ``str(raw.get("text", text))`` narrated the literal string ``"None"`` for
+    an explicit null. Only a real string replaces the deterministic
+    acceptance text — the same defensive posture the seam adapter takes.
+    """
+
+    async def test_an_explicit_null_text_does_not_render_the_string_none(self) -> None:
+        from paa.agents.specialists.coding import CodingSpecialist
+
+        class _NullTextModel:
+            async def complete_structured(
+                self, prompt: str, schema: dict[str, Any], **kwargs: Any
+            ) -> dict[str, Any]:
+                return {"text": None, "tool_calls": []}
+
+        specialist = CodingSpecialist(model=_NullTextModel())
+        message = AgentMessage(
+            task_id=uuid.uuid4(),
+            correlation_id=uuid.uuid4(),
+            sender="orchestrator",
+            recipient="coding",
+            intent=MessageType.DELEGATION,
+            payload={"goal": "fix it"},
+        )
+
+        result = await specialist.run(message, _ctx(uuid.uuid4()))
+
+        assert result.ok, result
+        assert result.value is not None
+        text = result.value["text"]
+        assert text == "coding specialist accepted delegation (goal='fix it')"
+        assert "None" not in text

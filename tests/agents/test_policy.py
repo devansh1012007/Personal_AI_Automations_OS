@@ -27,7 +27,12 @@ from structlog.testing import capture_logs
 from paa.agents import policy as policy_module
 from paa.agents.base import AgentContext, AgentMessage, MessageType
 from paa.agents.orchestrator import TaskRequest
-from paa.agents.policy import _IRREVERSIBLE_PATTERNS, PolicyRiskAgent, _flatten
+from paa.agents.policy import (
+    _IRREVERSIBLE_PATTERNS,
+    _RULE_CACHE_TTL_SECONDS,
+    PolicyRiskAgent,
+    _flatten,
+)
 from paa.config import PolicySettings
 from paa.core.types import AgentRole, ComplexityModality, EventType, PermissionMode
 from paa.ledger.store import LedgerStore
@@ -1135,6 +1140,44 @@ class TestOperatorRules:
         steps = [{"action": "write documentation"}]
         verdict = await _decide(agent, steps, PermissionMode.AUTO)
         assert verdict["decision"] == "STATUS_APPROVED"
+
+
+class TestTheRuleCacheServesAndExpires:
+    """The hot-rule cache is a TTL, not a lifetime pin.
+
+    The cache exists so the hot path does not re-read
+    ``hot_serving_policy_rules`` on every decision; the TTL exists so an
+    operator's edit lands without a restart (and so an empty read at startup
+    does not pin the empty set for the agent's lifetime). Both halves are
+    pinned here: within the TTL the warm cache serves — one table read for
+    two decisions — and past it the next decision re-reads the table and
+    sees the edit.
+    """
+
+    async def test_the_cache_serves_within_the_ttl_and_expires_past_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        db = _FakeRuleDB([_rule()])
+        agent = PolicyRiskAgent(db=db)
+        clock = {"now": 0.0}
+        monkeypatch.setattr(policy_module.time, "perf_counter", lambda: clock["now"])
+
+        first = await _decide(agent, [{"action": "write documentation"}], PermissionMode.AUTO)
+        assert first["decision"] == "STATUS_BLOCKED"
+        assert len(db.queries) == 1
+
+        # The operator deactivates the rule. Inside the TTL the warm cache
+        # still serves the rows it read, and the table is not re-read.
+        db._rows = []
+        second = await _decide(agent, [{"action": "write documentation"}], PermissionMode.AUTO)
+        assert second["decision"] == "STATUS_BLOCKED"
+        assert len(db.queries) == 1, "a warm cache must not re-read the table"
+
+        # Past the TTL the next decision re-reads the table and sees the edit.
+        clock["now"] = float(_RULE_CACHE_TTL_SECONDS) + 1.0
+        third = await _decide(agent, [{"action": "write documentation"}], PermissionMode.AUTO)
+        assert third["decision"] == "STATUS_APPROVED"
+        assert len(db.queries) == 2
 
 
 # ---------------------------------------------------------------------------

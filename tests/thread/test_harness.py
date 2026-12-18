@@ -14,6 +14,7 @@ What is pinned here
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -94,9 +95,18 @@ class TestCommandConstruction:
 class TestTheFixtureScriptsRun:
     """The fakes are the demo's hands; here they run as plain children."""
 
-    def _run(self, name: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self, name: str, cwd: Path, *, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         argv = get_binding(name).command_for(_CONTEXT)
-        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=60)
+        return subprocess.run(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={**os.environ, **extra_env} if extra_env else None,
+        )
 
     def test_fake_alpha_opens_the_work(self, tmp_path: Path) -> None:
         result = self._run("fake-alpha", tmp_path)
@@ -119,6 +129,72 @@ class TestTheFixtureScriptsRun:
         assert "fake-alpha did a unit of work" in work
         assert "fake-beta continued the same unit of work" in work
 
+    def test_the_thread_marker_reaches_the_notes(self, tmp_path: Path) -> None:
+        """The docstring's claim is true: the script reads ``PAA_THREAD_ID``.
+
+        The env markers the engine sets are what make the note attribute its
+        stint; a bare run can only say "standalone". (row 548)
+        """
+        result = self._run(
+            "fake-alpha",
+            tmp_path,
+            extra_env={
+                "PAA_THREAD_ID": "11111111-2222-3333-4444-555555555555",
+                "PAA_THREAD_SEGMENT": "seg-9",
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        notes = (tmp_path / "thread-notes.md").read_text(encoding="utf-8")
+        assert "thread 11111111-2222-3333-4444-555555555555" in notes
+        assert "segment seg-9" in notes
+
+    def test_interior_blank_lines_in_the_notes_are_kept(self, tmp_path: Path) -> None:
+        """``_notes_lines`` only drops *trailing* blanks, as its docstring says.
+
+        Dropping interior blanks made the "N note line(s) went before" count
+        undercount hand-authored notes with a deliberate empty line between
+        entries — and the file the next stint read was not the file the
+        operator wrote. (row 549)
+        """
+        (tmp_path / "thread-notes.md").write_text("one\n\nthree\n", encoding="utf-8")
+        result = self._run("fake-alpha", tmp_path)
+        assert result.returncode == 0, result.stderr
+        notes = (tmp_path / "thread-notes.md").read_text(encoding="utf-8")
+        assert "3 note line(s) went before" in notes
+        assert "one\n\nthree\n" in notes  # the interior blank survived
+
+    def test_a_notes_file_without_a_trailing_newline_stays_two_lines(
+        self, tmp_path: Path
+    ) -> None:
+        """A hand-authored last line without its newline does not merge.
+
+        Blind append assumed the file ended with ``\n``; a hand-authored
+        last line merged with the stint's note into one unparseable line in
+        both fakes. One separator keeps them two lines. (row 550)
+        """
+        (tmp_path / "thread-notes.md").write_text(
+            "hand-authored last line", encoding="utf-8"
+        )
+        for name in ("fake-alpha", "fake-beta"):
+            result = self._run(name, tmp_path)
+            assert result.returncode == 0, result.stderr
+
+        lines = (tmp_path / "thread-notes.md").read_text(encoding="utf-8").splitlines()
+        assert lines[0] == "hand-authored last line"
+        assert lines[1].startswith("fake-alpha:")
+        assert lines[2].startswith("fake-beta:")
+
+    def test_fake_beta_without_alpha_says_so_in_the_work_file(
+        self, tmp_path: Path
+    ) -> None:
+        """A missing work file is recorded *in the file itself*, as the
+        comment claims — a distinct line, not the continuation line with a
+        comment saying it should be different. (row 551)
+        """
+        result = self._run("fake-beta", tmp_path)
+        assert result.returncode == 0, result.stderr
+        work = (tmp_path / "alpha-work.txt").read_text(encoding="utf-8")
+        assert work == "fake-beta started the work (no prior alpha stint found)\n"
 
 class TestContainmentAwareBindings:
     """The shipped fakes run from the host interpreter and this install's
