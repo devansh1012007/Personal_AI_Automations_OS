@@ -158,9 +158,9 @@ with `-- `. Effort: 0.5 day.
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/recorder/proxy.py:154` | a > 64 KiB NDJSON frame raises ValueError out of `read_frame` and kills the proxy instead of getting the promised error reply | present |
+| `src/paa/recorder/proxy.py:140` | a > 64 KiB NDJSON frame raises ValueError out of `read_frame` and kills the proxy instead of getting the promised error reply | present |
 
-`proxy.py:154` - catch the oversized-frame condition in the serve loop; raise the
+`proxy.py:140` - catch the oversized-frame condition in the serve loop; raise the
 StreamReader limit for the proxy connection or answer a JSON-RPC frame-too-large error and
 resync. Test: 128 KiB frame; proxy survives with an error response. Effort: 0.5 day.
 

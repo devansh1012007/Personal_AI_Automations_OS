@@ -155,13 +155,47 @@ def record_run(
         "refused deterministically with a policy_denied ledger event. "
         "Default: unbounded.",
     ),
+    cost_ceiling_usd: float | None = typer.Option(
+        None,
+        "--cost-ceiling-usd",
+        min=0,
+        help="Per-run spend ceiling in USD (P2-4): when the run's cumulative "
+        "estimated cost crosses it, mediated calls are refused with a "
+        "policy_denied row naming COST_CEILING_EXCEEDED. The estimate is "
+        "usage tokens at PAA_COST__* per-million-token prices — a floor "
+        "over reported usage, never the bill; with prices at their zero "
+        "default the ceiling never trips and the run's record says so. "
+        "Default: no ceiling.",
+    ),
+    accept_mode: str | None = typer.Option(
+        None,
+        "--accept-mode",
+        help="How this run's unattended ask surface resolves an ask (H3.2): "
+        "off (refuse every ask, by name), observe (record asks, never "
+        "auto-approve), auto (the existing recorded denial). Default: unset "
+        "— asks resolve to the recorded denial exactly as before.",
+    ),
 ) -> None:
     """Record one harness session: contained, journalled, attested at close."""
     from paa.config import get_settings
     from paa.core.errors import PaaError
+    from paa.core.types import AcceptMode
     from paa.recorder.core import POLICY_MODES, PolicySpec, RecorderCore, RecordOutcome
     from paa.sandbox import get_sandbox
     from paa.sandbox.base import RESERVED_CHILD_ENV
+
+    # The accept mode is validated at the vocabulary, not by string compare:
+    # an unknown label is a usage refusal naming the three values (the same
+    # rule --mode holds above).
+    accept_mode_value: AcceptMode | None = None
+    if accept_mode is not None:
+        try:
+            accept_mode_value = AcceptMode(accept_mode)
+        except ValueError:
+            console.print(
+                f"[red]--accept-mode must be one of off, observe, auto; got {accept_mode!r}[/red]"
+            )
+            raise typer.Exit(2) from None
 
     child_env: dict[str, str] = {}
     for item in env or []:
@@ -270,6 +304,14 @@ def record_run(
                 ask=tuple(ask or []),
                 profile=profile_obj.value if profile_obj is not None else None,
                 tool_call_limit=tool_call_limit,
+                # The spend ceiling rides the run's own price basis, stamped
+                # from the operator's PAA_COST__* settings at spawn time —
+                # the proxy re-derives the estimate from the summary, never
+                # from config that may have changed since.
+                cost_ceiling_usd=cost_ceiling_usd,
+                cost_prompt_usd_per_mtok=settings.cost.prompt_usd_per_mtok,
+                cost_completion_usd_per_mtok=settings.cost.completion_usd_per_mtok,
+                accept_mode=accept_mode_value,
             ),
             child_env=child_env,
             goal=goal,

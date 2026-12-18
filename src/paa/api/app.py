@@ -494,6 +494,12 @@ def _mandate_from_body(body: Any, runtime: Runtime) -> Any:
     version is stamped here from the runtime's own settings. ``None`` (no
     mandate in the body) stays ``None`` — the runtime submits it as
     implicit, which strict mode may then refuse.
+
+    The run's quotas (P2-4) ride the scope: ``tool_call_limit`` and
+    ``cost_ceiling_usd`` come validated off the request model (non-negative
+    or ``None``), so the API grant path can mint a scoped mandate without
+    ever hand-rolling a second validation — a value the edge accepted is a
+    value :class:`~paa.ledger.mandate.Scope` already accepts.
     """
     if body is None:
         return None
@@ -513,6 +519,8 @@ def _mandate_from_body(body: Any, runtime: Runtime) -> Any:
             workspace=body.workspace,
             permission_mode=runtime.settings.policy.mode.value,
             budget=body.budget,
+            tool_call_limit=body.tool_call_limit,
+            cost_ceiling_usd=body.cost_ceiling_usd,
         ),
     )
 

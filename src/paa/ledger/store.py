@@ -367,6 +367,35 @@ class LedgerStore:
         )
         return _row_to_event(row) if row else None
 
+    async def events_after(
+        self,
+        since_seq: int = 0,
+        *,
+        limit: int | None = None,
+    ) -> list[LedgerEvent]:
+        """Every event with ``sequence_id > since_seq``, in global order (H2.2).
+
+        The JSONL export's read path: the export walks the *global* sequence —
+        the one cursor an incremental export can resume from — rather than a
+        per-correlation chain, and needs a strict ``>`` cursor so re-running
+        the export from the last exported sequence never repeats a row. This
+        is the mirror of :meth:`events_since` (a time cursor) at a sequence
+        cursor; both are whole-ledger scans and neither is a replay read.
+
+        ``limit=None`` (the default) reads everything after the cursor — the
+        export's own semantics; a caller that pages passes a limit and
+        continues from the last row's sequence.
+        """
+        sql = (
+            f"SELECT {_SELECT_COLUMNS} FROM system_state_ledger "
+            "WHERE sequence_id > ? ORDER BY sequence_id ASC"
+        )
+        params: list[Any] = [since_seq]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        return [_row_to_event(r) for r in await self._db.fetch_all(sql, params)]
+
     async def head(self, correlation_id: CorrelationId | uuid.UUID) -> CorrelationHead | None:
         row = await self._db.fetch_one(
             "SELECT * FROM system_state_correlation_head WHERE correlation_id = ?",

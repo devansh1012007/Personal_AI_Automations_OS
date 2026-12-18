@@ -878,6 +878,54 @@ class CostGateSettings(BaseModel):
     threshold: float = Field(default=1.0, gt=0)
 
 
+class CostSettings(BaseModel):
+    """The per-token price table the recorder's spend ceiling estimates with (P2-4).
+
+    A cost ceiling on a mandate is only as honest as its estimate, and the
+    estimate here is a **floor**, not a bill: it is computed from the token
+    usage providers report, at the two prices below, and nothing else.
+    Three consequences are stated once here and hold everywhere the ceiling
+    is enforced:
+
+    * **Default zero means estimation is off.** With both prices at their
+      zero default no estimate is computed at all — a ceiling set against a
+      zero price table simply never trips, and the run's record says so
+      (``cost_estimation_active: false`` in the proxy's close event) rather
+      than pretending to have checked.
+    * **External CLIs still report nothing.** A harness that never surfaces
+      its provider usage contributes no samples; its recorded spend stays
+      zero. The ceiling then never trips on usage PAA cannot see — the
+      estimate is a floor over *reported* usage, never the whole bill.
+    * **Prices are stamped into the run's summary at spawn time** (the same
+      single-source-of-truth rule the policy follows), so the ceiling's
+      currency basis is pinned by the record: the proxy serving the run
+      re-derives the estimate from the summary, never from a config file
+      that may have changed since spawn.
+
+    The prices are **per million tokens**, the unit every provider's own
+    price sheet quotes, so an operator copies numbers straight off the
+    sheet without a mental division.
+    """
+
+    #: USD per 1M prompt (input) tokens. ``0.0`` — the default — means no
+    #: estimate is contributed from the prompt side.
+    prompt_usd_per_mtok: float = Field(default=0.0, ge=0)
+
+    #: USD per 1M completion (output) tokens. ``0.0`` — the default — means
+    #: no estimate is contributed from the completion side.
+    completion_usd_per_mtok: float = Field(default=0.0, ge=0)
+
+    @property
+    def estimation_enabled(self) -> bool:
+        """Whether any price is configured, i.e. whether estimates exist.
+
+        A single positive price turns estimation on: the unpriced side
+        contributes zero to the floor, which is exactly what "you did not
+        price that side" means — an incomplete floor, not a fabricated one.
+        """
+        return self.prompt_usd_per_mtok > 0 or self.completion_usd_per_mtok > 0
+
+
 class VaultSyncSettings(BaseModel):
     """Dual-vault sync. PLAN:integration-fix:P10, ADR-0038.
 
@@ -1161,6 +1209,12 @@ class Settings(BaseSettings):
     allocator: AllocatorSettings = Field(default_factory=AllocatorSettings)
     tier: TierSettings = Field(default_factory=TierSettings)
     cost_gate: CostGateSettings = Field(default_factory=CostGateSettings)
+
+    #: The recorder's spend-ceiling price table (P2-4): per-million-token
+    #: prices, default zero = estimation off. See :class:`CostSettings` for
+    #: exactly what the estimate is and is not.
+    cost: CostSettings = Field(default_factory=CostSettings)
+
     vault_sync: VaultSyncSettings = Field(default_factory=VaultSyncSettings)
     specialists: SpecialistsSettings = Field(default_factory=SpecialistsSettings)
     reflection: ReflectionSettings = Field(default_factory=ReflectionSettings)

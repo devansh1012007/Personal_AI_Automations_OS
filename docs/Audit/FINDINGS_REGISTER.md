@@ -68,7 +68,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-04-06 | Medium | correctness / concurrency | ledger.recovery | `src/paa/ledger/recovery.py:1264` (`_requeue` unconditional — the `_record_sweep | confirmed | not individually verified | OPEN |
 | F-04-07 | Medium | security / consistency | ledger.recovery | `src/paa/ledger/recovery.py:1173-1183` (`chain_problems` recorded, logged, never | confirmed | not individually verified | OPEN |
 | F-05-03 | Medium | security | agents/policy.py (LOCKDOWN check) + sand | src/paa/agents/policy.py:86-88 (`_NET_PATTERNS = requests\.|urllib|httpx\.|socke | confirmed | not individually verified | OPEN |
-| F-05-04 | Medium | security/consistency | ledger/mandate.py consumers (runtime.py, | src/paa/ledger/mandate.py:124-157 (Scope: workspace, permission_mode, budget, pi | confirmed | not individually verified | OPEN |
+| F-05-04 | Medium | security/consistency | ledger/mandate.py consumers (runtime.py, | src/paa/ledger/mandate.py:125-158 (Scope: workspace, permission_mode, budget, pi | confirmed | not individually verified | OPEN |
 | F-05-05 | Medium | security/consistency | ledger/mandate.py + runtime.py + orchest | src/paa/runtime.py:326-334 (the only hash comparison, in `submit`); src/paa/daem | confirmed | not individually verified | OPEN |
 | F-05-06 | Medium | security/auditing | agents/orchestrator.py + api/app.py (+ c | src/paa/agents/orchestrator.py:786-857 (`clear_human_gate` payload = `{resume_ph | confirmed | not individually verified | OPEN |
 | F-05-07 (merged alias — see canonical) | Medium | security/attestation | attest/bundle.py + observe/bundle.py | src/paa/attest/bundle.py:465-506 (`_observe_evidence` checks phase/tier/resume o | confirmed | not individually verified | OPEN |
@@ -105,9 +105,9 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-12-03 (merged alias — see canonical) | Medium | consistency | storage.queue + storage.relational | src/paa/storage/queue/sqlite_backend.py:207-256 (claim: select then `_MARK_CLAIM | confirmed | not individually verified | OPEN |
 | F-12-04 (merged alias — see canonical) | Medium | consistency / durability | memory.decay + cold lake write ordering | src/paa/memory/decay.py:274-277 (`report.archived += await self._archive_batch(d | confirmed | not individually verified | OPEN |
 | F-13-02 | Medium | correctness / performance | models/anthropic_provider | `src/paa/models/anthropic_provider.py:183-212` (body built once at :183-184, re- | confirmed | not individually verified | OPEN |
-| F-13-03 (merged alias — see canonical) | Medium | correctness / docs | models/anthropic_provider, models/gemini | `src/paa/models/anthropic_provider.py:120-130` and `:117-118`; `src/paa/models/g | confirmed | not individually verified | OPEN |
+| F-13-03 (merged alias — see canonical) | Medium | correctness / docs | models/anthropic_provider, models/gemini | `src/paa/models/anthropic_provider.py:122-132` and `:117-118`; `src/paa/models/g | confirmed | not individually verified | OPEN |
 | F-13-04 | Medium | security / consistency | models/router | `src/paa/models/router.py:437` and `:455` (`permission_mode: PermissionMode = Pe | confirmed | not individually verified | OPEN |
-| F-13-05 (merged alias — see canonical) | Medium | observability / consistency | models/router, models/base | `src/paa/models/router.py:126-140` (`ProviderUsage`, "consumed by the observabil | confirmed | not individually verified | OPEN |
+| F-13-05 (merged alias — see canonical) | Medium | observability / consistency | models/router, models/base | `src/paa/models/router.py:127-141` (`ProviderUsage`, "consumed by the observabil | confirmed | not individually verified | OPEN |
 | F-13-06 | Medium | security / privacy | models/registry, models/__init__ | `src/paa/models/__init__.py:136-153` (fast paths pass `settings.local_base_url`  | confirmed | not individually verified | OPEN |
 | F-14-02 | Medium | security | skills (usa/secrets/native) | src/paa/skills/usa.py:97-103; src/paa/skills/secrets.py:468-495 (checks only `Pe | confirmed | not individually verified | OPEN |
 | F-14-03 | Medium | correctness / security | skills/registry | src/paa/skills/registry.py:100-207 (132–145 same-version no-op; 184–200 in-place | confirmed | not individually verified | OPEN |
@@ -249,7 +249,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-13-07 | Low | consistency | models/router | `src/paa/models/router.py:507-515` (record, then invoke); `:737-744` (write-befo | confirmed | not individually verified | OPEN |
 | F-13-08 | Low | performance / docs | models/_http | `src/paa/models/_http.py:277-282` (single float `timeout=min(effective_timeout,  | likely | not individually verified | OPEN |
 | F-13-09 | Low | correctness | models/base | `src/paa/models/base.py:761-764` (`if schema.get("additionalProperties") is Fals | confirmed | not individually verified | OPEN |
-| F-13-10 | Low | ux / operations | models/__init__, cli | `src/paa/models/__init__.py:130-135` (echo built as the local tier from settings | confirmed | not individually verified | OPEN |
+| F-13-10 | Low | ux / operations | models/__init__, cli | `src/paa/models/__init__.py:134-139` (echo built as the local tier from settings | confirmed | not individually verified | OPEN |
 | F-14-08 | Low | consistency / ux | skills/adapters/claw_hub | src/paa/skills/adapters/claw_hub.py:410 (frontmatter `env_allowlist` parsed into | confirmed | not individually verified | OPEN |
 | F-14-09 | Low | security | marketplace/package (+ consumers chat/ex | src/paa/marketplace/package.py:342-347 (guard: `name.startswith("/") or ".." in  | confirmed | not individually verified | OPEN |
 | F-14-10 | Low | correctness / security (package trust) | marketplace/registry_client | src/paa/marketplace/registry_client.py:414-420 (`glob(f"{package_name}-*.paapkg" | confirmed | not individually verified | OPEN |
@@ -272,7 +272,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-17-07 | Low | consistency / security (defense-in-depth | cli/observe.py vs cli/record.py | src/paa/cli/observe.py:41-60 + 174–186 (`_RESERVED_CHILD_ENV` refuses PATH/LD_PR | confirmed | not individually verified | OPEN |
 | F-17-08 | Low | consistency | cli (cross-command) | refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192– | confirmed | not individually verified | OPEN |
 | F-17-09 | Low | ux | cli/main.py | src/paa/cli/main.py:161 (`mod = ComplexityModality(modality.upper()) if modality else None`) | confirmed | not individually verified | OPEN |
-| F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:1135 | confirmed | not individually verified | OPEN |
+| F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:1260 | confirmed | not individually verified | OPEN |
 | F-17-12 | Low | correctness | cli/main.py + ledger/store.py | src/paa/cli/main.py:614-619 (`events_since(..., limit=100_000)`, ascending defau | likely | not individually verified | OPEN |
 | F-17-13 | Low | correctness / reliability | acp/server.py | src/paa/acp/server.py:357-394 (`on_delta` runs inside the turn's try; a `BrokenP | likely | not individually verified | OPEN |
 | F-17-15 | Low | security / ux | cli/main.py + api | src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:943-958 (esc | confirmed | not individually verified | OPEN |
@@ -326,10 +326,10 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-25-18 | Low | security (fail-open posture) | runtime | src/paa/runtime.py:940-950 (`except Exception: log.warning("runtime.validator_un | confirmed | not individually verified | OPEN |
 | F-26-17 | Low | correctness / robustness | ledger/events + ledger/store | src/paa/ledger/events.py:172 (`recorded_at` caller-supplied, only tz-checked), s | confirmed | not individually verified | OPEN |
 | F-26-18 | Low | correctness | ledger/replay | src/paa/ledger/replay.py:262-265 (`TaskPhase(payload.get("resume_phase", ...))`  | confirmed | not individually verified | OPEN |
-| F-26-19 | Low | roadmap gap / security | ledger/mandate | src/paa/ledger/mandate.py:124-158 (`Scope`: workspace/permission_mode/budget/pip | confirmed | not individually verified | OPEN |
+| F-26-19 | Low | roadmap gap / security | ledger/mandate | src/paa/ledger/mandate.py:125-159 (`Scope`: workspace/permission_mode/budget/pip | confirmed | not individually verified | OPEN |
 | F-26-20 | Low | correctness | ledger/store + ledger/recovery | src/paa/ledger/store.py:379-391 (`open_correlations(limit=1000)` default), src/p | confirmed | not individually verified | OPEN |
 | F-27-03 | Low | audit-process | agent reports | F-04-03 (Medium) vs F-20-03 (High) — same boot-sweep root cause; F-13-05 (Medium | confirmed | not individually verified | OPEN |
-| F-01-10 | Nit | ux | src/paa/cli | src/paa/cli/main.py:742 (`import uvicorn` inside `_do()`, unguarded) | confirmed | not individually verified | OPEN |
+| F-01-10 | Nit | ux | src/paa/cli | src/paa/cli/main.py:867 (`import uvicorn` inside `_do()`, unguarded) | confirmed | not individually verified | OPEN |
 | F-03-10 | Nit | correctness | paa.ledger.store | src/paa/ledger/store.py:292-307 (`now = to_iso(event.recorded_at)` used for both | confirmed | not individually verified | OPEN |
 | F-04-13 | Nit | correctness (cosmetic) | ledger.recovery | `src/paa/ledger/recovery.py:1157, 1197, 1213, 1229` (chat/thread/extension/packa | confirmed | not individually verified | OPEN |
 | F-05-14 | Nit | consistency | coder/permissions.py | src/paa/coder/permissions.py:140 (`fnmatch.fnmatch(tool_name, self.tool)` — case | confirmed | not individually verified | OPEN |
@@ -345,7 +345,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-11-12 | Nit | robustness/ops | `paa.runtime` / `paa.storage.graph` | `src/paa/storage/graph/base.py:319-321` ("safe to call at boot"), `src/paa/stora | confirmed | not individually verified | OPEN |
 | F-12-10 | Nit | consistency | storage.queue | src/paa/storage/queue/redis_backend.py:429-468 (returns the count of *all* idle  | confirmed | not individually verified | OPEN |
 | F-13-11 | Nit | correctness | models/anthropic_provider | `src/paa/models/anthropic_provider.py:150-155` (attaches the tool) and `:269-284 | confirmed | not individually verified | OPEN |
-| F-13-12 | Nit | docs | models/router | `src/paa/models/router.py:296-302` vs `src/paa/models/anthropic_provider.py:286- | confirmed | not individually verified | OPEN |
+| F-13-12 | Nit | docs | models/router | `src/paa/models/router.py:297-303` vs `src/paa/models/anthropic_provider.py:286- | confirmed | not individually verified | OPEN |
 | F-14-14 | Nit | consistency / security | marketplace/package | src/paa/marketplace/package.py:196-221 (`signing_bytes` payload omits `price` an | confirmed | not individually verified | OPEN |
 | F-14-15 | Nit | correctness / ux | mcp/server | src/paa/mcp/server.py:1209-1214 (`any(key in arguments for key in one_of)`; mess | confirmed | not individually verified | OPEN |
 | F-14-17 | Nit | correctness | skills/adapters/mcp (client) | src/paa/skills/adapters/mcp.py:479-491 (`_pending[message_id] = future` before ` | confirmed | not individually verified | OPEN |

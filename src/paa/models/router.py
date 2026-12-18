@@ -58,6 +58,7 @@ from paa.models.base import (
     ModelTier,
     ModelUnavailableError,
     StructuredOutputError,
+    StructuredTurn,
     redact,
     redact_detail,
 )
@@ -511,6 +512,10 @@ class EscalatingModelRouter:
         :meth:`complete` — a structured request is the request most likely to
         escalate (that is the method's whole design), so it is the last place
         a permissive default could hide.
+
+        Returns the payload only — the dict contract every caller has always
+        had. The same call with the provider's usage carried beside the
+        answer is :meth:`complete_structured_with_usage`.
         """
         result = await self._route(
             request,
@@ -522,7 +527,47 @@ class EscalatingModelRouter:
             force_escalate=force_escalate,
             session_id=session_id,
         )
-        assert isinstance(result, dict)
+        assert isinstance(result, StructuredTurn)
+        return result.payload
+
+    async def complete_structured_with_usage(
+        self,
+        request: CompletionRequest,
+        schema: dict[str, Any],
+        *,
+        modality: ComplexityModality = ComplexityModality.STANDARD,
+        permission_mode: PermissionMode | None = None,
+        correlation_id: CorrelationId | uuid.UUID | None = None,
+        reason: str | None = None,
+        force_escalate: bool = False,
+        session_id: SessionId | uuid.UUID | None = None,
+    ) -> StructuredTurn:
+        """As :meth:`complete_structured`, carrying the provider's usage.
+
+        The routing, escalation and audit behaviour is byte-identical — this
+        is the same :meth:`_route` call — and the returned
+        :class:`~paa.models.base.StructuredTurn` adds two honest facts the
+        payload-only contract had to discard: whether the serving provider
+        reported usage at all (``None`` = it did not, an unknown, never a
+        fake zero) and, when it did, the cumulative reported counts across
+        the call's attempts. The router's own aggregate
+        :class:`ProviderUsage` counters are updated from the same numbers,
+        so a structured call's tokens now reach the router's accounting
+        exactly as a plain ``complete`` call's do — the pre-surfacing
+        under-count that quietly reported every structured call as zero
+        tokens is closed at the source, not patched at a consumer.
+        """
+        result = await self._route(
+            request,
+            schema=schema,
+            modality=modality,
+            permission_mode=self._mode_or_constructed(permission_mode),
+            correlation_id=correlation_id,
+            reason=reason,
+            force_escalate=force_escalate,
+            session_id=session_id,
+        )
+        assert isinstance(result, StructuredTurn)
         return result
 
     def _mode_or_constructed(self, permission_mode: PermissionMode | None) -> PermissionMode:
@@ -548,7 +593,7 @@ class EscalatingModelRouter:
         reason: str | None,
         force_escalate: bool,
         session_id: SessionId | uuid.UUID | None,
-    ) -> CompletionResponse | dict[str, Any]:
+    ) -> CompletionResponse | StructuredTurn:
         decision = self.evaluate(modality, permission_mode)
 
         if not decision.allowed:
@@ -587,7 +632,7 @@ class EscalatingModelRouter:
         request: CompletionRequest,
         schema: dict[str, Any] | None,
         decision: EscalationDecision,
-    ) -> CompletionResponse | dict[str, Any]:
+    ) -> CompletionResponse | StructuredTurn:
         """Rule 1 / rule 2 path: the local provider is the only option.
 
         A failure here is raised, never quietly escalated. Under ``LOCKDOWN``
@@ -763,7 +808,7 @@ class EscalatingModelRouter:
         *,
         slot: str,
         escalated: bool = False,
-    ) -> CompletionResponse | dict[str, Any]:
+    ) -> CompletionResponse | StructuredTurn:
         """Call a provider under the concurrency cap, accounting for tokens.
 
         The semaphore wraps the *call*, not the routing decision: a request
@@ -791,12 +836,19 @@ class EscalatingModelRouter:
                     usage.completion_tokens += response.completion_tokens
                     return response
 
-                structured = await provider.complete_structured(request, schema)
+                structured = await provider.complete_structured_with_usage(request, schema)
             except Exception:
                 usage.calls += 1
                 usage.failures += 1
                 raise
             usage.calls += 1
+            # The structured path's tokens reach the aggregate counters from
+            # the same surfaced numbers the caller sees — one source of truth
+            # for both. An unreported call (usage None) adds nothing, which
+            # is the honest under-count, not a fabricated zero.
+            if structured.usage is not None:
+                usage.prompt_tokens += structured.usage.prompt_tokens or 0
+                usage.completion_tokens += structured.usage.completion_tokens or 0
             return structured
 
     # -- audit --------------------------------------------------------------

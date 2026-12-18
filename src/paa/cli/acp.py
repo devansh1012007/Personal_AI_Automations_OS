@@ -82,14 +82,29 @@ async def _stdin_reader() -> asyncio.StreamReader:
 
 
 @app.command("serve")
-def serve() -> None:
+def serve(
+    unattended: bool = typer.Option(
+        False,
+        "--unattended",
+        help="Declare this serve unattended (CI/automation): refuse the "
+        "silent advisory-containment degrade instead of warning (P2-1). "
+        "An editor-spawned server has nobody watching the sandbox it gets; "
+        "the refusal is the point. Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
+    ),
+) -> None:
     """Serve PAA's chat loop over stdio as an ACP agent (JSON-RPC 2.0, NDJSON)."""
     from paa.acp.server import ACPServer
     from paa.chat.service import ChatService
     from paa.runtime import Runtime
+    from paa.sandbox import ProcessSandboxRefused
 
     async def _serve() -> None:
-        runtime = await Runtime.build()
+        # ``unattended`` propagates into the runtime build (P2-1): the
+        # sandbox is acquired inside ``Runtime.build``, and an unattended
+        # boot refuses the advisory-containment degrade there — the exact
+        # spot the subprocess backend used to be selected with only a
+        # warning.
+        runtime = await Runtime.build(unattended=unattended)
         try:
             server = ACPServer(
                 chat=ChatService.from_runtime(
@@ -100,7 +115,18 @@ def serve() -> None:
         finally:
             await runtime.close()
 
-    asyncio.run(_serve())
+    try:
+        asyncio.run(_serve())
+    except ProcessSandboxRefused as exc:
+        # stdout is the protocol wire (this module's own rule): the refusal
+        # goes to stderr and exits 2, the named-refusal code the record
+        # door holds. The PROCESS_SANDBOX_UNATTENDED token prefixes the
+        # backend/hatch message so every door's refusal greps the same.
+        print(
+            f"paa acp serve refused: PROCESS_SANDBOX_UNATTENDED — {exc}",
+            file=sys.stderr,
+        )
+        raise typer.Exit(2) from exc
 
 
 def _extension_surface(runtime: Runtime) -> ChatExtensionSurface | None:
@@ -160,6 +186,13 @@ def client(
     ask: list[str] = typer.Option(
         None, "--ask", help="Force-ask rule (resolves to a recorded denial)."
     ),
+    unattended: bool = typer.Option(
+        False,
+        "--unattended",
+        help="Declare this client unattended (CI/automation): refuse the "
+        "silent advisory-containment degrade instead of warning (P2-1). "
+        "Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
+    ),
 ) -> None:
     """Drive one mediated prompt turn through an external ACP agent (the T2 front)."""
     from paa.acp.client import AcpClient
@@ -167,7 +200,7 @@ def client(
     from paa.config import get_settings
     from paa.core.errors import PaaError
     from paa.runtime import Runtime
-    from paa.sandbox import get_sandbox
+    from paa.sandbox import ProcessSandboxRefused, get_sandbox
 
     if not agent_command:
         console.print("[red]no agent command: paa acp client -- <agent-cmd>[/red]")
@@ -184,7 +217,15 @@ def client(
 
     async def _run() -> str:
         settings = get_settings()
-        sandbox = await get_sandbox(settings.sandbox)
+        # P2-1 at this door: the ``--unattended`` declaration reaches the
+        # factory, which refuses the advisory-containment degrade instead of
+        # warning — the exact spot the subprocess backend was selected with
+        # only a warning.
+        sandbox = await get_sandbox(
+            settings.sandbox,
+            unattended=unattended,
+            allow_process_sandbox=settings.allow_process_sandbox,
+        )
         # The runtime is built for the ledger the mediation journals into —
         # an unjournalled boundary is the thing this front exists to prevent.
         runtime = await Runtime.build()
@@ -212,6 +253,11 @@ def client(
 
     try:
         stop = asyncio.run(_run())
+    except ProcessSandboxRefused as exc:
+        console.print(
+            f"[red]acp client refused: PROCESS_SANDBOX_UNATTENDED[/red] {exc}"
+        )
+        raise typer.Exit(2) from exc
     except (PaaError, ConnectionError, TimeoutError, RuntimeError) as exc:
         console.print(f"[red]acp client failed:[/red] {exc}")
         raise typer.Exit(1) from exc

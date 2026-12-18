@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any, Final
 
@@ -65,6 +66,7 @@ from paa.coder.permissions import (
     ToolPermissionPolicy,
 )
 from paa.core.errors import PaaError
+from paa.core.types import AcceptMode
 from paa.mcp.protocol import (
     INVALID_PARAMS,
     INVALID_REQUEST,
@@ -81,14 +83,18 @@ from paa.mcp.protocol import (
 )
 from paa.models.base import redact
 from paa.recorder.record import RecordError, RunRecord, policy_digest, read_summary
+from paa.recorder.spend import COST_CEILING_EXCEEDED, CostEstimator
 from paa.recorder.tools import TOOL_SPECS, execute_tool, validate_arguments
 from paa.sandbox.base import Sandbox
 
 __all__ = [
+    "COST_CEILING_EXCEEDED",
     "FRAME_TOO_LARGE",
     "PROXY_FRAME_LIMIT",
     "PROXY_NAME",
     "RecordProxy",
+    "accept_mode_from_summary",
+    "cost_from_summary",
     "policy_from_summary",
 ]
 
@@ -141,6 +147,79 @@ def _tool_call_limit_from_summary(summary: dict[str, Any]) -> int | None:
             "integer — the summary is corrupt"
         )
     return raw
+
+
+def cost_from_summary(summary: dict[str, Any]) -> CostEstimator:
+    """The run's spend ceiling and its price basis, read from the summary (P2-4).
+
+    Rebuilds the :class:`CostEstimator` the enforcement check runs against
+    from the same summary the policy is rebuilt from — the prices and the
+    ceiling were stamped at spawn time by :meth:`PolicySpec.to_json`, so
+    two proxies serving one run estimate against one basis, and the
+    ceiling's currency is pinned by the record rather than by a config
+    file that may have changed since. A summary without the cost keys
+    (every run before the ceiling existed) rebuilds as an estimator with
+    no ceiling and no prices — honestly inert, never assumed zero.
+
+    A malformed value is refused loudly, the corrupt-summary discipline:
+    a ceiling the record cannot parse is an error, not a ceiling quietly
+    not enforced.
+    """
+    raw = summary.get("policy") or {}
+    ceiling = raw.get("cost_ceiling_usd")
+    prompt_price = raw.get("cost_prompt_usd_per_mtok", 0.0)
+    completion_price = raw.get("cost_completion_usd_per_mtok", 0.0)
+    if ceiling is not None:
+        if not isinstance(ceiling, (int, float)) or isinstance(ceiling, bool):
+            raise RecordError(
+                f"the run's recorded cost_ceiling_usd {ceiling!r} is not a "
+                "number — the summary is corrupt"
+            )
+        if ceiling < 0 or not math.isfinite(ceiling):
+            raise RecordError(
+                f"the run's recorded cost_ceiling_usd {ceiling!r} is not a "
+                "finite non-negative number — the summary is corrupt"
+            )
+    for label, price in (
+        ("cost_prompt_usd_per_mtok", prompt_price),
+        ("cost_completion_usd_per_mtok", completion_price),
+    ):
+        if not isinstance(price, (int, float)) or isinstance(price, bool):
+            raise RecordError(
+                f"the run's recorded {label} {price!r} is not a number — "
+                "the summary is corrupt"
+            )
+        if price < 0 or not math.isfinite(price):
+            raise RecordError(
+                f"the run's recorded {label} {price!r} is not a finite "
+                "non-negative price — the summary is corrupt"
+            )
+    return CostEstimator(
+        prompt_usd_per_mtok=float(prompt_price),
+        completion_usd_per_mtok=float(completion_price),
+        ceiling_usd=float(ceiling) if ceiling is not None else None,
+    )
+
+
+def accept_mode_from_summary(summary: dict[str, Any]) -> AcceptMode | None:
+    """The run's declared ask mode (H3.2), read from the summary.
+
+    ``None`` when the summary carries none — every run before the mode
+    existed, which resolves asks exactly as it always did. A malformed
+    value is refused loudly, the same corrupt-summary discipline as the
+    policy mode above: a mode the record cannot parse is an error, not a
+    silently different gate.
+    """
+    raw = (summary.get("policy") or {}).get("accept_mode")
+    if raw is None:
+        return None
+    try:
+        return AcceptMode(str(raw))
+    except ValueError as exc:
+        raise RecordError(
+            f"the run's recorded accept_mode {raw!r} is not one of "
+            f"{[m.value for m in AcceptMode]} — the summary is corrupt"
+        ) from exc
 
 
 def policy_from_summary(summary: dict[str, Any]) -> ToolPermissionPolicy:
@@ -242,11 +321,41 @@ class RecordProxy:
         # run count against the same quota: the record is the shared
         # state, not the instance. ``None`` = the run set no quota.
         self._tool_call_limit = _tool_call_limit_from_summary(summary)
+        # The run's spend ceiling and its price basis (P2-4, cost half),
+        # rebuilt from the same summary — the prices were stamped at spawn
+        # time, so the estimate is pinned to the record, not to live
+        # config. The cumulative estimate starts at the floor the run's
+        # own record carries (no usage-bearing event exists to seed it
+        # from today) and grows only through :meth:`record_usage`.
+        self._cost = cost_from_summary(summary)
+        # The run's declared ask mode (H3.2): ``None`` = unset, which keeps
+        # the ask resolution exactly as every pre-mode run resolved it.
+        self._accept_mode = accept_mode_from_summary(summary)
         self._initialized = False
         self._calls = sum(
             1 for event in self._record.events() if event["kind"] == "tool_result"
         )
         self._denied = 0
+
+    # -- the usage seam -------------------------------------------------------
+
+    def record_usage(
+        self, prompt_tokens: int | None, completion_tokens: int | None
+    ) -> None:
+        """Feed one usage sample into the run's spend estimate (P2-4).
+
+        The seam provider usage lands on when something reports it: the
+        runtime's own model calls can surface the router's
+        :class:`~paa.models.base.TurnUsage` here, and a harness that learns
+        to report usage rides the same method. Nothing in v1 calls this on
+        the production path — an external CLI reports nothing — so a
+        ceiling set on such a run never trips, and the run's
+        ``proxy_closed`` event states the inactivity plainly instead of
+        implying a check ran. ``None`` for a side the provider did not
+        report is the honest unknown and contributes nothing to the floor
+        (:mod:`paa.recorder.spend` states the arithmetic's rules).
+        """
+        self._cost.record_usage(prompt_tokens, completion_tokens)
 
     # -- the framing loop ---------------------------------------------------
 
@@ -290,7 +399,18 @@ class RecordProxy:
             if payload is None:
                 self._record.append(
                     "proxy_closed",
-                    {"reason": "eof", "tool_calls": self._calls, "denied": self._denied},
+                    {
+                        "reason": "eof",
+                        "tool_calls": self._calls,
+                        "denied": self._denied,
+                        # The ceiling's honesty block (P2-4, cost half):
+                        # what the estimate reached, whether estimation was
+                        # even active, and what the ceiling was — the three
+                        # facts a reviewer needs to tell "the ceiling held"
+                        # apart from "nothing was there to check". Additive
+                        # keys inside /1, the ``profile_digest`` precedent.
+                        **self._cost.to_json(),
+                    },
                 )
                 return
             response = await self.handle_payload(payload)
@@ -470,6 +590,50 @@ class RecordProxy:
                 PERMISSION_DENIED, reason, tool=name, resolution="denied_quota"
             )
 
+        # 1.6 The run-level spend ceiling (P2-4, cost half): the same
+        # deterministic refusal, against the same record-pinned basis. The
+        # check runs only when a ceiling is set AND estimation is active —
+        # a ceiling with no prices can never trip, and the honest report
+        # of that is the ``proxy_closed`` honesty block, not a refusal of
+        # work that might be free. The refusal names
+        # ``COST_CEILING_EXCEEDED`` verbatim in the ledger row's ``code``,
+        # so a reviewer greps the ledger for the vocabulary and finds every
+        # enforcement the same way the quota's ``denied_quota`` rows are
+        # found.
+        if self._cost.ceiling_usd is not None and self._cost.exceeded():
+            estimated = self._cost.estimated_usd
+            reason = (
+                f"{COST_CEILING_EXCEEDED}: the run's estimated spend "
+                f"${estimated:.6f} has crossed the ${self._cost.ceiling_usd:.6f} "
+                "ceiling — the estimate is a floor over usage the providers "
+                "reported, not the bill"
+            )
+            self._denied += 1
+            cost_payload: dict[str, Any] = {
+                "tool": name,
+                "decision": "COST",
+                "resolution": "denied_cost_ceiling",
+                "code": COST_CEILING_EXCEEDED,
+                "reason": reason,
+                "rule": None,
+                "call_id": request_id,
+                "estimated_cost_usd": estimated,
+                "ceiling_usd": self._cost.ceiling_usd,
+                "reported_samples": self._cost.reported_samples,
+                "unreported_samples": self._cost.unreported_samples,
+            }
+            raw_policy = self._summary.get("policy") or {}
+            if (profile_name := raw_policy.get("profile")) is not None:
+                cost_payload["profile"] = profile_name
+                cost_payload["profile_digest"] = policy_digest(raw_policy)
+            self._record.append("policy_denied", cost_payload)
+            raise McpError(
+                PERMISSION_DENIED,
+                reason,
+                tool=name,
+                resolution="denied_cost_ceiling",
+            )
+
         # 2. Shape: nonsense cannot be weighed by policy.
         try:
             normalised = validate_arguments(name, arguments)
@@ -479,16 +643,34 @@ class RecordProxy:
         # 3. The deterministic policy.
         decision = self._policy.evaluate(name, normalised)
         if decision.outcome is not PermissionOutcome.ALLOW:
-            if decision.outcome is PermissionOutcome.ASK:
-                resolution = "denied_unattended"
-                reason = (
-                    "the policy asks for a human on this call and the record "
-                    "proxy has no interactive door — pre-allow it with a "
-                    "--allow rule on paa record run"
-                )
-            else:
+            if decision.outcome is not PermissionOutcome.ASK:
                 resolution = "denied"
                 reason = decision.reason
+            else:
+                # The ask resolution (H3.2): the run's declared accept mode
+                # gates what an unattended ask becomes. There is no human
+                # on a stdio pipe, so no mode here approves — the modes
+                # differ in *what the denial says*, which is the whole
+                # difference a reviewer can act on.
+                if self._accept_mode is AcceptMode.OFF:
+                    resolution = "denied_accept_off"
+                    reason = (
+                        "the run's accept mode is off: every ask is refused "
+                        "by configuration — pre-allow it with an --allow rule "
+                        "on paa record run, or run with an accept mode that "
+                        "declares a human path"
+                    )
+                else:
+                    # ``observe`` and ``auto`` (and every run that declared
+                    # no mode, i.e. every run before H3.2): the recorded
+                    # denial the proxy has always written — the record
+                    # never hides that a human was needed and absent.
+                    resolution = "denied_unattended"
+                    reason = (
+                        "the policy asks for a human on this call and the record "
+                        "proxy has no interactive door — pre-allow it with a "
+                        "--allow rule on paa record run"
+                    )
             self._denied += 1
             denial_payload: dict[str, Any] = {
                 "tool": name,
@@ -498,6 +680,12 @@ class RecordProxy:
                 "rule": decision.rule,
                 "call_id": request_id,
             }
+            # The declared ask mode rides the denial row when the run set
+            # one (additive like ``profile``): the row then says what the
+            # ask gate was, not only what it did. Absent for pre-H3.2 runs
+            # and runs that declared no mode — the same shape discipline.
+            if self._accept_mode is not None:
+                denial_payload["accept_mode"] = self._accept_mode.value
             # T-005 (ADR-0056 D1.5): a run spawned under a policy profile
             # names it — and its digest — on every denial row, read from
             # the retained summary's policy dict. The digest is recomputed

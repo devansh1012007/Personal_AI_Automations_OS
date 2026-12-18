@@ -61,6 +61,7 @@ async def run_observe_pipeline(
     memory_mb: int,
     transcript_cap_kb: int,
     child_env: dict[str, str] | None = None,
+    unattended: bool = False,
 ) -> tuple[uuid.UUID, PipelineResult]:
     """One ``builtin.observe`` run on its own lineage — the shared driver.
 
@@ -69,6 +70,11 @@ async def run_observe_pipeline(
     identical whichever front door the operator chose. Raises
     :class:`~paa.core.errors.PaaError` when the goal is not a runnable
     command; the caller decides how that prints.
+
+    ``unattended`` (P2-1) reaches the sandbox factory: an unattended
+    observe run refuses the advisory-containment degrade instead of
+    warning — the exact spot the subprocess backend used to be selected
+    with only a warning. The default keeps the interactive door's warning.
     """
     from paa.cli.main import _build_runtime
     from paa.config import get_settings
@@ -79,7 +85,11 @@ async def run_observe_pipeline(
     from paa.sandbox import get_sandbox
 
     settings = get_settings()
-    sandbox = await get_sandbox(settings.sandbox)
+    sandbox = await get_sandbox(
+        settings.sandbox,
+        unattended=unattended,
+        allow_process_sandbox=settings.allow_process_sandbox,
+    )
 
     rt = await _build_runtime()
     try:
@@ -155,10 +165,20 @@ def observe(
     as_json: bool = typer.Option(
         False, "--json", help="Print the bundle's summary as JSON."
     ),
+    unattended: bool = typer.Option(
+        False,
+        "--unattended",
+        help="Declare this observation unattended (CI/automation): refuse the "
+        "silent advisory-containment degrade instead of warning (P2-1). "
+        "Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
+    ),
 ) -> None:
     """Observe one command and classify what it left behind."""
 
     import json
+
+    from paa.core.errors import PaaError
+    from paa.sandbox import ProcessSandboxRefused
 
     child_env: dict[str, str] = {}
     for item in env or []:
@@ -174,8 +194,6 @@ def observe(
             raise typer.Exit(2)
         child_env[key] = val
 
-    from paa.core.errors import PaaError
-
     try:
         run_id, result = _run(
             run_observe_pipeline(
@@ -185,8 +203,12 @@ def observe(
                 memory_mb=memory_mb,
                 transcript_cap_kb=transcript_cap_kb,
                 child_env=child_env,
+                unattended=unattended,
             )
         )
+    except ProcessSandboxRefused as exc:
+        console.print(f"[red]observe refused: PROCESS_SANDBOX_UNATTENDED[/red] {exc}")
+        raise typer.Exit(2) from exc
     except PaaError as exc:
         console.print(f"[red]observe refused:[/red] {exc.message}")
         raise typer.Exit(2) from exc

@@ -59,7 +59,7 @@ per-router sequence number as the event's `discriminator`, so two escalations
 in one lineage are two events rather than one suppressed duplicate. Escalation
 without a ledger store logs a warning (unaudited, `src/paa/models/router.py:659`).
 
-**Configuration resolution** (`router.py:91`, `resolve_model_settings`): the
+**Configuration resolution** (`router.py:92`, `resolve_model_settings`): the
 router and `get_model_router` accept either a full `Settings` or its `models`
 half, told apart by `isinstance` rather than by a `getattr(settings, "models",
 settings)` fallback — the fallback cannot be type-checked, because the `models`
@@ -103,7 +103,7 @@ resolution; the undocumented tolerance that fallback carried (a
 |---|---|---|---|
 | `RouterModelAdapter` → `EscalatingModelRouter` | `complete_structured()` | Bridge agents' ModelLike to router | `src/paa/runtime.py:156` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:26` |
-| `Router` → local/frontier `ModelProvider` | `complete/complete_structured` | Inference + escalation | `src/paa/models/router.py:432`, `:436` |
+| `Router` → local/frontier `ModelProvider` | `complete/complete_structured` | Inference + escalation | `src/paa/models/router.py:432`, `:437` |
 | `Router` → `LedgerStore` | `append(MODEL_ESCALATED)` | Audit escalation | `router.py:654` |
 | `Context builders` → embedder | `embed()` | Vector search | `context_agents.py:247` |
 | `Registry` → `dotenv_value` | read provider API key | Credentials without os.environ | `models/registry.py:104` |
@@ -139,7 +139,7 @@ resolution; the undocumented tolerance that fallback carried (a
 - Changing `canonical_json`/schema validation affects model output parsing
   (`base.py`).
 - Changing how the model configuration is *resolved* (which object counts as
-  the configuration) touches `router.py:91` and every call site that passes
+  the configuration) touches `router.py:92` and every call site that passes
   one — the resolution is deliberately a refusal, not a fallback.
 - Tests: `tests/models/` (135 tests).
 

@@ -8,7 +8,7 @@ read from the current working directory.
 
 **explicit kwargs > environment (`PAA_*`) > `.env` file > defaults**
 (`config.py:7`). `get_settings()` is `lru_cache`d (`config.py:516`); callers
-that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1016`).
+that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1064`).
 
 ## Two-layer .env reading
 

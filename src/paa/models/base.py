@@ -570,6 +570,125 @@ class CompletionResponse(BaseModel):
         }
 
 
+class TurnUsage(BaseModel):
+    """Provider-reported token usage for one structured call.
+
+    This is the honest form of the numbers :class:`CompletionResponse`
+    flattens. A provider that reports nothing leaves both fields ``None``
+    — an **unknown**, never a fabricated ``0`` — so a caller that sums
+    usage for a spend ceiling can tell "the provider said nothing" apart
+    from "the provider said zero". A zero beside a positive count is kept
+    verbatim: that is the provider's own report, not the under-count
+    default (which is ``0``/``0`` *together*, see :meth:`from_response`).
+
+    The zero/None boundary matters downstream: the recorder's spend
+    ceiling estimates cost from reported tokens only, so an unknown must
+    contribute nothing rather than a plausible-looking zero.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    prompt_tokens: int | None = Field(default=None, ge=0)
+    """Reported prompt (input) tokens; ``None`` = the provider reported nothing."""
+
+    completion_tokens: int | None = Field(default=None, ge=0)
+    """Reported completion (output) tokens; ``None`` = the provider reported nothing."""
+
+    @property
+    def reported(self) -> bool:
+        """Whether the provider reported any usage at all."""
+        return self.prompt_tokens is not None or self.completion_tokens is not None
+
+    @property
+    def total_tokens(self) -> int | None:
+        """The sum when both sides are known; ``None`` when either is unknown."""
+        if self.prompt_tokens is None or self.completion_tokens is None:
+            return None
+        return self.prompt_tokens + self.completion_tokens
+
+    def to_payload(self) -> dict[str, Any]:
+        """Ledger-safe summary, ``None``s preserved (an unknown stays unknown)."""
+        return {
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens,
+            "reported": self.reported,
+        }
+
+    def merge(self, other: TurnUsage | None) -> TurnUsage:
+        """The cumulative usage across the attempts of one structured call.
+
+        Structured output can burn repair attempts before one answer
+        conforms; every one of those is spend the caller actually paid for,
+        so the usage carried to the caller (and from there into a spend
+        ceiling) is the **sum over the reported numbers**, never just the
+        final attempt's. An attempt whose provider reported nothing
+        contributes nothing to the sum — the floor stays a floor, and the
+        merge never invents a zero for a side that was never counted.
+        """
+        if other is None or not other.reported:
+            return self
+        if not self.reported:
+            return other
+        prompt = (
+            self.prompt_tokens if self.prompt_tokens is not None else 0
+        ) + (other.prompt_tokens if other.prompt_tokens is not None else 0)
+        completion = (
+            self.completion_tokens if self.completion_tokens is not None else 0
+        ) + (other.completion_tokens if other.completion_tokens is not None else 0)
+        return TurnUsage(prompt_tokens=prompt, completion_tokens=completion)
+
+    @classmethod
+    def from_response(cls, response: CompletionResponse) -> TurnUsage:
+        """The honest mapping from a :class:`CompletionResponse`.
+
+        ``CompletionResponse``'s counts are ``0`` when the provider reported
+        nothing — the provider layer's documented under-count, indistinguishable
+        at that layer from a measured zero. At this boundary the ``0``/``0``
+        pair maps to the unknown (``None``/``None``): no real prompt generates
+        zero prompt tokens, and a fabricated zero here would flow into a spend
+        estimate as if it were data. When either count is positive both are
+        carried verbatim — a zero beside a positive is the provider's own
+        report, not the under-count default.
+        """
+        if response.prompt_tokens <= 0 and response.completion_tokens <= 0:
+            return cls()
+        return cls(
+            prompt_tokens=response.prompt_tokens,
+            completion_tokens=response.completion_tokens,
+        )
+
+
+class StructuredTurn(BaseModel):
+    """One structured result plus the usage it cost — the usage surfacing seam.
+
+    ``ModelProvider.complete_structured`` returns a bare ``dict`` and has to
+    keep doing so: it is the contract every provider override and every
+    caller implements. :meth:`complete_structured_with_usage` is the same
+    call with the provider's own usage numbers carried beside the payload,
+    so a caller that needs them (the recorder's spend ceiling, an adapter
+    that populates a per-turn token count) does not have to guess whether
+    the provider reported anything.
+
+    ``usage`` is ``None`` when the provider reported nothing across *all*
+    attempts of the call — the honest unknown, never a fake zero. When it
+    is present the counts are cumulative across the repair attempts (see
+    :meth:`TurnUsage.merge`): the burned attempts are spend the caller
+    paid for even though their answers were discarded.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    payload: dict[str, Any]
+    """The schema-conforming answer — the same value ``complete_structured`` returns."""
+
+    usage: TurnUsage | None = None
+    """Cumulative reported usage across the call's attempts; ``None`` = nothing reported."""
+
+    attempts: int = 1
+    """How many provider calls the answer took, repair attempts included."""
+
+
 # ---------------------------------------------------------------------------
 # JSON Schema — a deliberate subset
 #
@@ -1081,12 +1200,46 @@ class ModelProvider(abc.ABC):
         The refusal itself is :func:`refuse_malformed_schema`, so an override
         of this method applies the **same** rule rather than a second copy of
         it.
+
+        This method returns the payload only, exactly as it always has — the
+        dict contract every override and caller implements. The same call
+        with the provider's usage carried beside the answer is
+        :meth:`complete_structured_with_usage`, which is what this method
+        delegates to; an override that replaces *this* method keeps working
+        but its usage stays unsurfaced, which is the honest under-count the
+        module has always reported rather than a guessed number.
+        """
+        turn = await self.complete_structured_with_usage(request, schema)
+        return turn.payload
+
+    async def complete_structured_with_usage(
+        self, request: CompletionRequest, schema: dict[str, Any]
+    ) -> StructuredTurn:
+        """As :meth:`complete_structured`, carrying the provider's usage.
+
+        The parse-validate-repair loop is the same one the payload-only
+        method has always run; the difference is that every attempt's
+        ``CompletionResponse`` is read into a :class:`TurnUsage` before it is
+        discarded, and the *cumulative* reported usage rides the returned
+        :class:`StructuredTurn` beside the schema-conforming answer. The
+        burned repair attempts are spend the caller paid for even though
+        their answers were thrown away, so the ceiling that estimates from
+        this number must see them.
+
+        ``StructuredTurn.usage`` is ``None`` when no attempt reported any
+        usage — an unknown stays unknown. Overrides that replace
+        :meth:`complete_structured` alone (the Anthropic provider's forced
+        tool call used to be one) keep working unchanged, but their usage
+        stays unsurfaced; this module's own overrides implement *this*
+        method, which is the contract the router's per-call accounting
+        reads.
         """
         refuse_malformed_schema(schema, provider=self.name)
 
         attempt_request = request.with_schema(schema)
         errors: list[str] = []
         raw = ""
+        cumulative = TurnUsage()
 
         for attempt in range(self.max_retries + 1):
             if attempt > 0:
@@ -1094,6 +1247,7 @@ class ModelProvider(abc.ABC):
 
             response = await self.complete(attempt_request)
             raw = response.text
+            cumulative = cumulative.merge(TurnUsage.from_response(response))
             try:
                 candidate = extract_json_object(raw)
             except ValueError as exc:
@@ -1108,7 +1262,12 @@ class ModelProvider(abc.ABC):
 
             errors = validate_against_schema(candidate, schema)
             if not errors:
-                return candidate if isinstance(candidate, dict) else {"value": candidate}
+                usage = cumulative if cumulative.reported else None
+                return StructuredTurn(
+                    payload=candidate if isinstance(candidate, dict) else {"value": candidate},
+                    usage=usage,
+                    attempts=attempt + 1,
+                )
 
             log.debug(
                 "model.structured_invalid",

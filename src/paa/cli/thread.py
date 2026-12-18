@@ -110,13 +110,18 @@ class _RuntimeMemorySource:
         ]
 
 
-async def _build_engine() -> tuple[ThreadEngine, Runtime]:
+async def _build_engine(*, unattended: bool = False) -> tuple[ThreadEngine, Runtime]:
     """The engine over a real runtime: ledger, sandbox, memory source.
 
     One construction path for every mutating verb so they cannot drift:
     the runtime owns the ledger and the fact store, the sandbox comes
     from the settings, and the memory half is the adapter above.
     Returns ``(engine, runtime)`` — the caller closes the runtime.
+
+    ``unattended`` (P2-1) reaches the sandbox factory: an unattended
+    segment refuses the advisory-containment degrade instead of warning —
+    the exact spot the subprocess backend used to be selected with only a
+    warning. The default keeps the interactive door's warning.
     """
     from paa.cli.main import _build_runtime
     from paa.config import get_settings
@@ -124,7 +129,11 @@ async def _build_engine() -> tuple[ThreadEngine, Runtime]:
     from paa.thread.engine import ThreadEngine
 
     settings = get_settings()
-    sandbox = await get_sandbox(settings.sandbox)
+    sandbox = await get_sandbox(
+        settings.sandbox,
+        unattended=unattended,
+        allow_process_sandbox=settings.allow_process_sandbox,
+    )
     rt = await _build_runtime()
     engine = ThreadEngine(
         ledger=rt.ledger,
@@ -295,11 +304,21 @@ def thread_run(
         512, "--memory-mb", help="Memory ceiling for the harness tree (MB)."
     ),
     as_json: bool = typer.Option(False, "--json", help="Print the segment as JSON."),
+    unattended: bool = typer.Option(
+        False,
+        "--unattended",
+        help="Declare this segment unattended (CI/automation): refuse the "
+        "silent advisory-containment degrade instead of warning (P2-1). "
+        "Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
+    ),
 ) -> None:
     """Run one segment: handoff, contained harness, close."""
 
+    from paa.core.errors import PaaError
+    from paa.sandbox import ProcessSandboxRefused
+
     async def _do() -> SegmentOutcome:
-        engine, rt = await _build_engine()
+        engine, rt = await _build_engine(unattended=unattended)
         try:
             return await engine.run_segment(
                 thread_id,
@@ -315,10 +334,11 @@ def thread_run(
         finally:
             await rt.close()
 
-    from paa.core.errors import PaaError
-
     try:
         outcome = asyncio.run(_do())
+    except ProcessSandboxRefused as exc:
+        console.print(f"[red]thread refused: PROCESS_SANDBOX_UNATTENDED[/red] {exc}")
+        raise typer.Exit(2) from exc
     except PaaError as exc:
         console.print(f"[red]thread refused:[/red] {exc.message}")
         raise typer.Exit(2) from exc
@@ -341,11 +361,21 @@ def thread_swap(
         512, "--memory-mb", help="Memory ceiling for the harness tree (MB)."
     ),
     as_json: bool = typer.Option(False, "--json", help="Print the segment as JSON."),
+    unattended: bool = typer.Option(
+        False,
+        "--unattended",
+        help="Declare this segment unattended (CI/automation): refuse the "
+        "silent advisory-containment degrade instead of warning (P2-1). "
+        "Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
+    ),
 ) -> None:
     """Swap the harness mid-thread: record the transition, run the new hand."""
 
+    from paa.core.errors import PaaError
+    from paa.sandbox import ProcessSandboxRefused
+
     async def _do() -> SegmentOutcome:
-        engine, rt = await _build_engine()
+        engine, rt = await _build_engine(unattended=unattended)
         try:
             return await engine.swap(
                 thread_id,
@@ -358,10 +388,11 @@ def thread_swap(
         finally:
             await rt.close()
 
-    from paa.core.errors import PaaError
-
     try:
         outcome = asyncio.run(_do())
+    except ProcessSandboxRefused as exc:
+        console.print(f"[red]thread refused: PROCESS_SANDBOX_UNATTENDED[/red] {exc}")
+        raise typer.Exit(2) from exc
     except PaaError as exc:
         console.print(f"[red]thread refused:[/red] {exc.message}")
         raise typer.Exit(2) from exc

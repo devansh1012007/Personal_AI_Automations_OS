@@ -106,7 +106,7 @@ lineages. The event vocabulary (`src/paa/core/types.py:129`):
 ## 5. Concurrency controls
 
 - Daemon `claim_batch=4` (`daemon.py:65`).
-- Model router semaphore: `max_concurrent_streams=2` (`models/router.py:226`) — memory
+- Model router semaphore: `max_concurrent_streams=2` (`models/router.py:227`) — memory
   bound on constrained hardware.
 - Delegation graph: `max_depth` (modality `recursion_ceiling`), `max_nodes`
   (`max_plan_nodes()`), cycle detection (`delegation.py:48`).

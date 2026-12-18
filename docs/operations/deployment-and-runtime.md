@@ -43,7 +43,7 @@ Programmatic: `Runtime.build()` (`src/paa/runtime.py:772`):
    (`runtime.py:742`).
 
 CLI one-shot commands build a `Runtime`, do one thing, print, and close
-(`cli/main.py:115`). `paa serve` builds one `Runtime`, starts the `Daemon` and
+(`cli/main.py:116`). `paa serve` builds one `Runtime`, starts the `Daemon` and
 FastAPI app over it (`cli/main.py:794`).
 
 ## Daemon loops
@@ -124,7 +124,7 @@ knob to turn.
 - No thread pool for CPU-bound work; sandbox subprocesses are awaited via
   `asyncio.create_subprocess_exec`-style patterns.
 - The model router semaphore (`max_concurrent_streams=2`) bounds concurrent
-  model memory (`models/router.py:226`).
+  model memory (`models/router.py:227`).
 
 ## State location
 

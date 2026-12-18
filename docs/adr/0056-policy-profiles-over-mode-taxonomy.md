@@ -31,7 +31,7 @@ off `PermissionMode` (AUTO/ASK/SUPERVISED/LOCKDOWN/SAFE/HIGH_RISK,
 `src/paa/core/types.py:508`, `_MODE_GRANTS` beneath it); the
 mediated recorder/coder surface keys off its own lowercase modes
 (ask/accept_edits/plan/bypass, `POLICY_MODES` in
-`src/paa/recorder/core.py:86`). A profile that named only one taxonomy
+`src/paa/recorder/core.py:88`). A profile that named only one taxonomy
 would leave the mediated surface profile-blind. Both taxonomies get a
 mapping, and the second is mirrored by a test
 (`test_recorder_modes_mirror_policy_modes`), never by an import — the

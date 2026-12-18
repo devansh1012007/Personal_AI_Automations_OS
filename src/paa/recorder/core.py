@@ -44,6 +44,7 @@ import asyncio
 import codecs
 import contextlib
 import hashlib
+import math
 import re
 import select
 import shlex
@@ -57,6 +58,7 @@ from typing import Any
 
 from paa import __version__
 from paa.core.errors import PaaError, SandboxError
+from paa.core.types import AcceptMode
 from paa.ledger.profiles import resolve
 from paa.observe.bundle import (
     ObserveBundle,
@@ -138,6 +140,25 @@ class PolicySpec:
     # call deterministically, with a ``policy_denied`` ledger event — the
     # same additive-key discipline as ``profile``.
     tool_call_limit: int | None = None
+    # The run's optional spend ceiling (P2-4, cost half) and the price
+    # table its estimate is computed at. All three ride the summary
+    # additively, exactly like ``tool_call_limit``: present when the run
+    # set them, absent otherwise. The prices are stamped from the
+    # operator's ``PAA_COST__*`` settings at spawn time so the ceiling's
+    # currency basis is pinned by the record — the serving proxy
+    # re-derives the estimate from the summary, never from a config file
+    # that may have changed since the run started. A ceiling with no
+    # prices is legitimate and honestly inert: the estimate never trips
+    # and the run's record says estimation was inactive.
+    cost_ceiling_usd: float | None = None
+    cost_prompt_usd_per_mtok: float = 0.0
+    cost_completion_usd_per_mtok: float = 0.0
+    # How the run's unattended ask surface resolves an ask (H3.2). ``None``
+    # = pre-existing runs (mode unset); the proxy reads it additively the
+    # same way it reads the profile. Only ``off`` changes the resolution
+    # (asks are refused by name); ``observe``/``auto`` keep the recorded
+    # denial and name the mode beside it.
+    accept_mode: AcceptMode | None = None
 
     def to_json(self) -> dict[str, Any]:
         spec: dict[str, Any] = {
@@ -151,6 +172,18 @@ class PolicySpec:
             spec["profile"] = self.profile
         if self.tool_call_limit is not None:
             spec["tool_call_limit"] = self.tool_call_limit
+        if self.cost_ceiling_usd is not None:
+            spec["cost_ceiling_usd"] = round(self.cost_ceiling_usd, 6)
+        if self.cost_prompt_usd_per_mtok > 0 or self.cost_completion_usd_per_mtok > 0:
+            # The price table rides only when a price is actually set: a
+            # zero table is the estimation-off default, and stamping zeros
+            # would widen every pre-existing summary's shape for a fact
+            # the absence already states.
+            spec["cost_prompt_usd_per_mtok"] = self.cost_prompt_usd_per_mtok
+            spec["cost_completion_usd_per_mtok"] = self.cost_completion_usd_per_mtok
+        if self.accept_mode is not None:
+            # H3.2: the run's declared ask mode, additive like ``profile``.
+            spec["accept_mode"] = self.accept_mode.value
         return spec
 
     def __post_init__(self) -> None:
@@ -169,6 +202,26 @@ class PolicySpec:
         if self.tool_call_limit is not None and self.tool_call_limit < 0:
             raise PaaError(
                 f"tool_call_limit must be non-negative, got {self.tool_call_limit}"
+            )
+        if self.cost_ceiling_usd is not None and (
+            self.cost_ceiling_usd < 0 or not math.isfinite(self.cost_ceiling_usd)
+        ):
+            raise PaaError(
+                "cost_ceiling_usd must be a finite non-negative number, "
+                f"got {self.cost_ceiling_usd!r}"
+            )
+        for label, price in (
+            ("cost_prompt_usd_per_mtok", self.cost_prompt_usd_per_mtok),
+            ("cost_completion_usd_per_mtok", self.cost_completion_usd_per_mtok),
+        ):
+            if price < 0 or not math.isfinite(price):
+                raise PaaError(
+                    f"{label} must be a finite non-negative price, got {price!r}"
+                )
+        if self.accept_mode is not None and not isinstance(self.accept_mode, AcceptMode):
+            raise PaaError(
+                "accept_mode must be an AcceptMode (off | observe | auto), "
+                f"got {self.accept_mode!r}"
             )
 
 

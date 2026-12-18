@@ -964,6 +964,45 @@ MODALITY_PROFILES: Final[dict[ComplexityModality, ModalityProfile]] = {
 # ---------------------------------------------------------------------------
 
 
+class AcceptMode(str, enum.Enum):
+    """How an unattended surface resolves an *ask* (H3.2).
+
+    This is deliberately **not** a second :class:`PermissionMode`. The
+    permission taxonomy governs which capabilities a run is *granted*
+    (the `_MODE_GRANTS` matrix above, consulted by the skill/capability
+    gates); an accept mode governs what a surface does when the policy
+    asks for a *human decision* nobody on the surface can give — the
+    recorder proxy's ask path today, where an ask has always resolved to
+    a recorded denial because there is no human on a stdio pipe.
+
+    The three values are a thin deterministic gate over that one
+    resolution point, not new authority machinery:
+
+    * ``off`` — refuse every ask. The surface's asks resolve to a denial
+      that *names the mode* (``denied_accept_off``), so a reviewer reads
+      "asks were refused by configuration", not "a human was absent".
+    * ``observe`` — record every ask, never auto-approve. The denial rides
+      the same ``policy_denied`` row the proxy has always written, with the
+      mode named beside it: the record keeps proving a human was needed
+      and absent.
+    * ``auto`` — the existing behaviour: the ask still resolves to a
+      recorded denial on an unattended surface, because "auto" cannot mean
+      "approve without a human" anywhere a human is structurally absent.
+      The value exists so a run can *declare* the mode explicitly and the
+      record can pin what the ask policy was.
+
+    Scoping note (H3.2): the interactive ask resolver — the coder loop's
+    confirm callback, which a live operator answers — is a deeper change
+    across protected modules and is deliberately out of this wave; the
+    enum and the off/observe gate land at the recorder proxy's ask path
+    only, where the machinery makes the gate a one-branch check.
+    """
+
+    OFF = "off"
+    OBSERVE = "observe"
+    AUTO = "auto"
+
+
 class AgentRole(str, enum.Enum):
     """The nine core hierarchy roles, the optional router, and the pilot
     coding specialist (ADR-0041).

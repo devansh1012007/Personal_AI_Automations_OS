@@ -24,6 +24,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import click
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -307,9 +308,47 @@ def status(correlation_id: str = typer.Argument(...)) -> None:
     _run(_do())
 
 
-@app.command()
-def ledger(correlation_id: str = typer.Argument(...)) -> None:
-    """Walk a task's event chain — the 'explain why it did that' view."""
+class _LedgerDoorGroup(typer.core.TyperGroup):
+    """``paa ledger`` is two doors behind one name, and this class is the hinge.
+
+    ``paa ledger <correlation-id>`` — the walk the module docstring names —
+    predates the export door; the export needs the group form
+    (``paa ledger export <out.jsonl>``). A plain click group would break the
+    walk (an id is not a subcommand), so this group resolves *any* first
+    word that is not a registered subcommand — a correlation id, which is
+    what it always was — to the ``show`` command unchanged. One surface,
+    both doors, no ``paa ledger show <id>`` migration the docs would have
+    to chase.
+    """
+
+    def resolve_command(  # type: ignore[override]
+        self, ctx: click.Context, args: list[str]
+    ) -> tuple[str | None, click.Command | None, list[str]]:
+        first = str(args[0]) if args else ""
+        if first and not first.startswith("-") and first not in self.commands:
+            # The legacy walk: the first positional is the correlation id.
+            # Resolved to ``show`` with the FULL arg list — the id is
+            # ``show``'s own positional, not the subcommand name.
+            return "show", self.get_command(ctx, "show"), list(args)  # type: ignore[arg-type,return-value]
+        return super().resolve_command(ctx, args)  # type: ignore[arg-type,return-value]
+
+
+ledger_app = typer.Typer(
+    name="ledger",
+    help="Ledger doors: walk a task's chain (`paa ledger <id>`), export it as JSONL.",
+    no_args_is_help=True,
+    cls=_LedgerDoorGroup,
+)
+
+
+@ledger_app.command("show")
+def ledger_show(correlation_id: str = typer.Argument(...)) -> None:
+    """Walk a task's event chain — the 'explain why it did that' view.
+
+    Reachable both ways it has always been: ``paa ledger <id>`` (the
+    original form, still the one the docs name) or ``paa ledger show <id>``
+    (the explicit group spelling the export door introduced).
+    """
 
     async def _do() -> None:
         rt = await _build_runtime()
@@ -351,6 +390,78 @@ def ledger(correlation_id: str = typer.Argument(...)) -> None:
             await rt.close()
 
     _run(_do())
+
+
+@ledger_app.command("export")
+def ledger_export(
+    out_path: Path = typer.Argument(
+        ..., help="Where the JSONL lands (parents are created)."
+    ),
+    since: str = typer.Option(
+        None,
+        "--since",
+        help="Export only events with sequence_id above this cursor (an "
+        "incremental export resumes exactly here — the previous export's "
+        "last seq). Default: the whole ledger.",
+    ),
+    as_json: bool = typer.Option(
+        False, "--json", help="Print the export summary as JSON."
+    ),
+) -> None:
+    """Export the ledger as ``paa-export/1`` JSONL: one event per line, seq order.
+
+    Every line carries the event's stored chain digest, so the file is a
+    faithful copy a consumer can tamper-check against — not a
+    re-verification claim. An empty ledger writes an empty file and says
+    so; a non-integer ``--since`` is refused, never silently ignored.
+    """
+
+    from paa.ledger.export import parse_since
+
+    try:
+        bound = parse_since(since)
+    except ValueError as exc:
+        console.print(f"[red]ledger export refused:[/red] {exc}")
+        raise typer.Exit(2) from exc
+
+    async def _do() -> tuple[list[Any], int]:
+        from paa.ledger.export import export_jsonl
+
+        rt = await _build_runtime()
+        try:
+            events = await rt.ledger.events_after(bound)
+            return events, await export_jsonl(rt.ledger, out_path, since=since)
+        finally:
+            await rt.close()
+
+    try:
+        result = _run(_do())
+    except OSError as exc:
+        # An unwritable path is the caller's environment, not a runtime
+        # failure: a named refusal, exit 2, nothing half-written (the
+        # export opens the file only after the read).
+        console.print(f"[red]ledger export refused:[/red] {exc}")
+        raise typer.Exit(2) from exc
+
+    events, count = result
+    last_seq = events[-1].sequence_id if events else None
+    if as_json:
+        console.print_json(
+            json.dumps(
+                {
+                    "schema": "paa-export/1",
+                    "path": str(out_path),
+                    "events": count,
+                    "since_seq": bound,
+                    "last_seq": last_seq,
+                }
+            )
+        )
+    else:
+        console.print(
+            f"[green]exported[/green] {count} event(s) → {out_path} "
+            f"(since seq {bound}, last seq {last_seq})"
+        )
 
 
 @app.command()
@@ -724,6 +835,20 @@ def doctor() -> None:
             table.add_row("mandate inferred", str(counts.inferred))
             table.add_row("mandate implicit", str(counts.implicit))
             table.add_row("mandate refused", str(counts.refused))
+            # H3.3 — the ledger-stall watchdog row. The same verdict the
+            # daemon computes (the injectable clock defaults to the real UTC
+            # wall clock here), rendered as the named verdict plus its
+            # evidence — the window is stated beside the answer, because a
+            # "healthy" without its window is a claim, not a fact.
+            from paa.ledger.watchdog import StallWatchdog
+
+            watchdog_verdict = await StallWatchdog(
+                rt.ledger, stale_after_s=300.0
+            ).check()
+            table.add_row(
+                "ledger watchdog",
+                f"{watchdog_verdict.render()} [window 300s]",
+            )
             # PLAN:integration-fix:P013 — weekly reflection staleness (T14):
             # the same health format the TUI mirror renders, computed from
             # the live home + enabled flag, not from a setting readout alone.
@@ -1731,6 +1856,14 @@ app.add_typer(skills_app, name="skills")
 # ``paa mode`` uses, because persistence is the operator's .env, not a
 # hidden state mutation by a read verb.
 app.add_typer(profile_app, name="profile")
+
+# ``paa ledger`` is a group (H2.2) whose hinge is ``_LedgerDoorGroup``:
+# ``paa ledger <correlation-id>`` keeps resolving to the walk exactly as it
+# always has (the group maps any non-subcommand first word to ``show``),
+# and ``paa ledger export <out.jsonl>`` is the new machine door over the
+# whole ledger. Defined beside the other commands, registered here with
+# the rest of the groups.
+app.add_typer(ledger_app, name="ledger")
 
 
 # ---------------------------------------------------------------------------

@@ -179,7 +179,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (dated-proposal reads as current)
 - Component: docs/plans/2026-11-27-polish-roadmap.md
-- Location: docs/plans/2026-11-27-polish-roadmap.md:3 ("Status: DESIGN. No production code.") vs shipped reality: `paa init` (src/paa/cli/main.py:1577; AGENTS.md W9B-1 row), themes (`paa chat --theme`/`paa tui --theme`; W9B-4), docs site (`python -m paa.docssite --check`; W9B-5), observability wiring (W9B-2)
+- Location: docs/plans/2026-11-27-polish-roadmap.md:3 ("Status: DESIGN. No production code.") vs shipped reality: `paa init` (src/paa/cli/main.py:187; AGENTS.md W9B-1 row), themes (`paa chat --theme`/`paa tui --theme`; W9B-4), docs site (`python -m paa.docssite --check`; W9B-5), observability wiring (W9B-2)
 - Root cause: the W9B campaign executed the polish roadmap's rows but the roadmap's own status line was never flipped (unlike plans/2026-11-21-next-spec-2.md, which honestly reads "PROPOSED-EXECUTED (W4+W5+W6 landed…)").
 - Trigger: a reader triaging docs/plans/ by status lines concludes the roadmap rows are unbuilt.
 - Expected: plan status matches its execution state (the tree's own convention).

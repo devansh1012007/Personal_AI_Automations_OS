@@ -101,7 +101,7 @@ async def _stdin_reader() -> asyncio.StreamReader:
     return reader
 
 
-async def _serve(token_env: str | None, mcp_settings: MCPSettings) -> None:
+async def _serve(token_env: str | None, mcp_settings: MCPSettings, unattended: bool) -> None:
     """Build the runtime, open the stdio pipes, serve until EOF.
 
     The session is journalled as a ``builtin.mcp-host`` pipeline run
@@ -113,12 +113,17 @@ async def _serve(token_env: str | None, mcp_settings: MCPSettings) -> None:
     server itself is untouched by the wrapper: its per-call policy gate,
     its tool-call lineages and its chat journaling are exactly what they
     were. Nothing may print here — stdout is the wire, before and after.
+
+    ``unattended`` propagates into the runtime build (P2-1): an unattended
+    server refuses the advisory-containment degrade at boot rather than
+    landing on the subprocess backend nobody is watching. Interactive
+    spawns keep the default and keep the warning.
     """
     from paa.mcp.host import run_mcp_host_session
     from paa.mcp.server import MCPServer
     from paa.runtime import Runtime
 
-    runtime = await Runtime.build()
+    runtime = await Runtime.build(unattended=unattended)
     try:
         server = await MCPServer.from_runtime(
             runtime,
@@ -145,8 +150,18 @@ def serve(
         "named variable is set, clients must present it in initialize; when "
         "unset, the spawn pipe is the trust boundary.",
     ),
+    unattended: bool = typer.Option(
+        False,
+        "--unattended",
+        help="Declare this serve unattended (CI/automation): refuse the "
+        "silent advisory-containment degrade instead of warning (P2-1). "
+        "A harness-spawned server has nobody watching the sandbox it gets; "
+        "the refusal is the point. Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
+    ),
 ) -> None:
     """Serve PAA memory + chat over stdio as an MCP server (JSON-RPC 2.0, NDJSON)."""
+    from paa.sandbox import ProcessSandboxRefused
+
     try:
         mcp_settings = get_settings().mcp
     except ValidationError as exc:
@@ -155,5 +170,18 @@ def serve(
         # process exits 1 — the most operator-fixable failure must not be a
         # traceback naming nothing.
         raise SystemExit(f"paa mcp serve: invalid configuration: {exc}") from exc
-    with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(_serve(token_env, mcp_settings))
+    try:
+        with contextlib.suppress(KeyboardInterrupt):
+            asyncio.run(_serve(token_env, mcp_settings, unattended))
+    except ProcessSandboxRefused as exc:
+        # P2-1 at this door, named: stdout is the wire, so the refusal goes
+        # to stderr — the same channel the configuration refusal uses — and
+        # exits 2, the refusal code the record door's own unattended path
+        # holds. The exception's message names the backend and the escape
+        # hatch; the PROCESS_SANDBOX_UNATTENDED token prefixes it so the
+        # refusal is greppable by name across doors.
+        print(
+            f"paa mcp serve refused: PROCESS_SANDBOX_UNATTENDED — {exc}",
+            file=sys.stderr,
+        )
+        raise typer.Exit(2) from exc
