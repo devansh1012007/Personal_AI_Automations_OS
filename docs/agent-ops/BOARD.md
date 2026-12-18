@@ -347,9 +347,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   ledger-stall watchdog (H3.3); credential broker v0; connector manifests;
   the harness engineer's config-only gate. Docs truth: the sweeps' false
   claims fixed or archived; `docs/user_guide.md` written and indexed.
-- Still open (operator): G1 harness run (the model-key side resolved 2026-12-18 —
-  the supplied OpenRouter key recovered and the registry-path run green on five
-  free models, plan 2026-12-18 §0.6), P6/P7, multi-user tenancy.
+- G1 resolved 2026-12-18 (operator): the model battery (`scripts/openrouter_model_battery.py` — flint 7/7 default free model, glm 6/7 with the reported 429 flakiness reproduced, lightning 6/7 fallback, on the key's 1,000-requests/day allowance) + the real harness session — opencode 1.19.6 + `recursive/flint-v1.1:free` through `paa thread run` (thread `c8abd222-6679-4161-a4c5-2aabd17cde28`): 24 s, $0 cost, artifacts verified (`ALL OK`), ledger chain ok; run harness segments with `--memory-mb 2048` and seed opencode's provider store in the workspace (HOME is pinned there). Still open (operator): P6/P7, multi-user tenancy.
 
 ### Closed campaign: P2-MEDIUM-VERIFY — the audit ledger's MEDIUM reconciliation, all 180 rows (2026-12-18, closed — waves landed as PRs #37/#38/#39/#40 + the bookkeeping PR)
 

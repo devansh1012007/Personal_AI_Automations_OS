@@ -1,0 +1,77 @@
+{
+  "git": {
+    "available": true,
+    "commits_truncated": false,
+    "dirty": true,
+    "head": "448a123a99f52817d6c533694e6da740279a1e19",
+    "recent_commits": [
+      "448a123a b5361121-95f4-4d92-be3d-43899a973f8c",
+      "c256bef0 84baeed8-fe09-45a8-9ba6-12ba4374083b",
+      "112e33ac 6f45f1c4-9731-4bfa-8ff8-a23f656f9b02",
+      "36482f3c 11fffb18-08f6-496e-9aa2-6b6453d77326",
+      "16f02a40 70592b9d-d524-41d4-bf65-745f9282d3e7",
+      "9405a6b3 Initial commit"
+    ],
+    "status": [
+      " M Personal_AI_Automations_OS",
+      " M repo",
+      "?? paa-home/",
+      "?? tool-results/read_1797611840527_1023b2dcffde.txt"
+    ],
+    "status_truncated": false
+  },
+  "ledger_tail": [
+    {
+      "event_hash": "62b93991319d9b41929790f600e5c1a30ddddf7b619dc6595559d8994e53ff0f",
+      "event_type": "MANDATE_GRANTED",
+      "state_version": 1
+    },
+    {
+      "event_hash": "f6213642fedc20446ebbc2ab97d7c8212b1624215e7518cfb2d6c826e9bed2d8",
+      "event_type": "THREAD_CREATED",
+      "state_version": 2
+    }
+  ],
+  "mandate": {
+    "basis": "explicit",
+    "identity_assurance": "asserted",
+    "policy_label": "ASK",
+    "policy_version": "0089f75097a3b6952af21df6f26339aae431eb64c5bb5baba804db96818b2cb6",
+    "requester_asserted": {
+      "id": "operator",
+      "kind": "thread"
+    },
+    "scope": {
+      "budget": null,
+      "permission_mode": "ASK",
+      "workspace": "/home/z/my-project/paa-home/g1-ws"
+    },
+    "session_id": null,
+    "v": 1
+  },
+  "memory": {
+    "allocated_tokens": 22,
+    "density": 1.0,
+    "elements": [
+      {
+        "confidence": 1.0,
+        "content": "objective: G1: real harness session (opencode + flint via OpenRouter) under policy ASK",
+        "id": "thread:c8abd222-6679-4161-a4c5-2aabd17cde28:mandate",
+        "importance": 1.0,
+        "memory_domain": "thread",
+        "relevance": 1.0,
+        "slot": "objective",
+        "token_cost": null
+      }
+    ],
+    "entropy": 0.0,
+    "pollution_ratio": 0.0,
+    "routing_directive": "PROCEED_TO_PLANNER",
+    "token_ceiling": 1500,
+    "utility_score": 1.0,
+    "vacant_slots": []
+  },
+  "schema": "paa-handoff/1",
+  "segment_id": "bef4c7340ff34221b6a7a9c25aaa9006",
+  "thread_id": "c8abd222-6679-4161-a4c5-2aabd17cde28"
+}
