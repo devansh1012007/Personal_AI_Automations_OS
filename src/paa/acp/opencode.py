@@ -51,7 +51,8 @@ def resolve_opencode_acp_command(
                 probe_env[name] = value
 
         try:
-            version = subprocess.run(
+            # The binary is PATH-resolved; argv and flags are fixed, no shell or user input.
+            version = subprocess.run(  # noqa: S603
                 [binary, "--version"],
                 cwd=scratch,
                 env=probe_env,
@@ -70,7 +71,7 @@ def resolve_opencode_acp_command(
                     actual=output[:160],
                 )
 
-            help_result = subprocess.run(
+            help_result = subprocess.run(  # noqa: S603
                 [binary, "acp", "--help"],
                 cwd=scratch,
                 env=probe_env,
