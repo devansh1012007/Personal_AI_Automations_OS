@@ -224,6 +224,11 @@ class ChatWiring:
             resilient=resilient,
             sandbox=self.sandbox,
             extensions=self.extensions,
+            # The switch changes the model, nothing else — the wiring's own
+            # ceiling must ride along, or the *second* ``/model`` would read
+            # ``None`` here and hand the new service the process-wide
+            # settings instead of the runtime's.
+            context_settings=self.context_settings,
         )
 
     # -- read-only substrate views --------------------------------------------
@@ -276,7 +281,12 @@ class ChatWiring:
         except Exception as exc:
             # Degrade-never-raise: the curator line still renders, it just
             # reports the default rather than the deployment's own flag.
-            log.warning("chat_tui.tier_settings_unavailable", error=str(exc))
+            # ``redact`` like the twin degrade in ``_build_signals``: a
+            # settings failure can quote the env values it choked on, and
+            # this lands in PAA_HOME/logs/runtime.log.
+            log.warning(
+                "chat_tui.tier_settings_unavailable", error=redact(str(exc))
+            )
         curator = (
             "curator: not running inside chat (decay/consolidation are the nightly "
             f"curator's phases) · tier sweeper dry_run={dry_run}"
