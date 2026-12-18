@@ -809,3 +809,34 @@ def test_total_memory_cost_decreases_with_utility(
     high = total_memory_cost(storage, retrieval, noise, maintenance, utility * 2.0)
     assert high <= low + 1e-9
 
+
+
+class TestTheModuleKeepsItsPurityInvariant:
+    """Metrics are the bottom of the dependency graph: pure functions, no
+    module-global logger. A logger here would make import time carry
+    side-effectful wiring into every downstream consumer.
+    """
+
+    def test_the_module_has_no_module_global_logger(self) -> None:
+        import paa.context.metrics as metrics_module
+
+        assert not hasattr(metrics_module, "log")
+
+
+class TestPlanningCostOverflowSaturates:
+    """A product that exceeds float range saturates to ``+inf`` — never
+    ``OverflowError``, which would break the module's "ValueError or a
+    value, never anything else" contract on an in-domain input.
+    """
+
+    def test_a_huge_gamma_power_saturates_to_infinity(self) -> None:
+        # 1e200 ** 5 overflows float range inside the pow operand itself.
+        assert planning_cost(3, 1.0, 5, 1e200) == math.inf
+
+    def test_a_true_zero_factor_stays_zero_not_nan(self) -> None:
+        # 0 * inf would be NaN; a zero factor must remain 0.0.
+        assert planning_cost(0, 0.0, 5, 1e200) == 0.0
+
+    def test_a_zero_node_count_with_a_zero_cost_stays_zero(self) -> None:
+        assert planning_cost(0, 1.0, 5, 1e200) == 0.0
+        assert planning_cost(3, 0.0, 5, 1e200) == 0.0
