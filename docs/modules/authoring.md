@@ -28,7 +28,7 @@ pinned by test, not asserted (`tests/pipelines/test_scaffold.py`).
 ### What `paa pipeline new` generates
 
 Four files, and only ever these four (`SCAFFOLD_FILES`,
-`pipelines/scaffold.py:72` — the list is the whole of both write promises,
+`pipelines/scaffold.py:76` — the list is the whole of both write promises,
 plain and `--force`):
 
 | file | what it is |
@@ -38,7 +38,7 @@ plain and `--force`):
 | `README.md` | the author's own door map: the three doors, the six-check standard, where the limits and the evidence tier live |
 | `test_pipeline.py` | the checks the author keeps green while editing, written against the real parser and the real result reader — never a copy of either |
 
-The version is `0.1.0` (`SCAFFOLD_VERSION`, `pipelines/scaffold.py:82`) and
+The version is `0.1.0` (`SCAFFOLD_VERSION`, `pipelines/scaffold.py:86`) and
 `requires_runtime` is derived from the running facade
 (`_runtime_range`, `:125`), so a scaffold is born on-contract the day the
 facade moves rather than pinned to yesterday's range.
@@ -109,7 +109,7 @@ Beyond the spec's table, the same server-error band carries this branch's
 own surfaces — the overlay (`-32009`/`-32010`), the registry
 (`-32012`/`-32013`), the sandboxed adapter (`SandboxedPipelineError`,
 `-32014`, `pipelines/sandboxed.py:115`), the install flow (`-32015`) and
-the scaffold itself (`ScaffoldError`, `-32016`, `pipelines/scaffold.py:108`)
+the scaffold itself (`ScaffoldError`, `-32016`, `pipelines/scaffold.py:120`)
 — additive additions the spec's own versioning rule sanctions.
 
 **The additive-only rule** (`docs/plans/2026-11-21-pipeline-platform-spec.md:329`): `protocol` is
@@ -187,7 +187,7 @@ into a stage is the RPC transport's row, not an example's.
 - **`paa pipeline test`, the standalone conformance door, is not on this
   branch** — it arrives with the same transport work; until then the
   install flow runs the same six checks (`CHECK_NAMES`,
-  `pipelines/conformance.py:78`), which is what the examples' proofs
+  `pipelines/conformance.py:80`), which is what the examples' proofs
   drive.
 - The scaffold never runs the code it writes — running an author's bytes
   is the install door's job, behind the gates (`install_pipeline_package`,

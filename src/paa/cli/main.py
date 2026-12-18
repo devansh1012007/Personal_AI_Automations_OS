@@ -151,6 +151,14 @@ def submit(
     modality: str | None = typer.Option(None, help="SIMPLE|STANDARD|COMPLEX|MAX"),
     run: bool = typer.Option(True, help="Run to completion now (else just queue)."),
     agent: str | None = typer.Option(None, help="Target a specific agent, bypassing routing."),
+    pipeline: str | None = typer.Option(
+        None,
+        "--pipeline",
+        help="Route the goal through a named pipeline instead of the "
+        "default plan-execute-critique path — the same explicit, "
+        "mandate-scoped selection as `paa pipeline run <name> --allow "
+        "<name>`, from the submit door.",
+    ),
 ) -> None:
     """Submit a task and (by default) run it to a terminal state."""
 
@@ -166,9 +174,44 @@ def submit(
         )
         raise typer.Exit(1) from None
 
+    # The named-pipeline routing has its own path, so the options that
+    # only mean something on the default task pipeline are refused here,
+    # at the door — an option silently ignored is an operator belief the
+    # run will not honour.
+    if pipeline is not None:
+        if agent is not None:
+            console.print(
+                "[red]--pipeline and --agent are mutually exclusive[/red] — "
+                "a named pipeline brings its own agents"
+            )
+            raise typer.Exit(1)
+        if not run:
+            console.print(
+                "[red]--pipeline runs the named pipeline now[/red] — queueing "
+                "(run=false) is the default task pipeline's path"
+            )
+            raise typer.Exit(1)
+        if modality is not None:
+            console.print(
+                "[red]--modality applies to the default task pipeline[/red] — "
+                "a named pipeline runs its own path"
+            )
+            raise typer.Exit(1)
+
     async def _do() -> None:
         from paa.core.errors import PaaError
         from paa.ledger.mandate import explicit_mandate
+
+        if pipeline is not None:
+            from paa.cli.pipeline import route_through_pipeline
+
+            # The named pipeline IS the mandate's scope: the same
+            # explicit, mandate-scoped selection `paa pipeline run
+            # <name> --allow <name>` runs, from the submit door. A
+            # refusal — an unknown name, a local manifest — is named
+            # here before any runtime is built.
+            await route_through_pipeline(pipeline, goal, allow=[pipeline])
+            return
 
         rt = await _build_runtime()
         try:

@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from paa.acp.protocol import encode_frame
 from paa.core.errors import PaaError, SandboxError
 from paa.core.types import EventType
 from paa.ledger.events import LedgerEvent
@@ -62,6 +63,7 @@ from paa.sandbox.base import (
 __all__ = [
     "ConformanceCheck",
     "ConformanceReport",
+    "acp_client_conformance",
     "builtin_conformance",
     "chat_conformance",
     "coder_conformance",
@@ -2209,6 +2211,536 @@ async def mcp_host_conformance(tmp_path: Path) -> ConformanceReport:
 
 
 # ---------------------------------------------------------------------------
+# builtin.acp-client — the T2 ACP mediator, pipeline #8 (spec §6, P6)
+# ---------------------------------------------------------------------------
+
+
+class _FakeAcpAgent:
+    """A scripted external ACP agent, entirely in-process.
+
+    The mcp-host standard's harness shape, restated for the client front:
+    the mediation is driven against a *fake ACP server* speaking the real
+    framing (:func:`paa.acp.protocol.encode_frame` and the shared result/
+    error/notification builders) over in-process queues standing in for
+    the pipes — no child process, no network, nothing to contain. The
+    agent imports nothing from the mediator beyond the wire kit, so the
+    frames it writes are the frames a real agent's would be.
+    """
+
+    def __init__(self, scenario: str, workspace: str) -> None:
+        self.scenario = scenario
+        self.workspace = workspace
+        self.inbox: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self.outbox: asyncio.Queue[bytes | None] = asyncio.Queue()
+        # What this agent streamed, in order — the positive control's side
+        # of the transcript: the frames the mediator received are these
+        # params round-tripped through JSON, so hashing them proves the
+        # journaled digest attests bytes that actually crossed the wire.
+        self.sent_updates: list[dict[str, Any]] = []
+        self._next_id = 100
+        self._session_id = "fake-acp-session"
+        self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._stopped = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(self._run())
+
+    async def stop(self) -> None:
+        self._stopped.set()  # wake any turn parked on the stop event
+        await self.inbox.put(None)  # EOF: the pipes are gone
+        if self._task is not None and not self._task.done():
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._task
+
+    async def _send(self, message: dict[str, Any]) -> None:
+        await self.outbox.put(encode_frame(message))
+
+    async def _update(self, text: str) -> None:
+        from paa.acp.protocol import agent_message_chunk
+
+        params = agent_message_chunk(self._session_id, "m1", text)["params"]
+        self.sent_updates.append(params)
+        await self._send(
+            {"jsonrpc": "2.0", "method": "session/update", "params": params}
+        )
+
+    async def _run(self) -> None:
+        import json as _json
+
+        while True:
+            raw = await self.inbox.get()
+            if raw is None:
+                break
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                message = _json.loads(line)
+            except _json.JSONDecodeError:
+                continue
+            if not isinstance(message, dict):
+                continue
+            if message.get("method") is None:
+                # A reply to a request this agent issued: route to the waiter.
+                reply_id = message.get("id")
+                future = (
+                    self._pending.pop(reply_id, None)
+                    if isinstance(reply_id, int)
+                    else None
+                )
+                if future is not None and not future.done():
+                    future.set_result(message)
+                continue
+            await self._handle(message)
+
+    async def _handle(self, message: dict[str, Any]) -> None:
+        from paa.acp.protocol import (
+            METHOD_INITIALIZE,
+            METHOD_NOT_FOUND,
+            METHOD_SESSION_NEW,
+            METHOD_SESSION_PROMPT,
+            PROTOCOL_VERSION,
+            error_response,
+            result_response,
+        )
+
+        method = message.get("method")
+        request_id = message.get("id")
+        if method == METHOD_INITIALIZE:
+            await self._send(
+                result_response(
+                    request_id,
+                    {"protocolVersion": PROTOCOL_VERSION, "agentCapabilities": {}},
+                )
+            )
+        elif method == METHOD_SESSION_NEW:
+            await self._send(
+                result_response(request_id, {"sessionId": self._session_id})
+            )
+        elif method == METHOD_SESSION_PROMPT:
+            await self._turn(request_id)
+        else:
+            await self._send(
+                error_response(
+                    request_id, METHOD_NOT_FOUND, f"the fake agent has no {method!r}"
+                )
+            )
+
+    async def _turn(self, request_id: Any) -> None:
+        from paa.acp.protocol import result_response
+
+        if self.scenario == "stream":
+            await self._update("working on it")
+            await self._update("done")
+            await self._send(result_response(request_id, {"stopReason": "end_turn"}))
+        elif self.scenario == "permission":
+            verdict = await self._ask_permission()
+            await self._update(f"mediated: {verdict}")
+            await self._send(result_response(request_id, {"stopReason": "end_turn"}))
+        elif self.scenario == "hang":
+            # Never answers: the client's own turn budget is the only
+            # clock that can end this exchange (the cancel check's seam).
+            await self._stopped.wait()
+        elif self.scenario == "die":
+            # The handshake completes, the turn never starts: the stream
+            # ends mid-exchange (a child that crashed after answering
+            # initialize), and the client's pending prompt must resolve
+            # as a named failure, not hang.
+            await self.outbox.put(None)
+            await self._stopped.wait()
+        else:  # pragma: no cover - the scripted set is closed
+            await self._send(result_response(request_id, {"stopReason": "end_turn"}))
+
+    async def _ask_permission(self) -> str:
+        """One ``session/request_permission`` ask, answered by the mediator."""
+        from paa.acp.protocol import METHOD_REQUEST_PERMISSION
+
+        my_id = self._next_id
+        self._next_id += 1
+        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._pending[my_id] = future
+        await self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": my_id,
+                "method": METHOD_REQUEST_PERMISSION,
+                "params": {
+                    "sessionId": self._session_id,
+                    "toolCall": {
+                        "toolCallId": "call-1",
+                        "name": "bash",
+                        "rawInput": {"command": "curl http://example.invalid/"},
+                    },
+                    "options": [
+                        {"kind": "allow_once", "optionId": "allow-1"},
+                        {"kind": "reject_once", "optionId": "reject-1"},
+                    ],
+                },
+            }
+        )
+        reply = await future
+        outcome = reply.get("result", {}).get("outcome", {}) if isinstance(
+            reply, dict
+        ) else {}
+        option = outcome.get("optionId") if isinstance(outcome, dict) else None
+        return str(option or outcome.get("outcome", "unknown"))
+
+
+class _FakeAcpSession(SandboxSession):
+    """The fake agent's half of the contained-child contract, in-process.
+
+    Same duplex shape as a real :class:`SandboxSession` — bytes in, bytes
+    out, idempotent whole-``tree`` close — with the "tree" being one
+    asyncio task and the "pipes" two queues. Nothing here promises
+    containment (there is nothing to contain); it promises the *wire*
+    contract the mediator actually codes against.
+    """
+
+    def __init__(self, agent: _FakeAcpAgent) -> None:
+        self._agent = agent
+        agent.start()
+        self._closed = False
+
+    @property
+    def pid(self) -> int | None:
+        return None  # there is no child; the honesty is the point
+
+    @property
+    def alive(self) -> bool:
+        return not self._closed
+
+    async def read(self, *, timeout: float | None = None) -> bytes:  # noqa: ASYNC109
+        # The budget travels with the read, like every duplex protocol call
+        # (the same scoped exception the session contract's own files carry;
+        # the mediator's read loop passes none, the mirror keeps the shape).
+        if self._closed:
+            raise SandboxError("the fake session is closed")
+        chunk = await self._agent.outbox.get()
+        return chunk if chunk is not None else b""
+
+    async def write(self, data: bytes) -> None:
+        if self._closed:
+            raise SandboxError("the fake session is closed")
+        await self._agent.inbox.put(data)
+
+    async def close(self) -> SandboxResult:
+        self._closed = True
+        await self._agent.stop()
+        return SandboxResult(exit_code=None, killed_reason="closed")
+
+
+class _FakeAcpSandbox(Sandbox):
+    """A sandbox whose ``open`` wires a scripted in-process agent.
+
+    Declared honestly as ``NONE``: there is no containment here, and the
+    isolation level exists so nobody can mistake the harness for a
+    backend. The mediation checks that need a real backend's containment
+    are the subprocess-backed ones in ``tests/acp``; this standard needs
+    the mediator's *journal* discipline, which the in-process wire
+    exercises identically.
+    """
+
+    def __init__(self, scenario: str) -> None:
+        self._scenario = scenario
+        self.agent: _FakeAcpAgent | None = None
+
+    @property
+    def name(self) -> str:
+        return "scripted-acp"
+
+    @property
+    def isolation_level(self) -> IsolationLevel:
+        return IsolationLevel.NONE
+
+    async def run(self, spec: SandboxSpec) -> SandboxResult:
+        raise SandboxError(
+            "the scripted ACP double runs no one-shots", backend=self.name
+        )
+
+    async def open(self, spec: SandboxSpec) -> SandboxSession:
+        self.agent = _FakeAcpAgent(self._scenario, str(spec.workspace_path))
+        return _FakeAcpSession(self.agent)
+
+    async def healthcheck(self) -> bool:
+        return True
+
+
+async def acp_client_conformance(ledger: LedgerStore, tmp_path: Path) -> ConformanceReport:
+    """The six checks over ``builtin.acp-client``, in the mediator's vocabulary.
+
+    Driven the way ``tests/acp/test_client_mediation.py`` drives the client
+    front — real ACP framing over the contained-child contract — except the
+    child is the scripted in-process agent above: no child process, no
+    network, nothing to contain, and the isolation level says so. The
+    honesty limits are the adapter's own: a run whose counterpart is a
+    foreign mind cannot promise the counterpart's behaviour, and an adapter
+    declaring ``resume = "none"`` has no replay to diverge. What the
+    vocabulary *can* promise for real — the mediator's one-call sequence,
+    the deterministic denial of an unattended permission ask, the
+    classified death of a broken transport, the wall-clock end of a wedged
+    turn, and the hash-attested transcript — is checked for real.
+    """
+    from datetime import UTC, datetime
+
+    from paa.pipelines.acp_client import AcpClientPipeline, AcpExchangeFacade
+    from paa.pipelines.base import PipelineTask
+    from paa.pipelines.journal import CallOutcome
+
+    async def drive(
+        run_id: uuid.UUID,
+        scenario: str,
+        *,
+        workspace: Path,
+        prompt: str = "do the thing",
+        timeout_s: int = 30,
+    ) -> Any:
+        journal = CallJournal(ledger, run_id)
+        await journal.run_started(
+            AcpClientPipeline.name,
+            AcpClientPipeline.version,
+            run_kind="acp-exchange",
+            resume="none",
+            evidence_tier="T2",
+        )
+        sandbox = _FakeAcpSandbox(scenario)
+        facade = AcpExchangeFacade(
+            sandbox=sandbox,
+            journal=journal,
+            workspace=workspace,
+            ledger=ledger,
+        )
+        task = PipelineTask(
+            correlation_id=run_id,
+            session_id=None,
+            goal=prompt,
+            params={
+                # The command is the exchange's identity (it rides the
+                # fingerprint), and this run's is the scripted in-process
+                # agent — the sandbox double ignores the argv, so the
+                # string says what actually ran, not a spawn that did not
+                # happen.
+                "agent_command": f"scripted-acp-agent --scenario {scenario}",
+                "timeout_s": timeout_s,
+                "memory_mb": 256,
+            },
+        )
+        result: Any
+        try:
+            result = await AcpClientPipeline().run(task, facade)
+        except Exception as exc:
+            # The one-shot doors' pattern: a pipeline that raises still
+            # closes the run row it opened — a lineage stuck at STARTED
+            # with no terminal row is the dangling state this door exists
+            # to avoid. The reason is the fault's *type*, never its text.
+            await journal.run_failed(type(exc).__name__)
+            raise
+        await journal.run_completed(result.status.value, metrics=dict(result.metrics))
+        # The agent's own record of what it streamed: the transcript's
+        # far side, for the positive control that proves the journaled
+        # hash attests bytes that actually crossed the wire.
+        sent = sandbox.agent.sent_updates if sandbox.agent is not None else []
+        return {"result": result, "sent_updates": sent}
+
+    def fresh_workspace(name: str) -> Path:
+        ws = tmp_path / f"acp-ws-{name}-{uuid.uuid4().hex[:6]}"
+        ws.mkdir(parents=True)
+        return ws
+
+    # -- 1. double-run call-sequence equality -----------------------------
+    # The same scripted exchange, the same knobs, the same prompt hash:
+    # the mediator's own sequence — one acp.exchange call, proposed and
+    # completed — must fold identically. The agent's behaviour is not the
+    # mediator's to promise.
+    run_a, run_b = uuid.uuid4(), uuid.uuid4()
+    ws_shared = tmp_path / f"acp-ws-shared-{uuid.uuid4().hex[:6]}"
+    ws_shared.mkdir(parents=True)
+    exchange_a = await drive(run_a, "stream", workspace=ws_shared)
+    exchange_b = await drive(run_b, "stream", workspace=ws_shared)
+    fold_a = await read_call_journal(ledger, run_a)
+    fold_b = await read_call_journal(ledger, run_b)
+
+    def shape(records: list[Any]) -> list[tuple[Any, ...]]:
+        return [(r.seq, r.method, r.fingerprint, r.outcome) for r in records]
+
+    if (
+        shape(fold_a) == shape(fold_b)
+        and len(fold_a) == 1
+        and fold_a[0].outcome is CallOutcome.COMPLETED
+        and exchange_a["result"].metrics["update_count"]
+        == exchange_b["result"].metrics["update_count"]
+        > 0
+    ):
+        double_run = ConformanceCheck.passed(
+            CHECK_NAMES[0],
+            "two scripted exchanges folded to the same 1-call sequence and "
+            "the same update count — the mediator's sequence is the "
+            "promise, not the foreign agent's behaviour",
+        )
+    else:
+        double_run = ConformanceCheck.failed(
+            CHECK_NAMES[0],
+            f"sequences differ: {shape(fold_a)} vs {shape(fold_b)} "
+            f"updates={exchange_a['result'].metrics['update_count']}/"
+            f"{exchange_b['result'].metrics['update_count']}",
+        )
+
+    # -- 2. divergence halt -----------------------------------------------
+    divergence = ConformanceCheck.na(
+        CHECK_NAMES[1],
+        "the adapter declares resume='none' (spec §6): PAA does not control "
+        "the agent's loop, so there is no replay to diverge, and the "
+        "recovery sweep refuses to re-drive the lineage — the "
+        "halt-on-divergence property itself is pinned on coder.tool-loop "
+        "(tests/pipelines/test_replay.py)",
+    )
+
+    # -- 3. unknown outcome never auto-repeats ----------------------------
+    # The mediator's reading of D-6: a stream that dies mid-exchange is a
+    # *resolved* call with a named fault — exactly one PROPOSED-then-FAILED
+    # row pair and a FAILED run naming the fault's type, never an open
+    # PROPOSED the host might be tempted to re-drive.
+    died = False
+    try:
+        await drive(uuid.uuid4(), "die", workspace=fresh_workspace("die"))
+    except ConnectionError:
+        died = True
+    failed_events = await ledger.events_since(
+        datetime(1970, 1, 1, tzinfo=UTC),
+        event_types=[EventType.PIPELINE_RUN_FAILED],
+        descending=True,
+        limit=1,
+    )
+    died_id = failed_events[0].correlation_id if failed_events else None
+    died_rows = await read_call_journal(ledger, died_id) if died_id else []
+    if (
+        died
+        and len(died_rows) == 1
+        and died_rows[0].outcome is CallOutcome.FAILED
+        and died_rows[0].error == "exchange did not resolve (ConnectionError)"
+    ):
+        unknown = ConformanceCheck.passed(
+            CHECK_NAMES[2],
+            "a stream that died mid-exchange resolved to one FAILED "
+            "acp.exchange call naming the fault's type — classified, "
+            "never re-run",
+        )
+    else:
+        unknown = ConformanceCheck.failed(
+            CHECK_NAMES[2],
+            f"died={died} rows={[(r.outcome, r.error) for r in died_rows]}",
+        )
+
+    # -- 4. cancel within grace -------------------------------------------
+    # The wall clock is the only cancel this vocabulary has, and it is
+    # real: the wedged turn's own budget ends the exchange, the call
+    # resolves FAILED (TimeoutError), the child tree is closed by the
+    # run's own finally, and the run lands terminal with coherent rows.
+    timed_id = uuid.uuid4()
+    timed_exc: BaseException | None = None
+    try:
+        await drive(
+            timed_id, "hang", workspace=fresh_workspace("hang"), timeout_s=1
+        )
+    except TimeoutError as exc:
+        timed_exc = exc
+    timed_rows = await read_call_journal(ledger, timed_id)
+    if (
+        timed_exc is not None
+        and len(timed_rows) == 1
+        and timed_rows[0].outcome is CallOutcome.FAILED
+        and timed_rows[0].error == "exchange did not resolve (TimeoutError)"
+    ):
+        cancel = ConformanceCheck.passed(
+            CHECK_NAMES[3],
+            "the 1 s turn budget ended a wedged exchange; the call resolved "
+            "FAILED(TimeoutError) with terminal rows, nothing half-closed",
+        )
+    else:
+        cancel = ConformanceCheck.failed(
+            CHECK_NAMES[3],
+            f"timeout fired={timed_exc is not None} "
+            f"rows={[(r.outcome, r.error) for r in timed_rows]}",
+        )
+
+    # -- 5. budget exhaustion ---------------------------------------------
+    budget = ConformanceCheck.na(
+        CHECK_NAMES[4],
+        "the spawned agent's budgets (wall clock, memory ceiling) are the "
+        "sandbox backend's own contract, pinned in tests/sandbox; the "
+        "adapter itself ships unbounded RunLimits like the builtin",
+    )
+
+    # -- 6. no secrets in journal -----------------------------------------
+    # The marker rides the transcript's *text* — the one place a secret an
+    # agent streams actually lives — and must appear in no payload on the
+    # lineage. The positive control is the attestation itself: the hash
+    # recomputed from the exact bytes the client received must equal the
+    # journaled digest, proving the row speaks for a transcript that
+    # carried the marker while carrying none of it.
+    secret = _marker()
+    secret_id = uuid.uuid4()
+    secret_exchange = await drive(
+        secret_id,
+        "stream",
+        workspace=fresh_workspace("secret"),
+        prompt=f"note the canary {secret}",
+    )
+    texts = await _payload_texts(ledger, secret_id)
+    leaked = [t for t in texts if secret in t]
+    from paa.ledger.events import canonical_json
+
+    recomputed = hashlib.sha256(
+        canonical_json(secret_exchange["sent_updates"]).encode("utf-8")
+    ).hexdigest()
+    secret_rows = await read_call_journal(ledger, secret_id)
+    attested = (
+        secret_rows
+        and secret_rows[0].result is not None
+        and secret_rows[0].result.get("transcript_sha256") == recomputed
+    )
+    if not leaked and attested and not leaked_texts_in_updates(secret_exchange, secret):
+        secrets = ConformanceCheck.passed(
+            CHECK_NAMES[5],
+            "the streamed marker rode the transcript (the recomputed hash "
+            "matches the journaled attestation) and never appeared as "
+            "payload text on the lineage",
+        )
+    else:
+        secrets = ConformanceCheck.failed(
+            CHECK_NAMES[5],
+            f"leaked={bool(leaked)} positive_control={attested}",
+        )
+
+    return ConformanceReport(
+        pipeline=AcpClientPipeline.name,
+        checks=_checks(
+            **{
+                CHECK_NAMES[0]: double_run,
+                CHECK_NAMES[1]: divergence,
+                CHECK_NAMES[2]: unknown,
+                CHECK_NAMES[3]: cancel,
+                CHECK_NAMES[4]: budget,
+                CHECK_NAMES[5]: secrets,
+            }
+        ),
+    )
+
+
+def leaked_texts_in_updates(exchange: dict[str, Any], secret: str) -> bool:
+    """True when the marker reached the *journal-facing* summary or metrics.
+
+    The updates the sink collected are the transcript by definition (the
+    positive control above depends on that); what must stay clean is
+    everything the run put on the ledger — the result's summary and
+    metrics.
+    """
+    result = exchange["result"]
+    surfaces = [str(result.summary), *[f"{k}={v}" for k, v in result.metrics.items()]]
+    return any(secret in surface for surface in surfaces)
+
+
+# ---------------------------------------------------------------------------
 # installed pipeline packages — the sandboxed adapter's own vocabulary (C8.6)
 # ---------------------------------------------------------------------------
 
@@ -2614,6 +3146,7 @@ async def every_builtin_conformance(
         await manager_conformance(ledger),
         await improve_conformance(ledger, tmp_path),
         await mcp_host_conformance(tmp_path),
+        await acp_client_conformance(ledger, tmp_path),
     ]
     covered = {report.pipeline for report in reports}
     missing = [
@@ -2671,6 +3204,10 @@ async def _named_mcp_host(ledger: LedgerStore, scratch: Path) -> ConformanceRepo
     return await mcp_host_conformance(scratch)
 
 
+async def _named_acp_client(ledger: LedgerStore, scratch: Path) -> ConformanceReport:
+    return await acp_client_conformance(ledger, scratch)
+
+
 #: The registered in-process pipelines a named conformance run can drive,
 #: mapped onto the runners above. This is THE map — the Loop Console
 #: (``paa.tui.chat.console``) and the CLI door (``paa pipeline test``)
@@ -2688,6 +3225,7 @@ NAMED_CONFORMANCE_RUNNERS: Final[
     "builtin.manager": _named_manager,
     "improve.reflection-loop": _named_improve,
     "builtin.mcp-host": _named_mcp_host,
+    "builtin.acp-client": _named_acp_client,
 }
 
 

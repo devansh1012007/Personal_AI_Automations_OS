@@ -12,7 +12,10 @@ the archive at the bottom. Keep prose out — this is a register, not a report.
 ### Environment (this development sandbox)
 
 - Repo: `/home/z/my-project/Personal_AI_Automations_OS`, branch `main` @ f4777d7
-  (= `origin/main`, the PR #18 campaign close-out merge). The sandbox was
+  at this snapshot; **current main is d7e1781 (verified 2026-12-18)** — the rows
+  below were captured at the PR #18 campaign close-out merge and later closes
+  (PRs #19–#45) are recorded in the archive sections and in
+  `docs/audit/remediation/progress.md`. The sandbox was
   recycled again before this docs update — the first update pass's working tree
   was lost unpushed; its patch survived in `download/docs-update-backup/` and is
   applied here (the register discipline earning its keep again). The venv is
@@ -45,7 +48,7 @@ the archive at the bottom. Keep prose out — this is a register, not a report.
   do not re-derive them here. CI run evidence for the campaign close: 17/17
   jobs green on PRs #16/#17 (including the new bundle-verify workflow), and the
   close-out's final state at 3d74f34: ruff 0 / mypy 0 (267 files) / full pytest
-  exit 0 (~7,270 collected) — `docs/agent-ops/20261204-evidence-runtime/SUMMARY.md`.
+  exit 0 (~7,270 collected) — `docs/agent-ops/archive/20261204-evidence-runtime/SUMMARY.md`.
 - The pytest 9 double `-q` note still applies: addopts plus a manual `-q`
   suppresses the summary line — count with a single `-q` or read the dots.
 
@@ -239,10 +242,14 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 - SPEC-2 W4 live: `paa chat --plain` echo-model two-turn recall works (fact stored
   turn 1, recalled turn 2); `scripts/mcp_stdio_smoke.py` → SMOKE OK (6 tools,
   `chat_send`, remember→search hit, spawn path per `docs/interfaces/mcp-server.md`).
-- Gates: mypy `src/paa` → 0 issues in 173 files; ruff `src tests` → clean.
+- Gates: mypy `src/paa` → 0 issues in 173 files at the 2026-11-24 capture;
+  re-measured 2026-12-18 as **267 `src/paa` files** (the module count grew with the
+  coder/eval/record/acp additions). ruff `src tests` → clean.
   ruff 0.17.6 flags 13 findings under `scripts/` (F401, RUF002 en-dash) — version
   drift + scope: the documented gate is `ruff check src tests`, which passes.
-- Collection: 4,481 tests; **full-suite result (chunked, 2026-11-24): 4,237 passed /
+- Collection: **8,096 tests collected (verified 2026-12-18 via
+  `pytest --collect-only -q -o addopts=""`)**; the 2026-11-24 snapshot below is kept
+  for provenance: 4,481 collected, **full-suite result (chunked, 2026-11-24): 4,237 passed /
   243 env-gated skipped / 1 xfailed / 0 failed** (chunk A 1,318+244, chunk B
   1,435, chunk C 1,484+1x) — an exact match with the W5 close claim in
   `docs/plans/2026-11-21-next-spec-2.md`.
@@ -301,51 +308,27 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   ledger now says so (31 rows FIXED-ON-TOUCH, `line_after_pull` re-anchored). The
   number to report from now on is the boundary count (zero), not total REMAINING
   (568: 180 off-boundary MEDIUMs for module batches, 388 LOWs for themed sweeps).
+- **Tail closed 2026-12-18 (PRs #37–#45): the old "568 remaining" figure is dead —
+  ALL 673 audit findings now carry a terminal status** (41 FIXED-PR5 + 33 FIXED-P1 +
+  586 FIXED-ON-TOUCH + 13 WONTFIX-DOCUMENTED); the running count and per-row
+  dispositions live in `docs/audit/remediation/progress.md`.
 
 
 ### Deliverables of the Wave 7 campaign (download/ artifacts)
 
-- `/home/z/my-project/download/paa-wave7-complete.patch` + `.bundle` — combined
-  diff and git bundle of all unpushed commits through the Wave 7 close (every
-  environment gate open at verification; regenerated at the wave-7f close;
-  supersedes `paa-w7-final.*`, the w4-w7 pair, the host's working-tree series
-  and every earlier range).
-- `/home/z/my-project/download/paa-format-patch-series-w7c/` — per-commit
-  patches from `origin/main` (git am ready; the w7 and w6 series are
-  superseded).
-- `/home/z/my-project/download/paa-observe-demo-bundle.json` — a complete T1
-  bundle from the scripted fake-harness run (the C7.1 done-when, as an artifact).
-- `/home/z/my-project/download/paa-attest-demo-bundle/` — a complete, verifying
-  attested bundle from the scripted fake-harness flow (the C7.2 done-when, as
-  an artifact: observe → attest → verify, plus its PR body).
-- `/home/z/my-project/download/paa-record-demo/` — the C7.3 done-when, as an
-  artifact: a scripted cooperating harness recorded by the real CLI (flight
-  record verifying green via `paa record verify`, its observe bundle, its
-  attested bundle and the flipped-byte refusal beside it).
-- `/home/z/my-project/download/paa-eval-demo/` — the C7.4 done-when, as an
-  artifact: the live 2×5 matrix through `paa eval run` (recorded-fake 5/5
-  mediated with verifying bundles; scripted-direct 2/5 — all three designed
-  discriminators tripped, with reasons in the report JSON).
-- `/home/z/my-project/download/paa-thread-demo/` — the C7.5 done-when, as an
-  artifact: the live harness swap through the real CLI (new → run fake-alpha
-  → swap fake-beta → show → ledger, both handoff packets, chain integrity ok).
-- `/home/z/my-project/download/paa-acp-demo/` — the C7.6 acceptance, as an
-  artifact: the raw wire of a live session over real subprocess pipes —
-  streaming chunks, a mid-flight cancel that stops the stream in 2 ms and
-  keeps the session usable, clean EOF.
-- `/home/z/my-project/download/paa-pipeline-platform-spec-satisfaction-report.pdf`
-  — the audit report (6th edition: Wave 6 DONE + all six Wave 7 rows landed).
-- Earlier ranges (`paa-w7-final.*`, `paa-spec2-w4-w7.*`, `paa-pipeline-platform-work.patch`,
-  `paa-spec2-w4-w5.*`, `paa-spec2-w4-w6.*`, `pipeline-platform-p0-p1.*`, the w6/w7
-  series dirs) are superseded; `paa-report-cover.html` remains the report cover source.
-- This board (committed with each wave close — tracking state, not product;
-  the host's uncommitted-by-design copy is superseded by this landed history).
+- **The Wave 7 deliverables lived outside the repository** (under the sandbox's
+  `download/` directory, not in git): the combined patch/bundle, the per-commit
+  patch series, the demo bundles (observe, attest, record, eval, thread, acp) and
+  the satisfaction-report PDF. **None of them are reproducible from a fresh clone** —
+  the artifacts were never committed, and only this board and the campaign reports
+  (under `docs/agent-ops/archive/`) record that they once existed. Do not cite them
+  as evidence a reader can check.
 
 ### Archive (finished rows)
 
 ### Closed campaign: P2-MEDIUM-VERIFY — the audit ledger's MEDIUM reconciliation, all 180 rows (2026-12-18, closed — waves landed as PRs #37/#38/#39/#40 + the bookkeeping PR)
 
-- Run dir: `docs/agent-ops/20261218-p2m-verify/`; plan basis:
+- Run dir: `docs/agent-ops/archive/20261218-p2m-verify/`; plan basis:
   `docs/audit/remediation/phase-p2-p3-medium-low.md` (the P2 module-batch recipe).
   Branches: `ops/20261218-p2m-verify-w1` (wave 1 bookkeeping, PR #37) and the
   batch branches `audit/p2m-cli` (PR #38), `audit/p2m-agents-improvement` (PR #39),
@@ -378,7 +361,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Archived campaign: EVRT — the evidence-runtime implementation (2026-12-13, closed 2026-12-14)
 
-- Run dir: `docs/agent-ops/20261204-evidence-runtime/` (SUMMARY.md is the close-out; plan:
+- Run dir: `docs/agent-ops/archive/20261204-evidence-runtime/` (SUMMARY.md is the close-out; plan:
   `docs/plans/2026-12-13-evidence-runtime-implementation.md`; spec: `NEW_PRODUCT_SPEC.md`).
 - All five wave gates DONE and merged: W1R reconcile+pin (T-000/T-002R, PR #12), W2
   authority+harness (T-005 policy profiles, T-006 claude-code adapter, PR #13), W2.5
@@ -396,7 +379,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Closed campaign: P4-CI-ENFORCEMENT — the next-phases spec, Phase 4 (2026-12-17, closed — merged as PR #31)
 
-- Run dir: `docs/agent-ops/20261217-p4-ci-enforcement/`; adopted plan:
+- Run dir: `docs/agent-ops/archive/20261217-p4-ci-enforcement/`; adopted plan:
   `docs/plans/2026-12-15-paa-next-phases.md` §6 (P4-1..P4-4). Branch:
   `ops/20261217-p4-ci-enforcement` @ BASE `195fdf1`; merged as `eac791f`.
 - Scope: the verifier-side `paa verify --expect-head` door (A-009, both
@@ -422,8 +405,8 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Closed campaign: P3-RUNNABLE + P5-SPIKES — Phases 3 (runnable subset) and 5 (2026-12-17, closed — merged as PR #32)
 
-- Run dirs: `docs/agent-ops/20261217-p3-runnable-drills/`,
-  `docs/agent-ops/20261217-p5-integration-spikes/`; merged as `2f35022d`.
+- Run dirs: `docs/agent-ops/archive/20261217-p3-runnable-drills/`,
+  `docs/agent-ops/archive/20261217-p5-integration-spikes/`; merged as `2f35022d`.
 - P3 scope: the G1 drill floor live (kill −9 → truthful partial record;
   flipped byte → named refusal; non-cooperating harness → T1 floor with
   zero mediated events; clean-machine verify from the built wheel —
@@ -445,7 +428,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Closed campaign: P2-CONTAINMENT-HONESTY — the next-phases spec, Phase 2 (2026-12-17, closed — merged as PR #28)
 
-- Run dir: `docs/agent-ops/20261217-p2-containment-honesty/`; adopted plan:
+- Run dir: `docs/agent-ops/archive/20261217-p2-containment-honesty/`; adopted plan:
   `docs/plans/2026-12-15-paa-next-phases.md` §4 (P2-1..P2-6; D2/D3/D4 by the
   plan's recommendations). Branch: `ops/20261217-p2-containment-honesty` @ BASE
   `5f8b2c9`.
@@ -467,7 +450,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   unattended doors, `Scope.tool_call_limit`'s missing API grant path — all
   recorded in SUMMARY.md with reasons.
 
-- Run dir: `docs/agent-ops/20261215-p1-make-undo-real/`; adopted plan:
+- Run dir: `docs/agent-ops/archive/20261215-p1-make-undo-real/`; adopted plan:
   `docs/plans/2026-12-15-paa-next-phases.md` §3 (this campaign executes Phase 1 only;
   Phase 2 is next). Branch: `ops/20261215-p1-make-undo-real` @ BASE `35def25`.
 - Scope: P-101..P-107 + acceptance 1-8 — the coder file-tool effect producers
@@ -495,7 +478,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Active campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, closed — merged as PR #21)
 
-- Run dir: `docs/agent-ops/20261215-p0-safety-hygiene/`; adopted plan:
+- Run dir: `docs/agent-ops/archive/20261215-p0-safety-hygiene/`; adopted plan:
   `docs/plans/2026-12-15-paa-next-phases.md` (P0→P7; this campaign executes Phase 0 only).
   Branch: `ops/20261215-p0-safety-hygiene` @ BASE `1b534b6`; wave 1 closed green; wave 2 opened at `9f8de28` — the board moved to this file during wave 2 (2026-12-15).
 - Scope: P0-2..P0-8 agent-executable items (gitignore + `.coverage` untrack, npm pin,
@@ -509,7 +492,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Closed campaign: TRACKB-BOUNDARY-MEDIUMS — the plan §9 rule-2 reconciliation (2026-12-17, closed — merged as PR #35)
 
-- Run dir: `docs/agent-ops/20261217-trackb-boundary-mediums/`; merged as `15740d1`.
+- Run dir: `docs/agent-ops/archive/20261217-trackb-boundary-mediums/`; merged as `15740d1`.
 - W0-INV verified all 30 boundary-module REMAINING MEDIUMs against the live tree
   (`1edf7c9`): **all 30 were already fixed** (fixes landed in earlier campaigns
   without the rows being flipped); row-by-row file:line evidence, covering tests,

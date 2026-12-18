@@ -478,7 +478,7 @@ class TestBashHonestyPayloads:
 
         ok = _payload(await tool.run({"command": "echo hi"}))
         assert ok["ok"] is True
-        assert ok["protected_paths_enforced"] is False
+        assert ok["protected_paths_enforced"] is True
         assert ok["network_severed"] is False
         assert ok["isolation_level"] == "NONE"
 
@@ -489,7 +489,7 @@ class TestBashHonestyPayloads:
             ).run({"command": "echo hi"})
         )
         assert refuse["ok"] is False
-        assert refuse["protected_paths_enforced"] is False
+        assert refuse["protected_paths_enforced"] is True
         assert refuse["network_severed"] is False
         assert dry2.invocations == []
 
@@ -499,6 +499,6 @@ class TestBashHonestyPayloads:
         facts = BashTool(_ws(tmp_path), sandbox=DryRunSandbox()).preflight(
             allow_network=False
         )
-        assert facts["protected_paths_enforced"] is False
+        assert facts["protected_paths_enforced"] is True
         assert facts["filesystem_confined"] is False
         assert facts["network_severed"] is False

@@ -10,7 +10,7 @@ input for the orchestrator's Immediate/Next/Strategic roadmaps.
 ## Scope assigned
 
 Per the skill file: `docs/VISION.md`, `docs/ROADMAP.md`, `docs/plans/`,
-`docs/2026-11-09-next-spec.md`, `src/paa/evals/`, `tests/evals/`, `examples/`,
+`docs/plans/archive/2026-11-09-next-spec.md`, `src/paa/evals/`, `tests/evals/`, `examples/`,
 `evals/`, plus `docs/adr/README.md` + ADR statuses and README status sections;
 verification of other agents' cross-references; missing-capability hunt; kill-criteria
 check.
@@ -29,16 +29,16 @@ All line counts via `wc -l` on the current checkout. LOC = physical lines.
 - `docs/operations/2026-11-09-next-spec/g1-decision.md` — 101
 
 **Plans/specs**
-- `docs/2026-11-09-next-spec.md` — 282 (read in full)
+- `docs/plans/archive/2026-11-09-next-spec.md` — 282 (read in full)
 - `docs/plans/2026-11-21-next-spec-2.md` — 342 (SPEC 2: §0 truth register, §1–2, §4
   W5 close, §6 W7 rows, §8 W9, §9 rules, §12–13 appendices)
 - `docs/plans/2026-11-21-pipeline-platform-spec.md` — 493 (header/§0; ADR-0055
   cross-checked)
 - `docs/plans/2026-11-27-polish-roadmap.md` — 93
 - `docs/plans/2026-11-27-multi-user-design.md` — 72
-- `docs/plans/w3-w5.md` — 901 (header/status only)
-- `docs/plans/w6-w7-w9.md` — 378 (header/status only)
-- `docs/plans/2026-11-09-next-spec-revised.md` — 248 (N3.1/N3.2 rows)
+- `docs/plans/archive/w3-w5.md` — 901 (header/status only)
+- `docs/plans/archive/w6-w7-w9.md` — 378 (header/status only)
+- `docs/plans/archive/2026-11-09-next-spec-revised.md` — 248 (N3.1/N3.2 rows)
 
 **ADRs**
 - `docs/adr/0053-acp-v1-minimal.md` — 161; `0054-effect-registry-v1.md` — 184;
@@ -91,7 +91,7 @@ All line counts via `wc -l` on the current checkout. LOC = physical lines.
   `shell-pipeline/`, `tree-of-thought/` listings
 
 **Operations reports**
-- `docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-05-evals.md`,
+- `docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-05-evals.md`,
   `W7-IMPL-07-acp.md` (heads); `w3-impl/W3-IMPL-01-N3-1.md`,
   `W3-IMPL-02-N3-2.md` (grep evidence); campaign directory listings.
 
@@ -120,7 +120,7 @@ beyond existence.
    proxy` MCP loop) → matrix test asserting the spread (mediated 5/5, naive 2/5
    with three different breach reasons, `test_matrix.py:70-118`).
 4. **Composition door**: `paa pipeline run --pipeline manager` →
-   `cli/pipeline.py:604-689` → `compose.py run_composition` with
+   `cli/pipeline.py:680-765` → `compose.py run_composition` with
    `default_host_runners` (`compose.py:755-779`) — traced to the stub-runner fact
    (F-24-08).
 5. **Recovery/snapshotter wiring**: `runtime.py:685-690` constructs `RecoveryEngine`
@@ -159,7 +159,7 @@ beyond existence.
 - Category: docs
 - Component: docs/VISION.md Horizon 0
 - Location: `docs/VISION.md:231` ("…a router-backed coder loop; an experimental ACP server."), also `docs/VISION.md:191` (extension table row "Editors and UIs … ACP server | Experimental")
-- Root cause: The Horizon 0 "built" list was never corrected when the truth bug was found; SPEC 2 §0 gap 5 (`docs/plans/2026-11-21-next-spec-2.md:32`) and README.md:257 both record that the "experimental ACP server" claim described code that was never built, and the W4 truth pass (C4.7/H-2) was supposed to fix exactly these claims.
+- Root cause: The Horizon 0 "built" list was never corrected when the truth bug was found; SPEC 2 §0 gap 5 (`docs/plans/2026-11-21-next-spec-2.md:32`) and README.md:263 both record that the "experimental ACP server" claim described code that was never built, and the W4 truth pass (C4.7/H-2) was supposed to fix exactly these claims.
 - Trigger: Reading VISION's Horizon 0 list today.
 - Expected: VISION either not claim ACP, or describe the ACP v1 that now exists (`src/paa/acp/server.py`, `src/paa/acp/client.py`, ADR-0053).
 - Actual: VISION still asserts an "experimental ACP server" under "Horizon 0: Foundation (built)" — a claim the repo itself has documented as false, and now doubly wrong because the real ACP v1 (W7, recorded 2026-11-25) is neither "experimental" nor Horizon 0.
@@ -172,11 +172,11 @@ beyond existence.
 - Confidence: confirmed
 - Category: docs
 - Component: README.md
-- Location: `README.md:257` ("No ACP server or client exists … ACP v1 is planned for W7"), `README.md:274` ("the ACP server once listed here was never built and remains planned (W7, SPEC 2 §6)"), `README.md:276` ("build ACP v1 (none exists today to harden…)"), `README.md:265` ("Evaluation … is planned"), `README.md:325` (CLI list missing shipped commands)
+- Location: `README.md:263` ("No ACP server or client exists … ACP v1 is planned for W7"), `README.md:274` ("the ACP server once listed here was never built and remains planned (W7, SPEC 2 §6)"), `README.md:276` ("build ACP v1 (none exists today to harden…)"), `README.md:265` ("Evaluation … is planned"), `README.md:331` (CLI list missing shipped commands)
 - Root cause: The README truth pass was written during W4 (before W7 landed) and the W7 wave-close did not flip the README rows it satisfied (SPEC 2 §9 rule 1 violation — same class as F-24-01/02).
 - Trigger: Comparing README claims to the tree.
 - Expected: README status sections reflect `src/paa/acp/` (server 490 + client 666 LOC, ADR-0053, ~85 test functions) and the shipped eval harness (`src/paa/evals/`, `paa eval`).
-- Actual: README still says ACP does not exist and evaluation "is planned", while `paa eval run`, `paa acp serve/client`, `paa record`, `paa attest build`, `paa verify`, `paa observe`, `paa thread`, `paa pipeline`, `paa init` and `paa rollback` are all registered (`src/paa/cli/main.py:1496-1559`). The CLI enumeration at README.md:325 lists 11 commands while the quick start (README.md:49-67) names several of the missing ones — the README contradicts itself.
+- Actual: README still says ACP does not exist and evaluation "is planned", while `paa eval run`, `paa acp serve/client`, `paa record`, `paa attest build`, `paa verify`, `paa observe`, `paa thread`, `paa pipeline`, `paa init` and `paa rollback` are all registered (`src/paa/cli/main.py:1539-1602`). The CLI enumeration at README.md:331 lists 11 commands while the quick start (README.md:49-67) names several of the missing ones — the README contradicts itself.
 - Impact: Under-claiming is safer than over-claiming, but the build-status table has no rows for the W7/W9 subsystems at all, so a reader cannot see the project's newest (and most differentiating) surfaces are built and tested.
 - Recommended fix: Add Build-status rows for ACP v1, recorder, attest, observe, thread, evals, effects/rollback; refresh the CLI list.
 - Missing test: Extend the conventions suite to assert every registered typer app appears in the README CLI list.
@@ -201,7 +201,7 @@ beyond existence.
 - Category: testing / roadmap
 - Component: src/paa/evals
 - Location: `src/paa/evals/harnesses.py:22-26` ("the two adapters shipped here are **scripted fakes**"), `162–199` (both registrations); exit criterion `docs/ROADMAP.md:122` ("Two agents run the same ten tasks and are scored by tests, not by self-report")
-- Root cause: C7.4 scoped the wave's acceptance to "2 harnesses × 5 tasks" with fake harnesses offline (`docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-05-evals.md`), deliberately deferring real-harness adapters; no follow-up wave owns the real-agent integration.
+- Root cause: C7.4 scoped the wave's acceptance to "2 harnesses × 5 tasks" with fake harnesses offline (`docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-05-evals.md`), deliberately deferring real-harness adapters; no follow-up wave owns the real-agent integration.
 - Trigger: Comparing the H3.6 done-when to the shipped state.
 - Expected: Two real agents (e.g. claude-code, codex) × ten tasks scored by the harness.
 - Actual: The harness is genuinely built and honestly labelled — deterministic scoring (`scoring.py:1-46`), task-manifest digests (`tasks.py:164-185`), ledger corpus rows (`src/paa/evals/runner.py:237-282`), reproducible reports (`tests/evals/test_matrix.py:36-155` pins 2 fakes × 5 tasks with a real pass/fail spread) — but both subjects are scripts the repo ships itself, and the task set is 5 tasks, not 10. No real model-driven harness has ever run through it.
@@ -313,7 +313,7 @@ beyond existence.
 - Category: docs / consistency
 - Component: ROADMAP H3.2 ↔ src/paa/observe + policy modes
 - Location: H3.2 row `docs/ROADMAP.md:118` ("Accept modes per policy: `off`, `observe` … In observe mode a proactive candidate produces a ledger record and no task"); shipped observer `src/paa/cli/observe.py:147` + `src/paa/observe/observer.py` (T1 evidence tier for *arbitrary CLI commands*, per W7-IMPL-01); no `observe` member in `PermissionMode` (`src/paa/core/types.py:508-516`: AUTO/ASK/SUPERVISED/LOCKDOWN/SAFE/HIGH_RISK)
-- Root cause: SPEC 2 C7.1 mapped H3.2 to the command observer ("H3.2 observer mode, T1 evidence tier"), re-using the word "observe" for a different mechanism; the accept-mode concept (proactive candidates gated by a written rule) has no implementation and cannot have one until a trigger source exists (D-1 deliberately deferred `TRIGGER_RECEIVED`/`ELIGIBILITY_DECIDED`, `docs/2026-11-09-next-spec.md:108`).
+- Root cause: SPEC 2 C7.1 mapped H3.2 to the command observer ("H3.2 observer mode, T1 evidence tier"), re-using the word "observe" for a different mechanism; the accept-mode concept (proactive candidates gated by a written rule) has no implementation and cannot have one until a trigger source exists (D-1 deliberately deferred `TRIGGER_RECEIVED`/`ELIGIBILITY_DECIDED`, `docs/plans/archive/2026-11-09-next-spec.md:113`).
 - Trigger: Reading H3.2's done-when against the shipped `paa observe`.
 - Expected: Per-policy accept modes with an observe tier for proactive candidates.
 - Actual: A command-run observer exists (useful, tested — 59 test functions in `tests/observe/`), but no accept-mode policy vocabulary; the two concepts share only a name.
@@ -326,7 +326,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: docs
 - Component: docs/plans
-- Location: `docs/plans/2026-11-21-next-spec-2.md:3` ("Status: PROPOSED-EXECUTED (W4+W5+W6 landed…)") — while W7 artifacts exist with wave reports (`docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-01..07`) and W9 ADRs were recorded 2026-11-27 (ADR-0054/0055 headers); `docs/plans/2026-11-21-pipeline-platform-spec.md` carries no Status line (the rule it inherits, restated in SPEC 2 §9 rule 1, requires one)
+- Location: `docs/plans/2026-11-21-next-spec-2.md:3` ("Status: PROPOSED-EXECUTED (W4+W5+W6 landed…)") — while W7 artifacts exist with wave reports (`docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-01..07`) and W9 ADRs were recorded 2026-11-27 (ADR-0054/0055 headers); `docs/plans/2026-11-21-pipeline-platform-spec.md` carries no Status line (the rule it inherits, restated in SPEC 2 §9 rule 1, requires one)
 - Root cause: Wave-close commits flip ROADMAP/README but the plans' own headers lag; the pipeline spec's status was never added.
 - Trigger: Using plan headers as the authoritative state (SPEC 2 §0 declares the ops ledgers + status.py authoritative, but readers start at headers).
 - Expected: Every plan carries a current status (the repo's own rule).
@@ -341,7 +341,7 @@ beyond existence.
 - Category: docs / roadmap
 - Component: Horizon 1 H1.1 ↔ coder work tools
 - Location: H1.1 row `docs/ROADMAP.md:77` ("…run through the sandbox … the tools work under the subprocess, WSL2, and Docker backends"); actual isolation recorded per call: `bash` attests `PROCESS`, file/git tools attest `NONE` ("in-process filesystem ops — the level is honest about never entering the sandbox", `docs/operations/2026-11-09-next-spec/s1-report.md:83-86`); ADR-0045 records the jail-not-sandbox decision
-- Root cause: D-2/D-3 (`docs/2026-11-09-next-spec.md:109-110`) put edits through `PatchApplier` and git through fixed-argv in-process tools with a path jail; only `bash` crosses the sandbox. The roadmap row predates that decision and was never reconciled with it.
+- Root cause: D-2/D-3 (`docs/plans/archive/2026-11-09-next-spec.md:114-115`) put edits through `PatchApplier` and git through fixed-argv in-process tools with a path jail; only `bash` crosses the sandbox. The roadmap row predates that decision and was never reconciled with it.
 - Trigger: Evaluating H1.1's done-when.
 - Expected: Every tool demonstrably working under subprocess/WSL2/Docker backends.
 - Actual: 188+ test functions across the tool suites (`tests/coder/test_fs_read_tools.py` 58, `test_fs_write_tools.py` 49, `test_git_tools.py` 47, `test_shell_tools.py` 34) plus path-jail/secret-hygiene suites prove permission profiles and jail behavior; but the file/git tools do not use the sandbox at all (a *recorded* deviation), and no evidence exists of the tool suite exercised under WSL2/Docker backends.
@@ -369,7 +369,7 @@ beyond existence.
 - Category: roadmap
 - Component: src/paa/effects ↔ VISION composability appendix
 - Location: Implemented slice: `src/paa/effects/registry.py:1-30` ("effects as ledger rows … never a second store"), `paa rollback` (`src/paa/cli/main.py:271-342`), tests `tests/effects/test_rollback.py:44-289` (LIFO compensation, honest failure visibility, irreversible reporting) + chaos exactly-once (`test_rollback_chaos.py:124`); designed-but-absent: the `EFFECT_PREPARED/APPLIED/OUTCOME_UNKNOWN/RECONCILIATION_*` event family and crash-point reconciliation (`docs/VISION.md:579-594`), lifecycle state machine (`docs/VISION.md:602-628`), dependency resolver / leases / reactive coeffects (`docs/VISION.md:640-731`) — no corresponding code exists (repo-wide grep for resolver/lease/harness-spec vocabulary returns nothing in `src/`)
-- Root cause: ADR-0054 deliberately took "the smallest honest slice" (effects as rows on `PIPELINE_CALL_COMPLETED`, compensation as authorized work) over the appendix's full object model; the appendix is marked "proposed architectural clarification; not an implementation claim" (`docs/VISION.md:407-410`).
+- Root cause: ADR-0054 deliberately took "the smallest honest slice" (effects as rows on `PIPELINE_CALL_COMPLETED`, compensation as authorized work) over the appendix's full object model; the appendix is marked "proposed architectural clarification; not an implementation claim" (`docs/VISION.md:412-415`).
 - Trigger: Comparing the appendix's required invariants (VISION.md:849-883) to the code.
 - Expected: The appendix promises executable tests for temporal/spatial invariants *before claiming* composability (VISION.md:849-851).
 - Actual: Temporal slice: partially executed (ownership, LIFO, honest disposal via the registry tests). Spatial: nothing (no declarations, resolver, or leases). The appendix's own honesty banner and README.md:186 ("dependency resolver, universal harness protocol, and hot replacement system remain proposed, not implemented") keep this consistent — a correctly-parked design, recorded here so it is not counted as delivered.
@@ -414,7 +414,7 @@ beyond existence.
 | Item | Classification | Evidence | Missing pieces | Priority |
 |---|---|---|---|---|
 | H0 spine (ledger/replay/recovery/storage/context/sandbox/validation/policy/memory/models/USA/marketplace/API/daemon/CLI/coder loop) | implemented+verified | README build-status table `README.md:289-318`; suites inspected via cross-refs | — | — |
-| H0 "experimental ACP server" (VISION.md:231) | doc-status inconsistent | Never existed pre-W7 (`docs/plans/2026-11-21-next-spec-2.md:32`, `README.md:257`); ACP v1 now exists as H2 work (ADR-0053, `src/paa/acp/`) | Correct the VISION row | Medium |
+| H0 "experimental ACP server" (VISION.md:231) | doc-status inconsistent | Never existed pre-W7 (`docs/plans/2026-11-21-next-spec-2.md:32`, `README.md:263`); ACP v1 now exists as H2 work (ADR-0053, `src/paa/acp/`) | Correct the VISION row | Medium |
 | H1.1 work tools | implemented+insufficiently verified | `src/paa/coder/fs_*/shell/git tools`; 188+ tests; ADR-0045 | Backend matrix (WSL2/Docker) evidence; sandbox wording fix (F-24-15) | Low |
 | H1.2 coder→ledger + kill-resume | implemented+verified | `coder/journal.py:1-33`; chaos 32 tests; drill 20/20 (`s1-report.md:119-138`) | — | — |
 | H1.3 real-model end to end | partial | Live free-model run to green tests (`s1-report.md:140-179`) | MUTATION_COMMITTED rung; cost capture; G1 decision (F-24-06) | High |

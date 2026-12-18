@@ -10,7 +10,7 @@ Pinning statement: the adapter is NEW (the P5-A spike's deliverable), so
 on the pre-spike tree this module cannot even be imported
 (``ImportError: DROID``); the fail-before run is the spike report's own
 import evidence. What the live spike added beyond these pins is quoted in
-``docs/agent-ops/20261217-p5-integration-spikes/reports/P5A-DROID.md``
+``docs/agent-ops/archive/20261217-p5-integration-spikes/reports/P5A-DROID.md``
 (the wrap, the ACP handshake to droid's named auth refusal).
 """
 

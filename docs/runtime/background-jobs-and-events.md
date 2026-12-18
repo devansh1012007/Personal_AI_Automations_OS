@@ -73,7 +73,7 @@ Idempotent by design — running the sweep twice yields the same end state
 ## 3. Events as the job backbone
 
 There are no standalone "job" records. Work is represented by ledger event
-lineages. The event vocabulary (`src/paa/core/types.py:122`):
+lineages. The event vocabulary (`src/paa/core/types.py:129`):
 
 | Event | Meaning | Terminal? |
 |---|---|---|

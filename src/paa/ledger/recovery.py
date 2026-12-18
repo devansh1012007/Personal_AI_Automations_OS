@@ -256,7 +256,7 @@ class InterruptionState(str, enum.Enum):
     """What an interrupted tool call did before the crash.
 
     The states ``applied`` / ``not_applied`` / ``unknown`` are the
-    plan's (N2.3, T-N2-5) and the spec's (``docs/2026-11-09-next-spec``)
+    plan's (N2.3, T-N2-5) and the spec's (``docs/plans/archive/2026-11-09-next-spec``)
     vocabulary verbatim; the brief's ``pending`` names the same second
     state — the call never landed, so the work is still pending, and
     this member is that state under its plan name so a reader can grep

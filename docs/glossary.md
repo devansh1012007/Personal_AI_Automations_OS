@@ -62,7 +62,7 @@ PLAN_COMPILED → POLICY_CLEARED → EXECUTION_STARTED → (per step)
 EXECUTION_COMPLETED / VALIDATION_FAILED → CRITIQUE_CONCLUDED → MUTATION_COMMITTED`.
 Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
 `AWAITING_HUMAN_ATTESTATION` (parks), `STATE_ROLLBACK_TRIGGERED` (drift → restore).
-`src/paa/core/types.py:122`; `src/paa/ledger/replay.py:150`.
+`src/paa/core/types.py:129`; `src/paa/ledger/replay.py:150`.
 
 ## Permission model
 

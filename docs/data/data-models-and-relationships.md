@@ -167,7 +167,7 @@ Frozen pydantic model. Chain fields (`sequence_id`, `state_version`, `prev_hash`
 `recorded_at`. `idempotency_key` is a computed property; `is_terminal` checks
 membership in `TERMINAL_EVENTS`.
 
-### `EventType` (`core/types.py:122`)
+### `EventType` (`core/types.py:129`)
 22 members ordered along the canonical task lifecycle:
 `TASK_REQUESTED`, `TASK_QUEUED`, `CONTEXT_HYDRATION_REQUESTED`,
 `CONTEXT_HYDRATED`, `PLAN_COMPILED`, `POLICY_CLEARED`, `POLICY_BLOCKED`,

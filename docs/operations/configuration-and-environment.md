@@ -19,7 +19,7 @@ that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1016`).
    (`registry.ProviderSpec.api_key_env`). It parses `.env` **without** writing
    to `os.environ` (which would inject every `PAA_*` line into the process,
    including test runs). Environment still wins; `reset_dotenv_cache()` exists
-   for tests that chdir (`config.py:526`).
+   for tests that chdir (`config.py:528`).
 
 ## `paa init` — the guided way to write this file
 
@@ -93,7 +93,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `vault_path` | `~/.paa/vault` | World model |
 | `workspace_root` | `~/.paa/workspaces` | Sandbox jail root |
 | `zstd_level` | `3` (1–22) | CAS compression |
-| `zstd_level` validator | ge=1, le=22 | `config.py:139` |
+| `zstd_level` validator | ge=1, le=22 | `config.py:141` |
 | `all_paths()` | — | Directories that must exist before boot |
 
 The pre-ADR-0026 names — `minio_endpoint`, `minio_bucket`, `minio_secure`,

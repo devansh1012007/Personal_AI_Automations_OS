@@ -1,0 +1,14 @@
+W2-IMPL-01	src/paa/coder/shell_tools.py
+W2-IMPL-01	src/paa/coder/loop.py
+W2-IMPL-01	tests/coder/
+W2-IMPL-01	docs/agent-ops/archive/20261215-p1-make-undo-real/reports/w2-impl/W2-IMPL-01-T-103.md
+W2-IMPL-02	src/paa/cli/main.py
+W2-IMPL-02	src/paa/effects/files.py
+W2-IMPL-02	src/paa/config.py
+W2-IMPL-02	tests/cli/test_rollback_cli.py
+W2-IMPL-02	tests/effects/
+W2-IMPL-02	docs/agent-ops/archive/20261215-p1-make-undo-real/reports/w2-impl/W2-IMPL-02-T-105-106.md
+W2-IMPL-03	tests/conventions/test_tool_effect_guard.py
+W2-IMPL-03	README.md
+W2-IMPL-03	docs/modules/effects.md
+W2-IMPL-03	docs/agent-ops/archive/20261215-p1-make-undo-real/reports/w2-impl/W2-IMPL-03-T-107.md

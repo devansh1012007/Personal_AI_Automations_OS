@@ -6,7 +6,7 @@ Accepted
 
 *Recorded 2026-12-13 by wave 2 of the 20261204-evidence-runtime campaign
 (task T-005, P0.4) over the `evrt/w2-authority-harness` tree. The design
-record is `docs/agent-ops/20261204-evidence-runtime/reports/w2-deep/W2-DEEP-01-T-005-design.md`
+record is `docs/agent-ops/archive/20261204-evidence-runtime/reports/w2-deep/W2-DEEP-01-T-005-design.md`
 (decisions D1.1–D1.12); ORCH blessed Tier A+B+C, the sensitive set
 {NET_EGRESS, EXTERNAL_WRITE, FILE_DELETE, SCHEMA_MIGRATE}, and the
 READ_ONLY grant set {SANDBOX_RUN, SECRET_READ} at 2026-12-13T16:57:51Z.*
@@ -105,7 +105,7 @@ table at `src/paa/ledger/profiles.py:125`.
 
 5. **A profile implies its mode; a conflicting explicit mode is refused at
    settings load.** The `PolicySettings.profile` field plus the
-   `_profile_implies_its_mode` validator (`src/paa/config.py:489`) refuse
+   `_profile_implies_its_mode` validator (`src/paa/config.py:491`) refuse
    `PAA_POLICY__PROFILE=read_only` + `PAA_POLICY__MODE=LOCKDOWN` (and any
    other mismatch) instead of precedence-resolving. No consumer needs a
    "profile overrides mode" branch: the settings object *is* the

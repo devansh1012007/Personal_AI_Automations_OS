@@ -32,7 +32,7 @@ Release, and GHCR images with pinned-tag parity assertions.
 
 ## Track B rule-2 reconciliation (2026-12-17)
 
-Campaign `docs/agent-ops/20261217-trackb-boundary-mediums/` (W0-INV + ledger flip):
+Campaign `docs/agent-ops/archive/20261217-trackb-boundary-mediums/` (W0-INV + ledger flip):
 all 30 open boundary-module MEDIUMs (sandbox, policy, ledger, attest/verify, recorder —
 `effects` had none) — plus the LOW sharing the dryrun site — verified fixed in the live
 tree with row-by-row file:line evidence and covering tests (see the campaign's W0-INV
@@ -53,7 +53,7 @@ modules; the 388 open LOWs stay for the P3 themed sweeps / judgement triage.
 
 ## P2 wave-1 reconciliation (2026-12-18)
 
-Campaign `docs/agent-ops/20261218-p2m-verify/` (wave 1: storage, tui, coder —
+Campaign `docs/agent-ops/archive/20261218-p2m-verify/` (wave 1: storage, tui, coder —
 three isolated-worktree subagent verifications, row-by-row evidence in
 `reports/W1-*.md`): all 51 open MEDIUM rows in those modules (storage 222-241,
 tui 246-262, coder 116-129) verified fixed in the live tree by the earlier P2
@@ -106,7 +106,7 @@ Twelve worktree batches (L01-L12, PRs #42/#43/#44) dispositioned all 388 open
 LOW rows: 369 verified fixed live (≈84 covering-test pins added, test-only
 commits), 6 REAL fixed in the sweep, 12 `WONTFIX-DOCUMENTED` with rationale
 (row 288 carries the `--host-uds` narrowing recipe as backlog). Row-level
-disposition: `docs/agent-ops/20261218-p2m-verify/reports/W5-low.md`.
+disposition: `docs/agent-ops/archive/20261218-p2m-verify/reports/W5-low.md`.
 
 | Severity | Total | Fixed | Remaining |
 |---|---|---|---|

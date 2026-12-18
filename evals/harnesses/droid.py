@@ -8,7 +8,7 @@ workspace jail).
 What the P5-A spike (2026-12-17) proved live, and what this launcher claims:
 
 * PROVEN LIVE (evidence in ``docs/operations/2026-12-17-g1-evidence/`` and
-  ``docs/agent-ops/20261217-p5-integration-spikes/reports/P5A-DROID.md``):
+  ``docs/agent-ops/archive/20261217-p5-integration-spikes/reports/P5A-DROID.md``):
   ``paa record run -- <droid> exec …`` wraps the process under a
   SandboxSession (subprocess backend), the observe bundle carries the T1
   facts (manifest deltas, git identity, the honest 11-item summary), and

@@ -27,7 +27,7 @@ failure.
 **What the rollback event already does — and the correction.** The plan text
 says the pilot's block path needs a "terminal in replay" rollback event. That
 is not true of the tree. `STATE_ROLLBACK_TRIGGERED` is already defined in
-`src/paa/core/types.py:165`; it maps to `TaskPhase.ROLLED_BACK` in
+`src/paa/core/types.py:172`; it maps to `TaskPhase.ROLLED_BACK` in
 `src/paa/ledger/replay.py:167`, which sits in the **resumable** phases, and
 it is excluded from `TERMINAL_EVENTS` in `src/paa/core/types.py:187`. The
 recovery engine already emits it on post-crash workspace drift. Wiring a

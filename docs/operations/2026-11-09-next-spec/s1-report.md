@@ -123,7 +123,7 @@ Command (WSL2 Ubuntu 22.04, Python 3.12 venv, dev extra):
     python scripts/drill_kill_resume.py --iterations 20
 
 Result: **exit 0, 20/20 iterations passed** (POSIX `kill -9`; recorded in
-`docs/agent-ops/20261109-next-spec/gates/gate-w3-4.md` and closed by commit
+`docs/agent-ops/archive/20261109-next-spec/gates/gate-w3-4.md` and closed by commit
 `9005a3e` "Linux rung closed"). Each iteration launches a real subprocess,
 sends `kill -9` at a randomly chosen tool call
 (bash/edit_file/git_stage/git_commit/read_file), restarts with `--resume`,
@@ -183,7 +183,7 @@ workspace, alongside untracked `.cache/` and `.local/`.
 The prompt `"fix the failing test"` never asks for a commit, so the run's
 stopping point — fix applied, suite green, nothing staged — is the prompt
 working as written, not a tool gap: the S1 exit is *"fixes, tests, and
-commits"* (spec §Wave 3, `docs/2026-11-09-next-spec.md`), and the dry-run
+commits"* (spec §Wave 3, `docs/plans/archive/2026-11-09-next-spec.md`), and the dry-run
 harness's scripted model does stage and commit. The next live run uses a
 prompt that asks for the commit:
 

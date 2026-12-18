@@ -513,7 +513,7 @@ four pattern-semantics findings (`git push -f`, the `rm` flag spellings, `DELETE
 public.users`, `TRUNCATE` without `TABLE`) each widen a security rule over prose. Do
 not "fix" either without the operator's word; both are carried, with their
 reproductions, in the run's work ledger
-(`docs/agent-ops/20261022-w6-w7-w9/01-work-ledger.md` §"Open items").
+(`docs/agent-ops/archive/20261022-w6-w7-w9/01-work-ledger.md` §"Open items").
 
 ## Mandatory Engineering Workflow
 

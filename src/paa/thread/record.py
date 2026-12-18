@@ -114,6 +114,29 @@ class Segment(BaseModel):
     close on touch — which is the conservative reading for a process
     whose liveness can no longer be checked.
     """
+    workspace_state: dict[str, Any] | None = None
+    """The workspace manifest truth this stint carries (crash truth).
+
+    Written by the engine: at segment **start** the ``start`` block names the
+    workspace manifest digest the stint began from (and the artifact file
+    that holds the full manifest, so a later close can diff against it); on
+    an ``interrupted`` close the engine adds the ``interrupt`` digest, the
+    ``verdict`` (``CLEAN`` / ``DRIFTED`` / ``UNKNOWN``), the bounded named
+    ``drift`` when the workspace moved, and ``unknown_reason`` when truth
+    could not be computed. ``None`` on records written before crash-truth
+    recording existed — such a stint closes ``UNKNOWN`` and its resume is
+    gated like any other unknown tree.
+    """
+    resume_acknowledged_workspace: str | None = None
+    """The workspace verdict this stint explicitly acknowledged on resume.
+
+    Set only when a stint resumed onto a *trailing interrupted* segment whose
+    verdict was blocking (``DRIFTED`` or ``UNKNOWN``) and the caller passed
+    the explicit acknowledge: the value is the verdict string that was
+    acknowledged, journaled on the stint's ``THREAD_SEGMENT_STARTED`` row and
+    stamped here so ``paa thread show`` sees it without reading the ledger.
+    A resume that needed no acknowledge carries ``None``.
+    """
     ended_at: str | None = None
     ended_reason: str | None = None
     exit_code: int | None = None
@@ -178,6 +201,7 @@ class ThreadRecord(BaseModel):
         timed_out: bool,
         duration_ms: float,
         record_run_dir: str | None,
+        workspace_state: dict[str, Any] | None = None,
     ) -> Segment:
         """Fill in one open segment's end fields, exactly once.
 
@@ -186,6 +210,15 @@ class ThreadRecord(BaseModel):
         recorder's torn-write class of bug, caught at the boundary). The
         replacement segment keeps its opened half untouched: only the end
         fields differ, which is the append-mostly contract in one method.
+
+        ``workspace_state`` completes the crash truth on an ``interrupted``
+        close: the interrupted stint's verdict (computed by the engine from
+        the start and interrupt manifest digests) replaces the start-only
+        block the stint was opened with. Absent (the ordinary ``completed``
+        close) the field is left exactly as the stint carried it — a
+        completed segment keeps the start digest and gains no verdict, since
+        a completed stint's workspace story is the recorder's, not the
+        engine's.
         """
         if reason not in _SEGMENT_REASONS:
             raise ThreadError(
@@ -203,16 +236,17 @@ class ThreadRecord(BaseModel):
                     thread_id=self.id,
                     segment_id=segment_id,
                 )
-            closed = existing.model_copy(
-                update={
-                    "ended_at": ended_at,
-                    "ended_reason": reason,
-                    "exit_code": exit_code,
-                    "timed_out": timed_out,
-                    "duration_ms": duration_ms,
-                    "record_run_dir": record_run_dir,
-                }
-            )
+            update: dict[str, Any] = {
+                "ended_at": ended_at,
+                "ended_reason": reason,
+                "exit_code": exit_code,
+                "timed_out": timed_out,
+                "duration_ms": duration_ms,
+                "record_run_dir": record_run_dir,
+            }
+            if workspace_state is not None:
+                update["workspace_state"] = workspace_state
+            closed = existing.model_copy(update=update)
             self.segments[index] = closed
             self.updated_at = _utc_now_iso()
             return closed

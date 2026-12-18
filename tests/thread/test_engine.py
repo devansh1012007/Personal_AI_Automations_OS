@@ -223,6 +223,10 @@ class TestTheInterruptedClose:
         await engine.run_segment(record.id)
 
         # A crash: a segment opened and never closed, the file saved under it.
+        # A hand-opened stint predates crash-truth recording (no start
+        # manifest), so its close is UNKNOWN and its resume needs the explicit
+        # acknowledge — see tests/thread/test_crash_truth.py for the full
+        # verdict behaviour.
         thread = engine.load(record.id)
         thread.open_segment(
             Segment(
@@ -234,7 +238,7 @@ class TestTheInterruptedClose:
         )
         save_thread(paa_home, thread)
 
-        outcome = await engine.run_segment(record.id)
+        outcome = await engine.run_segment(record.id, acknowledge_workspace=True)
         segments = outcome.thread.segments
         assert [s.ended_reason for s in segments] == [
             "completed",
@@ -351,7 +355,7 @@ class TestRefusals:
             title="x", workspace=workspace, policy=policy, default_harness="fake-alpha"
         )
         with pytest.raises(ThreadError, match="unknown harness"):
-            await engine.run_segment(record.id, harness="codex")
+            await engine.run_segment(record.id, harness="fake-omega")
 
     async def test_run_refuses_when_no_harness_is_resolvable(
         self, engine: ThreadEngine, workspace: Path, policy: PolicySettings
@@ -652,7 +656,9 @@ class TestTheTwoProcessContract:
         )
         save_thread(paa_home, thread)
 
-        outcome = await engine.run_segment(record.id)
+        # A hand-opened stint carries no crash truth, so the resume after its
+        # interrupted close needs the explicit acknowledge (UNKNOWN verdict).
+        outcome = await engine.run_segment(record.id, acknowledge_workspace=True)
         reasons = [s.ended_reason for s in outcome.thread.segments]
         assert reasons == ["completed", "interrupted", "completed"]
 

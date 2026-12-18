@@ -61,7 +61,7 @@ fold is not the same one — and the difference is **one-directional**:
 PostgreSQL's locale-aware ``lower()`` sees rows the other two substrates
 cannot see at all, so the two answers can differ, and the *match kind* can
 differ for the same entity. The recorded limitation of
-``docs/plans/w3-w5.md`` §1.6.
+``docs/plans/archive/w3-w5.md`` §1.6.
 
 A note on the ``# noqa: S608`` markers below: they sit on the **first**
 fragment of a statement that is assembled from several string literals,

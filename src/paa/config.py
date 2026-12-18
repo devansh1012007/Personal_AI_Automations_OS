@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AllocatorSettings",
+    "AmbientSettings",
     "ChatSettings",
     "CodingSettings",
     "ContextSettings",
@@ -43,6 +44,7 @@ __all__ = [
     "Settings",
     "SpecialistsSettings",
     "StorageSettings",
+    "TelegramChannelSettings",
     "TierSettings",
     "VaultSyncSettings",
     "dotenv_value",
@@ -965,6 +967,123 @@ class MCPSettings(BaseModel):
     default_session: str | None = None
 
 
+def _parse_hhmm(value: str) -> tuple[int, int]:
+    """Parse a strict ``HH:MM`` wall-clock row.
+
+    Config-local (not imported from the ambient scheduler — config must not
+    import the layer it configures) so the validator can fail a mistyped
+    digest time or quiet-hours edge at load time with the offending value
+    named, instead of a scheduler that silently never ticks.
+    """
+    parts = value.split(":")
+    if len(parts) != 2 or not all(
+        p.isascii() and p.isdigit() and len(p) == 2 for p in parts
+    ):
+        raise ValueError(f"{value!r} is not an HH:MM wall-clock time")
+    hour, minute = int(parts[0]), int(parts[1])
+    if hour > 23 or minute > 59:
+        raise ValueError(f"{value!r} is not an HH:MM wall-clock time")
+    return hour, minute
+
+
+class TelegramChannelSettings(BaseModel):
+    """The telegram channel's config rows (ADR-0061 §2, §6).
+
+    Both fields are explicit config rows: an absent token leaves the whole
+    channel unconfigured, and the adapter never touches the network —
+    ``poll()`` returns nothing and ``send()`` refuses, by design.
+    """
+
+    #: The bot token's VALUE, not an env-var name. The task surface for the
+    #: ambient channel is a single row an operator fills from their bot
+    #: father; it is set via ``PAA_AMBIENT__TELEGRAM__BOT_TOKEN`` and is
+    #: never logged, never journalled, never shown by ``paa doctor``. Empty
+    #: (the default) means the channel is unconfigured and offline.
+    #:
+    #: S105: the default is the empty string — there is no secret here, only
+    #: the slot an operator fills (config.py carries the S105 exemption for
+    #: exactly this class of field name).
+    bot_token: str = ""
+
+    #: The telegram user ids (as strings) the intake guard admits. This is
+    #: the config allowlist of ADR-0061 §2: a sender the API authenticated
+    #: but this list does not contain is refused as unknown, and the message
+    #: surfaces in the digest — never as a task. Empty means nobody is
+    #: admitted: the channel can poll, but every trigger it produces is
+    #: refused until the operator names a sender here.
+    allowed_sender_ids: tuple[str, ...] = ()
+
+    #: The chat id outbound notifications go to. Outbound is unconfigured
+    #: without it even when the token is set: a bot that can hear the
+    #: operator is not yet a bot that may speak to them (ADR-0061 §5,
+    #: outbound restraint — v1 speaks only notifications and drafts).
+    operator_chat_id: str = ""
+
+
+class AmbientSettings(BaseModel):
+    """The ambient intake layer's posture (ADR-0061).
+
+    The ambient layer (schedules, channel messages, file/git watchers) is
+    the producer decision D-1 deferred, and the most hostile input PAA will
+    ever hold. Its defaults are therefore all-off: nothing runs unattended
+    until ``enabled`` is explicitly True and each trigger is an explicit
+    config row. The digest is the default outbound; push is reserved for
+    the blocked-on-you, failure and needs-approval cases, each individually
+    config-gated, all subject to quiet hours.
+    """
+
+    #: Master switch. ``False`` (the default) means nothing ambient runs:
+    #: no trigger is admitted, no digest tick is scheduled, and every push
+    #: is suppressed — the intake guard's fail-closed first gate.
+    enabled: bool = False
+
+    #: Per-channel config rows. Only telegram ships rows in v1; the other
+    #: channels (file-watch, git-watch, api) have no allowlist yet and so
+    #: admit nobody — the operator enables them by adding rows, not by
+    #: flipping a global.
+    telegram: TelegramChannelSettings = Field(
+        default_factory=TelegramChannelSettings
+    )
+
+    #: Wall-clock times (``HH:MM``) the digest goes out. Default twice
+    #: daily, morning and evening; the scheduler computes the next tick
+    #: from these. An empty tuple disables the digest tick entirely (push,
+    #: if enabled, still runs on its own cases).
+    digest_times: tuple[str, ...] = ("07:30", "19:30")
+
+    #: The three push cases of ADR-0061 §6. Each defaults True — the digest
+    #: is the *default* outbound, push is reserved for exactly these — and
+    #: each is individually switchable, because "blocked on you" and "you
+    #: must approve" are the two cases a silent runtime is worse than a
+    #: buzzing one.
+    push_blocked_on_operator: bool = True
+    push_failure: bool = True
+    push_needs_approval: bool = True
+
+    #: Quiet hours, ``HH:MM`` start and end. A start > end wraps midnight
+    #: (the shipped default: 22:00-07:00); start == end disables the
+    #: window. During quiet hours ``should_push`` refuses every case —
+    #: the digest absorbs what push would have said.
+    quiet_hours_start: str = "22:00"
+    quiet_hours_end: str = "07:00"
+
+    @model_validator(mode="after")
+    def _check_wall_clock_times(self) -> AmbientSettings:
+        """Every ``HH:MM`` row parses, fail-closed at load time.
+
+        A mistyped digest time or quiet-hours edge must die at boot with a
+        named field, not surface as a scheduler that silently never ticks
+        or a quiet window that is never quiet.
+        """
+        for field in (
+            *self.digest_times,
+            self.quiet_hours_start,
+            self.quiet_hours_end,
+        ):
+            _parse_hhmm(field)
+        return self
+
+
 class ChatSettings(BaseModel):
     """The chat surface (SPEC 2 §3.1 C4.1-C4.3). Offline-first by default.
 
@@ -1047,6 +1166,10 @@ class Settings(BaseSettings):
     reflection: ReflectionSettings = Field(default_factory=ReflectionSettings)
     chat: ChatSettings = Field(default_factory=ChatSettings)
     mcp: MCPSettings = Field(default_factory=MCPSettings)
+
+    #: The ambient intake layer (ADR-0061). Default-off: nothing runs
+    #: unattended until the operator flips ``enabled`` and names triggers.
+    ambient: AmbientSettings = Field(default_factory=AmbientSettings)
 
     #: Bind address for the ingestion API. Loopback only — the RFC's "no public
     #: edge ingestion" constraint is enforced here rather than documented.

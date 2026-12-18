@@ -9,7 +9,7 @@ Reconcile VISION and ROADMAP against the actual implementation: per roadmap item
 - docs/VISION.md
 - docs/ROADMAP.md
 - docs/plans/
-- docs/2026-11-09-next-spec.md
+- docs/plans/archive/2026-11-09-next-spec.md
 - src/paa/evals/
 - tests/evals/
 - examples/

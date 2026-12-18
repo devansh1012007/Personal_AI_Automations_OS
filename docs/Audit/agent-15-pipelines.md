@@ -57,7 +57,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: consistency / honesty
 - Component: pipelines.compose / cli / runtime
-- Location: src/paa/pipelines/compose.py:755-779 (stub runner); src/paa/cli/pipeline.py:673 (`runners = default_host_runners(registry)`); src/paa/runtime.py:496 (`runners=default_host_runners(registry)`)
+- Location: src/paa/pipelines/compose.py:755-779 (stub runner); src/paa/cli/pipeline.py:749 (`runners = default_host_runners(registry)`); src/paa/runtime.py:496 (`runners=default_host_runners(registry)`)
 - Root cause: `default_host_runners` — the only runner table both production composition doors use — mints a runner that returns `PipelineResult(status=COMPLETED, summary=f"delegation received by {run.name}")` without executing anything (compose.py:783-788). The docstring admits "Wiring the full one-shot drivers per worker is the improve-wave follow-up", but the consumers present it as real delegation: the CLI driver's docstring (cli/pipeline.py:592-594) claims "The workers are the registered builtins' own one-shot drivers".
 - Trigger: any `builtin.manager` run through either production door, e.g. `paa pipeline run builtin.manager '{"delegations":[{"pipeline":"coder.tool-loop","goal":"fix the test"}]}'`.
 - Expected: a journalled `sub_run` COMPLETED row attests the child actually ran (the ledger-is-the-truth invariant).
@@ -225,7 +225,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: testing
 - Component: pipelines.conformance
-- Location: src/paa/pipelines/conformance.py:146-162 (`_ScriptedModel`), :726-731 (`_FakeAgent`), echo chat model in `mcp_host_conformance`; :2649-2662 (`NAMED_CONFORMANCE_RUNNERS` — seven builtins only)
+- Location: src/paa/pipelines/conformance.py:148-164 (`_ScriptedModel`), :726-731 (`_FakeAgent`), echo chat model in `mcp_host_conformance`; :2649-2662 (`NAMED_CONFORMANCE_RUNNERS` — seven builtins only)
 - Root cause: every double-run equality check drives scripted fakes, so the six checks prove the *host's* vocabulary discipline (row shapes, cancellation closure, secret hygiene, budget-by-rule) under deterministic inputs — by design, and the n/a rows are honest. But: (1) no check exercises a real model provider, so "the determinism a replay needs" is verified only where the pipeline is deterministic by construction; (2) `installed_conformance` runs only inside the install flow, and there is no conformance entry for `RpcPipelineHost` — the third "user" of the frozen protocol (ADR-0055) is held to none of the six checks, and the resume gaps (F-15-02) live exactly where the suite does not look.
 - Trigger: any wire pipeline; any real-provider pipeline whose nondeterminism manifests at resume time.
 - Expected: per ADR-0050, the harness "enforces [determinism] by running every pipeline twice and diffing the call sequence" — for the wire transport this enforcement does not exist.

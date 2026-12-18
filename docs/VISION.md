@@ -2,7 +2,7 @@
 
 **Authority and evidence for autonomous agents.**
 
-*Last reviewed: 2026-11-06 · Applies to PAA 4.1 · Status: working draft for validation*
+*Last reviewed: 2026-12-18 · Applies to PAA 4.1 · Status: working draft for validation*
 
 This document says what PAA is for, what it deliberately is not, how it is meant to
 grow, and what would make us stop. It supersedes the earlier ten-phase vision
@@ -188,13 +188,13 @@ that is *recorded in the ledger* and *gated by policy*.
 |---|---|---|---|
 | Tools and skills | Runtime → tools | MCP, Claw Hub (Unified Skill Adapter) | Built |
 | Models | Runtime → providers | Provider registry and escalation router | Built |
-| Editors and UIs | Client → PAA | ACP server | Experimental |
+| Editors and UIs | Client → PAA | ACP server | Built (v1 — ADR-0053, `paa acp serve` + mediated client) |
 | Lifecycle hooks | Around tool calls, commits, gates | Out-of-process commands, JSON in/out | In-process built; out-of-process planned |
-| Agent harnesses | PAA → agents | ACP client under the sandbox | Planned |
+| Agent harnesses | PAA → agents | ACP client under the sandbox | First cut (eval-harness adapters: claude-code, droid, recorded-fake, scripted-direct) |
 | Front-half systems (event intake, dispatch) | Their executor → PAA | **PAA as an Executor behind a port**: they hand over a ticket and mandate; PAA contains, verifies, and records | Planned; feasibility unverified |
 | Event sources | Source → PAA | Triggers with idempotent identity | Planned, minimal |
 | Event export | Ledger → observers | JSONL, OpenTelemetry | Planned |
-| Custom agentic loops | Strategy replacement | `Pipeline` + `RuntimeContext` | Design only |
+| Custom agentic loops | Strategy replacement | `Pipeline` + `RuntimeContext` | Built (pipelines platform, ADR-0050..0052, 0055) |
 
 **Constraints on every extension:**
 
@@ -228,7 +228,7 @@ Event-sourced ledger, replay, and crash recovery; bounded context engine; polygl
 storage with pluggable backends; sandbox backends; deterministic validation; policy;
 memory subsystem; model providers with an escalation router; Unified Skill Adapter;
 signed-package marketplace (metadata path); API, daemon, and CLI; a router-backed
-coder loop; an experimental ACP server.
+coder loop; ACP v1 (Wave 7).
 
 ### Horizon 1: Hands, authority, and honesty
 
@@ -238,10 +238,12 @@ trustworthy.*
 - File, shell, and git tools as permissioned skills run through the sandbox.
 - Wire the coder loop into the ledger so every tool call is an event and a crash is
   recoverable.
-- **Mandate events**: `TRIGGER_RECEIVED`, `ELIGIBILITY_DECIDED` (with strength and
-  matched rules), and `MANDATE_GRANTED` (with policy version), so every task records
-  *why it was allowed*.
-- Asynchronous tool calls with cancellation, so a long command never blocks the loop.
+- **Mandate events**: `MANDATE_GRANTED` / `MANDATE_REFUSED` (with policy version) are
+  done — every task records *why it was allowed* (`ledger/mandate.py`, ADR-0046).
+  `TRIGGER_RECEIVED` and `ELIGIBILITY_DECIDED` (with strength and matched rules) land
+  in the 2026-12-18 ambient-orchestrator campaign (ADR-0061).
+- Asynchronous tool calls with cancellation: done (`coder/loop.py` stops running work
+  and writes the cancellation event); accepting new input mid-run is still open.
 - Drive a task with a real frontier model end to end.
 - Keep documentation measured, not asserted.
 
@@ -273,15 +275,18 @@ crash restores the workspace to the last checkpoint.
   bundle: **the mandate** (who asked, under which policy), the diff, commands run, test
   results, approvals, and the hash chain. `paa verify` checks it without trusting the
   producer.
-- **Observe mode** for proactive work: record "would accept" and start nothing, so a
-  team can read what an agent would have done before granting it permission.
-- **Watchdog**: deterministic stall and loop detection from the ledger first (no
-  progress events, repeated identical calls, spend without change), model-based drift
-  judgement later.
+- **Observe mode** for proactive work: `paa observe` (the T1 evidence tier) is
+  shipped — it records what a command did without starting proactive work; the
+  accept-mode policy layer on top stays open.
+- **Watchdog**: the resource watchdog is shipped (`sandbox/watchdog.py`, enforced by
+  the subprocess backend); the ledger-stall
+  watchdog (no progress events, repeated identical calls, spend without change) lands
+  in the 2026-12-18 ambient-orchestrator campaign; model-based drift judgement later.
 - **Attention ledger**: record every human interruption as an event and report
   attention per accepted change, making B6 measurable.
-- Replay to regression test; an evaluation harness that compares agents on your own
-  repository with deterministic verification.
+- Replay to regression test; the evaluation harness that compares agents on your own
+  repository with deterministic verification is shipped (`paa eval`, five-check
+  scoring, the adversarial corpus).
 
 **Exit:** the [validation test](#validation-and-kill-criteria) has been run.
 

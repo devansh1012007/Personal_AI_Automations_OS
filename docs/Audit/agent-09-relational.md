@@ -183,7 +183,7 @@ Docs read: `docs/adr/0025-postgres-dialect-seam.md`, `docs/adr/0023-like-pattern
 - Confidence: likely
 - Category: reliability / consistency
 - Component: storage.relational (SQLite migration transport)
-- Location: src/paa/storage/relational/database.py:622-637 (`_SqliteMigrationTransport.aclose` docstring: "SQLite already does, by waiting"), database.py:130,275 (busy_timeout 10s default; src/paa/config.py:139), migrations.py:156-157 ("On SQLite no lock is needed: every write the runtime opens is an exclusive one")
+- Location: src/paa/storage/relational/database.py:622-637 (`_SqliteMigrationTransport.aclose` docstring: "SQLite already does, by waiting"), database.py:130,275 (busy_timeout 10s default; src/paa/config.py:141), migrations.py:156-157 ("On SQLite no lock is needed: every write the runtime opens is an exclusive one")
 - Root cause: PostgreSQL serialises migrations with a session advisory lock that waits indefinitely (`postgres.py:731-748`); SQLite relies on `BEGIN IMMEDIATE` + `busy_timeout` (10s default). The v6 backfill is a row-by-row Python loop with per-row UPDATEs that re-fire FTS triggers; a corpus large enough to run longer than the busy timeout means a second process starting at the same moment fails its connect with `SerializationFailure` ("write contention") rather than waiting. The docstring's claim holds only within the 10-second window.
 - Trigger: two processes starting simultaneously against one SQLite file during a long migration.
 - Expected: the second process waits and then converges, as on the server.

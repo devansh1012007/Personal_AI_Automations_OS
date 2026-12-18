@@ -99,7 +99,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Category: ux / consistency
 - Component: cli/main.py (doctor et al.) vs serve/init
 - Location: src/paa/cli/main.py:575-576 (`doctor` calls `get_settings()` unguarded), src/paa/cli/main.py:965-984 (`_settings_or_refuse`, the only guard) and init_wizard.py:455-460; also unguarded at chat.py:100 (`_resolved_settings`), chat.py:152 (theme door), acp.py:91 (`Runtime.build`), src/paa/cli/mcp.py:148, eval.py:176, thread.py:126, skills.py:75 (`Runtime.build`).
-- Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:960-975); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
+- Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:962-976); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
 - Expected: the doctor's own charter — test_doctor.py:125 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
 - Actual: raw pydantic `ValidationError` traceback on stderr, exit 1, from the very command whose job is diagnosing misconfiguration. Same shape for chat/tui/mcp/eval/thread/skills/agent.
@@ -112,7 +112,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency / correctness
 - Component: cli/main.py, cli/pipeline.py
-- Location: src/paa/cli/main.py:164-171 (submit prints yellow `phase:` + error, raises nothing), main.py:186-191 (run), src/paa/cli/pipeline.py:428-432 (task pipeline door); contrast src/paa/cli/record.py:218-219, observe.py:197-198, thread.py:199-201 (`0` only for a clean subject), and `TaskOutcome.ok` = `phase is COMMITTED` (src/paa/agents/orchestrator.py:178-179).
+- Location: src/paa/cli/main.py:172-179 (submit prints yellow `phase:` + error, raises nothing), main.py:186-191 (run), src/paa/cli/pipeline.py:428-432 (task pipeline door); contrast src/paa/cli/record.py:218-219, observe.py:197-198, thread.py:199-201 (`0` only for a clean subject), and `TaskOutcome.ok` = `phase is COMMITTED` (src/paa/agents/orchestrator.py:178-179).
 - Root cause: the task door treats "drove the task to a terminal state" as success; every evidence surface (observe/record/eval/thread) explicitly takes the opposite, documented rule — "exit 0 only for a clean exit; a crashed subject is a successful observation".
 - Trigger: `paa submit "…" && next-step` in a script, where the task ends FAILED/BLOCKED/AWAITING_HUMAN.
 - Expected: one convention. Either submit exits 1 on `not outcome.ok` (like record/observe/thread, whose docstrings state the rule) or the task door documents why its exit is the command's fate, not the subject's.
@@ -126,7 +126,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed (absence) / likely (damage)
 - Category: correctness / operations
 - Component: cli/main.py serve + daemon.py
-- Location: src/paa/cli/main.py:734-778 (serve: settings → bind → build → `daemon.start()` → uvicorn); src/paa/daemon.py:91-113 (start/stop — no lock, no pid file; repo-wide grep for pidfile/flock/lockf finds only `recorder/record.py:442` and Docker).
+- Location: src/paa/cli/main.py:777-821 (serve: settings → bind → build → `daemon.start()` → uvicorn); src/paa/daemon.py:91-113 (start/stop — no lock, no pid file; repo-wide grep for pidfile/flock/lockf finds only `recorder/record.py:442` and Docker).
 - Root cause: the daemon was written as an in-process component of one `paa serve`; the only accidental guard against two instances is uvicorn's port collision, which any change of `PAA_API_PORT`/`--port` bypasses.
 - Trigger: operator starts `paa serve` twice (second terminal, different port, or systemd + manual).
 - Expected: a second instance refuses with "already running (pid X)" or takes over via a lock, per the skill's daemon-lifecycle checklist.
@@ -334,5 +334,5 @@ The command surface is unusually well-engineered for a project this size: comman
 2. **Double-boot-recovery under F-17-05**: whether concurrent `orchestrator.boot()` sweeps are idempotent is recovery-engine territory (wave-1 recovery owners); my finding only establishes no guard exists.
 3. **`GeminiProvider` build-path nuance**: `build_provider` passes `api_key_env` *names* into the provider (src/paa/models/registry.py:384-396), so the dotenv lookup in `spec.resolved_api_key()` is never used for gemini; F-17-01 covers it, but the router's healthcheck semantics for credential-less frontier providers belong to the models/chat agents (18) to judge.
 4. **`settings.chat.model` composite spellings**: doctor resolves bare provider names ("anthropic"); whether `provider:model` composite spellings exist elsewhere and would be mis-parsed by `resolve_spec` is chat-loop territory (agent 18) — src/paa/chat/loop.py:343/379 suggests `build_provider(settings.model)` handles it; I did not verify the composite grammar.
-5. **uvicorn `--port 0`** silently becomes the settings port (`port or settings.api_port`, main.py:751) — noted in passing; no finding filed as it borders on deliberate.
+5. **uvicorn `--port 0`** silently becomes the settings port (`port or settings.api_port`, main.py:794) — noted in passing; no finding filed as it borders on deliberate.
 6. **ACP real-world conformance** remains the ADR's own stated open item (0053 lines 137–155): this audit can confirm internal consistency, not field-level agreement with agentclientprotocol.com.

@@ -1257,7 +1257,7 @@ mechanisms, in **ADR-0029**, and the parity suite *records* the divergence
 rather than asserting it away. The cross-engine suite is
 `tests/storage/test_entity_parity.py` — 129 cases against a live
 PostgreSQL, and the SQLite half runs everywhere. **ADR-0029**;
-the plan and the measurements are `docs/plans/w3-w5.md` §1.
+the plan and the measurements are `docs/plans/archive/w3-w5.md` §1.
 
 **What it was.** Entity resolution was the one place where the two relational
 substrates were *not* interchangeable, and it is the place the tool layer
@@ -1314,7 +1314,7 @@ full reference, so the script no longer fails on every image when every pull
 succeeded. `--load` works and stops, `--list` needs neither the CLI nor a
 daemon, `paa-init` has a `build:` section, and the model credential and the
 `PAA_MODELS__*` settings reach the container by either route — the file or
-the shell. **ADR-0030**; the plan is `docs/plans/w3-w5.md` §2.
+the shell. **ADR-0030**; the plan is `docs/plans/archive/w3-w5.md` §2.
 
 **What it was.** The script did not do what its own header said it does. The
 images were not digest-pinned; two of the four it fetched were *older
@@ -1381,7 +1381,7 @@ Measured on this host, the same 3-second workload with a 0.25-second budget:
 no container left behind. The SIMPLE modality profile's budget was raised from
 0.25 s to 1.0 s, because the container's fixed cost — measured at ~200 ms — does
 not fit in a quarter of a second; **ADR-0031**; the plan is
-`docs/plans/w3-w5.md` §3.
+`docs/plans/archive/w3-w5.md` §3.
 
 #### W6 — The suites that would have caught the above
 

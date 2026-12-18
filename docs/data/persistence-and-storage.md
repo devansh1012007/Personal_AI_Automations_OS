@@ -16,7 +16,7 @@ are **never imported at module scope in a core path** (`AGENTS.md:59`).
 | Queue (durable messages) | SQLite | Redis | — (SQLite is the only alternative) | `storage/queue/__init__.py:get_queue` |
 | Cold lake (immutable blobs) | Filesystem CAS | S3 | — (filesystem is the only alternative) | `storage/coldlake/__init__.py:get_blob_store` |
 
-Settings (`src/paa/config.py:57`):
+Settings (`src/paa/config.py:59`):
 - `backend_relational` (`sqlite`\|`postgres`, default `sqlite`)
 - `backend_vector` (`auto`\|`qdrant_local`\|`qdrant_server`\|`numpy`, default `auto`)
 - `backend_graph` (`auto`\|`kuzu`\|`sqlite`, default `sqlite`)

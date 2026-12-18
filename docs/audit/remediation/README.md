@@ -21,17 +21,17 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
   numbers (see `findings-ledger.csv` columns `line_after_pull` / `status`).
 - **`FIXED-ON-TOUCH` (2026-12-17, the Track B rule-2 reconciliation):** the 31 rows
   (30 boundary MEDIUMs + the LOW sharing the dryrun site) were verified fixed in the
-  live tree by the campaign `docs/agent-ops/20261217-trackb-boundary-mediums/`
+  live tree by the campaign `docs/agent-ops/archive/20261217-trackb-boundary-mediums/`
   (W0-INV report: row-by-row live file:line evidence, covering tests, blame-cited
   fix commits) — the fixes had landed in earlier campaigns without the rows being
   flipped. The `line_after_pull` column now carries the current line of the handling
   code. Boundary MEDIUMs remaining: **zero** (the plan §9 rule-2 target).
 - **`FIXED-ON-TOUCH` (2026-12-18, the P2 wave-1 reconciliation):** 51 more rows
   (storage 222-241, tui 246-262, coder 116-129) verified fixed in the live tree by
-  the campaign `docs/agent-ops/20261218-p2m-verify/` — the earlier P2 wave series
+  the campaign `docs/agent-ops/archive/20261218-p2m-verify/` — the earlier P2 wave series
   (WS-M1 `ff05510`, WS-M2 `036ac0a`, WS-M4 `ec66b76`) had closed them without the
   rows being flipped. Row-by-row live file:line evidence and the covering tests:
-  `docs/agent-ops/20261218-p2m-verify/reports/W1-*.md`. MEDIUMs remaining: **129**.
+  `docs/agent-ops/archive/20261218-p2m-verify/reports/W1-*.md`. MEDIUMs remaining: **129**.
 - **`FIXED-ON-TOUCH` (2026-12-18, the P2 waves 2-4 reconciliation):** the last 128
   open MEDIUM rows verified fixed live (`reports/W2.md`, `W3.md`, `W4.md`); two
   real gaps were found and closed: row 88 (the planner never charged its model

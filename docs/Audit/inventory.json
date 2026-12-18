@@ -2294,7 +2294,7 @@
    "loc": 192
   },
   {
-   "path": "docs/2026-11-09-next-spec.md",
+   "path": "docs/plans/archive/2026-11-09-next-spec.md",
    "loc": 282
   },
   {
@@ -2490,11 +2490,11 @@
    "loc": 475
   },
   {
-   "path": "docs/plans and audits/w3-w5.md",
+   "path": "docs/plans/archive/w3-w5.md",
    "loc": 901
   },
   {
-   "path": "docs/plans and audits/w6-w7-w9.md",
+   "path": "docs/plans/archive/w6-w7-w9-legacy-copy.md",
    "loc": 378
   },
   {
@@ -2650,1743 +2650,1743 @@
    "loc": 104
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/COMMS.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/COMMS.md",
    "loc": 67
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/00-mission.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/00-mission.md",
    "loc": 35
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/01-work-ledger.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/01-work-ledger.md",
    "loc": 44
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/SUMMARY.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/SUMMARY.md",
    "loc": 143
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w3-1.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/gates/gate-w3-1.md",
    "loc": 15
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w1-1.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/gates/gate-w1-1.md",
    "loc": 16
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w4-2.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/gates/gate-w4-2.md",
    "loc": 13
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w4-1.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/gates/gate-w4-1.md",
    "loc": 15
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w2-1.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/gates/gate-w2-1.md",
    "loc": 17
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w1-2.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/gates/gate-w1-2.md",
    "loc": 13
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w2-2.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/gates/gate-w2-2.md",
    "loc": 13
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/gates/gate-w3-2.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/gates/gate-w3-2.md",
    "loc": 13
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-improve/IMPR-DOCS.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w4-improve/IMPR-DOCS.md",
    "loc": 58
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-improve/IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w4-improve/IMPR-01.md",
    "loc": 82
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-impl/W1-IMPL-01-T-001.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w1-impl/W1-IMPL-01-T-001.md",
    "loc": 151
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-review/TREV-tests.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w1-review/TREV-tests.md",
    "loc": 300
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-review/REV-code.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w1-review/REV-code.md",
    "loc": 288
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-review/DELTA-review.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w1-review/DELTA-review.md",
    "loc": 105
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-impl/W3-IMPL-06-T-006.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w3-impl/W3-IMPL-06-T-006.md",
    "loc": 123
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-impl/W3-IMPL-05-T-005.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w3-impl/W3-IMPL-05-T-005.md",
    "loc": 142
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/FINAL-01-correctness.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/final/FINAL-01-correctness.md",
    "loc": 108
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/DOCS-AUDIT-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/final/DOCS-AUDIT-01.md",
    "loc": 141
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/FINAL-02-operability.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/final/FINAL-02-operability.md",
    "loc": 111
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/INSTALL-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/final/INSTALL-01.md",
    "loc": 106
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/DOCS-README-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/final/DOCS-README-01.md",
    "loc": 83
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/final/IMPR-01.md",
    "loc": 73
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/final/DELTA-review.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/final/DELTA-review.md",
    "loc": 37
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-improve/IMPR-DOCS.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w2-improve/IMPR-DOCS.md",
    "loc": 81
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-improve/IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w2-improve/IMPR-01.md",
    "loc": 82
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-impl/W2-IMPL-04-T-004.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w2-impl/W2-IMPL-04-T-004.md",
    "loc": 585
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-impl/W2-IMPL-03-T-003.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w2-impl/W2-IMPL-03-T-003.md",
    "loc": 287
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-improve/IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w3-improve/IMPR-01.md",
    "loc": 86
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w0-investigation/INV-decay-curator-config.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w0-investigation/INV-decay-curator-config.md",
    "loc": 143
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w0-investigation/INV-recall-extractor-tests.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w0-investigation/INV-recall-extractor-tests.md",
    "loc": 131
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w0-investigation/INV-creator-runtime.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w0-investigation/INV-creator-runtime.md",
    "loc": 108
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-review/TREV-tests.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w4-review/TREV-tests.md",
    "loc": 103
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-review/REV-code.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w4-review/REV-code.md",
    "loc": 110
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-review/DELTA-review.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w4-review/DELTA-review.md",
    "loc": 82
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-improve/IMPR-02.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w1-improve/IMPR-02.md",
    "loc": 78
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w1-improve/IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w1-improve/IMPR-01.md",
    "loc": 105
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w4-impl/W4-IMPL-07-T-007.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w4-impl/W4-IMPL-07-T-007.md",
    "loc": 141
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-review/TREV-tests.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w2-review/TREV-tests.md",
    "loc": 166
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-review/REV-code.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w2-review/REV-code.md",
    "loc": 153
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w2-review/DELTA-review.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w2-review/DELTA-review.md",
    "loc": 97
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-review/TREV-tests.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w3-review/TREV-tests.md",
    "loc": 85
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-review/REV-code.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w3-review/REV-code.md",
    "loc": 146
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/reports/w3-review/DELTA-review.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/reports/w3-review/DELTA-review.md",
    "loc": 106
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-IMPR-DOCS.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W4-IMPR-DOCS.md",
    "loc": 28
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-REV-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W2-REV-01.md",
    "loc": 29
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-TREV-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W2-TREV-01.md",
    "loc": 27
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W2-IMPR-01.md",
    "loc": 57
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W0-INV-02.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W0-INV-02.md",
    "loc": 28
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W1-IMPR-01.md",
    "loc": 52
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-IMPL-06.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W3-IMPL-06.md",
    "loc": 59
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-REV-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W3-REV-01.md",
    "loc": 29
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-IMPL-04.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W2-IMPL-04.md",
    "loc": 57
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W2-IMPL-03.md",
    "loc": 66
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-REV-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W4-REV-01.md",
    "loc": 28
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W0-INV-03.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W0-INV-03.md",
    "loc": 28
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-DELTA-REV.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W4-DELTA-REV.md",
    "loc": 24
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-IMPR-02.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W1-IMPR-02.md",
    "loc": 44
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-DELTA-REV.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W2-DELTA-REV.md",
    "loc": 24
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/FINAL-IMPR-01.md",
    "loc": 53
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-IMPL-07.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W4-IMPL-07.md",
    "loc": 57
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W0-INV-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W0-INV-01.md",
    "loc": 28
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-DELTA-REV.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W1-DELTA-REV.md",
    "loc": 24
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-REV-02.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/FINAL-REV-02.md",
    "loc": 26
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-IMPL-08.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W4-IMPL-08.md",
    "loc": 45
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-TREV-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W3-TREV-01.md",
    "loc": 28
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W4-IMPR-01.md",
    "loc": 56
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/DOCS-AUDIT-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/DOCS-AUDIT-01.md",
    "loc": 43
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W3-IMPR-01.md",
    "loc": 71
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-REV-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W1-REV-01.md",
    "loc": 27
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W4-TREV-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W4-TREV-01.md",
    "loc": 25
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-IMPL-05.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W3-IMPL-05.md",
    "loc": 57
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W1-IMPL-01.md",
    "loc": 71
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W2-IMPR-DOCS.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W2-IMPR-DOCS.md",
    "loc": 46
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-IMPR-02.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/FINAL-IMPR-02.md",
    "loc": 64
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-REV-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/FINAL-REV-01.md",
    "loc": 25
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/DOCS-README-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/DOCS-README-01.md",
    "loc": 34
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W3-DELTA-REV.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W3-DELTA-REV.md",
    "loc": 23
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-DELTA-REV.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/FINAL-DELTA-REV.md",
    "loc": 26
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/W1-TREV-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/W1-TREV-01.md",
    "loc": 27
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/briefs/FINAL-INSTALL-01.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/briefs/FINAL-INSTALL-01.md",
    "loc": 37
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/review-tests.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/templates/review-tests.md",
    "loc": 21
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/review-code.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/templates/review-code.md",
    "loc": 27
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/report-implementation.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/templates/report-implementation.md",
    "loc": 39
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/report-investigation.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/templates/report-investigation.md",
    "loc": 34
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/report-improvement.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/templates/report-improvement.md",
    "loc": 19
   },
   {
-   "path": "docs/agent-ops/20261106-memory-remembering-agent/templates/STANDING-ORDERS.md",
+   "path": "docs/agent-ops/archive/20261106-memory-remembering-agent/templates/STANDING-ORDERS.md",
    "loc": 45
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/COMMS.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/COMMS.md",
    "loc": 70
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/00-mission.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/00-mission.md",
    "loc": 48
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/01-work-ledger.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/01-work-ledger.md",
    "loc": 55
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/SUMMARY.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/SUMMARY.md",
    "loc": 127
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/w1-impl/W1-IMPL-02-T-002.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/w1-impl/W1-IMPL-02-T-002.md",
    "loc": 152
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/w1-impl/W1-IMPL-01-T-001.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/w1-impl/W1-IMPL-01-T-001.md",
    "loc": 183
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/w3-impl/W3-IMPL-01-T-006.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/w3-impl/W3-IMPL-01-T-006.md",
    "loc": 226
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/w3-impl/W3-IMPL-02-T-007.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/w3-impl/W3-IMPL-02-T-007.md",
    "loc": 202
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/final/FINAL-correctness.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/final/FINAL-correctness.md",
    "loc": 114
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/final/FINAL-operability.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/final/FINAL-operability.md",
    "loc": 181
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/w2-impl/W2-IMPL-02-T-005-T-010.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/w2-impl/W2-IMPL-02-T-005-T-010.md",
    "loc": 157
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/w2-impl/W2-IMPL-01-T-004.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/w2-impl/W2-IMPL-01-T-004.md",
    "loc": 121
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/w2-impl/W2-IMPL-02-T-005-repair.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/w2-impl/W2-IMPL-02-T-005-repair.md",
    "loc": 117
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/w2-impl/W2-IMPL-03-T-003.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/w2-impl/W2-IMPL-03-T-003.md",
    "loc": 99
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/w3-improve/W3-IMPR-01-BLOCKER-MAJOR.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/w3-improve/W3-IMPR-01-BLOCKER-MAJOR.md",
    "loc": 68
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/reports/w3-improve/W3-IMPR-02-DEAD-WIRING.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/reports/w3-improve/W3-IMPR-02-DEAD-WIRING.md",
    "loc": 146
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/briefs/W2-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/briefs/W2-IMPL-03.md",
    "loc": 69
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/briefs/W3-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/briefs/W3-IMPL-01.md",
    "loc": 67
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/briefs/W2-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/briefs/W2-IMPL-01.md",
    "loc": 72
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/briefs/W3-IMPR-02.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/briefs/W3-IMPR-02.md",
    "loc": 70
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/briefs/W3-IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/briefs/W3-IMPR-01.md",
    "loc": 76
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/briefs/W1-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/briefs/W1-IMPL-02.md",
    "loc": 63
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/briefs/W3-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/briefs/W3-IMPL-02.md",
    "loc": 68
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/briefs/W1-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/briefs/W1-IMPL-01.md",
    "loc": 63
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/briefs/W2-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/briefs/W2-IMPL-02.md",
    "loc": 73
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/templates/review-tests.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/templates/review-tests.md",
    "loc": 27
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/templates/review-code.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/templates/review-code.md",
    "loc": 33
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/templates/report-implementation.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/templates/report-implementation.md",
    "loc": 48
   },
   {
-   "path": "docs/agent-ops/20261024-memory-polish/templates/STANDING-ORDERS.md",
+   "path": "docs/agent-ops/archive/20261024-memory-polish/templates/STANDING-ORDERS.md",
    "loc": 45
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/COMMS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/COMMS.md",
    "loc": 157
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/00-mission.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/00-mission.md",
    "loc": 68
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/01-work-ledger.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/01-work-ledger.md",
    "loc": 118
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/SUMMARY.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/SUMMARY.md",
    "loc": 43
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-implementation/W5-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w5-implementation/W5-IMPL-02.md",
    "loc": 230
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-implementation/W5-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w5-implementation/W5-IMPL-01.md",
    "loc": 75
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-implementation/W5-DOCS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w5-implementation/W5-DOCS.md",
    "loc": 246
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-implementation/W5-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w5-implementation/W5-IMPL-03.md",
    "loc": 68
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/W5-FIX-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w5-review/W5-FIX-01.md",
    "loc": 288
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/W5-FIX-DOCS2.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w5-review/W5-FIX-DOCS2.md",
    "loc": 188
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/REV-W5b.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w5-review/REV-W5b.md",
    "loc": 153
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/TREV-W5b.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w5-review/TREV-W5b.md",
    "loc": 380
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/REV-W5.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w5-review/REV-W5.md",
    "loc": 132
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w5-review/TREV-W5.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w5-review/TREV-W5.md",
    "loc": 466
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/REV-W1.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w1-review/REV-W1.md",
    "loc": 151
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/TREV-W1.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w1-review/TREV-W1.md",
    "loc": 184
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/W1-FIX-CODE.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w1-review/W1-FIX-CODE.md",
    "loc": 161
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/W1-FIX-DOCS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w1-review/W1-FIX-DOCS.md",
    "loc": 85
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/TREV-W1b.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w1-review/TREV-W1b.md",
    "loc": 133
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-review/REV-W1b.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w1-review/REV-W1b.md",
    "loc": 133
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-implementation/W1-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w1-implementation/W1-IMPL-03.md",
    "loc": 99
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-implementation/W1-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w1-implementation/W1-IMPL-02.md",
    "loc": 141
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w1-implementation/W1-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w1-implementation/W1-IMPL-01.md",
    "loc": 166
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-implementation/W2-IMPL-04.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-implementation/W2-IMPL-04.md",
    "loc": 314
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-implementation/W2-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-implementation/W2-IMPL-03.md",
    "loc": 109
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-implementation/W2-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-implementation/W2-IMPL-01.md",
    "loc": 57
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-implementation/W2-GEN-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-implementation/W2-GEN-01.md",
    "loc": 223
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-implementation/W2-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-implementation/W2-IMPL-02.md",
    "loc": 104
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w0-investigation/W0-INV-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w0-investigation/W0-INV-02.md",
    "loc": 114
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w0-investigation/W0-INV-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w0-investigation/W0-INV-03.md",
    "loc": 120
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w0-investigation/W0-INV-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w0-investigation/W0-INV-01.md",
    "loc": 131
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w0-investigation/W0-INV-05.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w0-investigation/W0-INV-05.md",
    "loc": 140
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w0-investigation/W0-INV-04.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w0-investigation/W0-INV-04.md",
    "loc": 347
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/W4-FIX-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-review/W4-FIX-01.md",
    "loc": 345
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/REV-W4b.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-review/REV-W4b.md",
    "loc": 319
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/W4-FIX-DOCS2.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-review/W4-FIX-DOCS2.md",
    "loc": 200
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/REV-W4.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-review/REV-W4.md",
    "loc": 167
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/TREV-W4b.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-review/TREV-W4b.md",
    "loc": 260
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/TREV-W4.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-review/TREV-W4.md",
    "loc": 261
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/W4-FIX-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-review/W4-FIX-02.md",
    "loc": 102
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-review/W4-FIX-DOCS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-review/W4-FIX-DOCS.md",
    "loc": 102
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/REV-W2b.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-review/REV-W2b.md",
    "loc": 128
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/W2-FIX-DOCS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-review/W2-FIX-DOCS.md",
    "loc": 108
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/TREV-W2b.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-review/TREV-W2b.md",
    "loc": 380
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/W2-FIX-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-review/W2-FIX-01.md",
    "loc": 86
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/TREV-W2.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-review/TREV-W2.md",
    "loc": 291
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w2-review/REV-W2.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w2-review/REV-W2.md",
    "loc": 138
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-implementation/W4-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-implementation/W4-IMPL-03.md",
    "loc": 127
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-implementation/W4-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-implementation/W4-IMPL-02.md",
    "loc": 204
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w4-implementation/W4-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w4-implementation/W4-IMPL-01.md",
    "loc": 141
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-implementation/W3-IMPL-04.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-implementation/W3-IMPL-04.md",
    "loc": 97
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-implementation/W3-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-implementation/W3-IMPL-01.md",
    "loc": 83
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-implementation/W3-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-implementation/W3-IMPL-03.md",
    "loc": 292
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-implementation/W3-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-implementation/W3-IMPL-02.md",
    "loc": 235
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/W3-FIX-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-review/W3-FIX-01.md",
    "loc": 131
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/REV-W3.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-review/REV-W3.md",
    "loc": 323
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/TREV-W3.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-review/TREV-W3.md",
    "loc": 135
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/W3-FIX-DOCS2.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-review/W3-FIX-DOCS2.md",
    "loc": 46
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/TREV-W3b.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-review/TREV-W3b.md",
    "loc": 111
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/W3-FIX-DOCS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-review/W3-FIX-DOCS.md",
    "loc": 81
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/reports/w3-review/REV-W3b.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/reports/w3-review/REV-W3b.md",
    "loc": 394
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-FIX-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W4-FIX-01.md",
    "loc": 50
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W4-IMPL-03.md",
    "loc": 49
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W5-IMPL-02.md",
    "loc": 49
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W5-IMPL-01.md",
    "loc": 45
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-DOCS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W5-DOCS.md",
    "loc": 40
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W0-INV-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W0-INV-02.md",
    "loc": 41
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-FIX-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W5-FIX-01.md",
    "loc": 51
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-FIX-DOCS2.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W5-FIX-DOCS2.md",
    "loc": 31
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-FIX-DOCS2.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W4-FIX-DOCS2.md",
    "loc": 34
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-FIX-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W3-FIX-01.md",
    "loc": 47
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-IMPL-04.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W2-IMPL-04.md",
    "loc": 45
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W2-IMPL-03.md",
    "loc": 45
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-FIX-DOCS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W2-FIX-DOCS.md",
    "loc": 41
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W0-INV-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W0-INV-03.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/FINAL-REV.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/FINAL-REV.md",
    "loc": 32
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-IMPL-04.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W3-IMPL-04.md",
    "loc": 46
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W3-IMPL-01.md",
    "loc": 46
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W3-IMPL-03.md",
    "loc": 46
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W1-FIX-CODE.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W1-FIX-CODE.md",
    "loc": 43
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W0-INV-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W0-INV-01.md",
    "loc": 48
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W4-IMPL-02.md",
    "loc": 46
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W4-IMPL-01.md",
    "loc": 48
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W1-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W1-IMPL-03.md",
    "loc": 47
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W2-IMPL-01.md",
    "loc": 43
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W0-INV-05.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W0-INV-05.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W1-FIX-DOCS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W1-FIX-DOCS.md",
    "loc": 42
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-FIX-DOCS2.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W3-FIX-DOCS2.md",
    "loc": 35
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W1-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W1-IMPL-02.md",
    "loc": 47
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W0-INV-04.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W0-INV-04.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W3-IMPL-02.md",
    "loc": 50
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W1-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W1-IMPL-01.md",
    "loc": 44
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-FIX-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W4-FIX-02.md",
    "loc": 35
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W3-FIX-DOCS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W3-FIX-DOCS.md",
    "loc": 37
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-FIX-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W2-FIX-01.md",
    "loc": 51
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-GEN-01.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W2-GEN-01.md",
    "loc": 37
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W5-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W5-IMPL-03.md",
    "loc": 47
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W2-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W2-IMPL-02.md",
    "loc": 47
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/briefs/W4-FIX-DOCS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/briefs/W4-FIX-DOCS.md",
    "loc": 36
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/templates/gate-report.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/templates/gate-report.md",
    "loc": 15
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/templates/review-tests.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/templates/review-tests.md",
    "loc": 27
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/templates/review-code.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/templates/review-code.md",
    "loc": 33
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/templates/report-investigation.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/templates/report-investigation.md",
    "loc": 34
   },
   {
-   "path": "docs/agent-ops/20261107-integration-fix/templates/STANDING-ORDERS.md",
+   "path": "docs/agent-ops/archive/20261107-integration-fix/templates/STANDING-ORDERS.md",
    "loc": 45
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/COMMS.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/COMMS.md",
    "loc": 150
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/00-mission.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/00-mission.md",
    "loc": 121
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/01-work-ledger.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/01-work-ledger.md",
    "loc": 118
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/SUMMARY.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/SUMMARY.md",
    "loc": 57
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/gates/gate-w1-1.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/gates/gate-w1-1.md",
    "loc": 63
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/gates/gate-w2-1.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/gates/gate-w2-1.md",
    "loc": 59
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/gates/gate-w1-2.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/gates/gate-w1-2.md",
    "loc": 91
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/gates/gate-w2-2.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/gates/gate-w2-2.md",
    "loc": 52
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/gates/gate-w2-3.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/gates/gate-w2-3.md",
    "loc": 55
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/final-review.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/final-review.md",
    "loc": 90
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/pre-push-review.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/pre-push-review.md",
    "loc": 55
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-impl/W1-IMPL-02-T-003.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-impl/W1-IMPL-02-T-003.md",
    "loc": 534
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-impl/W1-IMPL-03-T-004.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-impl/W1-IMPL-03-T-004.md",
    "loc": 847
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-impl/W1-IMPL-01-T-001.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-impl/W1-IMPL-01-T-001.md",
    "loc": 785
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-review/W1-TREV-03-tests.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-review/W1-TREV-03-tests.md",
    "loc": 583
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-review/W1-DREV-04-delta.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-review/W1-DREV-04-delta.md",
    "loc": 446
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-review/W1-REV-02-code.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-review/W1-REV-02-code.md",
    "loc": 839
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-review/W1-REV-01-code.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-review/W1-REV-01-code.md",
    "loc": 691
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-01-T-009.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-01-T-009.md",
    "loc": 79
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-03-T-011.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-03-T-011.md",
    "loc": 570
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-02-T-010.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-02-T-010.md",
    "loc": 246
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-04-T-012.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w3-impl/W3-IMPL-04-T-012.md",
    "loc": 406
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-01-F-1.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-01-F-1.md",
    "loc": 427
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-05-R-W2-202-F-5-F-6.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-05-R-W2-202-F-5-F-6.md",
    "loc": 827
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-FIX-02-closeout.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-improve/W2-FIX-02-closeout.md",
    "loc": 914
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-02-F-2-F-3.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-02-F-2-F-3.md",
    "loc": 733
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-FIX-03-last-round.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-improve/W2-FIX-03-last-round.md",
    "loc": 690
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-03-R-W2-203-F-4-F-7.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-03-R-W2-203-F-4-F-7.md",
    "loc": 627
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-04-R-W2-201.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-04-R-W2-201.md",
    "loc": 599
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-03-T-006.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-03-T-006.md",
    "loc": 717
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-FIX-01-lock.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-impl/W2-FIX-01-lock.md",
    "loc": 731
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-05-T-008.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-05-T-008.md",
    "loc": 631
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-01-T-002.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-01-T-002.md",
    "loc": 814
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-04-T-007.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-04-T-007.md",
    "loc": 779
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-02-T-005.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-02-T-005.md",
    "loc": 786
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-05-lock.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-05-lock.md",
    "loc": 499
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-02-T-003.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-02-T-003.md",
    "loc": 303
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-04-delta.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-04-delta.md",
    "loc": 410
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-01-T-001.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-01-T-001.md",
    "loc": 380
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-03-T-004.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-03-T-004.md",
    "loc": 536
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-06-repair.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w1-improve/W1-IMPR-06-repair.md",
    "loc": 409
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-review/W2-REV-03-delta.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-review/W2-REV-03-delta.md",
    "loc": 646
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-review/W2-REV-01-code.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-review/W2-REV-01-code.md",
    "loc": 639
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w2-review/W2-REV-02-tests.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w2-review/W2-REV-02-tests.md",
    "loc": 726
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/reports/w3-review/W3-REV-01.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/reports/w3-review/W3-REV-01.md",
    "loc": 278
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-REV-01.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-REV-01.md",
    "loc": 181
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-IMPR-01.md",
    "loc": 89
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-REV-02.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-REV-02.md",
    "loc": 158
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-IMPR-01.md",
    "loc": 170
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W3-REV-01.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W3-REV-01.md",
    "loc": 80
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPL-05.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-IMPL-05.md",
    "loc": 152
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPL-04.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-IMPL-04.md",
    "loc": 153
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-IMPL-03.md",
    "loc": 161
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPR-03.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-IMPR-03.md",
    "loc": 155
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPR-02.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-IMPR-02.md",
    "loc": 150
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W3-IMPL-04.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W3-IMPL-04.md",
    "loc": 89
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W3-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W3-IMPL-01.md",
    "loc": 111
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPR-04.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-IMPR-04.md",
    "loc": 72
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W3-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W3-IMPL-03.md",
    "loc": 110
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-FIX-03.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-FIX-03.md",
    "loc": 134
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-REVIEW-CONTEXT.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-REVIEW-CONTEXT.md",
    "loc": 122
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-IMPL-03.md",
    "loc": 254
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPR-06.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-IMPR-06.md",
    "loc": 161
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-IMPL-01.md",
    "loc": 173
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPR-02.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-IMPR-02.md",
    "loc": 109
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-TREV-03.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-TREV-03.md",
    "loc": 122
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-FIX-02.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-FIX-02.md",
    "loc": 158
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-REV-01.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-REV-01.md",
    "loc": 107
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-IMPL-02.md",
    "loc": 245
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W3-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W3-IMPL-02.md",
    "loc": 117
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-IMPL-01.md",
    "loc": 267
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W4-REV-FINAL.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W4-REV-FINAL.md",
    "loc": 70
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPR-05.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-IMPR-05.md",
    "loc": 115
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPR-03.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-IMPR-03.md",
    "loc": 121
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-REV-03.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-REV-03.md",
    "loc": 156
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W1-REV-02.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W1-REV-02.md",
    "loc": 113
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-IMPL-02.md",
    "loc": 180
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/NOTE-dispatched-without-a-file.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/NOTE-dispatched-without-a-file.md",
    "loc": 26
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/briefs/W2-CONTEXT.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/briefs/W2-CONTEXT.md",
    "loc": 107
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/COMMS.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/COMMS.md",
    "loc": 33
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/gate-report.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/gate-report.md",
    "loc": 15
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/review-tests.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/review-tests.md",
    "loc": 27
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/brief-template.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/brief-template.md",
    "loc": 51
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/review-code.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/review-code.md",
    "loc": 33
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/report-deepdive-addendum.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/report-deepdive-addendum.md",
    "loc": 14
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/01-work-ledger.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/01-work-ledger.md",
    "loc": 28
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/summary.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/summary.md",
    "loc": 22
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/report-implementation.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/report-implementation.md",
    "loc": 48
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/report-investigation.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/report-investigation.md",
    "loc": 34
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/report-improvement.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/report-improvement.md",
    "loc": 20
   },
   {
-   "path": "docs/agent-ops/20261022-w6-w7-w9/templates/STANDING-ORDERS.md",
+   "path": "docs/agent-ops/archive/20261022-w6-w7-w9/templates/STANDING-ORDERS.md",
    "loc": 45
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/COMMS.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/COMMS.md",
    "loc": 91
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/00-mission.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/00-mission.md",
    "loc": 12
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/01-work-ledger.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/01-work-ledger.md",
    "loc": 95
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w3-1.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w3-1.md",
    "loc": 14
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w2-4.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w2-4.md",
    "loc": 11
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w1-1.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w1-1.md",
    "loc": 11
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w0-4.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w0-4.md",
    "loc": 13
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w3-5.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w3-5.md",
    "loc": 25
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w1-4.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w1-4.md",
    "loc": 13
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w3-3.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w3-3.md",
    "loc": 10
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w2-1.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w2-1.md",
    "loc": 12
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w3-4.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w3-4.md",
    "loc": 11
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w0-3.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w0-3.md",
    "loc": 17
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w1-2.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w1-2.md",
    "loc": 13
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w0-2.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w0-2.md",
    "loc": 17
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w0-1.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w0-1.md",
    "loc": 19
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w2-2.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w2-2.md",
    "loc": 17
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w2-3.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w2-3.md",
    "loc": 9
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w1-3.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w1-3.md",
    "loc": 5
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/gates/gate-w3-2.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/gates/gate-w3-2.md",
    "loc": 16
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-06-thread.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-06-thread.md",
    "loc": 60
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-07-acp.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-07-acp.md",
    "loc": 64
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-03-record.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-03-record.md",
    "loc": 177
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-02-attest.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-02-attest.md",
    "loc": 178
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-01-observe.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-01-observe.md",
    "loc": 122
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-05-evals.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-05-evals.md",
    "loc": 62
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w7-impl/W7-IMPL-04-skip-sweep.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-04-skip-sweep.md",
    "loc": 122
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-03-N1-1.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-impl/W1-IMPL-03-N1-1.md",
    "loc": 115
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-02-N1-0a.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-impl/W1-IMPL-02-N1-0a.md",
    "loc": 277
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-07-N1-5.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-impl/W1-IMPL-07-N1-5.md",
    "loc": 490
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-06-N1-4.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-impl/W1-IMPL-06-N1-4.md",
    "loc": 372
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-04-N1-2.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-impl/W1-IMPL-04-N1-2.md",
    "loc": 453
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-05-N1-3.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-impl/W1-IMPL-05-N1-3.md",
    "loc": 96
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-impl/W1-IMPL-01-N1-0.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-impl/W1-IMPL-01-N1-0.md",
    "loc": 125
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-IMPR-04-improve.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-review/W1-IMPR-04-improve.md",
    "loc": 391
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-REV-05-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-review/W1-REV-05-review.md",
    "loc": 114
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-REV-01-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-review/W1-REV-01-review.md",
    "loc": 156
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-REV-02-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-review/W1-REV-02-review.md",
    "loc": 289
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-REV-03-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-review/W1-REV-03-review.md",
    "loc": 426
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-REV-04-delta.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-review/W1-REV-04-delta.md",
    "loc": 80
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w1-review/W1-IMPR-03-improve.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w1-review/W1-IMPR-03-improve.md",
    "loc": 155
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w3-impl/W3-IMPL-03-N3-3.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w3-impl/W3-IMPL-03-N3-3.md",
    "loc": 254
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w3-impl/W3-IMPR-01-improve.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w3-impl/W3-IMPR-01-improve.md",
    "loc": 277
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w3-impl/W3-IMPL-01-N3-1.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w3-impl/W3-IMPL-01-N3-1.md",
    "loc": 101
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w3-impl/W3-IMPL-02-N3-2.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w3-impl/W3-IMPL-02-N3-2.md",
    "loc": 441
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w6-impl/W6-IMPL-02-coder-pipeline.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w6-impl/W6-IMPL-02-coder-pipeline.md",
    "loc": 107
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w6-impl/W6-IMPL-01-call-journal.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w6-impl/W6-IMPL-01-call-journal.md",
    "loc": 82
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w6-impl/W6-IMPL-03-replay-registry-conformance.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w6-impl/W6-IMPL-03-replay-registry-conformance.md",
    "loc": 151
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/final/FINAL-REV-01-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/final/FINAL-REV-01-review.md",
    "loc": 92
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-04-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-review/W0-REV-04-review.md",
    "loc": 217
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-02-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-review/W0-REV-02-review.md",
    "loc": 151
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-IMPR-02-improve.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-review/W0-IMPR-02-improve.md",
    "loc": 293
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-03-delta.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-review/W0-REV-03-delta.md",
    "loc": 177
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-06-delta.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-review/W0-REV-06-delta.md",
    "loc": 104
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-IMPR-01-improve.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-review/W0-IMPR-01-improve.md",
    "loc": 314
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-05-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-review/W0-REV-05-review.md",
    "loc": 90
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-review/W0-REV-01-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-review/W0-REV-01-review.md",
    "loc": 189
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-05-N2-3.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-impl/W2-IMPL-05-N2-3.md",
    "loc": 115
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-01-N2-1.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-impl/W2-IMPL-01-N2-1.md",
    "loc": 533
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-06-N2-6.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-impl/W2-IMPL-06-N2-6.md",
    "loc": 96
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-03-N2-4.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-impl/W2-IMPL-03-N2-4.md",
    "loc": 405
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-04-N2-5.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-impl/W2-IMPL-04-N2-5.md",
    "loc": 400
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-02-N2-2.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-impl/W2-IMPL-02-N2-2.md",
    "loc": 122
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-investigation/W0-IMPL-04-N0-4.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-investigation/W0-IMPL-04-N0-4.md",
    "loc": 127
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-investigation/W0-IMPL-03-N0-3.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-investigation/W0-IMPL-03-N0-3.md",
    "loc": 88
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-investigation/W0-IMPL-02-N0-2.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-investigation/W0-IMPL-02-N0-2.md",
    "loc": 99
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-investigation/W0-IMPL-01-N0-1.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-investigation/W0-IMPL-01-N0-1.md",
    "loc": 99
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w0-investigation/N0-5-triage.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w0-investigation/N0-5-triage.md",
    "loc": 475
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-03-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-review/W2-REV-03-review.md",
    "loc": 254
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-IMPR-05-improve.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-review/W2-IMPR-05-improve.md",
    "loc": 114
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-05-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-review/W2-REV-05-review.md",
    "loc": 66
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-IMPR-06-improve.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-review/W2-IMPR-06-improve.md",
    "loc": 204
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-04-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-review/W2-REV-04-review.md",
    "loc": 85
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-01-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-review/W2-REV-01-review.md",
    "loc": 366
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-02-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-review/W2-REV-02-review.md",
    "loc": 434
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w2-review/W2-REV-06-delta.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w2-review/W2-REV-06-delta.md",
    "loc": 163
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w5-impl/W5-IMPL-05-docs-truth.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w5-impl/W5-IMPL-05-docs-truth.md",
    "loc": 324
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w5-impl/W5-IMPL-01-hygiene.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w5-impl/W5-IMPL-01-hygiene.md",
    "loc": 379
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w5-impl/W5-IMPL-03-sandboxed-mcp.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w5-impl/W5-IMPL-03-sandboxed-mcp.md",
    "loc": 410
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w5-impl/W5-IMPL-04-observability.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w5-impl/W5-IMPL-04-observability.md",
    "loc": 338
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w5-impl/W5-IMPL-02-session.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w5-impl/W5-IMPL-02-session.md",
    "loc": 191
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w3-review/W3-REV-02-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w3-review/W3-REV-02-review.md",
    "loc": 283
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w3-review/W3-REV-03-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w3-review/W3-REV-03-review.md",
    "loc": 315
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/reports/w3-review/W3-REV-01-review.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/reports/w3-review/W3-REV-01-review.md",
    "loc": 253
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPL-05.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-IMPL-05.md",
    "loc": 39
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-05.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W2-IMPL-05.md",
    "loc": 6
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-IMPL-01.md",
    "loc": 44
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPR-02.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-IMPR-02.md",
    "loc": 39
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-04.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W2-IMPL-04.md",
    "loc": 37
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W2-IMPL-03.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPR-03.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W1-IMPR-03.md",
    "loc": 39
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-05.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W1-IMPL-05.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-REV-03.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-REV-03.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W3-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W3-IMPL-01.md",
    "loc": 7
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W3-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W3-IMPL-03.md",
    "loc": 6
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W1-IMPL-03.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-IMPR-01.md",
    "loc": 41
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W2-IMPL-01.md",
    "loc": 37
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-REV-05.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-REV-05.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-06.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W2-IMPL-06.md",
    "loc": 6
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-REV-01.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-REV-01.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W3-IMPR-01.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W3-IMPR-01.md",
    "loc": 7
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W1-IMPL-02.md",
    "loc": 39
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPR-04.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W1-IMPR-04.md",
    "loc": 43
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W3-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W3-IMPL-02.md",
    "loc": 7
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-IMPL-02.md",
    "loc": 41
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-01.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W1-IMPL-01.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPL-03.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-IMPL-03.md",
    "loc": 37
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-04.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W1-IMPL-04.md",
    "loc": 39
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-REV-02.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-REV-02.md",
    "loc": 37
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-IMPL-04.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-IMPL-04.md",
    "loc": 37
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W0-REV-04.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W0-REV-04.md",
    "loc": 37
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-07.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W1-IMPL-07.md",
    "loc": 39
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W2-IMPL-02.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W2-IMPL-02.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/briefs/W1-IMPL-06.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/briefs/W1-IMPL-06.md",
    "loc": 38
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/templates/gate-report.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/templates/gate-report.md",
    "loc": 14
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/templates/review-tests.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/templates/review-tests.md",
    "loc": 19
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/templates/review-code.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/templates/review-code.md",
    "loc": 21
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/templates/report-implementation.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/templates/report-implementation.md",
    "loc": 33
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/templates/report-investigation.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/templates/report-investigation.md",
    "loc": 17
   },
   {
-   "path": "docs/agent-ops/20261109-next-spec/templates/STANDING-ORDERS.md",
+   "path": "docs/agent-ops/archive/20261109-next-spec/templates/STANDING-ORDERS.md",
    "loc": 45
   },
   {
@@ -4426,7 +4426,7 @@
    "loc": 72
   },
   {
-   "path": "docs/plans/2026-11-09-next-spec-revised.md",
+   "path": "docs/plans/archive/2026-11-09-next-spec-revised.md",
    "loc": 248
   },
   {
@@ -4434,19 +4434,19 @@
    "loc": 493
   },
   {
-   "path": "docs/plans/w3-w5.md",
+   "path": "docs/plans/archive/w3-w5.md",
    "loc": 901
   },
   {
-   "path": "docs/plans/2026-11-08-agents-update.md",
+   "path": "docs/plans/archive/2026-11-08-agents-update.md",
    "loc": 84
   },
   {
-   "path": "docs/plans/2026-11-08-memory-residuals-fix.md",
+   "path": "docs/plans/archive/2026-11-08-memory-residuals-fix.md",
    "loc": 103
   },
   {
-   "path": "docs/plans/2026-11-12-ci-python-interpreter.md",
+   "path": "docs/plans/archive/2026-11-12-ci-python-interpreter.md",
    "loc": 76
   },
   {
@@ -4458,7 +4458,7 @@
    "loc": 342
   },
   {
-   "path": "docs/plans/w6-w7-w9.md",
+   "path": "docs/plans/archive/w6-w7-w9.md",
    "loc": 378
   },
   {

@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Mapping
 from typing import Any
 
 from paa.core.types import EventType
@@ -137,6 +137,8 @@ class ThreadJournal:
         harness: str,
         packet_sha256: str,
         workspace: str,
+        workspace_manifest: Mapping[str, Any] | None = None,
+        resume_acknowledged: str | None = None,
     ) -> LedgerEvent:
         """Append ``THREAD_SEGMENT_STARTED`` — the ledger-before-effect row.
 
@@ -144,6 +146,18 @@ class ThreadJournal:
         the child's exit leaves an open segment the engine closes as
         ``interrupted`` on the next touch, which is only recoverable
         because the row came first.
+
+        Two additive, conditional keys (the coder journal's rule: a key that
+        carries no information is omitted, not nulled — and the v1 goldens
+        stay byte-identical for stints that carry neither):
+
+        * ``workspace_manifest`` — the bounded start manifest summary the
+          engine captured before the spawn (digest, counts, artifact path,
+          or the capture error). The crash truth's baseline row.
+        * ``resume_acknowledged`` — the workspace verdict the caller
+          explicitly acknowledged to resume onto (set only when the previous
+          stint closed ``interrupted`` with a blocking verdict and the
+          resume carried the acknowledge — no silent resume-as-if-clean).
         """
         payload: dict[str, Any] = {
             "v": 1,
@@ -153,6 +167,10 @@ class ThreadJournal:
             "packet_sha256": packet_sha256,
             "workspace": redact(workspace),
         }
+        if workspace_manifest is not None:
+            payload["workspace_manifest"] = dict(workspace_manifest)
+        if resume_acknowledged is not None:
+            payload["resume_acknowledged"] = resume_acknowledged
         return await self._append(
             EventType.THREAD_SEGMENT_STARTED,
             payload,
@@ -169,6 +187,7 @@ class ThreadJournal:
         timed_out: bool,
         duration_ms: float,
         record_run_dir: str | None,
+        workspace_state: Mapping[str, Any] | None = None,
     ) -> LedgerEvent:
         """Append ``THREAD_SEGMENT_ENDED`` — the stint's outcome row.
 
@@ -177,6 +196,13 @@ class ThreadJournal:
         at the recorder's run directory when the stint ran under
         ``--record``, and is ``None`` for a plainly contained stint — the
         two containment stories are named, never collapsed.
+
+        ``workspace_state`` rides only on an ``interrupted`` close: the
+        crash truth the engine computed for the stint (verdict, both
+        manifest digests, the bounded named drift or the unknown reason),
+        the same dict the thread record carries. A ``completed`` close
+        carries no workspace key — a completed stint's workspace story
+        belongs to the recorder's manifest delta, not to this row.
         """
         if reason not in _REASONS:
             raise ValueError(
@@ -193,6 +219,8 @@ class ThreadJournal:
             "duration_ms": round(duration_ms, 3),
             "record_run_dir": record_run_dir,
         }
+        if workspace_state is not None:
+            payload["workspace_state"] = dict(workspace_state)
         return await self._append(
             EventType.THREAD_SEGMENT_ENDED,
             payload,

@@ -20,7 +20,7 @@ Read fully (content + line anchors verified):
 | docs/adr/README.md | 107 |
 | docs/ROADMAP.md | 245 |
 | docs/glossary.md | 168 |
-| docs/2026-11-09-next-spec.md | 283 |
+| docs/plans/archive/2026-11-09-next-spec.md | 283 |
 | docs/security/security-model-and-trust-boundaries.md | 207 |
 | docs/architecture/repository-map.md | 183 |
 | docs/reviews/documentation-audit.md | 133 |
@@ -38,10 +38,10 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 ## Execution paths traced
 
 1. **README Quick start → CLI registry**: every command in README.md:41-68 traced to `src/paa/cli/main.py` and cli/ submodules: init (main.py:1797), doctor (:449), submit (:144), ledger (:263), recover (:431), serve (:724), chat (chat.py:228 callback), observe (src/paa/cli/main.py:1613), record run (src/paa/cli/record.py:83), record verify (:322), attest build (attest.py:124), verify (main.py:1669), mcp serve (src/paa/cli/mcp.py:139), memory facts (main.py:1150), agent (coder.py:89). Extras `vector/graph/embeddings/api/tui` verified in pyproject.toml:37-62. `paa rollback` (main.py:314) verified for README:186's effect-registry claim; `runtime.py:465-467` span/execution-run claim verified at runtime.py:444-467. [Re-anchored 2026-12-14 — the wave-3 registry shifts and the misses the mechanical-delta remap left.]
-2. **ACP claim audit**: README.md:257/274/276 ("no ACP server or client exists", "planned W7") → src/paa/cli/acp.py (serve:83, client:132) → src/paa/acp/{server 490, client 666, protocol 275, fs 145}.py → ADR-0053 (docs/adr/0053-acp-v1-minimal.md:1-17, "Accepted", "Recorded 2026-11-25 by Wave 7 task C7.6") → tests/acp/ (7 test files, 2,174 LOC per inventory) → AGENTS.md board W7-C7.6 row + "Known left" lines 867–868.
+2. **ACP claim audit**: README.md:263/274/276 ("no ACP server or client exists", "planned W7") → src/paa/cli/acp.py (serve:83, client:132) → src/paa/acp/{server 490, client 666, protocol 275, fs 145}.py → ADR-0053 (docs/adr/0053-acp-v1-minimal.md:1-17, "Accepted", "Recorded 2026-11-25 by Wave 7 task C7.6") → tests/acp/ (7 test files, 2,174 LOC per inventory) → AGENTS.md board W7-C7.6 row + "Known left" lines 867–868.
 3. **Docs path:line lock**: tests/conventions/test_docs_references.py (scope: docs/** + README + AGENTS; exclusions {"docs/agent-ops","docs/plans"} asserted at :187; admits "wrong without being broken" blind spot). Sampled cited anchors in docs/README.md §A, repository-map.md entry-points, deployment-and-runtime.md startup, glossary.md, security doc against actual files.
-4. **Duplication**: byte-diff of docs/plans/w3-w5.md vs "docs/plans and audits/w3-w5.md" (identical), plans/w6-w7-w9.md vs plans-and-audits copy (6 drift hunks, citation-line drift), docs/MCP_AND_PLUGINS.md root vs plans-and-audits copy (143 diff lines; root = post-C5.3 updated, plans-and-audits = pre-W5 snapshot claiming `DockerSandbox` implements `open()`).
-5. **Env keys**: regex scan of all src/tests for `PAA_*` vs .env.example + compose files + docs/operations/configuration-and-environment.md; verified `require_explicit_mandate` (config.py:409-410, ledger/mandate.py:251), `PAA_SECRET_PASSPHRASE` (skills/secrets.py:426), `PAA_EVAL_TASKS_DIR` (evals/tasks.py:50,328) against code reads; classified pydantic-nested keys and deploy/fetch-images.sh host knobs to avoid false positives.
+4. **Duplication**: byte-diff of docs/plans/archive/w3-w5.md vs "docs/plans/archive/w3-w5.md" (identical), plans/w6-w7-w9.md vs plans-and-audits copy (6 drift hunks, citation-line drift), docs/MCP_AND_PLUGINS.md root vs plans-and-audits copy (143 diff lines; root = post-C5.3 updated, plans-and-audits = pre-W5 snapshot claiming `DockerSandbox` implements `open()`).
+5. **Env keys**: regex scan of all src/tests for `PAA_*` vs .env.example + compose files + docs/operations/configuration-and-environment.md; verified `require_explicit_mandate` (config.py:411-412, ledger/mandate.py:251), `PAA_SECRET_PASSPHRASE` (skills/secrets.py:426), `PAA_EVAL_TASKS_DIR` (evals/tasks.py:50,328) against code reads; classified pydantic-nested keys and deploy/fetch-images.sh host knobs to avoid false positives.
 6. **Sandbox contradiction hunt**: README.md:209/268 vs docs/security doc (§5, Known limitations) vs ADR-0024 vs docs/MCP_AND_PLUGINS.md (both copies) vs modules/sandbox.md — consistent except the stale plans-and-audits copy and the security doc's stale observability claim.
 7. **Daemon maintenance**: docs/runtime/background-jobs-and-events.md vs docs/operations/deployment-and-runtime.md vs daemon.py:193-215 (_run_curation_tick) and :429 (DecaySweeper fallback), reflection loop at :216+.
 8. **Link checker**: inlined python over 559 files; 384 relative links resolve, 17 broken outside docs/agent-ops, 35 inside. Byte-verified the two non-ADR-index hits (real break vs example-syntax).
@@ -53,7 +53,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (truthfulness)
 - Component: README.md / acp
-- Location: README.md:257 ("No ACP server or client exists (an earlier "experimental ACP server" claim described code that was never built); ACP v1 is planned for W7 (SPEC 2 §6)"), README.md:274 ("the ACP server once listed here was never built and remains planned (W7, SPEC 2 §6)"), README.md:276 ("build ACP v1 (none exists today to harden; SPEC 2 §6)")
+- Location: README.md:263 ("No ACP server or client exists (an earlier "experimental ACP server" claim described code that was never built); ACP v1 is planned for W7 (SPEC 2 §6)"), README.md:274 ("the ACP server once listed here was never built and remains planned (W7, SPEC 2 §6)"), README.md:276 ("build ACP v1 (none exists today to harden; SPEC 2 §6)")
 - Root cause: README's honesty campaign (deleting an earlier false claim) was not revisited after Wave 7 actually shipped ACP v1 (C7.6, closed 2026-11-25).
 - Trigger: a reader (or harness) trusts the README's implementation-status section.
 - Expected: status claims match the checkout (the README itself promises at :9 that status lines describe "implementation boundaries").
@@ -71,7 +71,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Root cause: ROADMAP last reviewed 2026-11-06; Waves 6/7/8/9 (2026-11-24→30) landed coder ledger integration (ADR-0046), mandates, pipelines, observe/attest/record/eval/thread/acp, but the roadmap was never re-baselined.
 - Trigger: README.md:252 directs readers to ROADMAP for "The detailed, ordered plan and exit criteria".
 - Expected: a document README calls the plan of record reflects the tree.
-- Actual: all four "not true yet" bullets are now false or superseded (coder is on the facade with TOOL_CALL_* events; MANDATE_GRANTED exists; tree is 111,338 lines / 5,875 tests per README.md:315); even the intermediate SPEC-1 baseline (57,300 lines at b8570a6, docs/2026-11-09-next-spec.md:34) post-dates it. The operative plan actually lives in docs/plans/2026-11-21-next-spec-2.md + AGENTS.md's board — not stated anywhere in ROADMAP.
+- Actual: all four "not true yet" bullets are now false or superseded (coder is on the facade with TOOL_CALL_* events; MANDATE_GRANTED exists; tree is 111,338 lines / 5,875 tests per README.md:315); even the intermediate SPEC-1 baseline (57,300 lines at b8570a6, docs/plans/archive/2026-11-09-next-spec.md:36) post-dates it. The operative plan actually lives in docs/plans/2026-11-21-next-spec-2.md + AGENTS.md's board — not stated anywhere in ROADMAP.
 - Impact: readers plan against a fiction; the doc README endorses contradicts the README's own build-status table.
 - Recommended fix: re-baseline the "Where things stand" section against `scripts/status.py` output, add a pointer that SPEC 2 + the AGENTS board are the operative sequencing, or banner it as horizon-history like EXTENSIBILITY_PIPELINES.md does.
 - Missing test: extend the status `--check` job to ROADMAP's "Where things stand" numbers (H1.7 "Documentation truth" already asked for this pattern; it covers README only).
@@ -81,9 +81,9 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (consistency)
 - Component: README.md / docs/README.md
-- Location: README.md:325 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doctor/serve/mode/tui/agent/memory/chat/mcp`") vs docs/README.md:40 ("`paa submit/run/status/ledger/recover/doctor/serve/agent/mode/tui/memory/chat/mcp/pipeline/observe/attest/verify/rollback`") vs actual registry (src/paa/cli/main.py:128-1541)
+- Location: README.md:331 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doctor/serve/mode/tui/agent/memory/chat/mcp`") vs docs/README.md:40 ("`paa submit/run/status/ledger/recover/doctor/serve/agent/mode/tui/memory/chat/mcp/pipeline/observe/attest/verify/rollback`") vs actual registry (src/paa/cli/main.py:128-1541)
 - Root cause: hand-maintained lists; Wave 7/8/9 registrations (observe, attest, verify, record, eval, thread, acp, skills, improve, pipeline, init, rollback) never fully propagated.
-- Trigger: any reader checking CLI surface; the README's Quick start itself (README.md:52-70) uses `paa observe`, `paa record`, `paa attest`, `paa verify` — none of which README.md:325 lists, and `paa acp` (a whole top-level group, main.py:1565) is absent from both lists.
+- Trigger: any reader checking CLI surface; the README's Quick start itself (README.md:56-74) uses `paa observe`, `paa record`, `paa attest`, `paa verify` — none of which README.md:331 lists, and `paa acp` (a whole top-level group, main.py:1565) is absent from both lists.
 - Expected: one accurate inventory, or a generated one.
 - Actual: two contradictory partial lists; real surface is 18 commands/groups including init (main.py:1797) and rollback (main.py:314).
 - Impact: low per-instance but it is the first touchpoint for every new user/agent; also feeds F-23-01's confusion.
@@ -109,7 +109,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (duplication/hygiene)
 - Component: docs/plans, docs/plans and audits
-- Location: docs/plans/w3-w5.md == "docs/plans and audits/w3-w5.md" (901 LOC, byte-identical); docs/plans/w6-w7-w9.md vs "plans and audits/w6-w7-w9.md" (378 LOC, drift hunks at :71/:74/:103-104/:134/:237-238 — e.g. `src/paa/storage/coldlake/cas.py:64` vs `:65`, `api/app.py:42` vs `:44`, `src/paa/agents/orchestrator.py:329` vs `builtin.py:607`+ADR-0034); docs/MCP_AND_PLUGINS.md (root, 1785 LOC, updated post-Wave-5: "Both have since changed (C5.3, Wave 5)") vs "plans and audits/MCP_AND_PLUGINS.md" (1768 LOC, pre-W5 snapshot still claiming `SandboxSession` "implemented on `DockerSandbox` as `docker run --runtime=runsc`", which contradicts modules/sandbox.md and ADR-0006); docs/README.md:146 links `[MCP_AND_PLUGINS.md](<plans and audits/MCP_AND_PLUGINS.md>)`
+- Location: docs/plans/archive/w3-w5.md == "docs/plans/archive/w3-w5.md" (901 LOC, byte-identical); docs/plans/archive/w6-w7-w9.md vs "plans/archive/w6-w7-w9-legacy-copy.md" (378 LOC, drift hunks at :71/:74/:103-104/:134/:237-238 — e.g. `src/paa/storage/coldlake/cas.py:64` vs `:65`, `api/app.py:42` vs `:44`, `src/paa/agents/orchestrator.py:329` vs `builtin.py:607`+ADR-0034); docs/MCP_AND_PLUGINS.md (root, 1785 LOC, updated post-Wave-5: "Both have since changed (C5.3, Wave 5)") vs "plans and audits/MCP_AND_PLUGINS.md" (1768 LOC, pre-W5 snapshot still claiming `SandboxSession` "implemented on `DockerSandbox` as `docker run --runtime=runsc`", which contradicts modules/sandbox.md and ADR-0006); docs/README.md:146 links `[MCP_AND_PLUGINS.md](<plans and audits/MCP_AND_PLUGINS.md>)`
 - Root cause: "plans and audits/" is a frozen pre-execution snapshot folder (w3-w5, w6-w7-w9, MCP_AND_PLUGINS, flexability-audit); docs/plans/ became the living plan dir; the root MCP_AND_PLUGINS.md was refreshed in place but the index still points at the snapshot.
 - Trigger: a reader following the docs index gets the outdated containment claims (gVisor duplex "implemented" — false per ADR-0006/README:209).
 - Expected: the index links the authoritative copy; historical snapshots are clearly dated/labelled.
@@ -138,12 +138,12 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Category: docs (contradiction)
 - Component: docs/security/security-model-and-trust-boundaries.md
 - Location: :182–184 ("**Observability is untested.** Metrics/tracing code exists but is never validated (`AGENTS.md:97`)") vs README.md:312 ("Observability … Tested — … the wire proof", "190"), docs/operations/deployment-and-runtime.md:140-148 ("wired into … 190 tests in `tests/observability/`"), tests/observability/ (4,444 LOC per inventory)
-- Root cause: the security doc (like docs/README.md:175 and the reviews audit) predates W9B-2 (2026-11-30), which wired observability into Runtime.run and added the 190-test suite plus the OTLP wire proof.
+- Root cause: the security doc (like docs/README.md:178 and the reviews audit) predates W9B-2 (2026-11-30), which wired observability into Runtime.run and added the 190-test suite plus the OTLP wire proof.
 - Trigger: a security reviewer reading the trust-boundaries doc will under-credit the system's audited behaviour.
 - Expected: security claims track reality (this doc's whole premise is "confirmed controls (verified in source)").
-- Actual: stale claim; also its `AGENTS.md:97` anchor now lands on the "Storage is a polyglot" header, not any observability statement. Double-staleness: docs/README.md:175 still claims deployment-and-runtime.md "still describes observability as untested", but that file was already fixed.
+- Actual: stale claim; also its `AGENTS.md:97` anchor now lands on the "Storage is a polyglot" header, not any observability statement. Double-staleness: docs/README.md:178 still claims deployment-and-runtime.md "still describes observability as untested", but that file was already fixed.
 - Impact: material mis-statement in the security narrative; cross-doc contradiction on a gate-relevant claim.
-- Recommended fix: replace :182–184 with the wired/190-test statement (keeping the honest note that AST/policy coverage of security-relevant log emission is partial); delete the stale §E bullet at docs/README.md:175.
+- Recommended fix: replace :182–184 with the wired/190-test statement (keeping the honest note that AST/policy coverage of security-relevant log emission is partial); delete the stale §E bullet at docs/README.md:178.
 - Missing test: none — this is the "wrong without being broken" class; needs a human truth pass or a claims checklist test for the security doc.
 
 ### [F-23-08] Two operations docs disagree on what the daemon's 6-hour maintenance loop runs
@@ -152,7 +152,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Category: docs (contradiction)
 - Component: docs/runtime/background-jobs-and-events.md
 - Location: docs/runtime/background-jobs-and-events.md:20 (table row: "Maintenance | 6h | `DecaySweeper(db).sweep()` — evicts stale facts per domain decay policy (`daemon.py:193`)") vs docs/operations/deployment-and-runtime.md:58-63, 67–80 ("runs the full curator … first tick is a dry-run preview; the second deletes") vs src/paa/daemon.py:193-212 (`_maintenance_loop` → `_run_curation_tick` under `_curation_lock`), :429 (bare `DecaySweeper.sweep()` is only the documented fallback), :216+ (`_reflection_loop`, weekly, missing from the background doc entirely)
-- Root cause: background-jobs-and-events.md was written before the 20261107-integration-fix/memory-polish runs made the curator the maintenance path; docs/README.md:126 names deployment-and-runtime.md the "authoritative" runbook, but the stale doc was never demoted or updated.
+- Root cause: background-jobs-and-events.md was written before the 20261107-integration-fix/memory-polish runs made the curator the maintenance path; docs/README.md:129 names deployment-and-runtime.md the "authoritative" runbook, but the stale doc was never demoted or updated.
 - Trigger: an operator reading the shorter doc deletes nothing but also never learns the first-tick dry-run/delete safety rule.
 - Expected: one description of a destructive-adjacent loop.
 - Actual: the non-authoritative doc describes the fallback as the behaviour and omits the reflection loop and the curation lock.
@@ -165,7 +165,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (consistency)
 - Component: docs/VISION.md
-- Location: Horizon 0 (~line 229): "an experimental ACP server" (contradicts README.md:257 "no ACP server" and understates the shipped v1); Horizon 1 (~lines 240–243): mandates include "`TRIGGER_RECEIVED`, `ELIGIBILITY_DECIDED` … `MANDATE_GRANTED`" — SPEC 1 D-1 (docs/2026-11-09-next-spec.md:108) deliberately narrowed v0 to `MANDATE_GRANTED`/`MANDATE_REFUSED`, and N2.1 landed only those.
+- Location: Horizon 0 (~line 229): "an experimental ACP server" (contradicts README.md:263 "no ACP server" and understates the shipped v1); Horizon 1 (~lines 240–243): mandates include "`TRIGGER_RECEIVED`, `ELIGIBILITY_DECIDED` … `MANDATE_GRANTED`" — SPEC 1 D-1 (docs/plans/archive/2026-11-09-next-spec.md:113) deliberately narrowed v0 to `MANDATE_GRANTED`/`MANDATE_REFUSED`, and N2.1 landed only those.
 - Root cause: vision doc last reviewed 2026-11-06; the wave specs that amended the plan never wrote back.
 - Trigger: reader cross-checking VISION (which README.md:252 also endorses) against the ledger's `EventType` set.
 - Expected: vision vocabulary marked as amended where specs overrode it.
@@ -193,7 +193,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (config completeness)
 - Component: docs/operations/configuration-and-environment.md, .env.example
-- Location: src/paa/config.py:409-410 (`require_explicit_mandate: bool = False`, comment naming `PAA_POLICY__REQUIRE_EXPLICIT_MANDATE`) + src/paa/ledger/mandate.py:251 — absent from the doc's PolicySettings table (docs/operations/configuration-and-environment.md:141-146, which lists only mode/anti_goal_threshold/auto_confidence_floor/always_gate_risk_profile/latency_budget_ms); src/paa/skills/secrets.py:426 (`os.environ.get("PAA_SECRET_PASSPHRASE")` — the secrets-store passphrase; when unset "a random key was written next…" at :402) — absent from both the configuration doc and .env.example; src/paa/evals/tasks.py:50,328 (`PAA_EVAL_TASKS_DIR`) — absent from both.
+- Location: src/paa/config.py:411-412 (`require_explicit_mandate: bool = False`, comment naming `PAA_POLICY__REQUIRE_EXPLICIT_MANDATE`) + src/paa/ledger/mandate.py:251 — absent from the doc's PolicySettings table (docs/operations/configuration-and-environment.md:141-146, which lists only mode/anti_goal_threshold/auto_confidence_floor/always_gate_risk_profile/latency_budget_ms); src/paa/skills/secrets.py:426 (`os.environ.get("PAA_SECRET_PASSPHRASE")` — the secrets-store passphrase; when unset "a random key was written next…" at :402) — absent from both the configuration doc and .env.example; src/paa/evals/tasks.py:50,328 (`PAA_EVAL_TASKS_DIR`) — absent from both.
 - Root cause: the configuration doc is otherwise impressively complete (verified: `container_runtime` :149, `otlp_endpoint` :197, `cross_session_episodic` :221 all present), but Wave-7/9 fields post-date it.
 - Trigger: an operator relying on the doc's promise ("every `PAA_*` setting", docs/README.md:67) — in particular the mandate strict mode (a policy behaviour) and the secret-store passphrase (a security-adjacent knob whose default behaviour is non-obvious).
 - Expected: claimed-complete config doc covers all Settings fields and named env reads.
@@ -270,14 +270,14 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Actual: broken (link checker: 559 files scanned, 384 resolved, 17 broken outside agent-ops — 15 are the disclosed index-only ADR rows at docs/adr/README.md:22-39 (F-23-04), 1 is example syntax `[text](target)` inside a plan (false positive), 1 is this; 35 further broken links inside docs/agent-ops/, which the tree's own convention (docs lock exclusion, AGENTS.md:495-498) allows to rot).
 - Impact: minor; the supersession chain is a common entry point.
 - Recommended fix: correct the filename; optionally write the long-proposed markdown-link lock (next finding).
-- Missing test: `tests/conventions/test_markdown_links.py` — proposed by SPEC-1 N0.1 (docs/plans/2026-11-09-next-spec-revised.md:100) and never built; it would have caught this and the ADR-index links.
+- Missing test: `tests/conventions/test_markdown_links.py` — proposed by SPEC-1 N0.1 (docs/plans/archive/2026-11-09-next-spec-revised.md:102) and never built; it would have caught this and the ADR-index links.
 
 ### [F-23-17] No markdown-link lock exists (proposed twice, never built)
 - Severity: Improvement
 - Confidence: confirmed
 - Category: testing (docs tooling)
 - Component: tests/conventions/, scripts
-- Location: docs/plans/2026-11-09-next-spec-revised.md:100 (N0.1: "add `test_markdown_links.py` … fail on any broken relative link in `README.md` and `docs/*.md`"); docs/reviews/documentation-audit.md:103 ("Internal Markdown links … were not programmatically validated") and :123 ("Programmatically validate internal Markdown links"); SPEC-1 §2 baseline table (docs/2026-11-09-next-spec.md:54-63) documented the earlier broken-link crop and noted "none of this failed a build"
+- Location: docs/plans/archive/2026-11-09-next-spec-revised.md:102 (N0.1: "add `test_markdown_links.py` … fail on any broken relative link in `README.md` and `docs/*.md`"); docs/reviews/documentation-audit.md:103 ("Internal Markdown links … were not programmatically validated") and :123 ("Programmatically validate internal Markdown links"); SPEC-1 §2 baseline table (docs/plans/archive/2026-11-09-next-spec.md:59-68) documented the earlier broken-link crop and noted "none of this failed a build"
 - Root cause: the path:line lock (tests/conventions/test_docs_references.py) was built; the companion link lock was not.
 - Trigger: any file move/rename (e.g., VISION.md's move, ADR numbering).
 - Expected: relative md links in lock-scope docs resolve.
@@ -319,7 +319,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (broken cross-reference)
 - Component: docs/README.md, docs/agent-ops/
-- Location: docs/agent-ops/20261109-next-spec/ (121 md files — the largest run trail) contains no SUMMARY.md (00-mission.md, 01-work-ledger.md, COMMS.md, briefs, gates, ownership, reports, templates only), while the sibling runs (20261022-w6-w7-w9, 20261024-memory-polish, 20261106-memory-remembering-agent, 20261107-integration-fix) all have one; docs/README.md:152-154 indexes only the 20261106 run's SUMMARY.md, and docs/README.md:180 cites "the run [SUMMARY.md] §5/§14" for that run only
+- Location: docs/agent-ops/archive/20261109-next-spec/ (121 md files — the largest run trail) contains no SUMMARY.md (00-mission.md, 01-work-ledger.md, COMMS.md, briefs, gates, ownership, reports, templates only), while the sibling runs (20261022-w6-w7-w9, 20261024-memory-polish, 20261106-memory-remembering-agent, 20261107-integration-fix) all have one; docs/README.md:152-154 indexes only the 20261106 run's SUMMARY.md, and docs/README.md:180 cites "the run [SUMMARY.md] §5/§14" for that run only
 - Root cause: the largest run closed via the board (AGENTS.md) instead of a run-folder SUMMARY; not a defect of the others.
 - Trigger: an auditor walking all five run trails for closure evidence.
 - Expected: uniform run-trail closure shape (the tree's own template convention).
@@ -359,7 +359,7 @@ n/a — docs tooling. Inspected instead:
 | docs/MCP_AND_PLUGINS.md (root) | KEEP | The authoritative, post-Wave-5-updated copy; add to docs/README map (F-23-05) |
 | docs/Core Architecture Specification and Production Runtime RFC.md | KEEP (ARCHIVE-labelled) | Aspirational v4.0 RFC; already caveated at docs/README.md:148-150 ("not normative", deviations tracked); never DELETE — it is the deviation baseline every ADR cites |
 | docs/A Disciplined System for Computational Attention Allocation.md | KEEP (ARCHIVE-labelled) | Vision essay; already caveated at docs/README.md:149 (scorer deviates per ADR-0012) |
-| docs/2026-11-09-next-spec.md | KEEP (ARCHIVE-labelled) | Executed SPEC 1; status-dated at :3; its baseline table (:28–40) is explicitly historical |
+| docs/plans/archive/2026-11-09-next-spec.md | KEEP (ARCHIVE-labelled) | Executed SPEC 1; status-dated at :3; its baseline table (:28–40) is explicitly historical |
 | docs/coder-agent.md | KEEP | Current (SPEC 2 C8.3 position, registry pin, W9 era) |
 | docs/glossary.md | UPDATE | F-23-12 (anchors + missing Wave-6–9 vocabulary) |
 | .env.example | UPDATE (minor) | Accurate and well-commented for its Docker/laptop scope; add PAA_SECRET_PASSPHRASE note or pointer (F-23-11); scope statement at :10–18 is honest |

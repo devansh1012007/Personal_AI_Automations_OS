@@ -145,7 +145,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: consistency
 - Component: thread/engine + thread/journal
-- Location: src/paa/thread/engine.py:313-330 (journal `segment_started` → `open_segment` → `save_thread`); 469–503 (`_close_dangling` reads `thread.last_open_segment()` from the file, never the ledger); docstring claim at src/paa/thread/journal.py:141-147
+- Location: src/paa/thread/engine.py:570-582 (journal `segment_started` → `open_segment` → `save_thread`); 469–503 (`_close_dangling` reads `thread.last_open_segment()` from the file, never the ledger); docstring claim at src/paa/thread/journal.py:141-147
 - Root cause: the engine journals STARTED *before* persisting the segment to the file (ledger-before-effect, correct), but the recovery that closes a crash-dangled segment scans the *file*, not the lineage. A crash in the window between the ledger append and `save_thread` leaves a STARTED row with no matching ENDED row forever: the next touch finds no open segment in the file and opens a new one.
 - Trigger: process kill between `journal.segment_started` (src/paa/thread/engine.py:316) and `save_thread` (src/paa/thread/engine.py:330).
 - Expected: recovery reconciles from the ledger — the package's own stated invariant ("the ledger is the truth… the file is a projection", `thread/__init__.py:30-34`; journal.py's claim that the open segment "is only recoverable because the row came first").

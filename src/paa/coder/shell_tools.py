@@ -35,27 +35,85 @@ that is a jail on where relative paths land, not a chroot — a shell script
 can still name absolute paths. The tool does not pretend otherwise, and
 the result's ``isolation_level`` is what the Wave-2 ledger must attest.
 
-The protected-path model gets the same honesty, as an explicit
-``protected_paths_enforced`` flag on every payload. The fs and git tools
-jail-then-protect each path a call names; a shell script is shell syntax
-by design, so the tool jail-then-protects only the *cwd* and cannot know
-what paths the script itself names — and no backend (``PROCESS`` or
-``NAMESPACE``) denies access to a protected path inside the mounted
-workspace either. The flag is therefore ``False`` everywhere today; it
-exists so an operator reading a payload never has to infer that "the
-bash tool passed the jail" means only "the cwd passed the jail". If a
-backend one day enforces the protected-path model for shell children,
-this is the value that flips — and the payloads stay honest without a
-schema change.
+The protected-path model is now enforced, in three layers on every call,
+and the flag below states it truthfully. **Layer 1 — the static refusal
+scan** (pre-execution): before any process starts, the script text is
+scanned for references to protected paths — relative or absolute, ``~`` and
+``$HOME``/``$TMPDIR`` spellings (the child env points all of those at the
+workspace), ``./``-prefixed, ``..``-traversed, case-shifted, quoted,
+backslash-escaped, glob-wildcarded, and the ``a/``/``b/`` header forms a
+``git apply`` diff text uses. Any reference — read or write context — is
+refused as ``PROTECTED_PATH_REFERENCE`` before the child exists. The scan
+is deliberately total (not read/write-aware) and lexical (not a shell
+parser): the fs tools refuse *reads* of protected paths just as they
+refuse writes, so a shell reference is refused outright too, and a
+spelling the scan cannot decode (hex escapes, computed indirection) falls
+to the two runtime layers instead of to wishful parsing.
+
+**Layer 2 — the read-only window** (runtime enforcement): for the
+duration of each call every protected object the workspace walk finds is
+chmod'd read-only — files to ``0444``, directories to ``0555`` with their
+contents walked recursively — and the exact original modes are restored in
+a ``finally``. On POSIX this genuinely blocks a same-user child from
+opening a protected file for writing and from creating or deleting inside
+a protected directory (the child is not root). Symlinks are never chmod'd
+*through*: the resolved target is the protected object and carries the
+mode, so a link inside the writable area pointing at a protected path
+writes into a read-only inode and fails. If a chmod fails mid-window the
+partial window is rolled back and the call is refused with
+``PROTECTED_PATH_UNENFORCEABLE`` — never silently degraded — and on
+non-POSIX hosts (where mode bits cannot bind the child the way the claim
+requires) every call is refused the same way.
+
+**Layer 3 — the drift backstop**: the protected set is probed (size,
+mtime, content digest for files within a cap) before the child starts and
+re-enumerated and re-probed after it exits and the window is restored; any
+difference — including a protected object that appeared or vanished —
+fails the call as ``PROTECTED_PATH_DRIFT`` and the drifted labels are
+surfaced in the payload for the loop's compensation path.
+
+What the layers still do not do, stated rather than implied: mode changes
+are not blocked (``chmod`` needs only ownership, so a same-user child
+*could* re-widen a protected file mid-call — the static scan refuses the
+named spellings and the drift backstop catches the residue, but prevention
+would need a mechanism mode bits do not offer); and neither deletion nor
+*replacement* of a protected object whose **parent** is the writable
+workspace root (``.env``, ``.git`` at the root) is physically blocked —
+``unlink`` and ``rename`` both key on the parent directory, not the
+target's mode, so an atomic writer that never names the path in the
+script text (``git apply`` from a patch file written by an earlier call,
+a sed -i spelled through an interpreter) replaces the inode outright.
+Making the root read-only for the call would close that hole and break
+every legitimate root-level write with it, so the boundary is drawn at
+the layers instead: the scan refuses every form that *names* the
+protected path (read or write, including inlined ``git apply`` diff
+text), the window physically blocks open-for-write and membership
+changes inside protected directories, and the backstop fails the call as
+``PROTECTED_PATH_DRIFT`` when the protected set changed anyway — after
+the fact, detection rather than prevention, which is exactly why the
+backstop exists. The enforcement guarantee is scoped to the subprocess
+backend on POSIX. Container backends mount the same workspace read-write
+and their children run as unverified users (a root-in-container user
+defeats mode bits outright), so ``protected_paths_enforced=True`` asserts
+*the three layers ran on this call*; the verified enforcement claim behind
+it covers the ``PROCESS`` backend only. A cancelled call restores the
+window but skips the backstop verdict — the loop's FAILED row is the
+record there.
 """
 
 from __future__ import annotations
 
 import asyncio
+import fnmatch
+import hashlib
 import json
 import math
+import os
+import posixpath
 import re
+import stat
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +140,9 @@ __all__ = [
     "MAX_TIMEOUT_SECONDS",
     "OUTPUT_CAP_BYTES",
     "PROTECTED_PATHS_ENFORCED",
+    "REASON_PROTECTED_DRIFT",
+    "REASON_PROTECTED_REFERENCE",
+    "REASON_PROTECTED_UNENFORCEABLE",
     "BashTool",
     "build_bash_tool",
     "build_shell_tools",
@@ -113,16 +174,43 @@ MAX_TIMEOUT_SECONDS: float = 600.0
 OUTPUT_CAP_BYTES: int = 64 * 1024
 
 #: Whether a shell script is prevented from reaching the workspace's
-#: protected paths (``.git``, ``.env*``, ``PAA_HOME``). It is not, and this
-#: constant exists to say so in every payload instead of leaving an
-#: operator (or the ledger reader) to infer it. The tool jail-then-protects
-#: only the *cwd*; the script string is the owner-chosen surface, and no
-#: backend — ``PROCESS`` or ``NAMESPACE`` — denies a shell child access to
-#: a protected path inside the mounted workspace. ``False`` is the honest
-#: value at every isolation level the tree ships. A backend that one day
-#: enforces the protected-path model for shell children flips this flag,
-#: and every payload becomes truthful about it without a schema change.
-PROTECTED_PATHS_ENFORCED: bool = False
+#: protected paths (``.git``, ``.env*``, ``PAA_HOME``). True: every call
+#: runs the three enforcement layers named in the module docstring — the
+#: static reference scan before any process exists, the read-only chmod
+#: window around the child with exact restoration, and the post-call drift
+#: backstop — and every refusal names its reason
+#: (``REASON_PROTECTED_REFERENCE`` / ``REASON_PROTECTED_UNENFORCEABLE`` /
+#: ``REASON_PROTECTED_DRIFT``). The *guarantee* the flag stands for is
+#: scoped to the subprocess backend on POSIX: a same-user, non-root child
+#: cannot write what the window made read-only, cannot slip a listed
+#: reference spelling past the scan, and cannot leave the protected set
+#: changed without the backstop failing the call. It is not a claim about
+#: container backends (unverified against a container user, which may be
+#: root) and not a claim that a same-user child cannot ``chmod`` — mode
+#: changes need only ownership, and the drift backstop is the layer that
+#: catches them.
+PROTECTED_PATHS_ENFORCED: bool = True
+
+#: The named refusal reasons for the three enforcement layers. They ride
+#: the payload's ``reason`` field — the separate ledger field the jail
+#: contract exposes — so a protected-path refusal is greppable without
+#: parsing the error text.
+REASON_PROTECTED_REFERENCE: str = "PROTECTED_PATH_REFERENCE"
+REASON_PROTECTED_UNENFORCEABLE: str = "PROTECTED_PATH_UNENFORCEABLE"
+REASON_PROTECTED_DRIFT: str = "PROTECTED_PATH_DRIFT"
+
+#: The frozen protected-path reason strings (:mod:`paa.coder.workspace`).
+#: For objects inside the jail the enumeration surfaces the strings
+#: :func:`is_protected` returns verbatim; these module-local copies exist
+#: for the two classifications it cannot perform — a symlink inside the
+#: jail whose resolved target lands under ``PAA_HOME`` outside it
+#: (:func:`is_protected` refuses outside targets as jail escapes before
+#: protection is ever consulted) and the string-level scan's glob and
+#: segment matches. Copied, not imported, per the workspace module's own
+#: precedent for frozen strings (``_CONTROL_CHARS``).
+_PROTECTED_GIT_REASON = "protected path: git"
+_PROTECTED_ENV_REASON = "protected path: env"
+_PROTECTED_PAA_HOME_REASON = "protected path: paa-home"
 
 #: Defence-in-depth bounds on model-supplied strings. A shell script larger
 #: than this has no legitimate use behind this tool, and an env block of
@@ -274,15 +362,507 @@ def _parse_bool(value: Any, field: str) -> tuple[bool | None, str | None]:
     return None, f"{field} must be a boolean"
 
 
+# ---------------------------------------------------------------------------
+# Protected-path enforcement: scan, window, backstop (POSIX subprocess
+# contract — see the module docstring for the honest boundary of each layer)
+# ---------------------------------------------------------------------------
+
+
+#: Modes the read-only window applies. ``0444`` blocks open-for-write on a
+#: file; ``0555`` blocks creation, deletion and rename inside a directory.
+#: Neither blocks a same-user ``chmod`` (ownership suffices) — the scan and
+#: the drift backstop are the layers that cover mode tampering.
+_READONLY_FILE_MODE = 0o444
+_READONLY_DIR_MODE = 0o555
+
+#: Content-digest cap for the drift probe. Files at or under this size are
+#: hashed before and after the call so a backdated-mtime, same-size write
+#: is still caught; larger files (``.git`` packfiles) rely on size and
+#: mtime, and the residual risk is disclosed in the module docstring.
+_DRIFT_DIGEST_CAP_BYTES = 256 * 1024
+
+#: Token split for the reference scan. Shell-ish separators *and* ``=``
+#: (assignments and ``--flag=path`` spellings both surface the path half).
+#: Quotes are separators too: their content is what gets classified. A
+#: backslash is *not* a separator — on POSIX it is a legal filename
+#: character (the workspace jail keeps it) — the dequoted scan pass strips
+#: escapes instead.
+_TOKEN_SPLIT = re.compile(r"[\s|;&<>()'\"`+=]+")
+
+#: Glob metacharacters. A token carrying any of these is matched, both
+#: directions, against the protected name forms — ``.e*`` must be refused
+#: even though no segment literally equals ``.env``.
+_GLOB_CHARS = frozenset("*?[")
+
+#: The protected name forms the glob check matches against (git first, its
+#: reason being the more specific one).
+_GLOB_CANDIDATES: tuple[tuple[str, str], ...] = (
+    (".git", _PROTECTED_GIT_REASON),
+    (".env", _PROTECTED_ENV_REASON),
+)
+
+#: Sentinel substituted for the child-env spellings of the workspace
+#: (``build_child_env`` points ``HOME``, ``TMPDIR``/``TEMP``/``TMP`` at it,
+#: so ``$HOME/.env`` in a script *is* a workspace-relative reference).
+#: Long enough that a collision with literal script bytes is implausible.
+_HOME_MARK = "\x01paa-ws-mark\x01"
+
+
+class _WindowError(Exception):
+    """The read-only window cannot be established or the protected set
+    cannot be classified. Always a refusal — never a silent degrade."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ReferenceHit:
+    """One protected-path reference found in a script's text.
+
+    ``reason`` is the frozen protected-path reason string (mirroring
+    :func:`is_protected`'s return contract); ``token`` is the offending
+    script token, surfaced in the payload so the model can see which of
+    its own words tripped the scan.
+    """
+
+    reason: str
+    token: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ProtectedObject:
+    """One protected object found in (or reachable from) the workspace.
+
+    ``resolved`` is the canonical target — never a symlink path: links are
+    never chmod'd through, the resolved target is the protected object and
+    carries the mode. ``outside_workspace`` is True only for a symlink
+    inside the jail whose target sits under ``PAA_HOME`` outside it — the
+    one clause :func:`is_protected` cannot classify (it refuses outside
+    targets as escapes first). ``label`` is the payload-safe spelling
+    (workspace-relative POSIX, or ``<paa-home>/…`` — never an absolute
+    path in a payload).
+    """
+
+    reason: str
+    resolved: Path
+    outside_workspace: bool
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class _DriftProbe:
+    """The per-object facts the drift backstop compares.
+
+    ``mtime`` and ``size`` are the cheap always-on comparison (our own
+    chmods change neither); ``digest`` covers content for regular files at
+    or under :data:`_DRIFT_DIGEST_CAP_BYTES` so a backdated-mtime,
+    same-size write is still caught. All ``None`` means the object could
+    not be probed at all — equal only to another all-``None`` probe, never
+    to a real one.
+    """
+
+    size: int | None
+    mtime_ns: int | None
+    digest: str | None
+
+
+def _enforcement_supported() -> bool:
+    """Whether the read-only window can actually bind a child here.
+
+    POSIX only: mode bits bind a same-user child's writes there, and that
+    is the platform the verified claim is made on. Elsewhere (Windows) the
+    directory modes are not enforced by the OS and the read-only attribute
+    does not deliver the contract, so the tool refuses rather than run
+    with a window it cannot honour.
+    """
+    return os.name == "posix"
+
+
+def _script_tokens(script: str) -> list[str]:
+    """Split a script into the candidate tokens the scan classifies."""
+    return [token for token in _TOKEN_SPLIT.split(script) if token]
+
+
+def _segment_reason(segment: str) -> str | None:
+    """Classify one path segment (or glob segment) against the set.
+
+    Plain segments mirror ``is_protected``'s matching: the exact (case
+    folded) ``.git`` name and the ``.env*`` glob. A segment carrying glob
+    metacharacters is matched against the protected name forms in both
+    directions — ``.e*`` matches ``.env`` as a pattern, and a bare ``*``
+    matches everything, which is exactly the safe direction for a
+    defensive refusal.
+    """
+    folded = segment.casefold()
+    if not _GLOB_CHARS & set(segment):
+        if folded == ".git":
+            return _PROTECTED_GIT_REASON
+        if fnmatch.fnmatchcase(folded, ".env*"):
+            return _PROTECTED_ENV_REASON
+        return None
+    for candidate, reason in _GLOB_CANDIDATES:
+        if fnmatch.fnmatchcase(candidate, folded) or fnmatch.fnmatchcase(
+            folded, candidate
+        ):
+            return reason
+    return None
+
+
+def _ws_relative_hit(
+    rel: str, *, home_parts: tuple[str, ...] | None
+) -> _ReferenceHit | None:
+    """Classify a workspace-relative path candidate.
+
+    Pure string math on a lexical normalisation — the target may not exist
+    and is never touched during a scan. ``..`` segments are dropped before
+    matching, so a traversal *out* of the workspace that still names a
+    protected segment (``../.env``) is refused: the fs tools refuse that
+    spelling at the jail, and refusing the reference here matches that
+    posture. The ``a``/``b`` first-segment strip mirrors the git diff
+    header convention (``safe_relative_path`` strips the same prefixes),
+    so ``+++ b/.git/HEAD`` in a patch's text is caught. Clause order and
+    reasons mirror :func:`is_protected` (git, env, paa-home).
+    """
+    norm = posixpath.normpath(rel)
+    if norm in ("", ".", "/"):
+        return None
+    parts = [p for p in norm.split("/") if p not in ("", ".", "..")]
+    if not parts:
+        return None
+    # git diff headers spell targets with a leading a/ or b/; a patch body
+    # is part of the script text, so the header form must classify too.
+    alt_parts = parts[1:] if parts[0].casefold() in ("a", "b") else parts
+    for candidate_parts in (parts, alt_parts):
+        if not candidate_parts:
+            continue
+        first = _segment_reason(candidate_parts[0])
+        if first is not None and candidate_parts[0].casefold() == ".git":
+            return _ReferenceHit(first, rel)
+    for candidate_parts in (parts, alt_parts):
+        for segment in candidate_parts:
+            reason = _segment_reason(segment)
+            if reason is not None:
+                return _ReferenceHit(reason, rel)
+    if home_parts is not None:
+        folded_home = [p.casefold() for p in home_parts]
+        for candidate_parts in (parts, alt_parts):
+            head = [p.casefold() for p in candidate_parts[: len(folded_home)]]
+            if head == folded_home:
+                return _ReferenceHit(_PROTECTED_PAA_HOME_REASON, rel)
+    return None
+
+
+def _reference_hit(
+    token: str,
+    *,
+    resolved_ws: Path,
+    resolved_home: Path,
+    user_home: Path,
+) -> _ReferenceHit | None:
+    """Classify one script token as a protected-path reference, or None.
+
+    Readings, in order: an absolute path is checked against the workspace
+    root (workspace-relative reading follows) and against the resolved
+    ``PAA_HOME``; the child-env spellings ``$HOME``/``$TMPDIR``/``$TMP``
+    (the child env points all of those at the workspace on POSIX) and a
+    leading ``~`` are read workspace-relative — and a leading ``~`` is
+    additionally read against the operator's home when ``PAA_HOME`` lives
+    there (pwsh resolves ``~`` to the real home). Anything else is not a
+    protected reference: escapes from the jail to non-protected host paths
+    are the disclosed ``PROCESS`` boundary this module does not claim.
+    """
+    if token.startswith("/"):
+        norm = posixpath.normpath(token)
+        ws_str = str(resolved_ws)
+        if norm == ws_str:
+            return None
+        if norm.startswith(ws_str + "/"):
+            return _ws_relative_hit(
+                norm[len(ws_str) + 1 :], home_parts=_home_parts(resolved_ws, resolved_home)
+            )
+        if norm == str(resolved_home) or norm.startswith(str(resolved_home) + "/"):
+            return _ReferenceHit(_PROTECTED_PAA_HOME_REASON, token)
+        return None
+    work = token
+    for spelling in ("${HOME}", "$HOME", "${TMPDIR}", "$TMPDIR", "${TMP}", "$TMP"):
+        work = work.replace(spelling, _HOME_MARK)
+    if _HOME_MARK in work:
+        tail = work.rsplit(_HOME_MARK, 1)[1]
+        return _ws_relative_hit(
+            tail, home_parts=_home_parts(resolved_ws, resolved_home)
+        )
+    if token.startswith("~"):
+        rest = token[1:].lstrip("/\\")
+        if (
+            resolved_home == user_home or resolved_home.is_relative_to(user_home)
+        ) and rest:
+            home_rel = resolved_home.relative_to(user_home).as_posix()
+            candidate = posixpath.normpath(rest)
+            if candidate == home_rel or candidate.startswith(home_rel + "/"):
+                return _ReferenceHit(_PROTECTED_PAA_HOME_REASON, token)
+        return _ws_relative_hit(
+            rest, home_parts=_home_parts(resolved_ws, resolved_home)
+        )
+    return _ws_relative_hit(token, home_parts=_home_parts(resolved_ws, resolved_home))
+
+
+def _home_parts(resolved_ws: Path, resolved_home: Path) -> tuple[str, ...] | None:
+    """``PAA_HOME``'s workspace-relative segments when it lives inside the
+    workspace, else ``None`` (the workspace-relative reading cannot reach
+    it)."""
+    if resolved_home == resolved_ws:
+        return ()  # the whole workspace is protected; the cwd check refuses
+    try:
+        if not resolved_home.is_relative_to(resolved_ws):
+            return None
+        return resolved_home.relative_to(resolved_ws).parts
+    except ValueError:
+        return None
+
+
+def _scan_protected_references(
+    script: str,
+    *,
+    resolved_ws: Path,
+    resolved_home: Path,
+) -> _ReferenceHit | None:
+    r"""Layer 1: the static refusal scan over the script's text.
+
+    Two passes — the raw text and a dequoted form (quotes and backslashes
+    removed) so ``".e"nv`` and ``.\env`` classify as ``.env``. The first
+    hit wins. The scan is lexical, not a shell parser: spellings it cannot
+    decode (hex escapes, computed indirection) are the runtime layers'
+    problem, as the module docstring discloses.
+    """
+    user_home = Path.home()
+    for text in (script, script.replace("\\", "").replace('"', "").replace("'", "")):
+        for token in _script_tokens(text):
+            hit = _reference_hit(
+                token,
+                resolved_ws=resolved_ws,
+                resolved_home=resolved_home,
+                user_home=user_home,
+            )
+            if hit is not None:
+                return hit
+    return None
+
+
+def _object_label(
+    resolved: Path, *, resolved_ws: Path, resolved_home: Path
+) -> str:
+    """The payload-safe spelling of a protected object (never absolute)."""
+    if resolved == resolved_ws:
+        return "."
+    if resolved.is_relative_to(resolved_ws):
+        return resolved.relative_to(resolved_ws).as_posix()
+    if resolved == resolved_home or resolved.is_relative_to(resolved_home):
+        return "<paa-home>/" + resolved.relative_to(resolved_home).as_posix()
+    return "<outside>"
+
+
+def _protected_objects(ws: Workspace) -> list[_ProtectedObject]:
+    """Enumerate the protected set the window and backstop enforce.
+
+    The workspace tree is walked without descending through symlinked
+    directories (``followlinks=False``), and every entry is classified
+    with :func:`is_protected` — which resolves the entry, so a link to a
+    protected path inside the jail classifies as protected but is never
+    collected as its own object: the resolved target is walked and
+    collected by its own entry, and the mode lands on the target. The one
+    clause :func:`is_protected` cannot classify is a link whose target
+    sits under ``PAA_HOME`` *outside* the jail (it refuses outside targets
+    as escapes first); such a target is collected here with the local
+    paa-home reason so the window can protect the file's bytes and the
+    backstop can probe it. A link to any other outside path is the
+    disclosed escape surface, not a protected object. Objects are deduped
+    by canonical target and returned sorted for deterministic payloads.
+    """
+    resolved_ws = ws.root.expanduser().resolve()
+    resolved_home = get_settings().home.expanduser().resolve()
+    objects: dict[Path, _ProtectedObject] = {}
+    for dirpath, dirnames, filenames in os.walk(resolved_ws, followlinks=False):
+        for name in (*dirnames, *filenames):
+            entry = Path(dirpath) / name
+            try:
+                resolved = entry.resolve(strict=False)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            outside = False
+            reason: str | None
+            if entry.is_symlink():
+                if resolved == resolved_ws or resolved.is_relative_to(resolved_ws):
+                    continue
+                if resolved != resolved_home and not resolved.is_relative_to(
+                    resolved_home
+                ):
+                    continue
+                reason = _PROTECTED_PAA_HOME_REASON
+                outside = True
+            else:
+                try:
+                    classified = is_protected(ws, entry)
+                except WorkspaceViolation as exc:
+                    raise _WindowError(
+                        f"protection classification failed for a workspace entry: "
+                        f"{exc.reason}"
+                    ) from exc
+                if classified is None:
+                    continue
+                reason = classified
+            try:
+                resolved.stat()
+            except OSError:
+                continue  # vanished between walk and stat; the backstop re-walks
+            objects.setdefault(
+                resolved,
+                _ProtectedObject(
+                    reason=reason,
+                    resolved=resolved,
+                    outside_workspace=outside,
+                    label=_object_label(
+                        resolved, resolved_ws=resolved_ws, resolved_home=resolved_home
+                    ),
+                ),
+            )
+    return [objects[key] for key in sorted(objects, key=lambda p: p.as_posix())]
+
+
+def _window_chmod_plan(obj: _ProtectedObject) -> list[tuple[Path, int]]:
+    """The (path, mode) pairs the read-only window applies for one object.
+
+    A protected directory is walked recursively (never through symlinks)
+    so every file inside it is read-only, not just the directory
+    membership. An outside ``PAA_HOME`` target is protected only when it
+    is a regular file: the operator's ``PAA_HOME`` hosts the ledger and
+    other live sessions, so an outside directory is never blanket-chmod'd
+    — the backstop still probes it.
+    """
+    try:
+        target_mode = obj.resolved.stat().st_mode
+    except OSError:
+        return []
+    if obj.outside_workspace:
+        if stat.S_ISDIR(target_mode):
+            return []
+        return [(obj.resolved, _READONLY_FILE_MODE)]
+    if stat.S_ISDIR(target_mode):
+        plan = [(obj.resolved, _READONLY_DIR_MODE)]
+        for dirpath, dirnames, filenames in os.walk(obj.resolved, followlinks=False):
+            for name in dirnames:
+                candidate = Path(dirpath) / name
+                if candidate.is_symlink():
+                    continue  # never chmod through a link
+                plan.append((candidate, _READONLY_DIR_MODE))
+            for name in filenames:
+                candidate = Path(dirpath) / name
+                if candidate.is_symlink():
+                    continue
+                plan.append((candidate, _READONLY_FILE_MODE))
+        return plan
+    return [(obj.resolved, _READONLY_FILE_MODE)]
+
+
+def _apply_readonly_window(objects: list[_ProtectedObject]) -> list[tuple[Path, int]]:
+    """Layer 2: apply the window; return the (path, original mode) record.
+
+    Every chmod'd path is recorded *before* the chmod so restoration is
+    exact even for a file that was already read-only (its recorded mode is
+    restored verbatim). A chmod that fails rolls back everything applied
+    so far and raises :class:`_WindowError` — the caller refuses the call
+    rather than run half-protected.
+    """
+    applied: list[tuple[Path, int]] = []
+    for obj in objects:
+        for path, mode in _window_chmod_plan(obj):
+            try:
+                original = path.stat().st_mode
+                if stat.S_IMODE(original) != mode:
+                    os.chmod(path, mode)
+                applied.append((path, original))
+            except OSError as exc:
+                _restore_readonly_window(applied)
+                raise _WindowError(f"cannot make {path.name} read-only: {exc}") from exc
+    return applied
+
+
+def _restore_readonly_window(applied: list[tuple[Path, int]]) -> None:
+    """Restore the exact original modes, newest first, by ownership.
+
+    A restore failure cannot be fixed from here (it means the protected
+    set changed shape mid-call — a child deleted or replaced a protected
+    path) and is logged loudly; the drift backstop's re-probe is the layer
+    that turns it into a refused result.
+    """
+    failures: list[str] = []
+    for path, original in reversed(applied):
+        try:
+            os.chmod(path, stat.S_IMODE(original))
+        except OSError as exc:
+            failures.append(f"{path}: {exc}")
+    if failures:
+        log.warning(
+            "coder.bash.protected_restore_failed",
+            count=len(failures),
+            first=failures[0][:200],
+        )
+
+
+def _probe_one(path: Path) -> _DriftProbe:
+    """Probe one protected object for the drift backstop."""
+    try:
+        st = path.stat()
+    except OSError:
+        return _DriftProbe(None, None, None)
+    digest = None
+    if stat.S_ISREG(st.st_mode) and st.st_size <= _DRIFT_DIGEST_CAP_BYTES:
+        try:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            digest = None
+    return _DriftProbe(st.st_size, st.st_mtime_ns, digest)
+
+
+def _probe_objects(objects: list[_ProtectedObject]) -> dict[Path, _DriftProbe]:
+    """Probe the enumerated protected set (before and after the call)."""
+    return {obj.resolved: _probe_one(obj.resolved) for obj in objects}
+
+
+def _drift_labels(
+    before_objects: list[_ProtectedObject],
+    after_objects: list[_ProtectedObject],
+    before: dict[Path, _DriftProbe],
+    after: dict[Path, _DriftProbe],
+) -> list[str]:
+    """Layer 3: the labels of protected objects that changed shape.
+
+    A path present before and absent after (deleted), absent before and
+    present after (created through an indirection the scan could not
+    read), or probed differently either time (written, truncated) is
+    drift. Equal all-``None`` probes are not drift — twice-unreadable is
+    reported by the enumeration failure path instead.
+    """
+    labels = {obj.resolved: obj.label for obj in (*before_objects, *after_objects)}
+    drifted = [
+        path
+        for path in set(before) | set(after)
+        if before.get(path) != after.get(path)
+    ]
+    return sorted(labels[path] for path in drifted)
+
+
 class BashTool:
     """Runs one shell script in the workspace through the sandbox.
 
     ``workspace`` is the frozen :class:`~paa.coder.workspace.Workspace`;
     the tool never resolves paths itself. Every call jail-then-protects the
     cwd (the frozen order in ADR-0045) and reports the isolation the
-    backend actually delivered. ``sandbox`` defaults to the subprocess
-    backend bounded at the output cap; N1.5 may hand in the runtime's
-    backend instead, which is how a ``NAMESPACE`` backend makes
+    backend actually delivered. On top of the cwd jail, every call enforces
+    the protected-path model in the three layers the module docstring
+    names — static reference scan, read-only chmod window with exact
+    restoration, post-call drift backstop — refusing with
+    ``PROTECTED_PATH_REFERENCE`` / ``PROTECTED_PATH_UNENFORCEABLE`` /
+    ``PROTECTED_PATH_DRIFT`` respectively. ``sandbox`` defaults to the
+    subprocess backend bounded at the output cap; N1.5 may hand in the
+    runtime's backend instead, which is how a ``NAMESPACE`` backend makes
     ``allow_network=False`` mean something.
     """
 
@@ -293,8 +873,11 @@ class BashTool:
         "timed_out, isolation_level, backend and network_severed "
         "(False on a subprocess backend, which cannot sever the host "
         "network), plus stdout/stderr capped at 64KB combined. "
-        "protected_paths_enforced is False: only the cwd is jailed — the "
-        "script itself can name any path this host can reach. "
+        "protected_paths_enforced is True: scripts referencing a protected "
+        "path (.git, .env*, PAA_HOME) are refused before execution, "
+        "protected objects are made read-only for the duration of the "
+        "child, and the protected set is re-probed afterwards (drift fails "
+        "the call). Non-POSIX hosts are refused as unenforceable. "
         "Mutating: prompts in ASK mode and is refused in PLAN mode."
     )
 
@@ -472,8 +1055,11 @@ class BashTool:
         an operator (or the ledger writer) reads one shape: the effective
         shell, the timeout and output caps, whether the filesystem is
         confined and whether the network is severed. At ``PROCESS`` the
-        honest answers are all ``False`` — this method exists so nobody
-        has to infer that from a docstring.
+        honest answers are ``False`` for confinement and severance — the
+        cwd is jailed, not chrooted, and the host network stack is shared —
+        while ``protected_paths_enforced`` is ``True``: the three layers
+        the module docstring names run on every call, with their verified
+        guarantee scoped to this subprocess backend on POSIX.
         """
         isolation = self._sandbox.isolation_level
         severed = (not allow_network) and (isolation >= IsolationLevel.NAMESPACE)
@@ -502,12 +1088,16 @@ class BashTool:
         """Execute one shell script and return the JSON result for the model.
 
         Expected failures — bad arguments, a jail or protection refusal, a
-        network-severance demand the backend cannot meet, a sandbox that
-        cannot start — are returned as JSON with ``ok=False`` and an
-        ``error`` string, following the runtime-tools convention. Success
-        and ordinary command failure (non-zero exit, timeout) are normal
-        results with ``ok=True``; the loop must not mistake a timed-out
-        command for a tool fault.
+        protected-path reference the scan caught, a network-severance
+        demand the backend cannot meet, an unenforceable platform, a
+        sandbox that cannot start — are returned as JSON with ``ok=False``
+        and an ``error`` string, following the runtime-tools convention.
+        Success and ordinary command failure (non-zero exit, timeout) are
+        normal results with ``ok=True``; the loop must not mistake a
+        timed-out command for a tool fault. A drift-backstop failure after
+        a real run also returns ``ok=False`` (with the run's transcript
+        kept as evidence) — a call that changed a protected path must never
+        read as success.
         """
         backend = self._sandbox.name
         isolation = self._sandbox.isolation_level
@@ -519,6 +1109,7 @@ class BashTool:
             reason: str | None = None,
             timeout: float = DEFAULT_TIMEOUT_SECONDS,
             allow_network: bool = False,
+            details: Mapping[str, Any] | None = None,
         ) -> str:
             # ``reason`` carries the frozen protection/jail string when
             # there is one; it duplicates ``error`` only because the jail
@@ -548,6 +1139,8 @@ class BashTool:
                 "shell": shell_executable(),
                 "timeout_seconds": timeout,
             }
+            if details:
+                payload.update(details)
             log.warning(
                 "coder.bash.refused",
                 backend=backend,
@@ -645,6 +1238,33 @@ class BashTool:
                 allow_network=allow_network,
             )
 
+        # Layer 1: the static refusal scan. Before any process exists, the
+        # script's own text is searched for references to the protected set
+        # (relative, absolute, ~ / $HOME / $TMPDIR spellings, quoted,
+        # backslash-escaped, glob-wildcarded, and the a/ b/ diff-header forms
+        # a `git apply` patch carries). Reads and writes are refused alike:
+        # the fs tools refuse reads of protected paths too, so the shell tool
+        # refuses the reference outright rather than trying to parse shell
+        # semantics it cannot trust. Spellings the scan cannot decode fall
+        # to the window and the backstop below, not to wishful parsing.
+        resolved_home = get_settings().home.expanduser().resolve()
+        scan_hit = _scan_protected_references(
+            raw_command, resolved_ws=resolved, resolved_home=resolved_home
+        )
+        if scan_hit is not None:
+            return located_error(
+                f"script references a protected path ({scan_hit.reason}): "
+                f"{scan_hit.token}",
+                resolved,
+                reason=REASON_PROTECTED_REFERENCE,
+                timeout=timeout,
+                allow_network=allow_network,
+                details={
+                    "protected_path_reference": scan_hit.token,
+                    "protected_reason": scan_hit.reason,
+                },
+            )
+
         network_severed = (not allow_network) and (
             isolation >= IsolationLevel.NAMESPACE
         )
@@ -674,14 +1294,63 @@ class BashTool:
                 timeout=timeout,
                 allow_network=allow_network,
             )
+
+        # Layers 2 and 3 wrap the run: the read-only window (enumerate the
+        # protected set, probe it, chmod it read-only; restore exactly in a
+        # finally) and, after restoration, the drift backstop. Refusals here
+        # are PROTECTED_PATH_UNENFORCEABLE (the platform or a chmod refuses,
+        # so the call is denied rather than run unprotected — the
+        # refuse-silent-degrade rule) and PROTECTED_PATH_DRIFT (the child
+        # changed a protected path despite both earlier layers — a call that
+        # did that must never read as success).
+        if not _enforcement_supported():
+            return located_error(
+                "protected-path enforcement is unavailable on this platform; "
+                "the shell tool refuses rather than run without it",
+                resolved,
+                reason=REASON_PROTECTED_UNENFORCEABLE,
+                timeout=timeout,
+                allow_network=allow_network,
+            )
         try:
-            result = await self._sandbox.run(spec)
+            objects = _protected_objects(self._ws)
+        except _WindowError as exc:
+            return located_error(
+                f"protected-path enumeration failed: {exc}",
+                resolved,
+                reason=REASON_PROTECTED_UNENFORCEABLE,
+                timeout=timeout,
+                allow_network=allow_network,
+            )
+        probes_before = _probe_objects(objects)
+        try:
+            applied = _apply_readonly_window(objects)
+        except _WindowError as exc:
+            return located_error(
+                f"protected-path window could not be applied: {exc}",
+                resolved,
+                reason=REASON_PROTECTED_UNENFORCEABLE,
+                timeout=timeout,
+                allow_network=allow_network,
+            )
+        log.debug(
+            "coder.bash.protected_window",
+            objects=len(objects),
+            modes=len(applied),
+        )
+        try:
+            try:
+                result = await self._sandbox.run(spec)
+            finally:
+                _restore_readonly_window(applied)
         except asyncio.CancelledError:
             # The loop's cancel seam (N3.3) cancelled this run. The tree
             # kill belongs to the backend — it owns the child handles —
             # so this arm only names the cancellation and re-raises: the
             # loop journals the FAILED row and propagates the cancel; a
-            # fabricated result here would read as a clean timeout.
+            # fabricated result here would read as a clean timeout. The
+            # window was restored by the finally; the drift verdict is
+            # skipped — the FAILED row is the record there.
             log.warning(
                 "coder.bash.cancelled",
                 backend=backend,
@@ -690,12 +1359,56 @@ class BashTool:
             )
             raise
         except SandboxError as exc:
+            # A backend fault is a start failure (pre-child): no drift
+            # verdict is owed because no child ran. The window was restored
+            # by the finally either way.
             return located_error(
                 exc.message,
                 resolved,
                 timeout=timeout,
                 allow_network=allow_network,
             )
+
+        try:
+            objects_after = _protected_objects(self._ws)
+        except _WindowError as exc:
+            return located_error(
+                f"the protected set could not be re-probed after the child "
+                f"exited: {exc}",
+                resolved,
+                reason=REASON_PROTECTED_DRIFT,
+                timeout=timeout,
+                allow_network=allow_network,
+            )
+        probes_after = _probe_objects(objects_after)
+        drift = _drift_labels(objects, objects_after, probes_before, probes_after)
+        if drift:
+            payload = _result_payload(
+                result,
+                resolved=resolved,
+                timeout=timeout,
+                allow_network=allow_network,
+            )
+            # The run's transcript is kept as evidence: the child DID run;
+            # what failed is the protected-path contract it was bound by.
+            payload.update(
+                {
+                    "ok": False,
+                    "error": (
+                        "protected-path drift detected after the child exited: "
+                        + ", ".join(drift)
+                    ),
+                    "reason": REASON_PROTECTED_DRIFT,
+                    "protected_path_drift": drift,
+                }
+            )
+            log.warning(
+                "coder.bash.protected_drift",
+                backend=backend,
+                drift=drift,
+                exit_code=result.exit_code,
+            )
+            return _emit(payload)
 
         return _emit(
             _result_payload(

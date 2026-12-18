@@ -48,8 +48,10 @@ a human reviews.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from paa.core.errors import PaaError
 from paa.pipelines.base import FACADE_RUNTIME_VERSION
@@ -61,8 +63,10 @@ from paa.pipelines.registry import (
 
 __all__ = [
     "SCAFFOLD_FILES",
+    "ForkReport",
     "ScaffoldError",
     "ScaffoldReport",
+    "fork_pipeline",
     "scaffold_pipeline",
 ]
 
@@ -93,6 +97,14 @@ _NAME_SHAPE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 #: full of literal braces (TOML inline tables, JSON examples) that a
 #: format call would try to interpret.
 _NAME_SENTINEL = "__PIPELINE_NAME__"
+
+#: The sentinel every template carries where the authoring door names
+#: itself: ``paa pipeline new`` for a fresh scaffold, ``paa pipeline
+#: fork`` (naming the source) for a fork. Provenance is manifest
+#: metadata the closed contract can carry — a comment and a description
+#: prefix — because an unknown ``[provenance]`` *section* would refuse
+#: at load, which is the last thing a fork should be born doing.
+_ORIGIN_SENTINEL = "__PIPELINE_ORIGIN__"
 
 
 class ScaffoldError(PaaError):
@@ -141,6 +153,7 @@ _MANIFEST_TEMPLATE = """\
 # parser the tree runs (paa.pipelines.registry.declaration_from_manifest).
 # Anything outside these sections refuses at load, by name, before any
 # code runs. `paa pipeline list` reads this file as it stands.
+# Provenance: __PIPELINE_ORIGIN__.
 
 [pipeline]
 name        = "__PIPELINE_NAME__"
@@ -204,7 +217,7 @@ declares_tier = "unrated"
 """
 
 _ENTRYPOINT_TEMPLATE = '''\
-"""__PIPELINE_NAME__ - the pipeline entrypoint (scaffolded by `paa pipeline new`).
+"""__PIPELINE_NAME__ - the pipeline entrypoint (scaffolded by __PIPELINE_ORIGIN__).
 
 THE CONTRACT (paa/pipelines/sandboxed.py, pinned v1). The host runs:
 
@@ -558,6 +571,7 @@ def scaffold_pipeline(
         "README.md": _README_TEMPLATE.replace(_NAME_SENTINEL, name),
         "test_pipeline.py": _TEST_TEMPLATE.replace(_NAME_SENTINEL, name),
     }
+    renders = _with_origin(renders, "`paa pipeline new`")
     parent.mkdir(parents=True, exist_ok=True)
     target.mkdir(exist_ok=True)
     for filename in SCAFFOLD_FILES:
@@ -586,3 +600,306 @@ def scaffold_pipeline(
             target=str(target),
         )
     return ScaffoldReport(name=name, directory=target, files=SCAFFOLD_FILES)
+
+
+# ---------------------------------------------------------------------------
+# The fork door (P4.2 / spec §4 layer 5): a manifest + entry derived from
+# a registered pipeline, in the same conventions this module owns.
+# ---------------------------------------------------------------------------
+
+
+#: The concrete limits a fork falls back to where the source ships an
+#: unbounded one. The manifest contract (ADR-0052) requires all four
+#: limits as concrete positive ints — an unbounded manifest is off
+#: contract — and several builtins declare ``RunLimits()`` defaults
+#: (``None`` = unbounded at that layer) honestly, because their hosts
+#: enforce budgets elsewhere. A fork is a *manifest* row, so the
+#: scaffold's own concrete values stand until the author bounds them.
+_FORK_LIMIT_DEFAULTS: dict[str, int] = {
+    "max_tokens": 200000,
+    "max_wall_s": 1800,
+    "max_calls": 400,
+    "max_sub_runs": 2,
+}
+
+
+def _with_origin(
+    renders: dict[str, str], origin: str
+) -> dict[str, str]:
+    """Name the authoring door in every template that carries the sentinel.
+
+    A template that lost the sentinel would silently render it as literal
+    text — the parse-back lock would never see it — so the replace is
+    asserted, not assumed: a drift between the templates and the two
+    doors that fill them is a loud bug, not a wrong comment.
+    """
+    filled = {
+        filename: text.replace(_ORIGIN_SENTINEL, origin)
+        for filename, text in renders.items()
+    }
+    for filename, text in renders.items():
+        if _ORIGIN_SENTINEL in text and _ORIGIN_SENTINEL in filled[filename]:
+            raise ScaffoldError(
+                f"the {filename} template still carries the origin sentinel "
+                f"after the {origin!r} substitution — template drift",
+            )
+    return filled
+
+
+def _toml_value(value: Any) -> str:
+    """Render one closed-contract value as the TOML the parser reads back.
+
+    The closed contract's value shapes only: bools, ints, strings,
+    arrays, and inline tables (the ``think = { roles = [...] }`` shape).
+    Anything else is a declaration the fork cannot carry and is refused
+    by name rather than rendered into a manifest that would not parse.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    if isinstance(value, Mapping):
+        inner = ", ".join(
+            f"{_toml_value(str(key))} = {_toml_value(item)}"
+            for key, item in value.items()
+        )
+        return "{ " + inner + " }"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    raise ScaffoldError(
+        f"cannot render a {type(value).__name__} value as a manifest value",
+        value=repr(value),
+    )
+
+
+def _fork_manifest(
+    source_name: str,
+    source_version: str,
+    source_trust: str,
+    declaration: Any,
+    name: str,
+) -> str:
+    """Render the fork's manifest: the source's ask, the fork's identity.
+
+    The vocabulary is copied section by section from the source
+    declaration — the same closed contract the ``new`` scaffold teaches —
+    with the fork's name, a fresh ``0.1.0`` and the provenance note in
+    the two places the contract can carry metadata: the header comment
+    and the description prefix. What deliberately does not transfer: an
+    ``in-process`` evidence tier (the fork is a local row of its own, so
+    it starts ``unrated`` until its own runs earn a tier) and any
+    unbounded limit (the contract needs concrete ints; the scaffold's
+    defaults stand until the author bounds them).
+    """
+    from paa.pipelines.registry import _MANIFEST_CAPABILITY_KEYS
+
+    lines: list[str] = [
+        "[pipeline]",
+        f'name        = "{name}"',
+        f'version     = "{SCAFFOLD_VERSION}"',
+        # The provenance note rides the description — parsed, visible in
+        # `paa pipeline list`, and never an off-contract section.
+        f'description = "Forked from {source_name} v{source_version} '
+        f'(trust {source_trust}): {_toml_value(declaration.description)[1:-1]}"',
+        f'requires_runtime = "{declaration.requires_runtime}"',
+        'protocol    = "paa-pipeline/1"',
+        "",
+        "[run]",
+        f'resume = "{declaration.resume}"',
+        "",
+        "[capabilities]",
+    ]
+    capabilities = dict(declaration.capabilities)
+    off_contract = sorted(set(capabilities) - _MANIFEST_CAPABILITY_KEYS)
+    if off_contract:
+        raise ScaffoldError(
+            f"the source asks for {off_contract!r} outside the declarable "
+            "capability set; the fork cannot carry it",
+            name=name,
+        )
+    if not capabilities:
+        lines.append(
+            "# the source asks for nothing; every key here is surface a "
+            "human reviews at install"
+        )
+    for key, value in capabilities.items():
+        lines.append(f"{key} = {_toml_value(value)}")
+    lines.append("")
+    lines.append("[limits]")
+    for key in ("max_tokens", "max_wall_s", "max_calls", "max_sub_runs"):
+        value = getattr(declaration.limits, key)
+        if value is None:
+            lines.append(
+                f"# the source ships {key} unbounded; the contract needs a "
+                "concrete int — the scaffold default stands until you bound it"
+            )
+            value = _FORK_LIMIT_DEFAULTS[key]
+        lines.append(f"{key:<12} = {value}")
+    lines.append("")
+    lines.append("[params]")
+    for key, spec in declaration.params.items():
+        lines.append("")
+        lines.append(f"[params.{key}]")
+        lines.append(f'type = "{spec.type}"')
+        lines.append(f"default = {_toml_value(spec.default)}")
+        if spec.minimum is not None:
+            lines.append(f"min = {spec.minimum}")
+        if spec.maximum is not None:
+            lines.append(f"max = {spec.maximum}")
+        if spec.description:
+            lines.append(f"description = {_toml_value(spec.description)}")
+    if declaration.slots:
+        lines.append("")
+        for slot in declaration.slots.values():
+            lines.append(f"[slots.{slot.name}]")
+            lines.append(f'interface = "{slot.interface}"')
+            lines.append(f'default   = "{slot.default}"')
+            if slot.description:
+                lines.append(f"description = {_toml_value(slot.description)}")
+    lines.append("")
+    lines.append("[evidence]")
+    tier = (
+        declaration.evidence_tier
+        if declaration.evidence_tier in ("T1", "T2", "T3")
+        else "unrated"
+    )
+    if declaration.evidence_tier not in ("T1", "T2", "T3"):
+        lines.append(
+            f"# the source declares '{declaration.evidence_tier}'; the fork is "
+            "a local row of its own, so it starts unrated"
+        )
+    lines.append(f'declares_tier = "{tier}"')
+    return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True, slots=True)
+class ForkReport:
+    """What one successful fork wrote, and from where.
+
+    ``files`` is exactly :data:`SCAFFOLD_FILES` — the same receipt rule
+    the fresh scaffold keeps — and ``source``/``source_version`` name
+    what the fork was derived from, so the CLI's success line and the
+    manifest's own provenance cannot disagree.
+    """
+
+    source: str
+    source_version: str
+    name: str
+    directory: Path
+    files: tuple[str, ...]
+
+
+def fork_pipeline(
+    source_name: str,
+    declaration: Any,
+    new_name: str,
+    parent: Path,
+    *,
+    force: bool = False,
+) -> ForkReport:
+    """Write a fork of a registered pipeline into ``parent / new_name``.
+
+    Layer 5 of the customisation ladder (spec §4): copy a pipeline and
+    edit it. What the fork gets is the source's *declaration vocabulary*
+    — capabilities, limits, params, slots, resume — under a new name
+    with provenance stated in the manifest metadata (the header comment
+    and the description prefix; an unknown section would refuse at load,
+    so the closed contract's comment-and-description shapes are the
+    honest carriers), plus the same entrypoint/README/test skeletons a
+    fresh scaffold writes. The parse-back lock is the same: success is
+    only reported for a manifest the closed parser accepts, whose name
+    matches its directory.
+
+    :param source_name: the registered pipeline forked from — provenance
+        only here; the caller (the ``fork`` verb) resolves and validates
+        it against the registry and refuses unknown names there.
+    :param declaration: the source's parsed declaration.
+    :param new_name: the fork's name; becomes the directory name.
+    :param parent: the directory to fork under — the CLI passes
+        ``PAA_HOME/pipelines`` (the registry's local dir) or ``--path``.
+    :param force: overwrite the fork's own four files when the target
+        exists, under the same guard ``new`` runs (never a foreign
+        pipeline's manifest).
+    """
+    if declaration is None:
+        raise ScaffoldError(
+            f"no declaration to fork from: {source_name!r} resolved to none",
+            name=new_name,
+        )
+    _check_name(new_name)
+    from paa.pipelines.slots import BUILTIN_DECLARATIONS
+
+    if new_name in BUILTIN_DECLARATIONS:
+        raise ScaffoldError(
+            f"the fork's name {new_name!r} collides with a built-in "
+            "pipeline; local pipelines keep their own names",
+            name=new_name,
+        )
+    parent = Path(parent)
+    if parent.exists() and not parent.is_dir():
+        raise ScaffoldError(
+            f"the fork parent is not a directory: {parent}", parent=str(parent)
+        )
+    target = parent / new_name
+    if target.exists():
+        if not force:
+            _refuse_taken(new_name, target)
+        _check_force_target(new_name, target)
+        if not target.is_dir():
+            raise ScaffoldError(
+                f"--force refuses a target that is not a directory: {target}",
+                name=new_name,
+                target=str(target),
+            )
+
+    manifest = _fork_manifest(
+        source_name,
+        declaration.version,
+        declaration.trust,
+        declaration,
+        new_name,
+    )
+    renders = {
+        "pipeline.toml": manifest,
+        "pipeline.py": _ENTRYPOINT_TEMPLATE.replace(_NAME_SENTINEL, new_name),
+        "README.md": _README_TEMPLATE.replace(_NAME_SENTINEL, new_name),
+        "test_pipeline.py": _TEST_TEMPLATE.replace(_NAME_SENTINEL, new_name),
+    }
+    renders = _with_origin(
+        renders, f"`paa pipeline fork` from {source_name} v{declaration.version}"
+    )
+    parent.mkdir(parents=True, exist_ok=True)
+    target.mkdir(exist_ok=True)
+    for filename in SCAFFOLD_FILES:
+        (target / filename).write_text(renders[filename], encoding="utf-8")
+
+    # The parse-back lock, the same one `new` runs: a fork that reports
+    # success on a manifest the registry would immediately name in
+    # local_errors is a fork born broken.
+    try:
+        parsed = declaration_from_manifest(target / "pipeline.toml")
+    except LocalManifestError as exc:
+        raise ScaffoldError(
+            "the forked manifest failed its own closed contract: "
+            f"{exc.message}",
+            name=new_name,
+            target=str(target),
+        ) from exc
+    if parsed.name != new_name or parsed.version != SCAFFOLD_VERSION:
+        raise ScaffoldError(
+            "the forked manifest does not round-trip: it declares "
+            f"{parsed.name!r} v{parsed.version!r} where the fork wrote "
+            f"{new_name!r} v{SCAFFOLD_VERSION!r}",
+            name=new_name,
+            target=str(target),
+        )
+    return ForkReport(
+        source=source_name,
+        source_version=declaration.version,
+        name=new_name,
+        directory=target,
+        files=SCAFFOLD_FILES,
+    )

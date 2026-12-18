@@ -57,8 +57,14 @@ class _StubSandbox:
 
 
 class TestTheRegistry:
-    def test_ships_exactly_the_two_fakes(self) -> None:
-        assert known_harnesses() == ("fake-alpha", "fake-beta")
+    def test_ships_the_two_fakes_plus_the_three_verified_real_rows(self) -> None:
+        assert known_harnesses() == (
+            "claude-code",
+            "codex",
+            "fake-alpha",
+            "fake-beta",
+            "opencode",
+        )
 
     def test_both_fakes_resolve(self) -> None:
         for name in known_harnesses():
@@ -68,9 +74,12 @@ class TestTheRegistry:
 
     def test_unknown_name_is_a_refusal_naming_the_options(self) -> None:
         with pytest.raises(ThreadError, match="unknown harness") as excinfo:
-            get_binding("claude-code")
+            get_binding("fake-omega")
         assert "fake-alpha" in str(excinfo.value)
         assert "fake-beta" in str(excinfo.value)
+        assert "claude-code" in str(excinfo.value)
+        assert "codex" in str(excinfo.value)
+        assert "opencode" in str(excinfo.value)
 
 
 class TestCommandConstruction:
