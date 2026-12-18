@@ -46,6 +46,21 @@ class TestIdleDays:
         with pytest.raises(ValueError, match="timezone-aware"):
             idle_days(datetime(2026, 1, 1))
 
+    def test_naive_now_rejected(self) -> None:
+        """The symmetric guard: a naive ``now`` is refused, not subtracted.
+
+        A naive ``now`` (``datetime.now()``) used to crash mid-sweep as a raw
+        ``TypeError`` — ``can't subtract offset-naive and offset-aware
+        datetimes`` — surfacing only as a generic phase failure, and again
+        inside ``CurationReport.summary()``'s ``finished_at - started_at``
+        subtraction. It gets the same clear ``ValueError`` the naive
+        ``last_queried_at`` side raises.
+        """
+        from datetime import datetime
+
+        with pytest.raises(ValueError, match="now must be timezone-aware"):
+            idle_days(utc_now(), now=datetime(2026, 1, 1))
+
 
 class TestEffectiveConfidence:
     def test_no_decay_at_zero_idle(self) -> None:
@@ -273,6 +288,19 @@ class TestDecaySweeper:
         assert report.scanned == 12
         assert report.evicted == 12
         assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_active_facts") == 0
+
+    def test_non_positive_batch_size_is_refused(self, db: Database) -> None:
+        """``batch_size`` feeds ``LIMIT ?`` directly, so it is guarded ``>= 1``.
+
+        A non-positive value would make every keyset page empty: the sweep
+        would run to completion as a silent no-op — ``scanned=0``,
+        ``evicted=0``, no error anywhere — while retention looked healthy.
+        The constructor refuses it instead (the same guard
+        :class:`~paa.memory.tier.TierSweeper` carries).
+        """
+        for bad in (0, -1):
+            with pytest.raises(ValueError, match="batch_size must be >= 1"):
+                DecaySweeper(db, batch_size=bad)
 
     async def test_touch_resets_idle_and_counts_use(self, db: Database) -> None:
         fact_id = await self._insert_fact(db, domain="semantic", confidence=1.0, idle=2000)

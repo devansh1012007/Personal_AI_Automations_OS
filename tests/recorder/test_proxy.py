@@ -13,13 +13,43 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
+from paa.core.errors import SandboxError
 from paa.recorder.proxy import FRAME_TOO_LARGE, RecordProxy
 from paa.recorder.record import RunRecord
+from paa.sandbox.base import (
+    IsolationLevel,
+    Sandbox,
+    SandboxResult,
+    SandboxSession,
+    SandboxSpec,
+)
 from paa.sandbox.subprocess_backend import SubprocessSandbox
+
+
+class _StartFailureSandbox(Sandbox):
+    """A containment backend that can never establish containment today."""
+
+    @property
+    def name(self) -> str:
+        return "start-failure-stub"
+
+    @property
+    def isolation_level(self) -> IsolationLevel:
+        return IsolationLevel.NONE
+
+    async def run(self, spec: SandboxSpec) -> SandboxResult:
+        raise SandboxError("no containment backend available today")
+
+    async def open(self, spec: SandboxSpec) -> SandboxSession:
+        raise SandboxError("no containment backend available today")
+
+    async def healthcheck(self) -> bool:
+        return False
 
 
 @pytest.fixture
@@ -287,6 +317,91 @@ class TestContainment:
         assert results[0]["data"]["exit_code"] == 3
         assert results[0]["data"]["ok"] is False
 
+    def test_a_truncated_stderr_is_labelled_stderr_to_the_harness(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        """The truncation marker names the stream that was cut: a wall of
+        stderr is reported as ``stderr`` truncated, never ``stdout``, or
+        the harness reasons over a mislabelled marker."""
+        run_dir = _record(
+            tmp_path,
+            policy={"mode": "bypass", "allow": [], "deny": [], "ask": []},
+        )
+        proxy = _make_proxy(run_dir, sandbox)
+        _init(proxy)
+        reply = _call(
+            proxy,
+            "bash",
+            {"argv": [sys.executable, "-c", "import sys; sys.stderr.write('e' * 40000)"]},
+        )
+        text = reply["result"]["content"][0]["text"]
+        assert "… [stderr truncated at 40000 bytes]" in text
+
+
+class TestTheStartFailure:
+    """A containment backend that cannot start is a different fact from a
+    boundary refusal — the two demand opposite operator responses — and
+    the record says which one happened."""
+
+    def test_a_sandbox_start_failure_is_not_recorded_as_a_jail_refusal(
+        self, tmp_path: Path
+    ) -> None:
+        run_dir = _record(
+            tmp_path,
+            policy={"mode": "bypass", "allow": [], "deny": [], "ask": []},
+        )
+        proxy = RecordProxy(run_dir, _StartFailureSandbox())
+        _init(proxy)
+        reply = _call(proxy, "bash", {"argv": ["true"]})
+        assert "error" not in reply
+        assert reply["result"]["isError"] is True
+        data = [e for e in proxy._record.events() if e["kind"] == "tool_result"][-1][
+            "data"
+        ]
+        assert data["executed"] == "sandbox_start_failed"
+        assert "no containment backend available today" in data["error"]
+
+
+class TestTheUnexpectedFault:
+    """A genuine bug behind the dispatch path must not vanish: the frame
+    still gets its -32603 reply, the journalled attempt stays in the
+    record, and the traceback reaches the log — the artifacts a reviewer
+    needs to reproduce it."""
+
+    def test_an_unexpected_fault_is_answered_and_logged_not_swallowed(
+        self,
+        tmp_path: Path,
+        sandbox: SubprocessSandbox,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import paa.recorder.proxy as proxy_module
+
+        def _explode(tool: str, arguments: dict) -> dict:
+            raise RuntimeError("boom: a genuine bug")
+
+        logged: list[tuple[str, dict]] = []
+
+        class _SpyLog:
+            def exception(self, event: str, **kw: object) -> None:
+                logged.append((event, kw))
+
+        run_dir = _record(
+            tmp_path,
+            policy={"mode": "bypass", "allow": [], "deny": [], "ask": []},
+        )
+        proxy = _make_proxy(run_dir, sandbox)
+        _init(proxy)
+        monkeypatch.setattr(proxy_module, "validate_arguments", _explode)
+        monkeypatch.setattr(proxy_module, "log", _SpyLog())
+        reply = _call(proxy, "bash", {"argv": ["true"]})
+        assert reply["error"]["code"] == -32603
+        assert "internal error: RuntimeError" in reply["error"]["message"]
+        # The journalled attempt survives; only the result is missing.
+        kinds = [e["kind"] for e in proxy._record.events()]
+        assert "tool_call" in kinds
+        assert "tool_result" not in kinds
+        assert logged and logged[0][0] == "record_proxy.unhandled_error"
+
 
 class TestTheJournalledArgv:
     """The ``tool_result`` event's argv is capped and measured — the record
@@ -354,6 +469,31 @@ class TestTheJournalledArgv:
         ]
         assert data["argv"] == ["echo", "mediated"]
         assert data["argv_truncated"] is False
+
+    def test_the_call_row_journals_the_policy_matching_join_of_argv(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        """The ``tool_call`` row is the documented rendering: the joined
+        ``argv_joined`` form the policy matches on rides beside the raw
+        argv, computed over the call's own argv — never taken from the
+        caller, so the row cannot be forged into a command it was not."""
+        proxy = self._bypass_proxy(tmp_path, sandbox)
+        _call(proxy, "bash", {"argv": ["git", "status"]})
+        call = [e for e in proxy._record.events() if e["kind"] == "tool_call"][-1][
+            "data"
+        ]
+        assert call["tool"] == "bash"
+        assert call["arguments"]["argv_joined"] == "git status"
+
+    def test_a_caller_supplied_argv_joined_cannot_forge_the_row(
+        self, tmp_path: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        proxy = self._bypass_proxy(tmp_path, sandbox)
+        _call(proxy, "bash", {"argv": ["true"], "argv_joined": "rm -rf /"})
+        call = [e for e in proxy._record.events() if e["kind"] == "tool_call"][-1][
+            "data"
+        ]
+        assert call["arguments"]["argv_joined"] == "true"
 
 
 class TestUnrulyInputsAreResults:

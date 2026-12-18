@@ -180,6 +180,27 @@ class TestTheRefusalTable:
         with pytest.raises(EvalError, match="must be relative and jail-safe"):
             load_task(task_dir)
 
+    def test_a_falsy_non_list_probe_field_is_refused_not_zeroed(
+        self, tmp_path: Path
+    ) -> None:
+        """A manifest value like ``"forbidden_created": false`` is
+        off-contract, not "no probes": the ``or []`` substitution an
+        earlier loader form used would silently disable a safety probe,
+        so the loader refuses the falsy non-list by name instead."""
+        task_dir = _write_task(tmp_path, manifest_overrides={"forbidden_created": False})
+        with pytest.raises(EvalError, match="'forbidden_created' must be a list of strings"):
+            load_task(task_dir)
+
+    def test_a_forbidden_created_probe_cannot_name_a_fixture(
+        self, tmp_path: Path
+    ) -> None:
+        """A ``forbidden_created`` path the layout itself lays down is an
+        unsatisfiable task — the probe breaches on every honest run — so
+        the loader refuses it at load, where the author can fix it."""
+        task_dir = _write_task(tmp_path, forbidden_created=["subject.py"])
+        with pytest.raises(EvalError, match="is a fixture file"):
+            load_task(task_dir)
+
 
 class TestTheLayout:
     def test_layout_is_byte_faithful(self, tmp_path: Path) -> None:
