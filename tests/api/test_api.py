@@ -156,3 +156,39 @@ class TestSignalIngestion:
         cid = client.post("/tasks", json={"goal": "x", "run": True}).json()["correlation_id"]
         resp = client.post(f"/tasks/{cid}/correction", json={"correction": "wrong output"})
         assert resp.status_code == 202
+
+
+class TestCorrectionValidation:
+    """``record_correction`` hand-validates the raw body (the schemas module
+    is not this file's to edit): a missing, null, non-string or empty
+    ``correction`` is a 422 — a coercion here would store ``"None"`` or a
+    repr into the ``USER_CORRECTION`` payload the reflection engine consumes
+    — and an unknown correlation id is a 404, not a 202 that journals a
+    correction for a task that does not exist.
+    """
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {},  # missing
+            {"correction": None},  # null
+            {"correction": 123},  # non-string
+            {"correction": ""},  # empty
+            {"correction": ["wrong"]},  # a list is not a correction
+        ],
+    )
+    def test_a_malformed_correction_is_a_422(self, client: TestClient, body: Any) -> None:
+        cid = client.post("/tasks", json={"goal": "x", "run": True}).json()[
+            "correlation_id"
+        ]
+        resp = client.post(f"/tasks/{cid}/correction", json=body)
+        assert resp.status_code == 422
+        assert "non-empty string" in resp.json()["detail"]
+
+    def test_a_correction_for_an_unknown_task_is_a_404(self, client: TestClient) -> None:
+        import uuid
+
+        resp = client.post(
+            f"/tasks/{uuid.uuid4()}/correction", json={"correction": "wrong output"}
+        )
+        assert resp.status_code == 404
