@@ -545,3 +545,18 @@ class TestPromptValidation:
         assert second["error"]["code"] == wire.INVALID_PARAMS
         release.set()
         await h.server.quiesce()
+
+
+class TestTheHarnessFactoryBuildsTwice:
+    """The ``acp`` fixture's ``build()`` is a factory so one test can wire a
+    second harness (a different model or extensions): the second build must
+    not die on the first build's workspace directory.
+    """
+
+    async def test_a_second_build_does_not_crash_on_the_workspace(self, acp) -> None:
+        first = acp()
+        second = acp()
+        assert first.workspace == second.workspace
+        # Both harnesses are usable: each answers a handshake of its own.
+        await first.initialize()
+        await second.initialize()
