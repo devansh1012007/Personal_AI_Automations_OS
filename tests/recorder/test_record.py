@@ -383,6 +383,50 @@ class TestTheTwoWriterDiscipline:
         with pytest.raises(RecordError, match="digest does not match"):
             RunRecord.open_existing(record.run_dir)
 
+    def test_a_tail_missing_an_envelope_field_is_refused_not_keyerrored(
+        self, tmp_path: Path
+    ) -> None:
+        """A corrupt tail line that lost an envelope field is the same
+        defect class as a tampered one: the append refuses with the
+        documented :class:`RecordError`, never a bare KeyError."""
+        record = _create(tmp_path)
+        record.append("child_exit", {"exit_code": 0})
+        lines = (record.run_dir / "record.jsonl").read_text().splitlines()
+        event = json.loads(lines[-1])
+        del event["prev"]
+        lines[-1] = json.dumps(event, separators=(",", ":"), sort_keys=True)
+        (record.run_dir / "record.jsonl").write_text("\n".join(lines) + "\n")
+        with pytest.raises(RecordError, match="does not verify"):
+            record.append("policy_config", {"mode": "ask"})
+
+
+class TestThePhaseGuard:
+    """No event may extend a finalised record — its summary pins the
+    chain root, so a late append is the documented refusal, from either
+    door: the writer's own view, or the on-disk summary under the lock."""
+
+    def test_a_late_append_after_finalise_is_refused(self, tmp_path: Path) -> None:
+        record = _create(tmp_path)
+        record.finalise()
+        with pytest.raises(RecordError, match="the record is finalised"):
+            record.append("tool_call", {"tool": "bash", "arguments": {}})
+
+    def test_a_stale_writer_refuses_after_another_writer_finalised(
+        self, tmp_path: Path
+    ) -> None:
+        """The proxy opened its record before the core finalised: its
+        in-memory phase still says ``started``, and the on-disk summary —
+        re-checked under the append lock — is the authority that refuses
+        the late event (the "honest run verifies as broken" corruption
+        this guard exists to prevent)."""
+        first = _create(tmp_path)
+        second = RunRecord.open_existing(first.run_dir)
+        first.finalise()
+        with pytest.raises(RecordError, match="the record is finalised"):
+            second.append("proxy_closed", {"reason": "eof"})
+        # The refusal left no orphan event behind.
+        assert verify_record(first.run_dir).ok
+
 
 class TestTheVocabulary:
     def test_the_event_kinds_are_closed(self, tmp_path: Path) -> None:
