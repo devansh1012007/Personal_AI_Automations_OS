@@ -113,3 +113,49 @@ class TestRuleParsing:
         assert rule.tool == "bash"
         assert rule.matches("bash", "git status --short")
         assert not rule.matches("bash", "rm -rf")
+
+
+class TestUncompilablePatternFailsAtTheBoundary:
+    def test_invalid_argument_pattern_raises_at_construction(self) -> None:
+        """A deny rule whose regex cannot compile is the backstop vanishing.
+
+        ``matches()``'s ``except re.error: return False`` would silently
+        disable the rule — fail-open for exactly the DENY rules whose job
+        is to refuse. The pattern is compiled once in ``__post_init__`` and
+        a bad one is a loud ``ValueError`` at construction, never a silent
+        no-op at decision time.
+        """
+        with pytest.raises(ValueError, match="invalid argument_pattern"):
+            PermissionRule(
+                outcome=PermissionOutcome.DENY,
+                tool="bash",
+                argument_pattern="[unclosed",
+            )
+
+    def test_invalid_pattern_is_refused_for_allow_and_ask_too(self) -> None:
+        """The boundary check is outcome-independent: no rule may be a
+        silent no-op, whatever it would have granted or refused."""
+        for outcome in (PermissionOutcome.ALLOW, PermissionOutcome.ASK):
+            with pytest.raises(ValueError, match="invalid argument_pattern"):
+                PermissionRule(outcome=outcome, tool="bash", argument_pattern="[unclosed")
+
+    def test_policy_add_rule_refuses_a_rule_that_cannot_compile(self) -> None:
+        policy = ToolPermissionPolicy(mode=PermissionMode.BYPASS)
+        with pytest.raises(ValueError, match="invalid argument_pattern"):
+            policy.add_rule(
+                PermissionRule(
+                    outcome=PermissionOutcome.DENY,
+                    tool="bash",
+                    argument_pattern="[unclosed",
+                )
+            )
+
+    def test_parse_escapes_operator_globs_so_the_spec_route_always_compiles(
+        self,
+    ) -> None:
+        """The spec route escapes before compiling, so operator-written
+        globs are pattern-safe; a bracket glob is a literal, matched by
+        containment (deny keeps its unanchored search)."""
+        rule = PermissionRule.parse("bash([unclosed)", PermissionOutcome.DENY)
+        assert rule.argument_pattern == r"\[unclosed"
+        assert rule.matches("bash", "echo [unclosed; rm -rf ~") is True

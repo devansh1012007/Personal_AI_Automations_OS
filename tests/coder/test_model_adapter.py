@@ -153,11 +153,21 @@ class TestSchema:
             "read_ledger",
             "run_task",
         ]
+        # A non-empty catalogue caps a turn at eight calls.
+        assert schema["properties"]["tool_calls"]["maxItems"] == 8
 
-    def test_no_tools_means_no_enum(self) -> None:
+    def test_no_tools_means_no_enum_and_no_tool_calls(self) -> None:
+        """The empty catalogue is the no-tools case, enforced by schema.
+
+        With no tools there is no name to constrain (``enum`` is dropped),
+        and ``maxItems: 0`` makes ``tool_calls: []`` a schema constraint —
+        not a docstring wish the provider's constrained decoding could
+        silently violate.
+        """
         schema = turn_schema([])
 
         assert "enum" not in schema["properties"]["tool_calls"]["items"]["properties"]["name"]
+        assert schema["properties"]["tool_calls"]["maxItems"] == 0
 
     def test_arguments_stay_free_form(self) -> None:
         """Arguments must not be closed, or every tool would need its schema
