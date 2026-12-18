@@ -10,8 +10,8 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
 | CRITICAL | 4 | 4 | 0 | 0 | 0 | Phase P0 (integration) — done |
 | HIGH | 69 | 36 | 33 | 0 | 0 | Phase P1 - 12 workstreams — done |
 | MEDIUM | 211 | 1 | 0 | 209 | 0 | Phase P2 - module batches — done (1 wontfix-documented) |
-| LOW | 389 | 0 | 0 | 1 | 388 | Phase P3 - themed sweeps |
-| **Total** | **673** | **41** | **33** | **210** | **388** | 8-week roadmap |
+| LOW | 389 | 0 | 0 | 376 | 0 | Phase P3 - themed sweeps — done (12 wontfix-documented) |
+| **Total** | **673** | **41** | **33** | **586** | **0** | 8-week roadmap — **complete** |
 
 - The 38 commits already on this branch (`audit/automated-fixes`, PR #5) resolve
   41 findings: 4 CRITICAL, 36 HIGH, 1 MEDIUM. Mapping: see `plan-data.json` ->
@@ -38,8 +38,15 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
   call against the budget — `bb7d502`) and four missing covering-test pins
   (rows 75/77/134/202, PR audit/p2m-small) plus row 111's door-level pin and
   row 149's newest-window pin. Row 82 is `WONTFIX-DOCUMENTED` (available-but-unwired
-  builder, stated in its own docstring). **MEDIUMs remaining: zero**; the open
-  ledger is the 388 LOWs for the P3 themed sweeps.
+  builder, stated in its own docstring). **MEDIUMs remaining: zero**.
+- **`FIXED-ON-TOUCH` (2026-12-18, the P3 LOW sweep):** all 388 open LOW rows
+  dispositioned by twelve worktree batches (`reports/W5-low.md`, PRs #42/#43/#44):
+  369 verified fixed live (≈84 covering-test pins added), 6 REAL fixed in the
+  sweep (the second `/model` wiring ceiling, the curator redaction twin, the dead
+  `_fmt`, the init-wizard unreadable-.env refusal, two doc truths), 12
+  `WONTFIX-DOCUMENTED` with rationale (row 288 carries the full `--host-uds`
+  narrowing recipe as backlog). **Every one of the 673 findings now carries a
+  terminal status — the remediation campaign is complete.**
 - Branch integration (PR #5 onto updated main) is milestone M0 and must precede
   new fix work.
 

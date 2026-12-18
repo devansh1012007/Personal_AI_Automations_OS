@@ -366,6 +366,14 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   per row in `reports/W1-*.md` / `W2.md` / `W3.md` / `W4.md`; remediation README
   and progress.md updated. **MEDIUMs remaining: zero.** The open ledger is the
   388 LOWs for the P3 themed sweeps.
+- **LOW sweep (2026-12-18, waves L01-L12, PRs #42/#43/#44 + the bookkeeping PR):**
+  all 388 open LOW rows dispositioned — 369 verified fixed live (≈84 covering-test
+  pins added, test-only commits), 6 REAL fixed in the sweep (rows 576/577/578 tui,
+  339 cli, 674 + 293 doc truths), 12 `WONTFIX-DOCUMENTED` with rationale (row 288
+  carries the `--host-uds` least-privilege recipe as backlog). Evidence per batch:
+  `reports/W5-low.md`. **Every one of the 673 audit findings now carries a terminal
+  status (41 FIXED-PR5 + 33 FIXED-P1 + 586 FIXED-ON-TOUCH + 13 WONTFIX-DOCUMENTED)
+  — the remediation campaign is complete.**
 
 
 ### Archived campaign: EVRT — the evidence-runtime implementation (2026-12-13, closed 2026-12-14)

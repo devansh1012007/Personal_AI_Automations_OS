@@ -52,3 +52,16 @@ Campaign totals: 180 MEDIUM rows dispositioned — 179 `FIXED-ON-TOUCH`
 (fix commits cited per row; test-pin commits from this campaign where the
 covering test was missing), 1 `WONTFIX-DOCUMENTED` (row 82). **MEDIUMs
 remaining: zero.** The open ledger is the 388 LOWs for the P3 themed sweeps.
+
+## The LOW sweep (2026-12-18) — all 388 rows dispositioned
+
+Twelve batches (L01-L12, PRs #42 / #43 / #44) verified every open LOW row
+against the live tree: 369 ALREADY-FIXED (≈84 covering-test pins added,
+test-only commits), 6 REAL (rows 576/577/578 tui, 339 cli, 674 validation-doc,
+293 gvisor-doc — fixed with tests), 12 JUDGEMENT (wontfix-documented in the
+ledger with rationale; row 288 carries the full `--host-uds` narrowing recipe
+as a backlog item). Row-by-row disposition: `reports/W5-low.md`.
+
+**The ledger is fully dispositioned: 673 of 673 findings carry a terminal
+status (FIXED-PR5 41, FIXED-P1 33, FIXED-ON-TOUCH 586, WONTFIX-DOCUMENTED 13)
+— REMAINING: zero.**
