@@ -335,10 +335,15 @@ class ChiefOrchestrator:
                 self._subagent_registry.register(manifest)
             manifest_id = manifest.id
         else:
-            manifest_id = self._agent_manifest_ids.get(agent.name)
-            if manifest_id is None:
+            existing_manifest_id = self._agent_manifest_ids.get(agent.name)
+            if existing_manifest_id is not None:
+                manifest_id = existing_manifest_id
+            else:
                 shipped_id = _AGENT_MANIFEST_IDS.get(agent.name)
-                if shipped_id in self._subagent_registry.ids():
+                if (
+                    shipped_id is not None
+                    and shipped_id in self._subagent_registry.ids()
+                ):
                     manifest_id = shipped_id
                 else:
                     # Unknown extensions are invocable but do not gain write
