@@ -10,6 +10,7 @@ import pytest
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
 from paa.core.types import AgentRole, EventType, PermissionMode, PolicyProfile
+from paa.ledger.replay import project
 from paa.ledger.store import LedgerStore
 
 
@@ -91,6 +92,8 @@ class TestManifestDispatchIsTheProductionAuthority:
         assert assigned[0].payload["manifest_id"] == "worker"
         assert assigned[0].payload["harness_kind"] == "internal"
         assert orchestrator._subagent_registry.live_count("worker") == 0
+        projection = await project(ledger, events[0].correlation_id)
+        assert EventType.SUBAGENT_DISPATCH_ASSIGNED.value not in projection.unknown_events
 
     async def test_read_only_policy_refuses_workspace_writer_before_invocation(
         self, ledger: LedgerStore
