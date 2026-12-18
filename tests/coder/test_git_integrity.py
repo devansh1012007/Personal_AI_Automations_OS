@@ -320,3 +320,85 @@ def test_forced_fsmonitor_flag_reaches_every_call() -> None:
     assert 'core.fsmonitor=false' in src
     # And the child env keeps the host's system config out of every call.
     assert git_tools._ENV_FORCED["GIT_CONFIG_NOSYSTEM"] == "1"
+
+
+# ------------------------------------------------- linked-worktree attributes
+
+
+def _linked_worktree_scaffold(root: Path) -> tuple[Path, Path, Path]:
+    """A linked-worktree skeleton: (worktree root, gitdir, common dir).
+
+    ``<wt>/.git`` is a pointer file naming the gitdir, and the gitdir's
+    ``commondir`` links back to the shared ``.git`` — the layout
+    ``git worktree add`` produces, built by hand so no subprocess is spent.
+    """
+    wt = root / "wt"
+    wt.mkdir()
+    gitdir = root / "main" / ".git" / "worktrees" / "wt"
+    gitdir.mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    return wt, gitdir, root / "main" / ".git"
+
+
+def test_worktree_scoped_info_attributes_is_scanned(tmp_path: Path) -> None:
+    """A linked worktree's real ``info/attributes`` cannot vanish from the scan.
+
+    In a linked worktree ``<ws>/.git`` is a *file*, so the naive
+    ``<ws>/.git/info/attributes`` read raises ``NotADirectoryError`` and —
+    before the pointer-file parse — the attributes file git actually
+    applies was never scanned: the defence-in-depth layer silently died
+    for exactly the layouts this repo is developed in.
+    """
+    wt, gitdir, _common = _linked_worktree_scaffold(tmp_path)
+    info = gitdir / "info"
+    info.mkdir()
+    (info / "attributes").write_text("*.txt filter=probe\n", encoding="utf-8")
+
+    refusal = attributes_refusal(wt)
+
+    assert refusal is not None
+    assert "filter attribute" in refusal
+
+
+def test_common_info_attributes_is_scanned_for_a_worktree(tmp_path: Path) -> None:
+    """The common dir's ``info/attributes`` applies to the worktree too."""
+    wt, gitdir, common = _linked_worktree_scaffold(tmp_path)
+    (gitdir / "info").mkdir()
+    (gitdir / "info" / "attributes").write_text("", encoding="utf-8")
+    (common / "info").mkdir(parents=True)
+    (common / "info" / "attributes").write_text(
+        "*.bin filter=probe\n", encoding="utf-8"
+    )
+
+    refusal = attributes_refusal(wt)
+
+    assert refusal is not None
+    assert "filter attribute" in refusal
+
+
+def test_relative_gitdir_pointer_resolves_against_the_worktree_root(
+    tmp_path: Path,
+) -> None:
+    """``gitdir:`` may be a relative spell — resolved against the root."""
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    gitdir = tmp_path / "main" / ".git" / "worktrees" / "wt"
+    gitdir.mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: ../main/.git/worktrees/wt\n", encoding="utf-8")
+    (gitdir / "info").mkdir()
+    (gitdir / "info" / "attributes").write_text("*.txt filter=probe\n", encoding="utf-8")
+
+    assert attributes_refusal(wt) is not None
+
+
+def test_plain_repository_scan_is_unchanged(tmp_path: Path) -> None:
+    """A real ``.git`` directory keeps the original two candidates — the
+    pointer parse returns nothing and does not disturb the plain case."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "info").mkdir()
+    (tmp_path / ".git" / "info" / "attributes").write_text(
+        "*.txt filter=probe\n", encoding="utf-8"
+    )
+
+    assert attributes_refusal(tmp_path) is not None
