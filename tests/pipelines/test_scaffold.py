@@ -286,6 +286,21 @@ class TestRefusalsNameReasons:
         with pytest.raises(ScaffoldError, match="a file already exists"):
             _scaffold(tmp_path)
 
+    def test_force_refuses_a_file_where_the_target_should_be(
+        self, tmp_path: Path
+    ) -> None:
+        """``--force`` refuses no less than the no-force branch: the file
+        target is a named refusal, never the raw crash the force branch
+        used to raise (FileExistsError from the mkdir, or worse)."""
+        (tmp_path / "pipelines").mkdir(parents=True)
+        (tmp_path / "pipelines" / "my-loop").write_text("a file", encoding="utf-8")
+        with pytest.raises(
+            ScaffoldError, match="--force refuses a target that is not a directory"
+        ):
+            _scaffold(tmp_path, force=True)
+        # The operator's bytes are untouched.
+        assert (tmp_path / "pipelines" / "my-loop").read_text(encoding="utf-8") == "a file"
+
     def test_a_parent_that_is_a_file_refuses(self, tmp_path: Path) -> None:
         parent = tmp_path / "not-a-dir"
         parent.write_text("a file", encoding="utf-8")
