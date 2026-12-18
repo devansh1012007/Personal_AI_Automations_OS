@@ -255,3 +255,22 @@ class TestShaping:
         assert 0.0 <= element.importance <= 1.0
         assert not math.isnan(element.confidence)  # no NaN
         assert not math.isnan(element.importance)
+
+
+class TestProvenanceDeduplicatesFirstWins:
+    """Duplicate fact ids reach the bundle from overlapping substrates.
+
+    The packed element's content/confidence/importance come from the FIRST
+    record (the gatherer's ``_candidate_pool`` dedup keeps the first), so the
+    provenance stamp must too — a last-write-wins dict join would attribute
+    the wrong origin session to the fact the memory rail renders.
+    """
+
+    def test_the_provenance_stamp_comes_from_the_first_record(self) -> None:
+        first = dict(FACT_A, confidence=0.6, session_id="session-a")
+        second = dict(FACT_A, confidence=0.95, session_id="session-zzz")
+        bundle = _bundle(recalled_facts=[first, second, FACT_B], token_ceiling=1500)
+
+        stamps = {p.fact_id: p for p in bundle.provenance}
+        assert stamps["f-apollo"].origin_session == "session-a"
+        assert stamps["f-apollo"].confidence == 0.6
