@@ -357,6 +357,58 @@ class TestTheWorkerPacketCarriesNoNarrative:
         assert "elements" in result.value
 
 
+class _CeilingCapturingGatherer(BoundedContextGatherer):
+    """Records the ceiling the builder hands ``compile_worker_packet``.
+
+    The gatherer honours an explicitly-passed ceiling, so the builder's own
+    ``min(..., 1000)`` is the load-bearing half of the worker ceiling: without
+    it a non-SIMPLE run (whose modality profile ceiling exceeds the worker's)
+    would ask the gatherer for a packet the documented worker ceiling forbids.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.requested_ceiling: int | None = None
+
+    def compile_worker_packet(
+        self,
+        hot_facts: Iterable[ContextElement],
+        semantic_matches: Iterable[ContextElement],
+        required_slots: Sequence[str],
+        *,
+        token_ceiling: int | None = None,
+    ) -> ContextPacket:
+        self.requested_ceiling = token_ceiling
+        return super().compile_worker_packet(
+            hot_facts, semantic_matches, required_slots, token_ceiling=token_ceiling
+        )
+
+
+class TestTheWorkerBuilderAsksForTheWorkerCeiling:
+    """The documented 1000-token worker ceiling holds for every modality.
+
+    The builder resolves the ceiling from the *modality profile* first —
+    whose ``token_ceiling`` is the planner's — and caps it at the worker's
+    1000 before the gatherer ever sees it. A COMPLEX context (profile ceiling
+    4096) is the witness: the request that reaches the gatherer must be 1000,
+    not 4096.
+    """
+
+    async def test_a_non_simple_modality_still_asks_for_the_worker_ceiling(self) -> None:
+        gatherer = _CeilingCapturingGatherer()
+        builder = WorkerContextBuilder(gatherer=gatherer)
+        ctx = AgentContext(
+            correlation_id=uuid.uuid4(),
+            modality=ComplexityModality.COMPLEX,
+            permission_mode=PermissionMode.AUTO,
+        )
+
+        result = await builder.run(_worker_msg(), ctx)
+
+        assert result.ok
+        assert gatherer.requested_ceiling == 1000
+
+
 def _planner_msg(goal: str) -> AgentMessage:
     return AgentMessage(
         task_id=uuid.uuid4(),

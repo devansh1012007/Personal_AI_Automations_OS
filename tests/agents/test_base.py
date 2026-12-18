@@ -8,9 +8,11 @@ actually fire.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from paa.agents.base import (
     Agent,
@@ -61,6 +63,17 @@ def _msg() -> AgentMessage:
         sender="t",
         recipient="a",
         intent=MessageType.TASK_REQUEST,
+    )
+
+
+def _msg_with_deadline(deadline: datetime) -> AgentMessage:
+    return AgentMessage(
+        task_id=uuid.uuid4(),
+        correlation_id=uuid.uuid4(),
+        sender="t",
+        recipient="a",
+        intent=MessageType.TASK_REQUEST,
+        deadline=deadline,
     )
 
 
@@ -177,6 +190,60 @@ class TestRunHardening:
         agent = _RecordingAgent()
         result = await agent.run(_msg(), _ctx())
         assert result.latency_ms >= 0.0
+
+
+class TestMessageDeadline:
+    """A zone-less deadline must not crash the expiry check.
+
+    Pydantic parses a zone-less ISO string (a replayed ledger payload) into a
+    *naive* datetime, and ``run()`` calls ``is_expired`` **outside** its error
+    net — so a naive deadline compared against the aware clock raised a bare
+    ``TypeError`` out of a method whose contract is a structured result. The
+    normalisation in ``is_expired`` anchors the naive value to UTC first.
+    """
+
+    def test_a_naive_deadline_is_normalised_not_a_typeerror(self) -> None:
+        message = _msg_with_deadline(datetime(2020, 1, 1, 12, 0, 0))
+
+        assert message.is_expired(now=datetime(2021, 1, 1, tzinfo=UTC)) is True
+        assert message.is_expired(now=datetime(2019, 1, 1, tzinfo=UTC)) is False
+
+    async def test_an_expired_naive_deadline_is_a_failure_result_not_a_raise(
+        self,
+    ) -> None:
+        """The call site sits in front of the try block: the naive form must
+        survive it, or ``run()`` breaks its own "every error becomes a
+        structured result" guarantee before ``handle`` is ever reached."""
+        agent = _RecordingAgent()
+
+        result = await agent.run(
+            _msg_with_deadline(datetime(2020, 1, 1, 12, 0, 0)), _ctx()
+        )
+
+        assert not result.ok
+        assert "deadline already passed" in str(result.error)
+        assert agent.ran is False, "handle ran despite an expired message"
+
+
+class TestTokenChargeGuard:
+    """A mis-reporting agent must not be able to *increase* its remaining
+    budget: ``tokens_consumed`` is ``ge=0`` at the field, so a negative charge
+    is rejected inside ``run()``'s error net instead of raising
+    ``tokens_remaining`` and pushing ``tokens_spent`` below zero.
+    """
+
+    def test_a_negative_token_charge_is_rejected_at_the_field(self) -> None:
+        with pytest.raises(ValidationError):
+            AgentResult(ok=True, value={"ok": True}, tokens_consumed=-1)
+
+    async def test_a_negative_report_is_a_failure_not_a_budget_credit(self) -> None:
+        agent = _RecordingAgent(tokens=-100)
+        ctx = _ctx(tokens_budget=1000)
+
+        result = await agent.run(_msg(), ctx)
+
+        assert not result.ok
+        assert ctx.tokens_spent == 0, "a negative charge must not credit the budget"
 
 
 class TestRiskLevel:
