@@ -41,7 +41,7 @@ from paa.thread.handoff import (
     read_packet,
     save_packet,
 )
-from tests.thread.conftest import make_thread
+from tests.thread.conftest import git, make_thread
 
 
 class TestPurityAndHashing:
@@ -381,3 +381,57 @@ class TestPersistence:
         path.write_text(json.dumps({"schema": "paa-handoff/2"}))
         with pytest.raises(ThreadError, match="not a paa-handoff/1 handoff packet"):
             read_packet(path)
+
+
+class TestCommitTruncation:
+    """``commits_truncated`` means "there is history you cannot see".
+
+    The flag used to be dead: git was asked for exactly ``GIT_SUMMARY_LINES``
+    commits, so the cut ``_bounded_lines`` reported could only ever say the
+    list happened to be full — real truncation was invisible and the packet
+    claimed the recent history was complete when it was not. git is now
+    asked for one commit beyond the cap, so the flag cuts from a *real*
+    overflow (row 553).
+    """
+
+    def _seed_commits(self, repo: Path, count: int) -> None:
+        for i in range(count):
+            (repo / f"c{i:02d}.txt").write_text(f"{i}\n", encoding="utf-8")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", f"c{i:02d}")
+
+    async def test_more_commits_than_the_cap_sets_the_flag(
+        self, git_repo: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        self._seed_commits(git_repo, GIT_SUMMARY_LINES + 3)
+        summary = await collect_git_summary(sandbox, git_repo)
+        assert len(summary["recent_commits"]) == GIT_SUMMARY_LINES
+        assert summary["commits_truncated"] is True
+
+    async def test_exactly_the_cap_does_not_set_the_flag(
+        self, git_repo: Path, sandbox: SubprocessSandbox
+    ) -> None:
+        # The seed commit plus one per file: exactly the cap means nothing
+        # was cut, and the flag must not cry wolf about invisible history.
+        self._seed_commits(git_repo, GIT_SUMMARY_LINES - 1)
+        summary = await collect_git_summary(sandbox, git_repo)
+        assert len(summary["recent_commits"]) == GIT_SUMMARY_LINES
+        assert summary["commits_truncated"] is False
+
+
+def test_read_refuses_a_tagged_but_malformed_packet(tmp_path: Path) -> None:
+    """A packet with the right tag and a missing body field is a refusal.
+
+    ``KeyError``/``TypeError`` out of the field extraction escaped as a
+    traceback — the CLI's reader must print the refusal line instead of
+    dying inside the reader. (row 554)
+    """
+    path = tmp_path / "broken.json"
+    path.write_text(json.dumps({"schema": "paa-handoff/1", "thread_id": "t"}))
+    with pytest.raises(ThreadError, match="malformed paa-handoff/1 packet"):
+        read_packet(path)
+
+    mistyped = tmp_path / "mistyped.json"
+    mistyped.write_text(json.dumps({"schema": "paa-handoff/1", "ledger_tail": 17}))
+    with pytest.raises(ThreadError, match="malformed paa-handoff/1 packet"):
+        read_packet(mistyped)
