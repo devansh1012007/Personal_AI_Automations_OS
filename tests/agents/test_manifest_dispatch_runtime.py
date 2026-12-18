@@ -5,8 +5,6 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-import pytest
-
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
 from paa.core.types import AgentRole, EventType, PermissionMode, PolicyProfile
