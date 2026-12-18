@@ -447,7 +447,14 @@ class TestGlob:
     async def test_recursive_pattern_and_sorted_results(
         self, tools: dict[str, Any], ws: Workspace
     ) -> None:
+        """The description promises "relative paths, sorted" — pinned.
+
+        ``z.py`` is what makes the fixture discriminate: the walk yields a
+        root-level entry before anything under ``sub/``, so without the
+        sort the order would be ``a.py, z.py, sub/...`` and fail here.
+        """
         _write(ws.root / "a.py", "1\n")
+        _write(ws.root / "z.py", "9\n")
         _write(ws.root / "sub" / "b.py", "2\n")
         _write(ws.root / "sub" / "deep" / "c.py", "3\n")
         _write(ws.root / "sub" / "ignore.txt", "4\n")
@@ -456,7 +463,7 @@ class TestGlob:
             await tools["glob"].run({"pattern": "**/*.py"})
         )
 
-        assert result["paths"] == ["a.py", "sub/b.py", "sub/deep/c.py"]
+        assert result["paths"] == ["a.py", "sub/b.py", "sub/deep/c.py", "z.py"]
         assert result["truncated"] is False
 
     async def test_star_stays_in_one_segment(
@@ -919,3 +926,21 @@ class TestPermissionPosture:
         assert result.denied_calls == 0
         results = [t for t in loop._session.turns if t.role.value == "tool_result"]
         assert "plan-visible" in results[-1].content
+
+
+class TestLimitClampDegenerateValues:
+    async def test_infinity_limit_falls_back_to_the_default_not_a_crash(
+        self, tools: dict[str, Any], ws: Workspace
+    ) -> None:
+        """``json.loads`` accepts ``Infinity``/``1e400`` and ``int(inf)``
+        raises OverflowError — the one numeric input ``_clamp_limit`` used
+        to crash on (shared by glob and grep). The clamp normalises rather
+        than trusts, so the tool answers with results, not an exception.
+        """
+        _write(ws.root / "note.txt", "x\n")
+
+        result = json.loads(
+            await tools["glob"].run({"pattern": "*.txt", "limit": float("inf")})
+        )
+
+        assert result["paths"] == ["note.txt"]
