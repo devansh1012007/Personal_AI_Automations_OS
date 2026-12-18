@@ -321,16 +321,16 @@ class _LedgerDoorGroup(typer.core.TyperGroup):
     to chase.
     """
 
-    def resolve_command(  # type: ignore[override]
-        self, ctx: click.Context, args: list[str]
-    ) -> tuple[str | None, click.Command | None, list[str]]:
+    def resolve_command(
+        self, ctx: Any, args: list[str]
+    ) -> tuple[str | None, Any, list[str]]:
         first = str(args[0]) if args else ""
         if first and not first.startswith("-") and first not in self.commands:
             # The legacy walk: the first positional is the correlation id.
             # Resolved to ``show`` with the FULL arg list — the id is
             # ``show``'s own positional, not the subcommand name.
-            return "show", self.get_command(ctx, "show"), list(args)  # type: ignore[arg-type,return-value]
-        return super().resolve_command(ctx, args)  # type: ignore[arg-type,return-value]
+            return "show", self.get_command(ctx, "show"), list(args)
+        return super().resolve_command(ctx, args)
 
 
 ledger_app = typer.Typer(
