@@ -752,6 +752,7 @@ def _report_from_record(record: Any) -> ReflectionReport:
         window_start=_dt_or(payload.get("window_start")),
         window_end=_dt_or(payload.get("window_end")),
         domains=domains,
+        truncated=bool(payload.get("truncated", False)),
     )
 
 
