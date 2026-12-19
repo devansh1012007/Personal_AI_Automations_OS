@@ -128,6 +128,11 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             in_note = False
             for tok in rest[1:]:
                 if tok in {"--approve", "--reject"}:
+                    if approved is not None:
+                        raise ValueError(
+                            "specify exactly one gate decision flag: "
+                            "--approve or --reject (not repeated or combined)"
+                        )
                     approved = tok == "--approve"
                     in_note = False
                 elif tok == "--note":
