@@ -632,14 +632,14 @@ class MemoryRail(VerticalScroll):
         lines = ["consulted"]
         for fact in facts:
             statement = fact.statement.replace("\n", " ")
-            # Rich truncates by terminal display cells, not Python code points.
-            statement_text = Text(statement)
-            statement_text.truncate(23, overflow="ellipsis")
-            statement = statement_text.plain
             line = f" ▸ {statement}  {fact.confidence:.2f}"
             if fact.cited:
                 line += f" · cited {fact.cited}\u00d7"
-            lines.append(line)
+            # Truncate the complete rendered row by display cells, including
+            # the confidence/citation suffix, so wide glyphs cannot overflow.
+            line_text = Text(line)
+            line_text.truncate(32, overflow="ellipsis")
+            lines.append(line_text.plain)
         # A rich Text, never a markup string: statements are free text
         # derived from conversation, and Static.update(str) parses Textual
         # markup — a statement like "use [/] as a separator" would crash the

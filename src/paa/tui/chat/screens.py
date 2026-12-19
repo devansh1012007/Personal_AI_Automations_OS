@@ -795,14 +795,11 @@ class ForkNameModal(_PaaModal):
 
 
 class InstallSourceModal(_PaaModal):
-    """The install flow: name a source, pick a skill, Enter installs it.
+    """Discover a source, review a candidate, then explicitly confirm install.
 
-    Two stages in one modal, because the flow has two operator decisions:
-    the source (a Claw-Hub/OpenClaw-shaped directory, or the word
-    ``personal`` for the personal skills dir), then the skill. The second
-    stage's help line carries the opt-in wording — local skills are
-    unsigned, and Enter is the operator's word the signature gate needs
-    (the same opt-in ``paa skills install --allow-unverified`` asks for).
+    The first Enter displays the local package's source, entrypoint and
+    declared permissions. A second Enter on that same candidate is the
+    separate opt-in required to install an unsigned directory package.
     """
 
     SCREEN_NAME: Final[str] = "install-source"
@@ -846,9 +843,8 @@ class InstallSourceModal(_PaaModal):
         for label in labels:
             await listing.append(_InstallCandidate(label))
         if labels:
-            # Highlight the first candidate: a ListView whose index is
-            # ``None`` swallows Enter (nothing highlighted, nothing
-            # selected), and the flow's promise is Enter-installs.
+            # Highlight the first candidate so the review step is easy to reach.
+            # Enter opens the review; a second Enter confirms installation.
             listing.index = 0
         listing.focus()
 

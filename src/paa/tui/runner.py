@@ -122,7 +122,9 @@ async def _gather_rows(
     return rows
 
 
-async def _build_info(settings: Any, rt: Any) -> dict[str, Any]:
+async def _build_info(
+    settings: Any, rt: Any, *, errors: list[str] | None = None
+) -> dict[str, Any]:
     sandbox = rt.sandbox
     # The TUI and the CLI must not disagree about the same fact. The CLI
     # probes the backend before it renders the isolation level, because the
@@ -146,9 +148,18 @@ async def _build_info(settings: Any, rt: Any) -> dict[str, Any]:
     # ``__repr__`` (``CorrelationHead(<uuid> v<n> <event>)``), not the id. The
     # info dict feeds the dashboard "open tasks" row and the ``/health``
     # mirror, which consume id strings.
-    open_tasks = [
-        str(_correlation_id_of(head)) for head in await rt.ledger.open_correlations()
-    ]
+    try:
+        open_tasks = [
+            str(_correlation_id_of(head))
+            for head in await rt.ledger.open_correlations()
+        ]
+    except Exception as exc:  # pragma: no cover - defensive
+        log.warning("tui.open_tasks_failed", error=str(exc))
+        open_tasks = []
+        failures = errors if errors is not None else []
+        failure = f"ledger read failed ({type(exc).__name__})"
+        if failure not in failures:
+            failures.append(failure)
     # REV-W4 R-W4-003: the doctor mirror's three reflection keys. The CLI
     # doctor renders reflection_health(settings.home, enabled=...), and the
     # TUI renders the same helper's output through the shared formatter, so
@@ -659,17 +670,16 @@ async def run_tui(
         rt = await Runtime.build(run_recovery=False)
     active = theme if theme is not None else DEFAULT_THEME
     console = Console()
-    # One command read in flight at a time. The window bounds each await of
-    # the read, never the read itself (``asyncio.shield`` keeps it alive
-    # across timeouts), so an input timeout means "redraw and keep waiting"
-    # while only a real EOF (``None``) or ``quit`` exits the loop.
+    # One command read in flight at a time. The dashboard remains stable while
+    # the read owns stdin; a fresh snapshot is rendered after the command is
+    # handled, so concurrent writes cannot move the prompt.
     read_task: asyncio.Task[str | None] | None = None
     try:
         transcript: list[str] = []
         while True:
             task_errors: list[str] = []
             rows = await _gather_rows(rt, errors=task_errors)
-            info = await _build_info(settings, rt)
+            info = await _build_info(settings, rt, errors=task_errors)
             # PLAN:integration-fix:P006 — panels come from the one shared
             # builder so this surface and /health cannot disagree. The builder
             # never raises (per-panel isolation), so a panel source failure

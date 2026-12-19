@@ -151,7 +151,7 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
         )
 
     footer = Text(
-        "type a command and press Enter; live updates refresh on each poll tick.",
+        "type a command and press Enter; this snapshot refreshes after each command.",
         justify="center",
         style=theme.colour("dashboard.muted"),
     )
