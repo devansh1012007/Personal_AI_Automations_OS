@@ -246,11 +246,10 @@ _MARKER_END = "<!-- managed:improve-reflection-loop end -->"
 def _append_managed_rule(prior: str, rule: str) -> str:
     """Append one rule inside the managed fence, preserving all other text.
 
-    Accumulating, not idempotent: a second proposal for the same domain
-    appends a second entry inside the fence (the reflection engine's own
-    weekly behaviour), and a fence a human edited is preserved verbatim —
-    the loop only ever appends between the markers, creating the fence at
-    the end of the file when no fence exists.
+    Distinct rules accumulate, while an exact repeated rule is idempotent.
+    A fence a human edited is preserved verbatim — the loop only ever
+    appends between the markers, creating the fence at the end of the file
+    when no fence exists.
     """
     if _MARKER_BEGIN in prior and _MARKER_END in prior:
         head, _, rest = prior.partition(_MARKER_BEGIN)
