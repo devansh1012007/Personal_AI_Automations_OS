@@ -229,7 +229,8 @@ class MessageStream(ScrollView):
             role=role,
             text=sanitize(text),
             streaming=streaming,
-            markdown=role == ROLE_ASSISTANT,
+            # Stream as plain text; parse Markdown once when the turn completes.
+            markdown=role == ROLE_ASSISTANT and not streaming,
         )
         self._append_block(block)
 
@@ -258,6 +259,7 @@ class MessageStream(ScrollView):
             return
         block.text = sanitize(text)
         block.streaming = False
+        block.markdown = block.role == ROLE_ASSISTANT
         self._refresh_block(block)
 
     def mark_cancelled(self) -> None:
@@ -630,8 +632,10 @@ class MemoryRail(VerticalScroll):
         lines = ["consulted"]
         for fact in facts:
             statement = fact.statement.replace("\n", " ")
-            if len(statement) > 34:
-                statement = statement[:33] + "…"
+            # Rich truncates by terminal display cells, not Python code points.
+            statement_text = Text(statement)
+            statement_text.truncate(23, overflow="ellipsis")
+            statement = statement_text.plain
             line = f" ▸ {statement}  {fact.confidence:.2f}"
             if fact.cited:
                 line += f" · cited {fact.cited}\u00d7"

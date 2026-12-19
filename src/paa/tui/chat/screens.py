@@ -17,8 +17,9 @@ literal text, not raise ``MarkupError`` mid-session.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, ClassVar, Final, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -169,13 +170,17 @@ class ChatScreen(Screen[None]):
         return self.query_one("#prompt", Input)
 
     def on_mount(self) -> None:
-        """Kick the session setup (create/resume + transcript) as a worker.
-
-        The turn path refuses to send until the app has a session id, so this
-        hook is the difference between a chat surface and an empty window —
-        :meth:`ChatApp.setup_session` documents it as its only trigger.
-        """
+        """Kick session setup and apply the initial terminal-width layout."""
+        self._apply_rail_layout(self.size.width)
         self.run_worker(_chat_app(self).setup_session(), exclusive=True)
+
+    def on_resize(self, event: Any) -> None:
+        """Give the conversation the full width on narrow terminals."""
+        self._apply_rail_layout(event.size.width)
+
+    def _apply_rail_layout(self, width: int) -> None:
+        self.rail.styles.width = 28 if width < 120 else 36
+        self.rail.styles.display = "none" if width < 96 else "block"
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """Enter on the prompt: slash command or one chat turn.
@@ -328,13 +333,12 @@ class SessionsScreen(Screen[None]):
         _BACK_BINDING,
         Binding("enter", "switch", "switch / resume"),
         Binding("a", "archive", "archive"),
-        Binding("f", "fork", "fork"),
         Binding("r", "refresh", "refresh", show=False),
     ]
 
     def compose(self) -> ComposeResult:
         yield Static(
-            Text("SESSIONS — enter: switch · a: archive · f: fork"), id="sessions-title"
+            Text("SESSIONS — enter: switch · a: archive"), id="sessions-title"
         )
         yield ListView(id="session-list")
         yield Footer()
@@ -366,12 +370,6 @@ class SessionsScreen(Screen[None]):
         if isinstance(card, SessionCard):
             await _chat_app(self).archive_session(card.record)
 
-    async def action_fork(self) -> None:
-        _chat_app(self).system_line(
-            "fork — not yet in this build: the chat service has no fork API "
-            "(sessions are ledger lineages; forking needs a lineage-copy "
-            "primitive). Next: /new starts a fresh session."
-        )
 
 
 class MemoryScreen(Screen[None]):
@@ -476,7 +474,7 @@ class MemoryScreen(Screen[None]):
 
 
 class LedgerScreen(Screen[None]):
-    """Ctrl+L — this session's event chain, filterable, with a verify badge."""
+    """Ctrl+L — this session's event chain, cached and locally filterable."""
 
     SCREEN_NAME: Final[str] = "ledger"
 
@@ -485,6 +483,12 @@ class LedgerScreen(Screen[None]):
         Binding("r", "refresh", "refresh", show=False),
         Binding("f", "focus_filter", "filter", show=False),
     ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._events_cache: list[Any] = []
+        self._verification_cache: tuple[bool, list[str]] | None = None
+        self._ledger_loaded = False
 
     def compose(self) -> ComposeResult:
         yield Static("", id="chain-badge")
@@ -506,20 +510,30 @@ class LedgerScreen(Screen[None]):
         self.query_one("#ledger-filter", Input).focus()
 
     async def refresh_ledger(self) -> None:
-        """Read the lineage, verify the hash chain, fill the table."""
+        """Read and verify once; typing filters this cached snapshot only."""
         app = _chat_app(self)
         if app.session_id_or_none is None:
-            # Setup runs as the chat screen's mount worker; Ctrl+L can land
-            # first (and the filter re-enters here per keystroke). A session
-            # read without one would raise PaaError out of the refresh and
-            # exit the whole app — render the honest empty state instead.
             self.query_one("#chain-badge", Static).update(
                 Text("no session yet — setup has not run", style="bold")
             )
             self.query_one("#ledger-table", DataTable).clear()
+            self._events_cache = []
+            self._verification_cache = (True, [])
+            self._ledger_loaded = True
             return
-        events: list[LedgerEvent] = await app.session_events()
+        events = await app.session_events()
         ok, problems = await app.verify_chain()
+        self._events_cache = list(events)
+        self._verification_cache = (ok, list(problems))
+        self._ledger_loaded = True
+        self._render_filtered_events()
+
+    def _render_filtered_events(self) -> None:
+        """Apply the current filter to cached, already-verified events."""
+        if not self._ledger_loaded or self._verification_cache is None:
+            return
+        ok, problems = self._verification_cache
+        events = self._events_cache
         badge = self.query_one("#chain-badge", Static)
         if ok:
             badge.update(Text(f"✓ chain verified — {len(events)} events", style="bold"))
@@ -550,9 +564,13 @@ class LedgerScreen(Screen[None]):
         self.query_one("#ledger-filter", Input).focus()
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        """Live filter: re-run the (cheap, local) fill on each keystroke."""
+        """Debounce local filtering; never re-read or re-verify per keypress."""
         if event.input.id == "ledger-filter":
-            self.run_worker(self.refresh_ledger(), exclusive=True)
+            self.run_worker(self._filter_after_pause(), exclusive=True)
+
+    async def _filter_after_pause(self) -> None:
+        await asyncio.sleep(0.18)
+        self._render_filtered_events()
 
 
 class PolicyScreen(Screen[None]):
@@ -889,6 +907,7 @@ class ConsoleScreen(Screen[None]):
         self._skill_rows: dict[str, SkillPanelRow] = {}
         self._discovered: list[DiscoveredSkill] = []
         self._installing = False
+        self._pending_install_index: int | None = None
 
     def compose(self) -> ComposeResult:
         yield Static(
@@ -1127,6 +1146,7 @@ class ConsoleScreen(Screen[None]):
         )
 
     def _source_requested(self, modal: InstallSourceModal, text: str) -> None:
+        self._pending_install_index = None
         self.run_worker(self._discover(modal, text), exclusive=True)
 
     async def _discover(self, modal: InstallSourceModal, text: str) -> None:
@@ -1151,6 +1171,7 @@ class ConsoleScreen(Screen[None]):
             modal.note(f"no skills discovered in {where}")
             return
         self._discovered = list(discovered)
+        self._pending_install_index = None
         labels = []
         for skill in discovered:
             description = skill.contract.description.strip()
@@ -1160,12 +1181,37 @@ class ConsoleScreen(Screen[None]):
             )
         await modal.show_results(labels)
         modal.note(
-            "enter installs the highlighted skill through all five gates — "
-            "local skills are unsigned; your Enter is the opt-in the "
-            "signature gate needs"
+            "select a skill with Enter to review its source, entrypoint and "
+            "requested permissions. A second Enter on the same row explicitly "
+            "authorizes installing unverified local code."
         )
 
     def _install_requested(self, modal: InstallSourceModal, index: int) -> None:
+        if not 0 <= index < len(self._discovered):
+            modal.note("the selected skill is no longer available; discover again")
+            return
+        if self._pending_install_index != index:
+            skill = self._discovered[index]
+            contract = skill.contract
+            permissions = [
+                str(getattr(permission, "value", permission))
+                for permission in contract.required_permissions
+            ]
+            requested = ", ".join(permissions) if permissions else "none declared"
+            entrypoint = contract.invocation.entrypoint_file or "main.py"
+            modal.note(
+                f"REVIEW: {contract.skill_name} v{contract.version}\n"
+                f"Source: {skill.source}\n"
+                f"Directory: {skill.skill_dir}\n"
+                f"Entrypoint: {entrypoint}\n"
+                f"Requested permissions: {requested}\n"
+                "Signature: UNVERIFIED (local directory source)\n"
+                "Press Enter again on this same row to explicitly install "
+                "unverified code; Escape cancels."
+            )
+            self._pending_install_index = index
+            return
+        self._pending_install_index = None
         if self._installing:
             # Textual's ``exclusive=True`` would cancel the in-flight worker —
             # the opted-in install — at an arbitrary await point (mid-gates,
@@ -1184,6 +1230,7 @@ class ConsoleScreen(Screen[None]):
             # Whatever the outcome — installed, refused, or raised — the next
             # Enter must be able to start a new install.
             self._installing = False
+            self._pending_install_index = None
 
     async def _install_gated(self, modal: InstallSourceModal, index: int) -> None:
         if not self._discovered:
