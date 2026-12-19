@@ -454,7 +454,8 @@ class Daemon:
         isolates failures per phase (``report.errors`` increments and the
         loop continues), while ``CurationReport.completed_fully`` is false
         whenever a phase errors. The daemon additionally gates the preview
-        flag on ``completed_fully and errors == 0`` as a defensive invariant. One permanently-erroring phase
+        flag on ``completed_fully and errors == 0`` as a defensive invariant.
+        One permanently-erroring phase
         therefore blocks every delete forever (preview-forever, the safe
         direction): ``CurationReport`` carries no per-phase outcome fields,
         so the daemon cannot know whether the DECAY phase itself previewed
