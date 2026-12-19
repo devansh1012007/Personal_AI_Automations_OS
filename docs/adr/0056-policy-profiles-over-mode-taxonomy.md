@@ -59,7 +59,7 @@ operator LOCKDOWN would be a widening path.
 the mode taxonomy** — not a new authority system, not a facade-only filter.
 The vocabulary is exactly four names (`read_only`, `workspace_write`,
 `ask_on_sensitive`, `ci_verify_only`), byte-equal to the spec strings,
-never normalized, frozen in `src/paa/core/types.py:743` (the enum;
+never normalized, frozen in `src/paa/core/types.py:1039` (the enum;
 re-exported unchanged by the profiles module) with the spec
 table at `src/paa/ledger/profiles.py:125`.
 
@@ -74,8 +74,8 @@ table at `src/paa/ledger/profiles.py:125`.
    | `ci_verify_only` | LOCKDOWN (backstop only) | none | nothing runs anyway; the tightest posture if a context ever exists |
 
 2. **`read_only` joins the grant matrix.** A new `PermissionMode.READ_ONLY`
-   member (`src/paa/core/types.py:520`) with the row
-   {SANDBOX_RUN, SECRET_READ} (`src/paa/core/types.py:558`): sandbox
+   member (`src/paa/core/types.py:777`) with the row
+   {SANDBOX_RUN, SECRET_READ} (`src/paa/core/types.py:815`): sandbox
    inspection plus vault reads; every write, egress, delete, DDL,
    escalation and cross-session permission denied. SECRET_READ cannot
    exfiltrate (the sandbox network is default-deny), which keeps the row
