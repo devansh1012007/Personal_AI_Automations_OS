@@ -617,6 +617,74 @@ class TestScopeExpired:
         assert isinstance(decision, SubagentAssignment)
 
 
+class TestExpressedAuthoritySurvivesAnEmptyIntersection:
+    """An expressed grant stays fail-closed when the ceiling intersection
+    empties it: the delegation gates gate on the grant's *word*, not on
+    the intersected result (spec §5.1)."""
+
+    def test_the_shape_gate_stays_active_on_an_expressed_empty_intersection(
+        self,
+    ) -> None:
+        """Domains expressed, emptied by the ceiling, spawn_children false:
+        a depth-2 candidate is refused by the delegation-shape gate, never
+        silently passed as the legacy shape."""
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="relay",
+                    capabilities=frozenset(),
+                    write_scope=frozenset(),
+                )
+            ]
+        )
+        decision = dispatch(
+            _task(required_capabilities=frozenset(), delegation_depth=2),
+            registry,
+            _mandate(delegated_write_domains_expressed=True, spawn_children=False),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == DELEGATION_DEPTH_EXCEEDED
+
+    def test_depth_one_still_dispatches_under_an_expressed_empty_intersection(
+        self,
+    ) -> None:
+        """The marker tightens, it does not forbid: depth 1 is the grant's
+        own delegation and still dispatches."""
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="relay",
+                    capabilities=frozenset(),
+                    write_scope=frozenset(),
+                )
+            ]
+        )
+        decision = dispatch(
+            _task(required_capabilities=frozenset(), delegation_depth=1),
+            registry,
+            _mandate(delegated_write_domains_expressed=True),
+        )
+        assert isinstance(decision, SubagentAssignment)
+
+    def test_an_explicitly_empty_expressed_grant_admits_nothing_capable(
+        self,
+    ) -> None:
+        """Expressed "delegates nothing" (the empty set, not an absent
+        grant): a capable manifest is refused even though both gate sets
+        came out empty."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(
+                delegated_write_domains_expressed=True,
+                delegated_capabilities=frozenset(),
+            ),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXCEEDED
+
+
 class TestDelegationShape:
     def _expressed(self, **overrides: Any) -> DispatchMandate:
         fields: dict[str, Any] = {

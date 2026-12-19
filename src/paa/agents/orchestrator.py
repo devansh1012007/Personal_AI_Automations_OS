@@ -31,13 +31,21 @@ import structlog
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.delegation import DelegationEdge, DelegationRegistry
 from paa.agents.dispatch import (
+    DelegatedAuthority,
     DispatchMandate,
     DispatchRefusal,
     DispatchTask,
+    SpendAuthority,
     SubagentAssignment,
+    intersect_authority,
 )
 from paa.agents.dispatch import dispatch as dispatch_subagent
-from paa.agents.manifest import SubagentManifest, SubagentRegistry, shipped_registry
+from paa.agents.manifest import (
+    EXTERNAL_HARNESS_KINDS,
+    SubagentManifest,
+    SubagentRegistry,
+    shipped_registry,
+)
 from paa.core.errors import PaaError, RecursionGuardError
 from paa.core.types import (
     MODALITY_PROFILES,
@@ -878,6 +886,8 @@ class ChiefOrchestrator:
                     )
                 )
 
+            winning = self._subagent_registry.get(decision.manifest_id)
+            exercised = _exercised_child_authority(policy_profile, seed, winning)
             await self.emit(
                 ctx.correlation_id,
                 EventType.SUBAGENT_DISPATCH_ASSIGNED,
@@ -904,15 +914,28 @@ class ChiefOrchestrator:
                         if budget_ledger is not None
                         else None
                     ),
+                    # The exercised domains come from the same §5.1
+                    # intersection the gates ran, narrowed by the winning
+                    # manifest's own row — one derivation, never a
+                    # hand-rolled set difference here. A lineage whose
+                    # grant expressed no delegated domains keeps the
+                    # legacy empty payload.
                     "delegated_write_domains": tuple(
-                        sorted(
-                            mandate.delegated_write_domains
-                            & self._subagent_registry.get(
-                                decision.manifest_id
-                            ).write_scope
-                        )
+                        sorted(exercised.child_write_domains)
+                    )
+                    if _delegated_domains_expressed(seed)
+                    else (),
+                    # Honest enforcement journaling: "paa" only when the
+                    # winner is internal; an external row journals the
+                    # provider-side authority the assignment's
+                    # ``spend_enforced_by`` names, so the two journal
+                    # facts never contradict. The grant's ceiling stays
+                    # the journaled cap — only the enforcement *place*
+                    # is reconciled against the winning row.
+                    "spend_enforcement": _journaled_spend_enforcement(
+                        mandate, decision.harness_kind
                     ),
-                    "spend_enforcement": mandate.spend_enforcement.value,
+                    "spend_ceiling_usd": decision.enforcement.spend_ceiling_usd,
                 },
                 modality=ctx.modality,
                 role=AgentRole.ORCHESTRATOR,
@@ -1307,41 +1330,35 @@ class ChiefOrchestrator:
         bounds them, and the result can only narrow the parent. A lineage
         with no persisted mandate (or one granted before delegation
         existed) dispatches under the profile ceiling alone — the legacy
-        shape, kept behind the named ``internal-unbudgeted-compat-v1``
-        rule so existing behaviour is unchanged.
+        write-scope shape, kept behind its own named rule
+        ``internal-profile-ceiling-compat-v1`` (distinct from the budget
+        rule ``internal-unbudgeted-compat-v1``, which governs the
+        ``budget_remaining=None`` case) so existing behaviour is unchanged.
 
         A grant that names delegated domains but no capabilities delegates
         to nothing capable, fail-closed: the empty capability set is the
         mandate scope's own "delegates no capabilities" (spec §5.1), so
         the dispatcher refuses every capability-bearing manifest rather
         than guessing a set the grant never wrote.
-        """
-        from paa.agents.dispatch import SpendAuthority, intersect_authority
 
-        ceiling = (
-            frozenset({"workspace"})
-            if policy_profile
-            in {PolicyProfile.WORKSPACE_WRITE, PolicyProfile.ASK_ON_SENSITIVE}
-            else frozenset()
-        )
+        An expressed grant whose domains the ceiling intersects to empty
+        keeps its delegation gates: the mandate carries
+        ``delegated_write_domains_expressed`` from the grant's own word,
+        so the dispatcher gates on the *expressed* authority even when
+        the intersection emptied it — fail-closed on expressed facts,
+        never silently the legacy shape.
+        """
         if seed is None:
             return DispatchMandate(
                 policy=policy_profile,
-                allowed_write_scope=ceiling,
+                allowed_write_scope=_profile_write_ceiling(policy_profile),
                 budget_remaining=budget_remaining,
             )
+        parent_write_domains = _expressed_parent_domains(seed)
         authority = intersect_authority(
-            parent_write_domains=(
-                frozenset(seed.delegated_write_domains)
-                if seed.delegated_write_domains
-                else None
-            ),
-            parent_capabilities=(
-                frozenset(seed.allowed_capabilities)
-                if seed.allowed_capabilities
-                else None
-            ),
-            ceiling_write_domains=ceiling,
+            parent_write_domains=parent_write_domains,
+            parent_capabilities=_expressed_parent_capabilities(seed),
+            ceiling_write_domains=_profile_write_ceiling(policy_profile),
         )
         known_spend = {authority_.value for authority_ in SpendAuthority}
         return DispatchMandate(
@@ -1350,9 +1367,10 @@ class ChiefOrchestrator:
             budget_remaining=budget_remaining,
             delegated_write_domains=(
                 authority.write_domains
-                if seed.delegated_write_domains
+                if parent_write_domains is not None
                 else frozenset()
             ),
+            delegated_write_domains_expressed=parent_write_domains is not None,
             delegated_capabilities=authority.capabilities,
             max_delegated_children=seed.max_delegated_children,
             max_delegation_depth=seed.max_delegation_depth,
@@ -1400,6 +1418,12 @@ class _PersistedMandate:
 
     budget: int | None
     delegated_write_domains: tuple[str, ...]
+    delegated_write_domains_expressed: bool
+    """The payload carried ``delegated_write_domains`` as a list at all —
+    an explicitly-empty list is an expressed "delegates nothing" and must
+    stay distinguishable from an absent key (the writer omits empty
+    lists, so v1 payloads from this binary never carry one; a payload
+    that does is honoured, not collapsed)."""
     allowed_capabilities: tuple[str, ...]
     max_delegated_children: int | None
     max_delegation_depth: int | None
@@ -1422,12 +1446,112 @@ def _int_field(scope: dict[str, Any], key: str) -> int | None:
     return value
 
 
+def _profile_write_ceiling(policy_profile: PolicyProfile) -> frozenset[str]:
+    """The posture's own write ceiling — the §5.1 ceiling side of the
+    dispatch mandate and of the exercised-authority derivation below."""
+    return (
+        frozenset({"workspace"})
+        if policy_profile
+        in {PolicyProfile.WORKSPACE_WRITE, PolicyProfile.ASK_ON_SENSITIVE}
+        else frozenset()
+    )
+
+
+def _expressed_parent_domains(seed: _PersistedMandate) -> frozenset[str] | None:
+    """The grant's expressed delegated write domains, ``None`` when unexpressed.
+
+    An explicitly-empty list in the payload IS an expressed "delegates
+    nothing" — preserved as the empty set so the §5.1 intersection sees
+    it (that is the semantics :func:`paa.agents.dispatch.intersect_authority`
+    defines for an expressed empty parent), while an absent key is
+    unexpressed. The v1 payload writer omits empty lists, so today the
+    marker is reachable only from payloads that carry the key explicitly;
+    the two shapes are kept distinct here regardless, so reader and pure
+    function agree.
+    """
+    if seed.delegated_write_domains or seed.delegated_write_domains_expressed:
+        return frozenset(seed.delegated_write_domains)
+    return None
+
+
+def _expressed_parent_capabilities(seed: _PersistedMandate) -> frozenset[str] | None:
+    """The grant's expressed delegated capabilities, ``None`` when unexpressed.
+
+    No empty-marker counterpart here on purpose: an explicitly-empty
+    capabilities list and an absent one are indistinguishable after
+    parsing, and both read back as "no capabilities delegated" — which for
+    an expressed grant is already the fail-closed answer, and for an
+    unexpressed one the ceiling governs.
+    """
+    if seed.allowed_capabilities:
+        return frozenset(seed.allowed_capabilities)
+    return None
+
+
+def _delegated_domains_expressed(seed: _PersistedMandate | None) -> bool:
+    """Whether the lineage's grant expressed delegated write domains."""
+    if seed is None:
+        return False
+    return bool(seed.delegated_write_domains) or seed.delegated_write_domains_expressed
+
+
+def _exercised_child_authority(
+    policy_profile: PolicyProfile,
+    seed: _PersistedMandate | None,
+    manifest: SubagentManifest,
+) -> DelegatedAuthority:
+    """The winning manifest's exercised authority (spec §5.1).
+
+    The same intersection the mandate build ran, now narrowed by the
+    winning manifest's own sets: the ASSIGNED payload journals
+    ``child_write_domains`` from here, so the journal and the gates share
+    one derivation instead of drifting through a second, hand-rolled set
+    difference at the emit site.
+    """
+    return intersect_authority(
+        parent_write_domains=(
+            _expressed_parent_domains(seed) if seed is not None else None
+        ),
+        parent_capabilities=(
+            _expressed_parent_capabilities(seed) if seed is not None else None
+        ),
+        ceiling_write_domains=_profile_write_ceiling(policy_profile),
+        manifest_write_scope=manifest.write_scope,
+        manifest_capabilities=manifest.capabilities,
+    )
+
+
+def _journaled_spend_enforcement(mandate: DispatchMandate, harness_kind: str) -> str:
+    """The ``spend_enforcement`` fact the ASSIGNED payload journals.
+
+    ``"paa"`` is journaled only when the winning manifest's harness kind
+    is internal: for an external row the provider enforces the spend
+    where PAA cannot see token counts (ADR-0060 §4), so the payload
+    journals the provider-side authority instead of the grant's verbatim
+    word — the two journal facts (this value and the assignment's
+    ``spend_enforced_by``) never contradict. The grant's ceiling stays
+    the journaled cap (it rides the obligations'
+    ``spend_ceiling_usd``); only the enforcement *place* is reconciled
+    against the winning row.
+    """
+    if harness_kind in EXTERNAL_HARNESS_KINDS:
+        return SpendAuthority.PROVIDER_SIDE.value
+    return mandate.spend_enforcement.value
+
+
 def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | None:
     """Parse the dispatch view out of a ``MANDATE_GRANTED`` payload.
 
     ``None`` when the payload carries no readable scope — a lineage without
     a mandate grant dispatches under the profile ceiling alone, the shape
     every pre-mandate lineage already had.
+
+    Two shapes are kept distinct on purpose (reader and pure function must
+    agree): an explicitly-empty ``delegated_write_domains`` list is an
+    expressed "delegates nothing" and reads back with
+    ``delegated_write_domains_expressed=True``, while an absent key reads
+    back unexpressed — the writer omits empty lists, so the two are only
+    distinguishable here, at the parse boundary.
     """
     from datetime import datetime
 
@@ -1435,6 +1559,7 @@ def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | 
     if not isinstance(scope, dict):
         return None
     domains = scope.get("delegated_write_domains")
+    domains_expressed = isinstance(domains, list)
     capabilities = scope.get("allowed_capabilities")
     spend_ceiling = scope.get("spend_ceiling_usd")
     if isinstance(spend_ceiling, bool) or not isinstance(spend_ceiling, int | float):
@@ -1463,6 +1588,7 @@ def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | 
             if isinstance(domains, list)
             else ()
         ),
+        delegated_write_domains_expressed=domains_expressed,
         allowed_capabilities=(
             tuple(str(capability) for capability in capabilities)
             if isinstance(capabilities, list)

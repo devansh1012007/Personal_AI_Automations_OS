@@ -7,7 +7,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
-from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
+from paa.agents.dispatch import DispatchMandate, SpendAuthority
+from paa.agents.manifest import SubagentManifest
+from paa.agents.orchestrator import (
+    ChiefOrchestrator,
+    TaskRequest,
+    _journaled_spend_enforcement,
+)
 from paa.core.types import (
     AgentRole,
     ComplexityModality,
@@ -477,3 +483,162 @@ class TestMandateDerivedDispatch:
         assert payload["budget_remaining_steps"] is None
         assert list(payload["delegated_write_domains"]) == []
         assert payload["spend_enforcement"] == "unavailable"
+
+
+class TestHonestSpendEnforcementJournaling:
+    """The ASSIGNED payload's ``spend_enforcement`` is reconciled against
+    the winning manifest, not journaled mandate-verbatim: "paa" only when
+    the winner is internal, the provider-side authority for external rows
+    — so the payload and the assignment's ``spend_enforced_by`` can never
+    contradict."""
+
+    def _mandate(self, spend_enforcement: SpendAuthority) -> DispatchMandate:
+        return DispatchMandate(
+            policy=PolicyProfile.WORKSPACE_WRITE,
+            allowed_write_scope=frozenset({"workspace"}),
+            spend_ceiling_usd=10.0,
+            spend_enforcement=spend_enforcement,
+        )
+
+    def test_an_external_row_journals_provider_side_even_for_a_paa_grant(
+        self,
+    ) -> None:
+        """A grant that claims "paa" cannot make it true for a vendor CLI:
+        the journaled fact names the provider-side authority instead."""
+        mandate = self._mandate(SpendAuthority.PAA)
+        assert _journaled_spend_enforcement(mandate, "command") == "provider_side"
+        assert _journaled_spend_enforcement(mandate, "acp") == "provider_side"
+
+    def test_an_internal_row_keeps_the_grant_word(self) -> None:
+        mandate = self._mandate(SpendAuthority.PAA)
+        assert _journaled_spend_enforcement(mandate, "internal") == "paa"
+
+    def test_an_unnamed_authority_stays_unavailable_for_internal_rows(self) -> None:
+        mandate = DispatchMandate(
+            policy=PolicyProfile.WORKSPACE_WRITE,
+            allowed_write_scope=frozenset({"workspace"}),
+        )
+        assert _journaled_spend_enforcement(mandate, "internal") == "unavailable"
+
+    async def test_a_paa_grant_journals_paa_and_the_ceiling_for_an_internal_child(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The journal facts, end to end, for an internal winner: the
+        payload's ``spend_enforcement`` matches the grant (and the
+        obligations' own "paa"), and the grant's ceiling is the journaled
+        cap."""
+        mandate = _persisted_mandate(
+            Scope(spend_ceiling_usd=10.0, spend_enforcement="paa")
+        )
+        result, target, events, _, _ = await _invoke_with(ledger, mandate)
+        assert result.ok is True
+        assert target.calls == 1
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        payload = assigned[0].payload
+        assert payload["spend_enforcement"] == "paa"
+        assert payload["spend_ceiling_usd"] == 10.0
+
+
+class TestExpressedGrantsStayFailClosed:
+    """A grant that *expressed* delegated authority keeps its delegation
+    gates even when the profile ceiling intersects that authority to
+    empty — fail-closed on expressed facts, never silently the legacy
+    shape."""
+
+    async def test_a_ceiling_emptied_grant_still_gates_the_grandchild(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The grant delegates the "workspace" domain; the READ_ONLY
+        posture's ceiling intersects it to empty. The chain still runs at
+        depth 1 (the relay holds no capabilities and writes nothing), but
+        the depth-2 grandchild is refused by the delegation-shape gate
+        (spawn_children was never granted), not waved through as legacy."""
+
+        class _DelegatingAgent(Agent):
+            can_delegate = True
+
+            def __init__(self, name: str, target: str) -> None:
+                super().__init__(name=name)
+                self._target = target
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                return await self.delegate(
+                    self._target, MessageType.DELEGATION, {}, ctx
+                )
+
+        class _TerminalAgent(Agent):
+            role = AgentRole.WORKER
+
+            def __init__(self, name: str) -> None:
+                super().__init__(name=name)
+                self.calls = 0
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                self.calls += 1
+                return AgentResult.success({"ran": True})
+
+        relay = _TerminalAgent("echo")  # the depth-2 grandchild must never run
+        caller = _DelegatingAgent("chain-caller", "relay")
+        orchestrator = ChiefOrchestrator(ledger, permission_mode=PermissionMode.AUTO)
+        orchestrator.register(caller)
+        orchestrator.register(
+            _DelegatingAgent("relay", "echo"),
+            manifest=SubagentManifest(
+                id="relay",
+                version="1",
+                capabilities=frozenset(),
+                harness_kind="internal",
+                mediation_mode="in-process",
+                evidence_tier="T2",
+                resume="ledger-replay",
+                write_scope=frozenset(),
+                env_allowlist=frozenset(),
+                known_bypass_paths=frozenset(),
+                expertise="labelled",
+            ),
+        )
+        orchestrator.register(relay)
+        mandate = _persisted_mandate(Scope(delegated_write_domains=("workspace",)))
+        request = TaskRequest(goal="delegate a chain")
+        request.mandate = mandate
+        correlation_id = await orchestrator.submit(request)
+        ctx = AgentContext(
+            correlation_id=correlation_id,
+            modality=ComplexityModality.MAX,
+            permission_mode=PermissionMode.READ_ONLY,
+            policy_profile=PolicyProfile.READ_ONLY,
+        )
+        result = await caller.run(
+            AgentMessage(
+                task_id=uuid.uuid4(),
+                correlation_id=correlation_id,
+                sender="test",
+                recipient="chain-caller",
+                intent=MessageType.DELEGATION,
+            ),
+            ctx,
+        )
+        events = await ledger.read_correlation(correlation_id)
+
+        assert result.ok is False
+        assert relay.calls == 0  # the grandchild never started
+        refused = [
+            event.payload["reason"]
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_REFUSED
+        ]
+        assert refused == ["DELEGATION_DEPTH_EXCEEDED"]
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        assert len(assigned) == 1  # the depth-1 relay ran; only the grandchild fell
