@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, ClassVar, Final, Self
@@ -622,6 +622,15 @@ class VectorStore(ABC):
     @abstractmethod
     async def count(self, collection: str) -> int:
         """Exact number of points in the collection."""
+
+    @abstractmethod
+    async def retain_only(self, collection: str, ids: Iterable[str]) -> int:
+        """Retain only the supplied external ids; return the number removed.
+
+        Used by memory maintenance to reconcile the vector index with the
+        active relational fact set. Implementations must treat an empty id set
+        as a request to empty the collection.
+        """
 
     # -- convenience -------------------------------------------------------
 
