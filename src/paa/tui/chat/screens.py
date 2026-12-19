@@ -1202,7 +1202,7 @@ class ConsoleScreen(Screen[None]):
                 f"Source URI: {contract.source_uri or 'not declared'}",
                 f"Content checksum: {contract.source_checksum or 'not declared'}",
                 f"Signature: {signature}",
-                f"Risk profile: {contract.risk_profile:.2f} (0–1)",
+                f"Risk profile: {contract.risk_profile:.2f} (0-1)",
                 f"Required permissions: {permissions}",
                 f"Invocation: {invocation.kind} → {invocation.target}",
                 f"Working directory: {invocation.working_dir or 'not declared'}",

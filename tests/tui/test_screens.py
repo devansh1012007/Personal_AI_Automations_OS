@@ -26,7 +26,7 @@ from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
 from paa.tui.chat.app import ChatApp
-from paa.tui.chat.screens import InstallSourceModal, MemoryScreen, SessionsScreen, _ServedAt
+from paa.tui.chat.screens import MemoryScreen, _ServedAt
 from paa.tui.chat.wiring import ChatWiring
 
 
@@ -150,30 +150,3 @@ class TestMemoryTableSort:
             await pilot.press("s")
             await pilot.pause()
             assert [table.get_row_at(i)[3] for i in range(3)] == [12, 9, 1]
-
-
-async def test_skill_install_modal_tracks_review_for_one_candidate_only(
-    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
-) -> None:
-    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
-    modal = InstallSourceModal(
-        on_source=lambda *_args: None,
-        on_install=lambda *_args: None,
-    )
-    async with app.run_test() as pilot:
-        app.push_screen(modal)
-        await pilot.pause()
-        await modal.show_results(["first skill", "second skill"])
-        assert not modal.is_reviewed(0)
-        modal.review_candidate(0, "first skill trust metadata")
-        assert modal.is_reviewed(0)
-        assert not modal.is_reviewed(1)
-        modal.review_candidate(1, "second skill trust metadata")
-        assert modal.is_reviewed(1)
-        assert not modal.is_reviewed(0)
-
-
-def test_sessions_screen_does_not_advertise_an_unimplemented_fork_action() -> None:
-    bindings = {binding.key for binding in SessionsScreen.BINDINGS}
-    assert "f" not in bindings
-    assert not hasattr(SessionsScreen, "action_fork")

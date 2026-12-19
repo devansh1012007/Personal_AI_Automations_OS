@@ -1241,6 +1241,5 @@ class ChatApp(App[None]):
             self.back_to_chat()
 
     async def action_quit(self) -> None:
-        """Stop and await an active turn before closing the runtime."""
-        await self._stop_turn()
+        """Quit (the base signature is async in Textual 8; ``self.exit`` is not)."""
         self.exit()

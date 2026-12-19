@@ -58,7 +58,6 @@ def render_help(theme: Theme = DEFAULT_THEME) -> Panel:
         "ledger <id>         walk the event chain for <id>",
         "gate <id> [--approve|--reject]   clear or reject a human gate",
         "doctor              show which backends are live",
-        "refresh / r         refresh this snapshot",
         "help                this message",
         "q / :q / :quit     exit the dashboard",
         "",
@@ -73,24 +72,25 @@ def render_help(theme: Theme = DEFAULT_THEME) -> Panel:
 
 def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
     header = Text(
-        "paa — command dashboard",
+        "paa — live dashboard",
         style=theme.colour("dashboard.header"),
         justify="center",
     )
 
-    # Empty panels are omitted so a clean installation does not spend its
-    # first screen on five bordered placeholders.
-    panel_specs = (
-        (snapshot.attention_top, _panel_attention),
-        (snapshot.memory_browser_counts, _panel_memory),
-        (snapshot.decision_tracker, _panel_decisions),
-        (snapshot.autonomy_state, _panel_autonomy),
-        (snapshot.agent_monitor, _panel_agents),
-    )
+    # PLAN:integration-fix:P006 — the five named panels always render (even
+    # when there are no open tasks), one sub-panel per field. ``None`` (or an
+    # empty container) renders "No data yet" — that empty state is the T07
+    # acceptance criterion, not a placeholder. Every user-controlled string
+    # below is wrapped in Text so it is data, never markup: a Panel built
+    # from a str (or a table cell that is a str) parses markup, so "[red]"
+    # text changes style and a bare "[/red]" raises MarkupError and kills the
+    # dashboard loop. Panel *titles* are fixed field names, never data.
     panels: list[Any] = [
-        render_panel(value, theme)
-        for value, render_panel in panel_specs
-        if not _is_empty_panel(value)
+        _panel_attention(snapshot.attention_top, theme),
+        _panel_memory(snapshot.memory_browser_counts, theme),
+        _panel_decisions(snapshot.decision_tracker, theme),
+        _panel_autonomy(snapshot.autonomy_state, theme),
+        _panel_agents(snapshot.agent_monitor, theme),
     ]
 
     if not snapshot.rows:
@@ -113,11 +113,8 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
             justify="center",
             style=muted,
         )
-        extras: list[Any] = panels or [
-            Text("no additional panels have data yet", style=muted, justify="center")
-        ]
         return Panel(
-            Group(header, empty, summary, *extras),
+            Group(header, empty, summary, *panels),
             border_style=theme.colour("dashboard.border"),
         )
 
@@ -142,7 +139,7 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
         )
 
     footer = Text(
-        "type a command and press Enter; use refresh to poll the runtime again.",
+        "type a command and press Enter; live updates refresh on each poll tick.",
         justify="center",
         style=theme.colour("dashboard.muted"),
     )

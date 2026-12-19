@@ -30,7 +30,6 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from rich.cells import cell_len, set_cell_size
 from rich.console import Console, ConsoleDimensions, ConsoleOptions
 from rich.markdown import Markdown
 from rich.segment import Segment
@@ -72,16 +71,6 @@ ROLE_SYSTEM: Final = "system"
 #: Column width of the role label ("assistant: " is the widest). The label is
 #: the glyph-first role signifier; colour is not involved.
 LABEL_WIDTH: Final = 11
-
-
-def _truncate_cells(value: str, width: int) -> str:
-    """Truncate at terminal-cell boundaries, reserving one cell for an ellipsis."""
-    if width <= 0:
-        return ""
-    if cell_len(value) <= width:
-        return value
-    return set_cell_size(value, width - 1).rstrip() + "…"
-
 
 #: Upper bound on any block's rendered line count, used for the Markdown
 #: render's ConsoleOptions. ``sanitize`` bounds a block's text at
@@ -641,7 +630,8 @@ class MemoryRail(VerticalScroll):
         lines = ["consulted"]
         for fact in facts:
             statement = fact.statement.replace("\n", " ")
-            statement = _truncate_cells(statement, 34)
+            if len(statement) > 34:
+                statement = statement[:33] + "…"
             line = f" ▸ {statement}  {fact.confidence:.2f}"
             if fact.cited:
                 line += f" · cited {fact.cited}\u00d7"

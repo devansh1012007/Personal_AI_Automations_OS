@@ -38,7 +38,6 @@ def test_help_renders() -> None:
     assert "drive <id>" in out
     assert "gate" in out
     assert "doctor" in out
-    assert "refresh / r" in out
 
 
 def _row(cid_str: str = "12345678-1234-1234-1234-123456789012") -> Snapshot:
@@ -204,18 +203,20 @@ def test_doctor_renders_the_shared_sandbox_rows() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_p006_all_null_panels_collapse_into_compact_empty_state() -> None:
+def test_p006_all_null_panels_render_no_data_yet() -> None:
     console = _console()
     console.print(render_dashboard(Snapshot(rows=[])))
     out = console.file.getvalue()
     assert "no active tasks" in out.lower()
-    assert "no additional panels have data yet" in out.lower()
-    assert "attention_top" not in out
-    assert "memory_browser_counts" not in out
-    assert "decision_tracker" not in out
-    assert "autonomy_state" not in out
-    assert "agent_monitor" not in out
-    assert "No data yet" not in out
+    for name in (
+        "attention_top",
+        "memory_browser_counts",
+        "decision_tracker",
+        "autonomy_state",
+        "agent_monitor",
+    ):
+        assert name in out, f"missing panel {name}"
+    assert out.count("No data yet") == 5, out
 
 
 def test_p006_populated_panels_render_rows() -> None:
@@ -277,9 +278,7 @@ def test_p006_one_null_panel_does_not_hide_the_others() -> None:
     )
     console.print(render_dashboard(snapshot))
     out = console.file.getvalue()
-    assert out.count("No data yet") == 0
-    assert "attention_top" not in out
-    assert "decision_tracker" not in out
+    assert out.count("No data yet") == 2
     assert "semantic" in out
     assert "mode: auto" in out
     assert "planner" in out

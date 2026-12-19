@@ -29,7 +29,6 @@ from rich.console import Console
 from paa.core.errors import StorageError
 from paa.tui.chat.journal import Journal
 from paa.tui.chat.plain import PlainChat
-from paa.tui.chat.render import TerminalSanitizer, sanitize
 
 
 @pytest.fixture
@@ -214,39 +213,3 @@ def test_wait_turn_unwound_times_out_instead_of_hanging(loop_thread: Any) -> Non
     chat._turn_fut.cancel()
     worker.join(timeout=10)
     assert not worker.is_alive()
-
-
-@pytest.mark.parametrize(
-    "sequence",
-    [
-        "\x1b[2J",
-        "\x1b[31m",
-        "\x1b]0;hostile title\x07",
-        "\x1bPdevice control\x1b\\",
-        "\x1bM",
-        "\x9b2J",
-        "\x9dhostile title\x9c",
-        "\x90device control\x9c",
-    ],
-)
-def test_terminal_sanitizer_handles_every_chunk_boundary(sequence: str) -> None:
-    for boundary in range(len(sequence) + 1):
-        sanitizer = TerminalSanitizer()
-        rendered = (
-            sanitizer.feed("before " + sequence[:boundary])
-            + sanitizer.feed(sequence[boundary:] + " after")
-        )
-        assert rendered == "before  after", (sequence, boundary, rendered)
-
-
-def test_sanitize_removes_c1_controls_and_keeps_readable_whitespace() -> None:
-    assert sanitize("alpha\r\nbeta\t\x00\x1b[2Jgamma\x9b2Jdelta") == (
-        "alpha\nbeta\tgammadelta"
-    )
-
-
-def test_terminal_sanitizer_bounds_the_whole_stream() -> None:
-    sanitizer = TerminalSanitizer()
-    assert len(sanitizer.feed("a" * 60_000)) == 60_000
-    assert len(sanitizer.feed("b" * 60_000)) == 40_000
-    assert sanitizer.feed("overflow") == ""

@@ -16,9 +16,7 @@ exposes it (MEDIUM w3_a24).
 
 from __future__ import annotations
 
-from rich.cells import cell_len
-
-from paa.tui.chat.widgets import MessageStream, _truncate_cells
+from paa.tui.chat.widgets import MessageStream
 
 
 def _detached_stream() -> MessageStream:
@@ -64,14 +62,3 @@ def test_later_blocks_map_through_the_prefix_table_after_a_streaming_update() ->
     # Block 0 grew 2 -> 9; block 1 keeps its recorded 2 lines (1 + gap).
     assert stream._starts == [0, 9, 11]
     assert stream.total_lines == 11
-
-
-def test_memory_rail_truncation_uses_terminal_cells_for_wide_characters() -> None:
-    for source in ("界" * 30, "🙂" * 30):
-        truncated = _truncate_cells(source, 34)
-        assert truncated.endswith("…")
-        assert cell_len(truncated) <= 34
-
-
-def test_memory_rail_truncation_preserves_short_text() -> None:
-    assert _truncate_cells("short fact", 34) == "short fact"

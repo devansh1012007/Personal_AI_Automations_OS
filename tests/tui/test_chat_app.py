@@ -250,7 +250,7 @@ async def test_stop_turn_awaits_active_turn_cancellation(
 ) -> None:
     wiring = _wiring(ledger, db, paa_home, tmp_path)
     app = ChatApp(wiring)
-    async with app.run_test() as pilot:
+    async with app.run_test():
         started = asyncio.Event()
 
         async def parked_turn() -> None:

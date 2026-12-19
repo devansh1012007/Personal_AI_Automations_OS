@@ -27,7 +27,7 @@ class TerminalSanitizer:
     are discarded when the stream ends (the caller simply drops this parser).
     """
 
-    __slots__ = ("_state", "_string_kind", "_emitted")
+    __slots__ = ("_emitted", "_state", "_string_kind")
 
     def __init__(self) -> None:
         self._state = "normal"

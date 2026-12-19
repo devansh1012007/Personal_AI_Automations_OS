@@ -66,7 +66,16 @@ __all__ = ["build_panel_fields", "run_tui"]
 
 log = structlog.get_logger(__name__)
 
+REFRESH_SECONDS = 2.0
 INLINE_PAUSE_SECONDS = 0.25
+
+# How many refresh beats one wait for a command line spans before the
+# dashboard redraws (see :func:`run_tui`). The window bounds the *wait*,
+# never the read: a read that outlives it stays in flight, so an idle
+# operator gets a refreshed dashboard instead of an exit, and the line they
+# eventually type reaches the one live read instead of being swallowed by
+# an abandoned one.
+_READ_WINDOW_TICKS = 10
 
 # PLAN:integration-fix:P006 — bound on how many open lineages a panel scans
 # per build. The dashboard rebuilds every 2s tick; an unbounded per-row scan
@@ -490,9 +499,11 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
     teardown can never pin process exit.
 
     This function never times out — a read, once started, stays in flight
-    until it yields a line or EOF. The command-driven dashboard does not
-    redraw until this one read completes, so output never collides with the
-    operator's active input line.
+    until it yields a line or EOF. Distinguishing the two is the caller's
+    job: :func:`run_tui` bounds how long it *waits* (an expired window is an
+    idle operator, not an exit) while the pending read survives via
+    :func:`asyncio.shield`, so no second read is ever started beside a
+    blocked one.
     """
     if callable(stdin):
         return await _read_on_daemon_thread(stdin)
@@ -560,9 +571,6 @@ async def _execute(
         case CommandKind.HELP:
             transcript.append(result.note or "help shown")
             return None
-        case CommandKind.REFRESH:
-            # The next loop iteration takes and renders a fresh snapshot.
-            return None
         case CommandKind.QUIT:
             return "quitting"
         case CommandKind.IGNORE:
@@ -595,28 +603,12 @@ async def _display_panels(
             proj = await _latest_projection(rt, cid)
             if proj is not None:
                 panels.append(render_status(proj, theme))
-            else:
-                panels.append(
-                    Text(
-                        f"no task projection found for {cid} "
-                        "(task missing or ledger read failed)",
-                        style=theme.colour("dashboard.error"),
-                    )
-                )
     elif kind == CommandKind.LEDGER:
         cid = result.args.get("correlation_id")
         if cid:
             events = await _latest_events(rt, cid)
             if events:
                 panels.append(render_ledger(events, cid, theme))
-            else:
-                panels.append(
-                    Text(
-                        f"no ledger events found for {cid} "
-                        "(task missing or ledger read failed)",
-                        style=theme.colour("dashboard.error"),
-                    )
-                )
     elif kind == CommandKind.HELP:
         panels.append(render_help(theme))
     # NEW / DRIVE / GATE / QUIT / IGNORE carry no extra view: their side
@@ -675,8 +667,10 @@ async def run_tui(
         rt = await Runtime.build(run_recovery=False)
     active = theme if theme is not None else DEFAULT_THEME
     console = Console()
-    # Keep the active read separate so shutdown can cancel its daemon-thread
-    # wrapper without ever redrawing over text being typed.
+    # One command read in flight at a time. The window bounds each await of
+    # the read, never the read itself (``asyncio.shield`` keeps it alive
+    # across timeouts), so an input timeout means "redraw and keep waiting"
+    # while only a real EOF (``None``) or ``quit`` exits the loop.
     read_task: asyncio.Task[str | None] | None = None
     try:
         transcript: list[str] = []
@@ -699,10 +693,19 @@ async def run_tui(
             )
             console.print(render_dashboard(snapshot, active))
 
-            read_task = asyncio.create_task(
-                _read_line(stdin, active.colour("dashboard.muted"))
-            )
-            raw = await read_task
+            if read_task is None:
+                read_task = asyncio.create_task(
+                    _read_line(stdin, active.colour("dashboard.muted"))
+                )
+            try:
+                raw = await asyncio.wait_for(
+                    asyncio.shield(read_task),
+                    timeout=REFRESH_SECONDS * _READ_WINDOW_TICKS,
+                )
+            except TimeoutError:
+                # Input timeout, not EOF: the operator is merely quiet. The
+                # pending read stays in flight; redraw and keep waiting.
+                continue
             read_task = None
             if raw is None:
                 break

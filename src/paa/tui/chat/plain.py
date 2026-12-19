@@ -50,7 +50,7 @@ from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.errors import ErrorKind, classify, microcopy
 from paa.tui.chat.journal import Journal, journal_for_home
-from paa.tui.chat.render import TerminalSanitizer, fmt_tokens, sanitize
+from paa.tui.chat.render import fmt_tokens, sanitize
 from paa.tui.chat.wiring import ChatWiring
 
 if TYPE_CHECKING:
@@ -423,10 +423,8 @@ class PlainChat:
         as it arrives (still neutralised at the door — see :func:`sanitize`).
         """
 
-        sanitizer = TerminalSanitizer()
-
         async def sink(delta: str) -> None:
-            self._write_raw(sanitizer.feed(delta))
+            self._write_raw(sanitize(delta))
 
         return sink
 
