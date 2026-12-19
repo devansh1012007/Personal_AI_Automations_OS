@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import structlog
@@ -127,7 +128,13 @@ class ContradictionDetector:
         self._use_divergence = use_value_divergence
 
     async def find_incumbents(
-        self, entity_id: str, predicate: str, value: str, *, conn: Any = None
+        self,
+        entity_id: str,
+        predicate: str,
+        value: str,
+        *,
+        conn: Any = None,
+        now: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """Live facts sharing the key but disagreeing on the value.
 
