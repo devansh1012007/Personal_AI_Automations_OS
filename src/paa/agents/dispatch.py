@@ -16,6 +16,23 @@ exception into a negotiation. The only errors this module raises are the
 registry's own construction-time breaches, which are operator-facing
 boundary conditions, not dispatch outcomes.
 
+**Authority is mandate-derived and narrowed, never invented (spec §5.1).**
+The :class:`DispatchMandate` the orchestrator hands in is built from the
+*authoritative persisted mandate* — the lineage's ``MANDATE_GRANTED``
+record — intersected with the policy profile's ceiling and narrowed by the
+candidate manifest: a child may narrow, never broaden. The extension
+gates (``BUDGET_MISSING``, ``SCOPE_EXPIRED``,
+``DELEGATION_DEPTH_EXCEEDED``) and the capability side of the scope gate
+make that intersection deterministic and journalable.
+
+**Budgets are reserved, not checked after the fact.** When a
+:class:`~paa.agents.budget.BudgetLedger` is supplied, the task's allowance
+is reserved *before* the per-candidate gates run (the enforcement point:
+remaining strictly decreases at commitment), released when the candidate
+is refused for any other gate, and held by the assignment for the
+orchestrator to reconcile at completion. The ledger answers granted or
+not; naming the refusal stays here.
+
 The envelope limits (wall clock, spend) are *recorded*, not pretended:
 wall-clock is enforced in PAA, and spend for external rows is enforced at
 the provider where PAA cannot see token counts — the assignment carries
@@ -25,25 +42,34 @@ enforces what instead of implying PAA holds a dial it does not have.
 
 from __future__ import annotations
 
+import enum
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Final
 
+from paa.agents.budget import BudgetLedger
 from paa.agents.manifest import EXTERNAL_HARNESS_KINDS, SubagentManifest, SubagentRegistry
 from paa.core.types import PolicyProfile
 
 __all__ = [
     "BUDGET_EXCEEDED",
+    "BUDGET_MISSING",
     "CONCURRENCY_EXCEEDED",
+    "DELEGATION_DEPTH_EXCEEDED",
     "DISPATCH_REFUSALS",
     "NO_CAPABLE_SUBAGENT",
     "POLICY_REFUSED",
     "SCOPE_EXCEEDED",
+    "SCOPE_EXPIRED",
+    "DelegatedAuthority",
     "DispatchMandate",
     "DispatchRefusal",
     "DispatchTask",
     "EnforcementObligations",
+    "SpendAuthority",
     "SubagentAssignment",
     "dispatch",
+    "intersect_authority",
 ]
 
 #: The named refusal reasons. They ride the returned
@@ -54,6 +80,9 @@ SCOPE_EXCEEDED: Final = "SCOPE_EXCEEDED"
 POLICY_REFUSED: Final = "POLICY_REFUSED"
 CONCURRENCY_EXCEEDED: Final = "CONCURRENCY_EXCEEDED"
 BUDGET_EXCEEDED: Final = "BUDGET_EXCEEDED"
+BUDGET_MISSING: Final = "BUDGET_MISSING"
+SCOPE_EXPIRED: Final = "SCOPE_EXPIRED"
+DELEGATION_DEPTH_EXCEEDED: Final = "DELEGATION_DEPTH_EXCEEDED"
 
 #: Every refusal reason the dispatcher can produce, in gate order. A new
 #: gate means a new name here and a new branch in :func:`_gate_refusal` —
@@ -64,6 +93,9 @@ DISPATCH_REFUSALS: tuple[str, ...] = (
     POLICY_REFUSED,
     CONCURRENCY_EXCEEDED,
     BUDGET_EXCEEDED,
+    BUDGET_MISSING,
+    SCOPE_EXPIRED,
+    DELEGATION_DEPTH_EXCEEDED,
 )
 
 #: The postures that admit work which writes. ``READ_ONLY`` and
@@ -75,6 +107,91 @@ _WRITE_ADMITTING_PROFILES: frozenset[PolicyProfile] = frozenset(
 )
 
 
+class SpendAuthority(str, enum.Enum):
+    """Where a mandate's spend ceiling is actually enforced (spec §5.1).
+
+    The vocabulary is the persisted mandate's own (``paa``, ``provider_side``,
+    ``unavailable``): ``PAA`` means PAA sees the usage and holds the dial;
+    ``PROVIDER_SIDE`` means the ceiling is a note the provider enforces where
+    PAA cannot see token counts (ADR-0060 §4); ``UNAVAILABLE`` means no
+    enforcement authority was named — recorded as such, never dressed up as
+    one. An assignment that claims an enforcer it does not have is the same
+    lie a manifest's tier overclaim is.
+    """
+
+    PAA = "paa"
+    PROVIDER_SIDE = "provider_side"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True, slots=True)
+class DelegatedAuthority:
+    """The effective child authority after the §5.1 intersection.
+
+    ``write_domains`` and ``capabilities`` are the *gate* sets — what a
+    child manifest must fit inside. ``child_write_domains`` and
+    ``child_capabilities`` are the *exercised* sets — the gate sets
+    narrowed by the candidate manifest, i.e. what the child actually
+    holds and may hand down. The gate sets are what the dispatcher
+    refuses against; the exercised sets are what the journal records.
+    """
+
+    write_domains: frozenset[str]
+    capabilities: frozenset[str]
+    child_write_domains: frozenset[str]
+    child_capabilities: frozenset[str]
+
+
+def intersect_authority(
+    *,
+    parent_write_domains: frozenset[str] | None,
+    parent_capabilities: frozenset[str] | None,
+    ceiling_write_domains: frozenset[str],
+    ceiling_capabilities: frozenset[str] | None = None,
+    manifest_write_scope: frozenset[str] = frozenset(),
+    manifest_capabilities: frozenset[str] = frozenset(),
+) -> DelegatedAuthority:
+    """Intersect one child's authority: parent grant ∩ policy ceiling ∩ manifest.
+
+    The §5.1 rule in one pure function: a child may narrow, never broaden.
+
+    * ``parent_write_domains`` / ``parent_capabilities`` come from the
+      persisted mandate's delegated-authority scope. ``None`` means no
+      delegated restriction was expressed, so the ceiling governs; a set
+      (including the empty set — an expressed "delegates nothing") is
+      intersected with the ceiling, so the result is always a subset of
+      the parent.
+    * The ceilings are the policy profile's own grant — the posture's
+      write domains, and optionally a capability ceiling when the caller
+      has one. ``ceiling_capabilities=None`` means the posture speaks no
+      capability vocabulary, so the parent's set governs as-is.
+    * The manifest sets narrow the gate sets into the exercised sets: the
+      child holds only what its own row declares, inside what the grant
+      allows.
+
+    Deterministic and side-effect free, so the orchestrator's mandate
+    build is reproducible from its inputs alone.
+    """
+    if parent_write_domains is None:
+        gate_domains = ceiling_write_domains
+    else:
+        gate_domains = parent_write_domains & ceiling_write_domains
+    if parent_capabilities is None:
+        gate_capabilities = (
+            ceiling_capabilities if ceiling_capabilities is not None else frozenset()
+        )
+    elif ceiling_capabilities is None:
+        gate_capabilities = parent_capabilities
+    else:
+        gate_capabilities = parent_capabilities & ceiling_capabilities
+    return DelegatedAuthority(
+        write_domains=gate_domains,
+        capabilities=gate_capabilities,
+        child_write_domains=gate_domains & manifest_write_scope,
+        child_capabilities=gate_capabilities & manifest_capabilities,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class DispatchTask:
     """One subtask awaiting a subagent.
@@ -84,7 +201,11 @@ class DispatchTask:
     it against registered rows. ``steps_needed`` is the budget the subtask
     will consume from the grant; one step is the default because a
     dispatch that cannot say what it costs should assume the least it can
-    defend.
+    defend. ``delegation_depth`` is the depth the dispatched child will
+    occupy (1 for a first-level delegation) and ``delegated_children_so_far``
+    is how many children are live under the grant already — both default
+    to 0, which keeps the delegation-shape gate inactive for callers that
+    do not track them.
     """
 
     task_id: str
@@ -98,25 +219,70 @@ class DispatchTask:
     names a target agent, so another matching manifest cannot win the tie.
     """
 
+    delegation_depth: int = 0
+    delegated_children_so_far: int = 0
+
 
 @dataclass(frozen=True, slots=True)
 class DispatchMandate:
     """The dispatcher's view of one grant (ADR-0059: "checks mandate").
 
     This is *not* :class:`paa.ledger.mandate.Mandate` — the ledger's
-    ``Scope`` carries a workspace path and a step budget but no write-domain
-    set, and the dispatcher's scope gate needs the domain set. The
-    orchestrator owns the adaptation (policy posture, allowed write
-    domains, remaining steps) and hands the dispatcher the result, the way
-    it hands the delegation graph its bounds.
+    ``Scope`` is the persisted authority record; this is the dispatch-side
+    view the orchestrator builds from it (spec §5.1): the policy posture,
+    the write grant (the mandate's delegated domains intersected with the
+    profile ceiling), the delegated-authority bounds, and the remaining
+    step budget. The orchestrator owns the adaptation; the dispatcher owns
+    the gates.
 
     ``budget_remaining`` is the grant's unspent step budget; ``None`` is
-    the honest "unbounded", not a zero a caller forgot to set.
+    the honest "unbounded", not a zero a caller forgot to set. ``None``
+    is accepted for **internal** rows under the named compatibility rule
+    ``internal-unbudgeted-compat-v1`` (spec §3.1.4: legacy in-process
+    dispatch keeps today's behaviour, behind a tested rule) — for any
+    external row an absent budget is ``BUDGET_MISSING``, because an
+    external harness is exactly where an unnumbered budget becomes an
+    unbounded bill.
+
+    The delegated-authority fields carry what the grant may hand down.
+    The expression rule: when ``delegated_write_domains`` and
+    ``delegated_capabilities`` are both empty, no delegated authority is
+    expressed and the stricter gates below are inactive (a mandate that
+    predates delegation must not read back as delegating everything,
+    nor as delegating nothing it never spoke about); when either is
+    non-empty, a candidate manifest's write scope must fit inside
+    ``delegated_write_domains`` *and* its capabilities inside
+    ``delegated_capabilities`` — an expressed grant with no capabilities
+    delegates to nothing capable, fail-closed.
+
+    ``max_delegation_depth``, ``max_delegated_children`` and
+    ``spawn_children`` bound the delegation shape (only active once
+    delegated authority is expressed); ``child_wall_clock_seconds`` and
+    ``child_token_budget`` are the child envelope bounds the grant
+    carries; ``spend_ceiling_usd`` with ``spend_enforcement`` names where
+    spend is enforced (recorded, never pretended — ADR-0060 §4);
+    ``max_retries`` and ``resume_policy`` carry the child's retry and
+    resume vocabulary; ``expires_at`` is the instant after which the
+    grant no longer binds (``SCOPE_EXPIRED``); ``session_id`` is the
+    mandate's own identity for evidence.
     """
 
     policy: PolicyProfile
     allowed_write_scope: frozenset[str]
     budget_remaining: int | None = None
+    delegated_write_domains: frozenset[str] = frozenset()
+    delegated_capabilities: frozenset[str] = frozenset()
+    max_delegated_children: int | None = None
+    max_delegation_depth: int | None = None
+    child_wall_clock_seconds: int | None = None
+    child_token_budget: int | None = None
+    spend_ceiling_usd: float | None = None
+    spend_enforcement: SpendAuthority = SpendAuthority.UNAVAILABLE
+    spawn_children: bool = False
+    max_retries: int | None = None
+    resume_policy: str | None = None
+    expires_at: datetime | None = None
+    session_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,25 +342,53 @@ def dispatch(
     task: DispatchTask,
     manifest_registry: SubagentRegistry,
     mandate: DispatchMandate,
+    *,
+    budget_ledger: BudgetLedger | None = None,
+    invocation_key: str | None = None,
+    now: datetime | None = None,
 ) -> SubagentAssignment | DispatchRefusal:
     """Match one subtask to one subagent manifest — Python only, no model.
 
-    The gates, in ADR-0059's order: capability (the task's required
-    capabilities must be a subset of the manifest's), mandate scope (the
-    grant's write domains must cover the manifest's write scope), policy
-    (the posture must admit the work the manifest would do), concurrency
-    (a slot must be free in the registry's in-process counter), budget
-    (the grant's remaining steps must cover the task's). Candidates are
-    tried in registry order — sorted by id, so the decision is
-    reproducible — and the first manifest to pass every gate wins. If none
+    The gates, in order and all deterministic: capability (the task's
+    required capabilities must be a subset of the manifest's), then per
+    candidate — **reserve** (when a budget ledger is supplied, the task's
+    allowance is taken before the gates, per
+    :mod:`paa.agents.budget`'s reserve-before-launch rule), **scope**
+    (the grant's write domains must cover the manifest's write scope,
+    and an expressed delegated authority must cover its capabilities),
+    **policy** (the posture must admit the work the manifest would do),
+    **concurrency** (a slot must be free in the registry's in-process
+    counter), **budget** (``BUDGET_EXCEEDED`` when the grant's remaining
+    steps cannot cover the task's; ``BUDGET_MISSING`` when an *external*
+    row is dispatched with no budget at all — ``None`` is unbounded only
+    for internal rows, the named ``internal-unbudgeted-compat-v1`` rule),
+    **expiry** (``SCOPE_EXPIRED`` once ``expires_at`` has passed), and
+    **delegation shape** (``DELEGATION_DEPTH_EXCEEDED`` when the grant's
+    spawn/depth/children bounds refuse this depth or fan-out). A refused
+    candidate releases the reservation it took, so a refusal never leaks
+    an allowance. Candidates are tried in registry order — sorted by id,
+    so the decision is reproducible — and the first manifest to pass
+    every gate wins, holding its concurrency slot and its budget
+    reservation until the caller releases or reconciles them. If none
     passes, the first candidate's first failed gate is the recorded
     refusal.
 
-    Everything here is pure except the one deliberate state touch: the
+    ``now`` pins the clock the expiry gate compares against; ``None``
+    uses the current UTC time. Supply it wherever the decision must be
+    reproducible (tests, replay).
+
+    Everything here is pure except the two deliberate state touches: the
     winning manifest's concurrency slot is acquired in the registry's
-    counter (the seam ADR-0059 names), and the caller releases it when the
-    subagent finishes.
+    counter, and a supplied budget ledger's reservation is taken and
+    held (the seams ADR-0059 and spec §5.1 name). The caller releases
+    the slot when the subagent finishes and reconciles the reservation
+    with the invocation's usage.
     """
+    if budget_ledger is not None and invocation_key is None:
+        raise ValueError(
+            "a budget_ledger needs an invocation_key to reserve against; "
+            "a reservation without a stable key cannot be reconciled"
+        )
     rows = manifest_registry.list()
     if task.preferred_manifest_id is not None:
         preferred = next(
@@ -230,10 +424,33 @@ def dispatch(
         )
     refusals: list[DispatchRefusal] = []
     for manifest in candidates:
-        refusal = _gate_refusal(task, manifest, mandate, manifest_registry)
+        if budget_ledger is not None:
+            reservation = budget_ledger.reserve(
+                invocation_key or "", task.steps_needed
+            )
+            if not reservation.granted:
+                refusals.append(
+                    DispatchRefusal(
+                        task_id=task.task_id,
+                        reason=BUDGET_EXCEEDED,
+                        detail=(
+                            f"the grant could not reserve {task.steps_needed} steps "
+                            f"for manifest {manifest.id}: "
+                            f"{budget_ledger.remaining} remain after earlier "
+                            "reservations and charges"
+                        ),
+                        manifest_id=manifest.id,
+                    )
+                )
+                continue
+        refusal = _gate_refusal(task, manifest, mandate, manifest_registry, now)
         if refusal is None:
             manifest_registry.acquire(manifest.id)
             return _assignment(task, manifest, mandate, manifest_registry)
+        if budget_ledger is not None:
+            # A refusal after a reservation must release the reservation:
+            # the allowance belongs to an invocation that did not launch.
+            budget_ledger.release(invocation_key or "")
         refusals.append(refusal)
     return refusals[0]
 
@@ -243,15 +460,26 @@ def _gate_refusal(
     manifest: SubagentManifest,
     mandate: DispatchMandate,
     manifest_registry: SubagentRegistry,
+    now: datetime | None = None,
 ) -> DispatchRefusal | None:
     """The first failed gate for one candidate, or ``None`` if it passes all.
 
-    The gate order is the module's contract (scope, policy, concurrency,
-    budget, after capability was checked by the caller) — a refusal names
-    the *first* gate that failed, because that is the gate the caller's
-    journal should show.
+    The gate order is the module's contract — scope, policy, concurrency,
+    budget-exceeded, budget-missing, expiry, delegation shape, after
+    capability was checked by the caller and the budget reservation was
+    taken before this runs — and a refusal names the *first* gate that
+    failed, because that is the gate the caller's journal should show.
     """
+    delegated_any = bool(
+        mandate.delegated_write_domains or mandate.delegated_capabilities
+    )
     over_scope = manifest.write_scope - mandate.allowed_write_scope
+    if delegated_any:
+        # An expressed delegated authority is the tighter grant: the
+        # manifest must fit inside it too, so a manifest can neither
+        # write outside the delegated domains nor hold capabilities the
+        # grant did not hand down.
+        over_scope |= manifest.write_scope - mandate.delegated_write_domains
     if over_scope:
         return DispatchRefusal(
             task_id=task.task_id,
@@ -260,6 +488,22 @@ def _gate_refusal(
                 "manifest write scope exceeds the mandate's: "
                 f"{sorted(manifest.write_scope)} requested, "
                 f"{sorted(mandate.allowed_write_scope)} granted"
+            ),
+            manifest_id=manifest.id,
+        )
+    over_capabilities: frozenset[str] = frozenset()
+    if delegated_any:
+        over_capabilities = (
+            manifest.capabilities - mandate.delegated_capabilities
+        )
+    if over_capabilities:
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=SCOPE_EXCEEDED,
+            detail=(
+                "manifest capabilities exceed the delegated grant's: "
+                f"{sorted(manifest.capabilities)} requested, "
+                f"{sorted(mandate.delegated_capabilities)} delegated"
             ),
             manifest_id=manifest.id,
         )
@@ -294,6 +538,98 @@ def _gate_refusal(
             detail=(
                 f"the task needs {task.steps_needed} steps, the mandate has "
                 f"{mandate.budget_remaining} remaining"
+            ),
+            manifest_id=manifest.id,
+        )
+    if mandate.budget_remaining is None and manifest.harness_kind != "internal":
+        # internal-unbudgeted-compat-v1 covers internal rows only: an
+        # external harness without a budget is not unbounded, it is
+        # unnumbered — and an unnumbered budget is an unbounded bill.
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=BUDGET_MISSING,
+            detail=(
+                f"the external {manifest.harness_kind} manifest {manifest.id} "
+                "requires a budget the mandate does not carry "
+                "(budget_remaining is None)"
+            ),
+            manifest_id=manifest.id,
+        )
+    if mandate.expires_at is not None:
+        expires_at = (
+            mandate.expires_at
+            if mandate.expires_at.tzinfo
+            else mandate.expires_at.replace(tzinfo=UTC)
+        )
+        observed = now if now is not None else datetime.now(UTC)
+        if observed >= expires_at:
+            return DispatchRefusal(
+                task_id=task.task_id,
+                reason=SCOPE_EXPIRED,
+                detail=(
+                    f"the mandate expired at {expires_at.isoformat()}, "
+                    f"which is not after the observed {observed.isoformat()}"
+                ),
+                manifest_id=manifest.id,
+            )
+    if delegated_any:
+        depth_refusal = _delegation_shape_refusal(task, manifest, mandate)
+        if depth_refusal is not None:
+            return depth_refusal
+    return None
+
+
+def _delegation_shape_refusal(
+    task: DispatchTask,
+    manifest: SubagentManifest,
+    mandate: DispatchMandate,
+) -> DispatchRefusal | None:
+    """The grant's delegation-shape bounds, once delegated authority is expressed.
+
+    ``spawn_children`` is the master switch for a second level (a grant
+    that did not affirmatively allow it does not beget delegation);
+    ``max_delegation_depth`` caps the depth the grant tolerates;
+    ``max_delegated_children`` caps the live fan-out already charged to
+    it. All three are the grant's own words — the modality profile's
+    recursion ceiling still applies above them, in the delegation graph.
+    """
+    if task.delegation_depth > 1 and not mandate.spawn_children:
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=DELEGATION_DEPTH_EXCEEDED,
+            detail=(
+                f"the grant did not allow children to spawn children "
+                f"(spawn_children is false), and manifest {manifest.id} "
+                f"was asked for delegation depth {task.delegation_depth}"
+            ),
+            manifest_id=manifest.id,
+        )
+    if (
+        mandate.max_delegation_depth is not None
+        and task.delegation_depth > mandate.max_delegation_depth
+    ):
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=DELEGATION_DEPTH_EXCEEDED,
+            detail=(
+                f"delegation depth {task.delegation_depth} exceeds the "
+                f"grant's max_delegation_depth {mandate.max_delegation_depth} "
+                f"for manifest {manifest.id}"
+            ),
+            manifest_id=manifest.id,
+        )
+    if (
+        mandate.max_delegated_children is not None
+        and task.delegated_children_so_far >= mandate.max_delegated_children
+    ):
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=DELEGATION_DEPTH_EXCEEDED,
+            detail=(
+                f"the grant already holds {task.delegated_children_so_far} "
+                "live delegated children, at its max_delegated_children "
+                f"{mandate.max_delegated_children}, so manifest {manifest.id} "
+                "cannot take another"
             ),
             manifest_id=manifest.id,
         )
