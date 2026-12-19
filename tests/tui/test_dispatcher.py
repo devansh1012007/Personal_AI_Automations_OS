@@ -225,7 +225,6 @@ def test_empty_line() -> None:
     assert result.kind is CommandKind.IGNORE
 
 
-
 @pytest.mark.parametrize(
     "flags",
     [

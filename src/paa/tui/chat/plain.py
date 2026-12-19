@@ -54,7 +54,7 @@ from paa.tui.chat.render import AnsiSanitizer, fmt_tokens, sanitize
 from paa.tui.chat.wiring import ChatWiring
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine
+    from collections.abc import Coroutine
 
     from paa.chat.service import TurnResult
     from paa.config import Settings

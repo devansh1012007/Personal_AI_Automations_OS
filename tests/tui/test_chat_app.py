@@ -245,7 +245,6 @@ async def test_utility_screens_render_honestly_before_setup_finishes(
         assert app.session_id_or_none is not None
 
 
-
 async def test_memory_rail_hides_on_narrow_terminal(
     paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
 ) -> None:

@@ -371,7 +371,6 @@ class SessionsScreen(Screen[None]):
             await _chat_app(self).archive_session(card.record)
 
 
-
 class MemoryScreen(Screen[None]):
     """``/memory`` — the memory dashboard: KPIs, sortable facts, funnel."""
 

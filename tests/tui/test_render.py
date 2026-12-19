@@ -31,7 +31,6 @@ def test_other_c0_controls_and_escapes_still_stripped() -> None:
     assert sanitize("a\x1b[31mred\x1b[0m") == "ared"
 
 
-
 def test_incremental_sanitizer_rejects_escape_sequences_split_between_chunks() -> None:
     """No split point may let a terminal command survive."""
     payloads = (
