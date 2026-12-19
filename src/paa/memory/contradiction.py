@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import structlog
@@ -127,7 +128,13 @@ class ContradictionDetector:
         self._use_divergence = use_value_divergence
 
     async def find_incumbents(
-        self, entity_id: str, predicate: str, value: str, *, conn: Any = None
+        self,
+        entity_id: str,
+        predicate: str,
+        value: str,
+        *,
+        conn: Any = None,
+        now: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """Live facts sharing the key but disagreeing on the value.
 
@@ -154,7 +161,32 @@ class ContradictionDetector:
                 rows = list(await cur.fetchall())
         else:
             rows = await self._db.fetch_all(sql, params)
-        return [dict(r) for r in rows]
+
+        # Conflict risk must reflect the belief's current strength, not its
+        # immutable-at-write C0. Otherwise a fact that has sat unused beyond
+        # its domain decay horizon can still trigger a high-confidence human
+        # quarantine. Parse timestamps through the shared substrate helper:
+        # SQLite returns TEXT while PostgreSQL returns datetime objects.
+        from paa.memory.decay import effective_confidence
+        from paa.storage.relational.database import from_iso, utc_now
+
+        reference = now or utc_now()
+        incumbents: list[dict[str, Any]] = []
+        for row in rows:
+            fact = dict(row)
+            last_queried_at = fact.get("last_queried_at")
+            initial = float(fact.get("initial_confidence", 1.0))
+            if last_queried_at is None:
+                fact["confidence"] = initial
+            else:
+                fact["confidence"] = effective_confidence(
+                    initial,
+                    from_iso(last_queried_at),
+                    str(fact.get("memory_domain", "semantic")),
+                    now=reference,
+                )
+            incumbents.append(fact)
+        return incumbents
 
     def assess(
         self,

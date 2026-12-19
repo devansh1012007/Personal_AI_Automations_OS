@@ -57,7 +57,7 @@ FastAPI app over it (`cli/main.py:794`).
   the pending-embedding backlog (`src/paa/daemon.py:188`).
 - Maintenance loop (6h): `MemoryCurator.run_maintenance` — decay, prune-edges,
   consolidate, orphans, reconcile-vectors, analyze (`src/paa/daemon.py:193`,
-  `src/paa/memory/curator.py:175`). This is the **runbook home** for the
+  `src/paa/memory/curator.py:176`). This is the **runbook home** for the
   curator: first-tick preview, snapshot, and rollback live here (see
   *Memory curation* below); `docs/modules/daemon.md` and
   `docs/modules/memory.md` link to it.
@@ -67,7 +67,7 @@ FastAPI app over it (`cli/main.py:794`).
 ## Memory curation (authoritative runbook)
 
 The daemon maintenance loop runs the full curator
-(`src/paa/daemon.py:193`, `src/paa/memory/curator.py:175`), not a bare decay
+(`src/paa/daemon.py:193`, `src/paa/memory/curator.py:176`), not a bare decay
 sweep. It fires once per `maintenance_interval` (6h default): the loop sleeps
 one interval first, so the first tick runs ~6h after boot
 (`src/paa/daemon.py:199`).

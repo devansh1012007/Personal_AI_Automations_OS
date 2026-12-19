@@ -120,7 +120,7 @@ CLI `paa run <id>` / daemon dispatch / API `?run=true`
   → Runtime.run() (runtime.py:444)
     → ChiefOrchestrator.run() (src/paa/agents/orchestrator.py:569)
       → project(ledger, cid) (ledger/replay.py:579)
-      → _hydrate → context builder (context_agents.py:424)
+      → _hydrate → context builder (context_agents.py:443)
       → _plan → planner (reasoning.py:89)
       → _check_policy → policy agent (policy.py:256)
       → _execute_steps: per step

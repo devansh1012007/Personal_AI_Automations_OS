@@ -10,12 +10,13 @@ that stamps the buffer row resolved, and the tests below pin each outcome.
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 
 import pytest
 
 from paa.memory.contradiction import ContradictionDetector
 from paa.memory.facts import FactRepository
-from paa.storage.relational.database import Database
+from paa.storage.relational.database import Database, to_iso, utc_now
 
 
 @pytest.fixture
@@ -147,3 +148,39 @@ class TestResolveMaterialises:
     async def test_unknown_buffer_id_is_refused(self, detector: ContradictionDetector) -> None:
         with pytest.raises(KeyError, match="no unresolved conflict"):
             await detector.resolve(str(uuid.uuid4()), "incumbent")
+
+
+class TestDecayAwareAssessment:
+    async def test_old_unused_incumbent_uses_effective_not_initial_confidence(
+        self,
+        db: Database,
+        detector: ContradictionDetector,
+        repo: FactRepository,
+    ) -> None:
+        entity_id = await repo.upsert_entity("concept", "Old belief")
+        incumbent_id = await repo.add_fact(
+            entity_id, "status", "legacy", confidence=0.95
+        )
+        now = utc_now()
+        last_queried = now - timedelta(days=1000)
+        await db.execute(
+            "UPDATE hot_serving_active_facts SET last_queried_at = ? WHERE id = ?",
+            (to_iso(last_queried), incumbent_id),
+        )
+
+        [incumbent] = await detector.find_incumbents(
+            entity_id, "status", "current", now=now
+        )
+
+        assert incumbent["initial_confidence"] == pytest.approx(0.95)
+        assert incumbent["confidence"] < 0.2
+        assessment = detector.assess(
+            incumbent,
+            {"confidence": 0.70, "entity_id": entity_id, "predicate": "status"},
+            similarity=1.0,
+            value_divergence=1.0,
+        )
+        # C0-only scoring would exceed 0.75 and quarantine this challenger.
+        assert not assessment.is_conflict
+        assert assessment.score < 0.75
+

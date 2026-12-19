@@ -62,11 +62,11 @@ change process. The prototypical classifier the ADR speaks of lives in
 
 ### `improve/pipeline.py` — ImproveFacade and ImproveReflectionLoop
 
-`ImproveReflectionLoop` (`improve/pipeline.py:847`) drives the five stages in the
+`ImproveReflectionLoop` (`improve/pipeline.py:868`) drives the five stages in the
 row's own order; `ImproveFacade` implements each one — `reflect`
 (`:248`), `propose` (`:291`), `validate` (`:339`), `ask_human` (`:402`),
 `commit_proposal` (:449). The gate's decision reaches the commit stage
-through `carry_approval` (`:549`), and the commit stage refuses without a
+through `carry_approval` (`:586`), and the commit stage refuses without a
 carried *approval* — the guard runs before any effect, so an unguarded call
 leaves the repository byte-identical. Refusal paths are first-class
 outcomes: validation failure and human refusal both end the run `failed`
@@ -174,5 +174,5 @@ The asymmetry is pinned by test (`tests/cli/test_improve_cli.py:254`).
 - `docs/modules/coder.md` — the preliminary loop whose git discipline
   `gitcommit.py` adopts
 - `docs/modules/ledger.md` — the call journal every stage writes through
-- The done-when as tests: `tests/improve/test_cycle.py:87` (the happy
+- The done-when as tests: `tests/improve/test_cycle.py:94` (the happy
   path, including offline bundle verification)
