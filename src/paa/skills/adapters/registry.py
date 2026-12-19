@@ -1,7 +1,7 @@
 """The adapter registration surface — RFC §8's modalities, open to all comers.
 
 The adapter layer used to be closed by construction: the package's
-``__init__`` imported the three shipped adapters by name and every dispatch
+``__init__`` imported the four shipped adapters by name and every dispatch
 site constructed them by class, so a fourth modality needed a pull request
 against the host. This module is the open seam: a name → factory table with
 one registration door, plus an ``importlib.metadata`` entry-point scan so a
@@ -38,7 +38,7 @@ precedent rather than by special case: a plugin that reaches for the
 Lazy, once
 ----------
 Nothing here runs at import time — import-time side effects are against the
-house style. The three builtin adapters enter through the same
+house style. The four builtin adapters enter through the same
 :func:`register_adapter` door a plugin uses, the first time anything touches
 the registry, and the entry-point scan of the default group runs at most
 once per process, on the first miss: a host that only ever dispatches
@@ -56,7 +56,7 @@ plugin's problem, a broken installation is worth raising.
 Names are the contract's provider vocabulary
 --------------------------------------------
 The registration keys are the ``SkillContract.provider`` values
-(``claw_hub``, ``mcp_server``, ``native`` — see
+(``claw_hub``, ``marketplace``, ``mcp_server``, ``native`` — see
 :data:`paa.skills.contracts.SkillContract.provider`), because the
 kind-driven dispatch sites resolve ``adapter_for(contract.provider)``. A
 name nobody's contracts can carry is still registrable — the table is
@@ -262,7 +262,7 @@ def discover_entry_point_adapters(
 
 
 def _ensure_builtin_adapters() -> None:
-    """Register the three shipped adapters — once, lazily, through the front door.
+    """Register the four shipped adapters — once, lazily, through the front door.
 
     Double-checked under :data:`_SEEDING_LOCK`: the fast path is the latch
     alone; the slow path holds the lock and re-checks. The flag is latched
