@@ -70,6 +70,8 @@ paa verify <bundle-dir>          # offline verification on a clean machine: hash
                                  #   signature, key — exit 0 only when every door held
 paa mcp serve                    # MCP server over stdio — spawn me from your harness
 paa memory facts <entity>        # live facts for one entity (also: search/signals/drain/world-model)
+paa memory conflicts list       # review quarantined contradictions
+paa memory conflicts resolve <id> challenger  # record a human tie-break
 paa agent "fix the failing test" # the router-backed coder loop
 ```
 
