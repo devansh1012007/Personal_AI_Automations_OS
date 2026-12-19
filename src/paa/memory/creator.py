@@ -1302,7 +1302,9 @@ class MemoryCreator:
             )
 
         resolved = await self._resolve_entities(candidates)
-        conflicts = await self._detect_conflicts(resolved, correlation_id=correlation_id)
+        conflicts = await self._detect_conflicts(
+            resolved, correlation_id=correlation_id, now=now
+        )
         if conflicts:
             await self._set_status(envelope, "quarantined", now=now)
             log.warning(
