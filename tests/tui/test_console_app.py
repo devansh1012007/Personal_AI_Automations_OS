@@ -268,8 +268,10 @@ class TestInstallThroughTheGates:
             await _wait_for(
                 pilot, lambda: len(listing.children) == 1, "the discovered skill"
             )
-            assert listing.index == 0  # highlighted: Enter is the promise
+            assert listing.index == 0  # highlighted: Enter reviews the candidate
             await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("enter")  # explicit consent after review
 
             # The install rides the real gates (the smoke gate runs the
             # entrypoint under the sandbox) and renders its outcome.
