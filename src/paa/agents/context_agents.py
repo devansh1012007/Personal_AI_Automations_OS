@@ -292,10 +292,10 @@ class _BaseContextBuilder(Agent):
         # derive each confidence with live `last_queried_at` via `effective_confidence`,
         # exactly like `_hot_facts` and `_to_fact`. Hydrated `importance`/`memory_domain`
         # likewise win over payload values so the 0.8/0.5 reader defaults never resurrect
-        # as ranking truth for hydrated hits. If hydration fails (or db is absent, or a hit
-        # has no live row such as a deleted fact), that hit falls back to its
-        # payload snapshot and the semantic tier still serves — hydration failure
-        # must never empty the tier. Unknown `memory_domain` follows `_to_fact`:
+        # as ranking truth for hydrated hits. If hydration fails (or db is absent),
+        # payload snapshots provide a degraded fallback. But if a successful query
+        # finds no live row, the fact was deleted or superseded: drop the stale point
+        # instead of resurrecting it. Unknown `memory_domain` follows `_to_fact`:
         # stored passthrough + `memory.fact_unknown_domain` warning, never crash.
         hydrated: dict[str, Any] = {}
         hydration_succeeded = False
