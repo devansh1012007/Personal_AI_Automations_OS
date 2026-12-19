@@ -89,8 +89,9 @@ COLD_MODULES: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
 #: This is the deterministic half of the budget — the half a wall clock
 #: cannot measure.
 _GRAPH_PROBE: Final = (
-    "import sys\n"
-    "import {module}\n"
+    "import importlib, sys\n"
+    "module = {module!r}\n"
+    "importlib.import_module(module)\n"
     "left = [name for name in {forbidden} if name in sys.modules]\n"
     "assert not left, (\n"
     "    f'{{module}} pulled forbidden modules at import time: {{left}} — '\n"
