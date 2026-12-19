@@ -69,6 +69,9 @@ def list_conflicts(
                 Text(str(row.get("detected_at") or "")),
             )
         console.print(table)
+        console.print("Full conflict IDs (copy one for resolve):", markup=False)
+        for row in rows:
+            console.print(str(row.get("id") or ""), markup=False)
 
     _run_runtime(_do)
 
