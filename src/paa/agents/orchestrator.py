@@ -284,6 +284,7 @@ class ChiefOrchestrator:
                 self.register(agent)
 
         self._delegations = DelegationRegistry()
+        self._init_dispatch_lineage_state()
 
         # P1.2: the strategy is a pipeline; the orchestrator is its host.
         # The stage agents are captured here, at construction, so a
@@ -402,8 +403,7 @@ class ChiefOrchestrator:
                 execution_mode=modality,
                 agent_role=role.value if role else None,
                 payload=payload or {},
-                attempt=attempt,
-                discriminator=discriminator,
+                attempt=attempt, discriminator=discriminator,
             )
         )
 
@@ -662,6 +662,7 @@ class ChiefOrchestrator:
             return TaskOutcome(agent_ctx.correlation_id, state.phase, state, exc.to_payload())
         finally:
             self._delegations.discard(agent_ctx.correlation_id)
+            self._discard_dispatch_lineage_state(agent_ctx.correlation_id)
 
         return TaskOutcome(agent_ctx.correlation_id, state.phase, state)
 
@@ -810,6 +811,7 @@ class ChiefOrchestrator:
             return AgentResult.failure(exc)
 
         decision: SubagentAssignment | DispatchRefusal | None = None
+        budget_ledger: BudgetLedger | None = None
         try:
             manifest_id = self._agent_manifest_ids.get(target)
             if manifest_id is None:
@@ -822,23 +824,33 @@ class ChiefOrchestrator:
 
             required = _AGENT_REQUIRED_CAPABILITIES.get(target, frozenset())
             policy_profile = _dispatch_policy_profile(ctx)
-            allowed_write_scope = (
-                frozenset({"workspace"})
-                if policy_profile
-                in {PolicyProfile.WORKSPACE_WRITE, PolicyProfile.ASK_ON_SENSITIVE}
-                else frozenset()
+            # The dispatch mandate is built from the authoritative
+            # persisted mandate — the lineage's MANDATE_GRANTED head event,
+            # re-read from the ledger (the truth) — intersected with the
+            # policy profile's ceiling (spec §5.1). A lineage submitted
+            # without a grant dispatches under the ceiling alone, the
+            # legacy shape, so a direct orchestrator caller is unchanged.
+            seed = await self._dispatch_mandate_seed(ctx.correlation_id)
+            budget_ledger = self._budget_ledger_for(ctx.correlation_id, seed)
+            mandate = self._dispatch_mandate(
+                policy_profile,
+                seed,
+                budget_ledger.remaining if budget_ledger is not None else None,
             )
             decision = dispatch_subagent(
                 DispatchTask(
                     task_id=str(child_ctx.task_id),
                     required_capabilities=required,
                     preferred_manifest_id=manifest_id,
+                    delegation_depth=child_ctx.recursion_depth,
+                    delegated_children_so_far=self._live_delegated_children.get(
+                        ctx.correlation_id, 0
+                    ),
                 ),
                 self._subagent_registry,
-                DispatchMandate(
-                    policy=policy_profile,
-                    allowed_write_scope=allowed_write_scope,
-                ),
+                mandate,
+                budget_ledger=budget_ledger,
+                invocation_key=str(child_ctx.task_id),
             )
             if isinstance(decision, DispatchRefusal):
                 await self.emit(
@@ -879,6 +891,28 @@ class ChiefOrchestrator:
                     "evidence_tier": decision.evidence_tier,
                     "expertise": decision.expertise,
                     "required_capabilities": sorted(required),
+                    # Spec §5.1, additive keys only (every key above is
+                    # unchanged for replay): the grant's remaining steps
+                    # *after* this child's reservation was taken (evidence
+                    # the reserve happened before launch), the delegated
+                    # write domains the child actually exercises through
+                    # its manifest, and where spend is enforced. The
+                    # delegation was journalled before the child runs —
+                    # ledger before side effect.
+                    "budget_remaining_steps": (
+                        budget_ledger.remaining
+                        if budget_ledger is not None
+                        else None
+                    ),
+                    "delegated_write_domains": tuple(
+                        sorted(
+                            mandate.delegated_write_domains
+                            & self._subagent_registry.get(
+                                decision.manifest_id
+                            ).write_scope
+                        )
+                    ),
+                    "spend_enforcement": mandate.spend_enforcement.value,
                 },
                 modality=ctx.modality,
                 role=AgentRole.ORCHESTRATOR,
@@ -886,6 +920,9 @@ class ChiefOrchestrator:
                 discriminator=(
                     f"subagent-dispatch:{child_ctx.task_id}:assigned"
                 ),
+            )
+            self._live_delegated_children[ctx.correlation_id] = (
+                self._live_delegated_children.get(ctx.correlation_id, 0) + 1
             )
             message = AgentMessage(
                 task_id=child_ctx.task_id,
@@ -902,6 +939,17 @@ class ChiefOrchestrator:
         finally:
             if isinstance(decision, SubagentAssignment):
                 self._subagent_registry.release(decision.manifest_id)
+                if budget_ledger is not None:
+                    # v1: an in-process child does not report step counts,
+                    # so the completion is reconciled with unknown usage —
+                    # the reservation the child actually launched under is
+                    # the charge (paa.agents.budget's unknown-usage rule).
+                    budget_ledger.reconcile(str(child_ctx.task_id), None)
+                live = self._live_delegated_children.get(ctx.correlation_id, 0) - 1
+                if live > 0:
+                    self._live_delegated_children[ctx.correlation_id] = live
+                else:
+                    self._live_delegated_children.pop(ctx.correlation_id, None)
             graph.release(edge)
 
     # -- human gates -------------------------------------------------------
@@ -1170,10 +1218,267 @@ class ChiefOrchestrator:
             limit=limit,
         )
 
+    # -- dispatch authority (spec §5.1) ------------------------------------
+    #
+    # These five methods and the module-level mandate view below sit at the
+    # file's tail on purpose — the same reason the second TYPE_CHECKING
+    # block does: docs/ cites orchestrator.py:<line> over a hundred times,
+    # and content above this point is pinned by the docs-references lock.
+    # The dispatch authority itself is per-lineage state derived from the
+    # authoritative persisted mandate: the seed is the MANDATE_GRANTED
+    # payload's dispatch view, resolved once per correlation (the head
+    # event never changes, so the cache cannot go stale); the budget ledger
+    # enforces that grant's step budget across the lineage's delegations;
+    # the live-children count feeds the grant's max_delegated_children
+    # bound. All three are in-process v1 state — reservations are not
+    # journaled in this wave — created with a run and discarded with it.
+
+    def _init_dispatch_lineage_state(self) -> None:
+        """Create the per-lineage dispatch state the run will populate."""
+        self._dispatch_mandates: dict[uuid.UUID, _PersistedMandate | None] = {}
+        self._budget_ledgers: dict[uuid.UUID, BudgetLedger] = {}
+        self._live_delegated_children: dict[uuid.UUID, int] = {}
+
+    def _discard_dispatch_lineage_state(self, correlation_id: uuid.UUID) -> None:
+        """Drop one finished lineage's dispatch state, with the graph."""
+        self._dispatch_mandates.pop(correlation_id, None)
+        self._budget_ledgers.pop(correlation_id, None)
+        self._live_delegated_children.pop(correlation_id, None)
+
+    async def _dispatch_mandate_seed(
+        self, correlation_id: uuid.UUID
+    ) -> _PersistedMandate | None:
+        """The lineage's persisted mandate as the dispatch view (spec §5.1).
+
+        The grant is the lineage's head event, so the first
+        ``MANDATE_GRANTED`` carries the authority every delegated dispatch
+        under this correlation must run inside — the same read-back rule
+        the runtime's recorded-pipeline scope uses, applied to dispatch:
+        the ledger is the truth, so a dispatch after a restart is the
+        dispatch the mandate says it is. Resolved once per correlation and
+        cached (the head event is immutable, so the cache cannot drift);
+        ``None`` is cached too, for the lineage submitted without a grant.
+        """
+        if correlation_id in self._dispatch_mandates:
+            return self._dispatch_mandates[correlation_id]
+        seed: _PersistedMandate | None = None
+        for event in await self._ledger.read_correlation(correlation_id):
+            if event.event_type is not EventType.MANDATE_GRANTED:
+                continue
+            seed = _persisted_dispatch_mandate(event.payload)
+            break
+        self._dispatch_mandates[correlation_id] = seed
+        return seed
+
+    def _budget_ledger_for(
+        self, correlation_id: uuid.UUID, seed: _PersistedMandate | None
+    ) -> BudgetLedger | None:
+        """The grant's step-budget ledger, created on first bounded need.
+
+        ``None`` when the persisted grant carries no step budget: the
+        lineage is unbudgeted and dispatch runs under the named
+        ``internal-unbudgeted-compat-v1`` rule (external rows refuse with
+        ``BUDGET_MISSING`` in the dispatcher). One ledger per correlation,
+        so every delegated dispatch of the lineage draws on the same
+        grant — the reserve-before-launch rule is what keeps two
+        concurrent children from spending the same remaining steps.
+        """
+        if seed is None or seed.budget is None:
+            return None
+        from paa.agents.budget import BudgetLedger
+
+        ledger = self._budget_ledgers.get(correlation_id)
+        if ledger is None:
+            ledger = BudgetLedger(total_steps=seed.budget)
+            self._budget_ledgers[correlation_id] = ledger
+        return ledger
+
+    def _dispatch_mandate(
+        self,
+        policy_profile: PolicyProfile,
+        seed: _PersistedMandate | None,
+        budget_remaining: int | None,
+    ) -> DispatchMandate:
+        """Build the dispatcher's mandate: persisted grant ∩ profile ceiling.
+
+        The §5.1 intersection (:func:`paa.agents.dispatch.intersect_authority`):
+        the persisted mandate's delegated domains and capabilities govern
+        when the grant expresses them, the policy profile's write ceiling
+        bounds them, and the result can only narrow the parent. A lineage
+        with no persisted mandate (or one granted before delegation
+        existed) dispatches under the profile ceiling alone — the legacy
+        shape, kept behind the named ``internal-unbudgeted-compat-v1``
+        rule so existing behaviour is unchanged.
+
+        A grant that names delegated domains but no capabilities delegates
+        to nothing capable, fail-closed: the empty capability set is the
+        mandate scope's own "delegates no capabilities" (spec §5.1), so
+        the dispatcher refuses every capability-bearing manifest rather
+        than guessing a set the grant never wrote.
+        """
+        from paa.agents.dispatch import SpendAuthority, intersect_authority
+
+        ceiling = (
+            frozenset({"workspace"})
+            if policy_profile
+            in {PolicyProfile.WORKSPACE_WRITE, PolicyProfile.ASK_ON_SENSITIVE}
+            else frozenset()
+        )
+        if seed is None:
+            return DispatchMandate(
+                policy=policy_profile,
+                allowed_write_scope=ceiling,
+                budget_remaining=budget_remaining,
+            )
+        authority = intersect_authority(
+            parent_write_domains=(
+                frozenset(seed.delegated_write_domains)
+                if seed.delegated_write_domains
+                else None
+            ),
+            parent_capabilities=(
+                frozenset(seed.allowed_capabilities)
+                if seed.allowed_capabilities
+                else None
+            ),
+            ceiling_write_domains=ceiling,
+        )
+        known_spend = {authority_.value for authority_ in SpendAuthority}
+        return DispatchMandate(
+            policy=policy_profile,
+            allowed_write_scope=authority.write_domains,
+            budget_remaining=budget_remaining,
+            delegated_write_domains=(
+                authority.write_domains
+                if seed.delegated_write_domains
+                else frozenset()
+            ),
+            delegated_capabilities=authority.capabilities,
+            max_delegated_children=seed.max_delegated_children,
+            max_delegation_depth=seed.max_delegation_depth,
+            child_wall_clock_seconds=seed.child_wall_clock_seconds,
+            child_token_budget=seed.child_token_budget,
+            spend_ceiling_usd=seed.spend_ceiling_usd,
+            spend_enforcement=(
+                SpendAuthority(seed.spend_enforcement)
+                if seed.spend_enforcement in known_spend
+                else SpendAuthority.UNAVAILABLE
+            ),
+            spawn_children=seed.spawn_children,
+            max_retries=seed.max_retries,
+            resume_policy=seed.resume_policy,
+            expires_at=seed.expires_at,
+            session_id=seed.session_id,
+        )
+
 
 # DECISION: this second TYPE_CHECKING block sits at the end of the file
 # because docs/ cites orchestrator.py:<line> over a hundred times and the
 # docs-references lock pins every cited line non-blank — adding an import
 # to the block at the top would shift every citation below it.
 if TYPE_CHECKING:
+    from datetime import datetime
+
+    from paa.agents.budget import BudgetLedger
     from paa.config import AllocatorSettings
+    from paa.ledger.store import LedgerStore
+
+
+#: The dispatch-relevant view of a lineage's persisted mandate (spec §5.1).
+#:
+#: Parsed from the ``MANDATE_GRANTED`` payload — the ledger is the truth —
+#: rather than carried in from the submit call, so a dispatch after a
+#: restart reads the same authority a dispatch before one did. Parsing is
+#: tolerant by design: a payload field an older binary never wrote reads
+#: back as its neutral value, and a field a newer binary writes in a shape
+#: this one does not recognise degrades to that neutral value instead of
+#: crashing the dispatch. Sits at the file's tail for the same reason the
+#: second TYPE_CHECKING block does (see the class-tail decision note).
+@dataclass(frozen=True, slots=True)
+class _PersistedMandate:
+    """The dispatch view of one lineage's ``MANDATE_GRANTED`` payload."""
+
+    budget: int | None
+    delegated_write_domains: tuple[str, ...]
+    allowed_capabilities: tuple[str, ...]
+    max_delegated_children: int | None
+    max_delegation_depth: int | None
+    child_wall_clock_seconds: int | None
+    child_token_budget: int | None
+    spend_ceiling_usd: float | None
+    spend_enforcement: str | None
+    spawn_children: bool
+    max_retries: int | None
+    resume_policy: str | None
+    expires_at: datetime | None
+    session_id: str | None
+
+
+def _int_field(scope: dict[str, Any], key: str) -> int | None:
+    """A payload integer that is really an integer (``bool`` is not one here)."""
+    value = scope.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | None:
+    """Parse the dispatch view out of a ``MANDATE_GRANTED`` payload.
+
+    ``None`` when the payload carries no readable scope — a lineage without
+    a mandate grant dispatches under the profile ceiling alone, the shape
+    every pre-mandate lineage already had.
+    """
+    from datetime import datetime
+
+    scope = payload.get("scope")
+    if not isinstance(scope, dict):
+        return None
+    domains = scope.get("delegated_write_domains")
+    capabilities = scope.get("allowed_capabilities")
+    spend_ceiling = scope.get("spend_ceiling_usd")
+    if isinstance(spend_ceiling, bool) or not isinstance(spend_ceiling, int | float):
+        spend_ceiling_usd = None
+    else:
+        spend_ceiling_usd = float(spend_ceiling)
+    spend_enforcement = scope.get("spend_enforcement")
+    resume_policy = scope.get("resume_policy")
+    session_id = payload.get("session_id")
+    expires_at: datetime | None = None
+    raw_expires = scope.get("expires_at")
+    if isinstance(raw_expires, str):
+        try:
+            parsed = datetime.fromisoformat(raw_expires)
+        except ValueError:
+            parsed = None
+        # A zone-less stamp is not an instant (the mandate scope's own
+        # rule), so it is read back as no expiry rather than compared
+        # against an aware clock.
+        if parsed is not None and parsed.tzinfo is not None:
+            expires_at = parsed
+    return _PersistedMandate(
+        budget=_int_field(scope, "budget"),
+        delegated_write_domains=(
+            tuple(str(domain) for domain in domains)
+            if isinstance(domains, list)
+            else ()
+        ),
+        allowed_capabilities=(
+            tuple(str(capability) for capability in capabilities)
+            if isinstance(capabilities, list)
+            else ()
+        ),
+        max_delegated_children=_int_field(scope, "max_delegated_children"),
+        max_delegation_depth=_int_field(scope, "max_delegation_depth"),
+        child_wall_clock_seconds=_int_field(scope, "child_wall_clock_seconds"),
+        child_token_budget=_int_field(scope, "child_token_budget"),
+        spend_ceiling_usd=spend_ceiling_usd,
+        spend_enforcement=(
+            spend_enforcement if isinstance(spend_enforcement, str) else None
+        ),
+        spawn_children=scope.get("spawn_children") is True,
+        max_retries=_int_field(scope, "max_retries"),
+        resume_policy=resume_policy if isinstance(resume_policy, str) else None,
+        expires_at=expires_at,
+        session_id=session_id if isinstance(session_id, str) else None,
+    )
