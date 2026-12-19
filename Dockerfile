@@ -24,7 +24,7 @@
 # absorbed first and only a *persistent* failure is allowed to stop the
 # build. See docs/deployment/docker.md.
 #
-# The server extras (postgres, s3, redis, vector/qdrant-client, api, otel)
+# The server extras (postgres, s3, redis, vector/qdrant-client, api, otel, tui)
 # are installed here. The heavyweight embeddings extra (torch, ~2 GB) is left
 # out deliberately — the hash-embedder fallback keeps the runtime functional,
 # and a deployment that wants real embeddings should build a derived image.
@@ -62,7 +62,7 @@ import tomllib
 meta = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
 project = meta["project"]
 extras = project["optional-dependencies"]
-groups = ("vector", "api", "redis", "postgres", "s3", "otel")
+groups = ("vector", "api", "redis", "postgres", "s3", "otel", "tui")
 
 wanted = list(project["dependencies"])
 for group in groups:
