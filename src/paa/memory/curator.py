@@ -106,7 +106,8 @@ class CurationReport:
 
     @property
     def completed_fully(self) -> bool:
-        return self.stopped_early_at is None
+        """Whether every phase completed without a budget stop or phase error."""
+        return self.stopped_early_at is None and self.errors == 0
 
     def summary(self) -> dict[str, Any]:
         return {
