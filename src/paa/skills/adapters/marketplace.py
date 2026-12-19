@@ -36,8 +36,8 @@ installer's smoke gate, and would only regress if duplicated.
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
