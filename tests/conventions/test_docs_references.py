@@ -146,7 +146,7 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ("docs/architecture/component-interactions.md", "ledger/replay.py:579", "async def project("),
     (
         "docs/architecture/component-interactions.md",
-        "context_agents.py:424",
+        "context_agents.py:443",
         "class PlannerContextBuilder",
     ),
     ("docs/architecture/component-interactions.md", "reasoning.py:89", "class StrategicPlanner"),
