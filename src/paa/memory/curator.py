@@ -466,13 +466,9 @@ class MemoryCurator:
             count = await self._vectors.count("active_facts")
             if not count:
                 return
-            # Reconciliation strategy is store-specific; we expose the live set
-            # and let the store drop the difference. No shipped store
-            # implements ``retain_only`` yet (only test fakes do), so on those
-            # backends the phase still completes with ``vectors_reconciled=0``
-            # while stale points from evictions, duplicate merges and orphan
-            # deletes keep accumulating — the warning below makes that no-op
-            # visible instead of silent.
+            # Each backend implements retain_only with its native deletion
+            # primitive. The relational table is authoritative: points for
+            # evicted, superseded or orphaned facts must not remain recallable.
             reconciler = getattr(self._vectors, "retain_only", None)
             if reconciler is None:
                 log.warning(
