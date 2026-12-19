@@ -328,13 +328,12 @@ class SessionsScreen(Screen[None]):
         _BACK_BINDING,
         Binding("enter", "switch", "switch / resume"),
         Binding("a", "archive", "archive"),
-        Binding("f", "fork", "fork"),
         Binding("r", "refresh", "refresh", show=False),
     ]
 
     def compose(self) -> ComposeResult:
         yield Static(
-            Text("SESSIONS — enter: switch · a: archive · f: fork"), id="sessions-title"
+            Text("SESSIONS — enter: switch · a: archive · r: refresh"), id="sessions-title"
         )
         yield ListView(id="session-list")
         yield Footer()
@@ -365,14 +364,6 @@ class SessionsScreen(Screen[None]):
         card = self.query_one("#session-list", ListView).highlighted_child
         if isinstance(card, SessionCard):
             await _chat_app(self).archive_session(card.record)
-
-    async def action_fork(self) -> None:
-        _chat_app(self).system_line(
-            "fork — not yet in this build: the chat service has no fork API "
-            "(sessions are ledger lineages; forking needs a lineage-copy "
-            "primitive). Next: /new starts a fresh session."
-        )
-
 
 class MemoryScreen(Screen[None]):
     """``/memory`` — the memory dashboard: KPIs, sortable facts, funnel."""

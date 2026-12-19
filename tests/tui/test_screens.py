@@ -26,7 +26,7 @@ from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
 from paa.tui.chat.app import ChatApp
-from paa.tui.chat.screens import InstallSourceModal, MemoryScreen, _ServedAt
+from paa.tui.chat.screens import InstallSourceModal, MemoryScreen, SessionsScreen, _ServedAt
 from paa.tui.chat.wiring import ChatWiring
 
 
@@ -171,3 +171,9 @@ async def test_skill_install_modal_tracks_review_for_one_candidate_only(
         modal.review_candidate(1, "second skill trust metadata")
         assert modal.is_reviewed(1)
         assert not modal.is_reviewed(0)
+
+
+def test_sessions_screen_does_not_advertise_an_unimplemented_fork_action() -> None:
+    bindings = {binding.key for binding in SessionsScreen.BINDINGS}
+    assert "f" not in bindings
+    assert not hasattr(SessionsScreen, "action_fork")
