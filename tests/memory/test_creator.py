@@ -138,11 +138,11 @@ class TestContradictionQuarantine:
 
         real_detect = creator._detect_conflicts
 
-        async def racing_detect(resolved, *, correlation_id):
+        async def racing_detect(resolved, *, correlation_id, now=None):
             # The pre-commit detection runs and passes: no (Alpha, owner)
             # incumbent exists yet. Then a concurrent creator's signal
             # commits its owner fact before our commit opens.
-            conflicts = await real_detect(resolved, correlation_id=correlation_id)
+            conflicts = await real_detect(resolved, correlation_id=correlation_id, now=now)
             await repo.add_fact(eid, "owner", "Bob", confidence=0.95)
             return conflicts
 

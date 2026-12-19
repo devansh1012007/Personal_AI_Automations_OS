@@ -1302,7 +1302,9 @@ class MemoryCreator:
             )
 
         resolved = await self._resolve_entities(candidates)
-        conflicts = await self._detect_conflicts(resolved, correlation_id=correlation_id)
+        conflicts = await self._detect_conflicts(
+            resolved, correlation_id=correlation_id, now=now
+        )
         if conflicts:
             await self._set_status(envelope, "quarantined", now=now)
             log.warning(
@@ -1477,13 +1479,16 @@ class MemoryCreator:
     async def _claim(self, limit: int) -> list[SignalEnvelope]:
         """Move up to ``limit`` unprocessed signals to ``processing``.
 
-        Select and update share one transaction. Under ``BEGIN IMMEDIATE`` that
-        makes the claim atomic against any other writer, so two creators cannot
-        both believe they own the same signal.
+        Candidate selection and conditional updates share one transaction.
+        SQLite serialises writers with ``BEGIN IMMEDIATE``; on PostgreSQL,
+        concurrent transactions may select the same candidates, but only the
+        transaction whose conditional update reports one affected row owns
+        that signal. Losing candidates are never returned for extraction.
         """
         from paa.storage.relational.database import to_iso, utc_now
 
         rows: list[Any] = []
+        claimed_rows: list[Any] = []
         async with self._db.transaction() as conn:
             async with conn.execute(
                 # The dialect's fragment is a constant column name, never
@@ -1498,13 +1503,22 @@ class MemoryCreator:
                 rows = list(await cur.fetchall())
             if rows:
                 stamp = to_iso(utc_now())
-                await conn.executemany(
-                    "UPDATE cold_lake_signals SET sync_status = 'processing', processed_at = ? "
-                    "WHERE id = ? AND sync_status = 'unprocessed'",
-                    [(stamp, row["id"]) for row in rows],
-                )
+                # The SELECT is only a candidate list. SQLite's BEGIN
+                # IMMEDIATE serialises writers, but PostgreSQL READ COMMITTED
+                # can let two creators select the same rows before either
+                # updates them. The conditional UPDATE is the actual claim;
+                # only rows whose status transition affected exactly one row
+                # may be returned to the caller for extraction.
+                for row in rows:
+                    claimed = await conn.execute(
+                        "UPDATE cold_lake_signals SET sync_status = 'processing', processed_at = ? "
+                        "WHERE id = ? AND sync_status = 'unprocessed'",
+                        (stamp, row["id"]),
+                    )
+                    if claimed.rowcount == 1:
+                        claimed_rows.append(row)
 
-        return [self._envelope_from_row(row) for row in rows]
+        return [self._envelope_from_row(row) for row in claimed_rows]
 
     async def requeue_stranded(self, *, older_than: timedelta | None = None) -> int:
         """Return crash-stranded ``processing`` signals to ``unprocessed``.
@@ -1583,6 +1597,7 @@ class MemoryCreator:
         resolved: Sequence[tuple[CandidateFact, str | None]],
         *,
         correlation_id: str | None,
+        now: datetime | None = None,
     ) -> list[str]:
         """Quarantine every candidate that contradicts a live incumbent.
 
@@ -1599,7 +1614,7 @@ class MemoryCreator:
             if entity_id is None:
                 continue  # a brand-new entity has no incumbent to contradict
             incumbents = await self._detector.find_incumbents(
-                entity_id, candidate.predicate, candidate.object_value
+                entity_id, candidate.predicate, candidate.object_value, now=now
             )
             for incumbent in incumbents:
                 assessment = self._assessment_for(incumbent, candidate, entity_id)
@@ -1710,7 +1725,7 @@ class MemoryCreator:
                 # zero entities, no half-signal — and process_signal
                 # quarantines the pair exactly as the pre-commit path does.
                 for incumbent in await self._detector.find_incumbents(
-                    entity_id, candidate.predicate, candidate.object_value, conn=conn
+                    entity_id, candidate.predicate, candidate.object_value, conn=conn, now=now
                 ):
                     assessment = self._assessment_for(incumbent, candidate, entity_id)
                     if assessment.is_conflict:

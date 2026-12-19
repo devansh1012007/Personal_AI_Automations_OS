@@ -388,7 +388,7 @@ async def test_partial_preview_does_not_consume_flag(
 async def test_errored_preview_does_not_consume_flag(
     db: Database, monkeypatch: Any
 ) -> None:
-    """R-W2-D-02: a complete-but-errored preview leaves the flag unset."""
+    """R-W2-D-02: an errored preview is incomplete and leaves the flag unset."""
     import paa.memory.curator as curator_mod
     from paa.daemon import Daemon
     from paa.memory.curator import CurationReport
@@ -406,7 +406,7 @@ async def test_errored_preview_does_not_consume_flag(
     daemon = Daemon(_stub_runtime(db))
     report = await daemon._run_curation_tick()
     assert report is not None
-    assert report.completed_fully is True
+    assert report.completed_fully is False
     assert report.errors == 1
     assert daemon._curate_preview_done is False
 
@@ -586,9 +586,9 @@ async def test_errored_preview_blocks_deletes_and_warns(
     """R-W4-002: one permanently-erroring phase blocks deletes (safe).
 
     Curator isolates per-phase errors (errors increments, loop continues),
-    but the daemon gate stays ``completed_fully and errors == 0`` because
-    CurationReport has no per-phase outcome: relaxing to
-    completed_fully-only could delete phases that never previewed cleanly.
+    and ``completed_fully`` now includes the no-errors requirement. The daemon
+    also checks ``errors == 0`` defensively; without per-phase outcomes it must
+    keep the preview gate closed whenever any phase did not complete cleanly.
     A clean DECAY-phase stale fact therefore survives two errored preview
     ticks, the flag never sets, and each tick logs
     daemon.curation_preview_incomplete with errors==1.
@@ -620,7 +620,7 @@ async def test_errored_preview_blocks_deletes_and_warns(
         warnings = _events(captured, "daemon.curation_preview_incomplete")
         assert len(warnings) == 1
         assert warnings[0].get("errors") == 1
-        assert warnings[0].get("completed_fully") is True
+        assert warnings[0].get("completed_fully") is False
 
     remaining = await db.fetch_value(
         "SELECT COUNT(*) FROM hot_serving_active_facts WHERE id = ?", (stale_id,)

@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import sys
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +44,12 @@ import pytest
 from paa.core.errors import PaaError
 from paa.core.types import EventType
 from paa.improve.gate import DECISION_REJECTED
-from paa.improve.pipeline import ImproveFacade, ImproveReflectionLoop
+from paa.improve.pipeline import (
+    ImproveFacade,
+    ImproveReflectionLoop,
+    _report_from_record,
+)
+from paa.improvement.reflection import DomainFriction, ReflectionReport
 from paa.ledger.store import LedgerStore
 from paa.pipelines.base import PipelineStatus
 from paa.pipelines.journal import CallJournal, CallOutcome, read_call_journal
@@ -471,3 +477,64 @@ class TestTheProfileCeiling:
         finally:
             reset_settings_cache()
         assert facade._grants.require(Capability.COMMIT) is not None
+
+
+
+class TestTruncatedReflection:
+    async def test_truncated_scan_stops_before_proposal_or_commit(
+        self,
+        improve_ledger: LedgerStore,
+        git_repo: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        now = datetime.now(UTC)
+        seed_head = head_of(git_repo)
+        original_playbook = (git_repo / "playbooks.md").read_text(encoding="utf-8")
+
+        async def truncated_reflect(
+            self: ImproveFacade, window_days: int = 7
+        ) -> ReflectionReport:
+            return ReflectionReport(
+                window_start=now - timedelta(days=window_days),
+                window_end=now,
+                domains=[
+                    DomainFriction(domain="deploy", corrections=1, rollbacks=1, successes=0)
+                ],
+                truncated=True,
+            )
+
+        async def forbidden_propose(
+            self: ImproveFacade, friction: DomainFriction
+        ) -> Any:
+            raise AssertionError("a truncated reflection must not produce a proposal")
+
+        monkeypatch.setattr(ImproveFacade, "reflect", truncated_reflect)
+        monkeypatch.setattr(ImproveFacade, "propose", forbidden_propose)
+
+        _, result = await run_cycle(
+            improve_ledger, git_repo, tmp_path, validators=_green(), approver=approve
+        )
+
+        assert result.status is PipelineStatus.FAILED
+        assert result.metrics["stopped_reason"] == "reflection_truncated"
+        assert result.metrics["reflection_truncated"] is True
+        assert head_of(git_repo) == seed_head
+        assert (
+            (git_repo / "playbooks.md").read_text(encoding="utf-8")
+            == original_playbook
+        )
+        assert not list((tmp_path / "improve-artifacts").glob("*/proposal.json"))
+
+    def test_replay_restores_the_truncation_flag(self) -> None:
+        now = datetime.now(UTC)
+        report = _report_from_record(
+            {
+                "window_start": now - timedelta(days=7),
+                "window_end": now,
+                "domains": [],
+                "truncated": True,
+            }
+        )
+        assert report.truncated
+

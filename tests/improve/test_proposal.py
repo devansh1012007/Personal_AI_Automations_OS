@@ -225,7 +225,7 @@ class TestTheFence:
         assert "<!-- managed:improve-reflection-loop begin -->" in content
         assert content.endswith("end -->\n")
 
-    def test_a_second_rule_accumulates_inside_the_fence(
+    def test_repeating_the_same_rule_is_idempotent(
         self, tmp_path: Path, ledger: LedgerStore
     ) -> None:
         (tmp_path / "playbooks.md").write_text("# ops playbooks\n", encoding="utf-8")
@@ -236,10 +236,20 @@ class TestTheFence:
             engine, _high_friction("deploy"), repo_root=tmp_path
         )
         content = second.changes[0].content
-        # The fence now holds two anti-pattern entries, and the human
-        # header is still first.
-        assert content.count("### Anti-pattern: deploy") == 2
+        assert content.count("### Anti-pattern: deploy") == 1
         assert content.startswith("# ops playbooks")
+
+    def test_distinct_rules_still_accumulate_inside_the_fence(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        (tmp_path / "playbooks.md").write_text("# ops playbooks\n", encoding="utf-8")
+        engine = ReflectionEngine(ledger)
+        first = proposal_from_report(engine, _high_friction("deploy"), repo_root=tmp_path)
+        first.apply(tmp_path)
+        second = proposal_from_report(engine, _high_friction("testing"), repo_root=tmp_path)
+        content = second.changes[0].content
+        assert content.count("### Anti-pattern: deploy") == 1
+        assert content.count("### Anti-pattern: testing") == 1
 
     def test_the_rule_text_is_the_engines_own_template(
         self, tmp_path: Path, ledger: LedgerStore

@@ -452,9 +452,10 @@ class Daemon:
 
         Liveness trade-off (R-W4-002): ``MemoryCurator.run_maintenance``
         isolates failures per phase (``report.errors`` increments and the
-        loop continues), so ``completed_fully`` stays True when a phase
-        errors. The daemon nevertheless gates the preview flag on
-        ``completed_fully and errors == 0``. One permanently-erroring phase
+        loop continues), while ``CurationReport.completed_fully`` is false
+        whenever a phase errors. The daemon additionally gates the preview
+        flag on ``completed_fully and errors == 0`` as a defensive invariant.
+        One permanently-erroring phase
         therefore blocks every delete forever (preview-forever, the safe
         direction): ``CurationReport`` carries no per-phase outcome fields,
         so the daemon cannot know whether the DECAY phase itself previewed

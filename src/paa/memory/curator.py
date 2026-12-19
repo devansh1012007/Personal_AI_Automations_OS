@@ -106,7 +106,8 @@ class CurationReport:
 
     @property
     def completed_fully(self) -> bool:
-        return self.stopped_early_at is None
+        """Whether every phase completed without a budget stop or phase error."""
+        return self.stopped_early_at is None and self.errors == 0
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -369,9 +370,14 @@ class MemoryCurator:
                     "SET use_count = ?, created_at = ? WHERE id = ?",
                     (total_use, earliest, survivor["id"]),
                 )
+                # Keep every source fact addressable. The survivor absorbs
+                # aggregate usage, while duplicate rows become historical
+                # versions in the same supersession chain instead of being
+                # hard-deleted (which would discard their source/provenance).
                 await conn.executemany(
-                    "DELETE FROM hot_serving_active_facts WHERE id = ?",
-                    [(r["id"],) for r in losers],
+                    "UPDATE hot_serving_active_facts SET superseded_by = ? "
+                    "WHERE id = ? AND superseded_by IS NULL",
+                    [(survivor["id"], r["id"]) for r in losers],
                 )
             merged += len(losers)
         report.duplicates_merged = merged
@@ -453,19 +459,16 @@ class MemoryCurator:
             live = {
                 r["id"]
                 for r in await self._db.fetch_all(
-                    "SELECT id FROM hot_serving_active_facts WHERE embedding_status = 'indexed'"
+                    "SELECT id FROM hot_serving_active_facts "
+                    "WHERE embedding_status = 'indexed' AND superseded_by IS NULL"
                 )
             }
             count = await self._vectors.count("active_facts")
             if not count:
                 return
-            # Reconciliation strategy is store-specific; we expose the live set
-            # and let the store drop the difference. No shipped store
-            # implements ``retain_only`` yet (only test fakes do), so on those
-            # backends the phase still completes with ``vectors_reconciled=0``
-            # while stale points from evictions, duplicate merges and orphan
-            # deletes keep accumulating — the warning below makes that no-op
-            # visible instead of silent.
+            # Each backend implements retain_only with its native deletion
+            # primitive. The relational table is authoritative: points for
+            # evicted, superseded or orphaned facts must not remain recallable.
             reconciler = getattr(self._vectors, "retain_only", None)
             if reconciler is None:
                 log.warning(
