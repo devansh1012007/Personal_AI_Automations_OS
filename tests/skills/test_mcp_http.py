@@ -25,7 +25,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from paa.core.errors import PermissionDeniedError
+from paa.core.errors import PaaError, PermissionDeniedError
 from paa.core.types import Permission, PermissionMode
 from paa.sandbox.subprocess_backend import SubprocessSandbox
 from paa.skills.adapters.mcp import MCPClient, McpServerAdapter
@@ -195,18 +195,28 @@ class TestSseFraming:
         client hunts the SSE ``data:`` frames for the JSON-RPC object whose
         id matches, then hands it to call_tool's normal result handling."""
         result_payload = {"content": [{"type": "text", "text": "beamed"}], "isError": False}
-        sse = (
+        sse_template = (
             "event: message\n"
             + "data: "
-            + json.dumps({"jsonrpc": "2.0", "id": 0, "result": result_payload})
-            + "\n\n"
+            + '{"jsonrpc": "2.0", "id": __ID__, "result": '
+            + json.dumps(result_payload)
+            + "}\n\n"
         )
 
         def handler(request: httpx.Request) -> httpx.Response:
+            # Echo the request's id: ids are unique per request (review
+            # finding 3), so a static SSE frame would answer nobody. The id
+            # is spliced verbatim — json.dumps would turn int ids into
+            # strings, and the client's correlation check is type-exact. A
+            # notification (no id) gets an empty body, which the client's
+            # ``expect_response=False`` path tolerates by design.
+            body = json.loads(request.content.decode("utf-8"))
+            if "id" not in body:
+                return httpx.Response(200, content=b"")
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                content=sse.encode("utf-8"),
+                content=sse_template.replace("__ID__", str(body["id"])),
             )
 
         client = _http_client("https://mcp.example.com/mcp", httpx.MockTransport(handler))
@@ -425,3 +435,56 @@ class TestEndToEndLoopback:
             server.shutdown()
             server.server_close()
             thread.join(timeout=5.0)
+
+
+class TestStreamedBodyCapAndIds:
+    """Review findings 2+3: the read cap is real, and request ids are unique.
+
+    The 4 MiB cap only holds if the response is *streamed*: a buffered POST
+    would make the cap a post-hoc check on bytes already resident. And every
+    JSON-RPC request of a session must carry its own id — the wire tests in
+    the classes above all share one client, so a server that records ids can
+    pin the uniqueness rule end to end.
+    """
+
+    async def test_the_body_cap_refuses_oversize_streamed_bodies(self) -> None:
+        seen: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            payload = b'{"jsonrpc": "2.0", "id": 0, "result": {"padding": "'
+            body = payload + b"x" * (4 * 1024 * 1024 + 1) + b'"}}'
+            seen.append(len(body))
+            return httpx.Response(
+                200, headers={"Content-Type": "application/json"}, content=body
+            )
+
+        client = _http_client("https://cap.example.com/mcp", httpx.MockTransport(handler))
+        with pytest.raises(PaaError, match="4 MiB"):
+            await client.call_tool("boom", {})
+
+    async def test_request_ids_are_unique_across_a_session(self) -> None:
+        ids: list[object] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            import json as _json
+
+            payload = _json.loads(request.content)
+            if "id" not in payload:
+                # A notification (the handshake's ``notifications/initialized``):
+                # no id, so no reply body either.
+                return httpx.Response(200, content=b"")
+            ids.append(payload["id"])
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json"},
+                content=_json.dumps(
+                    {"jsonrpc": "2.0", "id": payload["id"], "result": {}}
+                ).encode(),
+            )
+
+        client = _http_client("https://ids.example.com/mcp", httpx.MockTransport(handler))
+        await client.initialize()
+        await client.list_tools()
+        await client.call_tool("echo", {})
+        assert len(ids) >= 3
+        assert len(set(map(str, ids))) == len(ids), f"ids repeated: {ids}"

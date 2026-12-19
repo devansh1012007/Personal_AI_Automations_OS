@@ -1,0 +1,36 @@
+{
+  "tests": [
+    {
+      "name": "L1 z-ai bridge healthcheck",
+      "ok": true,
+      "detail": "reply='HEALTHY'"
+    },
+    {
+      "name": "L2 provider stack real HTTP turn",
+      "ok": true,
+      "detail": "provider=openai_compatible reply='PAA PROVIDER BRIDGE OK'"
+    },
+    {
+      "name": "L3a env_allowlist contract built (PERM_SECRET_READ auto-added)",
+      "ok": true,
+      "detail": "skill=live-echo allowlist=('LIVE_E2E_TOKEN',)"
+    },
+    {
+      "name": "L3b real skill dispatch through USA",
+      "ok": true,
+      "detail": "ok=True adapter=claw_hub err=None"
+    },
+    {
+      "name": "L3c secret delivered AND redacted (raw token nowhere)",
+      "ok": true,
+      "detail": "marker=True raw_leaked=False"
+    },
+    {
+      "name": "L4 broker audit row for the access",
+      "ok": true,
+      "detail": "audit_rows=1"
+    }
+  ],
+  "note": "model = sandbox z-ai CLI (GLM) via local OpenAI-compatible bridge; OPENROUTER_API_KEY absent in this sandbox",
+  "date": "2026-12-19"
+}

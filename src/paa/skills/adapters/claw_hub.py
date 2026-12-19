@@ -569,28 +569,32 @@ class ClawHubAdapter(SkillAdapter):
         entrypoint = skill_dir / inv.entrypoint_file
 
         # A dedicated writable scratch dir next to the skill; the skill dir
-        # itself is mounted read-only.
+        # itself is mounted read-only. The writes (arguments, and — when a
+        # credential was delivered — a plaintext secrets.json) happen INSIDE
+        # the try whose finally wipes the workspace: a mid-setup crash or a
+        # hard kill must not leave an orphan holding plaintexts, and no
+        # caller can observe a half-built run dir either. The spec is built
+        # after the secrets flag is known, right before the run.
         workspace = skill_dir.parent / f".paa_run_{uuid.uuid4().hex}"
-        workspace.mkdir(parents=True, exist_ok=True)
         args_file = workspace / "arguments.json"
-        args_file.write_text(json.dumps(arguments), encoding="utf-8")
-        command: list[str] = [sys.executable, str(entrypoint), _ARGS_FLAG, str(args_file)]
-        if secrets is not None:
-            secrets_file = workspace / "secrets.json"
-            _write_secrets(secrets_file, secrets)
-            command += [_SECRETS_FLAG, str(secrets_file)]
 
         effective_timeout = timeout if timeout is not None else inv.timeout_seconds
-        spec = SandboxSpec(
-            command=tuple(command),
-            workspace_path=workspace,
-            read_only_mounts=(skill_dir.resolve(),),
-            timeout_seconds=effective_timeout,
-            allow_network=Permission.NET_EGRESS in contract.required_permissions,
-        )
-
         started = time.perf_counter()
         try:
+            workspace.mkdir(parents=True, exist_ok=True)
+            args_file.write_text(json.dumps(arguments), encoding="utf-8")
+            command = [sys.executable, str(entrypoint), _ARGS_FLAG, str(args_file)]
+            if secrets is not None:
+                secrets_file = workspace / "secrets.json"
+                _write_secrets(secrets_file, secrets)
+                command += [_SECRETS_FLAG, str(secrets_file)]
+            spec = SandboxSpec(
+                command=tuple(command),
+                workspace_path=workspace,
+                read_only_mounts=(skill_dir.resolve(),),
+                timeout_seconds=effective_timeout,
+                allow_network=Permission.NET_EGRESS in contract.required_permissions,
+            )
             result = await sandbox.run(spec)
         finally:
             _cleanup(workspace)

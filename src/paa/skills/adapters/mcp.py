@@ -566,8 +566,13 @@ class MCPClient:
             rather than resolving a caller that has already given up.
         """
         if self._url is not None:
+            # Same uniqueness rule as the stdio branch below: every request
+            # of a session carries its own id, so a deduping or logging server
+            # never sees two requests share one id.
+            message_id = self._next_id
+            self._next_id += 1
             return await self._http_call(
-                {"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": params or {}},
+                {"jsonrpc": "2.0", "id": message_id, "method": method, "params": params or {}},
                 expect_response=True,
             )  # type: ignore[return-value]
         if self._closed or self._session is None:
@@ -659,14 +664,55 @@ class MCPClient:
             # an endpoint that accepts the connection but never finishes its
             # reply stream must cost the caller their budget, not hang the
             # dispatch on httpx's own defaults.
+            #
+            # ``stream`` — not ``post``: a plain POST buffers the entire
+            # response inside httpx before returning, which would make the
+            # incremental 4 MiB read cap in ``_http_json_messages`` a
+            # post-hoc check on bytes already resident. Streaming makes the
+            # cap real: the read is cut the moment the cap is crossed.
             async with httpx.AsyncClient(
                 transport=self._http_transport,
                 follow_redirects=False,
                 timeout=effective_timeout,
-            ) as client:
-                response = await asyncio.wait_for(
-                    client.post(self._url, json=payload, headers=headers),
-                    timeout=effective_timeout,
+            ) as client, client.stream(
+                "POST", self._url, json=payload, headers=headers
+            ) as response:
+                session_header = response.headers.get("mcp-session-id")
+                if session_header:
+                    # Capture once per client (== per MCP session): every later
+                    # POST of this session echoes it.
+                    self._session_id = session_header
+                if response.status_code // 100 != 2:
+                    body_excerpt = (await response.aread())[:200]
+                    raise PaaError(
+                        f"MCP HTTP endpoint answered {response.status_code}",
+                        url=self._url,
+                        status=response.status_code,
+                        body_excerpt=body_excerpt.decode("utf-8", "replace"),
+                    )
+                messages = await self._http_json_messages(response)
+
+                if not expect_response:
+                    # A notification: a 2xx is success even with no (or a
+                    # non-matching) body. Best effort: if a body did arrive
+                    # and it is a JSON-RPC error object, surface it rather
+                    # than swallowing it.
+                    for message in messages:
+                        _raise_on_rpc_error(
+                            message, str(payload.get("method", "notification"))
+                        )
+                    return None
+
+                for message in messages:
+                    if message.get("id") == request_id:
+                        _raise_on_rpc_error(message, str(payload.get("method", "request")))
+                        return message
+                # A 2xx whose body never answered *this* request is
+                # indistinguishable from the server hanging up mid-exchange:
+                # fail as a connection failure, not a timeout the caller
+                # might retry into the same void.
+                raise ConnectionError(
+                    f"MCP HTTP response never answered request id {request_id!r}"
                 )
         except TimeoutError:
             raise TimeoutError(
@@ -675,52 +721,22 @@ class MCPClient:
         except httpx.HTTPError as exc:
             raise ConnectionError(f"MCP HTTP transport failed: {exc}") from exc
 
-        session_header = response.headers.get("mcp-session-id")
-        if session_header:
-            # Capture once per client (== per MCP session): every later POST
-            # of this session echoes it.
-            self._session_id = session_header
-
-        if response.status_code // 100 != 2:
-            raise PaaError(
-                f"MCP HTTP endpoint answered {response.status_code}",
-                url=self._url,
-                status=response.status_code,
-            )
-
-        if not expect_response:
-            # A notification: a 2xx is success even with no (or a non-matching)
-            # body. Best effort: if a body did arrive and it is a JSON-RPC
-            # error object, surface it rather than swallowing it.
-            if response.content:
-                for message in self._http_json_messages(response):
-                    _raise_on_rpc_error(message, str(payload.get("method", "notification")))
-            return None
-
-        for message in self._http_json_messages(response):
-            if message.get("id") == request_id:
-                _raise_on_rpc_error(message, str(payload.get("method", "request")))
-                return message
-        # A 2xx whose body never answered *this* request is indistinguishable
-        # from the server hanging up mid-exchange: fail as a connection
-        # failure, not a timeout the caller might retry into the same void.
-        raise ConnectionError(
-            f"MCP HTTP response never answered request id {request_id!r}"
-        )
-
-    def _http_json_messages(self, response: httpx.Response) -> list[dict[str, Any]]:
+    async def _http_json_messages(self, response: httpx.Response) -> list[dict[str, Any]]:
         """Every JSON-RPC object in one response body, JSON or SSE framed.
 
-        The body cap is enforced on the accumulated bytes: a response stream
-        larger than :data:`_MAX_HTTP_BODY` is refused rather than buffered
-        whole. SSE parsing is line-based: ``data:`` lines accumulate until a
-        blank line dispatches them as one event's data (the spec's framing);
-        ``event:`` and comment lines are ignored. Malformed JSON in a frame is
-        skipped — one bad frame must not kill the exchange, the same leniency
-        the stdio read loop gives a malformed line.
+        The body cap is enforced on the accumulated bytes of ``aiter_bytes`` —
+        the *async* iterator, which streams incrementally so the cap cuts the
+        read the moment it is crossed rather than after the bytes are resident
+        (the sync ``iter_bytes`` would either buffer through a sync/async seam
+        or raise on an async-only stream). SSE parsing is line-based:
+        ``data:`` lines accumulate until a blank line dispatches them as one
+        event's data (the spec's framing); ``event:`` and comment lines are
+        ignored. Malformed JSON in a frame is skipped — one bad frame must
+        not kill the exchange, the same leniency the stdio read loop gives a
+        malformed line.
         """
         body = b""
-        for chunk in response.iter_bytes():
+        async for chunk in response.aiter_bytes():
             body += chunk
             if len(body) > _MAX_HTTP_BODY:
                 raise PaaError(

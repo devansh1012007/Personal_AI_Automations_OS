@@ -334,7 +334,7 @@ class ChatService:
         built on the first slash message and reused for the instance's
         life.
         """
-        from paa.coder.commands import CommandRegistry, parse_command_line
+        from paa.coder.commands import CommandRegistry, _expand_template, parse_command_line
 
         parsed = parse_command_line(text)
         if parsed is None:
@@ -346,8 +346,11 @@ class ChatService:
         command = self._commands.get(parsed[0])
         if command is None or command.prompt_template is None:
             return text
-        expanded = command.prompt_template.replace("$ARGUMENTS", parsed[1])
-        return expanded
+        # The coder loop's own expander: positionals ``$1..$9`` first,
+        # ``$ARGUMENTS`` last — the exact grammar a coding-loop command and
+        # an imported harness command share, so one template runs in both
+        # surfaces identically.
+        return _expand_template(command.prompt_template, parsed[1])
 
     def _command_dir(self) -> Path:
         """``PAA_HOME/commands`` — the same home every other seam uses."""

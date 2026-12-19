@@ -817,3 +817,50 @@ class TestSlashExpansion:
 
         assert result.status == "completed", result.reply
         assert "/nope nothing" in model.prompts[0]
+
+
+class TestSlashPositionalExpansion:
+    """Review finding 4: chat uses the coder loop's own ``_expand_template``.
+
+    A template with ``$1..$9`` positionals must expand identically in the
+    coding loop and in a chat turn — that is the "one command grammar" the
+    seam's docstring promises, and the reason imported harness commands work
+    in every surface.
+    """
+
+    async def test_positional_tokens_expand_in_a_chat_turn(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore, chat
+    ) -> None:
+        import os
+
+        home = tmp_path / "pos-home"
+        (home / "commands").mkdir(parents=True)
+        (home / "commands" / "deploy.md").write_text(
+            "Deploy the $1 service to $2, then report. ($ARGUMENTS)\n",
+            encoding="utf-8",
+        )
+        old = os.environ.get("PAA_HOME")
+        os.environ["PAA_HOME"] = str(home)
+        try:
+            from paa.config import reset_settings_cache
+
+            reset_settings_cache()
+            model = _RecordingModel()
+            h = chat(model=model)
+            sid = await h.service.create_session()
+            result = await h.service.send(sid, "/deploy frontend prod")
+        finally:
+            if old is None:
+                os.environ.pop("PAA_HOME", None)
+            else:
+                os.environ["PAA_HOME"] = old
+            from paa.config import reset_settings_cache
+
+            reset_settings_cache()
+
+        assert result.status == "completed", result.reply
+        # $1/$2 expanded positionally; $ARGUMENTS spliced the full remainder.
+        assert "Deploy the frontend service to prod" in model.prompts[0]
+        assert "$1" not in model.prompts[0]
+        assert "$2" not in model.prompts[0]
+        assert "(frontend prod)" in model.prompts[0]

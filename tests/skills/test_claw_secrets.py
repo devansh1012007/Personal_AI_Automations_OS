@@ -328,3 +328,40 @@ class TestLockdownRefusal:
                 secret_broker=SecretBroker(tmp_path / "unused.json", passphrase="p"),
             )
         assert Permission.SECRET_READ.value in exc.value.missing
+
+
+class TestWorkspaceCleanupOnCrash:
+    """Review finding 1: a mid-setup crash must not leave a plaintext orphan.
+
+    The secrets file is written inside the ``try`` whose ``finally`` wipes the
+    workspace. A sandbox whose ``run`` explodes *after* the child printed but
+    before returning (or a broker resolution failure on a later call) must
+    still clean the run dir — the observable is that no ``.paa_run_*``
+    directory survives any completed ``invoke``, whatever it returned.
+    """
+
+    async def test_a_crashing_run_leaves_no_workspace_behind(
+        self, tmp_path: Path, broker: SecretBroker
+    ) -> None:
+        class _BoomSandbox(SubprocessSandbox):
+            """Runs the child, then raises as if the host died mid-exchange."""
+
+            async def run(self, spec: SandboxSpec) -> SandboxResult:
+                await super().run(spec)
+                raise RuntimeError("host crashed mid-run")
+
+        skill_dir = _make_skill(tmp_path)
+        adapter = ClawHubAdapter(tmp_path)
+        contract = adapter.build_contract(skill_dir)
+
+        before = set(tmp_path.glob(".paa_run_*"))
+        with pytest.raises(RuntimeError, match="host crashed mid-run"):
+            await adapter.invoke(
+                contract,
+                {},
+                sandbox=_BoomSandbox(),
+                timeout=30.0,
+                secret_broker=_BrokerProvider(broker),
+            )
+        after = set(tmp_path.glob(".paa_run_*"))
+        assert after == before, f"orphaned workspace(s): {after - before}"
