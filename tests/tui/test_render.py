@@ -10,7 +10,7 @@ system note over the streamed reply.
 
 from __future__ import annotations
 
-from paa.tui.chat.render import sanitize
+from paa.tui.chat.render import AnsiSanitizer, sanitize
 
 
 def test_carriage_return_is_stripped() -> None:
@@ -29,3 +29,27 @@ def test_other_c0_controls_and_escapes_still_stripped() -> None:
     assert sanitize("a\x00b") == "ab"
     assert sanitize("a\x07b") == "ab"
     assert sanitize("a\x1b[31mred\x1b[0m") == "ared"
+
+
+
+def test_incremental_sanitizer_rejects_escape_sequences_split_between_chunks() -> None:
+    """No split point may let a terminal command survive."""
+    payloads = (
+        "before\x1b[2Jafter",
+        "before\x1b]52;c;clipboard\x07after",
+        "before\x1bP1;2|device-control\x1b\\after",
+        "before\x9b2Jafter",
+    )
+    for payload in payloads:
+        for split in range(len(payload) + 1):
+            sanitizer = AnsiSanitizer()
+            output = sanitizer.feed(payload[:split]) + sanitizer.feed(payload[split:])
+            sanitizer.finish()
+            assert output == "beforeafter", (repr(payload), split, repr(output))
+
+
+def test_incremental_sanitizer_discards_incomplete_escape_at_end() -> None:
+    sanitizer = AnsiSanitizer()
+    assert sanitizer.feed("safe\x1b[") == "safe"
+    sanitizer.finish()
+    assert sanitizer.feed("next") == "next"

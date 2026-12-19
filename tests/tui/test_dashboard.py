@@ -60,6 +60,20 @@ def test_empty_dashboard_renders() -> None:
     console.print(render_dashboard(Snapshot(rows=[])))
     out = console.file.getvalue()
     assert "no active tasks" in out.lower()
+    assert "No data yet" not in out
+
+
+def test_task_read_failure_is_not_reported_as_empty_state() -> None:
+    console = _console()
+    console.print(
+        render_dashboard(
+            Snapshot(rows=[], tasks_error="ledger read failed (StorageError)")
+        )
+    )
+    out = console.file.getvalue().lower()
+    assert "tasks unavailable" in out
+    assert "storageerror" in out
+    assert "no active tasks" not in out
 
 
 def test_dashboard_with_rows() -> None:

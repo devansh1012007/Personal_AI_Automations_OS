@@ -68,9 +68,11 @@ def test_drive_parses_id(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.args["correlation_id"] == str(uid)
 
 
-def test_status_unknown_task() -> None:
-    with pytest.raises(ValueError, match="no such task"):
-        dispatch("status 12345678-1234-1234-1234-123456789012", _rows())
+def test_status_accepts_historical_task_id() -> None:
+    uid = "12345678-1234-1234-1234-123456789012"
+    result = dispatch(f"status {uid}", _rows())
+    assert result.kind is CommandKind.STATUS
+    assert result.args["correlation_id"] == uid
 
 
 def test_status_known_task(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -89,9 +91,11 @@ def test_status_known_task(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.args["correlation_id"] == str(uid)
 
 
-def test_ledger_unknown_task() -> None:
-    with pytest.raises(ValueError, match="no such task"):
-        dispatch("ledger 12345678-1234-1234-1234-123456789012", _rows())
+def test_ledger_accepts_historical_task_id() -> None:
+    uid = "12345678-1234-1234-1234-123456789012"
+    result = dispatch(f"ledger {uid}", _rows())
+    assert result.kind is CommandKind.LEDGER
+    assert result.args["correlation_id"] == uid
 
 
 def test_ledger_known_task(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,3 +223,19 @@ def test_empty_line() -> None:
     # Whitespace and newlines only → swallowed as an ignore, not an error.
     result = dispatch("   \n  ", _rows())
     assert result.kind is CommandKind.IGNORE
+
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        "--approve --reject",
+        "--reject --approve",
+        "--approve --approve",
+        "--reject --reject",
+    ],
+)
+def test_gate_rejects_duplicate_or_conflicting_decisions(flags: str) -> None:
+    uid = "12345678-1234-1234-1234-123456789012"
+    with pytest.raises(ValueError, match="choose exactly one"):
+        dispatch(f"gate {uid} {flags}", _rows())

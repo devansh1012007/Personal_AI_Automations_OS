@@ -268,7 +268,17 @@ class TestInstallThroughTheGates:
             await _wait_for(
                 pilot, lambda: len(listing.children) == 1, "the discovered skill"
             )
-            assert listing.index == 0  # highlighted: Enter is the promise
+            assert listing.index == 0
+            # First Enter opens a review. It cannot start the install.
+            await pilot.press("enter")
+            await pilot.pause()
+            review = _static_text(modal.query_one("#install-help", Static))
+            assert "REVIEW: greeter v1.0.0" in review
+            assert "Signature: UNVERIFIED" in review
+            assert "Requested permissions:" in review
+            assert not screen._installing
+
+            # A second Enter on the same row explicitly opts in.
             await pilot.press("enter")
 
             # The install rides the real gates (the smoke gate runs the

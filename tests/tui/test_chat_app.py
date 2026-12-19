@@ -243,3 +243,25 @@ async def test_utility_screens_render_honestly_before_setup_finishes(
             if app.session_id_or_none is not None:
                 break
         assert app.session_id_or_none is not None
+
+
+
+async def test_memory_rail_hides_on_narrow_terminal(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)):
+        chat = app.chat_screen
+        assert chat is not None
+        assert chat.rail.styles.display == "none"
+
+
+async def test_memory_rail_returns_on_wide_terminal(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(140, 40)):
+        chat = app.chat_screen
+        assert chat is not None
+        assert chat.rail.styles.display == "block"
+        assert chat.rail.styles.width == 36
