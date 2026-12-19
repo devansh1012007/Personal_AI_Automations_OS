@@ -1,5 +1,5 @@
 # Multi-user PAA — design-level only (Wave 9, C9.6)
-
+### important : this is only going to happen after all the issues related to repo are fixed and we have launched this product on product hunt.
 Status: DESIGN. No production code. The spec's own rule gates this work:
 "no team features before single-user daily use is proven (G1's spirit,
 extended)" (`docs/plans/2026-11-21-next-spec-2.md` §8). This document is
