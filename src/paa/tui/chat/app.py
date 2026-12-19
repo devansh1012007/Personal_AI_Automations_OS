@@ -703,9 +703,10 @@ class ChatApp(App[None]):
         async def sink(delta: str) -> None:
             self._stream_buf.append(delta)
             self._stream_chars += len(delta)
-            if (
-                time.monotonic() - self._last_flush >= _STREAM_FLUSH_SECONDS
-                and self._stream_chars >= self._next_stream_render_chars
+            elapsed = time.monotonic() - self._last_flush
+            if elapsed >= _STREAM_FLUSH_SECONDS and (
+                self._stream_chars >= self._next_stream_render_chars
+                or elapsed >= 0.5
             ):
                 self._flush_stream()
 

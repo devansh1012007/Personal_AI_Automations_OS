@@ -695,6 +695,10 @@ async def run_tui(
                 agent_monitor=panels["agent_monitor"],
                 tasks_error="; ".join(task_errors[:3]) or None,
             )
+            if console.is_terminal:
+                # Clear only between completed reads. Never write over an active
+                # input() prompt or make every dashboard snapshot scroll forever.
+                console.clear()
             console.print(render_dashboard(snapshot, active))
 
             if read_task is None:
