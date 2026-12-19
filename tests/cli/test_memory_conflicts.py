@@ -14,7 +14,6 @@ from paa.cli.main import app
 from paa.config import get_settings, reset_settings_cache
 from paa.memory.contradiction import ConflictAssessment, ContradictionDetector
 from paa.memory.facts import FactRepository
-from paa.runtime import Runtime
 from paa.storage.relational.database import Database
 
 runner = CliRunner()
@@ -100,14 +99,16 @@ def test_conflicts_list_and_resolve_challenger(paa_home: Path) -> None:
     async def _state() -> tuple[list[Any], list[Any]]:
         db = await _connect_db()
         try:
+            buffer = await db.fetch_one(
+                "SELECT entity_id FROM hot_serving_unresolved_buffer WHERE id = ?",
+                (conflict_id,),
+            )
+            assert buffer is not None
             facts = await db.fetch_all(
                 "SELECT id, object_value, superseded_by "
                 "FROM hot_serving_active_facts "
                 "WHERE entity_id = ? ORDER BY object_value",
-                (str((await db.fetch_one(
-                    "SELECT entity_id FROM hot_serving_unresolved_buffer WHERE id = ?",
-                    (conflict_id,),
-                ))["entity_id"]),),
+                (str(buffer["entity_id"]),),
             )
             open_rows = await ContradictionDetector(db).open_conflicts()
             return facts, open_rows
