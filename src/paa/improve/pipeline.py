@@ -303,6 +303,7 @@ class ImproveFacade:
                     for d in report.domains
                 ],
                 "high_friction": len(report.high_friction_domains),
+                "truncated": report.truncated,
             },
         )
         return report
