@@ -256,7 +256,12 @@ def _append_managed_rule(prior: str, rule: str) -> str:
         head, _, rest = prior.partition(_MARKER_BEGIN)
         existing, _, tail = rest.partition(_MARKER_END)
         fenced = existing.strip("\n")
-        fenced = f"{fenced}\n\n{rule}" if fenced else rule
+        # Retries and repeated weekly observations of the same friction
+        # should not grow duplicate rules forever. Distinct rules still
+        # accumulate, preserving the history of lessons recorded in the
+        # managed block.
+        if rule.strip() not in {entry.strip() for entry in fenced.split("\n\n")}:
+            fenced = f"{fenced}\n\n{rule.strip()}" if fenced else rule.strip()
         return f"{head}{_MARKER_BEGIN}\n{fenced}\n{_MARKER_END}{tail}"
     separator = "\n\n" if prior.strip() else ""
     return f"{prior}{separator}{_MARKER_BEGIN}\n{rule}\n{_MARKER_END}\n"
