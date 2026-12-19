@@ -54,10 +54,12 @@ def list_conflicts(
         )
         for row in rows:
             challenger = loads(row.get("challenger_fact"), {}) or {}
-            try:
-                score = f"{float(row.get('conflict_score')):.3f}"
-            except (TypeError, ValueError):
-                score = "invalid"
+            score_value = row.get("conflict_score")
+            score = (
+                f"{float(score_value):.3f}"
+                if isinstance(score_value, (int, float))
+                else "invalid"
+            )
             table.add_row(
                 Text(str(row.get("id") or "")),
                 Text(str(row.get("entity_id") or "")),
