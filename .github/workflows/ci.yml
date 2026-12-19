@@ -68,7 +68,11 @@ name: ci
 # them) sees a key called `True` instead of a key called `on`. GitHub's own
 # parser does not have that quirk, and quoting costs nothing there.
 "on":
+  # PRs run the full matrix once. Push CI is reserved for main so a PR
+  # branch update does not launch a duplicate run alongside pull_request.
   push:
+    branches:
+      - main
   pull_request:
   workflow_dispatch:
 
@@ -643,7 +647,9 @@ jobs:
   coverage:
     name: coverage (floor 84)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The full suite exceeded 30 minutes at 91% on the 2026-12-19 PR run.
+    # Give the coverage gate enough headroom to complete rather than cancel.
+    timeout-minutes: 60
     steps:
       - name: check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
