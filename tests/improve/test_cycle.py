@@ -484,7 +484,9 @@ class TestTruncatedReflection:
     ) -> None:
         now = datetime.now(UTC)
 
-        async def truncated_reflect(self: ImproveFacade, window_days: int = 7) -> ReflectionReport:
+        async def truncated_reflect(
+            self: ImproveFacade, window_days: int = 7
+        ) -> ReflectionReport:
             return ReflectionReport(
                 window_start=now - timedelta(days=window_days),
                 window_end=now,
