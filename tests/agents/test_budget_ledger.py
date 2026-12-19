@@ -13,6 +13,8 @@ against the remaining view, not against exceptions.
 from __future__ import annotations
 
 import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from paa.agents.budget import (
     RECONCILED,
@@ -224,6 +226,65 @@ class TestMonotonicUnderConcurrency:
         results = await asyncio.gather(*(reserve(index) for index in range(8)))
         granted = sum(1 for r in results if r.granted)
         assert granted == 4  # every step taken exactly once
+        assert ledger.remaining == 0
+
+
+class TestMonotonicUnderRealThreads:
+    """Real threads, not gather-shaped coroutines.
+
+    The asyncio tests above cannot fail for the concurrency they claim to
+    test: ``reserve`` never awaits, so ``asyncio.gather`` over it runs the
+    calls sequentially on one task. The barrier below makes real threads
+    actually collide inside the ledger — the shape the single
+    ``threading.Lock`` exists for. The asyncio tests are kept: they pin
+    the same invariant at the coroutine boundary and cost nothing.
+    """
+
+    def test_threads_reserving_concurrently_never_oversubscribe_the_grant(
+        self,
+    ) -> None:
+        """Eight threads released through one barrier against a four-step
+        grant: exactly four allowances, each child that passed holding its
+        full amount, the grant never oversubscribed."""
+        ledger = BudgetLedger(total_steps=4)
+        threads = 8
+        barrier = threading.Barrier(threads)
+
+        def reserve(index: int) -> Reservation:
+            barrier.wait()
+            return ledger.reserve(f"child-{index}", 1)
+
+        with ThreadPoolExecutor(max_workers=threads) as pool:
+            results = list(pool.map(reserve, range(threads)))
+
+        granted = [r for r in results if r.granted]
+        assert len(granted) == 4  # every step taken exactly once
+        assert all(r.steps == 1 for r in granted)
+        assert ledger.remaining == 0
+        assert (
+            sum(
+                row.reserved_steps
+                for row in ledger.invocations
+                if row.status == RESERVED
+            )
+            == 4
+        )
+
+    def test_threads_racing_for_one_step_get_exactly_one_allowance(self) -> None:
+        """The strongest shape of the invariant: a one-step grant hit by
+        six simultaneous reserves yields exactly one granted reservation."""
+        ledger = BudgetLedger(total_steps=1)
+        threads = 6
+        barrier = threading.Barrier(threads)
+
+        def reserve(index: int) -> Reservation:
+            barrier.wait()
+            return ledger.reserve(f"child-{index}", 1)
+
+        with ThreadPoolExecutor(max_workers=threads) as pool:
+            results = list(pool.map(reserve, range(threads)))
+
+        assert sum(1 for r in results if r.granted) == 1
         assert ledger.remaining == 0
 
 

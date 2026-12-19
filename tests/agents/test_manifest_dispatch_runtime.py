@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -483,6 +484,55 @@ class TestMandateDerivedDispatch:
         assert payload["budget_remaining_steps"] is None
         assert list(payload["delegated_write_domains"]) == []
         assert payload["spend_enforcement"] == "unavailable"
+
+
+class TestConcurrentChildrenDrawOnOneGrant:
+    """Two delegations race one grant's budget through real await points
+    (the ledger store's own awaits): reserve-before-launch means exactly
+    one allowance exists between them."""
+
+    async def test_concurrent_children_never_double_spend_the_grant(
+        self, ledger: LedgerStore
+    ) -> None:
+        """Exactly one child runs; the ASSIGNED payload carries the
+        post-reservation view (0 steps left of 1), and the loser is
+        refused BUDGET_EXCEEDED before it starts."""
+
+        class _TwinCaller(Agent):
+            can_delegate = True
+
+            def __init__(self) -> None:
+                super().__init__(name="caller")
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                first, second = await asyncio.gather(
+                    self.delegate("worker", MessageType.DELEGATION, {}, ctx),
+                    self.delegate("worker", MessageType.DELEGATION, {}, ctx),
+                )
+                return AgentResult.success(
+                    {"first_ok": first.ok, "second_ok": second.ok}
+                )
+
+        mandate = _persisted_mandate(Scope(budget=1))
+        _result, target, events, _, _ = await _invoke_with(
+            ledger, mandate, caller=_TwinCaller()
+        )
+        assert target.calls == 1
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        refused = [
+            event.payload["reason"]
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_REFUSED
+        ]
+        assert len(assigned) == 1
+        assert assigned[0].payload["budget_remaining_steps"] == 0
+        assert refused.count("BUDGET_EXCEEDED") == 1
 
 
 class TestHonestSpendEnforcementJournaling:
