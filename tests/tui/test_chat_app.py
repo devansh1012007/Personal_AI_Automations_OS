@@ -244,6 +244,15 @@ async def test_utility_screens_render_honestly_before_setup_finishes(
                 break
         assert app.session_id_or_none is not None
 
+        # Publishing the session id happens before transcript hydration and
+        # focus restoration finish. Await the mount worker before leaving the
+        # Pilot context so pytest's event-loop teardown cannot inherit it.
+        chat = app.chat_screen
+        assert chat is not None
+        await asyncio.wait_for(
+            chat.workers.wait_for_complete(), timeout=_TURN_TIMEOUT_SECONDS
+        )
+
 
 async def test_memory_rail_hides_on_narrow_terminal(
     paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
