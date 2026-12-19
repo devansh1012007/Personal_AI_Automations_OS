@@ -73,7 +73,9 @@ def list_conflicts(
 
 @app.command("resolve")
 def resolve_conflict(
-    buffer_id: str = typer.Argument(..., help="Full conflict buffer ID returned by list."),
+    buffer_id: str = typer.Argument(
+        ..., help="Full conflict buffer ID returned by list."
+    ),
     choice: str = typer.Argument(
         ..., help="Human decision: incumbent, challenger, both, or neither."
     ),
