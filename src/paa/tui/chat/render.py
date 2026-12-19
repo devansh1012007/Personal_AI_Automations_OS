@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Final
 
-__all__ = ["AnsiSanitizer", "MAX_TEXT_CHARS", "fmt_tokens", "sanitize"]
+__all__ = ["MAX_TEXT_CHARS", "AnsiSanitizer", "fmt_tokens", "sanitize"]
 
 #: One message is bounded on the screen: the ledger and the cold lake keep
 #: the full text, the render surface shows a bounded prefix so one
@@ -62,9 +62,7 @@ class AnsiSanitizer:
                 else:
                     self._state = "normal"
             elif state == "esc_intermediate":
-                if 0x30 <= code <= 0x7E:
-                    self._state = "normal"
-                elif not 0x20 <= code <= 0x2F:
+                if 0x30 <= code <= 0x7E or not 0x20 <= code <= 0x2F:
                     self._state = "normal"
             elif state == "csi":
                 if char == "\x1b":

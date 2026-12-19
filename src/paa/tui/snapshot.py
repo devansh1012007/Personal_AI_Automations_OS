@@ -48,7 +48,8 @@ class Snapshot:
     rows: list[CorrelationRow] = field(default_factory=list)
     runtime_info: dict[str, Any] = field(default_factory=dict)
     # PLAN:integration-fix:P006 — five named panels, each independently
-    # nullable. Empty values are omitted; populated values render their rows. Types are deliberately left open
+    # nullable. Empty values are omitted; populated values render their rows.
+    # Types are deliberately left open
     # (``Any``): ``attention_top`` fills when the P-07 allocator lands, and
     # pinning a wider type today would couple the snapshot to a shape the
     # allocator has not chosen yet. Test constructors use ``rows=`` only, so
