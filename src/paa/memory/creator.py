@@ -1585,6 +1585,7 @@ class MemoryCreator:
         resolved: Sequence[tuple[CandidateFact, str | None]],
         *,
         correlation_id: str | None,
+        now: datetime | None = None,
     ) -> list[str]:
         """Quarantine every candidate that contradicts a live incumbent.
 
