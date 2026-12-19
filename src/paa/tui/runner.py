@@ -66,11 +66,15 @@ __all__ = ["build_panel_fields", "run_tui"]
 
 log = structlog.get_logger(__name__)
 
+# Keep the pause between command responses without refreshing while stdin is
+# active. The dashboard is redrawn after the next command is received.
+INLINE_PAUSE_SECONDS = 0.25
+
 # PLAN:integration-fix:P006 — bound on how many open lineages a panel scans
-# per build. The dashboard rebuilds every 2s tick; an unbounded per-row scan
-# would grow without limit as open tasks grow. The counts panel is a single
-# bounded COUNT query (see FactRepository.count_facts_by_domain) and is not
-# subject to this limit.
+# per build. The dashboard rebuilds for each completed command; an unbounded
+# per-row scan would grow without limit as open tasks grow. The counts panel
+# is a single bounded COUNT query (see FactRepository.count_facts_by_domain)
+# and is not subject to this limit.
 _PANEL_SCAN_LIMIT = 50
 
 
