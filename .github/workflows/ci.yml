@@ -962,13 +962,14 @@ jobs:
           docker run --rm "$PAA_EMBED_IMAGE" pip check
 
 
-  # The Textual tests run near the end of the full suite. Keep a focused,
-  # verbose run so a stalled pilot/sandbox test is visible by node id rather
-  # than appearing only as a 45-minute full-suite timeout.
+  # A focused ChatApp lifecycle diagnostic, not a replacement for the full
+  # TUI suite in the dev/all/coverage gates. Keeping this to the two startup
+  # modules makes a leaked Pilot worker identifiable without duplicating all
+  # 232 TUI tests in a fourth full-suite runner.
   tui-regression:
-    name: TUI regression suite (verbose)
+    name: ChatApp lifecycle regression (verbose)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - name: check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1030,9 +1031,9 @@ jobs:
           .venv/bin/python -c "import pathlib, tomllib; meta = tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8')); dev = meta['project']['optional-dependencies']['dev']; print('\n'.join(d for d in dev if not d.startswith('paa[')))" > "$TOOLING_FILE"
           .venv/bin/python -m pip install -r "$TOOLING_FILE"
 
-      - name: test TUI regressions with test names and hang diagnostics
+      - name: test ChatApp lifecycle with test names and hang diagnostics
         run: |
-          .venv/bin/python -m pytest tests/tui/ \
+          .venv/bin/python -m pytest tests/tui/test_chat_app.py tests/tui/test_chat_startup.py \
             -o addopts="--strict-markers --strict-config" \
-            -o faulthandler_timeout=90 \
+            -o faulthandler_timeout=30 \
             -vv --durations=25
