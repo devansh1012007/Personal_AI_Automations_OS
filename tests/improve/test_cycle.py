@@ -483,6 +483,8 @@ class TestTruncatedReflection:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         now = datetime.now(UTC)
+        seed_head = head_of(git_repo)
+        original_playbook = (git_repo / "playbooks.md").read_text(encoding="utf-8")
 
         async def truncated_reflect(
             self: ImproveFacade, window_days: int = 7
@@ -509,7 +511,8 @@ class TestTruncatedReflection:
         assert result.status is PipelineStatus.FAILED
         assert result.metrics["stopped_reason"] == "reflection_truncated"
         assert result.metrics["reflection_truncated"] is True
-        assert not (git_repo / "playbooks.md").exists()
+        assert head_of(git_repo) == seed_head
+        assert (git_repo / "playbooks.md").read_text(encoding="utf-8") == original_playbook
         assert not list((tmp_path / "improve-artifacts").glob("*/proposal.json"))
 
     def test_replay_restores_the_truncation_flag(self) -> None:
