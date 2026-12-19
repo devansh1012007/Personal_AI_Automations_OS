@@ -366,6 +366,35 @@ class NumpyVectorStore(VectorStore):
 
         return len(rows)
 
+    async def retain_only(self, collection: str, ids: Sequence[str]) -> int:
+        """Remove every point except the supplied external ids.
+
+        The operation is atomic with respect to searches and writes: the
+        matrix, ids, payloads and reverse index are replaced under the store
+        lock, then persisted before the lock is released.
+        """
+        keep_ids = {str(point_id) for point_id in ids}
+        async with self._lock:
+            self._guard_open()
+            target = await self._require_collection(collection)
+            keep = np.fromiter(
+                (point_id in keep_ids for point_id in target.ids),
+                dtype=bool,
+                count=len(target.ids),
+            )
+            removed = len(target.ids) - int(np.count_nonzero(keep))
+            if not removed:
+                return 0
+            target.matrix = np.ascontiguousarray(target.matrix[keep])
+            target.ids = [point_id for point_id, retained in zip(target.ids, keep, strict=True) if retained]
+            target.payloads = [
+                payload for payload, retained in zip(target.payloads, keep, strict=True) if retained
+            ]
+            target.rebuild_index()
+            if self._autoflush:
+                await asyncio.to_thread(self._flush_one, target)
+            return removed
+
     async def count(self, collection: str) -> int:
         async with self._lock:
             self._guard_open()
