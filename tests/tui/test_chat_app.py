@@ -64,6 +64,7 @@ async def test_chat_app_mounts_and_processes_one_turn(
             if await wiring.service.list_sessions():
                 break
         session_id = app.session_id  # raises if the mount setup never ran
+        await _wait_for_setup(app)
 
         chat = app.chat_screen
         assert chat is not None
