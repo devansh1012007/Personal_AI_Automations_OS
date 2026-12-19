@@ -217,11 +217,12 @@ def test_doctor_renders_the_shared_sandbox_rows() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_p006_all_null_panels_render_no_data_yet() -> None:
+def test_p006_all_null_panels_are_hidden_on_a_fresh_dashboard() -> None:
     console = _console()
     console.print(render_dashboard(Snapshot(rows=[])))
     out = console.file.getvalue()
     assert "no active tasks" in out.lower()
+    assert "No data yet" not in out
     for name in (
         "attention_top",
         "memory_browser_counts",
@@ -229,8 +230,7 @@ def test_p006_all_null_panels_render_no_data_yet() -> None:
         "autonomy_state",
         "agent_monitor",
     ):
-        assert name in out, f"missing panel {name}"
-    assert out.count("No data yet") == 5, out
+        assert name not in out, f"unexpected empty panel {name}"
 
 
 def test_p006_populated_panels_render_rows() -> None:
@@ -292,7 +292,12 @@ def test_p006_one_null_panel_does_not_hide_the_others() -> None:
     )
     console.print(render_dashboard(snapshot))
     out = console.file.getvalue()
-    assert out.count("No data yet") == 2
+    assert "No data yet" not in out
+    assert "attention_top" not in out
+    assert "decision_tracker" not in out
+    assert "memory_browser_counts" in out
+    assert "autonomy_state" in out
+    assert "agent_monitor" in out
     assert "semantic" in out
     assert "mode: auto" in out
     assert "planner" in out
