@@ -3,11 +3,25 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
-from paa.core.types import AgentRole, EventType, PermissionMode, PolicyProfile
+from paa.core.types import (
+    AgentRole,
+    ComplexityModality,
+    EventType,
+    PermissionMode,
+    PolicyProfile,
+)
+from paa.ledger.mandate import (
+    Mandate,
+    MandateBasis,
+    PolicyVersion,
+    RequesterAsserted,
+    Scope,
+)
 from paa.ledger.replay import project
 from paa.ledger.store import LedgerStore
 
@@ -115,3 +129,351 @@ class TestManifestDispatchIsTheProductionAuthority:
         assert len(refused) == 1
         assert not assigned
         assert refused[0].payload["reason"] == "SCOPE_EXCEEDED"
+
+
+def _persisted_mandate(scope: Scope) -> Mandate:
+    """A granted mandate the way a caller asserts one; the orchestrator
+    journals it as the lineage's head event and dispatch reads it back."""
+    return Mandate(
+        requester_asserted=RequesterAsserted(kind="cli", id="test"),
+        basis=MandateBasis.EXPLICIT,
+        policy_version=PolicyVersion(sha256="0" * 64, label="auto"),
+        scope=scope,
+    )
+
+
+async def _invoke_with(
+    ledger: LedgerStore,
+    mandate: Mandate | None = None,
+    *,
+    profile: PolicyProfile | None = None,
+    caller: _Caller | None = None,
+    worker: Agent | None = None,
+    extra_agents: tuple[Agent, ...] = (),
+    modality: ComplexityModality | None = None,
+) -> tuple[AgentResult[Any], Agent, list[Any], ChiefOrchestrator, uuid.UUID]:
+    target = worker if worker is not None else _Target()
+    delegating_caller = caller if caller is not None else _Caller()
+    orchestrator = ChiefOrchestrator(
+        ledger,
+        worker=target,
+        permission_mode=PermissionMode.AUTO,
+    )
+    orchestrator.register(delegating_caller)
+    for agent in extra_agents:
+        orchestrator.register(agent)
+    request = TaskRequest(goal="delegate once")
+    if mandate is not None:
+        request.mandate = mandate
+    correlation_id = await orchestrator.submit(request)
+    ctx = AgentContext(
+        correlation_id=correlation_id,
+        modality=modality if modality is not None else ComplexityModality.STANDARD,
+        permission_mode=(
+            PermissionMode.AUTO if profile is None else PermissionMode.READ_ONLY
+        ),
+        policy_profile=profile,
+    )
+    result = await delegating_caller.run(
+        AgentMessage(
+            task_id=uuid.uuid4(),
+            correlation_id=correlation_id,
+            sender="test",
+            recipient="caller",
+            intent=MessageType.DELEGATION,
+        ),
+        ctx,
+    )
+    events = await ledger.read_correlation(correlation_id)
+    return result, target, events, orchestrator, correlation_id
+
+
+class TestMandateDerivedDispatch:
+    """Spec §5.1: the dispatch authority is the persisted mandate, the
+    budget is reserved before launch and reconciled at completion."""
+
+    async def test_a_budgeted_grant_reserves_before_launch_and_reconciles(
+        self, ledger: LedgerStore
+    ) -> None:
+        mandate = _persisted_mandate(Scope(budget=5))
+        result, target, events, orchestrator, cid = await _invoke_with(
+            ledger, mandate
+        )
+        assert result.ok is True
+        assert target.calls == 1
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        assert len(assigned) == 1
+        # The reservation was taken before launch (post-reservation view
+        # journaled) and the completion reconciled with unknown usage —
+        # the bound the child launched under is the charge.
+        assert assigned[0].payload["budget_remaining_steps"] == 4
+        ledger_view = orchestrator._budget_ledgers[cid]
+        assert ledger_view.committed == 1
+        assert ledger_view.unknown_usage == 1
+        projection = await project(ledger, cid)
+        assert EventType.SUBAGENT_DISPATCH_ASSIGNED.value not in projection.unknown_events
+
+    async def test_a_spent_budget_refuses_before_any_child_start(
+        self, ledger: LedgerStore
+    ) -> None:
+        mandate = _persisted_mandate(Scope(budget=0))
+        result, target, events, _, _ = await _invoke_with(ledger, mandate)
+        assert result.ok is False
+        assert target.calls == 0
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        refused = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_REFUSED
+        ]
+        assert not assigned
+        assert len(refused) == 1
+        assert refused[0].payload["reason"] == "BUDGET_EXCEEDED"
+
+    async def test_sequential_children_draw_on_one_grant(
+        self, ledger: LedgerStore
+    ) -> None:
+        """Two sequential delegations spend the same grant: the first
+        child's unknown-usage reconciliation charges its reservation, so
+        the second is refused once the step is gone."""
+
+        class _TwiceCaller(Agent):
+            role = AgentRole.WORKER
+            can_delegate = True
+
+            def __init__(self) -> None:
+                super().__init__(name="caller")
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                first = await self.delegate(
+                    "worker", MessageType.DELEGATION, {}, ctx
+                )
+                second = await self.delegate(
+                    "worker", MessageType.DELEGATION, {}, ctx
+                )
+                return AgentResult.success(
+                    {"first_ok": first.ok, "second_ok": second.ok}
+                )
+
+        mandate = _persisted_mandate(Scope(budget=1))
+        result, target, events, _, _ = await _invoke_with(
+            ledger, mandate, caller=_TwiceCaller()
+        )
+        assert target.calls == 1  # the second delegation never started
+        assert result.value == {"first_ok": True, "second_ok": False}
+        refused = [
+            event.payload["reason"]
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_REFUSED
+        ]
+        assert refused == ["BUDGET_EXCEEDED"]
+
+    async def test_delegated_domains_intersect_the_profile_ceiling(
+        self, ledger: LedgerStore
+    ) -> None:
+        mandate = _persisted_mandate(
+            Scope(
+                delegated_write_domains=("workspace",),
+                allowed_capabilities=("refactor", "test-fix", "research"),
+            )
+        )
+        result, _target, events, _, _ = await _invoke_with(ledger, mandate)
+        assert result.ok is True
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        assert len(assigned) == 1
+        payload = assigned[0].payload
+        # Additive keys, present alongside the unchanged ones.
+        assert payload["harness_kind"] == "internal"
+        # The store round-trips payloads through JSON, so the emitted tuple
+        # reads back as a list; the assertion is on the sorted contents.
+        assert list(payload["delegated_write_domains"]) == ["workspace"]
+        assert payload["spend_enforcement"] == "unavailable"
+        assert payload["budget_remaining_steps"] is None
+
+    async def test_a_read_only_profile_narrows_the_delegated_domains(
+        self, ledger: LedgerStore
+    ) -> None:
+        mandate = _persisted_mandate(
+            Scope(
+                delegated_write_domains=("workspace",),
+                allowed_capabilities=("refactor", "test-fix", "research"),
+            )
+        )
+        result, target, events, _, _ = await _invoke_with(
+            ledger, mandate, profile=PolicyProfile.READ_ONLY
+        )
+        assert result.ok is False
+        assert target.calls == 0
+        refused = [
+            event.payload["reason"]
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_REFUSED
+        ]
+        assert refused == ["SCOPE_EXCEEDED"]
+
+    async def test_an_expired_grant_refuses_scope_expired(
+        self, ledger: LedgerStore
+    ) -> None:
+        mandate = _persisted_mandate(
+            Scope(
+                delegated_write_domains=("workspace",),
+                allowed_capabilities=("refactor", "test-fix", "research"),
+                expires_at=(datetime.now(UTC) - timedelta(days=1)).isoformat(),
+            )
+        )
+        result, target, events, _, _ = await _invoke_with(ledger, mandate)
+        assert result.ok is False
+        assert target.calls == 0
+        refused = [
+            event.payload["reason"]
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_REFUSED
+        ]
+        assert refused == ["SCOPE_EXPIRED"]
+
+    async def test_spawn_children_false_refuses_the_grandchild(
+        self, ledger: LedgerStore
+    ) -> None:
+        """A grant that expresses delegated authority but not
+        ``spawn_children`` does not beget delegation at depth two."""
+
+        class _DelegatingWorker(Agent):
+            role = AgentRole.WORKER
+            can_delegate = True
+
+            def __init__(self) -> None:
+                super().__init__(name="worker")
+                self.calls = 0
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                self.calls += 1
+                return await self.delegate(
+                    "critic", MessageType.DELEGATION, {}, ctx
+                )
+
+        class _Critic(Agent):
+            role = AgentRole.WORKER
+
+            def __init__(self) -> None:
+                super().__init__(name="critic")
+                self.calls = 0
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                self.calls += 1
+                return AgentResult.success({"ran": True})
+
+        worker = _DelegatingWorker()
+        critic = _Critic()
+        mandate = _persisted_mandate(
+            Scope(
+                delegated_write_domains=("workspace",),
+                allowed_capabilities=("refactor", "test-fix", "research", "review"),
+            )
+        )
+        result, _target, events, _, _ = await _invoke_with(
+            ledger,
+            mandate,
+            worker=worker,
+            extra_agents=(critic,),
+            modality=ComplexityModality.MAX,
+        )
+        assert worker.calls == 1
+        assert critic.calls == 0  # the grandchild never started
+        assert result.ok is False
+        refused = [
+            event.payload["reason"]
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_REFUSED
+        ]
+        assert refused == ["DELEGATION_DEPTH_EXCEEDED"]
+
+    async def test_spawn_children_true_with_a_depth_cap_admits_the_grandchild(
+        self, ledger: LedgerStore
+    ) -> None:
+        class _DelegatingWorker(Agent):
+            role = AgentRole.WORKER
+            can_delegate = True
+
+            def __init__(self) -> None:
+                super().__init__(name="worker")
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                return await self.delegate(
+                    "critic", MessageType.DELEGATION, {}, ctx
+                )
+
+        class _Critic(Agent):
+            role = AgentRole.WORKER
+
+            def __init__(self) -> None:
+                super().__init__(name="critic")
+                self.calls = 0
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                self.calls += 1
+                return AgentResult.success({"ran": True})
+
+        critic = _Critic()
+        mandate = _persisted_mandate(
+            Scope(
+                delegated_write_domains=("workspace",),
+                allowed_capabilities=("refactor", "test-fix", "research", "review"),
+                spawn_children=True,
+                max_delegation_depth=2,
+            )
+        )
+        result, _, events, _, _ = await _invoke_with(
+            ledger,
+            mandate,
+            worker=_DelegatingWorker(),
+            extra_agents=(critic,),
+            modality=ComplexityModality.MAX,
+        )
+        assert result.ok is True
+        assert critic.calls == 1
+        projection = await project(ledger, events[0].correlation_id)
+        assert EventType.SUBAGENT_DISPATCH_ASSIGNED.value not in projection.unknown_events
+
+    async def test_a_lineage_without_a_mandate_keeps_the_legacy_shape(
+        self, ledger: LedgerStore
+    ) -> None:
+        """internal-unbudgeted-compat-v1, end to end: a lineage submitted
+        without a grant dispatches under the profile ceiling with an
+        unbounded budget, and the additive payload keys carry the neutral
+        values."""
+        result, target, events, _, _ = await _invoke_with(ledger)
+        assert result.ok is True
+        assert target.calls == 1
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        payload = assigned[0].payload
+        assert payload["manifest_id"] == "worker"  # every legacy key unchanged
+        assert payload["required_capabilities"] == ["refactor"]
+        assert payload["budget_remaining_steps"] is None
+        assert list(payload["delegated_write_domains"]) == []
+        assert payload["spend_enforcement"] == "unavailable"
