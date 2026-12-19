@@ -6,7 +6,7 @@
 - **Path:** `src/paa/cli/`
 - **Main responsibility:** The `paa` Typer command line — the primary human entry point; every command except `serve` is one-shot (build Runtime, do one thing, print, close).
 - **Architectural layer:** Edge
-- **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`)
+- **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`), `cli/skills.py` (`paa skills`)
 - **Public interfaces:** `app` (`cli/main.py:59`), `register_agent` (`cli/coder.py:85`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:37`)
 - **Other modules that depend on it:** `runtime.py` (all commands build `Runtime`), `coder/agent.py` (`paa agent`)
 
@@ -46,6 +46,9 @@ the command is inherently long-running):
 | `paa record verify <run-dir>` | `cli/record.py:322` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
 | `paa chat` | `cli/chat.py:229` | The chat surface (SPEC 2 §3.1 C4.4): Textual TUI, or `--plain` for terminals without the `[tui]` extra; `--session`/`--resume` name a lineage; `--model` overrides `PAA_CHAT__MODEL`; `--theme <name>` picks the palette (W9B-4 — builtins or `PAA_HOME/themes/<name>.toml`; the plain loop refuses the flag, it has no palette) |
 | `paa mcp serve` | `cli/mcp.py:139` | The stdio MCP server (SPEC 2 §3.1 C4.5): JSON-RPC 2.0 over stdin/stdout, spawned by the MCP client; the session is journalled as a `builtin.mcp-host` pipeline run (W9-C9.4, see [`interfaces/mcp-server.md`](../interfaces/mcp-server.md)) |
+| `paa skills import-harness <source>` | `cli/skills.py` | Import Claude Code / opencode assets (`skills/importer.py`): skill directories copied byte-for-byte into `PAA_HOME/skills/personal/` (the five-gate installer still owns trust), command files stripped of frontmatter and flattened into `PAA_HOME/commands` — the chat slash-command seam; substitution drift reported, never rewritten |
+| `paa skills mcp --url <url> [--bearer-secret <name>]` | `cli/skills.py` | Attach a remote MCP server over streamable HTTP ([ADR-0063](../adr/0063-mcp-streamable-http-transport.md)) instead of spawning a local command: POST + SSE framing, session-id echo, bearer token resolved host-side from the broker; needs `NET_EGRESS` |
+| `paa skills activate <name> --allow-secrets` | `cli/skills.py` | The secrets-delivery opt-in ([ADR-0064](../adr/0064-skill-secrets-channel.md)): activation records that this skill may receive its `env_allowlist` secrets as a per-call `0600` workspace `secrets.json` |
 
 All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:116`) —
 recovery is opt-in per command (an operator decision, `coder/agent.py:139`);

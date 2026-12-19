@@ -127,10 +127,10 @@ def _make_hub(root: Path, *, entrypoint: str = _ENTRYPOINT) -> Path:
 
 
 class TestSkillsHelp:
-    def test_group_help_names_the_four_verbs(self) -> None:
+    def test_group_help_names_the_verbs(self) -> None:
         result = runner.invoke(app, ["skills", "--help"])
         assert result.exit_code == 0
-        for verb in ("install", "list", "activate", "mcp"):
+        for verb in ("install", "list", "activate", "mcp", "import-harness"):
             assert verb in result.stdout
 
 
@@ -303,3 +303,177 @@ class TestInstallFlagBoundaries:
 
         assert result.exit_code == 1
         assert "no skill named 'x[/red]' in that source" in result.output
+
+
+class TestSkillsImportHarness:
+    """``import-harness``: staging bytes in, never activating them.
+
+    A Claude-layout source (one skill, one command) lands byte-identical in
+    the isolated home, and the operator is told the five-gate installer is
+    still ahead — importing is a copy, not an activation.
+    """
+
+    def _make_harness_source(self, root: Path) -> Path:
+        source = root / "harness" / ".claude"
+        skill = source / "skills" / "greeter"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+        (skill / "main.py").write_text(_ENTRYPOINT, encoding="utf-8")
+        commands = source / "commands"
+        commands.mkdir()
+        (commands / "greet.md").write_text(
+            "Greet $ARGUMENTS warmly.\n", encoding="utf-8"
+        )
+        return source
+
+    def test_import_copies_skill_and_command_and_reminds_about_gates(
+        self, tmp_path: Path, _isolated_home: Path
+    ) -> None:
+        source = self._make_harness_source(tmp_path)
+
+        result = runner.invoke(app, ["skills", "import-harness", str(source)])
+
+        assert result.exit_code == 0, result.stdout
+        # One skill and one command landed in the isolated home.
+        personal = _isolated_home / "skills" / "personal" / "greeter"
+        assert (personal / "SKILL.md").is_file()
+        assert (personal / "main.py").is_file()
+        command = _isolated_home / "commands" / "greet.md"
+        assert command.is_file()
+        # The report the operator reads: counts (the line wraps at the
+        # pinned terminal width, so flatten before asserting), landing
+        # dirs, the reminder that the five-gate installer is still ahead.
+        flattened = " ".join(result.stdout.split())
+        assert "imported 1 skill(s)" in flattened
+        assert "1 command(s) to" in flattened
+        assert "five-gate installer" in flattened
+        # Nothing was activated: no staged bytes, no capability.
+        assert not (_isolated_home / "skills" / "installed").exists()
+        listed = runner.invoke(app, ["skills", "list"])
+        assert "greeter v1.0.0" not in listed.stdout
+
+    def test_importing_the_same_source_twice_reports_already_imported(
+        self, tmp_path: Path, _isolated_home: Path
+    ) -> None:
+        source = self._make_harness_source(tmp_path)
+        first = runner.invoke(app, ["skills", "import-harness", str(source)])
+        assert first.exit_code == 0, first.stdout
+
+        again = runner.invoke(app, ["skills", "import-harness", str(source)])
+
+        assert again.exit_code == 0, again.stdout
+        assert "0 skill(s)" in " ".join(again.stdout.split())
+        assert "0 command(s)" in " ".join(again.stdout.split())
+        assert "already imported" in again.stdout
+
+    def test_a_missing_default_scan_is_a_usage_error(self, monkeypatch) -> None:
+        monkeypatch.setenv("HOME", "/nonexistent-paa-home")
+        result = runner.invoke(app, ["skills", "import-harness"])
+
+        assert result.exit_code == 2
+        assert "no harness directory found" in result.stdout
+
+
+class TestAllowSecretsOptIn:
+    """``--allow-secrets``: the secreting skill's opt-in, refused by default.
+
+    A contract that declares ``env_allowlist`` wants the secret channel —
+    a power the operator must accept by name. The refusal names the
+    declared names and the one flag that clears it; with the opt-in the
+    same install succeeds.
+    """
+
+    _SECRET_SKILL_MD = _SKILL_MD.replace(
+        "permissions: [PERM_SANDBOX_RUN]",
+        "permissions: [PERM_SANDBOX_RUN]\nenv_allowlist: [API_TOKEN]",
+    )
+
+    def _make_secret_hub(self, root: Path) -> Path:
+        skill_dir = root / "hub" / "greeter"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(self._SECRET_SKILL_MD, encoding="utf-8")
+        (skill_dir / "main.py").write_text(
+            'import json, sys\nprint(json.dumps({"greeting": "hi"}))\n',
+            encoding="utf-8",
+        )
+        return root / "hub"
+
+    def test_install_refuses_a_secreting_skill_without_the_optin(
+        self, tmp_path: Path, _isolated_home: Path
+    ) -> None:
+        hub = self._make_secret_hub(tmp_path)
+
+        result = runner.invoke(
+            app, ["skills", "install", "--allow-unverified", str(hub)]
+        )
+
+        assert result.exit_code == 1, result.stdout
+        assert "env_allowlist" in result.stdout
+        assert "API_TOKEN" in result.stdout
+        assert "--allow-secrets" in result.stdout
+        # Zero trace: nothing staged, nothing activated.
+        assert not (_isolated_home / "skills" / "installed" / "greeter").exists()
+        listed = runner.invoke(app, ["skills", "list"])
+        assert "greeter v1.0.0" not in listed.stdout
+
+    def test_install_with_the_optin_clears_the_secreting_skill(
+        self, tmp_path: Path, _isolated_home: Path
+    ) -> None:
+        hub = self._make_secret_hub(tmp_path)
+
+        result = runner.invoke(
+            app,
+            ["skills", "install", "--allow-unverified", "--allow-secrets", str(hub)],
+        )
+
+        assert result.exit_code == 0, result.stdout
+        assert "installed greeter" in result.stdout
+        assert "greeter v1.0.0" in runner.invoke(app, ["skills", "list"]).stdout
+
+
+class TestSkillsMcpUrl:
+    """``mcp --url``: the HTTP transport wires through, and keeps its guards.
+
+    A non-loopback plain-http URL never reaches a server: the contract's
+    own ``server_url`` validation refuses it before any connection is
+    attempted. And ``--url`` plus a stdio command is a contradiction the
+    door refuses to guess about, like ``install --personal`` with a path.
+    """
+
+    def test_a_non_loopback_plain_http_url_is_refused_by_validation(
+        self, tmp_path: Path
+    ) -> None:
+        result = runner.invoke(
+            app,
+            ["skills", "mcp", "--url", "http://example.internal/mcp"],
+        )
+
+        # The URL is refused through the contract's own server_url policy
+        # (eager, at the install door) — no connection is attempted, so no
+        # server is needed; the refusal names the loopback rule.
+        assert result.exit_code == 1, result.stdout
+        assert "loopback" in result.stdout
+
+    def test_a_fragmented_url_is_refused_by_validation(self, tmp_path: Path) -> None:
+        result = runner.invoke(
+            app,
+            ["skills", "mcp", "--url", "https://example.test/mcp#frag"],
+        )
+
+        assert result.exit_code == 1, result.stdout
+        assert "fragment" in result.stdout
+
+    def test_url_with_a_stdio_command_is_a_usage_error(self, tmp_path: Path) -> None:
+        result = runner.invoke(
+            app,
+            ["skills", "mcp", "--url", "https://example.test/mcp", "--", "python"],
+        )
+
+        assert result.exit_code == 2
+        assert "--url cannot take a server command" in result.stdout
+
+    def test_neither_url_nor_command_is_a_usage_error(self) -> None:
+        result = runner.invoke(app, ["skills", "mcp"])
+
+        assert result.exit_code == 2
+        assert "an MCP server is required" in result.stdout

@@ -305,7 +305,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Deterministic validation (AST, patch, workspace, tests) | Tested | 526 |
 | Model providers + escalation router + platform registry + usage surfacing | Tested (OpenAI/Groq/Gemini/etc. + localhost) | 394 |
 | Harness seams — ACP v1 + the thread control plane + the merge gate (`paa acp`, `paa thread`) | Tested | 311 (acp 105 + thread 206) |
-| Unified Skill Adapter (Claw Hub + MCP; the MCP client spawns through `SandboxSession`) | Tested | 216 |
+| Unified Skill Adapter (Claw Hub + MCP; the MCP client spawns through `SandboxSession` or attaches over streamable HTTP, [ADR-0063](docs/adr/0063-mcp-streamable-http-transport.md); the claw_hub secrets channel ships allowlisted secrets per call, [ADR-0064](docs/adr/0064-skill-secrets-channel.md)) | Tested | 216 |
 | Marketplace (signed packages, 5-gate installer, hub publish) | Tested | 156 |
 | Self-improvement + meta-learning (+ the `paa improve` door) | Tested | 134 (improvement 61 + improve 73) |
 | Claude-Code features (permissions, hooks, loop, sessions) | Tested | inside the coder suite (672) |

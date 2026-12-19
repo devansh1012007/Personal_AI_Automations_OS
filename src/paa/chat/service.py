@@ -53,7 +53,10 @@ from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.base import RelationalBackend
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from paa.chat.extensions import ChatExtensionSurface
+    from paa.coder.commands import CommandRegistry
 
 __all__ = ["ChatService", "DeltaSink", "TurnResult"]
 
@@ -126,6 +129,10 @@ class ChatService:
         # The extension surface (C8.4): ``None`` keeps the turn exactly
         # what it always was — no capability section, no skill door.
         self._extensions = extensions
+        # Loaded ``PAA_HOME/commands/*.md`` for the slash seam in ``send``:
+        # ``None`` until the first ``/name`` message, then one registry
+        # for the service instance's life.
+        self._commands: CommandRegistry | None = None
 
     @classmethod
     def from_runtime(
@@ -254,10 +261,22 @@ class ChatService:
         tokens). Cancelling the caller's task mid-stream records
         ``CHAT_TURN_CANCELLED`` and re-raises :class:`asyncio.CancelledError`
         — the caller keeps the deltas it already collected.
+
+        A leading ``/name`` whose name matches a command loaded from
+        ``PAA_HOME/commands/*.md`` is expanded before the turn runs: the
+        command's template with ``$ARGUMENTS`` bound to the text after the
+        name. This seam is what lets imported harness commands (and any
+        personal ``.md`` file) participate in *every* chat surface — TUI,
+        CLI and ACP all funnel through ``send``, so none of them needs its
+        own expansion. An unknown ``/name`` is not an error: it falls
+        through as plain text, the same pass-through the dispatch grammar
+        itself defines. Loaded commands are cached per service instance,
+        lazily on the first slash message.
         """
         if not text.strip():
             raise PaaError("chat message must not be empty", session_id=str(session_id))
         await self.resume_session(session_id)  # a send to an unknown session fails here
+        text = self._expand_slash_command(text)
 
         turn_id = str(uuid.uuid4())
         journal = ChatSessionJournal(self._ledger, session_id)
@@ -302,6 +321,39 @@ class ChatService:
         return self._turn_result(turn_id, result)
 
     # -- introspection ----------------------------------------------------------
+
+    def _expand_slash_command(self, text: str) -> str:
+        """Expand a known ``/name`` against the loaded markdown commands.
+
+        The loader and its template expansion are the coder loop's own
+        (:func:`paa.coder.commands.parse_command_line` and
+        ``_expand_template``), reused here so chat and the coding loop
+        agree on one command grammar. ``None`` from the parser (no
+        leading slash) or an unknown name both return the text verbatim;
+        the cache is the service instance's ``PAA_HOME/commands`` scan,
+        built on the first slash message and reused for the instance's
+        life.
+        """
+        from paa.coder.commands import CommandRegistry, parse_command_line
+
+        parsed = parse_command_line(text)
+        if parsed is None:
+            return text
+        if self._commands is None:
+            registry = CommandRegistry()
+            registry.load_markdown_commands(self._command_dir())
+            self._commands = registry
+        command = self._commands.get(parsed[0])
+        if command is None or command.prompt_template is None:
+            return text
+        expanded = command.prompt_template.replace("$ARGUMENTS", parsed[1])
+        return expanded
+
+    def _command_dir(self) -> Path:
+        """``PAA_HOME/commands`` — the same home every other seam uses."""
+        from paa.config import get_settings
+
+        return get_settings().home / "commands"
 
     @property
     def settings(self) -> ChatSettings:

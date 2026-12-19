@@ -1,12 +1,14 @@
 # Integrations and communication
 
-PAA communicates over four boundaries: (1) the ingestion API (HTTP, loopback),
+PAA communicates over five boundaries: (1) the ingestion API (HTTP, loopback),
 (2) the model provider layer (local + optional frontier), (3) optional
 external substrates (Qdrant, Kuzu, Redis, the S3 object store), and (4) the
 stdio MCP server (`paa mcp serve`), which a harness spawns to reach PAA
 memory and chat as tools ([mcp-server.md](mcp-server.md)). There is no service mesh, no
 message broker beyond the durable SQLite/Redis queue, no webhooks, and no
-ingestion bridges (Telegram/email/Slack) yet (`README.md:263`).
+ingestion bridges (Telegram/email/Slack) yet (`README.md:263`). On the client
+side, the fifth boundary is the ACP fronts (`paa acp serve` / `paa acp
+client`, ADR-0053), which use the same stdio spawn pattern.
 
 ## 1. Model providers (the primary external integration)
 
@@ -134,10 +136,16 @@ uvicorn over the FastAPI app plus the daemon loops over one shared runtime
 - No ingestion bridges (Telegram/email/Slack) — CLI/HTTP only (`README.md:263`).
 - No webhooks.
 - No network service-to-service RPC beyond in-process agent messages; the one
-  RPC surface is the stdio MCP server (`paa mcp serve`), spawned by its client
-  rather than listening — see [mcp-server.md](mcp-server.md).
-- No ACP server or client: an ACP claim in older docs described code that does
-  not exist; it is planned as W7's ACP v1 (SPEC 2 §6).
+  served RPC surface is the stdio MCP server (`paa mcp serve`), spawned by its
+  client rather than listening — see [mcp-server.md](mcp-server.md). Outbound
+  is different: the skills MCP client can attach to a remote server over
+  streamable HTTP ([ADR-0063](../adr/0063-mcp-streamable-http-transport.md)).
+- ACP **is** integrated (this row corrects audit finding F-23-01, which found
+  the older "no ACP" claim stale): PAA serves ACP over stdio via `paa acp
+  serve` (spawned by an editor; Zed is the reference ACP client) and drives
+  external ACP agents as client via `paa acp client -- <agent-cmd>`
+  ([ADR-0053](../adr/0053-acp-v1-minimal.md)); skills reach ACP editors
+  through the prompt surface plus `@use-skill`, not a separate wire.
 - No API keys, OAuth, or mTLS on the ingestion API (single-user loopback).
 - No pagination on `/ledger/{id}` (returns all events; capped at 10_000 for
   open-correlations count only).

@@ -9,13 +9,20 @@ needs to aim them:
   ``--personal`` reads ``PAA_HOME/skills/personal`` instead of a path.
   Local skill directories are unsigned, so the signature gate refuses
   without ``--allow-unverified`` — the opt-in is the operator's word,
-  never this command's default.
+  never this command's default. A skill that declares ``env_allowlist``
+  secrets likewise refuses without ``--allow-secrets``.
 * ``paa skills list`` — the capability catalogue a chat turn would see
   (policy-filtered, so a mode-refused capability never reads "live"),
   plus the marketplace's installed-package rows.
 * ``paa skills activate <name>`` — (re-)activate an installed skill.
 * ``paa skills mcp -- <command>`` — expose a self-hosted MCP server's
-  tools as chat capabilities through the sandboxed adapter.
+  tools as chat capabilities through the sandboxed adapter;
+  ``--url`` switches to the streamable-HTTP transport, with
+  ``--bearer-secret`` naming (by name, never value) its credential.
+* ``paa skills import-harness [<dir>]`` — copy skills and commands from
+  a Claude Code / opencode layout into ``PAA_HOME`` (defaults to
+  scanning ``~/.claude`` and ``~/.config/opencode``). Importing stages
+  files; it never activates — the five-gate installer still runs.
 
 Every command runs a real runtime and leaves its EXTENSION_* rows in the
 ledger: the CLI is the operator's hand on the same flow the chat service
@@ -96,6 +103,12 @@ def install(
         help="Local skill directories are unsigned; this opt-in is what the "
         "signature gate needs. The other four gates still run.",
     ),
+    allow_secrets: bool = typer.Option(
+        False,
+        "--allow-secrets",
+        help="A skill that declares env_allowlist secrets refuses without this "
+        "opt-in; the names it may read are the operator's word, never a default.",
+    ),
     no_activate: bool = typer.Option(
         False, "--no-activate", help="Install without activating (activate later by name)."
     ),
@@ -145,7 +158,9 @@ def install(
                 console.print(f"[dim]no skills discovered in {where}[/dim]")
                 return
             for skill in discovered:
-                report = await surface.install(skill, activate=not no_activate)
+                report = await surface.install(
+                    skill, activate=not no_activate, allow_secrets=allow_secrets
+                )
                 if report.installed:
                     gate_names = [gate.value for gate in report.install.passed_gates]
                     gate_names += [
@@ -239,6 +254,12 @@ def list_skills() -> None:
 @app.command("activate")
 def activate(
     skill_name: str = typer.Argument(..., help="The installed skill to activate."),
+    allow_secrets: bool = typer.Option(
+        False,
+        "--allow-secrets",
+        help="A skill that declares env_allowlist secrets refuses without this "
+        "opt-in; the names it may read are the operator's word, never a default.",
+    ),
 ) -> None:
     """(Re-)activate an installed skill as a chat capability."""
     from paa.core.errors import PaaError
@@ -248,7 +269,7 @@ def activate(
         try:
             surface = _surface(runtime, allow_unverified=False)
             try:
-                activation = await surface.activate(skill_name)
+                activation = await surface.activate(skill_name, allow_secrets=allow_secrets)
             except PaaError as exc:
                 console.print(f"[red]{rich.markup.escape(str(exc))}[/red]")
                 raise typer.Exit(1) from exc
@@ -268,14 +289,33 @@ def activate(
 @app.command("mcp")
 def mcp(
     server_command: list[str] = typer.Argument(
-        ..., help="The MCP server argv, after '--'."
+        None,
+        help="The MCP server argv, after '--' (stdio transport).",
+    ),
+    url: str | None = typer.Option(
+        None,
+        "--url",
+        help="Streamable-HTTP endpoint instead of a stdio command (https, or "
+        "plain http for loopback hosts only).",
+    ),
+    bearer_secret: str | None = typer.Option(
+        None,
+        "--bearer-secret",
+        help="The NAME of the bearer credential the HTTP server resolves "
+        "through the secret broker at invoke time — never the value itself.",
     ),
 ) -> None:
     """Expose a self-hosted MCP server's tools as chat capabilities."""
     from paa.core.errors import PaaError
 
-    if not server_command:
-        console.print("[red]an MCP server command is required[/red]")
+    if url is None and not server_command:
+        console.print("[red]an MCP server is required:[/red] a command after '--', or --url")
+        raise typer.Exit(2)
+    if url is not None and server_command:
+        console.print(
+            "[red]--url cannot take a server command:[/red] the HTTP transport "
+            "replaces the stdio child; drop one of the two."
+        )
         raise typer.Exit(2)
 
     async def _run() -> None:
@@ -283,7 +323,11 @@ def mcp(
         try:
             surface = _surface(runtime, allow_unverified=False)
             try:
-                activations = await surface.install_mcp_server(server_command)
+                activations = await surface.install_mcp_server(
+                    server_command if url is None else None,
+                    url=url,
+                    bearer_secret=bearer_secret,
+                )
             except PaaError as exc:
                 console.print(f"[red]{rich.markup.escape(str(exc))}[/red]")
                 raise typer.Exit(1) from exc
@@ -297,6 +341,72 @@ def mcp(
                     "[dim]no granted tools: the server exposed none the active "
                     "policy allows[/dim]"
                 )
+        finally:
+            await runtime.close()
+
+    asyncio.run(_run())
+
+
+@app.command("import-harness")
+def import_harness(
+    source: str | None = typer.Argument(
+        None,
+        help="The harness directory to scan (Claude Code / opencode layout). "
+        "Defaults to ~/.claude and ~/.config/opencode, whichever exists.",
+    ),
+) -> None:
+    """Import skills and commands from an external harness's directories.
+
+    Skills land in PAA_HOME/skills/personal and commands in
+    PAA_HOME/commands, byte-identical, never overwriting anything that
+    differs. Importing is *staging*, not activation: an imported skill
+    still passes the five-gate installer before any chat turn runs it.
+    """
+    from pathlib import Path
+
+    from paa.core.errors import PaaError
+    from paa.skills.importer import ImportReport, import_harness_assets
+
+    def _default_sources() -> list[Path]:
+        candidates = [Path.home() / ".claude", Path.home() / ".config" / "opencode"]
+        return [c for c in candidates if c.exists()]
+
+    sources = [Path(source)] if source is not None else _default_sources()
+    if source is None and not sources:
+        console.print(
+            "[red]no harness directory found:[/red] pass a source directory, "
+            "or create ~/.claude or ~/.config/opencode."
+        )
+        raise typer.Exit(2)
+
+    async def _run() -> None:
+        runtime = await _build_runtime()
+        try:
+            home = runtime.settings.home
+            report = ImportReport()
+            for candidate in sources:
+                report += import_harness_assets(
+                    candidate,
+                    personal_dir=home / "skills" / "personal",
+                    commands_dir=home / "commands",
+                )
+            console.print(
+                f"[green]imported[/green] {report.copied_skills} skill(s) to "
+                f"{rich.markup.escape(str(home / 'skills' / 'personal'))}, "
+                f"{report.copied_commands} command(s) to "
+                f"{rich.markup.escape(str(home / 'commands'))}"
+            )
+            for line in report.skipped:
+                console.print(f"[dim]skipped: {rich.markup.escape(line)}[/dim]")
+            for line in report.warnings:
+                console.print(f"[yellow]warning: {rich.markup.escape(line)}[/yellow]")
+            console.print(
+                "[dim]imported skills still pass the five-gate installer "
+                "(paa skills install --personal) before a chat turn runs them[/dim]"
+            )
+        except PaaError as exc:
+            console.print(f"[red]{rich.markup.escape(str(exc))}[/red]")
+            raise typer.Exit(1) from exc
         finally:
             await runtime.close()
 

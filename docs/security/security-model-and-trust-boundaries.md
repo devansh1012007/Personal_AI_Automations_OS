@@ -78,8 +78,15 @@ follow symlinks) and confine writes to one directory (`sandbox/base.py:610`,
 `build_child_env` builds the child environment from empty; it never inherits
 `os.environ` by copy-and-delete. Only minimal OS bootstrap keys (`PATH`,
 `SystemRoot`, ...) plus the caller's explicit `spec.env` allowlist
-(`sandbox/base.py:660`). `SandboxSpec._reject_ambient_env_smell` trips on
-`env=dict(os.environ)` (`sandbox/base.py:338`).
+(`sandbox/base.py:712`). `SandboxSpec._reject_ambient_env_smell` trips on
+`env=dict(os.environ)` (`sandbox/base.py:345`).
+
+The skill secrets channel
+([ADR-0064](../adr/0064-skill-secrets-channel.md)) is built to keep this true:
+allowlisted secrets travel as a `0600` `secrets.json` inside the per-call
+workspace, pointed out to the skill by the `--paa-secrets` argv flag — never as
+environment variables — so no secret value ever appears in a child
+environment.
 
 ### 8. AST pre-scan (deny-by-default)
 
@@ -131,13 +138,34 @@ correlations (`delegation.py:167`).
 - Model provider errors and exceptions redact secrets via `redact()`
   (`models/base.py:256`, patterns for `sk-`, Bearer, `api_key=`).
 - `CompletionResponse.to_payload()` excludes generated text (`models/base.py:561`).
-- Skills never receive secrets; they emit a `get_secret` system call resolved by
-  the host `SecretBroker` after checking `PERM_SECRET_READ`
-  (`skills/secrets.py:304`). Plaintext exists only in the host process for one
-  call; `SecretValue.__str__`/`__repr__` return `"***"` (`secrets.py:106`).
+- Native and MCP-adapter skills do not receive secrets in-process; they emit a
+  `get_secret` system call resolved by the host `SecretBroker` after checking
+  `PERM_SECRET_READ` (`skills/secrets.py:549`). On that proxy path plaintext
+  exists only in the host process for one call;
+  `SecretValue.__str__`/`__repr__` return `"***"` (`secrets.py:129`).
+- Claw-Hub skills **can** now receive allowlisted, broker-audited secrets per
+  call ([ADR-0064](../adr/0064-skill-secrets-channel.md)): the contract's
+  `env_allowlist` names them, delivery additionally requires
+  `PERM_SECRET_READ` in the contract's `required_permissions` ∩ the dispatch
+  mode's grants (LOCKDOWN denies), and the whole channel is opt-in
+  (`allow_secrets` at install, `--allow-secrets` at activation). Values land
+  as a `0600` `secrets.json` in the per-call workspace — never the
+  environment, never the skill's persistent directory — reached only via the
+  `--paa-secrets` argv path, and redacted from results/stdout before they can
+  reach the model prompt. This is weaker than the absolute claim this section
+  used to make: plaintext now exists transiently on disk in the workspace for
+  the duration of the call.
 - `SecretBroker.lease()` invalidates the handle on exit
-  (`secrets.py:541`).
+  (`secrets.py:603`).
 - Config stores secret *names*, never values (`config.py:116`).
+
+**Remote MCP (ADR-0063).** Streamable-HTTP attach
+(`SkillInvocation.server_url`, the MCP client's url mode) puts the *server*
+outside the sandbox by nature — no `SandboxSession` wraps it — so the
+controls are the permission gate (`NET_EGRESS` required), https-only
+endpoints (loopback http allowed for dev/tests), and bearer tokens resolved
+host-side from the broker per call, never stored in the registry. See
+[ADR-0063](../adr/0063-mcp-streamable-http-transport.md).
 
 ### 13. Sandbox output capture cap
 
@@ -161,7 +189,7 @@ backend.py` `_read_capped`).
 | Runtime ↔ external network | Default-deny network (`allow_network=False`); LOCKDOWN severance | Partially (subprocess cannot enforce network; policy + AST scan cover it) |
 | User ↔ API | Loopback bind enforced at startup | Yes (config.py:436) |
 | Ledger ↔ tampering | Hash chain, verify_chain | Yes (ledger/) |
-| Skill ↔ secrets | Bound SecretProxy; PERM_SECRET_READ check | Yes (skills/secrets.py) |
+| Skill ↔ secrets | Native/MCP: bound SecretProxy, PERM_SECRET_READ; claw_hub: env_allowlist ∩ PERM_SECRET_READ, opt-in, 0600 per-call workspace file, redacted output | Yes (skills/secrets.py, skills/adapters/claw_hub.py) |
 | Operator ↔ policy rules | Regex rules in DB; malformed rules skipped | Yes (policy.py:234) |
 
 ## Known limitations (not vulnerabilities — candid disclosure)
@@ -174,6 +202,12 @@ backend.py` `_read_capped`).
   logged as a gap; enforcement is via the `PERM_NET_EGRESS` permission and the
   AST scanner's socket/urllib/requests patterns (`subprocess_backend.py`,
   `policy.py:_NET_PATTERNS`).
+- **Delivered skill secrets are plaintext on disk for one call
+  ([ADR-0064](../adr/0064-skill-secrets-channel.md)).** The `0600` per-call
+  `secrets.json` is readable by anything running as the same OS user while the
+  call runs; the subprocess backend enforces neither mounts nor network (it
+  stays a confused-agent guard), so full containment for secret-receiving
+  skills is the Docker (NAMESPACE) backend.
 - **No authentication or authorization beyond the single permission mode.** Any
   process on the loopback can call the API; there is no user model
   (`README.md:254`).
@@ -204,3 +238,4 @@ backend.py` `_read_capped`).
 - [`modules/sandbox.md`](../modules/sandbox.md), [`modules/validation.md`](../modules/validation.md) — deep dives.
 - [`operations/configuration-and-environment.md`](../operations/configuration-and-environment.md) — `PAA_POLICY__*`, `PAA_SANDBOX__*`, `PAA_API_HOST`.
 - [`architecture/component-interactions.md`](../architecture/component-interactions.md) — trust-boundary diagram.
+- [`adr/0063-mcp-streamable-http-transport.md`](../adr/0063-mcp-streamable-http-transport.md), [`adr/0064-skill-secrets-channel.md`](../adr/0064-skill-secrets-channel.md) — the remote-MCP transport and the skill secrets channel.

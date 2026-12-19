@@ -205,7 +205,7 @@ working. `backend_coldlake` likewise takes `"s3"` or the alias `"minio"`. The
 
 The MCP server surface (`paa mcp serve`, SPEC 2 §3.1 C4.5): stdio-only, spawned
 by the MCP client, so there is no socket, no bind address, and nothing for the
-loopback rule to widen.
+loopback rule to widen. (The client side is a different seam: `paa skills mcp --url` attaches to a remote MCP server over streamable HTTP, [ADR-0063](../adr/0063-mcp-streamable-http-transport.md); no `MCPSettings` field governs it.)
 
 | Field | Default | Notes |
 |---|---|---|

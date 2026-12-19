@@ -65,6 +65,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
+from pydantic import ValidationError as PydanticValidationError
 
 from paa.core.errors import PaaError, PermissionDeniedError, SkillContractError
 from paa.core.types import EventType, Permission, PermissionMode
@@ -80,8 +81,13 @@ from paa.pipelines.registry import (
 )
 from paa.skills.adapters.base import SkillAdapter
 from paa.skills.adapters.registry import adapter_for
-from paa.skills.contracts import SkillContract, SkillResult
+from paa.skills.contracts import (
+    SkillContract,
+    SkillInvocation,
+    SkillResult,
+)
 from paa.skills.registry import SkillRegistry
+from paa.skills.secrets import SecretBroker
 from paa.skills.usa import UnifiedSkillAdapter
 from paa.storage.relational.base import RelationalBackend
 
@@ -464,6 +470,10 @@ class ChatExtensionSurface:
         # mapping is the open surface (adapters/registry.py) — while the
         # root it is handed stays this surface's own configuration.
         self._claw = adapter_for("claw_hub")(self._home)
+        # The production secret broker, built on first dispatch (see
+        # ``_secret_broker``): ``None`` until a dispatch needs one, so a
+        # surface over a fresh home creates no vault eagerly.
+        self._broker_instance: SecretBroker | None = None
 
     # -- locations ---------------------------------------------------------
 
@@ -543,6 +553,7 @@ class ChatExtensionSurface:
         *,
         mode: PermissionMode | None = None,
         activate: bool = True,
+        allow_secrets: bool = False,
     ) -> ExtensionInstallReport:
         """Install one discovered skill through all five gates.
 
@@ -558,7 +569,14 @@ class ChatExtensionSurface:
         ``activate=True`` (the default) registers the rebuilt contract
         immediately — the row's own flow is discover → install →
         activate — and returns the :class:`Activation` on the report.
+
+        ``allow_secrets`` is the opt-in a contract that declares
+        ``env_allowlist`` needs (see :func:`_refuse_undeclared_secrets`):
+        default ``False``, so a secreting skill never activates by
+        accident. The check fires *before* the gates run — a refusal
+        here leaves the same zero trace any gate refusal does.
         """
+        _refuse_undeclared_secrets(skill.contract, allow_secrets=allow_secrets)
         effective_mode = mode if mode is not None else self._permission_mode
         lineage = uuid.uuid4()
         journal = ExtensionJournal(self._ledger, lineage)
@@ -609,7 +627,11 @@ class ChatExtensionSurface:
                 lineage=lineage,
             )
         activation = await self._activate_staged(
-            staged, source=skill.source, frontmatter=skill.frontmatter, lineage=lineage
+            staged,
+            source=skill.source,
+            frontmatter=skill.frontmatter,
+            lineage=lineage,
+            allow_secrets=allow_secrets,
         )
         return ExtensionInstallReport(
             install=report,
@@ -642,7 +664,9 @@ class ChatExtensionSurface:
 
     # -- activation -----------------------------------------------------------
 
-    async def activate(self, skill_name: str) -> Activation:
+    async def activate(
+        self, skill_name: str, *, allow_secrets: bool = False
+    ) -> Activation:
         """Activate an installed skill by name — the row, or the staged bytes.
 
         Two honest cases, because the install flow has two landing states:
@@ -657,9 +681,12 @@ class ChatExtensionSurface:
         later by name" activates the same bytes the smoke gate ran.
 
         A name matching neither is the refusal it always was.
+        ``allow_secrets`` is the same opt-in :meth:`install` states, on
+        the same default-``False`` footing.
         """
         contract = await self._registry.get(skill_name, include_inactive=True)
         if contract is not None:
+            _refuse_undeclared_secrets(contract, allow_secrets=allow_secrets)
             working_dir = contract.invocation.working_dir
             frontmatter = _read_frontmatter(Path(working_dir)) if working_dir else {}
             return await self._activate_contract(
@@ -670,12 +697,14 @@ class ChatExtensionSurface:
             )
         staged = self._latest_staged(skill_name)
         if staged is not None:
-            return await self._activate_staged(
+            activation = await self._activate_staged(
                 staged,
                 source=SOURCE_CLAW_HUB,
                 frontmatter=_read_frontmatter(staged),
                 lineage=uuid.uuid4(),
+                allow_secrets=allow_secrets,
             )
+            return activation
         raise SkillContractError(
             "no installed skill by that name", skill_name=skill_name
         )
@@ -708,6 +737,7 @@ class ChatExtensionSurface:
         source: str,
         frontmatter: Mapping[str, Any],
         lineage: uuid.UUID,
+        allow_secrets: bool = False,
     ) -> Activation:
         """Register the contract rebuilt against the staged directory."""
         # Kind-driven through the registry, like every other adapter choice
@@ -715,6 +745,7 @@ class ChatExtensionSurface:
         # that name is looked up, not imported by class.
         adapter = adapter_for("claw_hub")(staged)
         contract = adapter.build_contract(staged)
+        _refuse_undeclared_secrets(contract, allow_secrets=allow_secrets)
         # The staged layout names the skill — ``installed/<name>/<version>/``
         # — and that name segment is what the install flow gated and
         # journalled. The adapter's dir-name fallback (a SKILL.md with no
@@ -787,9 +818,11 @@ class ChatExtensionSurface:
 
     async def install_mcp_server(
         self,
-        server_command: Sequence[str],
+        server_command: Sequence[str] | None = None,
         *,
         version: str = "0.1.0",
+        url: str | None = None,
+        bearer_secret: str | None = None,
     ) -> list[Activation]:
         """Expose a self-hosted MCP server's tools as chat capabilities.
 
@@ -802,19 +835,51 @@ class ChatExtensionSurface:
         method adds is the *activation*: each granted tool becomes a
         registry row (a chat capability) with an EXTENSION_ACTIVATED
         record, on one shared lineage for the server's set.
+
+        ``url`` selects the streamable-HTTP transport (ADR-0063): the
+        adapter is built with ``server_command=None`` and never opens a
+        sandbox session for its own transport. ``bearer_secret`` is the
+        *name* of the bearer credential, resolved through the secret
+        broker at invoke time — never a value. ``url=None`` (with a
+        ``server_command``) is exactly the stdio mode that always ran.
+        The sandbox refusal binds both transports equally: the uniform
+        surface is the point.
+
+        The URL is validated *before* any connection, through the same
+        :class:`~paa.skills.contracts.SkillInvocation` policy boundary a
+        persisted contract rides (https, or plain http for loopback
+        only, no fragment or userinfo) — an operator-typed URL is as
+        attacker-influenceable as a registry row, and a refusal here
+        costs no dial.
         """
         if self._sandbox is None:
             raise SkillContractError(
                 "installing an MCP server as a chat capability requires a "
                 "sandbox; none was provided",
             )
+        if url is not None:
+            # The contract's own field validator, not a copy of its rules:
+            # one policy boundary for the URL a caller hands this door
+            # and the one a registry row later rebuilds.
+            try:
+                SkillInvocation(server_url=url, kind="mcp_tool", target="probe")
+            except PydanticValidationError as exc:
+                raise SkillContractError(
+                    "the MCP server url failed the invocation policy",
+                    findings=[
+                        {"field": "server_url", "problem": error["msg"]}
+                        for error in exc.errors()
+                    ],
+                ) from exc
         # Kind-driven through the registry: 'mcp_server' is the modality
         # this method exists to install, and the factory that serves it is
         # the registry's word. The arguments stay here because they are the
         # caller's configuration, which no registry could know.
         adapter = adapter_for("mcp_server")(
-            list(server_command),
+            list(server_command) if server_command is not None else None,
             version=version,
+            url=url,
+            bearer_secret=bearer_secret,
             sandbox=self._sandbox,
             permission_mode=self._permission_mode,
             mandate_permissions=self._mandate_permissions,
@@ -822,7 +887,10 @@ class ChatExtensionSurface:
         )
         contracts = await adapter.discover()
         if not contracts:
-            log.warning("chat.extensions.mcp_no_granted_tools", command=server_command[0])
+            log.warning(
+                "chat.extensions.mcp_no_granted_tools",
+                command=server_command[0] if server_command else url,
+            )
             return []
         lineage = uuid.uuid4()
         return [
@@ -922,6 +990,7 @@ class ChatExtensionSurface:
                 dict(arguments),
                 mode=self._permission_mode,
                 sandbox=self._sandbox,
+                secret_broker=self._secret_broker,
                 correlation_id=str(lineage),
             )
         except PaaError as exc:
@@ -977,19 +1046,59 @@ class ChatExtensionSurface:
         built at construction. Providers this surface installs none of
         (``native``) get an empty adapter list, and the USA refuses the
         dispatch by name.
+
+        A contract carrying ``invocation.server_url`` names the
+        streamable-HTTP transport instead (ADR-0063): the adapter is
+        built with no server command and never opens a sandbox session
+        for its own transport, and its bearer credential — when the
+        contract declares one via ``env_allowlist`` — is resolved through
+        the surface's secret broker at invoke time, by name, never value.
         """
         adapter: SkillAdapter | None = None
         if contract.provider == "mcp_server":
-            adapter = adapter_for(contract.provider)(
-                list(contract.invocation.server_command),
-                sandbox=self._sandbox,
-                permission_mode=self._permission_mode,
-                mandate_permissions=self._mandate_permissions,
-                ledger=self._ledger,
-            )
+            if contract.invocation.server_url is not None:
+                allowlist = contract.invocation.env_allowlist
+                adapter = adapter_for(contract.provider)(
+                    None,
+                    url=contract.invocation.server_url,
+                    bearer_secret=allowlist[0] if allowlist else None,
+                    sandbox=self._sandbox,
+                    permission_mode=self._permission_mode,
+                    mandate_permissions=self._mandate_permissions,
+                    ledger=self._ledger,
+                )
+            else:
+                adapter = adapter_for(contract.provider)(
+                    list(contract.invocation.server_command),
+                    sandbox=self._sandbox,
+                    permission_mode=self._permission_mode,
+                    mandate_permissions=self._mandate_permissions,
+                    ledger=self._ledger,
+                )
         elif contract.provider == "claw_hub":
             adapter = self._claw
         return UnifiedSkillAdapter(self._registry, [adapter] if adapter else [])
+
+    @property
+    def _secret_broker(self) -> SecretBroker:
+        """The production secret custodian, built on first dispatch.
+
+        One broker over ``<home>/vault/secrets.json`` — the same home
+        resolution every other surface location uses — created lazily so
+        a surface constructed over a fresh home carries no vault until a
+        dispatch actually needs one. Handing it to the USA binds the
+        adapter-facing provider to the broker's own gate: the USA's
+        ``_BoundSecretProxy`` narrows grants to the contract's declared
+        permissions and the names it may resolve to its
+        ``env_allowlist``, so a skill can *ask* but never *decide*.
+        """
+        broker = self._broker_instance
+        if broker is None:
+            vault = self._home / "vault"
+            vault.mkdir(parents=True, exist_ok=True)
+            broker = SecretBroker(vault / "secrets.json")
+            self._broker_instance = broker
+        return broker
 
     def _grants(self) -> frozenset[Permission]:
         """The ``mandate ∩ policy`` legs, tighten-only (the adapter's rule)."""
@@ -1002,6 +1111,34 @@ class ChatExtensionSurface:
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
+
+
+def _refuse_undeclared_secrets(
+    contract: SkillContract, *, allow_secrets: bool
+) -> None:
+    """The ``allow_secrets`` opt-in's gate: secreting skills activate only
+    when the operator said they may.
+
+    A contract with a non-empty ``invocation.env_allowlist`` wants the
+    secret channel; that is a power the operator must accept by name,
+    never a side effect of an install. The refusal names the *declared
+    names* — names, never values, which no code path here has resolved
+    yet — and says the one word that clears it:
+    ``allow_secrets=True``. Default ``False`` everywhere the opt-in
+    exists, so every pre-existing call keeps its exact meaning.
+
+    :raises SkillContractError: when the allowlist is non-empty and the
+        opt-in was not given.
+    """
+    declared = tuple(contract.invocation.env_allowlist)
+    if declared and not allow_secrets:
+        names = ", ".join(declared)
+        raise SkillContractError(
+            "the skill declares env_allowlist secrets "
+            f"({names}); pass allow_secrets=True (the CLI's --allow-secrets) "
+            "to activate it",
+            skill_name=contract.skill_name,
+        )
 
 
 def _default_home() -> Path:

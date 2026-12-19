@@ -209,7 +209,7 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
 | `WorkerCell` → `Sandbox` | `run(spec)` | Execute step | `reasoning.py:502` |
 | `PytestRunner` → `Sandbox` | `run(spec)` | Run tests | `validation/test_runner.py` |
 | `Runtime._acquire_sandbox` → `get_sandbox` | select backend | Compose runtime | `runtime.py:1152` |
-| `ClawHubAdapter` → `Sandbox` | `run(SandboxSpec)` | Run skill entrypoint | `skills/adapters/claw_hub.py:458` |
+| `ClawHubAdapter` → `Sandbox` | `run(SandboxSpec)` | Run skill entrypoint | `skills/adapters/claw_hub.py:594` |
 | `RecursionGuard` → `MODALITY_PROFILES` | read ceilings | Depth/node bounds | `recursion.py:153` |
 
 ## Runtime behavior

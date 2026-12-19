@@ -10,6 +10,13 @@ in `src/paa/mcp/` (`server.py`, `protocol.py`, and `host.py` — the session
 wrapper below); the command entry is
 `src/paa/cli/mcp.py:139`.
 
+The *served* surface stays stdio-only. The client side of the same coin
+widened in the other direction
+([ADR-0063](../adr/0063-mcp-streamable-http-transport.md)): `paa skills mcp
+--url <url>` attaches to a remote MCP server over streamable HTTP (POST +
+SSE, session-id echo, bearer from the broker) instead of spawning a local
+command — nothing here changes about the spawn-me server.
+
 Every tool call is policy-checked (`manifest ∩ mandate ∩ policy`) and
 journaled before it executes; refusals are ledger events too. This is the
 same boundary every other PAA effect crosses.

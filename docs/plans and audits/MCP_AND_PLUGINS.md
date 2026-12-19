@@ -888,11 +888,13 @@ An HTTP MCP server is long-lived, so it is not a `docker run -i` child:
 
 The current `MCPClient` is stdio-only. Streamable HTTP needs:
 
+> Status: shipped as [ADR-0063](../adr/0063-mcp-streamable-http-transport.md) — the client now also attaches over streamable HTTP (POST + SSE, session-id echo, bearer from the broker); `paa mcp serve` itself stays stdio-only. The list below is the original plan.
+
 * `POST /mcp` with a JSON-RPC body; the response is either a JSON body or an **SSE
   stream**.
 * A **session id** header (`Mcp-Session-Id`) for correlation.
 * **Server-initiated requests** (`sampling/createMessage`, `roots/list`) must be serviceable.
-  The current client explicitly ignores them (`src/paa/skills/adapters/mcp.py:429-431`). Under stdio that is
+  The current client explicitly ignores them (`src/paa/skills/adapters/mcp.py:532-533`). Under stdio that is
   survivable; under HTTP a server that asks for sampling and gets silence behaves badly.
   → *Open question in §7: implement the server-request side, or declare the runtime a
   "no server-initiated requests" client and refuse servers that need them?*

@@ -93,7 +93,7 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Confidence: confirmed
 - Category: performance
 - Component: chat.service / chat.session
-- Location: `src/paa/chat/service.py:260` (`await self.resume_session(session_id)` inside `send()`), `src/paa/chat/session.py:526-531` (`session_record` = `store.read_correlation(session_id)` + `fold_session(events)` — all events, no `from_version`), also `service.py:229` and `service.py:239` (`end_session` folds the lineage twice).
+- Location: `ChatService.send` (`await self.resume_session(session_id)` inside `send()`) and `ChatService.end_session` (folds the lineage twice) — `src/paa/chat/service.py`, module-level anchor; `src/paa/chat/session.py:526-531` (`session_record` = `store.read_correlation(session_id)` + `fold_session(events)` — all events, no `from_version`).
 - Root cause: session state is derived by full replay for every send rather than maintained incrementally or read from the head projection; nothing passes `from_version` or caches the folded record between turns.
 - Trigger: every chat message; cost grows with the session's own event count (4+ ledger events per turn).
 - Expected: O(1) amortised per-turn state lookup (fold incrementally from the previous record + new events, or consult the correlation head).

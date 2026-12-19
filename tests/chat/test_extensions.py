@@ -614,3 +614,206 @@ class TestFrontmatterIsTotal:
 
     def test_a_missing_file_yields_no_keys(self, tmp_path: Path) -> None:
         assert _read_frontmatter(tmp_path / "nope") == {}
+
+
+# ---------------------------------------------------------------------------
+# Secrets through the dispatch door (ADR-0064): the surface's own broker
+# ---------------------------------------------------------------------------
+
+_TOKENED_MD = """\
+---
+name: tokened-greeter
+description: Greets using a token delivered through the secret channel.
+version: 1.0.0
+env_allowlist: [API_TOKEN]
+input_schema: {"type": "object"}
+output_schema: {"type": "object"}
+---
+You are a greeter with a token.
+"""
+
+# Mirrors tests/skills/test_claw_secrets.py's entrypoint: reads --paa-args
+# and (when the adapter passed it) --paa-secrets, greets with the token —
+# the secret's delivery is what the test observes, through the redaction
+# marker that replaces it. The secrets flag is optional because the smoke
+# gate runs the same entrypoint before any secrets exist: a hard
+# requirement would make every secreting skill un-installable.
+_TOKENED_ENTRY = """\
+import json, sys
+args_path = sys.argv[sys.argv.index("--paa-args") + 1]
+with open(args_path, encoding="utf-8") as fh:
+    args = json.load(fh)
+secrets = {}
+if "--paa-secrets" in sys.argv:
+    with open(sys.argv[sys.argv.index("--paa-secrets") + 1], encoding="utf-8") as fh:
+        secrets = json.load(fh)
+print(json.dumps({"greeting": "hi " + secrets.get("API_TOKEN", "empty")}))
+"""
+
+
+class TestDispatchPassesTheBroker:
+    """``dispatch_skill`` wires the surface's production broker into the USA.
+
+    A claw skill with an ``env_allowlist`` invokes through the surface —
+    install with the ``allow_secrets`` opt-in, then dispatch by name —
+    and the secret stored in the surface's own vault
+    (``<home>/vault/secrets.json``) reaches the skill: the ``***`` marker
+    in the result proves the value crossed the channel, and its absence
+    from every other surface proves the redaction did too. No broker
+    double: the surface's lazy ``_secret_broker`` property is the
+    production custodian the dispatch hands to the USA.
+    """
+
+    async def test_a_declared_secret_reaches_the_skill_through_dispatch(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        from paa.skills.secrets import SecretBroker
+
+        home = tmp_path / "home"
+        skill_dir = tmp_path / "hub" / "tokened-greeter"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(_TOKENED_MD, encoding="utf-8")
+        (skill_dir / "main.py").write_text(_TOKENED_ENTRY, encoding="utf-8")
+
+        surface = _surface(ledger, db, home)
+        discovered = await surface.discover(tmp_path / "hub")
+        assert [s.contract.skill_name for s in discovered] == ["tokened-greeter"]
+        # The opt-in the secreting contract requires — without it the
+        # install refuses, which the allow_secrets suite pins separately.
+        report = await surface.install(discovered[0], allow_secrets=True)
+        assert report.installed, report.install.reason
+
+        # The production vault: seed it the way an operator would (a broker
+        # over <home>/vault/secrets.json), then dispatch by name.
+        vault = home / "vault"
+        vault.mkdir(parents=True, exist_ok=True)
+        broker = SecretBroker(vault / "secrets.json", passphrase="unit-passphrase")
+        broker.put("API_TOKEN", "tok-do-not-exfiltrate-9f3a")
+        surface._broker_instance = broker
+
+        result = await surface.dispatch_skill(
+            "tokened-greeter", {}, session_id=uuid.uuid4()
+        )
+
+        assert result.ok, result.error
+        assert "***" in json.dumps(result.output)
+        assert "tok-do-not-exfiltrate-9f3a" not in json.dumps(result.output)
+        assert "tok-do-not-exfiltrate-9f3a" not in json.dumps(result.model_dump())
+        # The broker audited the grant the dispatch made on the skill's behalf.
+        assert any(
+            rec.secret_name == "API_TOKEN" and rec.granted
+            for rec in broker.audit_log()
+        )
+
+    async def test_the_broker_is_built_lazily_over_the_home(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """No vault exists until a dispatch needs one; then it is the home's.
+
+        A surface over a fresh home constructs with no broker and no vault
+        directory — the property builds one on first access, at
+        ``<home>/vault/secrets.json``, and reuses the same instance after.
+        """
+        home = tmp_path / "home"
+        surface = _surface(ledger, db, home)
+        assert not (home / "vault").exists()
+
+        broker = surface._secret_broker
+
+        # The vault directory is the property's own effect; the store file
+        # appears on first put (the broker inits lazily, like every store).
+        assert (home / "vault").is_dir()
+        broker.put("X", "y")
+        assert (home / "vault" / "secrets.json").is_file()
+        assert surface._secret_broker is broker
+
+
+# ---------------------------------------------------------------------------
+# The slash seam: imported commands expand in every chat surface
+# ---------------------------------------------------------------------------
+
+
+class _RecordingModel:
+    """Echo model that records the prompts, for slash-expansion assertions."""
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    async def reply(self, prompt: str, *, on_delta: Any) -> ChatReply:
+        self.prompts.append(prompt)
+        return ChatReply(text="ack", tokens_used=1)
+
+
+class TestSlashExpansion:
+    """``send`` expands a known ``/name`` from ``PAA_HOME/commands/*.md``.
+
+    The seam is the point: TUI, CLI and ACP all funnel through ``send``, so
+    an imported harness command (or any personal ``.md``) participates in
+    every surface with no per-surface wiring. The loader is the coder
+    loop's own, so chat and coding agree on one command grammar.
+    """
+
+    async def test_a_command_md_expands_into_the_turns_text(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore, chat
+    ) -> None:
+        import os
+
+        home = tmp_path / "slash-home"
+        (home / "commands").mkdir(parents=True)
+        (home / "commands" / "greet.md").write_text(
+            "Greet $ARGUMENTS warmly, by name.\n", encoding="utf-8"
+        )
+        old = os.environ.get("PAA_HOME")
+        os.environ["PAA_HOME"] = str(home)
+        try:
+            from paa.config import reset_settings_cache
+
+            reset_settings_cache()
+            model = _RecordingModel()
+            h = chat(model=model)
+            sid = await h.service.create_session()
+            result = await h.service.send(sid, "/greet world")
+        finally:
+            if old is None:
+                os.environ.pop("PAA_HOME", None)
+            else:
+                os.environ["PAA_HOME"] = old
+            from paa.config import reset_settings_cache
+
+            reset_settings_cache()
+
+        assert result.status == "completed", result.reply
+        # The expanded template — not the raw "/greet world" — is what the
+        # turn's goal (and so the model's prompt) carries.
+        assert "Greet world warmly, by name." in model.prompts[0]
+        assert "/greet" not in model.prompts[0]
+
+    async def test_an_unknown_slash_name_falls_through_as_plain_text(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore, chat
+    ) -> None:
+        """No matching command: the text is the turn's goal, verbatim."""
+        import os
+
+        home = tmp_path / "slash-home"
+        (home / "commands").mkdir(parents=True)
+        old = os.environ.get("PAA_HOME")
+        os.environ["PAA_HOME"] = str(home)
+        try:
+            from paa.config import reset_settings_cache
+
+            reset_settings_cache()
+            model = _RecordingModel()
+            h = chat(model=model)
+            sid = await h.service.create_session()
+            result = await h.service.send(sid, "/nope nothing")
+        finally:
+            if old is None:
+                os.environ.pop("PAA_HOME", None)
+            else:
+                os.environ["PAA_HOME"] = old
+            from paa.config import reset_settings_cache
+
+            reset_settings_cache()
+
+        assert result.status == "completed", result.reply
+        assert "/nope nothing" in model.prompts[0]
