@@ -74,17 +74,32 @@ class TestEdgePruning:
 class TestConsolidation:
     async def test_exact_duplicates_merge(self, db: Database, repo: FactRepository) -> None:
         eid = await repo.upsert_entity("project", "Alpha")
-        await repo.add_fact(eid, "status", "active", confidence=0.9)
-        await repo.add_fact(eid, "status", "active", confidence=0.7)
-        await repo.add_fact(eid, "status", "active", confidence=0.5)
+        original_ids = [
+            await repo.add_fact(eid, "status", "active", confidence=0.9),
+            await repo.add_fact(eid, "status", "active", confidence=0.7),
+            await repo.add_fact(eid, "status", "active", confidence=0.5),
+        ]
 
         report = await MemoryCurator(db).run_maintenance()
 
         assert report.duplicates_merged == 2
         survivors = await db.fetch_all(
-            "SELECT use_count FROM hot_serving_active_facts WHERE superseded_by IS NULL"
+            "SELECT id, use_count FROM hot_serving_active_facts WHERE superseded_by IS NULL"
         )
         assert len(survivors) == 1
+        survivor_id = survivors[0]["id"]
+        history = await db.fetch_all(
+            "SELECT id, superseded_by FROM hot_serving_active_facts "
+            "WHERE id IN (?, ?, ?)",
+            tuple(original_ids),
+        )
+        assert len(history) == 3
+        assert {row["id"] for row in history if row["superseded_by"] is None} == {
+            survivor_id
+        }
+        assert {
+            row["superseded_by"] for row in history if row["superseded_by"] is not None
+        } == {survivor_id}
 
     async def test_differing_values_are_never_merged(
         self, db: Database, repo: FactRepository
@@ -242,5 +257,6 @@ class TestRobustness:
         report = await curator.run_maintenance()
 
         assert report.errors == 1
+        assert not report.completed_fully
         # Later phases still ran despite the one failure.
         assert CurationPhase.ANALYZE in report.completed_phases

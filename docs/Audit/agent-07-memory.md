@@ -96,11 +96,12 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Missing test: `tests/chat` harness already accepts `signals=None` (tests/chat/conftest.py:95) but no test passes it; a `test_remember_without_cold_lake_writes_facts` would have caught this immediately.
 
 ### [F-07-03] Conflict scoring defends the incumbent with its stored C₀, never its decayed confidence — contradicting the module's own contract
+- Current status: **Fixed by PR #65**. `find_incumbents` now computes effective confidence using the injected clock and each fact's domain decay policy. The root-cause notes below preserve the original audit finding.
 - Severity: Medium
 - Confidence: confirmed
 - Category: correctness / consistency
 - Component: memory/contradiction.py + memory/facts.py
-- Location: src/paa/memory/contradiction.py:137-145 (`find_incumbents` SELECT — selects `last_queried_at` but computes no decayed confidence), 155–160 (`assess` falls back to `initial_confidence`); contract stated at src/paa/memory/facts.py:326-332 (`Fact.as_dict`: "the *decayed* value wins — a stale incumbent should not defend its position with a confidence it no longer has")
+- Location: src/paa/memory/contradiction.py:151-188 (`find_incumbents` SELECT — selects `last_queried_at` but computes no decayed confidence), 191–205 (`assess` falls back to `initial_confidence`); contract stated at src/paa/memory/facts.py:326-332 (`Fact.as_dict`: "the *decayed* value wins — a stale incumbent should not defend its position with a confidence it no longer has")
 - Root cause: `find_incumbents` returns raw rows with `initial_confidence` only; `assess` reads `incumbent.get("confidence", incumbent.get("initial_confidence", 1.0))`. The challenger dict (`src/paa/memory/creator.py:2163-2173`) carries both keys, but the incumbent never gets a decayed `confidence`, so the fallback key wins. `last_queried_at` is even selected — evidently for exactly this derivation — and then ignored.
 - Trigger: any signal whose candidate shares (entity_id, predicate) with a stale incumbent (long `last_queried_at`, decayed effective confidence well below C₀).
 - Expected: per the documented contract, the harmonic mean uses the incumbent's *current* confidence, so a long-idle belief pages fewer humans.
@@ -114,7 +115,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed (no callers anywhere in src or tests)
 - Category: correctness / roadmap gap
 - Component: memory/contradiction.py
-- Location: src/paa/memory/contradiction.py:231-269 (`resolve`); buffer schema src/paa/storage/relational/schema_sqlite.sql:320-336; only live consumers of the buffer are read-only (chat/loop.py:805-826, tui/chat/wiring.py:227-235)
+- Location: src/paa/memory/contradiction.py:275-340 (`resolve`); buffer schema src/paa/storage/relational/schema_sqlite.sql:320-336; only live consumers of the buffer are read-only (chat/loop.py:805-826, tui/chat/wiring.py:227-235)
 - Root cause: quarantine writes both records into `hot_serving_unresolved_buffer` and degrades the incumbent, but no CLI command, API route, TUI action or curator phase ever calls `resolve`. The buffer only ever drains if someone edits the DB by hand. Worse, `resolve`'s `"challenger"` branch (and the challenger half of `"both"`) restores/deletes the incumbent but **never writes the challenger fact** — the challenger exists only as a JSON blob in the buffer row (`_challenger_of` gives it `id=None`, src/paa/memory/creator.py:2163-2173), so even a manual tie-break for the challenger leaves memory with the incumbent degraded to 0.2 and no challenger anywhere.
 - Trigger: any quarantined contradiction (the RFC §4.2 protocol's step 4).
 - Expected: a human can enact the tie-break; the chosen record ends up in hot serving.
@@ -128,7 +129,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: likely
 - Category: consistency (replayability)
 - Component: memory/contradiction.py + memory/creator.py
-- Location: src/paa/memory/contradiction.py:207-211 (in-place `UPDATE ... SET initial_confidence = 0.20`); rebuild procedure promised in docs/adr/0022-coder-memory-writes.md ("wipe hot serving, put the cold-lake rows back to `unprocessed` and replay them through the creator, and the same facts come back") and creator.py:7-12 (determinism claim)
+- Location: src/paa/memory/contradiction.py:251-255 (in-place `UPDATE ... SET initial_confidence = 0.20`); rebuild procedure promised in docs/adr/0022-coder-memory-writes.md ("wipe hot serving, put the cold-lake rows back to `unprocessed` and replay them through the creator, and the same facts come back") and creator.py:7-12 (determinism claim)
 - Root cause: extraction is deterministic, but materialisation is gated on mutable relational state. Quarantine degrades the incumbent's stored C₀ *outside* the cold-lake/ledger record (the buffer row snapshots the pre-degradation JSON, but replay never reads the buffer). On a replay, either the incumbent is already degraded (conflict score now `harmonic(0.2, C_new) × divergence` — usually below the 0.75 threshold → the challenger is *written*, where the first run quarantined it) or evicted/merged by the curator (same divergence).
 - Trigger: wipe-and-replay of a hot set containing any historical quarantine; or the documented manual rebuild.
 - Expected: replayed cold-lake rows re-derive the same hot state (ADR-0022's consequence paragraph).
@@ -138,11 +139,12 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Missing test: a rebuild test that quarantines a signal, wipes hot serving, resets statuses and replays, asserting the outcome set matches.
 
 ### [F-07-06] The batch claim is only atomic on SQLite; on PostgreSQL two concurrent drains double-process signals into duplicate facts
+- Current status: **Fixed by PR #65**. `_claim` returns only candidates whose conditional status update reports exactly one affected row; the root-cause notes below preserve the original audit finding.
 - Severity: Medium
 - Confidence: likely
 - Category: correctness (backend-switch survivability)
 - Component: memory/creator.py
-- Location: src/paa/memory/creator.py:1365-1393 (`_claim`: SELECT + conditional executemany, rowcount never checked; SQLite takes `BEGIN IMMEDIATE` at database.py:398; PostgreSQL uses pool-default isolation, postgres.py:522-553)
+- Location: src/paa/memory/creator.py:1479-1521 (`_claim`: SELECT + conditional executemany, rowcount never checked; SQLite takes `BEGIN IMMEDIATE` at database.py:398; PostgreSQL uses pool-default isolation, postgres.py:522-553)
 - Root cause: the docstring's atomicity argument ("Under `BEGIN IMMEDIATE` that makes the claim atomic against any other writer") is SQLite-only. On PostgreSQL, two `run_batch` callers (the daemon's 1 Hz loop plus operator `POST /memory/drain` or `paa memory drain`) can both SELECT the same `unprocessed` rows under READ COMMITTED; the loser's conditional UPDATE then matches 0 rows — and that rowcount is never verified — so the loser proceeds to extract and commit **all** of them again (facts are append-only; `add_fact` mints new UUIDs).
 - Trigger: two drains racing on the server substrate; the daemon makes one contender run permanently.
 - Expected: exactly one writer per signal (ADR-0022: "Whoever wins writes the facts; the loser writes nothing").
@@ -166,11 +168,12 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Missing test: a decay test asserting a WORKING/OPERATIONAL fact's lifecycle ends somewhere (test_decay.py pins only immutable domains).
 
 ### [F-07-08] Nightly consolidation hard-deletes duplicate facts, destroying their provenance links
+- Current status: **Fixed by PR #65**. Duplicate rows are now retained and linked to the survivor with `superseded_by`; the root-cause notes below preserve the original audit finding.
 - Severity: Medium
 - Confidence: confirmed
 - Category: consistency (provenance)
 - Component: memory/curator.py
-- Location: src/paa/memory/curator.py:301-362 (merge picks survivor, absorbs use_count/created_at, `DELETE` losers at 357–360); invariant stated at src/paa/memory/facts.py:3-8 ("the old row stays addressable, so the chain of evidence ... can always be walked backwards")
+- Location: src/paa/memory/curator.py:317-383 (merge picks survivor, absorbs use_count/created_at, `DELETE` losers at 357–360); invariant stated at src/paa/memory/facts.py:3-8 ("the old row stays addressable, so the chain of evidence ... can always be walked backwards")
 - Root cause: the merge deletes loser rows rather than superseding them (`FactRepository.supersede` exists for exactly this shape, facts.py:894-924, but is never called — see F-07-12). Each deleted loser's `source_signal_id` → cold-lake link vanishes from hot serving; the merged fact carries only the survivor's provenance.
 - Trigger: any exact-duplicate pair (the creator never dedupes; ADR-0022 documents this).
 - Expected: "why did you think that?" stays answerable for merged memory.
@@ -212,7 +215,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Category: correctness (dedup)
 - Component: memory/creator.py + memory/curator.py
 - Location: divergence=0 when values differ only by case: creator.py:1424-1432 with facts.py:158-211 (trigram_similarity folds case → 1.0); consolidation groups on exact `object_value`: curator.py:330-333
-- Trigger: the same assertion arriving as "acme" and "Acme" (verbatim object values; predicates are normalised at creator.py:1913-1921 but values are not).
+- Trigger: the same assertion arriving as "acme" and "Acme" (verbatim object values; predicates are normalised at creator.py:2172-2180 but values are not).
 - Expected: near-duplicates bounded (checklist item 2).
 - Actual: both facts stay live forever: contradiction says "identical, no conflict" and consolidation says "different values, not a duplicate". Only byte-identical duplicates merge.
 - Impact: slow unbounded near-dup growth; recall ranks both.
@@ -248,7 +251,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: correctness (growth)
 - Component: memory/contradiction.py
-- Location: src/paa/memory/contradiction.py:129-145 (no exclusion of facts already parked in the unresolved buffer) and 191–206 (insert without dedup)
+- Location: src/paa/memory/contradiction.py:130-157 (no exclusion of facts already parked in the unresolved buffer) and 191–206 (insert without dedup)
 - Trigger: a second challenger for the same (entity,predicate) while the first conflict is still open (likely, given F-07-04 means it stays open).
 - Expected: one open conflict per incumbent.
 - Actual: a new buffer row per challenger; incumbent re-degraded (idempotent at 0.2).

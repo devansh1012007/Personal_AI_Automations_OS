@@ -461,11 +461,11 @@ async def test_vector_failure_still_returns_empty(db: Database) -> None:
     assert "context.vector_search_failed" in events
 
 
-async def test_partial_hydration_missing_live_row_falls_back(db: Database) -> None:
-    """TREV P1-a: one hit's live row missing (deleted fact) mid-batch.
+async def test_partial_hydration_drops_missing_live_row(db: Database) -> None:
+    """A deleted fact must not be resurrected from a stale vector payload.
 
-    The live hit derives via ``effective_confidence``; the deleted hit falls
-    back to its payload snapshot exactly — both elements present.
+    The live hit derives via ``effective_confidence``; the deleted hit is
+    absent from a successful hydration query and is therefore dropped.
     """
     repo = FactRepository(db)
     entity_id = await repo.upsert_entity("concept", "Widget")
@@ -498,13 +498,10 @@ async def test_partial_hydration_missing_live_row_falls_back(db: Database) -> No
         db=db, vector_store=_FakeVectors([live_hit, deleted_hit]), embedder=_FakeEmbedder()
     )
     elements = await builder._semantic("widget foo_bar", now=now)
-    assert len(elements) == 2
-    by_id = {e.id: e for e in elements}
+    assert len(elements) == 1
+    assert elements[0].id == live_id
     expected = effective_confidence(1.0, from_iso(old_iso), "semantic", now=now)
-    assert by_id[live_id].confidence == pytest.approx(expected, abs=1e-6)
-    assert by_id[deleted_hit.id].confidence == pytest.approx(0.42, abs=1e-6)
-    assert by_id[deleted_hit.id].importance == pytest.approx(0.33, abs=1e-6)
-    assert by_id[deleted_hit.id].confidence != pytest.approx(0.8, abs=1e-6)
+    assert elements[0].confidence == pytest.approx(expected, abs=1e-6)
 
 
 async def test_db_none_serves_payload_fallback() -> None:
@@ -579,8 +576,8 @@ async def test_corrupt_row_falls_back_to_payload_not_crash(db: Database) -> None
         corrupt_id,
         payload={
             "object_value": "foo_bar corrupt",
-            "confidence": 0.42,
-            "importance": 0.33,
+            "confidence": "not-a-number",
+            "importance": None,
             "predicate": "is",
             "memory_domain": "semantic",
         },
@@ -605,9 +602,9 @@ async def test_corrupt_row_falls_back_to_payload_not_crash(db: Database) -> None
     assert elements, "a corrupt row must not empty the semantic tier"
     assert len(elements) == 2
     by_id = {e.id: e for e in elements}
-    # Corrupt hit: payload snapshot exactly, no derivation.
-    assert by_id[corrupt_id].confidence == pytest.approx(0.42, abs=1e-6)
-    assert by_id[corrupt_id].importance == pytest.approx(0.33, abs=1e-6)
+    # Corrupt snapshot fields are bounded safely to their conservative defaults.
+    assert by_id[corrupt_id].confidence == pytest.approx(0.8, abs=1e-6)
+    assert by_id[corrupt_id].importance == pytest.approx(0.5, abs=1e-6)
     # Healthy sibling: still derives from the live row, unaffected by the
     # corrupt hit in the same batch.
     expected = effective_confidence(1.0, from_iso(healthy_iso), "semantic", now=now)
@@ -616,13 +613,8 @@ async def test_corrupt_row_falls_back_to_payload_not_crash(db: Database) -> None
     assert "context.hydration_failed" in events
 
 
-async def test_superseded_fact_hit_does_not_hydrate(db: Database) -> None:
-    """R-W1-007: a superseded fact's vector hit must not hydrate.
-
-    The hydration SELECT filters ``superseded_by IS NULL`` (mirroring
-    ``_hot_facts``), so a superseded hit takes the payload fallback — it is
-    never derived as if live.
-    """
+async def test_superseded_fact_hit_is_dropped(db: Database) -> None:
+    """A superseded fact is stale even when its vector point still exists."""
     repo = FactRepository(db)
     entity_id = await repo.upsert_entity("concept", "Widget")
     superseded_id = await repo.add_fact(
@@ -635,7 +627,6 @@ async def test_superseded_fact_hit_does_not_hydrate(db: Database) -> None:
         "UPDATE hot_serving_active_facts SET superseded_by = ? WHERE id = ?",
         (superseder_id, superseded_id),
     )
-    old_iso = await _age_fact(db, superseded_id, days=300)
     now = utc_now()
     hit = _Hit(
         superseded_id,
@@ -651,12 +642,7 @@ async def test_superseded_fact_hit_does_not_hydrate(db: Database) -> None:
         db=db, vector_store=_FakeVectors([hit]), embedder=_FakeEmbedder()
     )
     elements = await builder._semantic("widget foo_bar", now=now)
-    assert len(elements) == 1
-    # Payload fallback exactly — the row was not hydrated, so no derivation.
-    assert elements[0].confidence == pytest.approx(0.42, abs=1e-6)
-    assert elements[0].importance == pytest.approx(0.33, abs=1e-6)
-    derived = effective_confidence(1.0, from_iso(old_iso), "semantic", now=now)
-    assert elements[0].confidence != pytest.approx(derived, abs=1e-6)
+    assert elements == []
 
 
 async def test_corrupt_row_hydration_failed_log_is_redacted(db: Database) -> None:

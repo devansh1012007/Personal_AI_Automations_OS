@@ -254,7 +254,7 @@ Tests inspected: see "Tests inspected" below.
 - Confidence: confirmed
 - Category: correctness / honesty
 - Component: src/paa/improve/pipeline.py
-- Location: src/paa/improve/pipeline.py:821-827 (`_dt_or` falls back to `datetime.now(UTC)` on ValueError), used by `_report_from_record` (src/paa/improve/pipeline.py:714-718) for a replay-served reflection window.
+- Location: src/paa/improve/pipeline.py:859-865 (`_dt_or` falls back to `datetime.now(UTC)` on ValueError), used by `_report_from_record` (src/paa/improve/pipeline.py:714-718) for a replay-served reflection window.
 - Root cause: A corrupt journal record's `window_start`/`window_end` becomes "now", silently widening/narrowing the served window instead of refusing.
 - Trigger: Replay of a lineage whose journalled `improve.reflect` record carries a non-ISO timestamp.
 - Expected: A served report with an unreadable window should refuse or mark the field unknown (the proposal path already refuses on a missing artifact by digest — src/paa/improve/pipeline.py:789-804).

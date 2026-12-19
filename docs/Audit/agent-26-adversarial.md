@@ -125,7 +125,7 @@ Builder/verifier split is careful: observed vs asserted rows, blob-backed citati
 - Confidence: confirmed
 - Category: consistency / roadmap gap
 - Component: memory + storage/graph
-- Location: src/paa/storage/graph/base.py:328 / kuzu_backend.py:326 / src/paa/storage/graph/sqlite_backend.py:185 (`upsert_edge` — zero production callers), src/paa/memory/creator.py:1477-1528 (commit writes entities+facts only), src/paa/memory/curator.py:276-299 (prunes an always-empty table)
+- Location: src/paa/storage/graph/base.py:328 / kuzu_backend.py:326 / src/paa/storage/graph/sqlite_backend.py:185 (`upsert_edge` — zero production callers), src/paa/memory/creator.py:1477-1528 (commit writes entities+facts only), src/paa/memory/curator.py:292-315 (prunes an always-empty table)
 - Root cause: The memory pipeline's commit transaction never writes `hot_serving_relationships`; only the unused `upsert_edge` API could, and nothing calls it (grep across src: the only `add_edge` is the in-memory delegation graph in sandbox/recursion.py).
 - Trigger: Any signal ingestion; any recall via the graph tier.
 - Expected: ADR-0029/0043 story — facts land with their entity graph; the curator's edge pruning and edge-count reconciliation operate on real edges.

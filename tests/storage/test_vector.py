@@ -600,6 +600,21 @@ async def test_delete_leaves_the_rest_searchable(store: VectorStore) -> None:
     assert await store.count(COLLECTION) == 2
 
 
+async def test_retain_only_removes_points_outside_the_live_set(store: VectorStore) -> None:
+    await seed(store)
+
+    removed = await store.retain_only(COLLECTION, {"fact-north", "fact-south"})
+
+    assert removed == 2
+    assert await store.count(COLLECTION) == 2
+    assert ids_of(await store.search(COLLECTION, unit(1.0, 0.0), limit=10)) == [
+        "fact-north",
+        "fact-south",
+    ]
+    # Reconciliation is idempotent once the index matches the relational set.
+    assert await store.retain_only(COLLECTION, {"fact-north", "fact-south"}) == 0
+
+
 async def test_count_tracks_writes(store: VectorStore) -> None:
     assert await store.count(COLLECTION) == 0
     await seed(store)

@@ -96,10 +96,10 @@ fact (`src/paa/memory/creator.py:196`).
 
 ### `curator.py` — MemoryCurator
 The full nightly consolidation, run by the daemon maintenance loop on its
-6h cadence (`src/paa/memory/curator.py:175`). Phases in order
+6h cadence (`src/paa/memory/curator.py:176`). Phases in order
 (`src/paa/memory/curator.py:64`): decay, prune-edges, consolidate,
 orphans, reconcile-vectors, analyze. Delete phases count-only under
-`dry_run` (`src/paa/memory/curator.py:175`), which is what makes the
+`dry_run` (`src/paa/memory/curator.py:181`), which is what makes the
 daemon's first-tick preview safe. Authoritative operator runbook —
 snapshot before first delete, cold-lake replay restore — in
 `docs/operations/deployment-and-runtime.md` (*Memory curation*).

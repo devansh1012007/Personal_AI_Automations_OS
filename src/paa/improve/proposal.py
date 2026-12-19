@@ -246,17 +246,21 @@ _MARKER_END = "<!-- managed:improve-reflection-loop end -->"
 def _append_managed_rule(prior: str, rule: str) -> str:
     """Append one rule inside the managed fence, preserving all other text.
 
-    Accumulating, not idempotent: a second proposal for the same domain
-    appends a second entry inside the fence (the reflection engine's own
-    weekly behaviour), and a fence a human edited is preserved verbatim —
-    the loop only ever appends between the markers, creating the fence at
-    the end of the file when no fence exists.
+    Distinct rules accumulate, while an exact repeated rule is idempotent.
+    A fence a human edited is preserved verbatim — the loop only ever
+    appends between the markers, creating the fence at the end of the file
+    when no fence exists.
     """
     if _MARKER_BEGIN in prior and _MARKER_END in prior:
         head, _, rest = prior.partition(_MARKER_BEGIN)
         existing, _, tail = rest.partition(_MARKER_END)
         fenced = existing.strip("\n")
-        fenced = f"{fenced}\n\n{rule}" if fenced else rule
+        # Retries and repeated weekly observations of the same friction
+        # should not grow duplicate rules forever. Distinct rules still
+        # accumulate, preserving the history of lessons recorded in the
+        # managed block.
+        if rule.strip() not in {entry.strip() for entry in fenced.split("\n\n")}:
+            fenced = f"{fenced}\n\n{rule.strip()}" if fenced else rule.strip()
         return f"{head}{_MARKER_BEGIN}\n{fenced}\n{_MARKER_END}{tail}"
     separator = "\n\n" if prior.strip() else ""
     return f"{prior}{separator}{_MARKER_BEGIN}\n{rule}\n{_MARKER_END}\n"
