@@ -215,7 +215,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Category: correctness (dedup)
 - Component: memory/creator.py + memory/curator.py
 - Location: divergence=0 when values differ only by case: creator.py:1424-1432 with facts.py:158-211 (trigram_similarity folds case → 1.0); consolidation groups on exact `object_value`: curator.py:330-333
-- Trigger: the same assertion arriving as "acme" and "Acme" (verbatim object values; predicates are normalised at creator.py:1913-1921 but values are not).
+- Trigger: the same assertion arriving as "acme" and "Acme" (verbatim object values; predicates are normalised at creator.py:2172-2180 but values are not).
 - Expected: near-duplicates bounded (checklist item 2).
 - Actual: both facts stay live forever: contradiction says "identical, no conflict" and consolidation says "different values, not a duplicate". Only byte-identical duplicates merge.
 - Impact: slow unbounded near-dup growth; recall ranks both.
