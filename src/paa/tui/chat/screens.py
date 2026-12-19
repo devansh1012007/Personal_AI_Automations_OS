@@ -831,7 +831,9 @@ class InstallSourceModal(_PaaModal):
         if labels:
             # Highlighting selects a candidate to inspect, not to install.
             listing.index = 0
-        listing.focus()
+            listing.focus()
+        else:
+            self.query_one("#install-source", Input).focus()
 
     def is_reviewed(self, index: int) -> bool:
         """Whether this exact candidate has been reviewed in the current modal."""
@@ -1147,6 +1149,10 @@ class ConsoleScreen(Screen[None]):
         self.run_worker(self._discover(modal, text), exclusive=True)
 
     async def _discover(self, modal: InstallSourceModal, text: str) -> None:
+        # A failed or empty new lookup must not leave an old candidate
+        # installable behind a fresh error message.
+        self._discovered = []
+        await modal.show_results([])
         if not text:
             modal.note(
                 "a source is needed — a directory path, or "
