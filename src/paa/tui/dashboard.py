@@ -97,7 +97,9 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
         (snapshot.agent_monitor, _panel_agents),
     )
     panels: list[Any] = [
-        renderer(value) for value, renderer in panel_sources if _has_panel_data(value)
+        renderer(value, theme)
+        for value, renderer in panel_sources
+        if _has_panel_data(value)
     ]
 
     if not snapshot.rows:
