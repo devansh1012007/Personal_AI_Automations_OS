@@ -32,7 +32,7 @@ All line counts via `wc -l` on the current checkout. LOC = physical lines.
 - `docs/plans/archive/2026-11-09-next-spec.md` — 282 (read in full)
 - `docs/plans/2026-11-21-next-spec-2.md` — 342 (SPEC 2: §0 truth register, §1–2, §4
   W5 close, §6 W7 rows, §8 W9, §9 rules, §12–13 appendices)
-- `docs/plans/2026-11-21-pipeline-platform-spec.md` — 493 (header/§0; ADR-0055
+- `docs/plans/archive/2026-11-21-pipeline-platform-spec.md` — 493 (header/§0; ADR-0055
   cross-checked)
 - `docs/plans/2026-11-27-polish-roadmap.md` — 93
 - `docs/plans/2026-11-27-multi-user-design.md` — 72
@@ -326,7 +326,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: docs
 - Component: docs/plans
-- Location: `docs/plans/2026-11-21-next-spec-2.md:3` ("Status: PROPOSED-EXECUTED (W4+W5+W6 landed…)") — while W7 artifacts exist with wave reports (`docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-01..07`) and W9 ADRs were recorded 2026-11-27 (ADR-0054/0055 headers); `docs/plans/2026-11-21-pipeline-platform-spec.md` carries no Status line (the rule it inherits, restated in SPEC 2 §9 rule 1, requires one)
+- Location: `docs/plans/2026-11-21-next-spec-2.md:3` ("Status: PROPOSED-EXECUTED (W4+W5+W6 landed…)") — while W7 artifacts exist with wave reports (`docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-01..07`) and W9 ADRs were recorded 2026-11-27 (ADR-0054/0055 headers); `docs/plans/archive/2026-11-21-pipeline-platform-spec.md` carries no Status line (the rule it inherits, restated in SPEC 2 §9 rule 1, requires one)
 - Root cause: Wave-close commits flip ROADMAP/README but the plans' own headers lag; the pipeline spec's status was never added.
 - Trigger: Using plan headers as the authoritative state (SPEC 2 §0 declares the ops ledgers + status.py authoritative, but readers start at headers).
 - Expected: Every plan carries a current status (the repo's own rule).

@@ -5,7 +5,7 @@ so you (or anyone) can drop in a new agentic loop or pipeline, possibly better
 than the built-in one, and the runtime uses it with no core changes.*
 
 > **Superseded (2026-11-21) — by
-> [docs/plans/2026-11-21-pipeline-platform-spec.md](plans/2026-11-21-pipeline-platform-spec.md),
+> [docs/plans/archive/2026-11-21-pipeline-platform-spec.md](plans/archive/2026-11-21-pipeline-platform-spec.md),
 > [ADR-0050](adr/0050-pipeline-host-and-call-journal.md),
 > [ADR-0051](adr/0051-facade-and-capability-tokens.md), and
 > [ADR-0052](adr/0052-manifest-slots-overlays-tighten-only.md).** The *goals*
@@ -282,7 +282,7 @@ facade, not the pipeline side.
 ## Phased delivery
 
 > **Superseded by the spec's P0–P7 phases** — see
-> [docs/plans/2026-11-21-pipeline-platform-spec.md](plans/2026-11-21-pipeline-platform-spec.md)
+> [docs/plans/archive/2026-11-21-pipeline-platform-spec.md](plans/archive/2026-11-21-pipeline-platform-spec.md)
 > §8. The phases below are the *original* plan, kept for the record: extraction
 > first (the P1 below survives as the spec's P1, with the suite-unchanged gate);
 > the registry/CLI phases are re-sequenced behind the validation trial, and the
