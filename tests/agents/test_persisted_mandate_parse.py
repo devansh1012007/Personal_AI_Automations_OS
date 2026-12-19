@@ -196,6 +196,19 @@ class TestZeroIsABudgetNotAMalformation:
         assert mandate.budget == 0
 
 
+class TestNegativeBudgetsArePayloadContentNotCrashes:
+    def test_a_negative_budget_reads_back_as_no_budget(self) -> None:
+        """``fail-closed-payload-budget-v1``: a negative budget from a
+        crafted or older payload is malformed content, not a bound. It
+        reads back as ``None``, so the named behaviours govern — an
+        external row refuses BUDGET_MISSING, an internal row keeps
+        ``internal-unbudgeted-compat-v1`` — and a BudgetLedger ValueError
+        can never escape mediate_delegation for payload content."""
+        mandate = _persisted_dispatch_mandate(_payload({"budget": -3}))
+        assert mandate is not None
+        assert mandate.budget is None
+
+
 class TestExpressedEmptyIsKeptDistinctFromUnexpressed:
     """Reader and pure function must agree: an explicitly-empty
     ``delegated_write_domains`` list IS an expressed "delegates nothing"

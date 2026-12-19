@@ -31,21 +31,13 @@ import structlog
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.delegation import DelegationEdge, DelegationRegistry
 from paa.agents.dispatch import (
-    DelegatedAuthority,
     DispatchMandate,
     DispatchRefusal,
     DispatchTask,
-    SpendAuthority,
     SubagentAssignment,
-    intersect_authority,
 )
 from paa.agents.dispatch import dispatch as dispatch_subagent
-from paa.agents.manifest import (
-    EXTERNAL_HARNESS_KINDS,
-    SubagentManifest,
-    SubagentRegistry,
-    shipped_registry,
-)
+from paa.agents.manifest import SubagentManifest, SubagentRegistry, shipped_registry
 from paa.core.errors import PaaError, RecursionGuardError
 from paa.core.types import (
     MODALITY_PROFILES,
@@ -833,11 +825,9 @@ class ChiefOrchestrator:
             required = _AGENT_REQUIRED_CAPABILITIES.get(target, frozenset())
             policy_profile = _dispatch_policy_profile(ctx)
             # The dispatch mandate is built from the authoritative
-            # persisted mandate — the lineage's MANDATE_GRANTED head event,
-            # re-read from the ledger (the truth) — intersected with the
-            # policy profile's ceiling (spec §5.1). A lineage submitted
-            # without a grant dispatches under the ceiling alone, the
-            # legacy shape, so a direct orchestrator caller is unchanged.
+            # persisted MANDATE_GRANTED head event, re-read from the
+            # ledger (the truth) and intersected with the policy profile's
+            # ceiling (spec §5.1); no grant = the legacy ceiling-only shape.
             seed = await self._dispatch_mandate_seed(ctx.correlation_id)
             budget_ledger = self._budget_ledger_for(ctx.correlation_id, seed)
             mandate = self._dispatch_mandate(
@@ -845,15 +835,17 @@ class ChiefOrchestrator:
                 seed,
                 budget_ledger.remaining if budget_ledger is not None else None,
             )
+            # Reserve-before-gate / release-on-refusal: the fan-out slot is
+            # held across the awaited ASSIGNED emit (see _init_dispatch_lineage_state).
+            live_before = self._live_delegated_children.get(ctx.correlation_id, 0)
+            self._live_delegated_children[ctx.correlation_id] = live_before + 1
             decision = dispatch_subagent(
                 DispatchTask(
                     task_id=str(child_ctx.task_id),
                     required_capabilities=required,
                     preferred_manifest_id=manifest_id,
                     delegation_depth=child_ctx.recursion_depth,
-                    delegated_children_so_far=self._live_delegated_children.get(
-                        ctx.correlation_id, 0
-                    ),
+                    delegated_children_so_far=live_before,
                 ),
                 self._subagent_registry,
                 mandate,
@@ -904,34 +896,17 @@ class ChiefOrchestrator:
                     # Spec §5.1, additive keys only (every key above is
                     # unchanged for replay): the grant's remaining steps
                     # *after* this child's reservation was taken (evidence
-                    # the reserve happened before launch), the delegated
-                    # write domains the child actually exercises through
-                    # its manifest, and where spend is enforced. The
-                    # delegation was journalled before the child runs —
-                    # ledger before side effect.
+                    # the reserve happened before launch), the exercised
+                    # delegated domains and the reconciled spend
+                    # enforcement — journalled before the child runs.
                     "budget_remaining_steps": (
                         budget_ledger.remaining
                         if budget_ledger is not None
                         else None
                     ),
-                    # The exercised domains come from the same §5.1
-                    # intersection the gates ran, narrowed by the winning
-                    # manifest's own row — one derivation, never a
-                    # hand-rolled set difference here. A lineage whose
-                    # grant expressed no delegated domains keeps the
-                    # legacy empty payload.
                     "delegated_write_domains": tuple(
                         sorted(exercised.child_write_domains)
-                    )
-                    if _delegated_domains_expressed(seed)
-                    else (),
-                    # Honest enforcement journaling: "paa" only when the
-                    # winner is internal; an external row journals the
-                    # provider-side authority the assignment's
-                    # ``spend_enforced_by`` names, so the two journal
-                    # facts never contradict. The grant's ceiling stays
-                    # the journaled cap — only the enforcement *place*
-                    # is reconciled against the winning row.
+                    ) if _delegated_domains_expressed(seed) else (),
                     "spend_enforcement": _journaled_spend_enforcement(
                         mandate, decision.harness_kind
                     ),
@@ -943,9 +918,6 @@ class ChiefOrchestrator:
                 discriminator=(
                     f"subagent-dispatch:{child_ctx.task_id}:assigned"
                 ),
-            )
-            self._live_delegated_children[ctx.correlation_id] = (
-                self._live_delegated_children.get(ctx.correlation_id, 0) + 1
             )
             message = AgentMessage(
                 task_id=child_ctx.task_id,
@@ -968,11 +940,14 @@ class ChiefOrchestrator:
                     # the reservation the child actually launched under is
                     # the charge (paa.agents.budget's unknown-usage rule).
                     budget_ledger.reconcile(str(child_ctx.task_id), None)
-                live = self._live_delegated_children.get(ctx.correlation_id, 0) - 1
-                if live > 0:
-                    self._live_delegated_children[ctx.correlation_id] = live
-                else:
-                    self._live_delegated_children.pop(ctx.correlation_id, None)
+            # The fan-out slot is released on every terminal path — refusal,
+            # failure and completion alike — the release-on-refusal side of
+            # the reserve-before-gate discipline the budget reservation uses.
+            live = self._live_delegated_children.get(ctx.correlation_id, 0) - 1
+            if live > 0:
+                self._live_delegated_children[ctx.correlation_id] = live
+            else:
+                self._live_delegated_children.pop(ctx.correlation_id, None)
             graph.release(edge)
 
     # -- human gates -------------------------------------------------------
@@ -1257,7 +1232,16 @@ class ChiefOrchestrator:
     # journaled in this wave — created with a run and discarded with it.
 
     def _init_dispatch_lineage_state(self) -> None:
-        """Create the per-lineage dispatch state the run will populate."""
+        """Create the per-lineage dispatch state the run will populate.
+
+        The fan-out counter's ordering invariant: a delegated child's slot
+        is *reserved* (incremented) before its dispatch gate reads the
+        count and released on every terminal path — refusal, failure and
+        completion alike. Reserving only after the awaited ASSIGNED emit
+        left a window in which a second concurrent mediate_delegation read
+        a stale count, and two children both passed one grant's
+        ``max_delegated_children`` bound.
+        """
         self._dispatch_mandates: dict[uuid.UUID, _PersistedMandate | None] = {}
         self._budget_ledgers: dict[uuid.UUID, BudgetLedger] = {}
         self._live_delegated_children: dict[uuid.UUID, int] = {}
@@ -1348,6 +1332,8 @@ class ChiefOrchestrator:
         the intersection emptied it — fail-closed on expressed facts,
         never silently the legacy shape.
         """
+        from paa.agents.dispatch import SpendAuthority, intersect_authority
+
         if seed is None:
             return DispatchMandate(
                 policy=policy_profile,
@@ -1398,6 +1384,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from paa.agents.budget import BudgetLedger
+    from paa.agents.dispatch import DelegatedAuthority
     from paa.config import AllocatorSettings
     from paa.ledger.store import LedgerStore
 
@@ -1508,6 +1495,8 @@ def _exercised_child_authority(
     one derivation instead of drifting through a second, hand-rolled set
     difference at the emit site.
     """
+    from paa.agents.dispatch import intersect_authority
+
     return intersect_authority(
         parent_write_domains=(
             _expressed_parent_domains(seed) if seed is not None else None
@@ -1534,6 +1523,9 @@ def _journaled_spend_enforcement(mandate: DispatchMandate, harness_kind: str) ->
     ``spend_ceiling_usd``); only the enforcement *place* is reconciled
     against the winning row.
     """
+    from paa.agents.dispatch import SpendAuthority
+    from paa.agents.manifest import EXTERNAL_HARNESS_KINDS
+
     if harness_kind in EXTERNAL_HARNESS_KINDS:
         return SpendAuthority.PROVIDER_SIDE.value
     return mandate.spend_enforcement.value
@@ -1552,6 +1544,15 @@ def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | 
     ``delegated_write_domains_expressed=True``, while an absent key reads
     back unexpressed — the writer omits empty lists, so the two are only
     distinguishable here, at the parse boundary.
+
+    A negative ``budget`` is malformed payload content, not a bound: it
+    reads back as no budget (the ``fail-closed-payload-budget-v1`` rule)
+    so the named behaviours govern — an external row refuses
+    ``BUDGET_MISSING``, an internal row keeps
+    ``internal-unbudgeted-compat-v1`` — and a ``BudgetLedger`` ValueError
+    can never escape ``mediate_delegation`` for payload content. Zero is
+    not folded in: it is a real, spent budget and ``BudgetLedger(0)``
+    enforces it honestly.
     """
     from datetime import datetime
 
@@ -1581,8 +1582,14 @@ def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | 
         # against an aware clock.
         if parsed is not None and parsed.tzinfo is not None:
             expires_at = parsed
+    raw_budget = _int_field(scope, "budget")
+    if raw_budget is not None and raw_budget < 0:
+        # fail-closed-payload-budget-v1: malformed payload content, not a
+        # bound — see this function's docstring for the named behaviours
+        # that govern instead.
+        raw_budget = None
     return _PersistedMandate(
-        budget=_int_field(scope, "budget"),
+        budget=raw_budget,
         delegated_write_domains=(
             tuple(str(domain) for domain in domains)
             if isinstance(domains, list)

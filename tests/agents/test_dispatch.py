@@ -617,6 +617,36 @@ class TestScopeExpired:
         assert isinstance(decision, SubagentAssignment)
 
 
+class TestScopeExceededDetail:
+    """The refusal detail names the bound that bit: when the delegated
+    intersection refused the candidate, the delegated domains are in the
+    detail — the journal shows which grant level refused, not just the
+    profile ceiling's."""
+
+    def test_a_delegated_domain_refusal_names_the_delegated_set(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(delegated_write_domains=frozenset({"docs"})),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXCEEDED
+        assert "'docs'" in decision.detail
+        assert "delegated" in decision.detail
+
+    def test_a_ceiling_only_refusal_does_not_claim_a_delegated_bound(self) -> None:
+        """No delegated authority expressed: the detail stays about the
+        granted scope and does not invent a delegated bound."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(), registry, _mandate(allowed_write_scope=frozenset())
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXCEEDED
+        assert "delegated" not in decision.detail
+
+
 class TestExpressedAuthoritySurvivesAnEmptyIntersection:
     """An expressed grant stays fail-closed when the ceiling intersection
     empties it: the delegation gates gate on the grant's *word*, not on

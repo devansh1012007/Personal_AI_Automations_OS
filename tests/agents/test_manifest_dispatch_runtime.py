@@ -22,6 +22,7 @@ from paa.core.types import (
     PermissionMode,
     PolicyProfile,
 )
+from paa.ledger.events import LedgerEvent
 from paa.ledger.mandate import (
     Mandate,
     MandateBasis,
@@ -533,6 +534,189 @@ class TestConcurrentChildrenDrawOnOneGrant:
         assert len(assigned) == 1
         assert assigned[0].payload["budget_remaining_steps"] == 0
         assert refused.count("BUDGET_EXCEEDED") == 1
+
+
+class TestTheFanOutBoundHoldsUnderConcurrency:
+    """The fan-out slot is reserved *before* the dispatch gate reads it and
+    released on every terminal path. The wrapper below parks the first
+    ASSIGNED emit mid-await — exactly the window where the old
+    post-emit increment left the counter stale — so the second delegation's
+    gate read lands inside it deterministically. The relay manifest's
+    concurrency cap is 2, so a stale read cannot be masked by the
+    concurrency gate: only the fan-out bound can refuse."""
+
+    async def test_concurrent_delegations_cannot_both_pass_the_fan_out_bound(
+        self, ledger: LedgerStore
+    ) -> None:
+        class _ParkOnAssigned:
+            """Parks the first ASSIGNED append mid-await, before it reaches
+            the store, so the second mediate_delegation runs its dispatch
+            while the first's fan-out increment is still in flight."""
+
+            def __init__(self, inner: LedgerStore) -> None:
+                self._inner = inner
+                self.arrived = asyncio.Event()
+                self.release = asyncio.Event()
+                self._done = False
+
+            async def append(self, event: Any) -> Any:
+                if (
+                    event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+                    and not self._done
+                ):
+                    self._done = True
+                    self.arrived.set()
+                    await self.release.wait()
+                return await self._inner.append(event)
+
+            async def read_correlation(self, correlation_id: Any) -> Any:
+                return await self._inner.read_correlation(correlation_id)
+
+        class _Relay(Agent):
+            role = AgentRole.WORKER
+
+            def __init__(self) -> None:
+                super().__init__(name="relay")
+                self.calls = 0
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                self.calls += 1
+                return AgentResult.success({"ran": True})
+
+        relay = _Relay()
+        parked = _ParkOnAssigned(ledger)
+        orchestrator = ChiefOrchestrator(
+            parked,
+            permission_mode=PermissionMode.AUTO,
+        )
+        orchestrator.register(
+            relay,
+            manifest=SubagentManifest(
+                id="relay",
+                version="1",
+                capabilities=frozenset(),
+                harness_kind="internal",
+                mediation_mode="in-process",
+                evidence_tier="T2",
+                resume="ledger-replay",
+                write_scope=frozenset(),
+                env_allowlist=frozenset(),
+                known_bypass_paths=frozenset(),
+                expertise="labelled",
+                concurrency_cap=2,
+            ),
+        )
+        mandate = _persisted_mandate(
+            Scope(
+                delegated_write_domains=("workspace",),
+                max_delegated_children=1,
+            )
+        )
+        request = TaskRequest(goal="fan out")
+        request.mandate = mandate
+        correlation_id = await orchestrator.submit(request)
+        first = asyncio.ensure_future(
+            orchestrator.mediate_delegation(
+                sender="test",
+                target="relay",
+                intent=MessageType.DELEGATION,
+                payload={},
+                ctx=AgentContext(
+                    correlation_id=correlation_id,
+                    permission_mode=PermissionMode.AUTO,
+                ),
+            )
+        )
+        await parked.arrived.wait()  # the first dispatch is mid-emit, slot held
+        second = asyncio.ensure_future(
+            orchestrator.mediate_delegation(
+                sender="test",
+                target="relay",
+                intent=MessageType.DELEGATION,
+                payload={},
+                ctx=AgentContext(
+                    correlation_id=correlation_id,
+                    permission_mode=PermissionMode.AUTO,
+                ),
+            )
+        )
+        await asyncio.sleep(0)  # the second dispatch runs its gates to the wire
+        parked.release.set()
+        first_result, second_result = await asyncio.gather(first, second)
+        events = await ledger.read_correlation(correlation_id)
+
+        assert relay.calls == 1  # exactly one child ran
+        assert first_result.ok is True
+        assert second_result.ok is False
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        refused = [
+            event.payload["reason"]
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_REFUSED
+        ]
+        assert len(assigned) == 1
+        assert refused == ["DELEGATION_DEPTH_EXCEEDED"]
+        # Both terminal paths released the fan-out slot they reserved.
+        assert orchestrator._live_delegated_children == {}
+
+
+class TestMalformedBudgetsArePayloadContent:
+    """Payload content can never raise out of ``mediate_delegation``: a
+    crafted MANDATE_GRANTED payload with a negative budget reads back as
+    no budget (``fail-closed-payload-budget-v1``), so an internal child
+    keeps the compat rule and no BudgetLedger ValueError escapes."""
+
+    async def test_a_negative_persisted_budget_never_escapes_mediation(
+        self, ledger: LedgerStore
+    ) -> None:
+        target = _Target()
+        caller = _Caller()
+        orchestrator = ChiefOrchestrator(
+            ledger,
+            worker=target,
+            permission_mode=PermissionMode.AUTO,
+        )
+        orchestrator.register(caller)
+        correlation_id = await orchestrator.submit(TaskRequest(goal="bad budget"))
+        await ledger.append(
+            LedgerEvent(
+                correlation_id=correlation_id,
+                event_type=EventType.MANDATE_GRANTED,
+                payload={"scope": {"budget": -3}},
+            )
+        )
+        result = await caller.run(
+            AgentMessage(
+                task_id=uuid.uuid4(),
+                correlation_id=correlation_id,
+                sender="test",
+                recipient="caller",
+                intent=MessageType.DELEGATION,
+            ),
+            AgentContext(
+                correlation_id=correlation_id,
+                permission_mode=PermissionMode.AUTO,
+            ),
+        )
+        events = await ledger.read_correlation(correlation_id)
+
+        assert result.ok is True  # no ValueError escaped; the child ran
+        assert target.calls == 1
+        seed = orchestrator._dispatch_mandates[correlation_id]
+        assert seed is not None
+        assert seed.budget is None  # the malformed budget reads back absent
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        assert len(assigned) == 1
 
 
 class TestHonestSpendEnforcementJournaling:

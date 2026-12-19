@@ -515,21 +515,32 @@ def _gate_refusal(
         or bool(mandate.delegated_capabilities)
     )
     over_scope = manifest.write_scope - mandate.allowed_write_scope
+    over_delegated: frozenset[str] = frozenset()
     if delegated_any:
         # An expressed delegated authority is the tighter grant: the
         # manifest must fit inside it too, so a manifest can neither
         # write outside the delegated domains nor hold capabilities the
         # grant did not hand down.
-        over_scope |= manifest.write_scope - mandate.delegated_write_domains
+        over_delegated = manifest.write_scope - mandate.delegated_write_domains
+        over_scope |= over_delegated
     if over_scope:
+        detail = (
+            "manifest write scope exceeds the mandate's: "
+            f"{sorted(manifest.write_scope)} requested, "
+            f"{sorted(mandate.allowed_write_scope)} granted"
+        )
+        if over_delegated:
+            # The delegated intersection is what refused this candidate,
+            # so the detail names the delegated set too — the journal
+            # must show which bound bit, not just the profile ceiling's.
+            detail += (
+                f", {sorted(mandate.delegated_write_domains)} delegated "
+                "(the delegated grant is the tighter bound here)"
+            )
         return DispatchRefusal(
             task_id=task.task_id,
             reason=SCOPE_EXCEEDED,
-            detail=(
-                "manifest write scope exceeds the mandate's: "
-                f"{sorted(manifest.write_scope)} requested, "
-                f"{sorted(mandate.allowed_write_scope)} granted"
-            ),
+            detail=detail,
             manifest_id=manifest.id,
         )
     over_capabilities: frozenset[str] = frozenset()
