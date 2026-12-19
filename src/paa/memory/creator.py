@@ -1479,9 +1479,11 @@ class MemoryCreator:
     async def _claim(self, limit: int) -> list[SignalEnvelope]:
         """Move up to ``limit`` unprocessed signals to ``processing``.
 
-        Select and update share one transaction. Under ``BEGIN IMMEDIATE`` that
-        makes the claim atomic against any other writer, so two creators cannot
-        both believe they own the same signal.
+        Candidate selection and conditional updates share one transaction.
+        SQLite serialises writers with ``BEGIN IMMEDIATE``; on PostgreSQL,
+        concurrent transactions may select the same candidates, but only the
+        transaction whose conditional update reports one affected row owns
+        that signal. Losing candidates are never returned for extraction.
         """
         from paa.storage.relational.database import to_iso, utc_now
 
@@ -1490,7 +1492,7 @@ class MemoryCreator:
         async with self._db.transaction() as conn:
             async with conn.execute(
                 # The dialect's fragment is a constant column name, never
-                # caller input; the values are bound with `?`. `blob_uri`
+                # caller input; the values are bound with ``?``. ``blob_uri``
                 # rides along so :func:`_reject_offloaded` can refuse a CAS
                 # stub before any extractor walks it.
                 "SELECT id, channel, external_id, raw_payload, received_at, blob_uri "  # noqa: S608
