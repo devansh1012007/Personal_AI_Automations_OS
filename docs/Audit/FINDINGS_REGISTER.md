@@ -149,7 +149,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-21-06 | Medium | testing (parity) | src/paa/memory/* | tests/memory/ has no conftest.py; every file uses the root `db` fixture (tests/c | confirmed | not individually verified | OPEN |
 | F-21-07 | Medium | testing | tests/memory/test_touch_unification.py ( | tests/memory/test_touch_unification.py:42-48 (`inspect.signature` asserts `param | confirmed | not individually verified | OPEN |
 | F-22-02 | Medium | testing / consistency | CI + packaging | pyproject.toml:10 (`requires-python = ">=3.11"`), :194 (mypy `python_version = " | confirmed | not individually verified | OPEN |
-| F-22-03 | Medium | testing | CI + sandbox/_win32 | .github/workflows/ci.yml:89,483,542 (`runs-on: ubuntu-latest` — the only platfor | confirmed | not individually verified | OPEN |
+| F-22-03 | Medium | testing | CI + sandbox/_win32 | .github/workflows/ci.yml:93,578,649,729,780,838,970 (`runs-on: ubuntu-latest` — the only platform) | confirmed | not individually verified | OPEN |
 | F-22-04 | Medium | consistency | packaging + deployment images | pyproject.toml:7 (`version = "4.1.0"`) vs `src/paa/__init__.py:10` (`__version__ = "4.1.0"`) | confirmed | not individually verified | OPEN |
 | F-22-05 | Medium | dependency compatibility / reproducibili | pyproject + CI + Dockerfile wheelhouse | pyproject.toml:20-33 (core deps: `pydantic>=2.9`, `pydantic-settings>=2.6`, `aio | confirmed | not individually verified | OPEN |
 | F-22-06 | Medium | testing / deployment | deploy/worker, deploy/toolbox, CI | .github/workflows/ci.yml:581-622 (embed-image job builds only `Dockerfile` and ` | confirmed | not individually verified | OPEN |

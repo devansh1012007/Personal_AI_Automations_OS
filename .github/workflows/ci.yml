@@ -960,3 +960,79 @@ jobs:
           # derived install is internally consistent inside the
           # delivered image, not just on the build line.
           docker run --rm "$PAA_EMBED_IMAGE" pip check
+
+
+  # The Textual tests run near the end of the full suite. Keep a focused,
+  # verbose run so a stalled pilot/sandbox test is visible by node id rather
+  # than appearing only as a 45-minute full-suite timeout.
+  tui-regression:
+    name: TUI regression suite (verbose)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: set up python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: set up uv (pinned)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          enable-cache: "true"
+          cache-dependency-glob: uv.lock
+          cache-suffix: tui-regression
+
+      - name: check the lockfile is fresh
+        run: uv lock --check
+
+      - name: install python-is-python3
+        run: |
+          set -eu
+          sudo apt-get -o Acquire::Retries=10 update
+          sudo apt-get -o Acquire::Retries=10 install -y --no-install-recommends python-is-python3
+          test -x /usr/bin/python
+
+      - name: create the virtualenv
+        run: |
+          set -eu
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+
+      - name: install the developer shape
+        run: |
+          set -eu
+          retry() {
+            attempt=0
+            until "$@"; do
+              attempt=$((attempt + 1))
+              if [ "$attempt" -ge 5 ]; then
+                echo "giving up after $attempt attempts: $*" >&2
+                return 1
+              fi
+              echo "attempt $attempt failed: $* — retrying in $((attempt * 10))s" >&2
+              sleep $((attempt * 10))
+            done
+          }
+          retry uv sync --frozen --extra dev
+
+      - name: install the gate tooling
+        run: |
+          set -eu
+          TOOLING_FILE=$(mktemp)
+          .venv/bin/python -c "import pathlib, tomllib; meta = tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8')); dev = meta['project']['optional-dependencies']['dev']; print('\n'.join(d for d in dev if not d.startswith('paa[')))" > "$TOOLING_FILE"
+          .venv/bin/python -m pip install -r "$TOOLING_FILE"
+
+      - name: test TUI regressions with test names and hang diagnostics
+        run: |
+          .venv/bin/python -m pytest tests/tui/ \
+            -o addopts="--strict-markers --strict-config" \
+            -o faulthandler_timeout=90 \
+            -vv --durations=25
