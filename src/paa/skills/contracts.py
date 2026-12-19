@@ -37,6 +37,7 @@ from __future__ import annotations
 import math
 import re
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -502,6 +503,42 @@ class SkillInvocation(BaseModel):
     env_allowlist: tuple[str, ...] = ()
     """Names the skill may read via the secret broker. Note this is a list of
     *names*, never values — see :mod:`paa.skills.secrets`."""
+
+    server_url: str | None = None
+    """URL of a remote MCP server (streamable-HTTP transport, ADR-0063). Only
+    meaningful for ``kind='mcp_tool'``. ``None`` — the default on old rows —
+    means stdio transport: the adapter spawns ``server_command``."""
+
+    @field_validator("server_url")
+    @classmethod
+    def _validated_server_url(cls, value: str | None) -> str | None:
+        """https required; plain http only for literal loopback hosts.
+
+        The command row is persisted in the registry, and registry rows are
+        writable through the chat surface, so the URL is attacker-influenceable
+        in the single-user threat model. The validator keeps it from pointing
+        at arbitrary cleartext endpoints: an https URL is load-bearing proof of
+        transport integrity, plain http is a dev/tests affordance and is only
+        tolerated for literal loopback hosts (127.x/localhost/::1). Fragments
+        and userinfo carry no meaning in an MCP endpoint and are refused.
+        """
+        if value is None:
+            return value
+        parsed = urlparse(value)
+        if parsed.scheme not in ("https", "http"):
+            raise ValueError("server_url must be http(s)")
+        if parsed.fragment or parsed.username or parsed.password:
+            raise ValueError("server_url must not carry a fragment or userinfo")
+        if parsed.scheme == "http" and not (
+            parsed.hostname
+            and (
+                parsed.hostname == "localhost"
+                or parsed.hostname.startswith("127.")
+                or parsed.hostname == "::1"
+            )
+        ):
+            raise ValueError("plain-http server_url is only allowed for loopback hosts")
+        return value
 
     @field_validator("target")
     @classmethod
