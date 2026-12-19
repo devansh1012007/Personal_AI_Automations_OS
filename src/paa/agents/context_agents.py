@@ -67,6 +67,17 @@ __all__ = ["PlannerContextBuilder", "QueryExpander", "WorkerContextBuilder"]
 
 log = structlog.get_logger(__name__)
 
+def _payload_unit_interval(payload: Any, key: str, default: float) -> float:
+    """Read an untrusted vector snapshot number without letting it crash recall."""
+    try:
+        value = float(payload.get(key, default))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(value):
+        return default
+    return max(0.0, min(1.0, value))
+
+
 #: Words carrying no retrieval signal. Dropped before a goal becomes search
 #: terms, so "fix the login bug" queries on {fix, login, bug} rather than
 #: matching every fact containing "the".
@@ -287,6 +298,7 @@ class _BaseContextBuilder(Agent):
         # must never empty the tier. Unknown `memory_domain` follows `_to_fact`:
         # stored passthrough + `memory.fact_unknown_domain` warning, never crash.
         hydrated: dict[str, Any] = {}
+        hydration_succeeded = False
         if self._db is not None:
             try:
                 ids = list(dict.fromkeys(str(hit.id) for hit in hits))
@@ -298,6 +310,7 @@ class _BaseContextBuilder(Agent):
                     ids,
                 )
                 hydrated = {str(row["id"]): row for row in rows}
+                hydration_succeeded = True
             except Exception as exc:
                 log.warning("context.hydration_failed", error=redact(str(exc)))
                 hydrated = {}
@@ -307,6 +320,12 @@ class _BaseContextBuilder(Agent):
         elements: list[ContextElement] = []
         for hit in hits:
             row = hydrated.get(str(hit.id))
+            if row is None and hydration_succeeded:
+                # A completed relational read is authoritative. Missing ids
+                # and superseded rows are stale vector projections, not a
+                # reason to trust an enqueue-time snapshot.
+                log.info("context.stale_vector_hit_dropped", fact_id=str(hit.id))
+                continue
             if row is not None:
                 try:
                     initial = float(row["initial_confidence"])
@@ -326,20 +345,20 @@ class _BaseContextBuilder(Agent):
                     importance = float(row["importance"])
                     memory_domain = domain
                 except (ValueError, TypeError) as exc:
-                    # A corrupt row must never empty the tier: fall back to the
-                    # payload snapshot for this hit only, exactly like a missing
-                    # live row, and keep serving the remaining hits.
+                    # A corrupt live row must not empty the tier: fall back to
+                    # the payload snapshot for this hit only, and keep serving
+                    # the remaining healthy hits.
                     log.warning(
                         "context.hydration_failed",
                         fact_id=str(hit.id),
                         error=redact(str(exc)),
                     )
-                    confidence = float(hit.payload.get("confidence", 0.8))
-                    importance = float(hit.payload.get("importance", 0.5))
+                    confidence = _payload_unit_interval(hit.payload, "confidence", 0.8)
+                    importance = _payload_unit_interval(hit.payload, "importance", 0.5)
                     memory_domain = str(hit.payload.get("memory_domain", "semantic"))
             else:
-                confidence = float(hit.payload.get("confidence", 0.8))
-                importance = float(hit.payload.get("importance", 0.5))
+                confidence = _payload_unit_interval(hit.payload, "confidence", 0.8)
+                importance = _payload_unit_interval(hit.payload, "importance", 0.5)
                 memory_domain = str(hit.payload.get("memory_domain", "semantic"))
             elements.append(
                 ContextElement(
