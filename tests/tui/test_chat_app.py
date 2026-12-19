@@ -253,6 +253,25 @@ async def test_utility_screens_render_honestly_before_setup_finishes(
             chat.workers.wait_for_complete(), timeout=_TURN_TIMEOUT_SECONDS
         )
 
+    # The Pilot context must leave no asyncio task attached to this test's
+    # loop. Report the task and its Python stack here rather than letting
+    # pytest-asyncio hang later while cancelling it in its loop finalizer.
+    await asyncio.sleep(0)
+    current = asyncio.current_task()
+    pending = [
+        task
+        for task in asyncio.all_tasks()
+        if task is not current and not task.done()
+    ]
+    details = []
+    for task in pending:
+        frames = task.get_stack(limit=4)
+        location = " -> ".join(
+            f"{frame.f_code.co_name}:{frame.f_lineno}" for frame in frames
+        ) or "no Python frames"
+        details.append(f"{task.get_name()}: {task.get_coro()!r}; stack: {location}")
+    assert not details, "async tasks survived ChatApp.run_test():\n" + "\n".join(details)
+
 
 async def test_memory_rail_hides_on_narrow_terminal(
     paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
