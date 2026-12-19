@@ -1,0 +1,215 @@
+{
+  "tests": [
+    {
+      "name": "T1a USA happy path",
+      "ok": true,
+      "detail": "ok=True output_valid=True adapter=native reliability 0.5->0.5500"
+    },
+    {
+      "name": "T1b USA crash returns sample, lowers reliability",
+      "ok": true,
+      "detail": "ok=False error='RuntimeError: boom' reliability 0.5->0.4000"
+    },
+    {
+      "name": "T1c USA LOCKDOWN refusal",
+      "ok": true,
+      "detail": "PermissionDeniedError missing=['PERM_NET_EGRESS']"
+    },
+    {
+      "name": "T1c2 refusal does not lower reliability",
+      "ok": true,
+      "detail": "reliability stayed 0.5000 after pre-execution refusal"
+    },
+    {
+      "name": "T1d USA malformed output scored not raised",
+      "ok": true,
+      "detail": "ok=True output_valid=False schema_errors=['$.result: required property is missing'] reliability->0.4000"
+    },
+    {
+      "name": "T1e USA unknown-skill refusal",
+      "ok": true,
+      "detail": "SkillContractError raised"
+    },
+    {
+      "name": "T1f adapter registry surface",
+      "ok": true,
+      "detail": "builtins resolvable=True duplicate-refuses-loudly=True"
+    },
+    {
+      "name": "T2 nvidia/nemotron-3.5-lightning:free",
+      "ok": true,
+      "detail": "latency=2.3s finish_ok=True schema_valid=True reliability=0.55"
+    },
+    {
+      "name": "T2 recursive/flint-v1.1:free",
+      "ok": true,
+      "detail": "latency=1.7s finish_ok=True schema_valid=True reliability=0.55"
+    },
+    {
+      "name": "T3a multi-input: two allowlisted senders, two rules, two tasks",
+      "ok": true,
+      "detail": "sender111=task_created sender222=task_created"
+    },
+    {
+      "name": "T3b unknown sender refused at sender gate",
+      "ok": true,
+      "detail": "decision=refused_unknown_sender reason=sender_not_allowlisted"
+    },
+    {
+      "name": "T3b2 allowlisted id but unauthenticated transport refused",
+      "ok": true,
+      "detail": "decision=refused_unknown_sender"
+    },
+    {
+      "name": "T3c known sender without matching rule refused",
+      "ok": true,
+      "detail": "decision=refused_no_matching_rule reason=no_matching_rule"
+    },
+    {
+      "name": "T3d master switch off refuses all",
+      "ok": true,
+      "detail": "decision=refused_policy"
+    },
+    {
+      "name": "T3e ambient v1 is single-user multi-input (no tenant/user field on triggers)",
+      "ok": true,
+      "detail": "user-ish fields on TriggerPayload: none"
+    },
+    {
+      "name": "T3f hostile content: injection creates no capability, decision carries no content",
+      "ok": true,
+      "detail": "known-sender(matched rule)=task_created unknown-sender=refused_unknown_sender decision-quotes-content=False"
+    },
+    {
+      "name": "T3g schedule channel reaches rule gate (trusted producer wiring)",
+      "ok": true,
+      "detail": "decision=refused_no_matching_rule (no schedule rule configured here)"
+    },
+    {
+      "name": "T3h digest builder folds real event rows",
+      "ok": true,
+      "detail": "digest type=Digest created=1"
+    },
+    {
+      "name": "T3i scheduler arithmetic (next tick + quiet hours)",
+      "ok": true,
+      "detail": "next=2026-12-18 19:30:00+00:00 quiet-at-03:00=True"
+    },
+    {
+      "name": "T3j unconfigured channel fail-off (send refuses, poll empty)",
+      "ok": true,
+      "detail": "send_refused=True polls=[]"
+    },
+    {
+      "name": "T3k multi-user design gated behind a plan doc",
+      "ok": true,
+      "detail": "exists=True"
+    },
+    {
+      "name": "T4a transport retries 429 then succeeds within budget",
+      "ok": true,
+      "detail": "attempts=3 body={'ok': True}"
+    },
+    {
+      "name": "T4b exhausted retry budget raises",
+      "ok": true,
+      "detail": "ModelUnavailableError after 0.00s (3 attempts)"
+    },
+    {
+      "name": "T4c chat breaker opens after 3 consecutive retryable failures",
+      "ok": true,
+      "detail": "breaker_open=True model_calls=3"
+    },
+    {
+      "name": "T4c2 breaker blocks while open, half-opens after cooldown",
+      "ok": true,
+      "detail": "blocked_while_open=True probe_allowed_after_cooldown=True"
+    },
+    {
+      "name": "T4c3 inline retry recovers a transient failure inside the turn",
+      "ok": true,
+      "detail": "model_calls=2 reply='recovered'"
+    },
+    {
+      "name": "T4c4 error taxonomy (ModelError retryable, Cancelled not)",
+      "ok": true,
+      "detail": "model_error_retryable=True cancelled_kind=True"
+    },
+    {
+      "name": "T4d ledger: attempt field + idempotent redelivery dedup",
+      "ok": true,
+      "detail": "seq=1 deduped=True rows=1"
+    },
+    {
+      "name": "T4e reliability EWMA asymmetric tracking (up vs down)",
+      "ok": true,
+      "detail": "start=0.500 after3success=0.6500 after2fail=0.4500"
+    },
+    {
+      "name": "T5 adapter 'claw_hub'",
+      "ok": true,
+      "detail": "registered=True"
+    },
+    {
+      "name": "T5 adapter 'mcp_server'",
+      "ok": true,
+      "detail": "registered=True"
+    },
+    {
+      "name": "T5 adapter 'native'",
+      "ok": true,
+      "detail": "registered=True"
+    },
+    {
+      "name": "T5 adapter 'marketplace'",
+      "ok": true,
+      "detail": "registered=False (declared in contracts.py but no adapter \u2014 the marketplace gap)"
+    },
+    {
+      "name": "T5b MCP transport: stdio only (no HTTP/SSE/streamable-http)",
+      "ok": true,
+      "detail": "JSON-RPC 2.0 over stdio; remote MCP endpoints cannot attach directly"
+    },
+    {
+      "name": "T5c claw_hub adapter reads SKILL.md format (OpenClaw/Claw-Hub compatible)",
+      "ok": true,
+      "detail": "YAML-frontmatter SKILL.md, entrypoint candidates main.py/skill.py/run.py/__main__.py"
+    },
+    {
+      "name": "T5d third-party adapter plugin door (entry-point group paa.skill_adapters)",
+      "ok": true,
+      "detail": "importlib.metadata entry-point scan on first miss; one broken plugin never fatal"
+    },
+    {
+      "name": "T5e harness binding row 'claude-code'",
+      "ok": true,
+      "detail": "command binding row present"
+    },
+    {
+      "name": "T5e harness binding row 'codex'",
+      "ok": true,
+      "detail": "command binding row present"
+    },
+    {
+      "name": "T5e harness binding row 'opencode'",
+      "ok": true,
+      "detail": "command binding row present"
+    },
+    {
+      "name": "T5f subagent manifests/dispatcher present",
+      "ok": true,
+      "detail": "files=['dispatcher.py', 'manifest.py', 'manifest.py']"
+    },
+    {
+      "name": "T5g marketplace package exists but has no skill-adapter registration",
+      "ok": true,
+      "detail": "marketplace modules=['signing.py', '__init__.py', 'registry_client.py', 'package.py', 'installer.py'] but provider='marketplace' has no adapter"
+    }
+  ],
+  "summary": {
+    "passed": 41,
+    "failed": 0,
+    "total": 41,
+    "date": "2026-12-18"
+  }
+}
