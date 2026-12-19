@@ -1486,10 +1486,11 @@ class MemoryCreator:
         from paa.storage.relational.database import to_iso, utc_now
 
         rows: list[Any] = []
+        claimed_rows: list[Any] = []
         async with self._db.transaction() as conn:
             async with conn.execute(
                 # The dialect's fragment is a constant column name, never
-                # caller input; the values are bound with ``?``. ``blob_uri``
+                # caller input; the values are bound with `?`. `blob_uri`
                 # rides along so :func:`_reject_offloaded` can refuse a CAS
                 # stub before any extractor walks it.
                 "SELECT id, channel, external_id, raw_payload, received_at, blob_uri "  # noqa: S608
@@ -1500,13 +1501,22 @@ class MemoryCreator:
                 rows = list(await cur.fetchall())
             if rows:
                 stamp = to_iso(utc_now())
-                await conn.executemany(
-                    "UPDATE cold_lake_signals SET sync_status = 'processing', processed_at = ? "
-                    "WHERE id = ? AND sync_status = 'unprocessed'",
-                    [(stamp, row["id"]) for row in rows],
-                )
+                # The SELECT is only a candidate list. SQLite's BEGIN
+                # IMMEDIATE serialises writers, but PostgreSQL READ COMMITTED
+                # can let two creators select the same rows before either
+                # updates them. The conditional UPDATE is the actual claim;
+                # only rows whose status transition affected exactly one row
+                # may be returned to the caller for extraction.
+                for row in rows:
+                    claimed = await conn.execute(
+                        "UPDATE cold_lake_signals SET sync_status = 'processing', processed_at = ? "
+                        "WHERE id = ? AND sync_status = 'unprocessed'",
+                        (stamp, row["id"]),
+                    )
+                    if claimed.rowcount == 1:
+                        claimed_rows.append(row)
 
-        return [self._envelope_from_row(row) for row in rows]
+        return [self._envelope_from_row(row) for row in claimed_rows]
 
     async def requeue_stranded(self, *, older_than: timedelta | None = None) -> int:
         """Return crash-stranded ``processing`` signals to ``unprocessed``.
