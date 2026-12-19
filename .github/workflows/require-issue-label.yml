@@ -1,0 +1,28 @@
+name: require-issue-label
+
+on:
+  issues:
+    types: [opened, reopened, unlabeled, labeled]
+
+permissions:
+  issues: write
+
+jobs:
+  check:
+    name: issue has label
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require at least one label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        shell: bash
+        run: |
+          count=$(gh issue view "$NUMBER" --json labels --jq '.labels | length')
+          if [ "$count" -eq 0 ]; then
+            gh issue comment "$NUMBER" --body "Please add at least one label to categorize this issue (e.g. \`bug\`, \`enhancement\`, \`feature\`, \`documentation\`, \`question\`). Issues without labels are hard to triage."
+            echo "::error::Issue #$NUMBER has no labels. Add at least one label." >&2
+            exit 1
+          fi
+          echo "Issue #$NUMBER has $count label(s)."
