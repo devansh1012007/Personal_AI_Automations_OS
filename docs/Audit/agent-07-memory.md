@@ -101,7 +101,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: correctness / consistency
 - Component: memory/contradiction.py + memory/facts.py
-- Location: src/paa/memory/contradiction.py:151-188 (`find_incumbents` SELECT — selects `last_queried_at` but computes no decayed confidence), 190–205 (`assess` falls back to `initial_confidence`); contract stated at src/paa/memory/facts.py:326-332 (`Fact.as_dict`: "the *decayed* value wins — a stale incumbent should not defend its position with a confidence it no longer has")
+- Location: src/paa/memory/contradiction.py:151-188 (`find_incumbents` SELECT — selects `last_queried_at` but computes no decayed confidence), 191–205 (`assess` falls back to `initial_confidence`); contract stated at src/paa/memory/facts.py:326-332 (`Fact.as_dict`: "the *decayed* value wins — a stale incumbent should not defend its position with a confidence it no longer has")
 - Root cause: `find_incumbents` returns raw rows with `initial_confidence` only; `assess` reads `incumbent.get("confidence", incumbent.get("initial_confidence", 1.0))`. The challenger dict (`src/paa/memory/creator.py:2163-2173`) carries both keys, but the incumbent never gets a decayed `confidence`, so the fallback key wins. `last_queried_at` is even selected — evidently for exactly this derivation — and then ignored.
 - Trigger: any signal whose candidate shares (entity_id, predicate) with a stale incumbent (long `last_queried_at`, decayed effective confidence well below C₀).
 - Expected: per the documented contract, the harmonic mean uses the incumbent's *current* confidence, so a long-idle belief pages fewer humans.
