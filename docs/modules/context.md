@@ -77,7 +77,7 @@ reproducibility (`context_agents.py` module docstring).
 - Expander failure → deterministic `_KeywordExpander` fallback
   (`context_agents.py:123`).
 - Missing vector/graph → semantic/graph searches return `[]` (degrade)
-  (`context_agents.py:184`, `:215`).
+  (`context_agents.py:263-267`, `:412-422`).
 - Ceiling exceeded → `AssertionError` (`gatherer.py:565`).
 
 ## Modification impact
