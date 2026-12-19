@@ -45,7 +45,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -366,7 +366,7 @@ class NumpyVectorStore(VectorStore):
 
         return len(rows)
 
-    async def retain_only(self, collection: str, ids: Sequence[str]) -> int:
+    async def retain_only(self, collection: str, ids: Iterable[str]) -> int:
         """Remove every point except the supplied external ids.
 
         The operation is atomic with respect to searches and writes: the
@@ -386,9 +386,15 @@ class NumpyVectorStore(VectorStore):
             if not removed:
                 return 0
             target.matrix = np.ascontiguousarray(target.matrix[keep])
-            target.ids = [point_id for point_id, retained in zip(target.ids, keep, strict=True) if retained]
+            target.ids = [
+                point_id
+                for point_id, retained in zip(target.ids, keep, strict=True)
+                if retained
+            ]
             target.payloads = [
-                payload for payload, retained in zip(target.payloads, keep, strict=True) if retained
+                payload
+                for payload, retained in zip(target.payloads, keep, strict=True)
+                if retained
             ]
             target.rebuild_index()
             if self._autoflush:
