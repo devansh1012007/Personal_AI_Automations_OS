@@ -59,6 +59,7 @@ class Snapshot:
     decision_tracker: Any = None
     autonomy_state: Any = None
     agent_monitor: Any = None
+    tasks_error: str | None = None
 
     def row_for(self, correlation_id: CorrelationId | str) -> CorrelationRow | None:
         cid_str = str(correlation_id)

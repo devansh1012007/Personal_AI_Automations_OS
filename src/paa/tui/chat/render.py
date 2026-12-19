@@ -17,44 +17,80 @@ door anyway on both surfaces.
 
 from __future__ import annotations
 
-import re
 from typing import Final
 
-__all__ = ["MAX_TEXT_CHARS", "fmt_tokens", "sanitize"]
+__all__ = ["AnsiSanitizer", "MAX_TEXT_CHARS", "fmt_tokens", "sanitize"]
 
 #: One message is bounded on the screen: the ledger and the cold lake keep
 #: the full text, the render surface shows a bounded prefix so one
 #: pathological paste cannot stall the render loop.
 MAX_TEXT_CHARS: Final = 100_000
 
-#: ANSI CSI/OSC escapes and C0 controls except newline/tab. The CSI
-#: parameter class includes ``:`` (ITU T.516 colon-separated SGR
-#: sub-parameters, e.g. ``\x1b[38:2::255:0:0m``) and the ``<``/``=``/``>``
-#: private-mode prefixes, so none of those survive as bracket junk.
-_ANSI_RE: Final = re.compile(
-    r"\x1b\[[<=>]?[0-9;:?]*[ -/]*[@-~]"  # CSI … final byte
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC … BEL/ST (unterminated too)
-    r"|\x1b[@-Z\\-_]"  # two-byte escapes
-)
-#: C0 controls except newline (0x0A) and tab (0x09). Carriage return (0x0D)
-#: is stripped like the rest: the plain surface writes sanitized text raw to
-#: the terminal, where a CR would rewrite the current line — hostile text
-#: could forge prompts and system notes over the streamed reply. ``\r\n``
-#: degrades to ``\n``, which passes through anyway.
-_CTRL_RE: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\x7f]")
+class AnsiSanitizer:
+    """Incremental parser that consumes terminal escape/control sequences."""
+
+    def __init__(self) -> None:
+        self._state = "normal"
+
+    def feed(self, chunk: str) -> str:
+        """Return safe printable text while retaining incomplete escape state."""
+        out: list[str] = []
+        for char in chunk:
+            code = ord(char)
+            state = self._state
+            if state == "normal":
+                if char == "\x1b":
+                    self._state = "esc"
+                elif char == "\x9b":
+                    self._state = "csi"
+                elif char in ("\x9d", "\x90", "\x98", "\x9e", "\x9f"):
+                    self._state = "string"
+                elif char == "\x9c" or 0x80 <= code <= 0x9F:
+                    continue
+                elif code < 0x20 or code == 0x7F:
+                    if char in ("\n", "\t"):
+                        out.append(char)
+                else:
+                    out.append(char)
+            elif state == "esc":
+                if char == "[":
+                    self._state = "csi"
+                elif char == "]" or char in ("P", "X", "^", "_"):
+                    self._state = "string"
+                elif 0x20 <= code <= 0x2F:
+                    self._state = "esc_intermediate"
+                else:
+                    self._state = "normal"
+            elif state == "esc_intermediate":
+                if 0x30 <= code <= 0x7E:
+                    self._state = "normal"
+                elif not 0x20 <= code <= 0x2F:
+                    self._state = "normal"
+            elif state == "csi":
+                if char == "\x1b":
+                    self._state = "esc"
+                elif 0x40 <= code <= 0x7E or char == "\x9c":
+                    self._state = "normal"
+            elif state == "string":
+                if char in ("\x07", "\x9c"):
+                    self._state = "normal"
+                elif char == "\x1b":
+                    self._state = "string_esc"
+            elif state == "string_esc":
+                if char == "\\" or char in ("\x07", "\x9c"):
+                    self._state = "normal"
+                elif char != "\x1b":
+                    self._state = "string"
+        return "".join(out)
+
+    def finish(self) -> None:
+        """Discard any unterminated escape sequence at stream end."""
+        self._state = "normal"
 
 
 def sanitize(text: str) -> str:
-    """Neutralise ANSI escapes and control characters in user-visible text.
-
-    Newlines and tabs pass through (real content); everything a terminal
-    would *execute* rather than *display* is dropped in place. A NUL byte
-    is an ordinary control byte here — dropped in place like the rest of
-    the C0 range, so the text after it still renders; the C-string
-    truncation reading would discard the tail, which is not what a
-    renderer should do with hostile input.
-    """
-    return _CTRL_RE.sub("", _ANSI_RE.sub("", text))[:MAX_TEXT_CHARS]
+    """Strip terminal controls from a complete string."""
+    return AnsiSanitizer().feed(text)[:MAX_TEXT_CHARS]
 
 
 def fmt_tokens(value: int) -> str:

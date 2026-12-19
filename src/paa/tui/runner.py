@@ -19,10 +19,10 @@ Every iteration:
 4. render inline panels for ``status`` / ``ledger`` / ``doctor`` / ``help``
 5. sleep a beat before repeating
 
-A quiet operator is not an exit: the read window bounds how long each *wait*
-for a command line lasts, never the read itself — while the operator is idle
-the dashboard keeps refreshing, and only EOF (Ctrl-D) or ``quit`` ends the
-loop.
+The dashboard is a stable snapshot while the operator is typing. It is
+redrawn after each command, never concurrently with a blocking stdin read;
+this avoids moving the prompt or appending repeated dashboard copies to the
+terminal scrollback. Only EOF (Ctrl-D) or ``quit`` ends the loop.
 
 Side effects produce transcript lines (``text = await _execute(...)``); display
 results are :class:`rich.console.Group` panels returned from a helper. Both get
@@ -66,17 +66,6 @@ __all__ = ["build_panel_fields", "run_tui"]
 
 log = structlog.get_logger(__name__)
 
-REFRESH_SECONDS = 2.0
-INLINE_PAUSE_SECONDS = 0.25
-
-# How many refresh beats one wait for a command line spans before the
-# dashboard redraws (see :func:`run_tui`). The window bounds the *wait*,
-# never the read: a read that outlives it stays in flight, so an idle
-# operator gets a refreshed dashboard instead of an exit, and the line they
-# eventually type reaches the one live read instead of being swallowed by
-# an abandoned one.
-_READ_WINDOW_TICKS = 10
-
 # PLAN:integration-fix:P006 — bound on how many open lineages a panel scans
 # per build. The dashboard rebuilds every 2s tick; an unbounded per-row scan
 # would grow without limit as open tasks grow. The counts panel is a single
@@ -85,48 +74,51 @@ _READ_WINDOW_TICKS = 10
 _PANEL_SCAN_LIMIT = 50
 
 
-async def _gather_rows(rt: Any) -> list[CorrelationRow]:
+async def _gather_rows(
+    rt: Any, *, errors: list[str] | None = None
+) -> list[CorrelationRow]:
+    """Gather active rows and report read/projection failures separately."""
     rows: list[CorrelationRow] = []
+    failures = errors if errors is not None else []
     try:
-        for head in await rt.ledger.open_correlations():
-            # The real LedgerStore returns CorrelationHead rows; the store's
-            # reads below are keyed by the correlation id the head carries,
-            # so hand them the id, never the head object itself.
-            cid = _correlation_id_of(head)
-            try:
-                proj = await project_lineage(rt.ledger, cid)
-            except Exception as exc:  # pragma: cover - surface in .errors
-                log.warning("tui.project_failed", correlation_id=str(cid), error=str(exc))
-                continue
-            mod = proj.modality or ComplexityModality.STANDARD
-            request = proj.request or {}
-            # Truncate in BOTH branches: operator precedence used to bind
-            # the `[:60]` to the str-request branch only, so a dict request
-            # (TaskProjection.request's normal shape) rendered unbounded and
-            # the ellipsis condition was dead there.
-            goal_text = (
-                str(request.get("goal") or "")
-                if isinstance(request, dict)
-                else str(request)
-            )
-            goal = goal_text[:60]
-            rows.append(
-                CorrelationRow(
-                    correlation_id=CorrelationId(cid),
-                    phase=proj.phase,
-                    modality=mod,
-                    attempts=proj.attempts,
-                    tokens_consumed=proj.tokens_consumed,
-                    created_at=(
-                        proj.created_at.strftime("%H:%M:%S")
-                        if proj.created_at
-                        else None
-                    ),
-                    goal_preview=goal + ("…" if len(goal) == 60 else ""),
-                )
-            )
-    except Exception as exc:  # pragma: no no cover - defensive
+        heads = await rt.ledger.open_correlations()
+    except Exception as exc:  # pragma: no cover - defensive
         log.warning("tui.rows_failed", error=str(exc))
+        failures.append(f"ledger read failed ({type(exc).__name__})")
+        return rows
+    for head in heads:
+        cid = _correlation_id_of(head)
+        try:
+            proj = await project_lineage(rt.ledger, cid)
+        except Exception as exc:  # pragma: no cover - surface in .errors
+            log.warning("tui.project_failed", correlation_id=str(cid), error=str(exc))
+            failures.append(
+                f"lineage {str(cid)[:8]} projection failed ({type(exc).__name__})"
+            )
+            continue
+        mod = proj.modality or ComplexityModality.STANDARD
+        request = proj.request or {}
+        goal_text = (
+            str(request.get("goal") or "")
+            if isinstance(request, dict)
+            else str(request)
+        )
+        goal = goal_text[:60]
+        rows.append(
+            CorrelationRow(
+                correlation_id=CorrelationId(cid),
+                phase=proj.phase,
+                modality=mod,
+                attempts=proj.attempts,
+                tokens_consumed=proj.tokens_consumed,
+                created_at=(
+                    proj.created_at.strftime("%H:%M:%S")
+                    if proj.created_at
+                    else None
+                ),
+                goal_preview=goal + ("…" if len(goal) == 60 else ""),
+            )
+        )
     return rows
 
 
@@ -675,7 +667,8 @@ async def run_tui(
     try:
         transcript: list[str] = []
         while True:
-            rows = await _gather_rows(rt)
+            task_errors: list[str] = []
+            rows = await _gather_rows(rt, errors=task_errors)
             info = await _build_info(settings, rt)
             # PLAN:integration-fix:P006 — panels come from the one shared
             # builder so this surface and /health cannot disagree. The builder
@@ -690,6 +683,7 @@ async def run_tui(
                 decision_tracker=panels["decision_tracker"],
                 autonomy_state=panels["autonomy_state"],
                 agent_monitor=panels["agent_monitor"],
+                tasks_error="; ".join(task_errors[:3]) or None,
             )
             console.print(render_dashboard(snapshot, active))
 
@@ -697,15 +691,9 @@ async def run_tui(
                 read_task = asyncio.create_task(
                     _read_line(stdin, active.colour("dashboard.muted"))
                 )
-            try:
-                raw = await asyncio.wait_for(
-                    asyncio.shield(read_task),
-                    timeout=REFRESH_SECONDS * _READ_WINDOW_TICKS,
-                )
-            except TimeoutError:
-                # Input timeout, not EOF: the operator is merely quiet. The
-                # pending read stays in flight; redraw and keep waiting.
-                continue
+            # Never redraw while input() owns the terminal. Refresh after
+            # the next command has been handled.
+            raw = await asyncio.shield(read_task)
             read_task = None
             if raw is None:
                 break

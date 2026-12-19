@@ -50,7 +50,7 @@ from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.errors import ErrorKind, classify, microcopy
 from paa.tui.chat.journal import Journal, journal_for_home
-from paa.tui.chat.render import fmt_tokens, sanitize
+from paa.tui.chat.render import AnsiSanitizer, fmt_tokens, sanitize
 from paa.tui.chat.wiring import ChatWiring
 
 if TYPE_CHECKING:
@@ -377,9 +377,14 @@ class PlainChat:
         if session_id is None:
             raise PaaError("no session yet — setup has not run")
         self._write_raw(_REPLY_LABEL)
+        sanitizer = AnsiSanitizer()
+
+        async def sink(delta: str) -> None:
+            self._write_raw(sanitizer.feed(delta))
+
         try:
             result = await self._wiring.service.send(
-                session_id, text, on_delta=self._make_sink()
+                session_id, text, on_delta=sink
             )
         except asyncio.CancelledError:
             raise  # the service already recorded CHAT_TURN_CANCELLED, shielded
@@ -390,6 +395,8 @@ class PlainChat:
             # turn error twice and wrote two identical journal rows).
             self._end_reply()
             raise
+        finally:
+            sanitizer.finish()
         self._end_reply()
         if result.status == PipelineStatus.COMPLETED.value:
             self._journal.log(
@@ -414,19 +421,6 @@ class PlainChat:
             )
             self._note(f"✗ turn failed — {result.error or 'unknown reason'}")
         return result
-
-    def _make_sink(self) -> Callable[[str], Awaitable[None]]:
-        """The delta sink: plain text straight to the terminal, no throttle.
-
-        The TUI buffers ~30 ms of deltas to spare its render loop; a terminal
-        file write is its own buffer, so the plain surface prints every chunk
-        as it arrives (still neutralised at the door — see :func:`sanitize`).
-        """
-
-        async def sink(delta: str) -> None:
-            self._write_raw(sanitize(delta))
-
-        return sink
 
     async def _print_rail(self, result: TurnResult) -> None:
         """The memory rail, plain form: indented dim lines after the turn.
