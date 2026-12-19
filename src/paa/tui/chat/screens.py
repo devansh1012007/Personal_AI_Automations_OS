@@ -328,13 +328,12 @@ class SessionsScreen(Screen[None]):
         _BACK_BINDING,
         Binding("enter", "switch", "switch / resume"),
         Binding("a", "archive", "archive"),
-        Binding("f", "fork", "fork"),
         Binding("r", "refresh", "refresh", show=False),
     ]
 
     def compose(self) -> ComposeResult:
         yield Static(
-            Text("SESSIONS — enter: switch · a: archive · f: fork"), id="sessions-title"
+            Text("SESSIONS — enter: switch · a: archive · r: refresh"), id="sessions-title"
         )
         yield ListView(id="session-list")
         yield Footer()
@@ -365,14 +364,6 @@ class SessionsScreen(Screen[None]):
         card = self.query_one("#session-list", ListView).highlighted_child
         if isinstance(card, SessionCard):
             await _chat_app(self).archive_session(card.record)
-
-    async def action_fork(self) -> None:
-        _chat_app(self).system_line(
-            "fork — not yet in this build: the chat service has no fork API "
-            "(sessions are ledger lineages; forking needs a lineage-copy "
-            "primitive). Next: /new starts a fresh session."
-        )
-
 
 class MemoryScreen(Screen[None]):
     """``/memory`` — the memory dashboard: KPIs, sortable facts, funnel."""
@@ -777,14 +768,11 @@ class ForkNameModal(_PaaModal):
 
 
 class InstallSourceModal(_PaaModal):
-    """The install flow: name a source, pick a skill, Enter installs it.
+    """Discover skills, inspect their trust metadata, then explicitly install.
 
-    Two stages in one modal, because the flow has two operator decisions:
-    the source (a Claw-Hub/OpenClaw-shaped directory, or the word
-    ``personal`` for the personal skills dir), then the skill. The second
-    stage's help line carries the opt-in wording — local skills are
-    unsigned, and Enter is the operator's word the signature gate needs
-    (the same opt-in ``paa skills install --allow-unverified`` asks for).
+    The first Enter on a candidate displays the source contract, declared
+    permissions, invocation and signature state. A second Enter on that
+    same candidate is the explicit opt-in passed to the five-gate installer.
     """
 
     SCREEN_NAME: Final[str] = "install-source"
@@ -798,6 +786,7 @@ class InstallSourceModal(_PaaModal):
         super().__init__()
         self._on_source = on_source
         self._on_install = on_install
+        self._reviewed_index: int | None = None
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(
@@ -809,6 +798,7 @@ class InstallSourceModal(_PaaModal):
                 ),
                 id="install-help",
             ),
+            Static(id="install-review"),
             Input(id="install-source", placeholder="source directory — or personal"),
             ListView(id="install-found"),
             id="install-scroll",
@@ -825,14 +815,34 @@ class InstallSourceModal(_PaaModal):
         """Fill the found-skills list and hand it the focus."""
         listing = self.query_one("#install-found", ListView)
         await listing.clear()
+        self._reviewed_index = None
+        self.query_one("#install-review", Static).update(Text(""))
         for label in labels:
             await listing.append(_InstallCandidate(label))
         if labels:
-            # Highlight the first candidate: a ListView whose index is
-            # ``None`` swallows Enter (nothing highlighted, nothing
-            # selected), and the flow's promise is Enter-installs.
+            # Highlighting selects a candidate to inspect, not to install.
             listing.index = 0
-        listing.focus()
+            listing.focus()
+        else:
+            self.query_one("#install-source", Input).focus()
+
+    def is_reviewed(self, index: int) -> bool:
+        """Whether this exact candidate has been reviewed in the current modal."""
+        return self._reviewed_index == index
+
+    def review_candidate(self, index: int, details: str) -> None:
+        """Show trust details and require a second Enter for installation."""
+        self._reviewed_index = index
+        self.query_one("#install-review", Static).update(Text(details))
+        self.note(
+            "review the details above. Press Enter again on this same candidate "
+            "to explicitly confirm installation of unverified code."
+        )
+
+    def clear_review(self) -> None:
+        """Clear the candidate and its consent context."""
+        self._reviewed_index = None
+        self.query_one("#install-review", Static).update(Text(""))
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "install-source":
@@ -1130,6 +1140,10 @@ class ConsoleScreen(Screen[None]):
         self.run_worker(self._discover(modal, text), exclusive=True)
 
     async def _discover(self, modal: InstallSourceModal, text: str) -> None:
+        # A failed or empty new lookup must not leave an old candidate
+        # installable behind a fresh error message.
+        self._discovered = []
+        await modal.show_results([])
         if not text:
             modal.note(
                 "a source is needed — a directory path, or "
@@ -1144,13 +1158,14 @@ class ConsoleScreen(Screen[None]):
         except PaaError as exc:
             modal.note(exc.message)
             return
+        self._discovered = list(discovered)
         if not discovered:
+            await modal.show_results([])
             where = (
                 "the personal skills dir" if personal else f"{text!r}"
             )
             modal.note(f"no skills discovered in {where}")
             return
-        self._discovered = list(discovered)
         labels = []
         for skill in discovered:
             description = skill.contract.description.strip()
@@ -1160,12 +1175,53 @@ class ConsoleScreen(Screen[None]):
             )
         await modal.show_results(labels)
         modal.note(
-            "enter installs the highlighted skill through all five gates — "
-            "local skills are unsigned; your Enter is the opt-in the "
-            "signature gate needs"
+            "select a candidate and press Enter to review its metadata. "
+            "A second Enter on that candidate explicitly confirms installation."
+        )
+
+    def _skill_review(self, skill: DiscoveredSkill) -> str:
+        """Render only trust facts declared by the discovered skill."""
+        contract = skill.contract
+        invocation = contract.invocation
+        permissions = ", ".join(
+            permission.value for permission in contract.required_permissions
+        ) or "none declared"
+        env_names = ", ".join(invocation.env_allowlist) or "none declared"
+        signature = (
+            "provided; verification outcome is determined by the SIGNATURE gate"
+            if contract.signature
+            else "not provided — unsigned/unverified"
+        )
+        return "\n".join(
+            [
+                f"SKILL: {contract.skill_name} v{contract.version}",
+                f"Description: {contract.description}",
+                f"Source type: {skill.source}",
+                f"Source directory: {skill.skill_dir}",
+                "Publisher: not declared in the discovered contract",
+                f"Source URI: {contract.source_uri or 'not declared'}",
+                f"Content checksum: {contract.source_checksum or 'not declared'}",
+                f"Signature: {signature}",
+                f"Risk profile: {contract.risk_profile:.2f} (0–1)",
+                f"Required permissions: {permissions}",
+                f"Invocation: {invocation.kind} → {invocation.target}",
+                f"Working directory: {invocation.working_dir or 'not declared'}",
+                f"Entrypoint file: {invocation.entrypoint_file or 'not declared'}",
+                f"Server command: {' '.join(invocation.server_command) or 'not declared'}",
+                f"Credential names allowed: {env_names}",
+                "Install gates: SIGNATURE → CONTENT_HASH → AST_SCAN → "
+                "PERMISSIONS → SMOKE_TEST",
+                "No installation has started. The next Enter is explicit consent.",
+            ]
         )
 
     def _install_requested(self, modal: InstallSourceModal, index: int) -> None:
+        if not self._discovered or index < 0 or index >= len(self._discovered):
+            modal.note("select a discovered skill before continuing")
+            return
+        if not modal.is_reviewed(index):
+            modal.review_candidate(index, self._skill_review(self._discovered[index]))
+            return
         if self._installing:
             # Textual's ``exclusive=True`` would cancel the in-flight worker —
             # the opted-in install — at an arbitrary await point (mid-gates,
@@ -1186,7 +1242,8 @@ class ConsoleScreen(Screen[None]):
             self._installing = False
 
     async def _install_gated(self, modal: InstallSourceModal, index: int) -> None:
-        if not self._discovered:
+        if not self._discovered or index < 0 or index >= len(self._discovered):
+            modal.note("the selected skill is no longer available — discover it again")
             return
         skill = self._discovered[index]
         try:
@@ -1195,6 +1252,7 @@ class ConsoleScreen(Screen[None]):
             # The gates' own refusals arrive as reports (below); this is
             # the flow's own named failure (e.g. PAA_HOME vanished) and
             # renders in place too, never as a crash out of the console.
+            modal.clear_review()
             modal.note(exc.message)
             return
         _chat_app(self).journal.log(

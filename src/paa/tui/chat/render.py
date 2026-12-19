@@ -2,63 +2,129 @@
 
 The TUI widgets (:mod:`paa.tui.chat.widgets`) and the plain loop
 (:mod:`paa.tui.chat.plain`) shape hostile text and format the same numbers.
-This module is where the shared half lives, deliberately free of any Textual
-import so ``paa chat --plain`` works with the ``[tui]`` extra not installed
-(the package docstring states the rule: this package is the only place in the
-tree that imports Textual, and :mod:`paa.tui.chat.plain` never does).
+This module is deliberately free of any Textual import so `paa chat --plain`
+works with the `[tui]` extra not installed.
 
-Input robustness (spec §3.2 "input fuzz: unicode, CJK, ANSI injection on the
-renderer"): every text that enters a rendered surface passes through
-:func:`sanitize`, which strips ANSI escape sequences and control characters.
-Textual renders Segments rather than passthrough bytes and a plain terminal
-ignores nothing, but user text is hostile input and is neutralised at the
-door anyway on both surfaces.
+Streaming sanitization is stateful: arbitrary provider chunk boundaries must
+not split an escape sequence into printable fragments.
 """
 
 from __future__ import annotations
 
-import re
 from typing import Final
 
-__all__ = ["MAX_TEXT_CHARS", "fmt_tokens", "sanitize"]
+__all__ = ["MAX_TEXT_CHARS", "TerminalSanitizer", "fmt_tokens", "sanitize"]
 
-#: One message is bounded on the screen: the ledger and the cold lake keep
-#: the full text, the render surface shows a bounded prefix so one
-#: pathological paste cannot stall the render loop.
 MAX_TEXT_CHARS: Final = 100_000
 
-#: ANSI CSI/OSC escapes and C0 controls except newline/tab. The CSI
-#: parameter class includes ``:`` (ITU T.516 colon-separated SGR
-#: sub-parameters, e.g. ``\x1b[38:2::255:0:0m``) and the ``<``/``=``/``>``
-#: private-mode prefixes, so none of those survive as bracket junk.
-_ANSI_RE: Final = re.compile(
-    r"\x1b\[[<=>]?[0-9;:?]*[ -/]*[@-~]"  # CSI … final byte
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC … BEL/ST (unterminated too)
-    r"|\x1b[@-Z\\-_]"  # two-byte escapes
-)
-#: C0 controls except newline (0x0A) and tab (0x09). Carriage return (0x0D)
-#: is stripped like the rest: the plain surface writes sanitized text raw to
-#: the terminal, where a CR would rewrite the current line — hostile text
-#: could forge prompts and system notes over the streamed reply. ``\r\n``
-#: degrades to ``\n``, which passes through anyway.
-_CTRL_RE: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\x7f]")
+
+class TerminalSanitizer:
+    """Incrementally remove terminal control sequences from untrusted text.
+
+    CSI, OSC, DCS/SOS/PM/APC, two-byte ESC sequences and C1 controls are
+    consumed across calls to :meth:`feed`. Newline and tab are retained;
+    carriage return and other C0 controls are removed. Incomplete sequences
+    are discarded when the stream ends (the caller simply drops this parser).
+    """
+
+    __slots__ = ("_state", "_string_kind", "_emitted")
+
+    def __init__(self) -> None:
+        self._state = "normal"
+        self._string_kind = "string"
+        self._emitted = 0
+
+    def feed(self, chunk: str) -> str:
+        """Return safe printable text from the next stream chunk."""
+        output: list[str] = []
+
+        def emit(char: str) -> None:
+            if self._emitted < MAX_TEXT_CHARS:
+                output.append(char)
+                self._emitted += 1
+
+        for char in chunk:
+            code = ord(char)
+            state = self._state
+
+            if state == "normal":
+                if char == "\x1b":
+                    self._state = "escape"
+                elif code == 0x9B:
+                    self._state = "csi"
+                elif code == 0x9D:
+                    self._string_kind = "osc"
+                    self._state = "osc"
+                elif code in {0x90, 0x98, 0x9E, 0x9F}:
+                    self._string_kind = "string"
+                    self._state = "string"
+                elif code == 0x9C or code == 0x7F or 0x80 <= code <= 0x9F:
+                    continue
+                elif code < 0x20:
+                    if char in {"\n", "\t"}:
+                        emit(char)
+                else:
+                    emit(char)
+                continue
+
+            if state == "escape":
+                if char == "[":
+                    self._state = "csi"
+                elif char == "]":
+                    self._string_kind = "osc"
+                    self._state = "osc"
+                elif char in {"P", "X", "^", "_"}:
+                    self._string_kind = "string"
+                    self._state = "string"
+                elif 0x20 <= code <= 0x2F:
+                    self._state = "escape_intermediate"
+                else:
+                    # Complete two-byte escape, nested ESC, or invalid byte.
+                    self._state = "escape" if char == "\x1b" else "normal"
+                continue
+
+            if state == "escape_intermediate":
+                if 0x30 <= code <= 0x7E:
+                    self._state = "normal"
+                elif 0x20 <= code <= 0x2F:
+                    continue
+                else:
+                    self._state = "escape" if char == "\x1b" else "normal"
+                continue
+
+            if state == "csi":
+                if 0x40 <= code <= 0x7E or code == 0x9C:
+                    self._state = "normal"
+                elif char == "\x1b":
+                    self._state = "escape"
+                continue
+
+            if state in {"osc", "string"}:
+                if (state == "osc" and char == "\x07") or code == 0x9C:
+                    self._state = "normal"
+                elif char == "\x1b":
+                    self._state = "string_escape"
+                continue
+
+            # OSC/DCS/SOS/PM/APC strings terminate on ESC backslash.
+            if state == "string_escape":
+                if char == "\\":
+                    self._state = "normal"
+                elif char == "\x1b":
+                    self._state = "string_escape"
+                else:
+                    self._state = self._string_kind
+
+        return "".join(output)
 
 
 def sanitize(text: str) -> str:
-    """Neutralise ANSI escapes and control characters in user-visible text.
-
-    Newlines and tabs pass through (real content); everything a terminal
-    would *execute* rather than *display* is dropped in place. A NUL byte
-    is an ordinary control byte here — dropped in place like the rest of
-    the C0 range, so the text after it still renders; the C-string
-    truncation reading would discard the tail, which is not what a
-    renderer should do with hostile input.
-    """
-    return _CTRL_RE.sub("", _ANSI_RE.sub("", text))[:MAX_TEXT_CHARS]
+    """Sanitize one complete value (use TerminalSanitizer for streaming)."""
+    return TerminalSanitizer().feed(text)
 
 
 def fmt_tokens(value: int) -> str:
-    """``2300`` → ``2.3k``, ``870`` → ``870``. The gauge's number format."""
+    """`2300` → `2.3k`, `870` → `870`. The gauge's number format."""
     if value >= 1000:
         return f"{value / 1000:.1f}k"
     return str(value)

@@ -68,9 +68,10 @@ def test_drive_parses_id(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.args["correlation_id"] == str(uid)
 
 
-def test_status_unknown_task() -> None:
-    with pytest.raises(ValueError, match="no such task"):
-        dispatch("status 12345678-1234-1234-1234-123456789012", _rows())
+def test_status_accepts_terminal_task_outside_open_snapshot() -> None:
+    result = dispatch("status 12345678-1234-1234-1234-123456789012", _rows())
+    assert result.kind is CommandKind.STATUS
+    assert result.args["correlation_id"] == "12345678-1234-1234-1234-123456789012"
 
 
 def test_status_known_task(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -89,9 +90,10 @@ def test_status_known_task(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.args["correlation_id"] == str(uid)
 
 
-def test_ledger_unknown_task() -> None:
-    with pytest.raises(ValueError, match="no such task"):
-        dispatch("ledger 12345678-1234-1234-1234-123456789012", _rows())
+def test_ledger_accepts_terminal_task_outside_open_snapshot() -> None:
+    result = dispatch("ledger 12345678-1234-1234-1234-123456789012", _rows())
+    assert result.kind is CommandKind.LEDGER
+    assert result.args["correlation_id"] == "12345678-1234-1234-1234-123456789012"
 
 
 def test_ledger_known_task(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,3 +221,31 @@ def test_empty_line() -> None:
     # Whitespace and newlines only → swallowed as an ignore, not an error.
     result = dispatch("   \n  ", _rows())
     assert result.kind is CommandKind.IGNORE
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        "--approve --reject",
+        "--reject --approve",
+        "--approve --approve",
+        "--reject --reject",
+    ],
+)
+def test_gate_rejects_repeated_or_conflicting_decision_flags(flags: str) -> None:
+    with pytest.raises(ValueError, match="exactly one gate decision flag"):
+        dispatch(
+            f"gate 12345678-1234-1234-1234-123456789012 {flags}",
+            _rows(),
+        )
+
+
+def test_gate_without_decision_remains_a_safe_tristate() -> None:
+    result = dispatch("gate 12345678-1234-1234-1234-123456789012", _rows())
+    assert result.kind is CommandKind.GATE
+    assert result.args["approved"] == ""
+
+
+@pytest.mark.parametrize("command", ["refresh", "r"])
+def test_refresh_command_is_recognized(command: str) -> None:
+    assert dispatch(command, _rows()).kind is CommandKind.REFRESH
