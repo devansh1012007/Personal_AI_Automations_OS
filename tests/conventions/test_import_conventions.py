@@ -205,6 +205,7 @@ TYPE_CHECKING_CLASSES: dict[str, str] = {
     "paa.runtime": "C",
     "paa.skills.adapters.base": "E",
     "paa.skills.adapters.claw_hub": "E",
+    "paa.skills.adapters.marketplace": "E",
     "paa.skills.adapters.mcp": "E",
     "paa.skills.adapters.native": "E",
     "paa.skills.usa": "E",
@@ -354,6 +355,10 @@ TYPE_CHECKING_NOTES: dict[str, str] = {
     "paa.runtime": "names paa.models.router, which it does not otherwise import: +32.7 ms",
     "paa.skills.adapters.base": "names paa.sandbox.base, paa.skills.contracts and secrets: +2.5 ms",
     "paa.skills.adapters.claw_hub": "names paa.sandbox.base and paa.skills.adapters.base: +0.7 ms",
+    "paa.skills.adapters.marketplace": (
+        "names paa.sandbox.base and paa.skills.adapters.base, both already "
+        "imported at runtime by the composed claw adapter: ~0 ms"
+    ),
     "paa.skills.adapters.mcp": "names collections.abc and paa.sandbox.base: -0.5 ms",
     "paa.skills.adapters.native": "names the sandbox, the adapters and the contracts: -0.4 ms",
     "paa.skills.usa": "names the sandbox, the contracts, the registry and the secrets: +2.2 ms",

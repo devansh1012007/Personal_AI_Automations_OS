@@ -205,7 +205,7 @@ class TestSkillsList:
         assert "installed packages" in result.stdout
         # The package table's row: name, version, kind, publisher.
         assert "greeter" in result.stdout
-        assert "claw_hub" in result.stdout
+        assert "skill" in result.stdout
         assert "unverified" in result.stdout
 
 
@@ -223,7 +223,9 @@ class TestSkillsActivate:
 
         assert result.exit_code == 0, result.stdout
         assert "activated greeter" in result.stdout
-        assert "claw_hub" in result.stdout
+        # PLAN:marketplace-adapter:C03 — activation re-stamps the staged
+        # contract as the marketplace provider.
+        assert "marketplace" in result.stdout
         # And the capability is live for chat now.
         listed = runner.invoke(app, ["skills", "list"])
         assert listed.exit_code == 0, listed.stdout

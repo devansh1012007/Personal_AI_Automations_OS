@@ -300,7 +300,9 @@ class TestInstallThroughTheGates:
             assert _cell(skills, "greeter/1.0.0", "version") == "1.0.0"
             assert _cell(skills, "greeter/1.0.0", "state") == "live"
             assert _cell(skills, "greeter/1.0.0", "signature") == "unverified"
-            assert _cell(skills, "greeter/1.0.0", "provider") == "claw_hub"
+            # PLAN:marketplace-adapter:C03 — a five-gate install activates as the
+            # marketplace provider; personal drop-zone skills stay claw_hub.
+            assert _cell(skills, "greeter/1.0.0", "provider") == "marketplace"
 
             # And it really happened: staged bytes, ledger lineage.
             staged = paa_home / "skills" / "installed" / "greeter" / "1.0.0"

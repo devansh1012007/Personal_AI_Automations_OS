@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from paa.skills.adapters.base import SecretProvider, SkillAdapter, SkillResult
 from paa.skills.adapters.claw_hub import ClawHubAdapter
+from paa.skills.adapters.marketplace import MarketplaceAdapter
 from paa.skills.adapters.mcp import MCPClient, McpServerAdapter
 from paa.skills.adapters.native import NativeAdapter
 from paa.skills.adapters.registry import (
@@ -26,6 +27,7 @@ __all__ = [
     "AdapterFactory",
     "ClawHubAdapter",
     "MCPClient",
+    "MarketplaceAdapter",
     "McpServerAdapter",
     "NativeAdapter",
     "SecretProvider",

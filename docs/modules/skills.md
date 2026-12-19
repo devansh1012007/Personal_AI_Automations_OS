@@ -4,10 +4,10 @@
 
 - **Name:** Skills (Unified Skill Adapter)
 - **Path:** `src/paa/skills/`
-- **Main responsibility:** Discover, authorize, invoke, and validate skills via a single dispatch state machine; secret broker; Claw-Hub / MCP / native adapters.
+- **Main responsibility:** Discover, authorize, invoke, and validate skills via a single dispatch state machine; secret broker; Claw-Hub / Marketplace / MCP / native adapters.
 - **Architectural layer:** Integration
 - **Entrypoints:** `UnifiedSkillAdapter.dispatch()`, `SkillRegistry.register()/search()`
-- **Public interfaces:** `SkillContract`, `SkillInvocation`, `SkillResult` (`contracts.py`); `SkillRegistry` (`registry.py`); `UnifiedSkillAdapter` (`usa.py`); `SecretBroker`, `SecretValue` (`secrets.py`); `SkillAdapter`, `SecretProvider` (`adapters/base.py`); `ClawHubAdapter`, `MCPClient`/`McpServerAdapter`, `NativeAdapter` (`adapters/`)
+- **Public interfaces:** `SkillContract`, `SkillInvocation`, `SkillResult` (`contracts.py`); `SkillRegistry` (`registry.py`); `UnifiedSkillAdapter` (`usa.py`); `SecretBroker`, `SecretValue` (`secrets.py`); `SkillAdapter`, `SecretProvider` (`adapters/base.py`); `ClawHubAdapter`, `MarketplaceAdapter`, `MCPClient`/`McpServerAdapter`, `NativeAdapter` (`adapters/`)
 - **Other modules that depend on it:** None outside `src/paa/skills/` — skills is self-contained and not yet wired into the orchestrator's main task path (`__init__.py` consumers note)
 
 ## Purpose and responsibilities
@@ -67,6 +67,7 @@ invalidates handle on exit (`skills/secrets.py:522`). Audit log of accesses/deni
   `McpServerAdapter` runs start→initialize→work→close per operation and gates
   every tool on `manifest ∩ mandate ∩ policy`, journalling refusals as
   `TOOL_CALL_DENIED` ledger rows when a ledger is bound.
+- `marketplace.py`: installed packages under `PAA_HOME/skills/installed/<name>/<version>/`; selects the highest SemVer per skill, stamps marketplace provenance, and delegates the contained invocation to `ClawHubAdapter`.
 - `claw_hub.py`: OpenClaw skill directories (`SKILL.md` + Python scripts);
   runs entrypoints under sandbox with skill dir mounted read-only; args via
   JSON file in argv (`--paa-args`), never env (`skills/adapters/claw_hub.py:78`).
@@ -108,8 +109,9 @@ invalidates handle on exit (`skills/secrets.py:522`). Audit log of accesses/deni
 
 ## Modification impact
 
-- Adding an adapter: implement `SkillAdapter`, register in `USA._adapters` by
-  `provider` name.
+- Adding an adapter: implement `SkillAdapter`, register its factory with
+  `adapters.registry.register_adapter`, and wire provider-specific construction
+  at the owning dispatch surface (for chat, `ChatExtensionSurface._usa_for`).
 - Changing `required_permissions` enforcement affects all skill invocations.
 - Tests: `tests/skills/` (51 tests per README).
 
