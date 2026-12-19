@@ -534,6 +534,52 @@ class QdrantVectorStore(VectorStore):
             ) from exc
         return removed
 
+    async def retain_only(self, collection: str, ids: Sequence[str]) -> int:
+        """Remove points whose external ids are not in the supplied live set."""
+        keep_ids = sorted({_encode_id(str(point_id)) for point_id in ids})
+        result = await self._call(self._sync_retain_only, collection, keep_ids)
+        return int(result)
+
+    def _sync_retain_only(self, collection: str, keep_ids: list[str]) -> int:
+        """Enumerate a collection and delete the complement of the live set.
+
+        Qdrant point ids are UUID-encoded representations of external ids.
+        Scroll is completed before deletion so offset pagination cannot skip
+        points as the collection shrinks.
+        """
+        client, models = self._require()
+        self._require_collection(collection)
+        keep = set(keep_ids)
+        stale: list[Any] = []
+        offset: Any = None
+        try:
+            while True:
+                points, next_offset = client.scroll(
+                    collection_name=collection,
+                    limit=512,
+                    offset=offset,
+                    with_payload=False,
+                    with_vectors=False,
+                )
+                stale.extend(point.id for point in points if str(point.id) not in keep)
+                if next_offset is None:
+                    break
+                offset = next_offset
+            if stale:
+                client.delete(
+                    collection_name=collection,
+                    points_selector=models.PointIdsList(points=stale),
+                    wait=True,
+                )
+        except Exception as exc:
+            raise StorageError(
+                f"retain-only reconciliation failed: {exc}",
+                substrate=_SUBSTRATE,
+                collection=collection,
+                live_count=len(keep),
+            ) from exc
+        return len(stale)
+
     async def count(self, collection: str) -> int:
         result = await self._call(self._sync_count, collection)
         return int(result)
