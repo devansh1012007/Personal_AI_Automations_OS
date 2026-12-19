@@ -290,33 +290,39 @@ class TestDiscover:
         with pytest.raises(SkillContractError, match="inside the skill directory"):
             ClawHubAdapter(skill_dir).build_contract(skill_dir)
 
-    async def test_env_allowlist_is_refused_for_this_provider(self, tmp_path: Path) -> None:
-        """An env_allowlist here advertises access that can never succeed.
+    async def test_env_allowlist_builds_a_secreted_contract(self, tmp_path: Path) -> None:
+        """An ``env_allowlist`` names secrets the skill may read via the broker.
 
-        The claw_hub sandbox spec carries no secret channel — no env allowlist,
-        no control line to the broker — so a contract declaring one used to
-        register and then silently never resolve anything. The declaration is
-        now refused at contract time, loudly, and discovery skips the skill
-        instead of surfacing a capability the runtime cannot honour.
+        The declaration used to be refused outright — the sandbox spec carried
+        no secret channel a script could reach. Since ADR-0064 it is honoured:
+        the names land on the invocation's ``env_allowlist`` (the per-skill
+        name scope the broker proxy enforces) and naming a secret is treated
+        as *declaring* secret access, so ``PERM_SECRET_READ`` is auto-added
+        the way ``PERM_SANDBOX_RUN`` always was — the mode's authorization
+        gate, not a later broker refusal, decides whether it is ever issued.
         """
-        _make_skill(tmp_path)  # a good one
-        bad = tmp_path / "brokered"
-        bad.mkdir()
-        (bad / "SKILL.md").write_text(
+        skill_dir = _make_skill(tmp_path)  # a good one, no allowlist
+        brokered = tmp_path / "brokered"
+        brokered.mkdir()
+        (brokered / "SKILL.md").write_text(
             "---\n"
             "name: brokered\n"
-            "description: Declares a secret the sandbox cannot deliver.\n"
+            "description: Declares a secret the broker delivers to the skill.\n"
             "version: 1.0.0\n"
-            "env_allowlist: [API_KEY]\n"
+            "env_allowlist: [API_TOKEN]\n"
             "---\n"
             "body",
             encoding="utf-8",
         )
-        (bad / "main.py").write_text("print('{}')", encoding="utf-8")
-        with pytest.raises(SkillContractError, match="env_allowlist"):
-            ClawHubAdapter(bad).build_contract(bad)
-        contracts = await ClawHubAdapter(tmp_path).discover()
-        assert [c.skill_name for c in contracts] == ["greeter"]
+        (brokered / "main.py").write_text("print('{}')", encoding="utf-8")
+        contract = ClawHubAdapter(brokered).build_contract(brokered)
+        assert contract.invocation.env_allowlist == ("API_TOKEN",)
+        assert Permission.SECRET_READ in contract.required_permissions
+        assert Permission.SANDBOX_RUN in contract.required_permissions
+        # The plain skill is untouched: no allowlist, no auto-added permission.
+        plain = ClawHubAdapter(tmp_path).build_contract(skill_dir)
+        assert plain.invocation.env_allowlist == ()
+        assert Permission.SECRET_READ not in plain.required_permissions
 
 
 class TestInvoke:

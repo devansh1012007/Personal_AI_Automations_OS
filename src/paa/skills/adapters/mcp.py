@@ -114,6 +114,38 @@ captures it in the background (so a chatty child cannot wedge on a full pipe)
 and reports it in the final :class:`~paa.sandbox.base.SandboxResult` that
 ``close()`` returns. This client follows that contract: stderr is a teardown
 fact, not a stream it can consume.
+
+HTTP transport (ADR-0063)
+-------------------------
+The same client/adapter also speaks MCP **streamable-HTTP** (ADR-0063): each
+JSON-RPC message is its own ``POST`` to the server URL, the reply is either a
+``application/json`` body or a ``text/event-stream`` whose ``data:`` frames
+carry JSON-RPC objects (the SSE framing is a *transport* detail, not a stream
+the client keeps open). The facts that shape this half:
+
+* **no GET stream, no server-initiated requests** — the plugins plan §7B
+  decision: this runtime is the sole initiator, so a client-side GET stream
+  would exist only to receive requests this client refuses to service anyway.
+  Only the POST reply stream is read, and it ends when the matching response
+  arrives;
+* **session-id echo** — a server may answer ``initialize`` with an
+  ``Mcp-Session-Id`` header; the client captures it and echoes it on every
+  later POST of that session, exactly once per session lifetime;
+* **https-only, loopback excepted** — :class:`SkillInvocation.server_url`
+  enforces it at the contract boundary (cleartext is a dev/tests affordance
+  for ``127.*`` / ``localhost`` / ``::1`` only), because the URL rides a
+  persisted registry row writable through the chat surface;
+* **bearer resolved host-side** — the client stores the secret *name*
+  (informational only); the adapter resolves the *value* through the bound
+  secret broker once per session and hands it to the client as an internal
+  kwarg that exists only for the duration of the HTTP call. The name is never
+  a credential; the value is never logged;
+* **remote code is still gated** — an HTTP tool executes *outside* sandbox
+  containment by construction (no local child exists to contain), which is
+  exactly why the manifest leg still demands ``PERM_NET_EGRESS``
+  (ADR-0063) and the sandbox refusal surface is unchanged: a sandbox must be
+  bound (dispatch refuses without one, uniformly with stdio), but in URL mode
+  it is never *opened* — no child, no workspace jail, no env allowlist.
 """
 
 from __future__ import annotations
@@ -127,11 +159,12 @@ import shutil
 import tempfile
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import structlog
 
 from paa.coder.journal import (
@@ -140,7 +173,7 @@ from paa.coder.journal import (
     args_sha256_of,
 )
 from paa.coder.loop import ToolCtx
-from paa.core.errors import PermissionDeniedError, SandboxError, SkillContractError
+from paa.core.errors import PaaError, PermissionDeniedError, SandboxError, SkillContractError
 from paa.core.types import Permission, PermissionMode
 from paa.ledger.events import canonical_json
 from paa.sandbox.base import SandboxSpec
@@ -177,6 +210,13 @@ _MAX_TOOL_PAGES = 100
 #: host-side buffer grows without limit as the server keeps streaming.
 _MAX_CONTENT_LENGTH = 4 * 1024 * 1024
 
+#: Upper bound on one HTTP response body (4 MiB) — the same figure the stdio
+#: side caps a ``Content-Length`` body at. A response stream larger than this
+#: is refused rather than buffered: the reply to a single JSON-RPC message has
+#: no honest reason to approach it, and an unbounded read would let a hostile
+#: or broken server pin host memory on every call.
+_MAX_HTTP_BODY = 4 * 1024 * 1024
+
 #: Read-side framing states. ``None`` (line mode) means the next complete line
 #: is a payload unless it opens a ``Content-Length`` header block; the other two
 #: states are *inside* such a block, held open across chunk boundaries by
@@ -194,19 +234,52 @@ class MCPClient:
     drive concurrently. There is no unsandboxed spawn: :meth:`start` requires
     the containment backend, and the child is its session's — env allowlist,
     workspace jail, resource envelope, whole-tree kill on close.
+
+    HTTP transport (ADR-0063): constructed with ``url`` instead of
+    ``command``, the same handshake/list/call methods run over MCP
+    streamable-HTTP — one ``POST`` per JSON-RPC message — instead of a spawned
+    child, and the sandbox is never opened. Exactly one of ``command`` /
+    ``url`` must be given: the two transports share the id/futures machinery
+    but not the wire.
     """
 
     def __init__(
         self,
-        command: tuple[str, ...] | list[str],
+        command: Sequence[str] | None = None,
         *,
+        url: str | None = None,
+        bearer_secret: str | None = None,
         write_framing: str = "line",
     ) -> None:
         if write_framing not in ("line", "content-length"):
             raise ValueError(
                 f"write_framing must be 'line' or 'content-length', got {write_framing!r}"
             )
-        self._command = tuple(command)
+        if (command is None) == (url is None):
+            raise PaaError(
+                "MCPClient needs exactly one of command (stdio) or url (HTTP), "
+                f"got command={command!r} url={url!r}"
+            )
+        self._command = tuple(command) if command is not None else None
+        #: The MCP streamable-HTTP endpoint, or ``None`` in stdio mode. The
+        #: URL itself is policy-checked upstream (SkillInvocation.server_url);
+        #: this client is the dumb wire.
+        self._url = url
+        #: The *name* of the bearer secret — informational only, never a
+        #: credential. The adapter resolves the value through the bound
+        #: secret broker and passes it via ``bearer_value``; it exists only
+        #: for the duration of each HTTP call and is never logged.
+        self._bearer_secret = bearer_secret
+        self._bearer_value: str | None = None
+        #: ``Mcp-Session-Id`` captured from the ``initialize`` response and
+        #: echoed on every later POST of this client's lifetime — one
+        #: logical session per client, no re-binding.
+        self._session_id: str | None = None
+        #: The per-call JSON-RPC budget the adapter armed for this session —
+        #: ``None`` means the :data:`_DEFAULT_TIMEOUT` default. Kept here so
+        #: every HTTP exchange (handshake included) runs under the caller's
+        #: one clock, the same contract the stdio ``call`` honours.
+        self._call_timeout: float | None = None
         self._write_framing = write_framing
         self._session: SandboxSession | None = None
         #: The root child's PID, captured at open and kept after teardown: the
@@ -265,6 +338,11 @@ class MCPClient:
         """
         if self._session is not None or self._closed:
             raise RuntimeError("MCP client session was already started or closed")
+        if self._url is not None:
+            # The HTTP transport has no child to contain: a start() here would
+            # silently be a no-op that callers mistake for a live session.
+            # Refuse loudly instead — the adapter's HTTP path never calls it.
+            raise RuntimeError("MCP HTTP client needs no start; use call/notify directly")
 
         if workspace is None:
             ws = Path(tempfile.mkdtemp(prefix="paa-mcp-"))
@@ -295,6 +373,7 @@ class MCPClient:
         assert self._session is not None
         self._pid = self._session.pid
         self._reader_task = asyncio.create_task(self._read_loop())
+        assert self._command is not None  # start() is stdio-only; URL mode refuses above
         log.debug("skills.mcp.started", command=self._command[0])
 
     @property
@@ -323,8 +402,12 @@ class MCPClient:
         owned scratch workspace is removed with it.
 
         Pending calls are failed with :class:`ConnectionError` after the
-        teardown so an awaiting caller unblocks rather than waiting out its
+        teardown so an awaiting caller unblocks rather than waiting out their
         own timeout.
+
+        In URL mode there is no child to kill: closing just fails the pending
+        futures (the per-POST transports close with their own responses) and
+        still returns ``None``.
         """
         self._closed = True
         if self._reader_task is not None:
@@ -476,11 +559,17 @@ class MCPClient:
         """Send a request and await its correlated reply.
 
         :raises ConnectionError: the client is not running, the pipe is broken,
-            or the server exited before replying.
+            or the server exited before replying (HTTP: the endpoint refused,
+            answered non-2xx, or the body never matched the request id).
         :raises TimeoutError: no reply arrived within ``timeout`` seconds. The
             pending slot is abandoned so a late reply is treated as an unknown id
             rather than resolving a caller that has already given up.
         """
+        if self._url is not None:
+            return await self._http_call(
+                {"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": params or {}},
+                expect_response=True,
+            )  # type: ignore[return-value]
         if self._closed or self._session is None:
             raise ConnectionError("MCP client is not running")
 
@@ -509,7 +598,169 @@ class MCPClient:
 
     async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         """Send a JSON-RPC notification (no id, no reply expected)."""
+        if self._url is not None:
+            # A notification has no id to correlate: the POST's 2xx (with any
+            # body) is the whole exchange, exactly the spec's "server MAY
+            # return 202". ``expect_response=False`` also tolerates a server
+            # that answers with an empty body.
+            await self._http_call(
+                {"jsonrpc": "2.0", "method": method, "params": params or {}},
+                expect_response=False,
+            )
+            return
         await self._send({"jsonrpc": "2.0", "method": method, "params": params or {}})
+
+    # -- HTTP transport (ADR-0063) -------------------------------------------
+
+    async def _http_call(
+        self,
+        payload: dict[str, Any],
+        *,
+        expect_response: bool,
+    ) -> dict[str, Any] | None:
+        """One MCP streamable-HTTP exchange: POST ``payload``, find its reply.
+
+        Each call builds and closes its own :class:`httpx.AsyncClient` — a
+        session is a handful of POSTs per adapter operation, so pooling buys
+        nothing and a per-call client guarantees no connection (and no bearer
+        header) outlives the exchange. Redirects are refused
+        (``follow_redirects=False``): a 3xx would silently move the bearer
+        value and the JSON-RPC traffic to a host the contract never named, so
+        it must surface as an error, not be followed.
+
+        The reply hunt: ``application/json`` bodies are one JSON-RPC object;
+        ``text/event-stream`` bodies are scanned for ``data:`` frames, each
+        parsed, and the first JSON-RPC object whose ``id`` matches the request
+        (or any id-less ``error`` object for a failed correlation) is the
+        answer. A server that frames its replies in SSE is answered the same
+        as one that does not — the framing is a transport detail. The read is
+        capped at :data:`_MAX_HTTP_BODY` bytes.
+
+        :raises PaaError: non-2xx status (the endpoint itself spoke, and
+            what it said is "no").
+        :raises ConnectionError: transport-level failure (DNS, refused, TLS,
+            redirect — anything httpx could not or would not complete).
+        :raises TimeoutError: no matching reply within ``timeout`` seconds —
+            the same per-call budget the stdio side arms.
+        """
+        assert self._url is not None
+        headers: dict[str, str] = {"Accept": "application/json, text/event-stream"}
+        if self._bearer_value is not None:
+            # The VALUE, resolved by the adapter from the broker, never the
+            # name; it exists for this call only and is not logged.
+            headers["Authorization"] = f"Bearer {self._bearer_value}"
+        if self._session_id is not None:
+            headers["Mcp-Session-Id"] = self._session_id
+
+        request_id = payload.get("id")
+        effective_timeout = _DEFAULT_TIMEOUT if self._call_timeout is None else self._call_timeout
+        try:
+            # The same per-call budget the stdio side arms via ``wait_for``:
+            # an endpoint that accepts the connection but never finishes its
+            # reply stream must cost the caller their budget, not hang the
+            # dispatch on httpx's own defaults.
+            async with httpx.AsyncClient(
+                transport=self._http_transport,
+                follow_redirects=False,
+                timeout=effective_timeout,
+            ) as client:
+                response = await asyncio.wait_for(
+                    client.post(self._url, json=payload, headers=headers),
+                    timeout=effective_timeout,
+                )
+        except TimeoutError:
+            raise TimeoutError(
+                f"MCP HTTP request timed out after {effective_timeout}s"
+            ) from None
+        except httpx.HTTPError as exc:
+            raise ConnectionError(f"MCP HTTP transport failed: {exc}") from exc
+
+        session_header = response.headers.get("mcp-session-id")
+        if session_header:
+            # Capture once per client (== per MCP session): every later POST
+            # of this session echoes it.
+            self._session_id = session_header
+
+        if response.status_code // 100 != 2:
+            raise PaaError(
+                f"MCP HTTP endpoint answered {response.status_code}",
+                url=self._url,
+                status=response.status_code,
+            )
+
+        if not expect_response:
+            # A notification: a 2xx is success even with no (or a non-matching)
+            # body. Best effort: if a body did arrive and it is a JSON-RPC
+            # error object, surface it rather than swallowing it.
+            if response.content:
+                for message in self._http_json_messages(response):
+                    _raise_on_rpc_error(message, str(payload.get("method", "notification")))
+            return None
+
+        for message in self._http_json_messages(response):
+            if message.get("id") == request_id:
+                _raise_on_rpc_error(message, str(payload.get("method", "request")))
+                return message
+        # A 2xx whose body never answered *this* request is indistinguishable
+        # from the server hanging up mid-exchange: fail as a connection
+        # failure, not a timeout the caller might retry into the same void.
+        raise ConnectionError(
+            f"MCP HTTP response never answered request id {request_id!r}"
+        )
+
+    def _http_json_messages(self, response: httpx.Response) -> list[dict[str, Any]]:
+        """Every JSON-RPC object in one response body, JSON or SSE framed.
+
+        The body cap is enforced on the accumulated bytes: a response stream
+        larger than :data:`_MAX_HTTP_BODY` is refused rather than buffered
+        whole. SSE parsing is line-based: ``data:`` lines accumulate until a
+        blank line dispatches them as one event's data (the spec's framing);
+        ``event:`` and comment lines are ignored. Malformed JSON in a frame is
+        skipped — one bad frame must not kill the exchange, the same leniency
+        the stdio read loop gives a malformed line.
+        """
+        body = b""
+        for chunk in response.iter_bytes():
+            body += chunk
+            if len(body) > _MAX_HTTP_BODY:
+                raise PaaError(
+                    "MCP HTTP response exceeds the 4 MiB read cap",
+                    url=self._url,
+                )
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+
+        messages: list[dict[str, Any]] = []
+        if content_type == "text/event-stream":
+            data_lines: list[str] = []
+            for line in body.decode("utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    if data_lines:
+                        self._http_append_data("\n".join(data_lines), messages)
+                        data_lines = []
+                    continue
+                if line.startswith("data:"):
+                    data_lines.append(line[len("data:"):].lstrip())
+            if data_lines:
+                self._http_append_data("\n".join(data_lines), messages)
+        else:
+            # ``application/json`` — or anything else with a body: a single
+            # JSON-RPC object.
+            self._http_append_data(body.decode("utf-8", errors="replace"), messages)
+        return messages
+
+    def _http_append_data(self, data: str, messages: list[dict[str, Any]]) -> None:
+        try:
+            parsed = json.loads(data)
+        except json.JSONDecodeError:
+            log.warning("skills.mcp.http_malformed_json", preview=data[:120])
+            return
+        if isinstance(parsed, dict):
+            messages.append(parsed)
+
+    #: Test seam: a pre-built httpx transport (``httpx.MockTransport``) so the
+    #: wire tests can drive the real client code without a socket. Production
+    #: leaves it ``None`` and httpx builds its own.
+    _http_transport: httpx.AsyncBaseTransport | None = None
 
     async def _send(self, message: dict[str, Any]) -> None:
         if self._session is None:
@@ -608,8 +859,10 @@ class McpServerAdapter(SkillAdapter):
 
     def __init__(
         self,
-        server_command: tuple[str, ...] | list[str],
+        server_command: tuple[str, ...] | list[str] | None = None,
         *,
+        url: str | None = None,
+        bearer_secret: str | None = None,
         write_framing: str = "line",
         version: str = "0.1.0",
         sandbox: Sandbox | None = None,
@@ -617,9 +870,29 @@ class McpServerAdapter(SkillAdapter):
         mandate_permissions: frozenset[Permission] | None = None,
         ledger: LedgerStore | None = None,
     ) -> None:
-        if not server_command:
+        if (server_command is None) == (url is None):
+            raise PaaError(
+                "McpServerAdapter needs exactly one of server_command (stdio) "
+                f"or url (HTTP), got server_command={server_command!r} url={url!r}"
+            )
+        self._server_command: tuple[str, ...] = (
+            tuple(server_command) if server_command is not None else ()
+        )
+        if server_command is not None and not self._server_command:
             raise ValueError("server_command must name an executable")
-        self._server_command = tuple(server_command)
+        #: MCP streamable-HTTP endpoint (ADR-0063), or ``None`` for stdio.
+        #: Not re-validated here: ``SkillInvocation.server_url`` is the policy
+        #: boundary (https-only except loopback, no fragment/userinfo), and the
+        #: adapter's own contracts go through it; a caller wiring the adapter
+        #: directly is trusted like any other host-side constructor caller.
+        self._url = url
+        #: The *name* of the bearer secret (never a value). In URL mode the
+        #: adapter resolves it through the bound secret broker once per
+        #: session — the broker's own ``PERM_SECRET_READ`` gate, audit record
+        #: and unknown-name refusal fire host-side, exactly as for stdio
+        #: env_allowlist names — and hands the client the revealed value as
+        #: an internal kwarg that exists only for the HTTP call duration.
+        self._bearer_secret = bearer_secret
         self._write_framing = write_framing
         self._version = version
         self._sandbox = sandbox
@@ -678,6 +951,7 @@ class McpServerAdapter(SkillAdapter):
         *,
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,  # noqa: ASYNC109 - session clock deliberately not armed; docstring
+        bearer_value: str | None = None,
     ) -> AsyncIterator[MCPClient]:
         """One contained server session: start, initialize, yield, close.
 
@@ -698,8 +972,30 @@ class McpServerAdapter(SkillAdapter):
         session's spec honestly declares no egress (the mode's promise is not
         contradicted by the spawn), and a call the gate granted is not spawned
         severed on backends that enforce the flag.
+
+        **URL mode never spawns.** The HTTP transport has no child, so there is
+        no ``sandbox.open``, no workspace jail and no env allowlist to apply —
+        containment is simply not a fact of this transport (the module
+        docstring's ADR-0063 section says why the gate still runs). The
+        ``backend`` argument is still accepted and its isolation level still
+        journalled, because the refusal surface is deliberately uniform: a
+        bound sandbox is required by :meth:`discover`/:meth:`invoke` in both
+        transports, it is just never opened over HTTP. ``bearer_value`` carries
+        the broker-resolved bearer for this session — it is passed to the
+        client, used in HTTP headers and dropped with the client at teardown;
+        it must never be journalled or logged.
         """
-        client = MCPClient(self._server_command, write_framing=self._write_framing)
+        client = self._new_client(bearer_value)
+        if self._url is not None:
+            client._call_timeout = timeout
+            try:
+                await client.initialize(
+                    timeout=_DEFAULT_TIMEOUT if timeout is None else timeout
+                )
+                yield client
+            finally:
+                await client.close()
+            return
         await client.start(
             backend, env=env, allow_network=Permission.NET_EGRESS in self._grants()
         )
@@ -708,6 +1004,20 @@ class McpServerAdapter(SkillAdapter):
             yield client
         finally:
             await client.close()
+
+    def _new_client(self, bearer_value: str | None) -> MCPClient:
+        """Build the transport-appropriate :class:`MCPClient`.
+
+        Stdio gets the server argv; HTTP gets the endpoint and the session's
+        bearer *value* (resolved by :meth:`_resolve_bearer`, existing only for
+        the client's call headers — never stored on the adapter, never logged).
+        """
+        if self._url is not None:
+            client = MCPClient(url=self._url, bearer_secret=self._bearer_secret)
+            client._bearer_value = bearer_value
+            return client
+        assert self._server_command
+        return MCPClient(self._server_command, write_framing=self._write_framing)
 
     async def discover(self) -> list[SkillContract]:
         """Handshake, list the server's tools, and map each *granted* one.
@@ -777,11 +1087,22 @@ class McpServerAdapter(SkillAdapter):
         if not isinstance(output_schema, dict) or output_schema.get("type") != "object":
             output_schema = {"type": "object"}
 
+        url_mode = self._url is not None
         invocation = SkillInvocation(
             kind="mcp_tool",
             target=raw_name,  # the server's exact tool name, not the normalised id
-            server_command=self._server_command,
+            server_command=() if url_mode else self._server_command,
+            server_url=self._url,
+            # A bearer-authenticated HTTP server resolves its credential by
+            # NAME through the host-side broker on every invoke; the name is
+            # the same list-of-names rule env_allowlist already carries.
+            env_allowlist=(self._bearer_secret,) if (url_mode and self._bearer_secret) else (),
         )
+        permissions = [Permission.SANDBOX_RUN.value, Permission.NET_EGRESS.value]
+        if url_mode and self._bearer_secret:
+            # Reading the named secret is part of the call's own manifest:
+            # the broker's gate fires once, host-side, before the HTTP POST.
+            permissions.append(Permission.SECRET_READ.value)
         return SkillContract.parse(
             {
                 "skill_name": name,
@@ -795,11 +1116,11 @@ class McpServerAdapter(SkillAdapter):
                 # needs PERM_SANDBOX_RUN — the claw_hub rule: an author who
                 # forgets it gets a contract that can never be dispatched —
                 # and MCP servers reach out of process, so egress is the
-                # honest default.
-                "required_permissions": [
-                    Permission.SANDBOX_RUN.value,
-                    Permission.NET_EGRESS.value,
-                ],
+                # honest default. In URL mode the tool executes outside the
+                # sandbox by construction, so egress (ADR-0063) and — when a
+                # bearer is configured — the secret the call itself must
+                # read are the honest manifest.
+                "required_permissions": permissions,
                 "invocation": invocation.model_dump(mode="json"),
             }
         )
@@ -840,12 +1161,49 @@ class McpServerAdapter(SkillAdapter):
                 skill_name=contract.skill_name,
             )
         for secret_name in names:
+            if secret_name == self._bearer_secret and self._url is not None:
+                # The bearer name is the one env_allowlist entry the HTTP
+                # transport genuinely needs the VALUE of — for the
+                # Authorization header, not the child env (there is no child).
+                # Resolved here keeps it inside the same post-gate,
+                # broker-gated window as every other name, and
+                # ``_resolve_bearer`` drops it straight into the session.
+                continue
             # Resolved for the broker's gate (permission, audit record,
             # unknown-name refusal) and dropped unrevealed: there is no
             # ``reveal()`` on this path, and no value is ever placed in the
             # env the child will see.
             secret_broker.get_secret(secret_name)
         return {}
+
+    def _resolve_bearer(
+        self, contract: SkillContract, secret_broker: SecretProvider | None
+    ) -> str | None:
+        """Resolve this adapter's bearer to a VALUE for one session, or ``None``.
+
+        Only meaningful in URL mode with a configured ``bearer_secret``. The
+        value is resolved **once per session** through the bound broker — the
+        broker's ``PERM_SECRET_READ`` gate, requester audit trail and
+        fail-loud unknown-name refusal all fire host-side — and revealed only
+        here: the plaintext exists for the HTTP call headers' duration and is
+        dropped with the client at session teardown. It is never stored on the
+        adapter, never journalled, never logged. The broker itself must be
+        bound when a bearer is configured: a configured bearer with no broker
+        is a wiring bug, and it is refused loudly rather than silently sending
+        the request unauthenticated.
+        """
+        if not (self._url is not None and self._bearer_secret):
+            return None
+        if secret_broker is None:
+            raise SkillContractError(
+                "the HTTP server is configured with a bearer secret but no "
+                "secret broker was bound to this dispatch",
+                skill_name=contract.skill_name,
+            )
+        # The name rode the contract's env_allowlist, so ``_invocation_env``
+        # has already resolved it for the gate; resolve again here for the
+        # value (the broker's cache makes the second resolution cheap).
+        return secret_broker.get_secret(self._bearer_secret).reveal()
 
     async def invoke(
         self,
@@ -931,7 +1289,12 @@ class McpServerAdapter(SkillAdapter):
 
         try:
             env = self._invocation_env(contract, secret_broker)
-            async with self._session(backend, env=env, timeout=call_timeout) as client:
+            # URL mode: the bearer VALUE for this session's headers, resolved
+            # post-gate (a refusal never touches it) and dropped at teardown.
+            bearer_value = self._resolve_bearer(contract, secret_broker)
+            async with self._session(
+                backend, env=env, timeout=call_timeout, bearer_value=bearer_value
+            ) as client:
                 result = await client.call_tool(tool_name, arguments, timeout=call_timeout)
         except asyncio.CancelledError:
             # The cancel is an outcome, not a silent death: the FAILED row

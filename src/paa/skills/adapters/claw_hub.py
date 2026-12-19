@@ -16,6 +16,7 @@ markdown body::
     description: Summarise the last N emails into a short digest.
     version: 1.2.0
     permissions: [PERM_SANDBOX_RUN, PERM_NET_EGRESS]
+    env_allowlist: [INBOX_TOKEN]
     input_schema: {"type": "object", "properties": {"n": {"type": "integer"}}}
     output_schema: {"type": "object"}
     ---
@@ -23,7 +24,10 @@ markdown body::
 
 The **frontmatter** builds the :class:`~paa.skills.contracts.SkillContract`; the
 **body** becomes the system-prompt wrapper carried on
-:attr:`~paa.skills.contracts.SkillInvocation.system_prompt`.
+:attr:`~paa.skills.contracts.SkillInvocation.system_prompt`. An
+``env_allowlist`` key names the secrets the skill may read via the broker;
+declaring one adds ``PERM_SECRET_READ`` to the contract's required permissions
+(ADR-0064) — see the Secrets section below for how they are delivered.
 
 No YAML dependency
 ------------------
@@ -43,11 +47,29 @@ execution defeats the scan). Arguments are delivered through a JSON file in the
 writable workspace whose path is passed in ``argv`` — **never** through the child
 environment, which would leak them into ``/proc/<pid>/environ`` and every
 grandchild process.
+
+Secrets
+-------
+A frontmatter ``env_allowlist`` names the secrets the skill may read via the
+broker (ADR-0064); declaring one adds ``PERM_SECRET_READ`` to the contract's
+required permissions, so the mode's authorization gate — not a silent
+fallthrough at the broker — decides whether the credential is ever issued.
+Delivery happens host-side: ``invoke`` resolves each allowlisted name through
+the supplied secret broker (whose grants and audit trail already ran), writes
+the revealed values to a ``secrets.json`` in the per-call workspace with mode
+0600 at inode creation, and passes its path in ``argv`` beside the arguments
+file. The child environment still carries nothing. This is authorized, audited
+access — **not** containment: the plaintext reaches the skill on purpose, so
+what must hold is the *result* path, and every revealed plaintext is redacted
+from stdout and from the parsed output before the result is built — a skill
+that prints its delivered token must not exfiltrate through the result, the
+blessed egress the ``NET_EGRESS`` gate never sees.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import uuid
@@ -60,6 +82,7 @@ from paa.core.errors import SkillContractError
 from paa.core.types import Permission
 from paa.skills.adapters.base import SkillAdapter, SkillResult
 from paa.skills.contracts import SkillContract, SkillInvocation
+from paa.skills.secrets import REDACTION, SecretNotFoundError
 
 if TYPE_CHECKING:
     from paa.sandbox.base import Sandbox
@@ -76,6 +99,8 @@ _DEFAULT_OBJECT_SCHEMA: dict[str, Any] = {"type": "object"}
 _ENTRYPOINT_CANDIDATES = ("main.py", "skill.py", "run.py", "__main__.py")
 #: argv flag the entrypoint reads its arguments-file path from.
 _ARGS_FLAG = "--paa-args"
+#: argv flag the entrypoint reads its secrets-file path from (ADR-0064).
+_SECRETS_FLAG = "--paa-secrets"
 
 
 # ---------------------------------------------------------------------------
@@ -392,19 +417,14 @@ class ClawHubAdapter(SkillAdapter):
         name = _normalise_name(str(frontmatter.get("name") or skill_dir.name))
         description = self._resolve_description(frontmatter, body)
         permissions = self._resolve_permissions(frontmatter)
-        if _str_tuple(frontmatter.get("env_allowlist")):
-            # This provider cannot honour the declaration: the entrypoint runs
-            # in a sandbox whose spec carries no secret channel (no env
-            # allowlist, no control line to SecretBroker.handle_system_call),
-            # so an ``env_allowlist`` frontmatter key advertises secret access
-            # that can never succeed. Refusing at contract time — loudly, the
-            # way this module refuses everything it cannot honour — beats a
-            # registered contract whose credential is silently unavailable.
-            raise SkillContractError(
-                "claw_hub skills cannot receive secrets: the sandbox has no "
-                "secret channel, so an env_allowlist cannot be honoured",
-                detail="remove 'env_allowlist' from SKILL.md frontmatter",
-            )
+        env_allowlist = _str_tuple(frontmatter.get("env_allowlist"))
+        # ADR-0064: naming the secrets a skill may read *is* declaring secret
+        # access, so the contract must demand SECRET_READ — auto-added the way
+        # SANDBOX_RUN is above. Without it a LOCKDOWN dispatch would clear the
+        # mode gate and die later at the broker check, after the sandbox had
+        # already booted.
+        if env_allowlist and Permission.SECRET_READ.value not in permissions:
+            permissions.insert(0, Permission.SECRET_READ.value)
 
         invocation = SkillInvocation(
             kind="python_entrypoint",
@@ -413,7 +433,7 @@ class ClawHubAdapter(SkillAdapter):
             entrypoint_file=entrypoint_rel,
             system_prompt=body or None,
             timeout_seconds=_opt_float(frontmatter.get("timeout_seconds")),
-            env_allowlist=_str_tuple(frontmatter.get("env_allowlist")),
+            env_allowlist=env_allowlist,
         )
 
         return SkillContract.parse(
@@ -492,10 +512,18 @@ class ClawHubAdapter(SkillAdapter):
         object is the skill's output. Non-JSON stdout is a skill-level failure
         (``ok=False``), not an adapter crash.
 
-        ``secret_broker`` is accepted for interface uniformity and deliberately
-        unused: the sandbox spec carries no secret channel a script could reach,
-        and contracts that declare ``env_allowlist`` are refused at build time
-        for exactly that reason — so there is nothing here to resolve.
+        A contract that declares ``env_allowlist`` (ADR-0064) gets its secrets
+        delivered: each declared name is resolved host-side through
+        ``secret_broker`` — whose own grants and audit trail already ran —
+        revealed, and written to a mode-0600 ``secrets.json`` beside the
+        arguments file, its path in ``argv``. Delivery is authorized, audited
+        access, **not** containment: the plaintext reaches the skill on
+        purpose, so the property that must hold is the *result* path, and
+        every revealed plaintext is redacted from stdout and the parsed output
+        before the :class:`SkillResult` is built — the result reaches the
+        model prompt, blessed egress the ``NET_EGRESS`` gate never sees. A
+        contract with an empty allowlist never consults the broker and behaves
+        exactly as it did before a secrets channel existed.
         """
         if sandbox is None:
             raise SkillContractError(
@@ -509,6 +537,32 @@ class ClawHubAdapter(SkillAdapter):
                 skill_name=contract.skill_name,
             )
 
+        # Resolve the allowlisted secrets before anything is created on disk:
+        # both failure modes (no broker wired, name not in the store) are
+        # contract errors, and raising here leaves no half-built workspace
+        # behind.
+        secrets: dict[str, str] | None = None
+        if inv.env_allowlist:
+            if secret_broker is None:
+                raise SkillContractError(
+                    "advertised a credential but no secret broker is wired",
+                    skill_name=contract.skill_name,
+                )
+            secrets = {}
+            for name in dict.fromkeys(inv.env_allowlist):  # dedup, keep order
+                try:
+                    handle = secret_broker.get_secret(name)
+                except SecretNotFoundError as exc:
+                    # The underlying error carries the NAME only; keep it that
+                    # way — never the value, and no hint which other names
+                    # happen to exist in the store.
+                    raise SkillContractError(
+                        "declared secret is not in the broker's store",
+                        skill_name=contract.skill_name,
+                        secret_name=name,
+                    ) from exc
+                secrets[name] = handle.reveal()
+
         from paa.sandbox.base import SandboxSpec
 
         skill_dir = Path(inv.working_dir)
@@ -520,10 +574,15 @@ class ClawHubAdapter(SkillAdapter):
         workspace.mkdir(parents=True, exist_ok=True)
         args_file = workspace / "arguments.json"
         args_file.write_text(json.dumps(arguments), encoding="utf-8")
+        command: list[str] = [sys.executable, str(entrypoint), _ARGS_FLAG, str(args_file)]
+        if secrets is not None:
+            secrets_file = workspace / "secrets.json"
+            _write_secrets(secrets_file, secrets)
+            command += [_SECRETS_FLAG, str(secrets_file)]
 
         effective_timeout = timeout if timeout is not None else inv.timeout_seconds
         spec = SandboxSpec(
-            command=(sys.executable, str(entrypoint), _ARGS_FLAG, str(args_file)),
+            command=tuple(command),
             workspace_path=workspace,
             read_only_mounts=(skill_dir.resolve(),),
             timeout_seconds=effective_timeout,
@@ -537,32 +596,44 @@ class ClawHubAdapter(SkillAdapter):
             _cleanup(workspace)
         latency_ms = (time.perf_counter() - started) * 1000.0
 
+        # Delivery is authorized, audited access — not containment — so the
+        # property that must hold is the result path: redact every revealed
+        # plaintext from the transcript and the parsed output before the
+        # SkillResult is built. The result reaches the model prompt, blessed
+        # egress the NET_EGRESS gate never sees; a skill that prints its
+        # delivered token must not exfiltrate through it. An empty allowlist
+        # leaves every string exactly as the sandbox produced it.
+        plaintexts = [value for value in (secrets or {}).values() if value]
+        stdout = _redact_text(result.stdout, plaintexts)
+        stderr = _redact_text(result.stderr, plaintexts)
+
         if not result.ok:
             reason = result.killed_reason or ("timeout" if result.timed_out else "nonzero exit")
             return SkillResult(
                 ok=False,
-                stdout=result.stdout,
-                stderr=result.stderr,
+                stdout=stdout,
+                stderr=stderr,
                 error=f"claw_hub skill failed ({reason})",
                 latency_ms=latency_ms,
                 exit_code=result.exit_code,
             )
 
-        output = _parse_output(result.stdout)
+        output = _parse_output(stdout)
         if output is None:
             return SkillResult(
                 ok=False,
-                stdout=result.stdout,
-                stderr=result.stderr,
+                stdout=stdout,
+                stderr=stderr,
                 error="claw_hub skill did not emit a single JSON object on stdout",
                 latency_ms=latency_ms,
                 exit_code=result.exit_code,
             )
+        _redact_tree(output, plaintexts)
         return SkillResult(
             ok=True,
             output=output,
-            stdout=result.stdout,
-            stderr=result.stderr,
+            stdout=stdout,
+            stderr=stderr,
             latency_ms=latency_ms,
             exit_code=result.exit_code,
         )
@@ -597,6 +668,49 @@ def _cleanup(path: Path) -> None:
     import shutil
 
     shutil.rmtree(path, ignore_errors=True)
+
+
+def _write_secrets(path: Path, secrets: dict[str, str]) -> None:
+    """Write the delivered secrets as JSON, mode 0600 at inode creation.
+
+    The mode is passed to :func:`os.open` itself so the kernel applies it when
+    the inode appears: ``write_text`` followed by ``chmod`` would leave a brief
+    world-readable window between the two calls, and this file holds plaintext
+    credentials for the life of the call.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(secrets, fh)
+
+
+def _redact_text(text: str, plaintexts: list[str]) -> str:
+    """Replace every revealed plaintext with the broker's redaction marker."""
+    for value in plaintexts:
+        text = text.replace(value, REDACTION)
+    return text
+
+
+def _redact_tree(node: Any, plaintexts: list[str]) -> None:
+    """Strip revealed plaintexts from the parsed output tree, in place.
+
+    The plain ``str.replace`` on stdout cannot see through JSON escapes
+    (``\\uXXXX`` in the default encoder), so the parsed tree is walked as well:
+    string values in dicts and items in lists get the same replace, and nested
+    containers recurse. Keys are untouched — schemas constrain them, and they
+    never carry a secret.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if isinstance(value, str):
+                node[key] = _redact_text(value, plaintexts)
+            else:
+                _redact_tree(value, plaintexts)
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            if isinstance(item, str):
+                node[index] = _redact_text(item, plaintexts)
+            else:
+                _redact_tree(item, plaintexts)
 
 
 def _normalise_name(raw: str) -> str:
