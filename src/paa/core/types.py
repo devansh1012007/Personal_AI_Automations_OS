@@ -426,6 +426,11 @@ class EventType(str, enum.Enum):
     PIPELINE_PACKAGE_INSTALLED = "PIPELINE_PACKAGE_INSTALLED"
     PIPELINE_PACKAGE_REFUSED = "PIPELINE_PACKAGE_REFUSED"
 
+    # -- subagent dispatch (ADR-0059, production routing) --------------------
+    # Assignment/refusal are audit records, not task lifecycle transitions.
+    SUBAGENT_DISPATCH_ASSIGNED = "SUBAGENT_DISPATCH_ASSIGNED"
+    SUBAGENT_DISPATCH_REFUSED = "SUBAGENT_DISPATCH_REFUSED"
+
     # -- thread control plane (W7 C7.5, ADR-0046 pattern) -------------------
     # Thread events are the audit record of the local-first control plane:
     # one coding thread across harnesses, journalled under the thread id

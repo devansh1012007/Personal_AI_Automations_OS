@@ -38,11 +38,12 @@ from __future__ import annotations
 import re
 import shutil
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from paa.sandbox.base import RESERVED_CHILD_ENV, Sandbox
+from paa.sandbox.base import RESERVED_CHILD_ENV, Sandbox, SandboxSpec
 from paa.thread.errors import ThreadError
 
 __all__ = [
@@ -283,6 +284,9 @@ class HarnessBinding:
     pin). Parsed and refused at construction, so a typo'd range cannot sit
     silently in a registry row."""
 
+    version_args: tuple[str, ...] = ("--version",)
+    """Arguments used by the launch-time version probe."""
+
     evidence_tier_cap: str = "T1"
     """The highest evidence tier this binding can prove (ADR-0060): T1
     observed (manifest facts plus the worktree diff) for command bindings;
@@ -327,6 +331,11 @@ class HarnessBinding:
                         harness=self.name,
                         version_range=self.version_range,
                     )
+            if not self.version_args or any(not part for part in self.version_args):
+                raise ThreadError(
+                    "version_args must contain non-empty argv elements",
+                    harness=self.name,
+                )
         for entry in self.env_allowlist:
             if _ENV_NAME_RE.fullmatch(entry) is None:
                 raise ThreadError(
@@ -355,6 +364,64 @@ class HarnessBinding:
 
     def env_for(self, context: BindingContext) -> dict[str, str]:
         return dict(self.env_factory(context)) if self.env_factory is not None else {}
+
+    async def verify_installed_version(
+        self,
+        sandbox: Sandbox,
+        *,
+        binary: str,
+        env: dict[str, str] | None = None,
+    ) -> str | None:
+        """Probe the installed CLI in a disposable sandbox before launch."""
+        if not self.version_range:
+            return None
+        from paa.evals.harnesses import version_in_range
+
+        with tempfile.TemporaryDirectory(prefix="paa-harness-version-") as scratch:
+            try:
+                result = await sandbox.run(
+                    SandboxSpec(
+                        command=(binary, *self.version_args),
+                        workspace_path=Path(scratch),
+                        env=dict(env or {}),
+                        timeout_seconds=10.0,
+                        memory_mb=512,
+                    )
+                )
+            except Exception as exc:
+                raise ThreadError(
+                    "harness version probe could not run in the selected sandbox",
+                    harness=self.name,
+                    error_type=type(exc).__name__,
+                ) from exc
+
+        output = (result.stdout + "\\n" + result.stderr).strip()
+        if result.timed_out:
+            raise ThreadError(
+                "harness version probe timed out", harness=self.name, timeout_seconds=10
+            )
+        if result.exit_code != 0:
+            raise ThreadError(
+                "harness version probe exited unsuccessfully",
+                harness=self.name,
+                exit_code=result.exit_code,
+            )
+        try:
+            supported = version_in_range(output, self.version_range)
+        except ValueError as exc:
+            raise ThreadError(
+                "harness version probe returned no parseable version",
+                harness=self.name,
+                version_range=self.version_range,
+            ) from exc
+        if not supported:
+            raise ThreadError(
+                "installed harness version is outside the verified range",
+                harness=self.name,
+                version_range=self.version_range,
+                actual=output[:160],
+            )
+        return output
 
     def ensure_facts_verified(self) -> None:
         """Refuse to launch a row whose vendor facts are not verified (ADR-0060 §5).

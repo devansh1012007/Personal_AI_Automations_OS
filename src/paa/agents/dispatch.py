@@ -90,6 +90,13 @@ class DispatchTask:
     task_id: str
     required_capabilities: frozenset[str]
     steps_needed: int = 1
+    preferred_manifest_id: str | None = None
+    """Optional exact manifest selected by the host for a name-addressed delegation.
+
+    Without this selector the dispatcher remains capability-first and walks
+    the registry in stable order. The orchestrator supplies it when an API
+    names a target agent, so another matching manifest cannot win the tie.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,11 +195,29 @@ def dispatch(
     counter (the seam ADR-0059 names), and the caller releases it when the
     subagent finishes.
     """
-    candidates = [
-        manifest
-        for manifest in manifest_registry.list()
-        if task.required_capabilities <= manifest.capabilities
-    ]
+    rows = manifest_registry.list()
+    if task.preferred_manifest_id is not None:
+        preferred = next(
+            (row for row in rows if row.id == task.preferred_manifest_id), None
+        )
+        if preferred is None:
+            return DispatchRefusal(
+                task_id=task.task_id,
+                reason=NO_CAPABLE_SUBAGENT,
+                detail=f"preferred manifest {task.preferred_manifest_id!r} is not registered",
+                manifest_id=task.preferred_manifest_id,
+            )
+        candidates = (
+            [preferred]
+            if task.required_capabilities <= preferred.capabilities
+            else []
+        )
+    else:
+        candidates = [
+            manifest
+            for manifest in rows
+            if task.required_capabilities <= manifest.capabilities
+        ]
     if not candidates:
         return DispatchRefusal(
             task_id=task.task_id,
@@ -201,6 +226,7 @@ def dispatch(
                 "no manifest holds the required capabilities "
                 f"{sorted(task.required_capabilities)}"
             ),
+            manifest_id=task.preferred_manifest_id,
         )
     refusals: list[DispatchRefusal] = []
     for manifest in candidates:

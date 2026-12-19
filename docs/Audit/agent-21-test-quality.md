@@ -274,7 +274,7 @@ Coverage statement: all 12 assigned directories were visited; every file was at 
 
 1. **"No PG execution of fact search"** — CONFIRMED and strengthened (F-21-01): also no dedicated tests/memory suite at all.
 2. **"WSL backend untested, 33 LOC vs 409"** — CONFIRMED (F-21-03): test file is 33 LOC / one metadata assertion; the backend's pure command-assembly logic is untested.
-3. **"Resume-attempt-counter untested"** — PARTIALLY REFUTED: the recovery-side attempt ceiling → `ABANDONED` is deliberately tested (tests/ledger/test_recovery.py:118-133, `max_attempts=3`, projection asserted `ABANDONED`), and the sweep-exemption regression for the tier/extension/pipeline-package lineages is tested (test_recovery_tier_phantom_p009.py, test_extension_events.py:287-320). What I could not verify inside my scope is the orchestrator-side `attempt=` threading on `EXECUTION_FAILED` (src/paa/agents/orchestrator.py:497-503) — tests/agents is outside my assignment; left under Unresolved concerns.
+3. **"Resume-attempt-counter untested"** — PARTIALLY REFUTED: the recovery-side attempt ceiling → `ABANDONED` is deliberately tested (tests/ledger/test_recovery.py:118-133, `max_attempts=3`, projection asserted `ABANDONED`), and the sweep-exemption regression for the tier/extension/pipeline-package lineages is tested (test_recovery_tier_phantom_p009.py, test_extension_events.py:287-320). What I could not verify inside my scope is the orchestrator-side `attempt=` threading on `EXECUTION_FAILED` (src/paa/agents/orchestrator.py:652-657) — tests/agents is outside my assignment; left under Unresolved concerns.
 
 ## Conclusions
 
@@ -282,7 +282,7 @@ This is an unusually strong test suite judged on the dimension this audit cares 
 
 ## Unresolved concerns
 
-1. `src/paa/agents/orchestrator.py:497-503` reads `task.projection.attempts` when emitting `EXECUTION_FAILED`; whether the pipeline's live-projection write-back is pinned for the *failure* path (the docstring cites tests/pipelines/test_builtin.py) could not be verified without leaving my assigned suites.
+1. `src/paa/agents/orchestrator.py:652-657` reads `task.projection.attempts` when emitting `EXECUTION_FAILED`; whether the pipeline's live-projection write-back is pinned for the *failure* path (the docstring cites tests/pipelines/test_builtin.py) could not be verified without leaving my assigned suites.
 2. Whether `paa[otel]` being absent from the `dev` extra is a deliberate cost trade-off (heavy extras were avoided elsewhere) or an oversight mirroring the api/s3/attest/tui pattern AGENTS.md describes fixing — the pyproject comments fix the other four and do not mention otel.
 3. The residual skim-only files (largest: tests/storage/test_migrations.py 1,591; tests/memory/test_entity_resolution.py 1,182; tests/models/test_model_errors.py 1,170) received outline-level review; their docstrings and spot-reads match the house pattern, but line-level defects there cannot be ruled out.
 4. Cross-module: whether any *external* entry point (CLI, daemon, ACP) constructs `RecoveryEngine` with a snapshotter — `rg` over `src/` shows exactly one construction site (runtime.py:685), but if a deployment script passes one via monkeypatching or a future wiring, F-21-02's severity drops; the finding stands for the current checkout.

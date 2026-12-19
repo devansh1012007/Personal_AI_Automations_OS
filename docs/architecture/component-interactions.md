@@ -112,14 +112,14 @@ flowchart TD
 ```
 CLI `paa submit` (cli/main.py:137)
   → Runtime.submit() (runtime.py:334)
-    → ChiefOrchestrator.submit() (src/paa/agents/orchestrator.py:316)
+    → ChiefOrchestrator.submit() (src/paa/agents/orchestrator.py:416)
       → LedgerStore.append(TASK_REQUESTED) (ledger/store.py:145)
       → LedgerStore.append(TASK_QUEUED)
       → queue.enqueue(StreamName.ORCHESTRATOR_CORE) (src/paa/agents/orchestrator.py:384)
 CLI `paa run <id>` / daemon dispatch / API `?run=true`
   → Runtime.run() (runtime.py:444)
-    → ChiefOrchestrator.run() (src/paa/agents/orchestrator.py:469)
-      → project(ledger, cid) (ledger/replay.py:577)
+    → ChiefOrchestrator.run() (src/paa/agents/orchestrator.py:569)
+      → project(ledger, cid) (ledger/replay.py:579)
       → _hydrate → context builder (context_agents.py:424)
       → _plan → planner (reasoning.py:89)
       → _check_policy → policy agent (policy.py:256)

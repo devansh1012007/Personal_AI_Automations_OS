@@ -550,6 +550,8 @@ _NO_PHASE_CHANGE = frozenset(
         EventType.EXTENSION_ACTIVATED,
         EventType.PIPELINE_PACKAGE_INSTALLED,
         EventType.PIPELINE_PACKAGE_REFUSED,
+        EventType.SUBAGENT_DISPATCH_ASSIGNED,
+        EventType.SUBAGENT_DISPATCH_REFUSED,
     }
 )
 
