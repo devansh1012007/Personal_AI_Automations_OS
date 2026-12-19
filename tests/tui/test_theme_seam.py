@@ -242,7 +242,7 @@ class TestDashboardSeam:
             "paa — command dashboard",
             "EXECUTING",
             "summarise today's notes",
-            "no active tasks",
+            "4096",
         ):
             assert content in stripped_default
             assert content in stripped_light
