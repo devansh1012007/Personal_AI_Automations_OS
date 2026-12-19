@@ -1,12 +1,12 @@
 """A snapshot of everything the dashboard needs to render right now.
 
 The dispatcher is pure: it takes a :class:`Snapshot` and returns a
-:class:`CommandResult`. The runner rebuilds a snapshot on each poll tick and
-asks the dispatcher again, so an in-flight command never touches stale state.
+:class:`CommandResult`. The runner rebuilds a snapshot after each completed command, so a command
+never touches a concurrently refreshed view.
 
 PLAN:integration-fix:P006 — the five named panels live here as nullable
-fields (``None`` renders ``"No data yet"``). Panels are dashboard render
-content, not dispatcher commands: no :class:`CommandKind` is added for them.
+fields. Empty panel values are omitted until populated. Panels are dashboard
+render content, not dispatcher commands.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ class CorrelationRow:
 
 @dataclass
 class Snapshot:
-    """Point-in-time view of the runtime, rebuilt every poll tick.
+    """Point-in-time view of the runtime, rebuilt after each command.
 
     PLAN:integration-fix:P006
     """
@@ -48,8 +48,7 @@ class Snapshot:
     rows: list[CorrelationRow] = field(default_factory=list)
     runtime_info: dict[str, Any] = field(default_factory=dict)
     # PLAN:integration-fix:P006 — five named panels, each independently
-    # nullable. ``None`` renders "No data yet" (the T07 empty state); a
-    # populated value renders its rows. Types are deliberately left open
+    # nullable. Empty values are omitted; populated values render their rows. Types are deliberately left open
     # (``Any``): ``attention_top`` fills when the P-07 allocator lands, and
     # pinning a wider type today would couple the snapshot to a shape the
     # allocator has not chosen yet. Test constructors use ``rows=`` only, so
