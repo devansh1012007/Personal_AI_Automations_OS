@@ -459,7 +459,8 @@ class MemoryCurator:
             live = {
                 r["id"]
                 for r in await self._db.fetch_all(
-                    "SELECT id FROM hot_serving_active_facts WHERE embedding_status = 'indexed'"
+                    "SELECT id FROM hot_serving_active_facts "
+                    "WHERE embedding_status = 'indexed' AND superseded_by IS NULL"
                 )
             }
             count = await self._vectors.count("active_facts")
