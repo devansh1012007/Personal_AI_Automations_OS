@@ -1602,7 +1602,7 @@ class MemoryCreator:
             if entity_id is None:
                 continue  # a brand-new entity has no incumbent to contradict
             incumbents = await self._detector.find_incumbents(
-                entity_id, candidate.predicate, candidate.object_value
+                entity_id, candidate.predicate, candidate.object_value, now=now
             )
             for incumbent in incumbents:
                 assessment = self._assessment_for(incumbent, candidate, entity_id)
