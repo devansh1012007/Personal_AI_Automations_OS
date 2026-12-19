@@ -262,7 +262,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Severity: Low
 - Confidence: confirmed
 - Category: docs (links)
-- Component: docs/plans/2026-11-21-pipeline-platform-spec.md
+- Component: docs/plans/archive/2026-11-21-pipeline-platform-spec.md
 - Location: :7 — `[2026-11-12-next-spec-2.md](2026-11-12-next-spec-2.md)` — the file is actually `2026-11-21-next-spec-2.md`
 - Root cause: filename drifted after the spec was renamed (plan written 2026-11-21; link says 2026-11-12).
 - Trigger: reader follows the supersession chain.

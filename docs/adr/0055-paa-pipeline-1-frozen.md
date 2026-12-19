@@ -15,7 +15,7 @@ string they travel under.*
 ## Context
 
 The pipeline spec gated its own wire protocol on population.
-[docs/plans/2026-11-21-pipeline-platform-spec.md](../plans/2026-11-21-pipeline-platform-spec.md)
+[docs/plans/archive/2026-11-21-pipeline-platform-spec.md](../plans/archive/2026-11-21-pipeline-platform-spec.md)
 titles §5 "`paa-pipeline/1`, draft until three pipelines use it", its P1
 exit line says "three pipelines run on one facade. Only now is the interface
 worth freezing", and its risk table names the failure mode this record

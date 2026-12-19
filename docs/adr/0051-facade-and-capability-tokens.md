@@ -5,7 +5,7 @@
 Accepted
 
 *Recorded 2026-11-21 for plan item P0.2 of
-[docs/plans/2026-11-21-pipeline-platform-spec.md](../plans/2026-11-21-pipeline-platform-spec.md).
+[docs/plans/archive/2026-11-21-pipeline-platform-spec.md](../plans/archive/2026-11-21-pipeline-platform-spec.md).
 This ADR fixes the facade surface (the "narrow waist" every pipeline speaks),
 the capability-token grant rule, and the two deliberate departures from the
 older facade design in [EXTENSIBILITY_PIPELINES.md](../EXTENSIBILITY_PIPELINES.md).

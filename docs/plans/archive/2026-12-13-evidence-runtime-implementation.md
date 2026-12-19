@@ -1,3 +1,4 @@
+> **Status:** ARCHIVED 2026-12-19 — fully executed; all five wave gates merged (PRs #12-#18); see docs/agent-ops/archive/20261204-evidence-runtime/SUMMARY.md.
 # Plan: Implement the PAA Evidence Runtime specs — resume campaign 20261204-evidence-runtime
 
 - Status: CLOSED — all five wave gates merged (PRs #12, #13, #14, #15, #16, #17); close-out PR #18; evidence anchor: docs/agent-ops/archive/20261204-evidence-runtime/SUMMARY.md (coverage table, gate table, final gate state main `3d74f34`, ruff 0 / mypy 0 (267 files) / pytest exit 0).
