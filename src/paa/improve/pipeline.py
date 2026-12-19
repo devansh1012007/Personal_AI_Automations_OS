@@ -897,6 +897,25 @@ class ImproveReflectionLoop:
 
         await facade.progress("reflecting over the ledger window")
         report = await facade.reflect(window_days)
+        if report.truncated:
+            # The reflection engine keeps the newest 10k matching events
+            # when the scan hits its ceiling. That bounded slice is useful
+            # for diagnostics but is not a complete basis for mutation:
+            # refuse before proposal/validation/approval/commit rather than
+            # silently teaching from a partial and potentially biased sample.
+            return PipelineResult(
+                status=PipelineStatus.FAILED,
+                summary=(
+                    "reflection input reached its event cap; the guarded "
+                    "improvement cycle stopped before proposing a change"
+                ),
+                metrics={
+                    "domains": len(report.domains),
+                    "high_friction": len(report.high_friction_domains),
+                    "stopped_reason": "reflection_truncated",
+                    "reflection_truncated": True,
+                },
+            )
         hot = report.high_friction_domains
         if not hot:
             return PipelineResult(
