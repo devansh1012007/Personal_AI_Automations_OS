@@ -1713,7 +1713,7 @@ class MemoryCreator:
                 # zero entities, no half-signal — and process_signal
                 # quarantines the pair exactly as the pre-commit path does.
                 for incumbent in await self._detector.find_incumbents(
-                    entity_id, candidate.predicate, candidate.object_value, conn=conn
+                    entity_id, candidate.predicate, candidate.object_value, conn=conn, now=now
                 ):
                     assessment = self._assessment_for(incumbent, candidate, entity_id)
                     if assessment.is_conflict:
