@@ -11,21 +11,29 @@ property the module exists to guarantee.
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
+from paa.agents.budget import BudgetLedger
 from paa.agents.dispatch import (
     BUDGET_EXCEEDED,
+    BUDGET_MISSING,
     CONCURRENCY_EXCEEDED,
+    DELEGATION_DEPTH_EXCEEDED,
+    DISPATCH_REFUSALS,
     NO_CAPABLE_SUBAGENT,
     POLICY_REFUSED,
     SCOPE_EXCEEDED,
+    SCOPE_EXPIRED,
+    DelegatedAuthority,
     DispatchMandate,
     DispatchRefusal,
     DispatchTask,
     SubagentAssignment,
     dispatch,
+    intersect_authority,
 )
 from paa.agents.manifest import (
     TIER_OVERCLAIM,
@@ -355,3 +363,341 @@ class TestDeterministicFallback:
         assert isinstance(decision, DispatchRefusal)
         assert decision.reason == SCOPE_EXCEEDED
         assert decision.manifest_id == "aaa"  # the first candidate's first failed gate
+
+
+class TestDelegatedAuthorityGates:
+    """An expressed delegated authority is the tighter grant: the manifest
+    must fit inside its domains *and* its capabilities (spec §5.1)."""
+
+    def _expressed(self, **overrides: Any) -> DispatchMandate:
+        fields: dict[str, Any] = {
+            "delegated_write_domains": frozenset({"workspace"}),
+            "delegated_capabilities": frozenset({"refactor", "test-fix"}),
+        }
+        return _mandate(**{**fields, **overrides})
+
+    def test_a_manifest_within_the_delegated_grant_is_assigned(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(_task(), registry, self._expressed())
+        assert isinstance(decision, SubagentAssignment)
+
+    def test_capabilities_beyond_the_delegated_grant_are_scope_exceeded(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            self._expressed(delegated_capabilities=frozenset({"test-fix"})),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXCEEDED
+        assert "capabilities" in decision.detail
+        assert registry.live_count("worker") == 0  # a refusal takes no slot
+
+    def test_an_expressed_grant_with_no_capabilities_delegates_to_nothing(
+        self,
+    ) -> None:
+        """Empty means none: a grant that names domains but no capabilities
+        is fail-closed, not silently capability-unbounded."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            self._expressed(delegated_capabilities=frozenset()),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXCEEDED
+
+    def test_an_unexpressed_mandate_does_not_gate_capabilities(self) -> None:
+        """The compatibility shape: both delegated sets empty means no
+        delegated authority was expressed, so today's gates only apply."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(_task(), registry, _mandate())
+        assert isinstance(decision, SubagentAssignment)
+
+    def test_a_caps_only_grant_refuses_workspace_writers(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(delegated_capabilities=frozenset({"refactor", "test-fix"})),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXCEEDED
+
+    def test_a_caps_only_grant_still_runs_a_read_only_manifest(self) -> None:
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="critic",
+                    capabilities=frozenset({"review"}),
+                    write_scope=frozenset(),
+                )
+            ]
+        )
+        decision = dispatch(
+            _task(required_capabilities=frozenset({"review"})),
+            registry,
+            _mandate(delegated_capabilities=frozenset({"review"})),
+        )
+        assert isinstance(decision, SubagentAssignment)
+
+
+class TestBudgetMissing:
+    def test_an_external_row_without_a_budget_is_budget_missing(self) -> None:
+        """``None`` is unbounded for internal rows only; an external harness
+        with no budget is not unbounded, it is unnumbered."""
+        registry = shipped_registry()
+        decision = dispatch(
+            _task(
+                required_capabilities=frozenset({"refactor"}),
+                preferred_manifest_id="claude-code",
+            ),
+            registry,
+            _mandate(budget_remaining=None),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == BUDGET_MISSING
+        assert decision.manifest_id == "claude-code"
+        assert registry.live_count("claude-code") == 0
+
+    def test_internal_unbudgeted_is_the_named_compat_rule(self) -> None:
+        """internal-unbudgeted-compat-v1: legacy in-process dispatch keeps
+        today's None-means-unbounded behaviour, behind this tested rule."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(steps_needed=99), registry, _mandate(budget_remaining=None)
+        )
+        assert isinstance(decision, SubagentAssignment)
+        assert any("unbounded" in reason for reason in decision.reasons)
+
+    def test_the_refusal_vocabulary_orders_the_new_codes_after_budget(self) -> None:
+        assert DISPATCH_REFUSALS == (
+            NO_CAPABLE_SUBAGENT,
+            SCOPE_EXCEEDED,
+            POLICY_REFUSED,
+            CONCURRENCY_EXCEEDED,
+            BUDGET_EXCEEDED,
+            BUDGET_MISSING,
+            SCOPE_EXPIRED,
+            DELEGATION_DEPTH_EXCEEDED,
+        )
+
+
+class TestScopeExpired:
+    _NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def test_an_expired_mandate_is_refused(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(expires_at=self._NOW - timedelta(hours=1)),
+            now=self._NOW,
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXPIRED
+        assert decision.manifest_id == "worker"
+
+    def test_a_mandate_expiring_later_dispatches(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(expires_at=self._NOW + timedelta(hours=1)),
+            now=self._NOW,
+        )
+        assert isinstance(decision, SubagentAssignment)
+
+    def test_a_naive_expiry_is_read_as_utc(self) -> None:
+        """A zone-less stamp is not an instant; the gate normalises it the
+        way the agent base normalises a replayed deadline."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(expires_at=datetime(2025, 12, 31)),
+            now=self._NOW,
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXPIRED
+
+    def test_an_unset_expiry_never_expires(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(_task(), registry, _mandate(expires_at=None), now=self._NOW)
+        assert isinstance(decision, SubagentAssignment)
+
+
+class TestDelegationShape:
+    def _expressed(self, **overrides: Any) -> DispatchMandate:
+        fields: dict[str, Any] = {
+            "delegated_write_domains": frozenset({"workspace"}),
+            "delegated_capabilities": frozenset({"refactor", "test-fix"}),
+        }
+        return _mandate(**{**fields, **overrides})
+
+    def test_depth_two_without_spawn_children_is_refused(self) -> None:
+        """spawn_children is the master switch for a second level: a grant
+        that did not affirmatively allow it does not beget delegation."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(delegation_depth=2),
+            registry,
+            self._expressed(spawn_children=False),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == DELEGATION_DEPTH_EXCEEDED
+
+    def test_depth_one_is_the_grant_s_own_delegation(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(delegation_depth=1), registry, self._expressed(spawn_children=False)
+        )
+        assert isinstance(decision, SubagentAssignment)
+
+    def test_max_delegation_depth_caps_the_chain(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(delegation_depth=3),
+            registry,
+            self._expressed(spawn_children=True, max_delegation_depth=2),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == DELEGATION_DEPTH_EXCEEDED
+        assert "max_delegation_depth" in decision.detail
+
+    def test_max_delegated_children_caps_the_live_fan_out(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(delegated_children_so_far=2),
+            registry,
+            self._expressed(spawn_children=True, max_delegated_children=2),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == DELEGATION_DEPTH_EXCEEDED
+        assert "max_delegated_children" in decision.detail
+
+    def test_the_shape_gate_sleeps_without_expressed_authority(self) -> None:
+        """A mandate that expresses no delegated authority is not read as
+        forbidding depth: the delegation graph's own ceilings still bound it."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(_task(delegation_depth=9), registry, _mandate())
+        assert isinstance(decision, SubagentAssignment)
+
+
+class TestBudgetReservation:
+    """The ledger reservation is the enforcement point; the dispatcher
+    reserves before the gates, releases on a refusal, and the assignment
+    holds the reservation for the caller to reconcile."""
+
+    def test_the_winners_reservation_is_held_for_reconciliation(self) -> None:
+        ledger = BudgetLedger(total_steps=5)
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(budget_remaining=5),
+            budget_ledger=ledger,
+            invocation_key="t-1",
+        )
+        assert isinstance(decision, SubagentAssignment)
+        assert ledger.remaining == 4  # reserved before launch, not yet reconciled
+
+    def test_an_exhausted_ledger_refuses_budget_exceeded(self) -> None:
+        ledger = BudgetLedger(total_steps=0)
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(budget_remaining=0),
+            budget_ledger=ledger,
+            invocation_key="t-1",
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == BUDGET_EXCEEDED
+        assert registry.live_count("worker") == 0
+
+    def test_a_refused_candidate_releases_its_reservation(self) -> None:
+        """A scope-refused first candidate must not leak the allowance the
+        second candidate needs."""
+        ledger = BudgetLedger(total_steps=5)
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(id="aaa-greedy"),
+                _manifest(id="zzz-frugal", write_scope=frozenset()),
+            ]
+        )
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(budget_remaining=5, allowed_write_scope=frozenset()),
+            budget_ledger=ledger,
+            invocation_key="t-1",
+        )
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.manifest_id == "zzz-frugal"
+        assert ledger.remaining == 4  # reserved once, by the winner only
+
+    def test_a_ledger_without_a_key_is_a_caller_breach(self) -> None:
+        with pytest.raises(ValueError, match="invocation_key"):
+            dispatch(_task(), SubagentRegistry(rows=[_manifest()]), _mandate(),
+                     budget_ledger=BudgetLedger(total_steps=5))
+
+
+class TestIntersectAuthority:
+    """The pure §5.1 intersection: a child may narrow, never broaden."""
+
+    def test_an_unexpressed_parent_leaves_the_ceiling_governing(self) -> None:
+        authority = intersect_authority(
+            parent_write_domains=None,
+            parent_capabilities=None,
+            ceiling_write_domains=frozenset({"workspace"}),
+            manifest_write_scope=frozenset({"workspace"}),
+            manifest_capabilities=frozenset({"refactor"}),
+        )
+        assert authority.write_domains == frozenset({"workspace"})
+        assert authority.child_write_domains == frozenset({"workspace"})
+        assert authority.capabilities == frozenset()
+        assert authority.child_capabilities == frozenset()
+
+    def test_an_expressed_parent_is_intersected_with_the_ceiling(self) -> None:
+        authority = intersect_authority(
+            parent_write_domains=frozenset({"workspace", "docs"}),
+            parent_capabilities=frozenset({"refactor", "test-fix"}),
+            ceiling_write_domains=frozenset({"workspace"}),
+        )
+        assert authority.write_domains == frozenset({"workspace"})
+        assert authority.write_domains <= {"workspace", "docs"}
+        assert authority.capabilities == frozenset({"refactor", "test-fix"})
+
+    def test_an_expressed_empty_parent_grants_nothing(self) -> None:
+        """``None`` is "not expressed"; an empty set is an expressed
+        "delegates nothing" — the mandate scope's own neutral."""
+        authority = intersect_authority(
+            parent_write_domains=frozenset(),
+            parent_capabilities=None,
+            ceiling_write_domains=frozenset({"workspace"}),
+        )
+        assert authority.write_domains == frozenset()
+
+    def test_capability_ceilings_intersect_when_both_are_set(self) -> None:
+        authority = intersect_authority(
+            parent_write_domains=None,
+            parent_capabilities=frozenset({"refactor", "review"}),
+            ceiling_write_domains=frozenset({"workspace"}),
+            ceiling_capabilities=frozenset({"refactor"}),
+        )
+        assert authority.capabilities == frozenset({"refactor"})
+
+    def test_the_exercised_sets_are_the_gate_sets_narrowed_by_the_manifest(
+        self,
+    ) -> None:
+        authority = intersect_authority(
+            parent_write_domains=frozenset({"workspace", "docs"}),
+            parent_capabilities=frozenset({"refactor", "test-fix", "review"}),
+            ceiling_write_domains=frozenset({"workspace"}),
+            manifest_write_scope=frozenset({"workspace"}),
+            manifest_capabilities=frozenset({"refactor"}),
+        )
+        assert isinstance(authority, DelegatedAuthority)
+        assert authority.child_write_domains == frozenset({"workspace"})
+        assert authority.child_capabilities == frozenset({"refactor"})
