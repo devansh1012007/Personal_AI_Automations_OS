@@ -49,15 +49,15 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 
 ## Execution paths traced
 
-1. **Turn drive (TUI)**: ChatScreen.on_input_submitted (screens.py:130-137) -> ChatApp.handle_input/send_turn (src/paa/tui/chat/app.py:528-558: streaming guard, breaker guard, user+assistant blocks, `asyncio.create_task(_drive_turn)`) -> ChatService.send (service.py:243-302: resume fold, per-turn facade mint, extensions snapshot) -> ChatLoop.run (src/paa/chat/loop.py:964-1122: PROPOSED -> recall -> episodic -> bundle -> think -> skill rounds -> remember x2 -> COMPLETED; CancelledError -> shielded CANCELLED; Exception -> turn_failed + FAILED result) -> UI finalize/system lines (src/paa/tui/chat/app.py:584-610).
-2. **Streaming sink**: src/paa/chat/loop.py:975-982 (collected deltas only when `settings.streaming and on_delta`) -> src/paa/tui/chat/app.py:612-628 throttled sink (~30 ms) -> MessageStream.update_streaming (widgets.py:239-245, sanitize of joined buffer) -> finalize_streaming/mark_cancelled (widgets.py:247-262, no-op when no live block).
-3. **Cancellation**: Esc (src/paa/tui/chat/app.py:1147-1151) -> task.cancel() -> src/paa/chat/loop.py:1105-1114 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:569-578 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:226-283 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
+1. **Turn drive (TUI)**: ChatScreen.on_input_submitted (screens.py:185-201) -> ChatApp.handle_input/send_turn (src/paa/tui/chat/app.py:621-646: streaming guard, breaker guard, user+assistant blocks, `asyncio.create_task(_drive_turn)`) -> ChatService.send (service.py:243-302: resume fold, per-turn facade mint, extensions snapshot) -> ChatLoop.run (src/paa/chat/loop.py:964-1122: PROPOSED -> recall -> episodic -> bundle -> think -> skill rounds -> remember x2 -> COMPLETED; CancelledError -> shielded CANCELLED; Exception -> turn_failed + FAILED result) -> UI finalize/system lines (src/paa/tui/chat/app.py:648-699).
+2. **Streaming sink**: src/paa/chat/loop.py:975-982 (collected deltas only when `settings.streaming and on_delta`) -> src/paa/tui/chat/app.py:700-713 throttled sink (~30 ms) -> MessageStream.update_streaming (widgets.py:247-253, sanitize of joined buffer) -> finalize_streaming/mark_cancelled (widgets.py:255-271, no-op when no live block).
+3. **Cancellation**: Esc (src/paa/tui/chat/app.py:1147-1151) -> task.cancel() -> src/paa/chat/loop.py:1105-1114 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:648-699 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:226-283 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
 4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:436-463, channel-wide scan limit 1000 rows); plain mode deliberately does not replay (plain.py:207-212).
 5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:591-601, MEMORY_RECALL_CONSULTED), episodic_turns fence (667-711), remember (602-665, user extracted / assistant episodic-only), _consult_semantic probes (745-773), quarantine exclusion (805-826; context_bundle.py:258-260).
 6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:270-294) -> bounded rounds (1040-1062) -> dispatch_skill (extensions.py:863-964: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
 7. **Console install/activate**: screens.py:990-1086 -> ConsoleService.install (console.py:448-465) -> ChatExtensionSurface.install (extensions.py:515-616, five gates, zero-trace refusal).
 8. **Dashboard TUI (`paa tui`)**: run_tui loop (src/paa/tui/runner.py:605-692) -> dispatch (dispatcher.py:38-125) -> _execute gate/new/drive (415-459) -> clear_human_gate (orchestrator.py:820-852).
-9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1024-1038); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:130-136 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
+9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1024-1038); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:185-201 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
 
 ## Findings
 
@@ -91,6 +91,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 
 ### [F-18-03] Console install passes `allow_unverified=True` unconditionally; one Enter on an auto-highlighted row installs unsigned code
 - Severity: Medium
+- Status: **Resolved by PR #66:** installing an unsigned local skill now requires a review step followed by a second Enter on the selected candidate.
 - Confidence: confirmed
 - Category: security / ux
 - Component: paa.tui.chat.screens / paa.tui.chat.console
@@ -103,26 +104,25 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Recommended fix: Require a distinct confirm key/step for unverified installs; or carry `allow_unverified` from CLI flags into the wiring instead of hardcoding it in the screen.
 - Missing test: A pilot test asserting that install without an explicit confirm action refuses unsigned skills.
 
-### [F-18-04] Plain surface sanitizes per-delta: an ANSI escape split across a 12-char chunk boundary reaches the terminal raw
+### [F-18-04] Plain surface sanitizer must retain state across streamed chunks
+
 - Severity: Medium
 - Confidence: confirmed
+- Status: **Resolved by PR #66.**
 - Category: security
 - Component: paa.tui.chat.plain
-- Location: src/paa/tui/chat/plain.py:331-342 (`sink` -> `self._write_raw(sanitize(delta))` per chunk), src/paa/tui/chat/render.py:31-51 (sanitize is a per-string regex; it cannot see a sequence straddling two strings), src/paa/chat/loop.py:332-335 / 359-362 (`_DELTA_CHARS = 12` fixed chunking)
-- Root cause: The TUI sanitizes the *joined* buffer (src/paa/tui/chat/app.py:623-628 -> widgets.py:244), but the plain sink sanitizes each delta independently. A model reply (or skill-result echo) can place `\x1b[` at the end of one 12-char chunk and `31m` at the start of the next; neither chunk matches the escape regex, and both are written raw via `_write_raw` (plain.py:515-524).
-- Trigger: Any reply text whose escape sequence straddles a chunk boundary — trivially arrangeable by the model or a malicious skill result.
-- Expected: One sanitizer at the door that sees the whole stream (accumulate, then sanitize-and-flush), as the TUI does.
-- Actual: Terminal escape injection on the plain surface (CSI/OSC to rewrite screen, set title, hide output). The module docstring's "still neutralised at the door" (plain.py:332-337) is not true for split sequences.
-- Impact: Breaks the renderer-injection defense exactly on the fallback surface whose selling point is operating in untrusted terminals.
-- Recommended fix: Buffer deltas in plain mode too, sanitize the joined text before each flush (or sanitize at finalize over the whole reply).
-- Missing test: A scripted model that streams `\x1b[31m` split across a 12-char boundary, asserting no escape byte reaches the console.
+- Location: src/paa/tui/chat/plain.py:380-399 (one incremental sanitizer is retained for the whole streamed turn); src/paa/tui/chat/render.py:29-91 (stateful parser for ESC, CSI, OSC/DCS and C1 controls); tests/tui/test_render.py (split-boundary regression coverage).
+- Original failure mode: The prior plain sink sanitized each delta independently. A terminal sequence split across two deltas could therefore evade a per-string sanitizer and reach the terminal.
+- Resolution: The plain stream now creates one `AnsiSanitizer` per turn and feeds every delta through it, preserving parser state across chunk boundaries. `finish()` discards an unterminated escape at stream end. The regression test checks every split position for CSI, OSC, DCS and C1 examples.
+- Remaining scope: This resolves the plain-terminal injection finding; the general block-count and rendering-cost observations remain tracked separately in the performance audit.
 
 ### [F-18-05] Switching or creating a session while a turn streams: the old turn's completion mutates the new session's UI and its reply is never rendered
 - Severity: Medium
+- Status: **Resolved by PR #66:** both new-session and switch-session paths await cancellation of the active turn before changing the session.
 - Confidence: confirmed
 - Category: consistency
 - Component: paa.tui.chat.app
-- Location: src/paa/tui/chat/app.py:484-503 (`switch_session` clears the stream without checking `self._turn_task`), src/paa/tui/chat/app.py:473-489 (`new_session`, same), src/paa/tui/chat/app.py:560-610 (`_drive_turn` completion path re-reads `self.chat_screen` and writes rail/system lines unconditionally), widgets.py:247-262 (finalize/mark no-op when no live block remains)
+- Location: src/paa/tui/chat/app.py:568-580 (`switch_session` clears the stream without checking `self._turn_task`), src/paa/tui/chat/app.py:539-566 (`new_session`, same), src/paa/tui/chat/app.py:648-699 (`_drive_turn` completion path re-reads `self.chat_screen` and writes rail/system lines unconditionally), widgets.py:255-271 (finalize/mark no-op when no live block remains)
 - Root cause: The turn task is bound to neither the session nor the screen state; after a switch, `chat.stream.clear()` removes the live block, so `finalize_streaming(result.reply)` silently does nothing — the completed reply (which IS in the old session's ledger/cold lake) never appears anywhere. `_update_rail` then fills the *new* session's rail with the old turn's facts, and `self._last_result` is set for `/context` to reconstruct the wrong session's packet (src/paa/tui/chat/app.py:585, 784-838).
 - Trigger: Ctrl+O -> switch (or /new) while the spinner is live; or send in the new session, which is blocked with "already streaming" (src/paa/tui/chat/app.py:540-545) until the user presses Esc — which cancels the *old* session's turn.
 - Expected: Cancel-or-carry the turn on switch; or route its completion to a session-scoped buffer.
@@ -133,11 +133,12 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 
 ### [F-18-06] Ledger screen re-reads and re-verifies the entire lineage on every filter keystroke; the table is unbounded
 - Severity: Medium
+- Status: **Resolved by PR #66:** the ledger screen reads and verifies once, caches the snapshot, and debounces local filtering without re-reading the lineage per keystroke.
 - Confidence: confirmed
 - Category: performance
 - Component: paa.tui.chat.screens
-- Location: src/paa/tui/chat/screens.py:449-452 (`on_input_changed` -> `run_worker(self.refresh_ledger(), exclusive=True)` per keystroke), screens.py:415-441 (`refresh_ledger` = full `session_events()` read + `verify_chain()`), src/paa/ledger/store.py:397-410 (verify_chain re-reads the whole lineage and re-hashes every event), screens.py:430-441 (every event added to the DataTable, no cap)
-- Root cause: The filter is implemented as a full refresh, and the app's own comment calls the fill "cheap, local" (screens.py:450) — it is O(lineage) twice per keystroke (one read for the table, a second read + N hash recomputations inside verify_chain).
+- Location: src/paa/tui/chat/screens.py:565-572 (`on_input_changed` -> `run_worker(self.refresh_ledger(), exclusive=True)` per keystroke), screens.py:511-548 (`refresh_ledger` = full `session_events()` read + `verify_chain()`), src/paa/ledger/store.py:397-410 (verify_chain re-reads the whole lineage and re-hashes every event), screens.py:511-548 (every event added to the DataTable, no cap)
+- Root cause: The filter is implemented as a full refresh, and the app's own comment calls the fill "cheap, local" (screens.py:565) — it is O(lineage) twice per keystroke (one read for the table, a second read + N hash recomputations inside verify_chain).
 - Trigger: The skill's own edge case: a 10k-message session (~60k events incl. consults), then typing a 10-character filter.
 - Expected: Filter the already-loaded rows in memory; verify on mount/refresh key only; cap or virtualize the table.
 - Actual: Event-loop starvation on long conversations — each keystroke blocks the UI on DB reads and hashing; memory grows with the whole lineage in a DataTable.
@@ -167,7 +168,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Location: src/paa/chat/loop.py:586 (`del role, budget` — `facade.think(prompt, budget=facade.tokens_budget)` at 1023-1027/1056-1060 discards it), src/paa/chat/loop.py:349-357 (`ProviderChatModel` hardcodes `max_tokens=1024`), src/paa/chat/loop.py:372-384 (`build_chat_model` resolves a provider straight from the registry — never `rt.model_router`), src/paa/tui/chat/wiring.py:104-106 (same construction on the product path)
 - Root cause: The ceiling (ChatSettings.token_budget, config.py:64) is consumed only by `build_context_bundle` (src/paa/chat/loop.py:454-456, 994-999). Nothing enforces it on `think`, and no routing/fallback/budget policy of the runtime's model router applies to chat turns.
 - Trigger: A provider whose completion exceeds the ceiling, or an operator who assumes the chat budget caps spend.
-- Expected: The budget line the UI advertises ("budget {used}/{ceiling} tokens", src/paa/tui/chat/app.py:589-593) to mean something about the turn's spend.
+- Expected: The budget line the UI advertises ("budget {used}/{ceiling} tokens", src/paa/tui/chat/app.py:677-681) to mean something about the turn's spend.
 - Actual: The gauge reports bundle packing only; output tokens are whatever the provider's fixed 1024 cap yields; no router-level retry/fallback.
 - Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:912-918 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
 - Recommended fix: Either honor `budget` in `think` (derive the provider max_tokens from the ceiling) or stop accepting it; state the router bypass in one place.
@@ -220,8 +221,8 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: likely
 - Category: robustness / ux
 - Component: paa.tui.chat.screens / app
-- Location: src/paa/tui/chat/screens.py:177 (`run_worker(setup_session())`, no error guard: `create_session` can raise on a ledger outage), screens.py:137 (`run_worker(self._submit(text))` — slash-command coroutines like `show_context`/`export_transcript`/`model_command` only partially catch), screens.py:359-384 (`MemoryScreen.refresh_memory` can raise from `memory_snapshot`), screens.py:327-333 (`SessionsScreen.refresh_sessions`), src/paa/tui/chat/app.py:784-838 (`show_context` catches per-fact errors but not bundle failures)
-- Root cause: `run_worker` defaults to `exit_on_error=True` in Textual, and none of the call sites pass a guard; only the turn path (src/paa/tui/chat/app.py:560-610) and console flows wrap their errors. The deliberate design (errors.py microcopy, "raw traceback never reaches the screen", src/paa/tui/chat/app.py:20-21) is enforced on the turn loop but not on the mount/slash/screen-refresh paths.
+- Location: src/paa/tui/chat/screens.py:172-175 (`run_worker(setup_session())`, no error guard: `create_session` can raise on a ledger outage), screens.py:201 (`run_worker(self._submit(text))` — slash-command coroutines like `show_context`/`export_transcript`/`model_command` only partially catch), screens.py:359-384 (`MemoryScreen.refresh_memory` can raise from `memory_snapshot`), screens.py:327-333 (`SessionsScreen.refresh_sessions`), src/paa/tui/chat/app.py:784-838 (`show_context` catches per-fact errors but not bundle failures)
+- Root cause: `run_worker` defaults to `exit_on_error=True` in Textual, and none of the call sites pass a guard; only the turn path (src/paa/tui/chat/app.py:648-699) and console flows wrap their errors. The deliberate design (errors.py microcopy, "raw traceback never reaches the screen", src/paa/tui/chat/app.py:20-21) is enforced on the turn loop but not on the mount/slash/screen-refresh paths.
 - Trigger: Ledger/DB hiccup while opening memory/sessions screens, or a raising `/context` re-computation.
 - Expected: The named-refusal microcopy treatment used everywhere else.
 - Actual: App crash screen (itself a traceback render) and a lost session view.
@@ -304,7 +305,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: performance
 - Component: paa.tui.chat.app / widgets
-- Location: src/paa/tui/chat/app.py:616-629 (`_stream_buf` is never cleared on flush; each flush re-joins the whole buffer), widgets.py:239-245 + 348-361 (update_streaming re-sanitizes and re-measures the full text; markdown blocks re-render via `_render_markdown`, src/paa/tui/chat/widgets.py:487-514)
+- Location: src/paa/tui/chat/app.py:700-713 (`_stream_buf` is never cleared on flush; each flush re-joins the whole buffer), widgets.py:247-253 + 348-361 (update_streaming re-sanitizes and re-measures the full text; markdown blocks re-render via `_render_markdown`, src/paa/tui/chat/widgets.py:489-514)
 - Root cause: Flush-by-replace with an ever-growing buffer.
 - Trigger: A long streaming reply from a real provider (echo's 12-char chunks make it visible too for very long replies).
 - Expected: Append-only text updates, or render only the tail.
@@ -332,7 +333,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: robustness
 - Component: paa.chat.loop / service
-- Location: src/paa/chat/service.py:258-259 (only an empty-check), src/paa/chat/loop.py:1024-1038 (explicitly: "The user's message rides outside the budget"), src/paa/tui/chat/render.py:28 (MAX_TEXT_CHARS=100_000 bounds the *render* only)
+- Location: src/paa/chat/service.py:258-259 (only an empty-check), src/paa/chat/loop.py:1024-1038 (explicitly: "The user's message rides outside the budget"), src/paa/tui/chat/render.py:27 (MAX_TEXT_CHARS=100_000 bounds the *render* only)
 - Root cause: Deliberate design (the message is the input, not assembled context) with no size validation anywhere on the send path.
 - Trigger: Pasting a multi-megabyte log into the prompt.
 - Expected: A stated maximum (the ledger already attests `text_chars`; a bound would make replay payloads predictable) with a friendly refusal.

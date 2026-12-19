@@ -3,10 +3,10 @@
 ## Module identity
 
 - **Name:** Loop Console (SPEC 2 Wave 8, row C8.5)
-- **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:815`
+- **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:872`
 - **Main responsibility:** loop management as a TUI surface — the registry panel (trust, tier, version, evidence badge), install/activate/fork, and the six-check conformance run. A view plus a thin dispatcher: no new authority, no new gate, nothing model-decided.
 - **Architectural layer:** Presentation, on the C4.4 chat kit's thin-boundary rule (the operator dashboard stays Rich; the console is a screen of the chat app, not a sibling product)
-- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:321`), the Ctrl+B binding (`src/paa/tui/chat/app.py:256`), and `paa chat --console` (`src/paa/cli/chat.py:241`)
+- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:350`), the Ctrl+B binding (`src/paa/tui/chat/app.py:256`), and `paa chat --console` (`src/paa/cli/chat.py:241`)
 - **Public interfaces:** `ConsoleService`, `SkillPanelRow`, `PipelineForkRow`, `render_fork_overlay` (`src/paa/tui/chat/console.py`)
 - **Other modules that depend on it:** none — it is a leaf view; the chat app constructs it lazily, so a session that never opens the console pays nothing for it.
 
@@ -39,7 +39,7 @@ No new event type and no new gate: mutations ride the extension surface's own `E
 
 ### `screens.py` — the screen and its modals
 
-`ConsoleScreen` (`src/paa/tui/chat/screens.py:815`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:529`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
+`ConsoleScreen` (`src/paa/tui/chat/screens.py:872`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1044`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
 
 - `ConsoleInspectModal` (`src/paa/tui/chat/screens.py:568`) — one pipeline's declaration as text, the facts `paa pipeline inspect` prints.
 - `ConformanceModal` (`src/paa/tui/chat/screens.py:604`) — the standard's own one-page report, verdict per check.

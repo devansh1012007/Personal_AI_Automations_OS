@@ -229,7 +229,8 @@ class MessageStream(ScrollView):
             role=role,
             text=sanitize(text),
             streaming=streaming,
-            markdown=role == ROLE_ASSISTANT,
+            # Stream as plain text; parse Markdown once when the turn completes.
+            markdown=role == ROLE_ASSISTANT and not streaming,
         )
         self._append_block(block)
 
@@ -258,6 +259,7 @@ class MessageStream(ScrollView):
             return
         block.text = sanitize(text)
         block.streaming = False
+        block.markdown = block.role == ROLE_ASSISTANT
         self._refresh_block(block)
 
     def mark_cancelled(self) -> None:
@@ -630,12 +632,14 @@ class MemoryRail(VerticalScroll):
         lines = ["consulted"]
         for fact in facts:
             statement = fact.statement.replace("\n", " ")
-            if len(statement) > 34:
-                statement = statement[:33] + "…"
             line = f" ▸ {statement}  {fact.confidence:.2f}"
             if fact.cited:
                 line += f" · cited {fact.cited}\u00d7"
-            lines.append(line)
+            # Truncate the complete rendered row by display cells, including
+            # the confidence/citation suffix, so wide glyphs cannot overflow.
+            line_text = Text(line)
+            line_text.truncate(32, overflow="ellipsis")
+            lines.append(line_text.plain)
         # A rich Text, never a markup string: statements are free text
         # derived from conversation, and Static.update(str) parses Textual
         # markup — a statement like "use [/] as a separator" would crash the
