@@ -370,9 +370,14 @@ class MemoryCurator:
                     "SET use_count = ?, created_at = ? WHERE id = ?",
                     (total_use, earliest, survivor["id"]),
                 )
+                # Keep every source fact addressable. The survivor absorbs
+                # aggregate usage, while duplicate rows become historical
+                # versions in the same supersession chain instead of being
+                # hard-deleted (which would discard their source/provenance).
                 await conn.executemany(
-                    "DELETE FROM hot_serving_active_facts WHERE id = ?",
-                    [(r["id"],) for r in losers],
+                    "UPDATE hot_serving_active_facts SET superseded_by = ? "
+                    "WHERE id = ? AND superseded_by IS NULL",
+                    [(survivor["id"], r["id"]) for r in losers],
                 )
             merged += len(losers)
         report.duplicates_merged = merged
