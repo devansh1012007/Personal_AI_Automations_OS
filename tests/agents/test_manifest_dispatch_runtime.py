@@ -311,7 +311,9 @@ class TestMandateDerivedDispatch:
         # The store round-trips payloads through JSON, so the emitted tuple
         # reads back as a list; the assertion is on the sorted contents.
         assert list(payload["delegated_write_domains"]) == ["workspace"]
-        assert payload["spend_enforcement"] == "unavailable"
+        # The journal mirrors the obligations ("paa" for an internal row,
+        # grant word or not) — never the absent word.
+        assert payload["spend_enforcement"] == "paa"
         assert payload["budget_remaining_steps"] is None
 
     async def test_a_read_only_profile_narrows_the_delegated_domains(
@@ -486,7 +488,9 @@ class TestMandateDerivedDispatch:
         assert payload["required_capabilities"] == ["refactor"]
         assert payload["budget_remaining_steps"] is None
         assert list(payload["delegated_write_domains"]) == []
-        assert payload["spend_enforcement"] == "unavailable"
+        # The journal mirrors the obligations ("paa" for an internal row,
+        # grant word or not) — never the absent word.
+        assert payload["spend_enforcement"] == "paa"
 
 
 class TestConcurrentChildrenDrawOnOneGrant:
@@ -868,11 +872,11 @@ class TestMalformedBudgetsArePayloadContent:
 
 
 class TestHonestSpendEnforcementJournaling:
-    """The ASSIGNED payload's ``spend_enforcement`` is reconciled against
-    the winning manifest, not journaled mandate-verbatim: "paa" only when
-    the winner is internal, the provider-side authority for external rows
-    — so the payload and the assignment's ``spend_enforced_by`` can never
-    contradict."""
+    """The ASSIGNED payload's ``spend_enforcement`` mirrors the
+    assignment's obligations (dispatch's ``spend_enforced_by``), not the
+    grant's verbatim word: "paa" for internal rows whatever the grant
+    named, the provider-side authority for external rows — so the payload
+    and the obligations can never contradict."""
 
     def _mandate(self, spend_enforcement: SpendAuthority) -> DispatchMandate:
         return DispatchMandate(
@@ -891,16 +895,47 @@ class TestHonestSpendEnforcementJournaling:
         assert _journaled_spend_enforcement(mandate, "command") == "provider_side"
         assert _journaled_spend_enforcement(mandate, "acp") == "provider_side"
 
-    def test_an_internal_row_keeps_the_grant_word(self) -> None:
+    def test_a_provider_side_grant_journals_paa_for_an_internal_row(self) -> None:
+        """The mirror case: a grant that claims "provider_side" cannot move
+        an in-process child's enforcement out of PAA — the journal repeats
+        the obligations' own "paa" and leaves the grant word advisory."""
+        mandate = self._mandate(SpendAuthority.PROVIDER_SIDE)
+        assert _journaled_spend_enforcement(mandate, "internal") == "paa"
+
+    def test_an_internal_row_journals_paa_for_a_paa_grant(self) -> None:
         mandate = self._mandate(SpendAuthority.PAA)
         assert _journaled_spend_enforcement(mandate, "internal") == "paa"
 
-    def test_an_unnamed_authority_stays_unavailable_for_internal_rows(self) -> None:
+    def test_an_unnamed_authority_still_journals_paa_for_internal_rows(self) -> None:
+        """The obligations name "paa" for an internal row unconditionally
+        (the reservation the child launches under is the charge), so the
+        journal mirrors that instead of the absent word."""
         mandate = DispatchMandate(
             policy=PolicyProfile.WORKSPACE_WRITE,
             allowed_write_scope=frozenset({"workspace"}),
         )
-        assert _journaled_spend_enforcement(mandate, "internal") == "unavailable"
+        assert _journaled_spend_enforcement(mandate, "internal") == "paa"
+
+    async def test_a_provider_side_grant_journals_paa_and_the_ceiling_for_an_internal_child(
+        self, ledger: LedgerStore
+    ) -> None:
+        """End to end for the mirror case: the payload's
+        ``spend_enforcement`` is "paa" (the grant's word is advisory), and
+        the grant's ceiling still rides the payload as the cap."""
+        mandate = _persisted_mandate(
+            Scope(spend_ceiling_usd=10.0, spend_enforcement="provider_side")
+        )
+        result, target, events, _, _ = await _invoke_with(ledger, mandate)
+        assert result.ok is True
+        assert target.calls == 1
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        payload = assigned[0].payload
+        assert payload["spend_enforcement"] == "paa"
+        assert payload["spend_ceiling_usd"] == 10.0
 
     async def test_a_paa_grant_journals_paa_and_the_ceiling_for_an_internal_child(
         self, ledger: LedgerStore

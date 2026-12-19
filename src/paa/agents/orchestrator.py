@@ -1518,22 +1518,25 @@ def _exercised_child_authority(
 def _journaled_spend_enforcement(mandate: DispatchMandate, harness_kind: str) -> str:
     """The ``spend_enforcement`` fact the ASSIGNED payload journals.
 
-    ``"paa"`` is journaled only when the winning manifest's harness kind
-    is internal: for an external row the provider enforces the spend
-    where PAA cannot see token counts (ADR-0060 §4), so the payload
-    journals the provider-side authority instead of the grant's verbatim
-    word — the two journal facts (this value and the assignment's
-    ``spend_enforced_by``) never contradict. The grant's ceiling stays
-    the journaled cap (it rides the obligations'
-    ``spend_ceiling_usd``); only the enforcement *place* is reconciled
-    against the winning row.
+    The journal mirrors the assignment's obligations (dispatch's
+    ``spend_enforced_by``), not the grant's word: an internal winner is
+    enforced by PAA — the in-process child's reservation is the charge —
+    so ``"paa"`` is journaled whatever the grant named; for an external
+    row the provider enforces the spend where PAA cannot see token counts
+    (ADR-0060 §4), so the payload journals the provider-side authority
+    instead. The mandate's ``spend_enforcement`` word is advisory — it
+    names where the *grantor* believed enforcement lives — and the grant's
+    ceiling still rides the payload as the obligations'
+    ``spend_ceiling_usd``; only the enforcement *place* is reconciled
+    against the winning row, so the two journal facts (this value and the
+    assignment's ``spend_enforced_by``) never contradict.
     """
     from paa.agents.dispatch import SpendAuthority
     from paa.agents.manifest import EXTERNAL_HARNESS_KINDS
 
     if harness_kind in EXTERNAL_HARNESS_KINDS:
         return SpendAuthority.PROVIDER_SIDE.value
-    return mandate.spend_enforcement.value
+    return SpendAuthority.PAA.value
 
 
 def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | None:
