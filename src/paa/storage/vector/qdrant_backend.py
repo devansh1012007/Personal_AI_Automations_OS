@@ -51,7 +51,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 import warnings
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -534,7 +534,7 @@ class QdrantVectorStore(VectorStore):
             ) from exc
         return removed
 
-    async def retain_only(self, collection: str, ids: Sequence[str]) -> int:
+    async def retain_only(self, collection: str, ids: Iterable[str]) -> int:
         """Remove points whose external ids are not in the supplied live set."""
         keep_ids = sorted({_encode_id(str(point_id)) for point_id in ids})
         result = await self._call(self._sync_retain_only, collection, keep_ids)
