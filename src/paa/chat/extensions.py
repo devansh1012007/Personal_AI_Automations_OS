@@ -80,7 +80,7 @@ from paa.pipelines.registry import (
 )
 from paa.skills.adapters.base import SkillAdapter
 from paa.skills.adapters.registry import adapter_for
-from paa.skills.contracts import SkillContract, SkillResult
+from paa.skills.contracts import SEMVER_PATTERN, SkillContract, SkillResult
 from paa.skills.registry import SkillRegistry
 from paa.skills.usa import UnifiedSkillAdapter
 from paa.storage.relational.base import RelationalBackend
@@ -464,6 +464,11 @@ class ChatExtensionSurface:
         # mapping is the open surface (adapters/registry.py) — while the
         # root it is handed stays this surface's own configuration.
         self._claw = adapter_for("claw_hub")(self._home)
+        # PLAN:marketplace-adapter:C04 — the marketplace twin, bound to the
+        # staged-bytes root. Like the claw instance it is stateless at
+        # invoke time (the contract carries the skill directory), so one
+        # instance serves every installed skill the five-gate flow staged.
+        self._marketplace = adapter_for("marketplace")(self.installed_root)
 
     # -- locations ---------------------------------------------------------
 
@@ -721,20 +726,27 @@ class ChatExtensionSurface:
         # ``name`` key names the skill after the directory it reads) would
         # resolve to the *version* segment here, registering the capability
         # under e.g. ``1.2.3`` and colliding with any other nameless skill
-        # at the same version. When the rebuilt name disagrees with the
-        # layout identity, it is re-parsed with the staged parent's name;
-        # :meth:`SkillContract.parse` re-validates it, so a corrupt tree
-        # with an impossible directory name still refuses loudly.
-        if contract.skill_name != staged.parent.name:
-            contract = SkillContract.parse(
-                {**contract.model_dump(), "skill_name": staged.parent.name}
-            )
-        # Provenance the directory itself cannot carry: the gated content
-        # hash and the staged location the gates cleared.
-        contract = contract.model_copy(
-            update={
+        # at the same version.
+        # PLAN:marketplace-adapter:C03 — one re-parse carries four
+        # corrections at once: the layout name, the layout version (the
+        # staged tree's version is the identity the gates cleared and the
+        # selection basis; a stale frontmatter version must not relabel a
+        # newer staging — same rule the marketplace adapter applies), the
+        # marketplace provider label (the bytes reached the registry
+        # through the five-gate install flow, and ``model_copy`` would
+        # bypass the Literal validation ``parse`` re-runs), and the
+        # provenance the directory itself cannot carry (the gated content
+        # hash and the staged location). :meth:`SkillContract.parse`
+        # re-validates the whole derived contract, so a corrupt tree with
+        # an impossible directory name still refuses loudly.
+        contract = SkillContract.parse(
+            {
+                **contract.model_dump(),
+                "skill_name": staged.parent.name,
+                "version": staged.name,
+                "provider": "marketplace",
                 "source_checksum": _directory_hash(staged),
-                "source_uri": staged.as_uri(),
+                "source_uri": staged.resolve().as_uri(),
             }
         )
         return await self._activate_contract(
@@ -974,9 +986,10 @@ class ChatExtensionSurface:
         while the arguments each modality needs stay here, because the
         constructors genuinely differ: an MCP server's command rides the
         contract, the claw_hub adapter is the shared root-bound instance
-        built at construction. Providers this surface installs none of
-        (``native``) get an empty adapter list, and the USA refuses the
-        dispatch by name.
+        built at construction, and the marketplace adapter is the same
+        shape bound to the staged-bytes root (PLAN:marketplace-adapter:C04).
+        Providers this surface installs none of (``native``) get an empty
+        adapter list, and the USA refuses the dispatch by name.
         """
         adapter: SkillAdapter | None = None
         if contract.provider == "mcp_server":
@@ -989,6 +1002,8 @@ class ChatExtensionSurface:
             )
         elif contract.provider == "claw_hub":
             adapter = self._claw
+        elif contract.provider == "marketplace":
+            adapter = self._marketplace
         return UnifiedSkillAdapter(self._registry, [adapter] if adapter else [])
 
     def _grants(self) -> frozenset[Permission]:
@@ -1079,9 +1094,7 @@ def _output_digest(output: Any) -> str:
 #: (:data:`~paa.skills.contracts.SEMVER_PATTERN`); ordering them by name is
 #: not version order — ``"9.0.0" > "10.0.0"`` and ``"1.0.0" < "1.0.0-rc1"``
 #: as strings — so "newest wins" must parse before it compares.
-_SEMVER_DIR_RE = re.compile(
-    r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?\s*$"
-)
+_SEMVER_DIR_RE = re.compile(SEMVER_PATTERN)
 
 
 def _staged_version_key(path: Path) -> tuple[int, int, int, int, tuple[Any, ...]]:
@@ -1095,7 +1108,7 @@ def _staged_version_key(path: Path) -> tuple[int, int, int, int, tuple[Any, ...]
     every parseable version, deterministically by name — out-of-contract
     names never win "newest" by accident.
     """
-    match = _SEMVER_DIR_RE.search(path.name)
+    match = _SEMVER_DIR_RE.fullmatch(path.name)
     if match is None:
         return (-1, -1, -1, 0, (path.name,))
     major, minor, patch = (int(match.group(i)) for i in (1, 2, 3))

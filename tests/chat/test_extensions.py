@@ -164,7 +164,18 @@ class TestDiscoverInstallActivateUse:
         assert report.activation.skill_name == "greeter"
         assert report.activation.pipeline is None  # not a kind: coding skill
         registry = SkillRegistry(db)
-        assert await registry.get("greeter") is not None
+        activated = await registry.get("greeter")
+        assert activated is not None
+        # PLAN:marketplace-adapter:T07 — bytes that reached the registry
+        # through the five-gate install flow activate as the marketplace
+        # provider, with the staged location as provenance; a personal
+        # drop-zone skill (claw_hub) is no longer indistinguishable from
+        # a gated install.
+        assert activated.provider == "marketplace"
+        assert activated.source_uri is not None
+        assert activated.source_uri.startswith("file:")
+        assert activated.invocation.working_dir is not None
+        assert str(surface.staged_dir("greeter", "1.0.0")) in activated.invocation.working_dir
         assert report.lineage is not None
         events = await ledger.read_correlation(report.lineage)
         assert [e.event_type for e in events] == [
@@ -614,3 +625,12 @@ class TestFrontmatterIsTotal:
 
     def test_a_missing_file_yields_no_keys(self, tmp_path: Path) -> None:
         assert _read_frontmatter(tmp_path / "nope") == {}
+
+def test_staged_version_key_obeys_full_semver_precedence() -> None:
+    from paa.chat.extensions import _staged_version_key
+
+    # Release > prerelease, and valid build-metadata versions must not sort
+    # below older releases merely because of their '+' suffix.
+    assert _staged_version_key(Path("1.0.0")) > _staged_version_key(Path("1.0.0-rc.9"))
+    assert _staged_version_key(Path("2.0.0+build.1")) > _staged_version_key(Path("1.9.0"))
+
