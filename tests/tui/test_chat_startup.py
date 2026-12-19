@@ -49,6 +49,7 @@ budget exists to protect:
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 import time
@@ -111,6 +112,15 @@ _HOST_BASELINE_MODULE: Final = "structlog"
 #: Wall-clock poll budget for the Pilot tests (generous for loaded hosts;
 #: the assertions inside are what carries the contract).
 _PILOT_TIMEOUT_SECONDS: Final = 30.0
+
+async def _wait_for_setup(app: ChatApp) -> None:
+    """Await the automatic ChatScreen mount worker before Pilot teardown."""
+    chat = app.chat_screen
+    assert chat is not None
+    await asyncio.wait_for(
+        chat.workers.wait_for_complete(), timeout=_PILOT_TIMEOUT_SECONDS
+    )
+
 
 
 def _wiring(
@@ -236,6 +246,7 @@ async def test_startup_focus_lands_on_the_prompt(
         chat = app.chat_screen
         assert chat is not None
         assert app.focused is chat.prompt
+        await _wait_for_setup(app)
 
 
 async def test_completion_toast_renders_a_bracket_tag_reply_literally(
@@ -287,3 +298,8 @@ async def test_completion_toast_renders_a_bracket_tag_reply_literally(
         assert "[/bold]" in notification.message
         toasts[0].render()
         assert app._exception is None
+
+        task = app._turn_task
+        if task is not None:
+            await asyncio.wait_for(task, timeout=_PILOT_TIMEOUT_SECONDS)
+        await _wait_for_setup(app)
