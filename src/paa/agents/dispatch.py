@@ -33,11 +33,18 @@ is refused for any other gate, and held by the assignment for the
 orchestrator to reconcile at completion. The ledger answers granted or
 not; naming the refusal stays here.
 
-The envelope limits (wall clock, spend) are *recorded*, not pretended:
-wall-clock is enforced in PAA, and spend for external rows is enforced at
-the provider where PAA cannot see token counts — the assignment carries
-both as enforcement obligations, per ADR-0060 §4, so a report can say who
-enforces what instead of implying PAA holds a dial it does not have.
+The envelope limits (wall clock, spend, tokens) are *recorded*, not
+pretended: wall-clock is enforced in PAA, and spend for external rows is
+enforced at the provider where PAA cannot see token counts — the
+assignment carries both as enforcement obligations, per ADR-0060 §4, so a
+report can say who enforces what instead of implying PAA holds a dial it
+does not have. And the grant's envelope bounds the manifest, never the
+reverse (spec §5.1: a manifest cannot widen the grant): the assignment's
+wall clock is the intersection of the manifest's own limit and the
+mandate's ``child_wall_clock_seconds``, a manifest that *declares* beyond
+the grant's bound is an overclaim refused with ``ENVELOPE_EXCEEDED``, and
+``child_token_budget`` is v1-carried-and-journaled with enforcement
+deferred (no v1 dial reads it) — said plainly, not implied.
 """
 
 from __future__ import annotations
@@ -57,6 +64,7 @@ __all__ = [
     "CONCURRENCY_EXCEEDED",
     "DELEGATION_DEPTH_EXCEEDED",
     "DISPATCH_REFUSALS",
+    "ENVELOPE_EXCEEDED",
     "NO_CAPABLE_SUBAGENT",
     "POLICY_REFUSED",
     "SCOPE_EXCEEDED",
@@ -83,6 +91,7 @@ BUDGET_EXCEEDED: Final = "BUDGET_EXCEEDED"
 BUDGET_MISSING: Final = "BUDGET_MISSING"
 SCOPE_EXPIRED: Final = "SCOPE_EXPIRED"
 DELEGATION_DEPTH_EXCEEDED: Final = "DELEGATION_DEPTH_EXCEEDED"
+ENVELOPE_EXCEEDED: Final = "ENVELOPE_EXCEEDED"
 
 #: Every refusal reason the dispatcher can produce, in gate order. A new
 #: gate means a new name here and a new branch in :func:`_gate_refusal` —
@@ -96,6 +105,7 @@ DISPATCH_REFUSALS: tuple[str, ...] = (
     BUDGET_MISSING,
     SCOPE_EXPIRED,
     DELEGATION_DEPTH_EXCEEDED,
+    ENVELOPE_EXCEEDED,
 )
 
 #: The postures that admit work which writes. ``READ_ONLY`` and
@@ -245,32 +255,47 @@ class DispatchMandate:
     unbounded bill.
 
     The delegated-authority fields carry what the grant may hand down.
-    The expression rule: when ``delegated_write_domains`` and
-    ``delegated_capabilities`` are both empty, no delegated authority is
-    expressed and the stricter gates below are inactive (a mandate that
-    predates delegation must not read back as delegating everything,
-    nor as delegating nothing it never spoke about); when either is
-    non-empty, a candidate manifest's write scope must fit inside
-    ``delegated_write_domains`` *and* its capabilities inside
-    ``delegated_capabilities`` — an expressed grant with no capabilities
-    delegates to nothing capable, fail-closed.
+    The expression rule: ``delegated_write_domains_expressed`` is the
+    grant's own word — ``True`` when the grant expressed delegated write
+    domains at all, *even if the profile ceiling's intersection later
+    emptied them* (an expressed grant stays fail-closed; the gates below
+    never go to sleep because an intersection came out empty). Alongside
+    it: when ``delegated_write_domains`` and ``delegated_capabilities``
+    are both empty and nothing was expressed, no delegated authority is
+    in force and the stricter gates below are inactive (a mandate that
+    predates delegation must not read back as delegating everything, nor
+    as delegating nothing it never spoke about); when either is non-empty,
+    or the expressed marker is set, a candidate manifest's write scope
+    must fit inside ``delegated_write_domains`` *and* its capabilities
+    inside ``delegated_capabilities`` — an expressed grant with no
+    capabilities delegates to nothing capable, fail-closed.
 
     ``max_delegation_depth``, ``max_delegated_children`` and
     ``spawn_children`` bound the delegation shape (only active once
-    delegated authority is expressed); ``child_wall_clock_seconds`` and
-    ``child_token_budget`` are the child envelope bounds the grant
-    carries; ``spend_ceiling_usd`` with ``spend_enforcement`` names where
-    spend is enforced (recorded, never pretended — ADR-0060 §4);
-    ``max_retries`` and ``resume_policy`` carry the child's retry and
-    resume vocabulary; ``expires_at`` is the instant after which the
-    grant no longer binds (``SCOPE_EXPIRED``); ``session_id`` is the
-    mandate's own identity for evidence.
+    delegated authority is expressed); ``child_wall_clock_seconds``,
+    ``child_token_budget`` and ``spend_ceiling_usd`` are the child
+    envelope bounds the grant carries — a manifest cannot widen them
+    (spec §5.1): the assignment carries the intersection of the
+    manifest's own limit and these bounds, and a manifest declaring
+    beyond a grant bound refuses with ``ENVELOPE_EXCEEDED``.
+    ``child_token_budget`` is v1-carried-and-journaled with enforcement
+    deferred (no v1 dial reads it; the manifest rows carry no token
+    vocabulary to intersect). ``spend_ceiling_usd`` with
+    ``spend_enforcement`` names where spend is enforced (recorded, never
+    pretended — ADR-0060 §4); ``max_retries`` and ``resume_policy`` carry
+    the child's retry and resume vocabulary; ``expires_at`` is the
+    instant after which the grant no longer binds (``SCOPE_EXPIRED``);
+    ``session_id`` is the mandate's own identity for evidence.
     """
 
     policy: PolicyProfile
     allowed_write_scope: frozenset[str]
     budget_remaining: int | None = None
     delegated_write_domains: frozenset[str] = frozenset()
+    delegated_write_domains_expressed: bool = False
+    """The grant expressed delegated write domains, even if the ceiling
+    intersection emptied them — the delegation gates stay active on
+    expressed facts (spec §5.1), regardless of the intersected result."""
     delegated_capabilities: frozenset[str] = frozenset()
     max_delegated_children: int | None = None
     max_delegation_depth: int | None = None
@@ -294,12 +319,26 @@ class EnforcementObligations:
     no token counts from a vendor CLI) and in PAA for internal ones, where
     usage is visible. Recording the enforcement *place* is the honesty
     rule: an obligation without a named enforcer is a wish.
+
+    ``wall_clock_limit_s`` is the *intersection* of the manifest's own
+    declared limit and the grant's ``child_wall_clock_seconds`` — the
+    tighter bound, ``None`` staying unbounded on either side — because a
+    manifest cannot widen the grant's envelope (spec §5.1); a manifest
+    that declares *beyond* the grant's bound is refused, not clamped.
+    ``token_budget`` carries the grant's ``child_token_budget``:
+    v1-carried-and-journaled with enforcement deferred — no v1 dial reads
+    it, and the journal still says the grant named one. ``spend_ceiling_usd``
+    is the grant's numeric spend ceiling, the binding cap wherever the
+    manifest's ``spend_cap`` (a note, not a number) carries no ceiling of
+    its own.
     """
 
     wall_clock_limit_s: int | None
     wall_clock_enforced_by: str
     spend_cap: str | None
     spend_enforced_by: str
+    token_budget: int | None = None
+    spend_ceiling_usd: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,13 +504,15 @@ def _gate_refusal(
     """The first failed gate for one candidate, or ``None`` if it passes all.
 
     The gate order is the module's contract — scope, policy, concurrency,
-    budget-exceeded, budget-missing, expiry, delegation shape, after
-    capability was checked by the caller and the budget reservation was
-    taken before this runs — and a refusal names the *first* gate that
+    budget-exceeded, budget-missing, expiry, delegation shape, envelope,
+    after capability was checked by the caller and the budget reservation
+    was taken before this runs — and a refusal names the *first* gate that
     failed, because that is the gate the caller's journal should show.
     """
-    delegated_any = bool(
-        mandate.delegated_write_domains or mandate.delegated_capabilities
+    delegated_any = (
+        mandate.delegated_write_domains_expressed
+        or bool(mandate.delegated_write_domains)
+        or bool(mandate.delegated_capabilities)
     )
     over_scope = manifest.write_scope - mandate.allowed_write_scope
     if delegated_any:
@@ -576,6 +617,46 @@ def _gate_refusal(
         depth_refusal = _delegation_shape_refusal(task, manifest, mandate)
         if depth_refusal is not None:
             return depth_refusal
+    envelope_refusal = _envelope_refusal(task, manifest, mandate)
+    if envelope_refusal is not None:
+        return envelope_refusal
+    return None
+
+
+def _envelope_refusal(
+    task: DispatchTask,
+    manifest: SubagentManifest,
+    mandate: DispatchMandate,
+) -> DispatchRefusal | None:
+    """The grant's envelope bounds against the manifest's declared limits.
+
+    The grant's envelope cannot be widened by a manifest (spec §5.1): a
+    row that declares a wall-clock limit *beyond* the grant's
+    ``child_wall_clock_seconds`` is an overclaim, refused — the same lie a
+    tier overclaim is, one layer up. Spend is not compared numerically
+    here because the manifest's ``spend_cap`` is a note, not a number; the
+    grant's ``spend_ceiling_usd`` is the binding cap and rides the
+    assignment's obligations beside the note. ``child_token_budget`` is
+    v1-carried-and-journaled with enforcement deferred — there is no v1
+    dial to compare against, and this gate refuses to pretend otherwise.
+    """
+    if (
+        mandate.child_wall_clock_seconds is not None
+        and manifest.wall_clock_limit_s is not None
+        and manifest.wall_clock_limit_s > mandate.child_wall_clock_seconds
+    ):
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=ENVELOPE_EXCEEDED,
+            detail=(
+                f"manifest {manifest.id} declares wall_clock_limit_s "
+                f"{manifest.wall_clock_limit_s}, beyond the grant's "
+                f"child_wall_clock_seconds "
+                f"{mandate.child_wall_clock_seconds}; a manifest cannot "
+                "widen the grant's envelope (spec §5.1)"
+            ),
+            manifest_id=manifest.id,
+        )
     return None
 
 
@@ -636,6 +717,15 @@ def _delegation_shape_refusal(
     return None
 
 
+def _intersect_bound(first: int | None, second: int | None) -> int | None:
+    """The tighter of two bounds; ``None`` is unbounded on either side."""
+    if first is None:
+        return second
+    if second is None:
+        return first
+    return min(first, second)
+
+
 def _assignment(
     task: DispatchTask,
     manifest: SubagentManifest,
@@ -682,13 +772,17 @@ def _assignment(
         binding_id=manifest.binding_id,
         expertise=manifest.expertise,
         enforcement=EnforcementObligations(
-            wall_clock_limit_s=manifest.wall_clock_limit_s,
+            wall_clock_limit_s=_intersect_bound(
+                manifest.wall_clock_limit_s, mandate.child_wall_clock_seconds
+            ),
             wall_clock_enforced_by="paa",
             spend_cap=manifest.spend_cap,
+            spend_ceiling_usd=mandate.spend_ceiling_usd,
             spend_enforced_by=(
                 "provider"
                 if manifest.harness_kind in EXTERNAL_HARNESS_KINDS
                 else "paa"
             ),
+            token_budget=mandate.child_token_budget,
         ),
     )

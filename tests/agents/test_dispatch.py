@@ -23,6 +23,7 @@ from paa.agents.dispatch import (
     CONCURRENCY_EXCEEDED,
     DELEGATION_DEPTH_EXCEEDED,
     DISPATCH_REFUSALS,
+    ENVELOPE_EXCEEDED,
     NO_CAPABLE_SUBAGENT,
     POLICY_REFUSED,
     SCOPE_EXCEEDED,
@@ -480,7 +481,96 @@ class TestBudgetMissing:
             BUDGET_MISSING,
             SCOPE_EXPIRED,
             DELEGATION_DEPTH_EXCEEDED,
+            ENVELOPE_EXCEEDED,
         )
+
+
+class TestEnvelopeBounds:
+    """The grant's envelope bounds the manifest, never the reverse (spec
+    §5.1): the assignment carries the intersection, and a manifest that
+    declares beyond the grant's bound is an overclaim, refused."""
+
+    def test_a_manifest_within_the_grant_wall_clock_dispatches(self) -> None:
+        """min(600, 1200) = 600: the manifest's own tighter limit governs."""
+        registry = SubagentRegistry(rows=[_manifest(wall_clock_limit_s=600)])
+        decision = dispatch(
+            _task(), registry, _mandate(child_wall_clock_seconds=1200)
+        )
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.enforcement.wall_clock_limit_s == 600
+
+    def test_an_overclaiming_candidate_loses_to_a_compliant_one(self) -> None:
+        """The envelope gate is per-candidate: the 1800s row overclaims the
+        600-second grant and is passed over; the 600s row wins, and the
+        overclaimer's reservation (if any) is not held by the refusal."""
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(id="aaa-greedy", wall_clock_limit_s=1800),
+                _manifest(id="zzz-modest", wall_clock_limit_s=600),
+            ]
+        )
+        decision = dispatch(
+            _task(), registry, _mandate(child_wall_clock_seconds=600)
+        )
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.manifest_id == "zzz-modest"
+        assert decision.enforcement.wall_clock_limit_s == 600
+
+    def test_a_manifest_beyond_the_grant_wall_clock_is_envelope_exceeded(
+        self,
+    ) -> None:
+        """1800 declared against a 600-second grant is an overclaim: the
+        child never starts, and the refusal names both numbers."""
+        registry = shipped_registry()
+        decision = dispatch(
+            _task(
+                required_capabilities=frozenset({"refactor"}),
+                preferred_manifest_id="claude-code",
+            ),
+            registry,
+            _mandate(child_wall_clock_seconds=600),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == ENVELOPE_EXCEEDED
+        assert decision.manifest_id == "claude-code"
+        assert "1800" in decision.detail
+        assert "600" in decision.detail
+        assert registry.live_count("claude-code") == 0
+
+    def test_grant_only_bounds_apply_when_the_manifest_declares_none(self) -> None:
+        """``None`` on the manifest side is unbounded: the grant's bound is
+        the only one, so it is the effective one."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(), registry, _mandate(child_wall_clock_seconds=900)
+        )
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.enforcement.wall_clock_limit_s == 900
+
+    def test_the_grant_ceiling_and_token_budget_ride_the_obligations(self) -> None:
+        """The manifest's spend_cap is a note, not a number: the grant's
+        ceiling is the binding numeric cap, and the token budget rides the
+        obligations as v1-carried-and-journaled."""
+        registry = SubagentRegistry(rows=[_manifest(spend_cap="provider cap note")])
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(spend_ceiling_usd=12.5, child_token_budget=4000),
+        )
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.enforcement.spend_ceiling_usd == 12.5
+        assert decision.enforcement.token_budget == 4000
+        assert decision.enforcement.spend_cap == "provider cap note"
+
+    def test_unset_envelope_bounds_stay_unbounded(self) -> None:
+        """No grant bound, no manifest limit: ``None`` on both sides stays
+        ``None`` — an honest unbounded, not a zero."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(_task(), registry, _mandate())
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.enforcement.wall_clock_limit_s is None
+        assert decision.enforcement.token_budget is None
+        assert decision.enforcement.spend_ceiling_usd is None
 
 
 class TestScopeExpired:
