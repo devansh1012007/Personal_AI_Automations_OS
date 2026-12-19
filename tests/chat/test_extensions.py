@@ -625,3 +625,12 @@ class TestFrontmatterIsTotal:
 
     def test_a_missing_file_yields_no_keys(self, tmp_path: Path) -> None:
         assert _read_frontmatter(tmp_path / "nope") == {}
+
+def test_staged_version_key_obeys_full_semver_precedence() -> None:
+    from paa.chat.extensions import _staged_version_key
+
+    # Release > prerelease, and valid build-metadata versions must not sort
+    # below older releases merely because of their '+' suffix.
+    assert _staged_version_key(Path("1.0.0")) > _staged_version_key(Path("1.0.0-rc.9"))
+    assert _staged_version_key(Path("2.0.0+build.1")) > _staged_version_key(Path("1.9.0"))
+

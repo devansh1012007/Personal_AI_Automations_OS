@@ -80,7 +80,7 @@ from paa.pipelines.registry import (
 )
 from paa.skills.adapters.base import SkillAdapter
 from paa.skills.adapters.registry import adapter_for
-from paa.skills.contracts import SkillContract, SkillResult
+from paa.skills.contracts import SEMVER_PATTERN, SkillContract, SkillResult
 from paa.skills.registry import SkillRegistry
 from paa.skills.usa import UnifiedSkillAdapter
 from paa.storage.relational.base import RelationalBackend
@@ -746,7 +746,7 @@ class ChatExtensionSurface:
                 "version": staged.name,
                 "provider": "marketplace",
                 "source_checksum": _directory_hash(staged),
-                "source_uri": staged.as_uri(),
+                "source_uri": staged.resolve().as_uri(),
             }
         )
         return await self._activate_contract(
@@ -1094,9 +1094,7 @@ def _output_digest(output: Any) -> str:
 #: (:data:`~paa.skills.contracts.SEMVER_PATTERN`); ordering them by name is
 #: not version order — ``"9.0.0" > "10.0.0"`` and ``"1.0.0" < "1.0.0-rc1"``
 #: as strings — so "newest wins" must parse before it compares.
-_SEMVER_DIR_RE = re.compile(
-    r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?\s*$"
-)
+_SEMVER_DIR_RE = re.compile(SEMVER_PATTERN)
 
 
 def _staged_version_key(path: Path) -> tuple[int, int, int, int, tuple[Any, ...]]:
@@ -1110,7 +1108,7 @@ def _staged_version_key(path: Path) -> tuple[int, int, int, int, tuple[Any, ...]
     every parseable version, deterministically by name — out-of-contract
     names never win "newest" by accident.
     """
-    match = _SEMVER_DIR_RE.search(path.name)
+    match = _SEMVER_DIR_RE.fullmatch(path.name)
     if match is None:
         return (-1, -1, -1, 0, (path.name,))
     major, minor, patch = (int(match.group(i)) for i in (1, 2, 3))

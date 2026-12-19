@@ -104,6 +104,22 @@ class TestDiscover:
         assert [c.skill_name for c in contracts] == ["greeter"]
         assert contracts[0].version == "1.10.0"
 
+    async def test_stable_release_outranks_its_prerelease(self, installed_root: Path) -> None:
+        _stage(installed_root, "greeter", "1.0.0-rc.1")
+        _stage(installed_root, "greeter", "1.0.0")
+        adapter = MarketplaceAdapter(installed_root)
+        (contract,) = await adapter.discover()
+        assert contract.version == "1.0.0"
+
+    async def test_prerelease_numeric_identifiers_compare_numerically(
+        self, installed_root: Path
+    ) -> None:
+        _stage(installed_root, "greeter", "1.0.0-alpha.2")
+        _stage(installed_root, "greeter", "1.0.0-alpha.10")
+        adapter = MarketplaceAdapter(installed_root)
+        (contract,) = await adapter.discover()
+        assert contract.version == "1.0.0-alpha.10"
+
     async def test_contract_carries_marketplace_provider_and_source_uri(
         self, installed_root: Path
     ) -> None:
@@ -111,7 +127,7 @@ class TestDiscover:
         adapter = MarketplaceAdapter(installed_root)
         (contract,) = await adapter.discover()
         assert contract.provider == "marketplace"
-        assert contract.source_uri == staged.as_uri()
+        assert contract.source_uri == staged.resolve().as_uri()
         # The provenance label is registry-legal end to end: the same
         # round trip activation uses (parse) accepts it, and the DB CHECK
         # admits the value.

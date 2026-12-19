@@ -37,6 +37,7 @@ installer's smoke gate, and would only regress if duplicated.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -44,7 +45,7 @@ import structlog
 from paa.core.errors import SkillContractError
 from paa.skills.adapters.base import SkillAdapter, SkillResult
 from paa.skills.adapters.claw_hub import ClawHubAdapter
-from paa.skills.contracts import SkillContract
+from paa.skills.contracts import SEMVER_PATTERN, SkillContract
 
 if TYPE_CHECKING:
     from paa.sandbox.base import Sandbox
@@ -55,22 +56,32 @@ __all__ = ["MarketplaceAdapter"]
 log = structlog.get_logger(__name__)
 
 
-def _semver_key(version: str) -> tuple[int, int, int]:
-    """The ordering key for one staged version string.
+# Keep the filesystem selector aligned with the contract's canonical SemVer grammar.
+_SEMVER_RE = re.compile(SEMVER_PATTERN)
 
-    Contract versions are strict semver (:attr:`SkillContract.version`
-    validation), so the triple is total; a version dir that is not
-    semver cannot have been staged by the install flow and is treated
-    as the lowest, keeping discovery total rather than raising on a
-    hand-mangled tree.
+
+def _semver_key(version: str) -> tuple[Any, ...]:
+    """SemVer precedence key, with a deterministic tie-break for build metadata.
+
+    Core components compare numerically; a release outranks every prerelease
+    of the same core; prerelease identifiers compare in order, with numeric
+    identifiers ordered numerically and below non-numeric identifiers.
+    Build metadata does not affect SemVer precedence, so the original string
+    is used only to make equal-precedence build variants deterministic.
+    Invalid directory names sort below every valid contract version.
     """
-    try:
-        parts = version.split(".")
-        if len(parts) == 3 and all(p.isdigit() for p in parts):
-            return (int(parts[0]), int(parts[1]), int(parts[2]))
-    except (AttributeError, ValueError):
-        pass
-    return (-1, -1, -1)
+    match = _SEMVER_RE.fullmatch(version)
+    if match is None:
+        return (-1, -1, -1, 0, (), version)
+    major, minor, patch = (int(match.group(i)) for i in (1, 2, 3))
+    prerelease = match.group(4)
+    if prerelease is None:
+        return (major, minor, patch, 1, (), version)
+    identifiers = tuple(
+        (0, int(token), "") if token.isdigit() else (1, 0, token)
+        for token in prerelease.split(".")
+    )
+    return (major, minor, patch, 0, identifiers, version)
 
 
 class MarketplaceAdapter(SkillAdapter):
@@ -160,7 +171,7 @@ class MarketplaceAdapter(SkillAdapter):
                 "skill_name": staged.parent.name,
                 "version": staged.name,
                 "provider": "marketplace",
-                "source_uri": staged.as_uri(),
+                "source_uri": staged.resolve().as_uri(),
             }
         )
 
