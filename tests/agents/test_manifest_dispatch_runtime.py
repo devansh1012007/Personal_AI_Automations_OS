@@ -7,6 +7,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.dispatch import DispatchMandate, SpendAuthority
 from paa.agents.manifest import SubagentManifest
@@ -663,6 +665,152 @@ class TestTheFanOutBoundHoldsUnderConcurrency:
         assert len(assigned) == 1
         assert refused == ["DELEGATION_DEPTH_EXCEEDED"]
         # Both terminal paths released the fan-out slot they reserved.
+        assert orchestrator._live_delegated_children == {}
+
+    async def test_an_exit_before_the_reservation_never_frees_a_held_slot(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The window *before* the increment is inside the same ``finally``:
+        a mediation that exits ahead of its reservation — here a lineage
+        whose seed read raises — runs the same release block. An unguarded
+        decrement there would free the slot a sibling parked mid-ASSIGNED
+        still holds, and the next gate read would admit past the grant's
+        ``max_delegated_children``."""
+
+        class _ParkOnAssigned:
+            """Parks the first ASSIGNED append mid-await, so the sibling
+            holds its fan-out slot while the doomed mediation runs."""
+
+            def __init__(self, inner: LedgerStore) -> None:
+                self._inner = inner
+                self.arrived = asyncio.Event()
+                self.release = asyncio.Event()
+                self._done = False
+
+            async def append(self, event: Any) -> Any:
+                if (
+                    event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+                    and not self._done
+                ):
+                    self._done = True
+                    self.arrived.set()
+                    await self.release.wait()
+                return await self._inner.append(event)
+
+            async def read_correlation(self, correlation_id: Any) -> Any:
+                return await self._inner.read_correlation(correlation_id)
+
+        class _Relay(Agent):
+            role = AgentRole.WORKER
+
+            def __init__(self, name: str) -> None:
+                super().__init__(name=name)
+                self.calls = 0
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                self.calls += 1
+                return AgentResult.success({"ran": True})
+
+        class _DoomedSeed(ChiefOrchestrator):
+            """Fails the lineage's *second* seed read: the first belongs to
+            the sibling (which caches it and parks holding its slot), the
+            second to the doomed mediation — which exits before it can
+            reserve anything."""
+
+            seed_reads = 0
+
+            async def _dispatch_mandate_seed(
+                self, correlation_id: uuid.UUID
+            ) -> Any:
+                seed = await super()._dispatch_mandate_seed(correlation_id)
+                self.seed_reads += 1
+                if self.seed_reads == 2:
+                    raise RuntimeError("seed read failed")
+                return seed
+
+        relay = _Relay("relay")
+        parked = _ParkOnAssigned(ledger)
+        orchestrator = _DoomedSeed(
+            parked,
+            permission_mode=PermissionMode.AUTO,
+        )
+        orchestrator.register(
+            relay,
+            manifest=SubagentManifest(
+                id="relay",
+                version="1",
+                capabilities=frozenset(),
+                harness_kind="internal",
+                mediation_mode="in-process",
+                evidence_tier="T2",
+                resume="ledger-replay",
+                write_scope=frozenset(),
+                env_allowlist=frozenset(),
+                known_bypass_paths=frozenset(),
+                expertise="labelled",
+                concurrency_cap=2,
+            ),
+        )
+        mandate = _persisted_mandate(
+            Scope(
+                delegated_write_domains=("workspace",),
+                max_delegated_children=1,
+            )
+        )
+        request = TaskRequest(goal="fan out past a doomed sibling")
+        request.mandate = mandate
+        correlation_id = await orchestrator.submit(request)
+        first = asyncio.ensure_future(
+            orchestrator.mediate_delegation(
+                sender="test",
+                target="relay",
+                intent=MessageType.DELEGATION,
+                payload={},
+                ctx=AgentContext(
+                    correlation_id=correlation_id,
+                    permission_mode=PermissionMode.AUTO,
+                ),
+            )
+        )
+        await parked.arrived.wait()  # the sibling is mid-emit, its slot held
+        with pytest.raises(RuntimeError, match="seed read failed"):
+            await orchestrator.mediate_delegation(
+                sender="test",
+                target="relay",
+                intent=MessageType.DELEGATION,
+                payload={},
+                ctx=AgentContext(
+                    correlation_id=correlation_id,
+                    permission_mode=PermissionMode.AUTO,
+                ),
+            )
+        third = await orchestrator.mediate_delegation(
+            sender="test",
+            target="relay",
+            intent=MessageType.DELEGATION,
+            payload={},
+            ctx=AgentContext(
+                correlation_id=correlation_id,
+                permission_mode=PermissionMode.AUTO,
+            ),
+        )
+        parked.release.set()
+        first_result = await first
+        events = await ledger.read_correlation(correlation_id)
+
+        assert first_result.ok is True
+        assert relay.calls == 1  # the bound held: the third child never ran
+        assert third.ok is False
+        refused = [
+            event.payload["reason"]
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_REFUSED
+        ]
+        assert refused == ["DELEGATION_DEPTH_EXCEEDED"]
+        # Every release matched a reservation its own call made: the held
+        # slot survived the doomed exit and the refusal, then returned.
         assert orchestrator._live_delegated_children == {}
 
 

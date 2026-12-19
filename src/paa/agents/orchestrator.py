@@ -812,6 +812,7 @@ class ChiefOrchestrator:
 
         decision: SubagentAssignment | DispatchRefusal | None = None
         budget_ledger: BudgetLedger | None = None
+        slot_reserved = False
         try:
             manifest_id = self._agent_manifest_ids.get(target)
             if manifest_id is None:
@@ -839,6 +840,7 @@ class ChiefOrchestrator:
             # held across the awaited ASSIGNED emit (see _init_dispatch_lineage_state).
             live_before = self._live_delegated_children.get(ctx.correlation_id, 0)
             self._live_delegated_children[ctx.correlation_id] = live_before + 1
+            slot_reserved = True
             decision = dispatch_subagent(
                 DispatchTask(
                     task_id=str(child_ctx.task_id),
@@ -941,13 +943,16 @@ class ChiefOrchestrator:
                     # the charge (paa.agents.budget's unknown-usage rule).
                     budget_ledger.reconcile(str(child_ctx.task_id), None)
             # The fan-out slot is released on every terminal path — refusal,
-            # failure and completion alike — the release-on-refusal side of
-            # the reserve-before-gate discipline the budget reservation uses.
-            live = self._live_delegated_children.get(ctx.correlation_id, 0) - 1
-            if live > 0:
-                self._live_delegated_children[ctx.correlation_id] = live
-            else:
-                self._live_delegated_children.pop(ctx.correlation_id, None)
+            # failure and completion alike — but only when this call
+            # reserved one: an exit before the increment (the missing
+            # manifest refusal, a failed seed read) never held a slot, and
+            # freeing one here would release a sibling's reservation.
+            if slot_reserved:
+                live = self._live_delegated_children.get(ctx.correlation_id, 0) - 1
+                if live > 0:
+                    self._live_delegated_children[ctx.correlation_id] = live
+                else:
+                    self._live_delegated_children.pop(ctx.correlation_id, None)
             graph.release(edge)
 
     # -- human gates -------------------------------------------------------
