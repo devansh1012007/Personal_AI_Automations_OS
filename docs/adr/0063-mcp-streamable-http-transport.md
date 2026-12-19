@@ -39,9 +39,9 @@
      requests this client refuses to service anyway. Only the POST reply
      stream is read.
   4. **Redirects are not followed** (`follow_redirects=False`,
-     `src/paa/skills/adapters/mcp.py:664`): a 3xx would silently move the
+     `src/paa/skills/adapters/mcp.py:675`): a 3xx would silently move the
      bearer token to a destination the validator never checked
-     (`src/paa/skills/adapters/mcp.py:627`). TLS verification stays on.
+     (`src/paa/skills/adapters/mcp.py:632`). TLS verification stays on.
   5. **The bearer token is a secret *name*, resolved host-side.** It is
      configured as a name and resolved through the bound SecretBroker /
      SecretProvider at invoke time (`src/paa/skills/adapters/base.py:46`
