@@ -118,6 +118,16 @@ def _wiring(
     )
 
 
+async def _wait_for_setup(app: ChatApp) -> ChatScreen:
+    """Let the default-screen session worker finish before Pilot teardown."""
+    chat = app.chat_screen
+    assert chat is not None
+    await asyncio.wait_for(
+        chat.workers.wait_for_complete(), timeout=_TURN_TIMEOUT_SECONDS
+    )
+    return chat
+
+
 async def _record_turn(
     signals: SignalRepository, session_id: uuid.UUID, role: str, text: str
 ) -> None:
@@ -184,6 +194,7 @@ async def test_escape_on_a_utility_screen_pops_back_to_the_chat(
         await pilot.press("escape")
         await pilot.pause()
         assert isinstance(app.screen, ChatScreen)
+        await _wait_for_setup(app)
 
 
 # ---------------------------------------------------------------------------
@@ -245,13 +256,8 @@ async def test_utility_screens_render_honestly_before_setup_finishes(
         assert app.session_id_or_none is not None
 
         # Publishing the session id happens before transcript hydration and
-        # focus restoration finish. Await the mount worker before leaving the
-        # Pilot context so pytest's event-loop teardown cannot inherit it.
-        chat = app.chat_screen
-        assert chat is not None
-        await asyncio.wait_for(
-            chat.workers.wait_for_complete(), timeout=_TURN_TIMEOUT_SECONDS
-        )
+        # focus restoration finish. Wait for the full mount worker.
+        await _wait_for_setup(app)
 
     # The Pilot context must leave no asyncio task attached to this test's
     # loop. Report the task and its Python stack here rather than letting
@@ -281,6 +287,7 @@ async def test_memory_rail_hides_on_narrow_terminal(
         chat = app.chat_screen
         assert chat is not None
         assert chat.rail.styles.display == "none"
+        await _wait_for_setup(app)
 
 
 async def test_memory_rail_returns_on_wide_terminal(
@@ -292,3 +299,4 @@ async def test_memory_rail_returns_on_wide_terminal(
         assert chat is not None
         assert chat.rail.styles.display == "block"
         assert chat.rail.styles.width == 36
+        await _wait_for_setup(app)
