@@ -1,9 +1,9 @@
 """Text shaping shared by both chat surfaces — importable without Textual.
 
-The TUI widgets (:mod:\`paa.tui.chat.widgets\`) and the plain loop
-(:mod:\`paa.tui.chat.plain\`) shape hostile text and format the same numbers.
-This module is deliberately free of any Textual import so \`paa chat --plain\`
-works with the \`[tui]\` extra not installed.
+The TUI widgets (:mod:`paa.tui.chat.widgets`) and the plain loop
+(:mod:`paa.tui.chat.plain`) shape hostile text and format the same numbers.
+This module is deliberately free of any Textual import so `paa chat --plain`
+works with the `[tui]` extra not installed.
 
 Streaming sanitization is stateful: arbitrary provider chunk boundaries must
 not split an escape sequence into printable fragments.
@@ -22,7 +22,7 @@ class TerminalSanitizer:
     """Incrementally remove terminal control sequences from untrusted text.
 
     CSI, OSC, DCS/SOS/PM/APC, two-byte ESC sequences and C1 controls are
-    consumed across calls to :meth:\`feed\`. Newline and tab are retained;
+    consumed across calls to :meth:`feed`. Newline and tab are retained;
     carriage return and other C0 controls are removed. Incomplete sequences
     are discarded when the stream ends (the caller simply drops this parser).
     """
@@ -124,7 +124,7 @@ def sanitize(text: str) -> str:
 
 
 def fmt_tokens(value: int) -> str:
-    """\`2300\` → \`2.3k\`, \`870\` → \`870\`. The gauge's number format."""
+    """`2300` → `2.3k`, `870` → `870`. The gauge's number format."""
     if value >= 1000:
         return f"{value / 1000:.1f}k"
     return str(value)
