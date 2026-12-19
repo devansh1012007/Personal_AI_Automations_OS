@@ -1312,7 +1312,7 @@ memory_app = typer.Typer(
     help="Read and query the memory subsystem (facts, search, signals, drain, world-model).",
 )
 
-from paa.cli.memory_conflicts import app as memory_conflicts_app
+from paa.cli.memory_conflicts import app as memory_conflicts_app  # noqa: E402
 
 memory_app.add_typer(memory_conflicts_app, name="conflicts")
 
