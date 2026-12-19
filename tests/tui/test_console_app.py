@@ -334,6 +334,10 @@ class TestInstallThroughTheGates:
             await _wait_for(
                 pilot, lambda: len(listing.children) == 1, "the discovered skill"
             )
+            # First Enter reviews the unverified candidate; the second is
+            # the explicit consent required before the install gates run.
+            await pilot.press("enter")
+            await pilot.pause()
             await pilot.press("enter")
 
             # The AST gate's own refusal, rendered as one — never
