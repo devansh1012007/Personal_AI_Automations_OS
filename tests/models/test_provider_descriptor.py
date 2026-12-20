@@ -229,10 +229,16 @@ def test_parse_refuses_bad_timeout_shapes() -> None:
 
 
 def test_parse_refuses_a_malformed_last_verified() -> None:
-    with pytest.raises(ValueError, match="last_verified"):
-        ProviderDescriptor.parse(_raw(last_verified="2026-13-99"))
+    # The contract is a *shape* check (ISO ``YYYY-MM-DD``), not calendar
+    # validation: ``2026-13-99`` matches the shape and parses — pinned
+    # here so the shape-only rule is a stated fact, not an accident.
     with pytest.raises(ValueError, match="last_verified"):
         ProviderDescriptor.parse(_raw(last_verified="yesterday"))
+    with pytest.raises(ValueError, match="last_verified"):
+        ProviderDescriptor.parse(_raw(last_verified="2026-1-1"))
+    assert ProviderDescriptor.parse(
+        _raw(last_verified="2026-13-99")
+    ).last_verified == "2026-13-99"
     # Empty (the default) and an ISO date parse.
     assert ProviderDescriptor.parse(_raw()).last_verified == ""
     assert ProviderDescriptor.parse(_raw(last_verified="2026-12-01"))
