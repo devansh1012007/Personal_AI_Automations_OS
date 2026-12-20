@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Final
 
-__all__ = ["MAX_TEXT_CHARS", "TerminalSanitizer", "fmt_tokens", "sanitize"]
+__all__ = ["MAX_TEXT_CHARS", "AnsiSanitizer", "TerminalSanitizer", "fmt_tokens", "sanitize"]
 
 MAX_TEXT_CHARS: Final = 100_000
 
@@ -121,6 +121,10 @@ class TerminalSanitizer:
         """Discard any unterminated terminal control sequence at stream end."""
         self._state = "normal"
         self._string_kind = "string"
+
+
+# Backward-compatible public name retained for existing callers.
+AnsiSanitizer = TerminalSanitizer
 
 
 def sanitize(text: str) -> str:
