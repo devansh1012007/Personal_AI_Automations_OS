@@ -107,7 +107,9 @@ def client(runtime: Runtime) -> Iterator[TestClient]:
     app = create_app(runtime)
     # TestClient owns an AnyIO portal thread. A bare instance never closes
     # that thread at teardown, keeping the entire pytest process alive.
-    with TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"}) as test_client:
+    with TestClient(
+        app, headers={"Authorization": f"Bearer {app.state.api_token}"}
+    ) as test_client:
         yield test_client
 
 
