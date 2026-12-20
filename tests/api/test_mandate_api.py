@@ -100,7 +100,9 @@ def client(runtime: Runtime) -> Iterator[Any]:
     from paa.api import create_app
 
     app = create_app(runtime)
-    with TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"}) as test_client:
+    with TestClient(
+        app, headers={"Authorization": f"Bearer {app.state.api_token}"}
+    ) as test_client:
         yield test_client
 
 
@@ -111,7 +113,9 @@ def lockdown_client(lockdown_runtime: Runtime) -> Iterator[Any]:
     from paa.api import create_app
 
     app = create_app(lockdown_runtime)
-    with TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"}) as test_client:
+    with TestClient(
+        app, headers={"Authorization": f"Bearer {app.state.api_token}"}
+    ) as test_client:
         yield test_client
 
 
