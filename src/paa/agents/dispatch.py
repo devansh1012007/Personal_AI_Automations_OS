@@ -1028,7 +1028,7 @@ def _gate_refusal(
 
     # -- (9) the manifest's concurrency reservation --
     if manifest_registry.live_count(manifest.id) >= manifest.concurrency_cap:
-        if reserved:
+        if budget_ledger is not None and reserved:
             # A refusal after a reservation must release the reservation:
             # the allowance belongs to an invocation that did not launch.
             budget_ledger.release(invocation_key)
