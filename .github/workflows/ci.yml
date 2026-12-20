@@ -76,11 +76,12 @@ name: ci
 permissions:
   contents: read
 
-# One run per ref. A new push cancels the run it supersedes: the gate
-# answers "is this commit good", and the older commit's answer is
-# already known.
+# One run per source branch across push and pull_request events. GitHub gives
+# those events different refs (refs/heads/* vs refs/pull/*/merge); keying on
+# source repository + branch prevents two full matrices competing for one
+# change. A newer push cancels the older answer for that branch.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -643,7 +644,9 @@ jobs:
   coverage:
     name: coverage (floor 84)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Instrumenting the full suite is slower than the ordinary gate. Match
+    # the test-matrix budget so coverage can finish its report on CI runners.
+    timeout-minutes: 45
     steps:
       - name: check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

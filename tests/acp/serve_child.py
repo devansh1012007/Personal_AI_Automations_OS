@@ -130,7 +130,11 @@ async def _main() -> int:
             model=model,
             signals=SignalRepository(database, ContentAddressedStore(cold_root)),
         )
-        await ACPServer(chat=service).serve(await _stdin_reader(), _StdoutSink())
+        reader, stdin_transport = await _stdin_reader()
+        try:
+            await ACPServer(chat=service).serve(reader, _StdoutSink())
+        finally:
+            stdin_transport.close()
     finally:
         await database.close()
     return 0
