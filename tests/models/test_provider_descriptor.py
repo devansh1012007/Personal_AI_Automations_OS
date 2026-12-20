@@ -191,6 +191,60 @@ def test_parse_refuses_modalities_outside_the_vocabulary() -> None:
         ProviderDescriptor.parse(_raw(input_modalities=["smell"]))
 
 
+def test_parse_refuses_a_missing_required_field() -> None:
+    raw = _raw()
+    del raw["capability_provenance"]
+    with pytest.raises(ValueError, match="missing field"):
+        ProviderDescriptor.parse(raw)
+
+
+def test_parse_refuses_a_bad_semver_implementation_version() -> None:
+    for version in ("1.2", "v1.2.3", "1.2.3.4", "1.2.x"):
+        with pytest.raises(ValueError, match="implementation_version"):
+            ProviderDescriptor.parse(_raw(implementation_version=version))
+
+
+def test_parse_refuses_a_bad_api_version_shape() -> None:
+    for api in ("", "-leading", "UPPER.V1", "a" * 80, "spaced v1"):
+        with pytest.raises(ValueError, match="api_version"):
+            ProviderDescriptor.parse(_raw(api_version=api))
+
+
+def test_parse_refuses_lowercase_credential_secret_names() -> None:
+    with pytest.raises(ValueError, match="UPPER_SNAKE"):
+        ProviderDescriptor.parse(
+            _raw(credential_secret_names=["openai_api_key"])
+        )
+
+
+def test_parse_refuses_bad_timeout_shapes() -> None:
+    # bool is an int subclass — it must still be refused as a timeout.
+    with pytest.raises(ValueError, match="timeout_s"):
+        ProviderDescriptor.parse(_raw(timeout_s=True))
+    with pytest.raises(ValueError, match="timeout_s"):
+        ProviderDescriptor.parse(_raw(timeout_s=0))
+    with pytest.raises(ValueError, match="timeout_s"):
+        ProviderDescriptor.parse(_raw(timeout_s=1.5))
+    assert ProviderDescriptor.parse(_raw(timeout_s=30)).timeout_s == 30
+
+
+def test_parse_refuses_a_malformed_last_verified() -> None:
+    with pytest.raises(ValueError, match="last_verified"):
+        ProviderDescriptor.parse(_raw(last_verified="2026-13-99"))
+    with pytest.raises(ValueError, match="last_verified"):
+        ProviderDescriptor.parse(_raw(last_verified="yesterday"))
+    # Empty (the default) and an ISO date parse.
+    assert ProviderDescriptor.parse(_raw()).last_verified == ""
+    assert ProviderDescriptor.parse(_raw(last_verified="2026-12-01"))
+
+
+def test_descriptor_for_unknown_is_none() -> None:
+    from paa.models.registry import descriptor_for
+
+    assert descriptor_for("unknown") is None
+    assert descriptor_for("") is None
+
+
 def test_fact_keys_cover_every_trust_gated_feature() -> None:
     # The negotiation vocabulary and the descriptor vocabulary cannot drift.
     for fact in (
