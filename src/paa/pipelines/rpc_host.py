@@ -1827,7 +1827,7 @@ class RpcPipelineHost:
         seam.
         """
         if self._dispatch_in_flight:
-            raise BudgetExceededError(
+            refusal = BudgetExceededError(
                 "recursion_depth",
                 1,
                 2,
@@ -1837,6 +1837,25 @@ class RpcPipelineHost:
                     "gate, and a same-host nest cannot be served"
                 ),
             )
+            # A real SDK client increments its sequence counter BEFORE it
+            # sends (the strict seq check is what keeps the stream aligned),
+            # so a plain refusal here would burn nothing host-side: every
+            # later call of that client would then fail the seq check with
+            # no journal record, wedging the run until the wall clock. When
+            # the refused request carries the next seq, burn it and journal
+            # the refusal as the FAILED row it is — then refuse.
+            seq = params.get("seq")
+            if (
+                not isinstance(seq, bool)
+                and isinstance(seq, int)
+                and seq > 0
+                and seq == self._last_seq + 1
+            ):
+                self._last_seq = seq
+                await self._journal.call_failed(
+                    seq, spec.method, _call_reason(refusal)
+                )
+            raise refusal
         await self._serve_reshaped_call(request_id, wire_method, spec, params)
 
     async def _serve_reshaped_call(
