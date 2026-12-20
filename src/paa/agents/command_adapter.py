@@ -11,6 +11,12 @@ manifest whose ``binding_id`` does not resolve to a VERIFIED row is refused
 with the named ``ADAPTER_BINDING_REFUSED`` before any process exists. That
 is the whole command surface: the adapter assembles no argv of its own, and
 nothing here accepts a command string from a model, a payload or a package.
+The delegated task travels the same boundary: the binding's own argv
+mechanism delivers it (the vendor rows' trailing prompt slot), and an
+invocation with no task content at all is refused with the named
+``ADAPTER_TASK_REQUIRED`` before anything spawns — a command child with
+nothing to do would exit 0 and the journal would attest a completed
+delegation that delegated nothing.
 
 The run itself goes through the existing sandbox boundary — the same one-shot
 :class:`~paa.sandbox.base.SandboxSpec` contract
@@ -66,6 +72,7 @@ if TYPE_CHECKING:  # pragma: no cover - import for type checking only
 __all__ = [
     "ADAPTER_BINDING_REFUSED",
     "ADAPTER_NO_WORKSPACE",
+    "ADAPTER_TASK_REQUIRED",
     "ADAPTER_WALL_CLOCK_UNBOUNDED",
     "CommandSubagentAdapter",
 ]
@@ -75,6 +82,7 @@ __all__ = [
 #: both external adapters.
 ADAPTER_BINDING_REFUSED: Final = "ADAPTER_BINDING_REFUSED"
 ADAPTER_NO_WORKSPACE: Final = "ADAPTER_NO_WORKSPACE"
+ADAPTER_TASK_REQUIRED: Final = "ADAPTER_TASK_REQUIRED"
 ADAPTER_WALL_CLOCK_UNBOUNDED: Final = "ADAPTER_WALL_CLOCK_UNBOUNDED"
 
 #: Evidence tiers, weakest first (ADR-0060). This adapter attests T1.
@@ -115,13 +123,14 @@ class CommandSubagentAdapter:
     async def invoke(self, ctx: InvocationContext) -> InvocationResult:
         """Run the verified binding the host-minted context describes.
 
-        The refusal order is the honesty order: binding first, then
-        workspace, then wall clock — every refusal raises before anything
-        spawns, and the caller's finally-block releases the reservation the
-        admitted dispatch took.
+        The refusal order is the honesty order: binding first, then the
+        delegated task, then workspace, then wall clock — every refusal
+        raises before anything spawns, and the caller's finally-block
+        releases the reservation the admitted dispatch took.
         """
         binding = self._verified_binding(ctx)
         binding.ensure_backend_can_run(self.sandbox)
+        task_prompt = self._task_of(ctx)
         workspace = self._workspace_of(ctx)
         timeout_s = self._wall_clock_of(ctx)
         started_at = self.clock()
@@ -141,9 +150,14 @@ class CommandSubagentAdapter:
                     # The binding context rides the invocation's own
                     # identities: the correlation in the thread slot, the
                     # invocation id in the segment slot — attribution
-                    # markers, never a minted thread record.
+                    # markers, never a minted thread record. The delegated
+                    # task rides the binding's declared argv mechanism: the
+                    # binding decides where its brief goes (the vendor
+                    # rows' trailing prompt slot); the adapter only
+                    # refuses to spawn a contentless child.
                     thread_id=ctx.correlation_id,
                     segment_id=ctx.invocation_id,
+                    task_prompt=task_prompt,
                 )
             )
             result = await self.sandbox.run(
@@ -227,6 +241,25 @@ class CommandSubagentAdapter:
                 binding_id=binding_id,
                 original=exc.message,
             ) from exc
+
+    @staticmethod
+    def _task_of(ctx: InvocationContext) -> str:
+        """The delegated task the child is driven with, or the named refusal.
+
+        A command child with no task content is refused before anything
+        spawns: its argv would run the binding's brief with nothing to do,
+        exit 0, and the journal would attest a completed delegation that
+        delegated nothing — a no-op wearing a completion. Fail closed.
+        """
+        task_prompt = (ctx.task_prompt or "").strip()
+        if not task_prompt:
+            raise PaaError(
+                "the invocation context carries no task for the command child",
+                reason=ADAPTER_TASK_REQUIRED,
+                invocation_id=ctx.invocation_id,
+                manifest_id=ctx.manifest.id,
+            )
+        return task_prompt
 
     def _workspace_of(self, ctx: InvocationContext) -> Path:
         """The jailed workspace the host declared on the context.
