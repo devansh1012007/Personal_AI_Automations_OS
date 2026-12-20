@@ -1,0 +1,120 @@
+"""Adapter-neutral subagent invocation contract (interop spec §5.2).
+
+The dispatcher decides *whether* and *what* to dispatch; an adapter decides
+*how* a selected child actually runs. Everything authority-bearing in this
+module is **host-minted**: the orchestrator (and only the orchestrator)
+constructs an :class:`InvocationContext` from the persisted mandate, the
+winning manifest and the active policy profile. An adapter must never accept
+caller-supplied correlation IDs, manifest IDs, authority claims or environment
+variables outside this context, and must never widen it.
+
+Adapters implement the :class:`SubagentAdapter` protocol and return a
+normalized :class:`InvocationResult` whose outcome vocabulary is deliberately
+small: COMPLETED, FAILED, CANCELLED, TIMEOUT and OUTCOME_UNKNOWN. An unknown
+external outcome is a real result, not an error path — the caller parks it
+(resume policy), it is never silently re-executed.
+"""
+
+from __future__ import annotations
+
+import enum
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+if TYPE_CHECKING:  # pragma: no cover - import for type checking only
+    from paa.agents.dispatch import DispatchMandate, EnforcementObligations
+    from paa.agents.manifest import SubagentManifest
+
+
+class AdapterKind(str, enum.Enum):
+    """How a selected child is executed.
+
+    INTERNAL wraps the in-process Python ``AgentMessage.run`` path. ACP starts
+    a mediated ACP process through :class:`paa.acp.client.AcpClient`. COMMAND
+    launches a verified thread/harness binding through the existing sandbox /
+    thread boundary — never a free-form shell command from a model or package.
+    """
+
+    INTERNAL = "internal"
+    ACP = "acp"
+    COMMAND = "command"
+
+
+@dataclass(frozen=True, slots=True)
+class InvocationContext:
+    """Host-minted, authority-bearing context for one child invocation.
+
+    Built by the orchestrator after the dispatcher admitted the candidate and
+    reserved budget/concurrency. The adapter treats every field as read-only
+    fact, not as a request: it cannot renegotiate identity, scope, timeout or
+    environment. ``env_release`` is exactly the allowlisted, host-filtered
+    environment the child may see — the adapter forwards it verbatim or not at
+    all, never widens it.
+    """
+
+    invocation_id: str
+    correlation_id: str
+    parent_task_id: str
+    child_task_id: str
+    manifest: SubagentManifest
+    mandate: DispatchMandate
+    obligations: EnforcementObligations
+    adapter_kind: AdapterKind
+    task_prompt: str
+    timeout_s: int | None
+    env_release: Mapping[str, str] = field(default_factory=dict)
+    task_context: str = ""
+
+
+class InvocationOutcome(str, enum.Enum):
+    """Normalized terminal states for one child invocation."""
+
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    TIMEOUT = "timeout"
+    OUTCOME_UNKNOWN = "outcome_unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class InvocationResult:
+    """Normalized result of one child invocation.
+
+    ``evidence_tier_achieved`` is what the adapter can *honestly* attest under
+    ADR-0060 — it may be lower than the manifest's declared cap, never higher.
+    ``bypass_paths`` repeats the manifest's declared bypasses plus anything the
+    adapter observed itself. Digests are hex sha256 over the adapter's own
+    artifacts (result text, transcript, worktree state) or ``None`` when the
+    adapter genuinely cannot attest that artifact — ``None`` is honest-absent,
+    never a placeholder for unknown.
+    """
+
+    outcome: InvocationOutcome
+    evidence_tier_achieved: str
+    result_digest: str | None = None
+    result_text: str = ""
+    transcript_digest: str | None = None
+    worktree_before_digest: str | None = None
+    worktree_after_digest: str | None = None
+    bypass_paths: frozenset[str] = field(default_factory=frozenset)
+    exit_state: str | None = None
+    usage_note: str | None = None
+    started_at: float | None = None
+    ended_at: float | None = None
+    detail: str = ""
+
+
+@runtime_checkable
+class SubagentAdapter(Protocol):
+    """Execute one host-minted child invocation and normalize its outcome.
+
+    Implementations must be awaitable exactly once per context, must observe
+    ``ctx.timeout_s`` themselves (the host cannot reach into a foreign process
+    tree), must kill/reap the child on timeout or cancellation, and must leave
+    a coherent journal behind via the ledger events the orchestrator emits.
+    """
+
+    async def invoke(self, ctx: InvocationContext) -> InvocationResult:
+        """Run the child described by ``ctx`` and return its normalized result."""
+        ...
