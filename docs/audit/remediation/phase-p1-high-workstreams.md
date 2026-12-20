@@ -168,7 +168,7 @@ resync. Test: 128 KiB frame; proxy survives with an error response. Effort: 0.5 
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/tui/runner.py:79-88` | `_gather_rows` passes `CorrelationHead` objects where uuids are expected; against the real `LedgerStore` the task table is always empty a... | - |
+| `src/paa/tui/runner.py:81-90` | `_gather_rows` passes `CorrelationHead` objects where uuids are expected; against the real `LedgerStore` the task table is always empty a... | - |
 | `src/paa/tui/runner.py:391` | 397, 406-411 (with 560-562) — `_read_line` conflates "input timeout" with EOF: the interactive dashboard exits after 20 idle seconds, and... | - |
 
 1. `src/paa/tui/runner.py:164` - convert CorrelationHead to the correlation id the LedgerStore API

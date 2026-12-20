@@ -245,13 +245,10 @@ class TestDashboardSeam:
             "paa — command dashboard",
             "EXECUTING",
             "summarise today's notes",
+            "attention_top",
         ):
             assert content in stripped_default
             assert content in stripped_light
-        # Empty dashboard panels are intentionally omitted from the
-        # first-screen rendering; their internal panel key is not content.
-        assert "attention_top" not in stripped_default
-        assert "attention_top" not in stripped_light
 
     def test_phase_colours_flow_through_the_theme(self) -> None:
         assert _phase_colour(TaskPhase.EXECUTING, DEFAULT_THEME) == "green"
