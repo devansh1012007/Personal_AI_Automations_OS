@@ -6,7 +6,7 @@ the edge and the daemon are tested against genuine ledger/storage behaviour.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -96,7 +96,7 @@ async def runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
 
 
 @pytest.fixture
-def client(runtime: Runtime) -> TestClient:
+def client(runtime: Runtime) -> Iterator[TestClient]:
     from fastapi.testclient import TestClient
 
     from paa.api import create_app
@@ -105,7 +105,10 @@ def client(runtime: Runtime) -> TestClient:
     # authenticates with the very token the app resolved, so the fixtures
     # test everything else and auth has its own dedicated tests.
     app = create_app(runtime)
-    return TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
+    # TestClient owns an AnyIO portal thread. A bare instance never closes
+    # that thread at teardown, keeping the entire pytest process alive.
+    with TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"}) as test_client:
+        yield test_client
 
 
 @pytest.fixture
