@@ -694,6 +694,15 @@ def _honesty_violations(descriptor: ProviderDescriptor) -> list[str]:
     not claim modalities nothing in this layer can serve. Only the violations
     are listed here; the caller turns them into the
     :attr:`DiscoveryState.UNTRUSTED_SOURCE` state with a bounded diagnostic.
+
+    The provenance scan covers **every** fact surface a descriptor carries:
+    the provider-level ``capability_provenance`` *and* the per-model
+    ``model_overrides``. An override claiming ``statically-verified`` from an
+    external source is the same self-description the provider-level table
+    cannot make — trusted_supports() would honour it, so the honesty gate must
+    refuse it before routing ever reads it. Built-in descriptors are exempt:
+    their overrides (if any) are derived from reading this codebase, which is
+    the very proof ``statically-verified`` names.
     """
     violations: list[str] = []
     leaves = descriptor.capability_values.get("leaves_machine")
@@ -713,6 +722,11 @@ def _honesty_violations(descriptor: ProviderDescriptor) -> list[str]:
                 item.value
                 for item in descriptor.capability_provenance.values()
                 if item in TRUSTED_PROVENANCES
+            }
+            | {
+                override.provenance.value
+                for override in descriptor.model_overrides
+                if override.provenance in TRUSTED_PROVENANCES
             }
         )
         if claiming:

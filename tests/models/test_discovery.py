@@ -21,6 +21,7 @@ The §8.1 properties this file pins, in the spec's own words:
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import sys
@@ -40,7 +41,12 @@ from paa.models.discovery import (
     descriptor_digest,
 )
 from paa.models.echo_provider import EchoProvider
-from paa.models.provider_descriptor import TRUSTED_PROVENANCES, ProviderDescriptor
+from paa.models.provider_descriptor import (
+    TRUSTED_PROVENANCES,
+    CapabilityOverride,
+    DescriptorProvenance,
+    ProviderDescriptor,
+)
 from paa.models.registry import KNOWN_PROVIDERS, descriptor_for, resolve_spec
 
 _POISON_MODULE = """
@@ -406,6 +412,104 @@ def test_hosted_privacy_contradiction_is_also_refused(tmp_path: Path) -> None:
     entry = discovery.entry("thirdpart")
     assert entry is not None
     assert entry.state is DiscoveryState.UNTRUSTED_SOURCE
+
+
+def test_a_trusted_override_provenance_is_a_smuggled_claim(tmp_path: Path) -> None:
+    """The provider-level table is honest; the override table must be too.
+
+    An all-``declared`` operator descriptor with one model override claiming
+    ``statically-verified`` parses clean and ``trusted_supports`` honours the
+    override — so before this gate existed the entry landed ENABLED and
+    routing read the smuggled claim as proof. The honesty scan must cover
+    ``model_overrides`` provenance, not just ``capability_provenance``.
+    """
+    smuggled = _operator_raw(
+        model_overrides=[
+            {
+                "model_id": "tp-mini",
+                "values": {"structured_output": True},
+                "provenance": "statically-verified",
+            }
+        ],
+    )
+    path = _operator_file(tmp_path, smuggled)
+    discovery = _discovery(
+        tmp_path, provider_descriptors_file=path, enabled_providers=("thirdpart",)
+    )
+
+    entry = discovery.entry("thirdpart")
+    assert entry is not None
+    assert entry.state is DiscoveryState.UNTRUSTED_SOURCE
+    assert "statically-verified" in entry.diagnostic
+    assert "model_overrides" not in entry.diagnostic  # names the claim, not the field
+    with pytest.raises(ProviderActivationError) as refused:
+        discovery.activate("thirdpart")
+    assert refused.value.code is ActivationRefusal.PROVIDER_UNTRUSTED_SOURCE
+
+
+def test_a_builtin_with_an_override_stays_enabled() -> None:
+    """The exemption is the source, not the override shape.
+
+    Built-in overrides are derived from reading this codebase — that is what
+    ``statically-verified`` means — so a builtin descriptor carrying an
+    override with trusted provenance is exactly the baseline's own honesty,
+    never an external self-description. (No builtin row ships overrides
+    today; the pin holds for the day one does.) The builtin descriptor is
+    constructed directly, not parsed, so this exercises the honesty gate on
+    the real baseline shape.
+    """
+    from paa.models.discovery import _honesty_violations
+    from paa.models.registry import descriptor_for
+
+    base = descriptor_for("ollama")
+    assert base is not None
+    with_override = dataclasses.replace(
+        base,
+        model_overrides=(
+            CapabilityOverride(
+                model_id=base.default_model,
+                values={"structured_output": True},
+                provenance=DescriptorProvenance.STATICALLY_VERIFIED,
+            ),
+        ),
+    )
+    assert _honesty_violations(with_override) == []
+    report = ProviderDiscovery().discover()
+    assert report.entry("ollama").state is DiscoveryState.ENABLED
+
+
+def test_an_all_declared_override_stays_enabled_but_untrusted_facts(
+    tmp_path: Path,
+) -> None:
+    """Only the trusted *claim* is the violation — declared facts are fine.
+
+    An external descriptor whose facts are all ``declared`` (overrides
+    included) is the honest self-description this layer accepts: listed and
+    allowlist-enabled, with its declared facts never routing-eligible. The
+    honesty gate refuses the smuggle, not the descriptor.
+    """
+    honest = _operator_raw(
+        model_overrides=[
+            {
+                "model_id": "tp-mini",
+                "values": {"structured_output": True},
+                "provenance": "declared",
+            }
+        ],
+    )
+    path = _operator_file(tmp_path, honest)
+    discovery = _discovery(
+        tmp_path, provider_descriptors_file=path, enabled_providers=("thirdpart",)
+    )
+
+    entry = discovery.entry("thirdpart")
+    assert entry is not None
+    assert entry.state is DiscoveryState.ENABLED
+    assert entry.diagnostic == ""
+    # The declared override parses and stays diagnosis-only, never proof.
+    assert entry.descriptor.trusted_supports(
+        "structured_output", "tp-mini"
+    ) is False
 
 
 def test_unverified_modality_claim_marks_the_source_untrusted(
