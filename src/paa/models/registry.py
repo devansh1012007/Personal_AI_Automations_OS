@@ -41,6 +41,7 @@ from paa.models.base import ModelProvider, ModelTier
 
 if TYPE_CHECKING:
     from paa.config import ModelSettings
+    from paa.models.provider_descriptor import ProviderDescriptor
 
 __all__ = [
     "KNOWN_PROVIDERS",
@@ -474,3 +475,24 @@ def build_local_inference(
         base_url=base_url,
         client=client,
     )
+
+
+def descriptor_for(provider_id: str) -> ProviderDescriptor | None:
+    """The §8.2 capability sheet for a built-in row, or ``None`` if unknown.
+
+    The additive discovery seam over this table (interop spec §8.1/§8.2): the
+    mapping is honest by construction — :attr:`~paa.models.base.ModelTier.LOCAL`
+    rows become ``locality="local"`` with a statically-verified
+    ``leaves_machine=False`` (the loopback ``default_base_url`` is the proof),
+    ``api_key_env`` becomes credential secret *names*, and every fact carries
+    the provenance the adapters can prove. Aliases resolve to the row's
+    descriptor, exactly like :func:`resolve_spec`.
+
+    The mapping itself lives in :mod:`paa.models.discovery` (imported here
+    lazily — discovery imports this module for the table, so a module-level
+    import would close a cycle). The table's own semantics are untouched:
+    this is a read-only view, never a second registry.
+    """
+    from paa.models.discovery import builtin_descriptor
+
+    return builtin_descriptor(provider_id)
