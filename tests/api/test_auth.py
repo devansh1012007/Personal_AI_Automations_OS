@@ -35,40 +35,40 @@ class TestTheBearerRequirement:
         self, fresh_home: Path
     ) -> None:
         rt = _StubRuntime(Settings())
-        client = TestClient(create_app(rt))
-        resp = client.post("/tasks", json={"goal": "x"})
-        assert resp.status_code == 401
-        assert "bearer token" in resp.json()["detail"].lower()
+        with TestClient(create_app(rt)) as client:
+            resp = client.post("/tasks", json={"goal": "x"})
+            assert resp.status_code == 401
+            assert "bearer token" in resp.json()["detail"].lower()
 
     def test_a_task_submit_with_the_wrong_token_is_refused(
         self, fresh_home: Path
     ) -> None:
         rt = _StubRuntime(Settings())
-        client = TestClient(create_app(rt))
-        resp = client.post(
-            "/tasks",
-            json={"goal": "x"},
-            headers={"Authorization": "Bearer not-the-token"},
-        )
-        assert resp.status_code == 401
+        with TestClient(create_app(rt)) as client:
+            resp = client.post(
+                "/tasks",
+                json={"goal": "x"},
+                headers={"Authorization": "Bearer not-the-token"},
+            )
+            assert resp.status_code == 401
 
     def test_a_task_submit_with_the_right_token_passes_the_auth(
         self, runtime: object
     ) -> None:
         app = create_app(runtime)
-        client = TestClient(
+        with TestClient(
             app, headers={"Authorization": f"Bearer {app.state.api_token}"}
-        )
-        resp = client.post("/tasks", json={"goal": "x"})
-        assert resp.status_code == 201
+        ) as client:
+            resp = client.post("/tasks", json={"goal": "x"})
+            assert resp.status_code == 201
 
     def test_health_stays_open_without_the_token(self, runtime: object) -> None:
         """Read-only routes do not carry the dependency: the health probe
         a monitor pings every few seconds is not authenticated by a
         credential the monitor would have to hold."""
-        client = TestClient(create_app(runtime))
-        resp = client.get("/health")
-        assert resp.status_code == 200
+        with TestClient(create_app(runtime)) as client:
+            resp = client.get("/health")
+            assert resp.status_code == 200
 
     def test_a_gate_approval_without_the_token_is_refused(
         self, fresh_home: Path
@@ -77,12 +77,12 @@ class TestTheBearerRequirement:
         token fails; with it, the request reaches the runtime (a 404 for a
         task that does not exist proves the auth layer let it through)."""
         rt = _StubRuntime(Settings())
-        client = TestClient(create_app(rt))
-        resp = client.post(
-            "/tasks/00000000-0000-0000-0000-000000000000/gate",
-            json={"approved": True},
-        )
-        assert resp.status_code == 401
+        with TestClient(create_app(rt)) as client:
+            resp = client.post(
+                "/tasks/00000000-0000-0000-0000-000000000000/gate",
+                json={"approved": True},
+            )
+            assert resp.status_code == 401
 
     def test_a_gate_approval_with_the_token_reaches_the_runtime(
         self, runtime: object
@@ -91,16 +91,16 @@ class TestTheBearerRequirement:
         # raise_server_exceptions=False: the stub cid has no ledger
         # history, so the runtime raises past the route — the test's
         # subject is the auth layer, not the runtime's own answer.
-        client = TestClient(app, raise_server_exceptions=False)
-        resp = client.post(
-            "/tasks/00000000-0000-0000-0000-000000000000/gate",
-            json={"approved": True},
-            headers={"Authorization": f"Bearer {app.state.api_token}"},
-        )
-        # Any non-401 answer proves the auth layer let the approval reach
-        # the runtime (this cid has no history to clear, so the runtime's
-        # own refusal answers — not the auth layer's).
-        assert resp.status_code != 401, resp.text
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.post(
+                "/tasks/00000000-0000-0000-0000-000000000000/gate",
+                json={"approved": True},
+                headers={"Authorization": f"Bearer {app.state.api_token}"},
+            )
+            # Any non-401 answer proves the auth layer let the approval reach
+            # the runtime (this cid has no history to clear, so the runtime's
+            # own refusal answers — not the auth layer's).
+            assert resp.status_code != 401, resp.text
 
 
 class TestTheTokenResolution:
