@@ -12,22 +12,28 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from paa.agents.budget import BudgetLedger
 from paa.agents.dispatch import (
+    BINDING_UNVERIFIED,
     BUDGET_EXCEEDED,
     BUDGET_MISSING,
+    BUILTIN_ROLE_REQUIRED_CAPABILITIES,
     CONCURRENCY_EXCEEDED,
     DELEGATION_DEPTH_EXCEEDED,
     DISPATCH_REFUSALS,
     ENVELOPE_EXCEEDED,
+    MANIFEST_INCOMPATIBLE,
+    MEDIATION_REFUSED,
     NO_CAPABLE_SUBAGENT,
     POLICY_REFUSED,
     SCOPE_EXCEEDED,
     SCOPE_EXPIRED,
+    TIER_REFUSED,
     DelegatedAuthority,
     DispatchMandate,
     DispatchRefusal,
@@ -44,7 +50,9 @@ from paa.agents.manifest import (
     shipped_registry,
 )
 from paa.core.errors import PaaError
-from paa.core.types import PolicyProfile
+from paa.core.types import AgentRole, PolicyProfile
+from paa.thread.errors import ThreadError
+from paa.thread.harness import get_binding as _real_get_binding
 
 
 def _manifest(**overrides: Any) -> SubagentManifest:
@@ -471,17 +479,30 @@ class TestBudgetMissing:
         assert isinstance(decision, SubagentAssignment)
         assert any("unbounded" in reason for reason in decision.reasons)
 
-    def test_the_refusal_vocabulary_orders_the_new_codes_after_budget(self) -> None:
+    def test_the_refusal_vocabulary_orders_the_codes_in_gate_order(self) -> None:
+        """Spec §5.3's numbered checks, as the vocabulary's own order.
+
+        Adapted from the pre-§5.3 order (scope→policy→concurrency→budget,
+        with the W1 gates trailing): scope/policy/budget/concurrency moved
+        to their numbered positions (6, 7, 8, 9), and the four new codes
+        took the positions of the checks that name them — schema/version
+        (2), verified binding (4), the tier and mediation trust floor (5).
+        Check (10) is a documented v1 no-op and names no code.
+        """
         assert DISPATCH_REFUSALS == (
-            NO_CAPABLE_SUBAGENT,
-            SCOPE_EXCEEDED,
-            POLICY_REFUSED,
-            CONCURRENCY_EXCEEDED,
-            BUDGET_EXCEEDED,
-            BUDGET_MISSING,
-            SCOPE_EXPIRED,
-            DELEGATION_DEPTH_EXCEEDED,
-            ENVELOPE_EXCEEDED,
+            NO_CAPABLE_SUBAGENT,  # (1) identity pin / (3) capability filter
+            MANIFEST_INCOMPATIBLE,  # (2) schema/version compatibility
+            BINDING_UNVERIFIED,  # (4) harness kind + verified binding
+            TIER_REFUSED,  # (5) the evidence-tier trust floor
+            MEDIATION_REFUSED,  # (5) the mediation-mode trust demand
+            SCOPE_EXCEEDED,  # (6) delegated domains + capabilities
+            SCOPE_EXPIRED,  # (6, riding) the grant's expiry bound
+            DELEGATION_DEPTH_EXCEEDED,  # (6, riding) the delegation shape
+            ENVELOPE_EXCEEDED,  # (6, riding) the envelope overclaim
+            POLICY_REFUSED,  # (7) the active policy profile
+            BUDGET_EXCEEDED,  # (8) budget availability
+            BUDGET_MISSING,  # (8) enforcement authority (unnumbered external)
+            CONCURRENCY_EXCEEDED,  # (9) the manifest's concurrency reservation
         )
 
 
@@ -889,3 +910,496 @@ class TestIntersectAuthority:
         assert isinstance(authority, DelegatedAuthority)
         assert authority.child_write_domains == frozenset({"workspace"})
         assert authority.child_capabilities == frozenset({"refactor"})
+
+
+class TestSelectionOrder:
+    """Spec §5.3's numbered checks: each fires in its order, with its own
+    code, and a refusal never starts a child (no slot is ever taken)."""
+
+    def test_check_1_a_pinned_unknown_target_refuses_by_name(self) -> None:
+        decision = dispatch(
+            _task(preferred_manifest_id="ghost"),
+            shipped_registry(),
+            _mandate(),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == NO_CAPABLE_SUBAGENT
+        assert "ghost" in decision.detail
+        assert decision.manifest_id == "ghost"
+
+    def test_check_1_a_pinned_refused_target_never_falls_through(self) -> None:
+        """The pin is the whole candidate set: another manifest that passes
+        every gate must not win behind a refused pin (no silent
+        fall-through, spec §5.3)."""
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(id="aaa-pinned"),
+                _manifest(id="zzz-capable"),
+            ]
+        )
+        decision = dispatch(
+            _task(preferred_manifest_id="aaa-pinned"),
+            registry,
+            _mandate(allowed_write_scope=frozenset()),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXCEEDED
+        assert decision.manifest_id == "aaa-pinned"
+        assert registry.live_count("zzz-capable") == 0
+
+    def test_check_2_a_pinned_version_mismatch_refuses_without_fallthrough(
+        self,
+    ) -> None:
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(id="aaa-pinned", version="1"),
+                _manifest(id="zzz-fresh", version="2"),
+            ]
+        )
+        decision = dispatch(
+            _task(preferred_manifest_id="aaa-pinned", pinned_version="2"),
+            registry,
+            _mandate(),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == MANIFEST_INCOMPATIBLE
+        assert decision.manifest_id == "aaa-pinned"
+        assert registry.live_count("zzz-fresh") == 0
+
+    def test_check_2_an_unpinned_version_accepts_the_known_schema(self) -> None:
+        """The documented rule: exact match only when the caller pins a
+        version; otherwise every registry row is the one known schema."""
+        registry = SubagentRegistry(
+            rows=[_manifest(id="aaa", version="1"), _manifest(id="zzz", version="9")]
+        )
+        decision = dispatch(_task(), registry, _mandate())
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.manifest_id == "aaa"  # registry order, not version order
+
+    def test_check_2_a_version_demand_filters_the_set(self) -> None:
+        registry = SubagentRegistry(
+            rows=[_manifest(id="aaa", version="1"), _manifest(id="zzz", version="2")]
+        )
+        decision = dispatch(_task(pinned_version="2"), registry, _mandate())
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.manifest_id == "zzz"
+
+    def test_check_2_fires_before_check_3(self) -> None:
+        """A candidate that fails version AND capability is refused by the
+        earlier numbered check."""
+        registry = SubagentRegistry(
+            rows=[_manifest(id="aaa", version="1", capabilities=frozenset())]
+        )
+        decision = dispatch(
+            _task(pinned_version="2"), registry, _mandate()
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == MANIFEST_INCOMPATIBLE
+
+    def test_check_3_fires_before_check_5(self) -> None:
+        """A registry that matches no capability AND no tier refuses on
+        capability (3), not on the tier floor (5)."""
+        registry = SubagentRegistry(
+            rows=[_manifest(id="aaa", evidence_tier="T1")]
+        )
+        decision = dispatch(
+            _task(
+                required_capabilities=frozenset({"nonexistent"}),
+                required_evidence_tier="T3",
+            ),
+            registry,
+            _mandate(),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == NO_CAPABLE_SUBAGENT
+
+    def test_check_4_an_unresolvable_binding_is_refused_before_the_child(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A binding that stops resolving after registration is refused at
+        dispatch time — §5.5: refused before a child process starts."""
+        registry = shipped_registry()
+
+        def _missing(name: str, *, require_verified: bool = False) -> None:
+            raise ThreadError(f"unknown harness {name!r}", known=())
+
+        monkeypatch.setattr("paa.thread.harness.get_binding", _missing)
+        decision = dispatch(
+            _task(
+                required_capabilities=frozenset({"refactor"}),
+                preferred_manifest_id="claude-code",
+            ),
+            registry,
+            _mandate(),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == BINDING_UNVERIFIED
+        assert decision.manifest_id == "claude-code"
+        assert registry.live_count("claude-code") == 0
+
+    def test_check_4_an_out_of_range_binding_tier_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A binding re-capped below the manifest's tier after registration
+        fails the dispatch-time re-verification: the row registers while
+        the binding still caps T2, and the dispatch refuses once the cap
+        has dropped to T1."""
+        cap = {"tier": "T2"}
+        monkeypatch.setattr(
+            "paa.thread.harness.get_binding",
+            lambda name, *, require_verified=False: SimpleNamespace(
+                evidence_tier_cap=cap["tier"]
+            ),
+        )
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="claude-code",
+                    harness_kind="command",
+                    binding_id="claude-code",
+                    mediation_mode="unmediated",
+                    evidence_tier="T2",
+                )
+            ]
+        )
+        cap["tier"] = "T1"  # the binding was re-capped after registration
+        decision = dispatch(
+            _task(
+                required_capabilities=frozenset({"refactor"}),
+                preferred_manifest_id="claude-code",
+            ),
+            registry,
+            _mandate(),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == BINDING_UNVERIFIED
+        assert "T1" in decision.detail
+        assert registry.live_count("claude-code") == 0
+
+    def test_check_4_the_walk_continues_to_a_verified_candidate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A broken binding skips its candidate — upward in trust, the
+        documented walk — and the verified row wins."""
+        healthy = {"bindings": True}
+
+        def _maybe_broken(name: str, *, require_verified: bool = False) -> Any:
+            if not healthy["bindings"]:
+                raise ThreadError(f"unknown harness {name!r}", known=())
+            return _real_get_binding(name, require_verified=require_verified)
+
+        monkeypatch.setattr("paa.thread.harness.get_binding", _maybe_broken)
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="aaa-broken",
+                    harness_kind="command",
+                    binding_id="claude-code",
+                    mediation_mode="unmediated",
+                    evidence_tier="T1",
+                ),
+                _manifest(id="zzz-fine"),
+            ]
+        )
+        healthy["bindings"] = False  # the binding stops resolving before dispatch
+        decision = dispatch(_task(), registry, _mandate())
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.manifest_id == "zzz-fine"
+        assert registry.live_count("aaa-broken") == 0
+
+    def test_check_4_internal_rows_run_without_a_binding(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(_task(), registry, _mandate())
+        assert isinstance(decision, SubagentAssignment)
+
+    def test_check_5_a_required_tier_refuses_a_below_floor_registry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A T2 demand against T1-only external rows: the T1 rows are not
+        tried at all — the trust floor is a filter, not a gate the walk
+        can fall through (spec §5.3)."""
+        def _verified(name: str, *, require_verified: bool = False) -> Any:
+            return SimpleNamespace(evidence_tier_cap="T2")
+
+        monkeypatch.setattr("paa.thread.harness.get_binding", _verified)
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="claude-code",
+                    harness_kind="command",
+                    binding_id="claude-code",
+                    mediation_mode="unmediated",
+                    evidence_tier="T1",
+                )
+            ]
+        )
+        decision = dispatch(
+            _task(
+                required_capabilities=frozenset({"refactor"}),
+                preferred_manifest_id="claude-code",
+                required_evidence_tier="T2",
+            ),
+            registry,
+            _mandate(budget_remaining=None),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == TIER_REFUSED
+        assert decision.manifest_id == "claude-code"
+
+    def test_check_5_a_required_tier_filters_out_lower_trust_candidates(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A T1 external row loses to a T2 internal row by the floor, not
+        by the walk: the T1 row was never a candidate."""
+        registry = shipped_registry()
+        decision = dispatch(
+            _task(required_capabilities=frozenset({"refactor"}), required_evidence_tier="T2"),
+            registry,
+            _mandate(),
+        )
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.manifest_id == "coding_specialist"  # T2; claude-code (T1) filtered
+        assert decision.evidence_tier == "T2"
+        assert any("meets the required" in reason for reason in decision.reasons)
+        assert registry.live_count("claude-code") == 0
+
+    def test_check_5_a_required_mediation_mode_refuses_a_mismatch(self) -> None:
+        registry = shipped_registry()
+        decision = dispatch(
+            _task(
+                required_capabilities=frozenset({"refactor"}),
+                required_mediation_mode="in-process",
+            ),
+            registry,
+            _mandate(),
+        )
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.mediation_mode == "in-process"
+
+    def test_check_5_a_required_mediation_mode_with_no_match_refuses(self) -> None:
+        registry = SubagentRegistry(rows=[_manifest(mediation_mode="unmediated")])
+        decision = dispatch(
+            _task(required_mediation_mode="in-process"), registry, _mandate()
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == MEDIATION_REFUSED
+
+    def test_check_6_fires_before_check_7(self) -> None:
+        """A mandate block breach (delegated scope) outranks the posture."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(
+            _task(),
+            registry,
+            _mandate(
+                policy=PolicyProfile.READ_ONLY,
+                delegated_write_domains=frozenset({"docs"}),
+            ),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXCEEDED
+
+    def test_check_7_fires_before_check_9(self) -> None:
+        """A posture refusal outranks the concurrency counter."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        first = dispatch(_task(), registry, _mandate())
+        assert isinstance(first, SubagentAssignment)
+        second = dispatch(
+            _task(task_id="t-2"), registry, _mandate(policy=PolicyProfile.READ_ONLY)
+        )
+        assert isinstance(second, DispatchRefusal)
+        assert second.reason == POLICY_REFUSED
+
+    def test_check_8_fires_before_check_9(self) -> None:
+        """A budget refusal outranks the concurrency counter."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        first = dispatch(_task(), registry, _mandate())
+        assert isinstance(first, SubagentAssignment)
+        second = dispatch(
+            _task(task_id="t-2", steps_needed=3), registry, _mandate(budget_remaining=1)
+        )
+        assert isinstance(second, DispatchRefusal)
+        assert second.reason == BUDGET_EXCEEDED
+
+    def test_a_malformed_tier_floor_is_a_caller_breach(self) -> None:
+        with pytest.raises(ValueError, match="required_evidence_tier"):
+            dispatch(
+                _task(required_evidence_tier="T9"),
+                SubagentRegistry(rows=[_manifest()]),
+                _mandate(),
+            )
+
+
+class TestRequiredCapabilityMeaningfulness:
+    """Spec §5.3 tail: the built-in roles' required capabilities are
+    explicit, and an empty required set never bypasses the gate."""
+
+    def test_every_builtin_role_is_mapped(self) -> None:
+        roles = {role.value for role in AgentRole}
+        assert roles <= set(BUILTIN_ROLE_REQUIRED_CAPABILITIES)
+        # The coding specialist's agent name is "coding" — the
+        # orchestrator's delegation key — and it is mapped too.
+        assert "coding" in BUILTIN_ROLE_REQUIRED_CAPABILITIES
+
+    def test_every_mapped_requirement_fits_its_shipped_manifest(self) -> None:
+        """The mappings are meaningful against the registry defaults: what
+        a built-in role requires is a subset of what its shipped row
+        declares (a requirement no row can satisfy would be a lie)."""
+        shipped = shipped_registry()
+        pairs = {
+            "worker": "worker",
+            "critic": "critic",
+            "strategic_planner": "strategic_planner",
+            "coding": "coding_specialist",
+            "coding_specialist": "coding_specialist",
+        }
+        for role_name, manifest_id in pairs.items():
+            required = BUILTIN_ROLE_REQUIRED_CAPABILITIES[role_name]
+            assert required <= shipped.get(manifest_id).capabilities, role_name
+
+    def test_an_empty_required_set_matches_an_unprivileged_manifest(self) -> None:
+        """empty-required-unprivileged-v1, the honest branch: a task that
+        requires nothing runs on a manifest that declares nothing."""
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="relay",
+                    capabilities=frozenset(),
+                    write_scope=frozenset(),
+                )
+            ]
+        )
+        decision = dispatch(_task(required_capabilities=frozenset()), registry, _mandate())
+        assert isinstance(decision, SubagentAssignment)
+        assert any("none required" in reason for reason in decision.reasons)
+
+    def test_an_empty_required_set_never_reaches_a_capable_manifest(self) -> None:
+        """The bypass the rule closes: without it, empty <= anything would
+        hand a capability-holding manifest to a task that asked for
+        nothing."""
+        registry = SubagentRegistry(rows=[_manifest()])
+        decision = dispatch(_task(required_capabilities=frozenset()), registry, _mandate())
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == NO_CAPABLE_SUBAGENT
+        assert "empty-required-unprivileged-v1" in decision.detail
+        assert registry.live_count("worker") == 0
+
+    def test_an_empty_required_set_still_fits_the_delegated_grant(self) -> None:
+        """The rule's second clause: under an expressed delegated
+        authority, an empty required set is checked against the delegated
+        capability grant — a manifest beyond it is refused, a manifest
+        inside it is assigned."""
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="granted",
+                    capabilities=frozenset({"refactor"}),
+                    write_scope=frozenset(),
+                ),
+            ]
+        )
+        decision = dispatch(
+            _task(required_capabilities=frozenset()),
+            registry,
+            _mandate(delegated_capabilities=frozenset({"refactor"})),
+        )
+        assert isinstance(decision, SubagentAssignment)
+        beyond = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="greedy",
+                    capabilities=frozenset({"refactor", "test-fix"}),
+                    write_scope=frozenset(),
+                ),
+            ]
+        )
+        refused = dispatch(
+            _task(task_id="t-2", required_capabilities=frozenset()),
+            beyond,
+            _mandate(delegated_capabilities=frozenset({"refactor"})),
+        )
+        assert isinstance(refused, DispatchRefusal)
+        assert refused.reason == NO_CAPABLE_SUBAGENT
+        assert "delegated capability grant" in refused.detail
+        assert "empty-required-unprivileged-v1" in refused.detail
+
+    def test_privileged_work_cannot_reach_an_undeclaring_row(self) -> None:
+        """Custom agents must declare capabilities to do privileged work:
+        a row that declares none is unreachable by any capability-bearing
+        task."""
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="internal.helper",
+                    capabilities=frozenset(),
+                    write_scope=frozenset(),
+                )
+            ]
+        )
+        decision = dispatch(_task(), registry, _mandate())
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == NO_CAPABLE_SUBAGENT
+
+
+class TestNoSilentFallthrough:
+    """Spec §5.3: an exact demand is never silently sidestepped."""
+
+    def test_a_pinned_scope_refusal_does_not_start_any_child(self) -> None:
+        registry = shipped_registry()
+        decision = dispatch(
+            _task(
+                required_capabilities=frozenset({"refactor"}),
+                preferred_manifest_id="claude-code",
+            ),
+            registry,
+            _mandate(allowed_write_scope=frozenset()),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == SCOPE_EXCEEDED
+        assert registry.live_count("claude-code") == 0
+        assert registry.live_count("worker") == 0  # never tried behind the pin
+
+    def test_a_required_tier_holds_even_when_the_lower_row_passes_everything(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The strongest form of the rule: a T1 row that would pass every
+        other gate is still not started when the task demanded T2."""
+        def _verified(name: str, *, require_verified: bool = False) -> Any:
+            return SimpleNamespace(evidence_tier_cap="T2")
+
+        monkeypatch.setattr("paa.thread.harness.get_binding", _verified)
+        registry = SubagentRegistry(
+            rows=[
+                _manifest(
+                    id="claude-code",
+                    harness_kind="command",
+                    binding_id="claude-code",
+                    mediation_mode="unmediated",
+                    evidence_tier="T1",
+                )
+            ]
+        )
+        decision = dispatch(
+            _task(
+                required_capabilities=frozenset({"refactor"}),
+                preferred_manifest_id="claude-code",
+                required_evidence_tier="T2",
+            ),
+            registry,
+            _mandate(budget_remaining=None),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == TIER_REFUSED
+        assert registry.live_count("claude-code") == 0
+
+    def test_the_walk_is_the_only_fallback_and_it_is_recorded_in_the_docstring(
+        self,
+    ) -> None:
+        """Without an exact demand the registry-order walk applies (the
+        documented deterministic policy): the first gate-failing candidate
+        is skipped, the compliant one wins."""
+        registry = SubagentRegistry(
+            rows=[_manifest(id="aaa-greedy"), _manifest(id="zzz-frugal", write_scope=frozenset())]
+        )
+        decision = dispatch(_task(), registry, _mandate(allowed_write_scope=frozenset()))
+        assert isinstance(decision, SubagentAssignment)
+        assert decision.manifest_id == "zzz-frugal"

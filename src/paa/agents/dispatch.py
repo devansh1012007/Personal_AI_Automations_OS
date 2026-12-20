@@ -13,8 +13,9 @@ decision is a conversation, so nothing can be talked past a gate.
 **Refusals never raise.** A refusal is a journal row the caller records —
 named, deterministic, carrying the manifest it relates to — never an
 exception into a negotiation. The only errors this module raises are the
-registry's own construction-time breaches, which are operator-facing
-boundary conditions, not dispatch outcomes.
+registry's own construction-time breaches and malformed caller demands
+(a tier floor outside the vocabulary, a ledger without a key), which are
+operator-facing boundary conditions, not dispatch outcomes.
 
 **Authority is mandate-derived and narrowed, never invented (spec §5.1).**
 The :class:`DispatchMandate` the orchestrator hands in is built from the
@@ -25,13 +26,65 @@ gates (``BUDGET_MISSING``, ``SCOPE_EXPIRED``,
 ``DELEGATION_DEPTH_EXCEEDED``) and the capability side of the scope gate
 make that intersection deterministic and journalable.
 
+**The selection order is the spec's (§5.3).** The numbered checks run in
+two phases, and the split is stated rather than implied:
+
+* *The candidate set* — checks (1)-(3) and (5), the caller's exact
+  demands: exact manifest identity when a target was pinned, manifest
+  version compatibility (an exact match when the caller pins a version,
+  any registry row's version when it pins none — v1 knows exactly one
+  manifest schema, the :class:`~paa.agents.manifest.SubagentManifest` row
+  the registry admits, so "known schema" is the row shape itself), the
+  required-capability subset, and the evidence-tier floor and mediation
+  mode when the task demands them. A demand the caller made exactly is a
+  demand no candidate silently sidesteps: a manifest below a required
+  tier, or outside a pinned version, is not a candidate at all — there is
+  no fall-through to lower-trust evidence (spec §5.3's no-fallthrough
+  rule), and the refusal names the demand that emptied the set.
+* *The per-candidate walk* — checks (4) and (6)-(10), in spec order:
+  harness kind and verified runtime binding (re-verified at dispatch
+  time, because a binding can be uninstalled, unmarked or re-capped after
+  registration), the parent mandate's delegated capabilities and write
+  domains with the grant's own bounds riding the same mandate block (the
+  expiry instant, the delegation shape and the envelope — all "the grant
+  over this child"), the policy posture, budget availability and
+  enforcement authority, the manifest's concurrency slot, and the
+  implementation/package digest and trust state — which v1 runs as an
+  explicit no-op, documented at the gate, because no v1 manifest carries
+  an implementation reference to digest.
+
+Walking the surviving candidates in registry order (sorted by id, so the
+decision is reproducible) and letting the first to pass every gate win is
+the module's one *explicit, deterministic* fallback policy: a candidate
+that fails a walk gate is skipped, never silently — the walk is this
+documented rule, and when every candidate fails, the first candidate's
+first failed gate is the recorded refusal. What is forbidden is the
+lower-trust fall-through: no candidate that the caller's exact demand
+excluded can win by being tried later, because it was never in the set.
+
+**Capabilities are meaningful on both sides (§5.3 tail).** The built-in
+roles' required-capability vocabulary is :data:`BUILTIN_ROLE_REQUIRED_CAPABILITIES`
+— every built-in role names what its privileged work needs, and a role
+mapped to the empty set is a role *without* privileged capabilities. An
+empty required-capability set on a task is that same claim, and it does
+not bypass the capability check — the named rule
+``empty-required-unprivileged-v1``: a task that requires no capabilities
+matches only manifests that hold none, or, when the mandate expresses a
+delegated authority, only manifests whose capabilities fit inside the
+delegated grant. A manifest declaring nothing can never be handed
+privileged work by a task that asked for nothing; a custom agent that
+may do privileged work must declare the capabilities in its manifest
+*and* be dispatched with a task requiring a subset of them.
+
 **Budgets are reserved, not checked after the fact.** When a
 :class:`~paa.agents.budget.BudgetLedger` is supplied, the task's allowance
-is reserved *before* the per-candidate gates run (the enforcement point:
-remaining strictly decreases at commitment), released when the candidate
-is refused for any other gate, and held by the assignment for the
-orchestrator to reconcile at completion. The ledger answers granted or
-not; naming the refusal stays here.
+is reserved *at the budget gate* (spec §5.3 check 8) — after the mandate
+and policy gates, before the concurrency slot acquire, exactly the
+"between its gates and the slot acquire" placement
+:mod:`paa.agents.budget` documents — released when the candidate is
+refused at a later gate, and held by the assignment for the orchestrator
+to reconcile at completion. A candidate refused earlier never touches the
+grant. The ledger answers granted or not; naming the refusal stays here.
 
 The envelope limits (wall clock, spend, tokens) are *recorded*, not
 pretended: wall-clock is enforced in PAA, and spend for external rows is
@@ -59,16 +112,21 @@ from paa.agents.manifest import EXTERNAL_HARNESS_KINDS, SubagentManifest, Subage
 from paa.core.types import PolicyProfile
 
 __all__ = [
+    "BINDING_UNVERIFIED",
     "BUDGET_EXCEEDED",
     "BUDGET_MISSING",
+    "BUILTIN_ROLE_REQUIRED_CAPABILITIES",
     "CONCURRENCY_EXCEEDED",
     "DELEGATION_DEPTH_EXCEEDED",
     "DISPATCH_REFUSALS",
     "ENVELOPE_EXCEEDED",
+    "MANIFEST_INCOMPATIBLE",
+    "MEDIATION_REFUSED",
     "NO_CAPABLE_SUBAGENT",
     "POLICY_REFUSED",
     "SCOPE_EXCEEDED",
     "SCOPE_EXPIRED",
+    "TIER_REFUSED",
     "DelegatedAuthority",
     "DispatchMandate",
     "DispatchRefusal",
@@ -84,6 +142,10 @@ __all__ = [
 #: :class:`DispatchRefusal`'s ``reason`` field so the caller journals the
 #: reason itself, without parsing prose.
 NO_CAPABLE_SUBAGENT: Final = "NO_CAPABLE_SUBAGENT"
+MANIFEST_INCOMPATIBLE: Final = "MANIFEST_INCOMPATIBLE"
+BINDING_UNVERIFIED: Final = "BINDING_UNVERIFIED"
+TIER_REFUSED: Final = "TIER_REFUSED"
+MEDIATION_REFUSED: Final = "MEDIATION_REFUSED"
 SCOPE_EXCEEDED: Final = "SCOPE_EXCEEDED"
 POLICY_REFUSED: Final = "POLICY_REFUSED"
 CONCURRENCY_EXCEEDED: Final = "CONCURRENCY_EXCEEDED"
@@ -93,20 +155,68 @@ SCOPE_EXPIRED: Final = "SCOPE_EXPIRED"
 DELEGATION_DEPTH_EXCEEDED: Final = "DELEGATION_DEPTH_EXCEEDED"
 ENVELOPE_EXCEEDED: Final = "ENVELOPE_EXCEEDED"
 
-#: Every refusal reason the dispatcher can produce, in gate order. A new
-#: gate means a new name here and a new branch in :func:`_gate_refusal` —
-#: never a free-form detail string standing in for a reason.
+#: Every refusal reason the dispatcher can produce, in gate order — spec
+#: §5.3's numbered checks: identity and capability (1, 3), schema/version
+#: (2), verified binding (4), the tier/mediation trust floor (5), the
+#: mandate block with its own bounds (6), policy (7), budget (8) and
+#: concurrency (9); check (10) is a documented no-op in v1 and names no
+#: code. A new gate means a new name here and a new branch in
+#: :func:`_gate_refusal` — never a free-form detail string standing in
+#: for a reason.
 DISPATCH_REFUSALS: tuple[str, ...] = (
     NO_CAPABLE_SUBAGENT,
+    MANIFEST_INCOMPATIBLE,
+    BINDING_UNVERIFIED,
+    TIER_REFUSED,
+    MEDIATION_REFUSED,
     SCOPE_EXCEEDED,
-    POLICY_REFUSED,
-    CONCURRENCY_EXCEEDED,
-    BUDGET_EXCEEDED,
-    BUDGET_MISSING,
     SCOPE_EXPIRED,
     DELEGATION_DEPTH_EXCEEDED,
     ENVELOPE_EXCEEDED,
+    POLICY_REFUSED,
+    BUDGET_EXCEEDED,
+    BUDGET_MISSING,
+    CONCURRENCY_EXCEEDED,
 )
+
+#: The evidence tiers, weakest first — the same vocabulary
+#: :mod:`paa.agents.manifest` registers rows with (ADR-0060). Ordered, so
+#: "at or above the required tier" is a comparison, not a judgement call.
+_EVIDENCE_TIERS: tuple[str, ...] = ("T1", "T2", "T3")
+
+#: The named compat rule that keeps an empty required-capability set from
+#: bypassing the capability check: a task that requires no capabilities
+#: is a task claiming no privileged capability, so it matches only
+#: unprivileged manifests — or, under an expressed delegated authority,
+#: only manifests whose capabilities fit the delegated grant.
+_EMPTY_REQUIRED_RULE: Final = "empty-required-unprivileged-v1"
+
+#: The built-in roles' required-capability vocabulary (spec §5.3 tail:
+#: "explicit required-capability mappings for every built-in role").
+#: Keys are the delegation-target names the orchestrator registers — the
+#: agent ``name`` (``Agent.role.value`` for every built-in except the
+#: coding specialist, whose agent name is ``"coding"`` and whose manifest
+#: row is ``"coding_specialist"``; both spellings are mapped). A role
+#: whose value is the empty set is a role *without* privileged
+#: capabilities: it takes delegated work that needs no capability grant,
+#: and the empty set is exactly what ``empty-required-unprivileged-v1``
+#: reads a capability-less task as claiming. Custom agents are not here:
+#: they must declare capabilities in their manifest and be dispatched
+#: with a task requiring a subset of them.
+BUILTIN_ROLE_REQUIRED_CAPABILITIES: Final[dict[str, frozenset[str]]] = {
+    "chief_orchestrator": frozenset(),
+    "router": frozenset(),
+    "context_builder_planner": frozenset(),
+    "strategic_planner": frozenset({"planning"}),
+    "policy_risk": frozenset(),
+    "context_builder_worker": frozenset(),
+    "worker": frozenset({"refactor"}),
+    "critic": frozenset({"review"}),
+    "memory_creator": frozenset(),
+    "memory_curator": frozenset(),
+    "coding_specialist": frozenset({"refactor"}),
+    "coding": frozenset({"refactor"}),
+}
 
 #: The postures that admit work which writes. ``READ_ONLY`` and
 #: ``CI_VERIFY_ONLY`` admit only manifests whose write scope is empty — a
@@ -208,14 +318,32 @@ class DispatchTask:
 
     ``required_capabilities`` is the task's own claim about what it needs —
     the planner produces this content, and the dispatcher only ever checks
-    it against registered rows. ``steps_needed`` is the budget the subtask
-    will consume from the grant; one step is the default because a
-    dispatch that cannot say what it costs should assume the least it can
-    defend. ``delegation_depth`` is the depth the dispatched child will
-    occupy (1 for a first-level delegation) and ``delegated_children_so_far``
+    it against registered rows. An empty set is a claim too, and it is
+    checked as one (``empty-required-unprivileged-v1``): a task that
+    requires no capabilities matches only unprivileged manifests, or —
+    under an expressed delegated authority — only manifests whose
+    capabilities fit the delegated grant. It never bypasses the
+    capability gate.
+
+    ``steps_needed`` is the budget the subtask will consume from the
+    grant; one step is the default because a dispatch that cannot say
+    what it costs should assume the least it can defend.
+    ``delegation_depth`` is the depth the dispatched child will occupy
+    (1 for a first-level delegation) and ``delegated_children_so_far``
     is how many children are live under the grant already — both default
     to 0, which keeps the delegation-shape gate inactive for callers that
     do not track them.
+
+    ``pinned_version`` is the manifest version the caller demands — an
+    exact match is required *only* when it is set; without it the
+    known-schema rule accepts any registry row's version (v1 knows one
+    manifest schema, the row shape itself, so "known schema" is what
+    registration already guarantees). ``required_evidence_tier`` and
+    ``required_mediation_mode`` are the task's trust demands (spec §5.3
+    check 5): a candidate whose evidence tier sits below the required
+    floor — tiers compare ``T1`` < ``T2`` < ``T3`` — or whose mediation
+    mode does not match the demanded one is not a candidate at all, so no
+    lower-trust row can win by falling through.
     """
 
     task_id: str
@@ -227,6 +355,33 @@ class DispatchTask:
     Without this selector the dispatcher remains capability-first and walks
     the registry in stable order. The orchestrator supplies it when an API
     names a target agent, so another matching manifest cannot win the tie.
+    """
+
+    pinned_version: str | None = None
+    """Optional exact manifest version the caller demands (spec §5.3 check 2).
+
+    An exact match is required only when this is set; otherwise the
+    known-schema rule accepts every registry row — the rows are all the
+    one v1 schema by construction. A pinned version that matches no
+    candidate refuses with ``MANIFEST_INCOMPATIBLE``; it never falls
+    through to a row at another version.
+    """
+
+    required_evidence_tier: str | None = None
+    """The evidence tier the task demands as a floor (spec §5.3 check 5).
+
+    ``T1`` < ``T2`` < ``T3``; a candidate below the floor is excluded
+    from the candidate set entirely — the no-fallthrough rule — and an
+    empty surviving set refuses with ``TIER_REFUSED``. A value outside
+    the tier vocabulary is a malformed caller demand and raises.
+    """
+
+    required_mediation_mode: str | None = None
+    """The mediation mode the task demands, matched exactly (spec §5.3 check 5).
+
+    A candidate running any other mode is excluded from the candidate set
+    — no fall-through from mediated work to unmediated rows — and an
+    empty surviving set refuses with ``MEDIATION_REFUSED``.
     """
 
     delegation_depth: int = 0
@@ -388,25 +543,57 @@ def dispatch(
 ) -> SubagentAssignment | DispatchRefusal:
     """Match one subtask to one subagent manifest — Python only, no model.
 
-    The gates, in order and all deterministic: capability (the task's
-    required capabilities must be a subset of the manifest's), then per
-    candidate — **reserve** (when a budget ledger is supplied, the task's
-    allowance is taken before the gates, per
-    :mod:`paa.agents.budget`'s reserve-before-launch rule), **scope**
-    (the grant's write domains must cover the manifest's write scope,
-    and an expressed delegated authority must cover its capabilities),
-    **policy** (the posture must admit the work the manifest would do),
-    **concurrency** (a slot must be free in the registry's in-process
-    counter), **budget** (``BUDGET_EXCEEDED`` when the grant's remaining
-    steps cannot cover the task's; ``BUDGET_MISSING`` when an *external*
-    row is dispatched with no budget at all — ``None`` is unbounded only
-    for internal rows, the named ``internal-unbudgeted-compat-v1`` rule),
-    **expiry** (``SCOPE_EXPIRED`` once ``expires_at`` has passed), and
-    **delegation shape** (``DELEGATION_DEPTH_EXCEEDED`` when the grant's
-    spawn/depth/children bounds refuse this depth or fan-out). A refused
-    candidate releases the reservation it took, so a refusal never leaks
-    an allowance. Candidates are tried in registry order — sorted by id,
-    so the decision is reproducible — and the first manifest to pass
+    The selection order is spec §5.3's, in two phases:
+
+    *The candidate set* — the caller's exact demands, each a filter that
+    refuses (never falls through) when it empties the set:
+
+    1. exact manifest identity, when ``preferred_manifest_id`` pinned a
+       name-addressed target — the pin is then the whole candidate set;
+    2. manifest schema and version compatibility — an exact version match
+       when ``pinned_version`` demands one, any registry row otherwise
+       (the known-schema rule: every row is the one v1 manifest schema by
+       construction);
+    3. the required-capability subset, with the empty set read as the
+       named claim it is (``empty-required-unprivileged-v1``: only
+       unprivileged manifests match a capability-less task, or — under an
+       expressed delegated authority — only manifests inside the
+       delegated grant);
+    5. the evidence-tier floor and the mediation mode the task demands,
+       each excluding every candidate below or beside the demand — no
+       candidate the caller's trust demand excluded can win by being
+       tried later, because it was never in the set.
+
+    *The per-candidate walk* — the surviving candidates, in registry
+    order (sorted by id, so the decision is reproducible), each run
+    through the remaining checks in spec order:
+
+    4. harness kind and verified runtime binding — internal rows name no
+       binding by construction; an external row's binding is re-verified
+       at dispatch time (present, verified, and still covering the
+       manifest's evidence tier), because a binding can be uninstalled or
+       re-capped after registration;
+    6. the parent mandate's delegated capabilities and write domains,
+       with the grant's own bounds riding the same mandate block — the
+       expiry instant (``SCOPE_EXPIRED``), the delegation shape
+       (``DELEGATION_DEPTH_EXCEEDED``) and the envelope
+       (``ENVELOPE_EXCEEDED``);
+    7. the active policy profile (``POLICY_REFUSED``);
+    8. budget availability and enforcement authority — the grant's
+       remaining steps (``BUDGET_EXCEEDED``), the named
+       ``internal-unbudgeted-compat-v1`` rule for internal rows with no
+       budget at all (``BUDGET_MISSING`` for external rows: an unnumbered
+       budget is an unbounded bill), and the ledger reservation, taken
+       here between the gates and the slot acquire;
+    9. the manifest's concurrency reservation (``CONCURRENCY_EXCEEDED``);
+    10. installed implementation/package digest and trust state — an
+        explicit no-op in v1, documented at the gate: no v1 manifest
+        carries an implementation reference to digest.
+
+    A candidate that fails a walk gate is skipped — the walk itself is
+    the explicit deterministic fallback policy stated in this module's
+    docstring — and a refused candidate releases the reservation it took,
+    so a refusal never leaks an allowance. The first manifest to pass
     every gate wins, holding its concurrency slot and its budget
     reservation until the caller releases or reconciles them. If none
     passes, the first candidate's first failed gate is the recorded
@@ -429,6 +616,14 @@ def dispatch(
             "a reservation without a stable key cannot be reconciled"
         )
     rows = manifest_registry.list()
+    delegated_any = (
+        mandate.delegated_write_domains_expressed
+        or bool(mandate.delegated_write_domains)
+        or bool(mandate.delegated_capabilities)
+    )
+
+    # -- (1) exact manifest identity: the pin is the whole candidate set --
+    preferred: SubagentManifest | None = None
     if task.preferred_manifest_id is not None:
         preferred = next(
             (row for row in rows if row.id == task.preferred_manifest_id), None
@@ -440,58 +635,222 @@ def dispatch(
                 detail=f"preferred manifest {task.preferred_manifest_id!r} is not registered",
                 manifest_id=task.preferred_manifest_id,
             )
-        candidates = (
-            [preferred]
-            if task.required_capabilities <= preferred.capabilities
-            else []
-        )
+        pool: tuple[SubagentManifest, ...] = (preferred,)
     else:
-        candidates = [
-            manifest
-            for manifest in rows
-            if task.required_capabilities <= manifest.capabilities
-        ]
-    if not candidates:
+        pool = rows
+
+    # -- (2) schema/version compatibility: exact match only when pinned --
+    if task.pinned_version is not None:
+        available = sorted({manifest.version for manifest in pool})
+        pool = tuple(
+            manifest for manifest in pool if manifest.version == task.pinned_version
+        )
+        if not pool:
+            return DispatchRefusal(
+                task_id=task.task_id,
+                reason=MANIFEST_INCOMPATIBLE,
+                detail=(
+                    f"no candidate manifest is at the pinned version "
+                    f"{task.pinned_version!r} (the candidates carry {available}); "
+                    "the schema/version rule accepts any registry row's version "
+                    "when the caller pins none and demands an exact match when "
+                    "one is pinned — a pinned version never falls through to a "
+                    "row at another version"
+                ),
+                manifest_id=task.preferred_manifest_id,
+            )
+
+    # -- (3) the required-capability subset, meaningful in both directions --
+    pool = tuple(
+        manifest
+        for manifest in pool
+        if _capability_eligible(task.required_capabilities, manifest, mandate, delegated_any)
+    )
+    if not pool:
         return DispatchRefusal(
             task_id=task.task_id,
             reason=NO_CAPABLE_SUBAGENT,
-            detail=(
-                "no manifest holds the required capabilities "
-                f"{sorted(task.required_capabilities)}"
-            ),
+            detail=_capability_refusal_detail(task, rows, preferred, mandate, delegated_any),
             manifest_id=task.preferred_manifest_id,
         )
-    refusals: list[DispatchRefusal] = []
-    for manifest in candidates:
-        if budget_ledger is not None:
-            reservation = budget_ledger.reserve(
-                invocation_key or "", task.steps_needed
+
+    # -- (5) the trust demands: tier floor, then mediation mode; each a
+    #    filter, so no candidate the demand excluded can fall through --
+    if task.required_evidence_tier is not None:
+        if task.required_evidence_tier not in _EVIDENCE_TIERS:
+            raise ValueError(
+                f"required_evidence_tier {task.required_evidence_tier!r} is not one "
+                f"of {_EVIDENCE_TIERS}; a tier floor outside the vocabulary cannot "
+                "be compared"
             )
-            if not reservation.granted:
-                refusals.append(
-                    DispatchRefusal(
-                        task_id=task.task_id,
-                        reason=BUDGET_EXCEEDED,
-                        detail=(
-                            f"the grant could not reserve {task.steps_needed} steps "
-                            f"for manifest {manifest.id}: "
-                            f"{budget_ledger.remaining} remain after earlier "
-                            "reservations and charges"
-                        ),
-                        manifest_id=manifest.id,
-                    )
-                )
-                continue
-        refusal = _gate_refusal(task, manifest, mandate, manifest_registry, now)
+        floor = _EVIDENCE_TIERS.index(task.required_evidence_tier)
+        held_tiers = sorted({manifest.evidence_tier for manifest in pool})
+        pool = tuple(
+            manifest
+            for manifest in pool
+            if _EVIDENCE_TIERS.index(manifest.evidence_tier) >= floor
+        )
+        if not pool:
+            return DispatchRefusal(
+                task_id=task.task_id,
+                reason=TIER_REFUSED,
+                detail=(
+                    f"no candidate manifest reaches the required evidence tier "
+                    f"{task.required_evidence_tier} (the candidates sit at "
+                    f"{held_tiers}); a tier floor is a trust demand — no candidate "
+                    "below it is tried, so none falls through to lower-trust "
+                    "evidence (spec §5.3)"
+                ),
+                manifest_id=task.preferred_manifest_id,
+            )
+    if task.required_mediation_mode is not None:
+        held_modes = sorted({manifest.mediation_mode for manifest in pool})
+        pool = tuple(
+            manifest
+            for manifest in pool
+            if manifest.mediation_mode == task.required_mediation_mode
+        )
+        if not pool:
+            return DispatchRefusal(
+                task_id=task.task_id,
+                reason=MEDIATION_REFUSED,
+                detail=(
+                    f"no candidate manifest mediates the required way "
+                    f"{task.required_mediation_mode!r} (the candidates run "
+                    f"{held_modes}); the required mode is a trust demand — no "
+                    "candidate beside it is tried, so none falls through to a "
+                    "weaker-mediated row (spec §5.3)"
+                ),
+                manifest_id=task.preferred_manifest_id,
+            )
+
+    refusals: list[DispatchRefusal] = []
+    for manifest in pool:
+        refusal = _gate_refusal(
+            task,
+            manifest,
+            mandate,
+            manifest_registry,
+            now,
+            budget_ledger=budget_ledger,
+            invocation_key=invocation_key or "",
+        )
         if refusal is None:
             manifest_registry.acquire(manifest.id)
             return _assignment(task, manifest, mandate, manifest_registry)
-        if budget_ledger is not None:
-            # A refusal after a reservation must release the reservation:
-            # the allowance belongs to an invocation that did not launch.
-            budget_ledger.release(invocation_key or "")
         refusals.append(refusal)
     return refusals[0]
+
+
+def _capability_eligible(
+    required: frozenset[str],
+    manifest: SubagentManifest,
+    mandate: DispatchMandate,
+    delegated_any: bool,
+) -> bool:
+    """Whether one candidate satisfies the capability gate for this task.
+
+    A non-empty required set is the plain subset check it always was. An
+    *empty* required set is the named claim ``empty-required-unprivileged-v1``
+    (spec §5.3 tail: an empty set must not bypass the check): the task
+    asserts it needs no privileged capability, so the gate requires the
+    manifest to hold none — or, when the mandate expresses a delegated
+    authority, to hold only what the delegated grant covers. The
+    delegated gate stays fail-closed exactly like the expressed-grant
+    rule: an expressed grant with no capabilities admits no capable
+    manifest at all.
+    """
+    if required:
+        return required <= manifest.capabilities
+    if delegated_any:
+        return manifest.capabilities <= mandate.delegated_capabilities
+    return not manifest.capabilities
+
+
+def _capability_refusal_detail(
+    task: DispatchTask,
+    rows: tuple[SubagentManifest, ...],
+    preferred: SubagentManifest | None,
+    mandate: DispatchMandate,
+    delegated_any: bool,
+) -> str:
+    """The capability refusal's reason, naming which side of the rule bit."""
+    if task.required_capabilities:
+        return (
+            "no manifest holds the required capabilities "
+            f"{sorted(task.required_capabilities)}"
+        )
+    candidates = (preferred,) if preferred is not None else rows
+    held = sorted({capability for m in candidates for capability in m.capabilities})
+    if delegated_any:
+        return (
+            "the task requires no capabilities, so only manifests inside the "
+            f"delegated capability grant {sorted(mandate.delegated_capabilities)} "
+            f"match ({_EMPTY_REQUIRED_RULE}); the candidates held {held}"
+        )
+    return (
+        "the task requires no capabilities, so only unprivileged manifests match "
+        f"({_EMPTY_REQUIRED_RULE}); the candidates held capabilities {held}"
+    )
+
+
+def _binding_refusal(
+    task: DispatchTask,
+    manifest: SubagentManifest,
+) -> DispatchRefusal | None:
+    """Spec §5.3 check (4): the harness kind and the verified runtime binding.
+
+    An internal row runs in PAA's own process — there is no binding to
+    verify, and the row's shape guarantees it names none. An external row
+    was bound and tier-capped at registration; this gate re-verifies, at
+    dispatch time, that the binding still resolves, still carries
+    verified facts, and still covers the manifest's evidence tier — a
+    harness can be uninstalled, unmarked or re-capped between
+    registration and dispatch, and §5.5's rule is that a missing,
+    unverified or out-of-range binding is refused *before a child process
+    starts*. Function-level import, deliberately: the same lazy
+    discipline :mod:`paa.agents.manifest` documents for the thread
+    package, so a dispatch that never sees an external row never pays for
+    the import.
+    """
+    if manifest.harness_kind not in EXTERNAL_HARNESS_KINDS:
+        return None
+    from paa.thread.errors import ThreadError
+    from paa.thread.harness import get_binding
+
+    binding_id = manifest.binding_id or ""
+    try:
+        binding = get_binding(binding_id, require_verified=True)
+    except ThreadError as exc:
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=BINDING_UNVERIFIED,
+            detail=(
+                f"the external {manifest.harness_kind} manifest {manifest.id} "
+                f"binds {binding_id!r}, which is not a verified runtime binding "
+                f"at dispatch time: {exc.message} — a missing, unverified or "
+                "out-of-range binding is refused before a child process starts "
+                "(spec §5.5)"
+            ),
+            manifest_id=manifest.id,
+        )
+    if (
+        _EVIDENCE_TIERS.index(manifest.evidence_tier)
+        > _EVIDENCE_TIERS.index(binding.evidence_tier_cap)
+    ):
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=BINDING_UNVERIFIED,
+            detail=(
+                f"the external manifest {manifest.id} claims evidence tier "
+                f"{manifest.evidence_tier}, above the verified binding "
+                f"{binding_id!r}'s cap {binding.evidence_tier_cap} at dispatch "
+                "time — an out-of-range binding is refused before a child "
+                "process starts (spec §5.5)"
+            ),
+            manifest_id=manifest.id,
+        )
+    return None
 
 
 def _gate_refusal(
@@ -500,15 +859,31 @@ def _gate_refusal(
     mandate: DispatchMandate,
     manifest_registry: SubagentRegistry,
     now: datetime | None = None,
+    *,
+    budget_ledger: BudgetLedger | None = None,
+    invocation_key: str = "",
 ) -> DispatchRefusal | None:
     """The first failed gate for one candidate, or ``None`` if it passes all.
 
-    The gate order is the module's contract — scope, policy, concurrency,
-    budget-exceeded, budget-missing, expiry, delegation shape, envelope,
-    after capability was checked by the caller and the budget reservation
-    was taken before this runs — and a refusal names the *first* gate that
-    failed, because that is the gate the caller's journal should show.
+    The gate order is the module's contract and follows spec §5.3's
+    numbered checks for everything the walk owns: verified binding (4),
+    the mandate block — delegated domains and capabilities, then the
+    grant's own bounds (expiry, delegation shape, envelope) riding it —
+    (6), policy (7), budget availability and enforcement authority (8,
+    where the ledger reservation is taken: after the mandate and policy
+    gates, before the slot acquire, exactly the placement
+    :mod:`paa.agents.budget` documents), concurrency (9), and the
+    implementation-digest check (10), an explicit documented no-op in v1.
+    Checks (1)-(3) and (5) filtered the candidate set before this walk
+    (see :func:`dispatch`). A refusal names the *first* gate that failed,
+    because that is the gate the caller's journal should show.
     """
+    # -- (4) harness kind and verified runtime binding --
+    binding_refusal = _binding_refusal(task, manifest)
+    if binding_refusal is not None:
+        return binding_refusal
+
+    # -- (6) the parent mandate: delegated write domains and capabilities --
     delegated_any = (
         mandate.delegated_write_domains_expressed
         or bool(mandate.delegated_write_domains)
@@ -559,6 +934,36 @@ def _gate_refusal(
             ),
             manifest_id=manifest.id,
         )
+
+    # -- (6, riding) the grant's own bounds: expiry, delegation shape,
+    #    envelope — all "the grant over this child", so they sit in the
+    #    mandate block, ahead of the posture --
+    if mandate.expires_at is not None:
+        expires_at = (
+            mandate.expires_at
+            if mandate.expires_at.tzinfo
+            else mandate.expires_at.replace(tzinfo=UTC)
+        )
+        observed = now if now is not None else datetime.now(UTC)
+        if observed >= expires_at:
+            return DispatchRefusal(
+                task_id=task.task_id,
+                reason=SCOPE_EXPIRED,
+                detail=(
+                    f"the mandate expired at {expires_at.isoformat()}, "
+                    f"which is not after the observed {observed.isoformat()}"
+                ),
+                manifest_id=manifest.id,
+            )
+    if delegated_any:
+        depth_refusal = _delegation_shape_refusal(task, manifest, mandate)
+        if depth_refusal is not None:
+            return depth_refusal
+    envelope_refusal = _envelope_refusal(task, manifest, mandate)
+    if envelope_refusal is not None:
+        return envelope_refusal
+
+    # -- (7) the active policy profile --
     if manifest.write_scope and mandate.policy not in _WRITE_ADMITTING_PROFILES:
         return DispatchRefusal(
             task_id=task.task_id,
@@ -570,16 +975,8 @@ def _gate_refusal(
             ),
             manifest_id=manifest.id,
         )
-    if manifest_registry.live_count(manifest.id) >= manifest.concurrency_cap:
-        return DispatchRefusal(
-            task_id=task.task_id,
-            reason=CONCURRENCY_EXCEEDED,
-            detail=(
-                f"manifest {manifest.id} is at its concurrency cap "
-                f"({manifest.concurrency_cap})"
-            ),
-            manifest_id=manifest.id,
-        )
+
+    # -- (8) budget availability and enforcement authority --
     if (
         mandate.budget_remaining is not None
         and task.steps_needed > mandate.budget_remaining
@@ -607,30 +1004,53 @@ def _gate_refusal(
             ),
             manifest_id=manifest.id,
         )
-    if mandate.expires_at is not None:
-        expires_at = (
-            mandate.expires_at
-            if mandate.expires_at.tzinfo
-            else mandate.expires_at.replace(tzinfo=UTC)
-        )
-        observed = now if now is not None else datetime.now(UTC)
-        if observed >= expires_at:
+    reserved = False
+    if budget_ledger is not None:
+        # The reservation is the enforcement point (paa.agents.budget's
+        # reserve-before-launch rule), taken here — between the gates and
+        # the slot acquire — so a candidate refused above never touched
+        # the grant, and a redelivered decision re-taking the same key
+        # never double-spends.
+        reservation = budget_ledger.reserve(invocation_key, task.steps_needed)
+        if not reservation.granted:
             return DispatchRefusal(
                 task_id=task.task_id,
-                reason=SCOPE_EXPIRED,
+                reason=BUDGET_EXCEEDED,
                 detail=(
-                    f"the mandate expired at {expires_at.isoformat()}, "
-                    f"which is not after the observed {observed.isoformat()}"
+                    f"the grant could not reserve {task.steps_needed} steps "
+                    f"for manifest {manifest.id}: "
+                    f"{budget_ledger.remaining} remain after earlier "
+                    "reservations and charges"
                 ),
                 manifest_id=manifest.id,
             )
-    if delegated_any:
-        depth_refusal = _delegation_shape_refusal(task, manifest, mandate)
-        if depth_refusal is not None:
-            return depth_refusal
-    envelope_refusal = _envelope_refusal(task, manifest, mandate)
-    if envelope_refusal is not None:
-        return envelope_refusal
+        reserved = True
+
+    # -- (9) the manifest's concurrency reservation --
+    if manifest_registry.live_count(manifest.id) >= manifest.concurrency_cap:
+        if reserved:
+            # A refusal after a reservation must release the reservation:
+            # the allowance belongs to an invocation that did not launch.
+            budget_ledger.release(invocation_key)
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=CONCURRENCY_EXCEEDED,
+            detail=(
+                f"manifest {manifest.id} is at its concurrency cap "
+                f"({manifest.concurrency_cap})"
+            ),
+            manifest_id=manifest.id,
+        )
+
+    # -- (10) installed implementation/package digest and trust state. An
+    #    explicit no-op in v1, and it says so: no v1 manifest carries an
+    #    implementation reference to digest — the internal rows are this
+    #    very package, and the external rows name a verified harness
+    #    binding, not a package — so there is nothing to compare here.
+    #    Specialist package digests arrive with the package workstream
+    #    (WS3); a manifest that grows one will grow this gate with it.
+    #    Passing with the absence named is the honest shape; a silent
+    #    pass would be the dishonest one.
     return None
 
 
@@ -744,6 +1164,15 @@ def _assignment(
     manifest_registry: SubagentRegistry,
 ) -> SubagentAssignment:
     """Build the assignment, with every passed gate recorded as a reason."""
+    if task.required_capabilities:
+        capability_reason = (
+            f"capability match: {sorted(task.required_capabilities)}"
+        )
+    else:
+        capability_reason = (
+            "capability match: none required "
+            f"({_EMPTY_REQUIRED_RULE}: the task claims no privileged capability)"
+        )
     if manifest.write_scope:
         scope_reason = (
             f"write scope {sorted(manifest.write_scope)} covered by the mandate"
@@ -763,11 +1192,23 @@ def _assignment(
         if manifest.expertise == "evaluated"
         else "expertise: labelled (a claim until the routing eval earns it)"
     )
+    trust_reasons: list[str] = []
+    if task.required_evidence_tier is not None:
+        trust_reasons.append(
+            f"evidence tier {manifest.evidence_tier} meets the required "
+            f"floor {task.required_evidence_tier}"
+        )
+    if task.required_mediation_mode is not None:
+        trust_reasons.append(
+            f"mediation mode {manifest.mediation_mode} matches the required "
+            f"{task.required_mediation_mode}"
+        )
     return SubagentAssignment(
         manifest_id=manifest.id,
         task_id=task.task_id,
         reasons=(
-            f"capability match: {sorted(task.required_capabilities)}",
+            capability_reason,
+            *trust_reasons,
             scope_reason,
             f"policy {mandate.policy.value} admits this manifest",
             (
