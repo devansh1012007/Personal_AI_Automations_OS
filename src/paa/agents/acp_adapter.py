@@ -1,0 +1,502 @@
+"""The ACP subagent adapter — one mediated external harness run (spec §5.2).
+
+One layer above :mod:`paa.acp.client`: that client already mediates a
+contained ACP agent (permission asks answered by the deterministic
+tool-permission policy, file reads jailed to the spawn workspace, every
+mediated call journalled); this adapter turns the client into a
+:class:`~paa.agents.invocation.SubagentAdapter` — the *how* half of the
+host's dispatch decision, executing exactly one host-minted
+:class:`~paa.agents.invocation.InvocationContext`.
+
+The authority-bearing facts are the context's, never the adapter's: the child
+runs the argv of the **verified thread-harness binding** the manifest names
+(:func:`paa.thread.harness.get_binding` with ``require_verified=True`` — an
+unknown or unverified row refuses before anything spawns), in the workspace
+the host declared on the context (``task_context`` carries the jailed path;
+the host mints it, the adapter only resolves and refuses its absence), with
+**exactly** ``ctx.env_release`` as the child environment — forwarded verbatim
+or not at all, never widened. The adapter owns only the mechanics: negotiate
+protocol version + capabilities, open one session, drive one prompt turn,
+stream updates, honour the wall clock, and tear the process down
+(``cancel()`` → ``close()`` → whole-tree kill) on every exit.
+
+The outcome vocabulary is the protocol's own, mapped honestly — never invent
+a completion:
+
+- the turn answered ``end_turn`` → ``COMPLETED``;
+- the turn answered ``cancelled`` → ``CANCELLED``;
+- the invocation's own wall clock expired → ``TIMEOUT`` (the turn is
+  cancelled, then the process tree killed and reaped);
+- the pipe broke mid-turn, the agent stream closed under a live turn, or a
+  turn ended with no usable stop reason → ``OUTCOME_UNKNOWN`` — the child's
+  fate is genuinely not known, and the caller parks it, never retries it;
+- every other exception (handshake refused, version mismatch, agent error,
+  a nested per-call client timeout, an adapter bug) → ``FAILED``.
+
+Evidence is recorded at the tier the adapter can actually attest, never
+above the manifest's declared cap: **T2** only when the journalled mediation
+boundary was wired (the adapter's own client carries the ledger that makes
+every permission ask and file read an auditable row) *and* the run reached
+an answer inside it — a session was created and a prompt came back.
+Anything shorter is **T1** observed. A custom client factory the adapter
+cannot vouch for also records T1, honestly.
+
+v1 deferrals, stated plainly: one turn per invocation (the client's own
+v1-minimal surface — no ``session/load``, no modes, no elicitation); the
+child's streamed transcript is observed as a bounded preview and never
+persisted (the recorder's job); no transcript digest (nothing is attested
+that was not kept); usage is unknown (external children report no step
+counts; the orchestrator reconciles the reservation as the charge).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Protocol
+
+from paa.agents.invocation import (
+    InvocationContext,
+    InvocationOutcome,
+    InvocationResult,
+)
+from paa.core.errors import PaaError
+
+if TYPE_CHECKING:  # pragma: no cover - import for type checking only
+    from paa.coder.permissions import ToolPermissionPolicy
+    from paa.ledger.store import LedgerStore
+    from paa.sandbox.base import Sandbox
+    from paa.thread.harness import HarnessBinding
+
+__all__ = [
+    "ADAPTER_BINDING_REFUSED",
+    "ADAPTER_NO_WORKSPACE",
+    "ADAPTER_WALL_CLOCK_UNBOUNDED",
+    "AcpClientFactory",
+    "AcpClientLike",
+    "AcpSubagentAdapter",
+    "make_acp_client_factory",
+]
+
+#: The named adapter refusals. They ride the raised :class:`PaaError`'s
+#: ``details['reason']`` so the host — and the journal — can match on the
+#: reason without parsing prose. A refusal raises: unlike the dispatcher's
+#: refusals, these are boundary conditions behind an admitted dispatch, and
+#: the caller's own finally-block releases the reservation.
+ADAPTER_BINDING_REFUSED: Final = "ADAPTER_BINDING_REFUSED"
+ADAPTER_NO_WORKSPACE: Final = "ADAPTER_NO_WORKSPACE"
+ADAPTER_WALL_CLOCK_UNBOUNDED: Final = "ADAPTER_WALL_CLOCK_UNBOUNDED"
+
+#: Evidence tiers, weakest first — the same ordered vocabulary the manifest
+#: registry and the thread harness registry compare caps with.
+_TIERS: Final = ("T1", "T2", "T3")
+
+#: The cap on the child's collected streamed text, and on the detail string.
+#: Full transcripts are the recorder's job; the adapter keeps a bounded
+#: preview and attests its digest over exactly the bytes it kept.
+_MAX_RESULT_CHARS: Final = 4000
+_MAX_DETAIL_CHARS: Final = 300
+
+#: The stop reasons ACP defines for a turn's end: the model finished on its
+#: own, or the client cancelled. Any other value (or none at all) is not a
+#: fate this adapter guesses at.
+_END_TURN: Final = "end_turn"
+_CANCELLED: Final = "cancelled"
+
+
+def _default_clock() -> float:
+    return time.monotonic()
+
+
+class AcpClientLike(Protocol):
+    """The async surface of :class:`paa.acp.client.AcpClient` this adapter drives.
+
+    Structural, so a test's protocol-level fake needs no inheritance; the
+    real client satisfies it as-is. Each method is awaited at most once per
+    invocation — the client's own one-turn-at-a-time rule backs this up.
+    """
+
+    async def start(
+        self,
+        sandbox: Sandbox,
+        *,
+        workspace: Path | str,
+        env: dict[str, str] | None = None,
+        timeout_seconds: float | None = None,
+        memory_mb: int = 256,
+        cpu_cores: float = 0.5,
+        allow_network: bool = False,
+    ) -> None: ...
+
+    async def initialize(self, *, timeout_seconds: float = 10.0) -> dict[str, Any]: ...
+
+    async def new_session(self, *, timeout_seconds: float = 10.0) -> str: ...
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        on_update: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        timeout_seconds: float = 60.0,
+    ) -> str: ...
+
+    async def cancel(self, session_id: str) -> None: ...
+
+    async def close(self) -> Any: ...
+
+
+#: Builds one client for the resolved binding argv. The default factory
+#: (:func:`make_acp_client_factory`) wires the deterministic permission
+#: policy and the ledger that make a run a journalled-mediation run; a test
+#: fake is injected here instead.
+AcpClientFactory = Callable[[tuple[str, ...]], AcpClientLike]
+
+
+def make_acp_client_factory(
+    policy: ToolPermissionPolicy,
+    ledger: LedgerStore | None,
+) -> AcpClientFactory:
+    """The production client factory: a real :class:`AcpClient` per invocation.
+
+    ``policy`` is the deterministic :class:`~paa.coder.permissions.ToolPermissionPolicy`
+    the mediated boundary answers permission asks with, and ``ledger`` the
+    store every mediated call is journalled to — the pair that arms the
+    boundary the evidence tier is attested from. A factory, not a bare
+    client, because a client is per-invocation state: one process, one
+    conversation, torn down at the end of the run that started it.
+    """
+    from paa.acp.client import AcpClient
+
+    def factory(command: tuple[str, ...]) -> AcpClientLike:
+        return AcpClient(command, policy=policy, ledger=ledger)
+
+    return factory
+
+
+@dataclass(frozen=True, slots=True)
+class AcpSubagentAdapter:
+    """Start a supported ACP process and normalize its outcome.
+
+    All collaborators are injected at construction and treated as read-only
+    facts: the sandbox the child process is contained in, the permission
+    policy its asks are answered by, the ledger its mediated calls are
+    journalled to (``None`` = the boundary is armed but not journalled, and
+    the run attests T1), the client factory (``None`` = the real
+    :class:`AcpClient`), and the clock its wall clock is measured on — an
+    injectable seam, so tests step time instead of sleeping.
+    """
+
+    sandbox: Sandbox
+    policy: ToolPermissionPolicy
+    ledger: LedgerStore | None = None
+    client_factory: AcpClientFactory | None = None
+    clock: Callable[[], float] = _default_clock
+
+    async def invoke(self, ctx: InvocationContext) -> InvocationResult:
+        """Run the ACP child the host-minted context describes.
+
+        The lifecycle, in the order the journal needs: refuse the unrunnable
+        (unverified binding, undeclared workspace, unbounded wall clock)
+        before anything spawns, start the contained process, negotiate,
+        open one session, drive the turn under the deadline, and tear the
+        process down on every path. The result is total: an outcome is
+        always named, ``None`` digests are honest-absent, and a killed child
+        is never reported as a completion.
+        """
+        binding = self._verified_binding(ctx)
+        workspace = self._workspace_of(ctx)
+        budget_s = self._wall_clock_of(ctx)
+        started_at = self.clock()
+        # The mediation boundary this adapter can attest from its own
+        # construction: a wired ledger makes every mediated call auditable.
+        # A custom client factory is a client this adapter cannot vouch for.
+        journalled_boundary = self.ledger is not None and self.client_factory is None
+        client = self._client_for(ctx, binding, workspace)
+        session_id: str | None = None
+        turn_in_flight = False
+        turn_answered = False
+        result_text_parts: list[str] = []
+        outcome = InvocationOutcome.OUTCOME_UNKNOWN
+        exit_state: str | None = None
+        detail = ""
+        try:
+            self._assert_budget_left(budget_s, started_at)
+            await self._within_budget(
+                client.start(
+                    self.sandbox,
+                    workspace=workspace,
+                    env=dict(ctx.env_release),
+                    timeout_seconds=None,
+                    memory_mb=512,
+                ),
+                budget_s,
+                started_at,
+            )
+            await self._within_budget(
+                client.initialize(), budget_s, started_at
+            )
+            self._assert_budget_left(budget_s, started_at)
+            session_id = await self._within_budget(
+                client.new_session(), budget_s, started_at
+            )
+            turn_in_flight = True
+            stop_reason = await self._within_budget(
+                client.prompt(
+                    session_id,
+                    ctx.task_prompt,
+                    on_update=_text_collector(result_text_parts),
+                    timeout_seconds=max(0.0, budget_s - (self.clock() - started_at)),
+                ),
+                budget_s,
+                started_at,
+            )
+            turn_in_flight = False
+            turn_answered = True
+            exit_state = stop_reason or None
+            outcome, detail = _outcome_of_stop_reason(stop_reason)
+        except _BudgetExceeded:
+            outcome = InvocationOutcome.TIMEOUT
+            exit_state = None
+            detail = (
+                "the child exceeded its wall clock; the turn was cancelled and "
+                "the process tree killed and reaped"
+            )
+        except asyncio.CancelledError:
+            # Parent cancellation: the child must not outlive the run that
+            # owns it. The teardown below kills and reaps; the cancellation
+            # still propagates so the host records the CANCELLED fate.
+            raise
+        except ConnectionError as exc:
+            # Lost pipe mid-conversation: the agent's fate is genuinely
+            # unknown — never a completion, never a retry.
+            outcome = InvocationOutcome.OUTCOME_UNKNOWN
+            exit_state = None
+            detail = _bounded(f"the ACP process was lost mid-run: {exc}")
+        except Exception as exc:
+            outcome = InvocationOutcome.FAILED
+            exit_state = None
+            detail = _bounded(f"{type(exc).__name__}: {exc}")
+        finally:
+            await self._teardown(client, session_id, cancel_first=turn_in_flight)
+        ended_at = self.clock()
+        result_text = _bounded_text("".join(result_text_parts))
+        return InvocationResult(
+            outcome=outcome,
+            evidence_tier_achieved=_achieved_tier(
+                journalled_boundary=journalled_boundary,
+                turn_answered=turn_answered,
+                manifest_tier=ctx.manifest.evidence_tier,
+            ),
+            result_digest=(
+                hashlib.sha256(result_text.encode("utf-8")).hexdigest()
+                if result_text
+                else None
+            ),
+            result_text=result_text,
+            transcript_digest=None,
+            bypass_paths=frozenset(ctx.manifest.known_bypass_paths)
+            | frozenset(binding.known_bypass_paths),
+            exit_state=exit_state,
+            started_at=started_at,
+            ended_at=ended_at,
+            detail=detail,
+        )
+
+    # -- the runnable facts --------------------------------------------------
+
+    def _verified_binding(self, ctx: InvocationContext) -> HarnessBinding:
+        """The binding the manifest names, refused unless its facts verified.
+
+        The one launch gate that makes a manifest's ``binding_id`` mean
+        something at runtime: an unknown or unverified row raises the named
+        refusal before any child process exists.
+        """
+        from paa.thread.harness import get_binding
+
+        binding_id = ctx.manifest.binding_id or ""
+        try:
+            return get_binding(binding_id, require_verified=True)
+        except PaaError as exc:
+            raise PaaError(
+                "the ACP manifest's harness binding does not resolve to a "
+                "verified row",
+                reason=ADAPTER_BINDING_REFUSED,
+                manifest_id=ctx.manifest.id,
+                binding_id=binding_id,
+                original=exc.message,
+            ) from exc
+
+    def _workspace_of(self, ctx: InvocationContext) -> Path:
+        """The jailed workspace the host declared on the context.
+
+        An external child without a declared workspace is refused: scoping a
+        mediated agent to no workspace is not a run this adapter can attest
+        anything about.
+        """
+        from paa.sandbox.base import resolve_workspace
+
+        declared = (ctx.task_context or "").strip()
+        if not declared:
+            raise PaaError(
+                "the invocation context declares no workspace for the external child",
+                reason=ADAPTER_NO_WORKSPACE,
+                invocation_id=ctx.invocation_id,
+                manifest_id=ctx.manifest.id,
+            )
+        return resolve_workspace(Path(declared))
+
+    @staticmethod
+    def _wall_clock_of(ctx: InvocationContext) -> float:
+        """The wall-clock bound the host minted, or the named refusal.
+
+        Spec §3.4: PAA enforces wall-clock deadlines. A missing bound is not
+        silently read as unlimited authority for an external child.
+        """
+        if ctx.timeout_s is None or ctx.timeout_s <= 0:
+            raise PaaError(
+                "an external child requires a wall-clock bound the host did not mint",
+                reason=ADAPTER_WALL_CLOCK_UNBOUNDED,
+                invocation_id=ctx.invocation_id,
+                manifest_id=ctx.manifest.id,
+            )
+        return float(ctx.timeout_s)
+
+    def _client_for(
+        self, ctx: InvocationContext, binding: HarnessBinding, workspace: Path
+    ) -> AcpClientLike:
+        """One fresh client for the binding's verified argv.
+
+        The argv is the binding's own ``command_for`` — the registry row the
+        operator verified, never a command assembled here. The binding
+        context rides the invocation's own identities (the correlation in
+        the thread slot, the invocation id in the segment slot) so a
+        binding's argv markers attribute the run without minting a thread
+        record.
+        """
+        from paa.thread.harness import BindingContext
+
+        factory = self.client_factory
+        if factory is None:
+            factory = make_acp_client_factory(self.policy, self.ledger)
+        context = BindingContext(
+            workspace=workspace,
+            thread_id=ctx.correlation_id,
+            segment_id=ctx.invocation_id,
+        )
+        return factory(binding.command_for(context))
+
+    # -- the wall clock --------------------------------------------------------
+
+    def _assert_budget_left(self, budget_s: float, started_at: float) -> None:
+        """Refuse before the next phase when the wall clock is already gone.
+
+        Checked *before* the phase's coroutine is built, so a dead budget
+        never leaves an un-awaited coroutine behind.
+        """
+        if self.clock() - started_at >= budget_s:
+            raise _BudgetExceeded()
+
+    async def _within_budget(
+        self, awaitable: Any, budget_s: float, started_at: float
+    ) -> Any:
+        """Await one phase under the invocation's remaining wall clock.
+
+        A phase that outlives the budget raises :class:`_BudgetExceeded` —
+        deliberately not a bare :class:`TimeoutError`, so a nested
+        per-call client timeout (a handshake stall, say) stays
+        distinguishable and maps to FAILED, not to the host's own deadline.
+        """
+        remaining = budget_s - (self.clock() - started_at)
+        return await asyncio.wait_for(awaitable, timeout=remaining)
+
+    async def _teardown(
+        self, client: AcpClientLike, session_id: str | None, *, cancel_first: bool
+    ) -> None:
+        """The teardown ladder: cancel the turn (when one is in flight), then
+        close — the whole-tree kill. Best-effort by contract: a teardown
+        failure must not replace the outcome the caller is about to record.
+        """
+        if session_id is not None and cancel_first:
+            with contextlib.suppress(Exception):
+                await client.cancel(session_id)
+        with contextlib.suppress(Exception):
+            await client.close()
+
+
+class _BudgetExceeded(Exception):
+    """The invocation's own wall clock expired."""
+
+
+def _outcome_of_stop_reason(stop_reason: str) -> tuple[InvocationOutcome, str]:
+    """Map the agent's own stop reason onto the outcome vocabulary.
+
+    ``end_turn`` is the one completion ACP names; ``cancelled`` is a fate we
+    know; anything else — including a turn that ended with no reason at all —
+    is honestly unknown rather than a guessed completion.
+    """
+    if stop_reason == _END_TURN:
+        return InvocationOutcome.COMPLETED, ""
+    if stop_reason == _CANCELLED:
+        return InvocationOutcome.CANCELLED, "the agent reported the turn as cancelled"
+    return (
+        InvocationOutcome.OUTCOME_UNKNOWN,
+        _bounded(f"the turn ended with stopReason {stop_reason!r}"),
+    )
+
+
+def _achieved_tier(
+    *, journalled_boundary: bool, turn_answered: bool, manifest_tier: str
+) -> str:
+    """The tier the adapter can attest, never above the manifest's cap.
+
+    T2 (mediated) is claimed only when both facts hold: the run went through
+    a client whose mediated surface was journalled (the adapter's own ledger
+    wire), and the turn reached an answer inside that surface — a session
+    was created and a prompt came back. A run that died before the mediated
+    surface existed is observed-only T1, whatever the manifest declares.
+    """
+    achieved = "T2" if (journalled_boundary and turn_answered) else "T1"
+    if achieved not in _TIERS or manifest_tier not in _TIERS:
+        return "T1"
+    return _TIERS[min(_TIERS.index(achieved), _TIERS.index(manifest_tier))]
+
+
+def _text_collector(parts: list[str]) -> Callable[[dict[str, Any]], Awaitable[None]]:
+    """A streaming-update sink that keeps the agent's text chunks, bounded.
+
+    Tolerant by shape, not by trust: only string text on the update's
+    content object is kept, the total is capped, and a malformed update is
+    skipped — a renderer must not kill the mediation (the client's own sink
+    rule), and the result keeps a bounded preview, not a transcript.
+    """
+
+    async def sink(params: dict[str, Any]) -> None:
+        kept = "".join(parts)
+        if len(kept) >= _MAX_RESULT_CHARS:
+            return
+        update = params.get("update")
+        if not isinstance(update, dict):
+            return
+        content = update.get("content")
+        if not isinstance(content, dict):
+            return
+        text = content.get("text")
+        if isinstance(text, str) and text:
+            parts.append(text[: _MAX_RESULT_CHARS - len(kept)])
+
+    return sink
+
+
+def _bounded(text: str) -> str:
+    """One bounded line for the ledger-safe detail field."""
+    return text[:_MAX_DETAIL_CHARS]
+
+
+def _bounded_text(text: str) -> str:
+    return text[:_MAX_RESULT_CHARS]
