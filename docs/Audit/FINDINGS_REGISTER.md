@@ -248,7 +248,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-12-13 | Low | testing | storage.queue (redis_backend) | tests/storage/test_queue.py:724-798 (four tests, each `pytest.skip` without a li | confirmed | not individually verified | OPEN |
 | F-13-07 | Low | consistency | models/router | `src/paa/models/router.py:507-515` (record, then invoke); `:737-744` (write-befo | confirmed | not individually verified | OPEN |
 | F-13-08 | Low | performance / docs | models/_http | `src/paa/models/_http.py:277-282` (single float `timeout=min(effective_timeout,  | likely | not individually verified | OPEN |
-| F-13-09 | Low | correctness | models/base | `src/paa/models/base.py:761-764` (`if schema.get("additionalProperties") is Fals | confirmed | not individually verified | OPEN |
+| F-13-09 | Low | correctness | models/base | `src/paa/models/base.py:762-765` (`if schema.get("additionalProperties") is Fals | confirmed | not individually verified | OPEN |
 | F-13-10 | Low | ux / operations | models/__init__, cli | `src/paa/models/__init__.py:134-139` (echo built as the local tier from settings | confirmed | not individually verified | OPEN |
 | F-14-08 | Low | consistency / ux | skills/adapters/claw_hub | src/paa/skills/adapters/claw_hub.py:410 (frontmatter `env_allowlist` parsed into | confirmed | not individually verified | OPEN |
 | F-14-09 | Low | security | marketplace/package (+ consumers chat/ex | src/paa/marketplace/package.py:342-347 (guard: `name.startswith("/") or ".." in  | confirmed | not individually verified | OPEN |

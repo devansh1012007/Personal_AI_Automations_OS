@@ -123,7 +123,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Category: security / privacy
 - Component: models/registry, models/__init__
 - Location: `src/paa/models/__init__.py:136-153` (fast paths pass `settings.local_base_url` with no locality check), `:165-170` (registry path with `local_api_base`); `src/paa/config.py:626-631` (both are free-form strings); tier honesty assumed at `src/paa/models/registry.py:23-28`
-- Root cause: `MODEL_ESCALATED`/`leaves_machine` are derived from the provider's *tier* (`router.py:804`, `src/paa/models/base.py:1110-1117`), and LOCAL-ness is whatever configuration declares. Nothing validates that a LOCAL provider's base URL is loopback, and no warning fires when it is not. `OllamaProvider`'s own comment (`ollama_provider.py:41-43`) says loopback is "deliberately never configurable to a non-loopback host without the caller saying so explicitly" — but `local_base_url` (or `local_api_base` for `lmstudio`/`vllm`/...) is exactly that knob, unguarded.
+- Root cause: `MODEL_ESCALATED`/`leaves_machine` are derived from the provider's *tier* (`router.py:804`, `src/paa/models/base.py:1510-1514`), and LOCAL-ness is whatever configuration declares. Nothing validates that a LOCAL provider's base URL is loopback, and no warning fires when it is not. `OllamaProvider`'s own comment (`ollama_provider.py:41-43`) says loopback is "deliberately never configurable to a non-loopback host without the caller saying so explicitly" — but `local_base_url` (or `local_api_base` for `lmstudio`/`vllm`/...) is exactly that knob, unguarded.
 - Trigger: `PAA_MODELS__LOCAL_BASE_URL=http://192.168.0.123:1234` (a plausible "LM Studio on the desktop box" configuration) or `LOCAL_API_BASE` pointed at a remote host.
 - Expected: either the locality change is disclosed (an escalation-grade audit event, or at minimum a loud startup warning), or non-loopback LOCAL endpoints are refused.
 - Actual: prompts, plans and coder context go to the remote host as plain HTTP while every audit record says `leaves_machine: false` and tier LOCAL.
@@ -164,7 +164,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness
 - Component: models/base
-- Location: `src/paa/models/base.py:761-764` (`if schema.get("additionalProperties") is False and properties:`)
+- Location: `src/paa/models/base.py:1079-1083` (`if schema.get("additionalProperties") is False:`)
 - Root cause: the guard on `properties` means `{"type": "object", "additionalProperties": false}` (no declared properties — "no properties allowed" in JSON Schema) validates as if unconstrained, since the per-name loop is what reports unexpected properties.
 - Trigger: a schema forbidding all extra properties without declaring any; e.g. an output contract "object with nothing but these fields" written the minimal way.
 - Expected: any property present is unexpected.
@@ -197,7 +197,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Trigger: `await provider.complete(request.with_schema(schema))`.
 - Expected: either return the tool input (or raise), never a silent empty success.
 - Actual: `CompletionResponse(text="", finish_reason="tool_use")`.
-- Impact: a footgun for future callers; the truncation heuristic (`src/paa/models/base.py:522-529`) does not flag it.
+- Impact: a footgun for future callers; the truncation heuristic (`src/paa/models/base.py:754-761`) does not flag it.
 - Recommended fix: in `complete()`, when a `tool_use` block for `_STRUCTURED_TOOL` is present, render its input as JSON text (or document and assert the combination unsupported).
 
 ### [F-13-12] Router healthcheck docstring claims hosted healthchecks issue "an authenticated HTTP GET"; Anthropic and Gemini do not touch the network
