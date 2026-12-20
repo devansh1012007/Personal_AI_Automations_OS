@@ -199,6 +199,7 @@ TYPE_CHECKING_CLASSES: dict[str, str] = {
     "paa.improvement.reflection": "C",
     "paa.memory.creator": "E",
     "paa.models": "E",
+    "paa.models.adapter_blocks": "E",
     "paa.models.embeddings": "C",
     "paa.models.registry": "E",
     "paa.models.router": "C",
@@ -365,6 +366,10 @@ TYPE_CHECKING_NOTES: dict[str, str] = {
         "names paa.memory.contradiction, which it already imports at runtime: -0.5 ms"
     ),
     "paa.models": "names paa.config and paa.ledger.store: +15.1 ms",
+    "paa.models.adapter_blocks": (
+        "names paa.models.base CompletionRequest, which the adapters "
+        "already import at runtime: ~0 ms"
+    ),
     "paa.models.embeddings": "names paa.storage.vector.embeddings: +48.0 ms",
     "paa.models.registry": "names paa.config.ModelSettings: +0.2 ms",
     "paa.models.router": "names paa.ledger.store, which it does not otherwise import: +14.4 ms",
