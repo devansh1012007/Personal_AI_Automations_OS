@@ -556,6 +556,58 @@ def test_builtin_claim_in_the_operator_file_is_refused(tmp_path: Path) -> None:
     assert any("source must be 'operator-file'" in d for d in report.diagnostics)
 
 
+CANARY_SOURCE = "Bearer sk-canary-abcdef0123456789deadbeef"
+
+
+def test_a_secret_shaped_source_field_never_reaches_the_diagnostic(
+    tmp_path: Path,
+) -> None:
+    """Diagnostics never interpolate raw field values (§8.5 bullet 7).
+
+    The source check runs BEFORE parse's leak scan gets a say, so echoing
+    the declared value would quote "Bearer sk-…" straight into the bounded
+    diagnostic — a log-shaped surface. The diagnostic names the expected
+    shapes and a digest of what it saw instead; the canary must appear
+    nowhere, not even in fragment.
+    """
+    path = _operator_file(tmp_path, _operator_raw(source=CANARY_SOURCE))
+    discovery = _discovery(tmp_path, provider_descriptors_file=path)
+
+    report = discovery.discover()
+    assert report.entry("thirdpart") is None
+    assert len(report.diagnostics) == 1
+    diagnostic = report.diagnostics[0]
+    assert "source must be 'operator-file'" in diagnostic
+    assert "sk-" not in diagnostic
+    assert "canary" not in diagnostic
+    assert "Bearer" not in diagnostic
+    assert "sha256" in diagnostic
+
+
+def test_parse_error_diagnostics_scrub_key_shaped_field_names(
+    tmp_path: Path,
+) -> None:
+    """A refused payload's own names cannot smuggle a value into a diagnostic.
+
+    Parse errors quote the payload's field names (``unknown field(s)
+    ['<raw key>']``), so a key-shaped unknown field would ride the
+    exception text into the report. Discovery scrubs the exception text
+    before interpolating it: the field NAME is gone, replaced by the
+    shared redaction marker.
+    """
+    payload = _operator_raw()
+    payload["sk-canary-abcdef0123456789deadbeef"] = "x"  # an unknown field
+    path = _operator_file(tmp_path, payload)
+    discovery = _discovery(tmp_path, provider_descriptors_file=path)
+
+    report = discovery.discover()
+    assert report.entry("thirdpart") is None
+    joined = " ".join(report.diagnostics)
+    assert "unknown field" in joined
+    assert "sk-canary" not in joined
+    assert "REDACTED" in joined
+
+
 def test_operator_collision_with_a_builtin_yields_a_diagnostic(
     tmp_path: Path,
 ) -> None:

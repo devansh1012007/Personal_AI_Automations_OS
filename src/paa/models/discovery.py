@@ -77,7 +77,7 @@ import httpx
 
 from paa import __version__
 from paa.config import ModelSettings
-from paa.models.base import ModelProvider
+from paa.models.base import ModelProvider, redact
 from paa.models.provider_descriptor import (
     TRUSTED_PROVENANCES,
     DescriptorProvenance,
@@ -537,8 +537,8 @@ class ProviderDiscovery:
                     diagnostics.append(
                         _bound(
                             f"package descriptor {name}: provider_id "
-                            f"{parsed.provider_id!r} is already discovered; "
-                            "the earlier source wins"
+                            f"{redact(parsed.provider_id)!r} is already "
+                            "discovered; the earlier source wins"
                         )
                     )
                     continue
@@ -579,8 +579,8 @@ class ProviderDiscovery:
             and descriptor.api_version not in SUPPORTED_API_VERSIONS
         ):
             return DiscoveryState.INCOMPATIBLE_VERSION, _bound(
-                f"api_version {descriptor.api_version!r} is not a protocol the "
-                f"adapters speak: {sorted(SUPPORTED_API_VERSIONS)}"
+                f"api_version {redact(descriptor.api_version)!r} is not a "
+                f"protocol the adapters speak: {sorted(SUPPORTED_API_VERSIONS)}"
             )
         if allowlist is None:
             # The default policy (settings leave the allowlist unset): built-ins
@@ -626,7 +626,7 @@ class ProviderDiscovery:
         try:
             document = json.loads(snapshot.operator_bytes.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
-            diagnostics.append(_bound(f"{origin}: not valid JSON: {exc}"))
+            diagnostics.append(_bound(f"{origin}: not valid JSON: {redact(str(exc))}"))
             return
         allowlist = self._allowlist_of(snapshot)
         if isinstance(document, dict) and isinstance(document.get("descriptors"), list):
@@ -641,7 +641,8 @@ class ProviderDiscovery:
             if parsed.provider_id in {e.provider_id for e in entries}:
                 diagnostics.append(
                     _bound(
-                        f"{origin}: provider_id {parsed.provider_id!r} is already "
+                        f"{origin}: provider_id "
+                        f"{redact(parsed.provider_id)!r} is already "
                         "discovered; the static table or the earlier source wins"
                     )
                 )
@@ -669,7 +670,8 @@ class ProviderDiscovery:
             if parsed.provider_id in seen:
                 diagnostics.append(
                     _bound(
-                        f"{label}: provider_id {parsed.provider_id!r} is already "
+                        f"{label}: provider_id "
+                        f"{redact(parsed.provider_id)!r} is already "
                         "discovered; the earlier source wins"
                     )
                 )
@@ -763,7 +765,10 @@ def _parse_descriptor(
     try:
         raw = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
-        return None, f"{origin}: not valid JSON: {exc}"
+        # Positional JSON/decode errors carry line/column, not payload bytes;
+        # still scrubbed for uniformity with the parse-error diagnostic, so
+        # no exception text reaches a diagnostic unexamined.
+        return None, f"{origin}: not valid JSON: {redact(str(exc))}"
     if not isinstance(raw, dict):
         return None, f"{origin}: expected a JSON object"
     return _parse_raw(raw, origin=origin, digest=digest, derive_package_source=True)
@@ -796,15 +801,33 @@ def _parse_raw(
     else:
         declared = raw.get("source")
         if declared != "operator-file":
+            # The raw ``declared`` value is NEVER interpolated: this branch
+            # runs before ``ProviderDescriptor.parse`` has had its say, so
+            # the payload's bytes have not been leak-scanned yet and a
+            # source field carrying "Bearer sk-…" would echo straight into
+            # the bounded diagnostic. The expected shapes are named, and the
+            # payload is identified by digest only (§8.5 bullet 7: no
+            # secret value in diagnostics, which are log-shaped surfaces).
+            fingerprint = hashlib.sha256(
+                str(declared).encode("utf-8", errors="replace")
+            ).hexdigest()[:16]
             return None, (
-                f"{origin}: source must be 'operator-file' (got "
-                f"{declared!r}); 'builtin' is the static table's alone and a "
-                "package source cannot be verified from these bytes"
+                f"{origin}: source must be 'operator-file' (unexpected "
+                f"source value, sha256[:16]={fingerprint}); 'builtin' is "
+                "the static table's alone and a package source cannot be "
+                "verified from these bytes"
             )
     try:
         descriptor = ProviderDescriptor.parse(raw)
     except ValueError as exc:
-        return None, f"{origin}: {exc}"
+        # The exception text is scrubbed, never trusted: parse errors quote
+        # the payload's own field names (``unknown field(s) ['<raw key>']``,
+        # ``unknown fact '<raw key>'``), and this diagnostic is a log-shaped
+        # surface — §8.5 bullet 7's rule applies to it exactly as to an
+        # exception string. ``redact`` is the one shared scrubber for the
+        # credential shapes; a key-named field a leak scan has not yet seen
+        # (this parse refused, so the scan never ran) stops here.
+        return None, f"{origin}: {redact(str(exc))}"
     if digest is not None and len(_PARSE_CACHE) >= _PARSE_CACHE_CAP:
         _PARSE_CACHE.clear()
     if digest is not None:
