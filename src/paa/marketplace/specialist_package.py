@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 __all__ = [
     "ENFORCEMENT_AUTHORITIES",
     "EVIDENCE_TIERS",
+    "LIMIT_NAMES",
     "MANIFEST_SCHEMA_VERSION",
     "MEDIATION_MODES",
     "RESUME_POLICIES",
@@ -58,6 +59,18 @@ _SEMVER = r"\d+\.\d+\.\d+"
 _NAME = r"[a-z0-9][a-z0-9._-]{0,63}"
 _DIGEST = r"[0-9a-f]{64}"
 _KEY_ID = r"[A-Za-z0-9][A-Za-z0-9:@._-]{0,127}"
+
+#: The most characters of a dependency pin spec. A pin is a version request,
+#: not an URL: anything longer is a requirement's file line wearing a pin's
+#: name, and it is refused rather than carried unbounded.
+_PIN_SPEC_MAX_CHARS = 64
+
+#: The limit names a ``limit_enforcement`` entry may speak of (§7.2). A key
+#: outside this set is a typo'd limit name — it would silently carry no
+#: authority, so it refuses instead.
+LIMIT_NAMES: frozenset[str] = frozenset(
+    {"wall_clock_limit_s", "concurrency_cap", "token_budget", "spend_ceiling_usd"}
+)
 
 _DECLARATION_KEYS = frozenset(
     {
@@ -233,11 +246,18 @@ class SpecialistDeclaration:
             )
         for name in _LIST_FIELDS:
             _identifier_list(raw, name)
-        if raw["evidence_tier_cap"] not in EVIDENCE_TIERS:
+        # Membership tests against closed vocabularies guard the type first:
+        # an unhashable value (a list, a dict) would raise TypeError from the
+        # ``in`` check itself, and parse raises ValueError for EVERY
+        # malformed input — the archive never chooses the exception type.
+        tier = raw["evidence_tier_cap"]
+        if not isinstance(tier, str) or tier not in EVIDENCE_TIERS:
             raise ValueError("evidence_tier_cap: not an ADR-0060 tier")
-        if raw["mediation_mode"] not in MEDIATION_MODES:
+        mode = raw["mediation_mode"]
+        if not isinstance(mode, str) or mode not in MEDIATION_MODES:
             raise ValueError("mediation_mode: not a known mediation mode")
-        if raw["resume_policy"] not in RESUME_POLICIES:
+        policy = raw["resume_policy"]
+        if not isinstance(policy, str) or policy not in RESUME_POLICIES:
             raise ValueError("resume_policy: not a v1 resume policy")
         harness = raw["harness_kind"]
         if not isinstance(harness, str) or not re.fullmatch(_NAME, harness):
@@ -253,16 +273,23 @@ class SpecialistDeclaration:
             and re.fullmatch(_NAME, key)
             and isinstance(spec, str)
             and spec
+            and len(spec) <= _PIN_SPEC_MAX_CHARS
             for key, spec in pins.items()
         ):
-            raise ValueError("dependency_pins: must map names to version specs")
+            raise ValueError(
+                "dependency_pins: must map names to bounded version specs "
+                f"(at most {_PIN_SPEC_MAX_CHARS} characters)"
+            )
         enforcement = raw.get("limit_enforcement", {})
         if not isinstance(enforcement, dict) or not all(
+            isinstance(key, str) and key in LIMIT_NAMES for key in enforcement
+        ) or not all(
             isinstance(value, str) and value in ENFORCEMENT_AUTHORITIES
             for value in enforcement.values()
         ):
             raise ValueError(
-                f"limit_enforcement: values must be in "
+                "limit_enforcement: keys must be the known limit names "
+                f"{sorted(LIMIT_NAMES)} and values must be in "
                 f"{sorted(ENFORCEMENT_AUTHORITIES)}"
             )
         limits: dict[str, int | None] = {}
@@ -308,13 +335,13 @@ class SpecialistDeclaration:
             subagent_manifest_version=values["subagent_manifest_version"],
             declared_capabilities=_identifier_list(raw, "declared_capabilities"),
             harness_kind=harness,
-            mediation_mode=str(raw["mediation_mode"]),
-            evidence_tier_cap=str(raw["evidence_tier_cap"]),
+            mediation_mode=mode,
+            evidence_tier_cap=tier,
             known_bypass_paths=_identifier_list(raw, "known_bypass_paths"),
             write_scope=_identifier_list(raw, "write_scope"),
             env_allowlist=_identifier_list(raw, "env_allowlist"),
             required_permissions=_identifier_list(raw, "required_permissions"),
-            resume_policy=str(raw["resume_policy"]),
+            resume_policy=policy,
             idempotency_semantics=idem,
             eval_corpus_version=values["eval_corpus_version"],
             eval_min_score=float(score),

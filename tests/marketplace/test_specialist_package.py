@@ -111,6 +111,16 @@ class TestParse:
             with pytest.raises(ValueError):
                 SpecialistDeclaration.parse(_raw(**{field: bad}))
 
+    def test_unhashable_vocabulary_values_raise_value_error(self) -> None:
+        """A list or dict in a vocabulary field is malformed input, so parse
+        raises ValueError — never the TypeError a raw membership test would
+        raise for an unhashable value (parse raises ValueError for EVERY
+        malformed input; the archive never chooses the exception type)."""
+        for field in ("evidence_tier_cap", "mediation_mode", "resume_policy"):
+            for bad in (["T1"], {"tier": "T1"}):
+                with pytest.raises(ValueError, match=field):
+                    SpecialistDeclaration.parse(_raw(**{field: bad}))
+
     def test_the_score_is_a_probability(self) -> None:
         for bad in (1.5, -0.1, True, "0.9"):
             with pytest.raises(ValueError, match="eval_min_score"):
@@ -137,6 +147,30 @@ class TestParse:
     def test_dependency_pins_map_names_to_nonempty_specs(self) -> None:
         with pytest.raises(ValueError, match="dependency_pins"):
             SpecialistDeclaration.parse(_raw(dependency_pins={"x": ""}))
+
+    def test_dependency_pin_specs_are_bounded(self) -> None:
+        with pytest.raises(ValueError, match="dependency_pins"):
+            SpecialistDeclaration.parse(_raw(dependency_pins={"x": "=" + "9" * 64}))
+        parsed = SpecialistDeclaration.parse(
+            _raw(dependency_pins={"x": "=" + "9" * 63})  # exactly 64 chars
+        )
+        assert parsed.dependency_pins == {"x": "=" + "9" * 63}
+
+    def test_limit_enforcement_keys_are_known_limit_names(self) -> None:
+        # A typo'd limit name ("tokon_budget") would silently carry no
+        # authority, so an unknown key refuses like an unknown value.
+        with pytest.raises(ValueError, match="limit_enforcement"):
+            SpecialistDeclaration.parse(
+                _raw(limit_enforcement={"tokon_budget": "operator"})
+            )
+        parsed = SpecialistDeclaration.parse(
+            _raw(limit_enforcement={"token_budget": "provider-side"})
+        )
+        assert parsed.limit_enforcement == {"token_budget": "provider-side"}
+        for name in ("wall_clock_limit_s", "concurrency_cap", "spend_ceiling_usd"):
+            assert SpecialistDeclaration.parse(
+                _raw(limit_enforcement={name: "paa"})
+            ).limit_enforcement == {name: "paa"}
 
     def test_runtime_range_must_be_a_nonempty_range_string(self) -> None:
         with pytest.raises(ValueError, match="runtime_range"):
