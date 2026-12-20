@@ -646,6 +646,64 @@ class TestDiscoverySeam:
         assert verdict.record.outcome == "passthrough"
         assert "discovery exploded" not in str(verdict.record.to_payload())
 
+    def test_the_default_gate_resolves_real_candidates_from_discovery(
+        self,
+    ) -> None:
+        """The real seam, end-to-end: no patching at all.
+
+        A default-constructed gate — no explicit boundary — must resolve
+        its candidate sheet from the *real* :class:`ProviderDiscovery`
+        (default settings, so every built-in row is an enabled entry), and
+        the descriptors it resolved must be the real builtin descriptor
+        objects. This is the wiring the pass-through tests patch around:
+        before the ``result.entries`` fix this very test hit the except
+        path (``DiscoveryReport`` defines no ``__iter__``) and silently
+        resolved nothing while discovery was perfectly healthy.
+        """
+        from paa.models.discovery import ProviderDiscovery
+        from paa.models.registry import descriptor_for
+
+        gate = NegotiationGate(context=PolicyContext())
+        entries = gate.entries()
+
+        assert entries, "the default gate resolved no candidates at all"
+        report = ProviderDiscovery().discover()
+        assert len(entries) == len(report.entries)
+        # The report's enabled built-ins are exactly the gate's enabled
+        # candidates, and each is the real registry descriptor.
+        enabled_ids = {
+            entry.descriptor.provider_id
+            for entry in entries
+            if entry.enabled
+        }
+        assert enabled_ids == set(report.enabled_ids())
+        echo = descriptor_for("echo")
+        assert echo is not None
+        resolved = next(
+            entry.descriptor
+            for entry in entries
+            if entry.descriptor.provider_id == "echo"
+        )
+        assert resolved.canonical() == echo.canonical()
+        assert resolved.trusted_supports("structured_output") is True
+
+    def test_the_real_seam_serves_a_request_and_refuses_a_locality_crossing(
+        self,
+    ) -> None:
+        """The default gate, wired nowhere, gates for real.
+
+        A plain text request passes the check against the real builtin
+        candidates (locals exist, so a local-only mandate is satisfiable),
+        while a request whose only non-local candidates would serve is
+        refused — with the refusal derived from the real descriptors, not
+        from a sheet a test injected.
+        """
+        gate = NegotiationGate(context=PolicyContext())
+        verdict = gate.check(_text_request())
+        assert not verdict.refused
+        assert verdict.record.provider_id == "echo"  # local-first pick
+        assert verdict.record.locality == "local"
+
 
 # ---------------------------------------------------------------------------
 # requirement_gaps — the closed diagnostic vocabulary

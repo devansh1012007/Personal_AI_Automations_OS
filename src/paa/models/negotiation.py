@@ -671,7 +671,12 @@ def _discover_entries() -> tuple[DiscoveryEntry, ...]:
         module = importlib.import_module("paa.models.discovery")
         factory = module.ProviderDiscovery
         result = factory().discover()
-        return tuple(_normalise_entry(entry) for entry in result)
+        # The report is a :class:`DiscoveryReport`: its candidate sheet is
+        # the ``entries`` attribute, not the report itself. Iterating the
+        # report was a ``TypeError`` on every default-constructed gate — the
+        # except path resolved ``()`` and the gate silently degraded to
+        # pass-through even though discovery was importable and healthy.
+        return tuple(_normalise_entry(entry) for entry in result.entries)
     except Exception as exc:  # any failure below degrades to pass-through
         log.warning(
             "model.negotiation_discovery_unavailable",
