@@ -89,6 +89,9 @@ def _snapshot() -> Snapshot:
             )
         ],
         runtime_info={"mode": "auto"},
+        # The renderer now omits unpopulated panels. Seed this panel so this
+        # seam test exercises theme propagation for a panel that is present.
+        attention_top={"attention-task": 0.95},
     )
 
 
