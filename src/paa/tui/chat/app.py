@@ -418,7 +418,8 @@ class ChatApp(App[None]):
             self._show(ConsoleScreen())
 
     async def on_unmount(self) -> None:
-        """Session state autosaves (spec §3.2 crash-safety)."""
+        """Drain the detached turn before the app and its runtime are torn down."""
+        await self._stop_turn()
         self._save_draft_now()
 
     # -- session lifecycle -----------------------------------------------------

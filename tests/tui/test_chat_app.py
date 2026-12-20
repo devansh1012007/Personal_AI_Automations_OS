@@ -95,6 +95,13 @@ async def test_chat_app_mounts_and_processes_one_turn(
         events = await ledger.read_correlation(session_id)
         assert any(event.event_type in CHAT_EVENT_TYPES for event in events)
 
+        # The stream may render its final delta before the turn task has
+        # finished the rail refresh and completion notification. Do not leave
+        # that detached task running when the Pilot app is torn down.
+        turn_task = app._turn_task
+        assert turn_task is not None
+        await asyncio.wait_for(turn_task, timeout=_TURN_TIMEOUT_SECONDS)
+
 
 # ---------------------------------------------------------------------------
 # Cold-lake scan window (MEDIUM cross-A12 / W3-A20): the resume transcript
@@ -309,6 +316,7 @@ async def test_stop_turn_awaits_active_turn_cancellation(
     wiring = _wiring(ledger, db, paa_home, tmp_path)
     app = ChatApp(wiring)
     async with app.run_test():
+        await _wait_for_setup(app)
         started = asyncio.Event()
 
         async def parked_turn() -> None:
@@ -321,3 +329,24 @@ async def test_stop_turn_awaits_active_turn_cancellation(
         await app._stop_turn()
         assert task.done()
         assert task.cancelled()
+
+
+async def test_unmount_cancels_and_awaits_an_active_turn(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """App teardown must drain its detached turn, not leave it to the loop."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test():
+        await _wait_for_setup(app)
+        started = asyncio.Event()
+
+        async def parked_turn() -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(parked_turn())
+        app._turn_task = task
+        await started.wait()
+
+    assert task.done()
+    assert task.cancelled()
