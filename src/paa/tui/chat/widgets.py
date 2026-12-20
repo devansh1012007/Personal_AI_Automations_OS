@@ -30,6 +30,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
+from rich.cells import cell_len, set_cell_size
 from rich.console import Console, ConsoleDimensions, ConsoleOptions
 from rich.markdown import Markdown
 from rich.segment import Segment
@@ -72,6 +73,16 @@ ROLE_SYSTEM: Final = "system"
 #: the glyph-first role signifier; colour is not involved.
 LABEL_WIDTH: Final = 11
 
+
+def _truncate_cells(value: str, width: int) -> str:
+    """Truncate at terminal-cell boundaries, reserving one cell for an ellipsis."""
+    if width <= 0:
+        return ""
+    if cell_len(value) <= width:
+        return value
+    return set_cell_size(value, width - 1).rstrip() + "…"
+
+
 #: Upper bound on any block's rendered line count, used for the Markdown
 #: render's ConsoleOptions. ``sanitize`` bounds a block's text at
 #: MAX_TEXT_CHARS, and a render can add at most one line per character
@@ -90,15 +101,6 @@ _GAUGE_CELLS: Final = 10
 #: same door with the same rule. ``sanitize`` is re-exported below (it is in
 #: this module's ``__all__``) and ``MAX_TEXT_CHARS`` bounds every block.
 _WRAP_CONSOLE: Final = Console(width=80, legacy_windows=False, highlight=False)
-
-
-def _truncate_cells(value: str, max_cells: int) -> str:
-    """Truncate text to a terminal-cell width without splitting wide glyphs."""
-    if max_cells <= 0:
-        return ""
-    rendered = Text(value)
-    rendered.truncate(max_cells, overflow="ellipsis")
-    return rendered.plain
 
 
 def _var_style(widget: Widget, name: str) -> Style:
@@ -641,12 +643,15 @@ class MemoryRail(VerticalScroll):
         lines = ["consulted"]
         for fact in facts:
             statement = fact.statement.replace("\n", " ")
+            statement = _truncate_cells(statement, 34)
             line = f" ▸ {statement}  {fact.confidence:.2f}"
             if fact.cited:
                 line += f" · cited {fact.cited}\u00d7"
             # Truncate the complete rendered row by display cells, including
             # the confidence/citation suffix, so wide glyphs cannot overflow.
-            lines.append(_truncate_cells(line, 32))
+            line_text = Text(line)
+            line_text.truncate(32, overflow="ellipsis")
+            lines.append(line_text.plain)
         # A rich Text, never a markup string: statements are free text
         # derived from conversation, and Static.update(str) parses Textual
         # markup — a statement like "use [/] as a separator" would crash the

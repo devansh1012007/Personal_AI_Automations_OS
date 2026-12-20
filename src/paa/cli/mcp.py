@@ -75,8 +75,8 @@ async def _resolve_token(token_env: str | None) -> str | None:
     return value or None
 
 
-async def _stdin_reader() -> asyncio.StreamReader:
-    """A stream reader over stdin, the asyncio way.
+async def _stdin_reader() -> tuple[asyncio.StreamReader, asyncio.ReadTransport]:
+    """Return stdin's stream reader and its transport for explicit teardown.
 
     ``connect_read_pipe`` is POSIX plumbing; on a loop that cannot wrap stdin
     (or when stdin is a console rather than a pipe) the failure is fatal and
@@ -87,7 +87,7 @@ async def _stdin_reader() -> asyncio.StreamReader:
     reader = asyncio.StreamReader()
     protocol = asyncio.StreamReaderProtocol(reader)
     try:
-        await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+        transport, _ = await loop.connect_read_pipe(lambda: protocol, sys.stdin)
     except NotImplementedError as exc:  # pragma: no cover - platform-specific
         raise SystemExit(
             "paa mcp serve requires a stdin pipe this event loop can read "
@@ -98,7 +98,7 @@ async def _stdin_reader() -> asyncio.StreamReader:
             "paa mcp serve must be spawned with a pipe on stdin; see your "
             "harness's MCP server configuration."
         ) from exc
-    return reader
+    return reader, transport
 
 
 async def _serve(token_env: str | None, mcp_settings: MCPSettings, unattended: bool) -> None:
@@ -130,12 +130,16 @@ async def _serve(token_env: str | None, mcp_settings: MCPSettings, unattended: b
             mcp_settings=mcp_settings,
             expected_token=await _resolve_token(token_env),
         )
-        await run_mcp_host_session(
-            server,
-            runtime.ledger,
-            reader=await _stdin_reader(),
-            sink=_StdoutSink(),
-        )
+        reader, stdin_transport = await _stdin_reader()
+        try:
+            await run_mcp_host_session(
+                server,
+                runtime.ledger,
+                reader=reader,
+                sink=_StdoutSink(),
+            )
+        finally:
+            stdin_transport.close()
     finally:
         await runtime.close()
 

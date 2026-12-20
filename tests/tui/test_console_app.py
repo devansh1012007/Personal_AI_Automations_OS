@@ -11,8 +11,8 @@ drives the chat surface:
   the table's rows are the registry's own, compared row-for-row, with
   trust, version and the evidence-tier badge visible per row;
 * **install** runs the real five-gate flow from the console's own modal
-  (source typed, candidate highlighted, Enter), and a gate refusal
-  renders as a refusal with zero trace;
+  (source typed, candidate reviewed, second Enter explicitly consents),
+  and a gate refusal renders as a refusal with zero trace;
 * **activate** flips a staged row live through the ``a`` key;
 * **fork** drives the pinned mechanism through its modal — the written
   overlay loads against the real declaration, and a taken name is
@@ -268,21 +268,24 @@ class TestInstallThroughTheGates:
             await _wait_for(
                 pilot, lambda: len(listing.children) == 1, "the discovered skill"
             )
-            assert listing.index == 0
-            # First Enter opens a review. It cannot start the install.
-            await pilot.press("enter")
-            await pilot.pause()
-            review = _static_text(modal.query_one("#install-help", Static))
-            assert "REVIEW: greeter v1.0.0" in review
-            assert "Signature: UNVERIFIED" in review
-            assert "Requested permissions:" in review
-            assert not screen._installing
-
-            # A second Enter on the same row explicitly opts in.
+            assert listing.index == 0  # highlighted for metadata review
             await pilot.press("enter")
 
-            # The install rides the real gates (the smoke gate runs the
-            # entrypoint under the sandbox) and renders its outcome.
+            # The first Enter is inspection only. Trust facts and declared
+            # permissions are visible before the operator gives consent.
+            review = modal.query_one("#install-review", Static)
+            review_text = _static_text(review)
+            assert "SKILL: greeter v1.0.0" in review_text
+            assert "Signature: not provided" in review_text
+            assert "Required permissions: PERM_SANDBOX_RUN" in review_text
+            assert "Install gates: SIGNATURE" in review_text
+            assert "No installation has started." in review_text
+            assert await _ledger_count(db, EventType.EXTENSION_INSTALLED) == 0
+
+            # A second Enter on the same candidate explicitly consents. The
+            # install then rides all five real gates (including sandbox smoke).
+            await pilot.press("enter")
+
             status = screen.query_one("#console-status", Static)
             await _wait_for(
                 pilot,
@@ -344,25 +347,15 @@ class TestInstallThroughTheGates:
             await _wait_for(
                 pilot, lambda: len(listing.children) == 1, "the discovered skill"
             )
+            # First Enter reviews the candidate but must not run a gate.
             await pilot.press("enter")
+            review = modal.query_one("#install-review", Static)
+            review_text = _static_text(review)
+            assert "SKILL: greeter v1.0.0" in review_text
+            assert "No installation has started." in review_text
+            assert await _ledger_count(db, EventType.EXTENSION_INSTALLED) == 0
 
-            # Unsigned local packages require a separate review/confirmation
-            # step. Pin the source, entrypoint, permissions and unverified
-            # signature before the operator explicitly authorizes installation.
-            help_panel = modal.query_one("#install-help", Static)
-            await _wait_for(
-                pilot,
-                lambda: "REVIEW: greeter v1.0.0" in _static_text(help_panel),
-                "the unsigned-package review",
-            )
-            review = _static_text(help_panel)
-            assert "Source:" in review
-            assert "Entrypoint: main.py" in review
-            assert "Requested permissions: PERM_SANDBOX_RUN" in review
-            assert "Signature: UNVERIFIED" in review
-
-            # A second Enter is the explicit opt-in; now the AST gate rejects
-            # the hostile entrypoint without staging bytes or writing a row.
+            # The second Enter is the explicit install consent.
             await pilot.press("enter")
 
             # The AST gate's own refusal, rendered as one — never

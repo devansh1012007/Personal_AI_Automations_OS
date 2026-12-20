@@ -58,6 +58,7 @@ def render_help(theme: Theme = DEFAULT_THEME) -> Panel:
         "ledger <id>         walk the event chain for <id>",
         "gate <id> [--approve|--reject]   clear or reject a human gate",
         "doctor              show which backends are live",
+        "refresh / r         refresh this snapshot",
         "help                this message",
         "dashboard refreshes after each command; status/ledger accept historical IDs",
         "q / :q / :quit     exit the dashboard",
@@ -82,14 +83,14 @@ def _has_panel_data(value: Any) -> bool:
 
 def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
     header = Text(
-        "paa — dashboard snapshot",
+        "paa — command dashboard",
         style=theme.colour("dashboard.header"),
         justify="center",
     )
 
-    # Empty panels are omitted rather than occupying five boxes on a fresh
-    # install. Their source values remain nullable and appear when populated.
-    panel_sources = (
+    # Empty panels are omitted so a clean installation does not spend its
+    # first screen on five bordered placeholders.
+    panel_specs = (
         (snapshot.attention_top, _panel_attention),
         (snapshot.memory_browser_counts, _panel_memory),
         (snapshot.decision_tracker, _panel_decisions),
@@ -97,9 +98,9 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
         (snapshot.agent_monitor, _panel_agents),
     )
     panels: list[Any] = [
-        renderer(value, theme)
-        for value, renderer in panel_sources
-        if _has_panel_data(value)
+        render_panel(value, theme)
+        for value, render_panel in panel_specs
+        if not _is_empty_panel(value)
     ]
 
     if not snapshot.rows:
@@ -127,8 +128,11 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
             justify="center",
             style=muted,
         )
+        extras: list[Any] = panels or [
+            Text("no additional panels have data yet", style=muted, justify="center")
+        ]
         return Panel(
-            Group(header, empty, summary, *panels),
+            Group(header, empty, summary, *extras),
             border_style=theme.colour("dashboard.border"),
         )
 
@@ -153,7 +157,7 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
         )
 
     footer = Text(
-        "type a command and press Enter; this snapshot refreshes after each command.",
+        "type a command and press Enter; use refresh to poll the runtime again.",
         justify="center",
         style=theme.colour("dashboard.muted"),
     )

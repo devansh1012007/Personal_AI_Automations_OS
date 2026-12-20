@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,7 +26,7 @@ from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
 from paa.tui.chat.app import ChatApp
-from paa.tui.chat.screens import ConsoleScreen, MemoryScreen, SessionsScreen, _ServedAt
+from paa.tui.chat.screens import InstallSourceModal, MemoryScreen, SessionsScreen, _ServedAt
 from paa.tui.chat.wiring import ChatWiring
 
 
@@ -153,39 +152,25 @@ class TestMemoryTableSort:
             assert [table.get_row_at(i)[3] for i in range(3)] == [12, 9, 1]
 
 
-def test_skill_install_modal_tracks_review_for_one_candidate_only() -> None:
-    """Review authorization is scoped to the candidate selected by the console."""
-    screen = ConsoleScreen()
-
-    def discovered(name: str) -> SimpleNamespace:
-        contract = SimpleNamespace(
-            skill_name=name,
-            version="1.0.0",
-            required_permissions=["PERM_SANDBOX_RUN"],
-            invocation=SimpleNamespace(entrypoint_file="main.py"),
-        )
-        return SimpleNamespace(
-            contract=contract,
-            source=f"/sources/{name}",
-            skill_dir=f"/sources/{name}/{name}",
-        )
-
-    screen._discovered = [discovered("first skill"), discovered("second skill")]
-    notes: list[str] = []
-    modal = SimpleNamespace(note=notes.append)
-
-    # First Enter reviews the first candidate but does not authorize install.
-    screen._install_requested(modal, 0)
-    assert screen._pending_install_index == 0
-    assert "REVIEW: first skill v1.0.0" in notes[-1]
-    assert "Requested permissions: PERM_SANDBOX_RUN" in notes[-1]
-    assert "Signature: UNVERIFIED" in notes[-1]
-
-    # Changing the selection moves the pending review to the second candidate.
-    # It cannot reuse the first candidate's authorization.
-    screen._install_requested(modal, 1)
-    assert screen._pending_install_index == 1
-    assert "REVIEW: second skill v1.0.0" in notes[-1]
+async def test_skill_install_modal_tracks_review_for_one_candidate_only(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    modal = InstallSourceModal(
+        on_source=lambda *_args: None,
+        on_install=lambda *_args: None,
+    )
+    async with app.run_test() as pilot:
+        app.push_screen(modal)
+        await pilot.pause()
+        await modal.show_results(["first skill", "second skill"])
+        assert not modal.is_reviewed(0)
+        modal.review_candidate(0, "first skill trust metadata")
+        assert modal.is_reviewed(0)
+        assert not modal.is_reviewed(1)
+        modal.review_candidate(1, "second skill trust metadata")
+        assert modal.is_reviewed(1)
+        assert not modal.is_reviewed(0)
 
 
 def test_sessions_screen_does_not_advertise_an_unimplemented_fork_action() -> None:
