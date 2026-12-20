@@ -1937,8 +1937,12 @@ class RpcPipelineHost:
                 self._last_seq = seq - 1
                 raise
             try:
-                claims = self._verify_bearer(bearer)
-                request, canonical = self._parse_reshaped(wire_method, params)
+                # Flood-defence ORDER: the call-count increment lands BEFORE
+                # bearer verification, so a flood of refused bearers consumes
+                # the same max_calls budget any other flood does — a refused
+                # verification is not a free call (the ledger's own rate
+                # window counts only successful verifications, so this
+                # counter is the host's flood defence for invalid attempts).
                 self._calls_made += 1
                 if (
                     self._limits.max_calls is not None
@@ -1949,6 +1953,8 @@ class RpcPipelineHost:
                         float(self._limits.max_calls),
                         float(self._calls_made - 1),
                     )
+                claims = self._verify_bearer(bearer)
+                request, canonical = self._parse_reshaped(wire_method, params)
                 call_id, digest = self._reshaped_call_id(spec.method, request, canonical)
                 recorded = self._reshaped_outcomes.get(call_id)
                 if recorded is not None and recorded[0] != digest:

@@ -64,7 +64,10 @@ v1 deferrals, named: (1) locating a token by bearer is a rescan over the
 live registry — see :meth:`TokenLedger.verify` for why and why it is fine
 at v1 scale; (2) refused verification attempts do not consume the rate
 window, so a flood of invalid attempts cannot lock a token (the host's own
-call-count limits are the flood defence); (3) no synchronization — the
+call-count budget is the flood defence and it counts refused
+verifications: the host increments its call counter BEFORE verifying,
+so a flood of refused bearers exhausts ``max_calls`` like any other
+flood); (3) no synchronization — the
 ledger is called from the host's single asyncio event loop, like every
 other host-owned run state in this platform.
 """
