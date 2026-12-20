@@ -31,11 +31,16 @@ class AnsiSanitizer:
 
     def __init__(self) -> None:
         self._state = "normal"
+        self._emitted_chars = 0
 
     def feed(self, chunk: str) -> str:
-        """Return safe printable text while retaining incomplete escape state."""
+        """Return bounded safe text while retaining incomplete escape state."""
+        if self._emitted_chars >= MAX_TEXT_CHARS:
+            return ""
         out: list[str] = []
         for char in chunk:
+            if self._emitted_chars + len(out) >= MAX_TEXT_CHARS:
+                break
             code = ord(char)
             state = self._state
             if state == "normal":
@@ -79,7 +84,9 @@ class AnsiSanitizer:
                     self._state = "normal"
                 elif char != "\x1b":
                     self._state = "string"
-        return "".join(out)
+        result = "".join(out)
+        self._emitted_chars += len(result)
+        return result
 
     def finish(self) -> None:
         """Discard any unterminated escape sequence at stream end."""

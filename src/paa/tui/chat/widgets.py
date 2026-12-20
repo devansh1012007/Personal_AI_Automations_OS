@@ -92,6 +92,15 @@ _GAUGE_CELLS: Final = 10
 _WRAP_CONSOLE: Final = Console(width=80, legacy_windows=False, highlight=False)
 
 
+def _truncate_cells(value: str, max_cells: int) -> str:
+    """Truncate text to a terminal-cell width without splitting wide glyphs."""
+    if max_cells <= 0:
+        return ""
+    rendered = Text(value)
+    rendered.truncate(max_cells, overflow="ellipsis")
+    return rendered.plain
+
+
 def _var_style(widget: Widget, name: str) -> Style:
     """A :class:`rich.style.Style` from one theme variable, via the running app.
 
@@ -637,9 +646,7 @@ class MemoryRail(VerticalScroll):
                 line += f" · cited {fact.cited}\u00d7"
             # Truncate the complete rendered row by display cells, including
             # the confidence/citation suffix, so wide glyphs cannot overflow.
-            line_text = Text(line)
-            line_text.truncate(32, overflow="ellipsis")
-            lines.append(line_text.plain)
+            lines.append(_truncate_cells(line, 32))
         # A rich Text, never a markup string: statements are free text
         # derived from conversation, and Static.update(str) parses Textual
         # markup — a statement like "use [/] as a separator" would crash the
