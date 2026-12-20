@@ -31,7 +31,7 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 
 **Consumers:** `Runtime.build()` (`runtime.py:575`), `PolicyRiskAgent`
 (`policy.py:141`), `BackpressureController` (`backpressure.py:86`), model router
-(`router.py:144`), and essentially every subsystem.
+(`router.py:146`), and essentially every subsystem.
 
 **Failure behavior:** Settings validation errors (`ValueError` from pydantic)
 surface at `Settings()` construction — e.g. a non-loopback `api_host` without

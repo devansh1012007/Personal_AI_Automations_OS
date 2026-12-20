@@ -59,7 +59,7 @@ per-router sequence number as the event's `discriminator`, so two escalations
 in one lineage are two events rather than one suppressed duplicate. Escalation
 without a ledger store logs a warning (unaudited, `src/paa/models/router.py:659`).
 
-**Configuration resolution** (`router.py:92`, `resolve_model_settings`): the
+**Configuration resolution** (`router.py:93`, `resolve_model_settings`): the
 router and `get_model_router` accept either a full `Settings` or its `models`
 half, told apart by `isinstance` rather than by a `getattr(settings, "models",
 settings)` fallback — the fallback cannot be type-checked, because the `models`
@@ -139,7 +139,7 @@ resolution; the undocumented tolerance that fallback carried (a
 - Changing `canonical_json`/schema validation affects model output parsing
   (`base.py`).
 - Changing how the model configuration is *resolved* (which object counts as
-  the configuration) touches `router.py:92` and every call site that passes
+  the configuration) touches `router.py:93` and every call site that passes
   one — the resolution is deliberately a refusal, not a fallback.
 - Tests: `tests/models/` (135 tests).
 
