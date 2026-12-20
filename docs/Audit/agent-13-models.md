@@ -39,7 +39,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 3. **Structured repair loop** (base, `src/paa/models/base.py:1023-1058`): parse -> validate -> `_repair_request` appends the failed output + all errors as a repair turn (`src/paa/models/base.py:1093-1114`). Contrast with Anthropic's override (see F-13-02).
 4. **Local-only path** (LOCKDOWN / below floor): `_route` -> `_local_only` (`router.py:696-768`) -> `_local_only_error` (no exception chaining, `underlying_*` scrubbed via `redact_detail`, `router.py:770-826`).
 5. **No-frontier path**: `_no_frontier_error` (`router.py:649-688`), same no-chain rule.
-6. **Key resolution**: openai-kind rows resolve value at build time via `spec.resolved_api_key` (env then `.env`, `src/paa/models/registry.py:105-119`); anthropic/gemini rows pass only the *name* and the provider reads `os.environ` at call time (`anthropic_provider.py:122-132`, `gemini_provider.py:129-138`) — asymmetry verified, see F-13-03.
+6. **Key resolution**: openai-kind rows resolve value at build time via `spec.resolved_api_key` (env then `.env`, `src/paa/models/registry.py:105-119`); anthropic/gemini rows pass only the *name* and the provider reads `os.environ` at call time (`anthropic_provider.py:122-132`, `gemini_provider.py:131-147`) — asymmetry verified, see F-13-03.
 7. **Usage accounting**: `_invoke` (`router.py:690-723`) increments per-provider `ProviderUsage`; traced every consumer — there are none outside `paa/models/` (see F-13-05).
 8. **Healthcheck**: router probes frontier only when permitted (`router.py:285-326`); OpenAI-compatible does a GET (no retry, 5 s); Anthropic/Gemini are credential-presence only.
 9. **Chat bypass**: `build_chat_model` (`chat/loop.py:372-384`) builds a bare registry provider, never a router — cross-module note.
@@ -53,7 +53,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Category: correctness
 - Component: models/anthropic_provider
 - Location: `src/paa/models/anthropic_provider.py:251-252` (`if request.temperature: body["temperature"] = request.temperature`); contract at `src/paa/models/base.py:449-463`
-- Root cause: `CompletionRequest.temperature` defaults to `0.0` for replay determinism ("sampling variance would make a replay diverge from the run it is supposed to reproduce", `src/paa/models/base.py:452-456`). The Anthropic `_build_body` guards the field with a truthiness test, so the `0.0` default is *omitted* from the Messages API body. The Anthropic Messages API default temperature is 1.0.
+- Root cause: `CompletionRequest.temperature` defaults to `0.0` for replay determinism ("sampling variance would make a replay diverge from the run it is supposed to reproduce", `src/paa/models/base.py:453-465`). The Anthropic `_build_body` guards the field with a truthiness test, so the `0.0` default is *omitted* from the Messages API body. The Anthropic Messages API default temperature is 1.0.
 - Trigger: any escalated call — `complete()` or `complete_structured()` (which builds via `_build_body(request.with_schema(None))` at `anthropic_provider.py:183`) — with the default temperature.
 - Expected: the frontier provider receives `temperature: 0.0`, matching the determinism contract every other provider honours (OpenAI `openai_compatible_provider.py:185`, Ollama `ollama_provider.py:136`, Gemini `gemini_provider.py:187` all send it unconditionally).
 - Actual: the field is absent; Anthropic samples at ~1.0. An escalated planner/coder answer is not reproducible, two replays of the same lineage diverge at the first escalation, and the "repair" loop (F-13-02) becomes a re-roll rather than a deterministic non-convergence signal.
@@ -84,7 +84,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Root cause: ADR-0020's decision is "`registry.resolved_api_key` checks `os.environ` first, then falls back to [`.env`]". That fallback exists only on the openai-kind build path. The two bespoke providers store the variable *name* and read `os.environ.get(...)` at call time only; `build_frontier_provider`'s `openai_compatible` branch reads `os.environ.get(settings.escalation_api_key_env)`; and `build_provider`'s explicit-`api_key_env` branch skips `dotenv_value` as well. Meanwhile `paa doctor` counts a key as present via `os.environ.get(name) or dotenv_value(name)` (`main.py:664`).
 - Trigger: a key placed only in the CWD `.env` for `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, or an `escalation_api_key_env` on the `openai_compatible` fast path — the exact workflow `.env.example` documents (ADR-0020's "documented path").
 - Expected: the documented `.env` workflow authorises requests for every provider, per ADR-0020's consequence ("a key placed in `.env` was therefore read by config's layer and invisible to the model layer's" — the fixed bug).
-- Actual: escalation fails fast with `ModelUnavailableError: "no API key is configured for the escalation provider"` (`anthropic_provider.py:123-129`) while `paa doctor` simultaneously reports `ok (ANTHROPIC_API_KEY set)` — the diagnostic and the provider disagree about the same credential.
+- Actual: escalation fails fast with `ModelUnavailableError: "no API key is configured for the escalation provider"` (`anthropic_provider.py:130-141`) while `paa doctor` simultaneously reports `ok (ANTHROPIC_API_KEY set)` — the diagnostic and the provider disagree about the same credential.
 - Impact: the documented configuration path is broken for 2 of the 5 provider kinds; the failure is at least a clear message rather than a 401, but the doctor's "ok" actively misdirects the operator. ADR-0020's stated verification covered only the OpenRouter (openai-kind) row.
 - Recommended fix: give the bespoke providers the same two-step read (env, then `dotenv_value`) at call time, and route `build_frontier_provider`'s openai_compatible branch and `build_provider`'s explicit-env branch through the same helper; or make doctor authoritative by reporting what the provider would actually resolve.
 - Missing test: `tests/models/test_registry.py:139-166` pins `.env` resolution for the openai-kind path only; `tests/models/test_backward_compat.py:76` sets an *environment* variable for Gemini. A `.env`-only-key test per provider kind would have caught it.
@@ -123,7 +123,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Category: security / privacy
 - Component: models/registry, models/__init__
 - Location: `src/paa/models/__init__.py:136-153` (fast paths pass `settings.local_base_url` with no locality check), `:165-170` (registry path with `local_api_base`); `src/paa/config.py:626-631` (both are free-form strings); tier honesty assumed at `src/paa/models/registry.py:23-28`
-- Root cause: `MODEL_ESCALATED`/`leaves_machine` are derived from the provider's *tier* (`router.py:804`, `src/paa/models/base.py:1510-1514`), and LOCAL-ness is whatever configuration declares. Nothing validates that a LOCAL provider's base URL is loopback, and no warning fires when it is not. `OllamaProvider`'s own comment (`ollama_provider.py:41-43`) says loopback is "deliberately never configurable to a non-loopback host without the caller saying so explicitly" — but `local_base_url` (or `local_api_base` for `lmstudio`/`vllm`/...) is exactly that knob, unguarded.
+- Root cause: `MODEL_ESCALATED`/`leaves_machine` are derived from the provider's *tier* (`router.py:804`, `src/paa/models/base.py:1591-1594`), and LOCAL-ness is whatever configuration declares. Nothing validates that a LOCAL provider's base URL is loopback, and no warning fires when it is not. `OllamaProvider`'s own comment (`ollama_provider.py:42-44`) says loopback is "deliberately never configurable to a non-loopback host without the caller saying so explicitly" — but `local_base_url` (or `local_api_base` for `lmstudio`/`vllm`/...) is exactly that knob, unguarded.
 - Trigger: `PAA_MODELS__LOCAL_BASE_URL=http://192.168.0.123:1234` (a plausible "LM Studio on the desktop box" configuration) or `LOCAL_API_BASE` pointed at a remote host.
 - Expected: either the locality change is disclosed (an escalation-grade audit event, or at minimum a loud startup warning), or non-loopback LOCAL endpoints are refused.
 - Actual: prompts, plans and coder context go to the remote host as plain HTTP while every audit record says `leaves_machine: false` and tier LOCAL.
@@ -205,7 +205,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: docs
 - Component: models/router
-- Location: `src/paa/models/router.py:297-303` vs `src/paa/models/anthropic_provider.py:286-295` and `src/paa/models/gemini_provider.py:201-210`
+- Location: `src/paa/models/router.py:297-303` vs `src/paa/models/anthropic_provider.py:287-305` and `src/paa/models/gemini_provider.py:201-210`
 - Root cause: the docstring describes the OpenAI-compatible provider's probe; the two bespoke frontier providers deliberately do credential-presence-only checks (their own docstrings explain why). The lock-down probe guarantee still holds (no network either way), but the stated mechanism is wrong for the default escalation provider (`anthropic`).
 - Trigger: reading `EscalatingModelRouter.healthcheck`'s contract.
 - Expected/Actual: doc drift only; behaviour is safe (under LOCKDOWN nothing is probed).
@@ -230,7 +230,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: testing
 - Component: tests/models
-- Location: `tests/models/conftest.py:18-20` (`FAKE_KEY = "sk-test-..."` matches `_SECRET_PATTERNS[0]`, `src/paa/models/base.py:250`); assertions at `tests/models/conftest.py:87-96`
+- Location: `tests/models/conftest.py:18-20` (`FAKE_KEY = "sk-test-..."` matches `_SECRET_PATTERNS[0]`, `src/paa/models/base.py:259`); assertions at `tests/models/conftest.py:87-96`
 - Root cause: a Google-shaped key (`AIza...`, no `sk-`/`Bearer`/`api_key=` affix) survives `redact()`'s generic patterns only because each provider passes `secrets=(api_key,)` (`anthropic_provider.py:302`, `gemini_provider.py:148`, `openai_compatible_provider.py:122`). Every redaction test uses `FAKE_KEY`, so a regression that drops the literal pass would still pass the suite for Gemini/Anthropic-shaped keys.
 - Trigger: refactoring `_post_json`'s `secrets` plumbing.
 - Expected: the suite distinguishes pattern-based from literal-based scrubbing.

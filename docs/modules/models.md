@@ -120,9 +120,9 @@ resolution; the undocumented tolerance that fallback carried (a
 ## Failure behavior
 
 - `ModelUnavailableError` — provider could not serve (routable; triggers
-  escalation consideration) (`models/base.py:108`).
+  escalation consideration) (`models/base.py:117`).
 - `StructuredOutputError` — answered but not schema-conformant (carries
-  `schema_errors`, redacted excerpt) (`models/base.py:141`).
+  `schema_errors`, redacted excerpt) (`models/base.py:150`).
 - Healthcheck failures return `False`, never raise (`models/base.py:897`).
 - Provider absent → `UnknownProviderError` lists valid names
   (`models/registry.py:60`).

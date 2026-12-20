@@ -130,7 +130,7 @@ beyond existence.
    `orchestrator.run_allocation` → `context/allocator.py:270` claim on
    `workers:alloc` — no enqueue site exists anywhere in `src` (F-24-12).
 7. **Usage/cost path**: providers parse `usage`
-   (`openai_compatible_provider.py:142-149`) into `ModelResponse`
+   (`openai_compatible_provider.py:153-157`) into `ModelResponse`
    (`models/base.py:511-519`) → grep for consumers outside `models/` returns
    nothing; corroborated by `g1-decision.md:70-74` (F-24-07).
 8. **Status-claim verification**: ROADMAP "Not true yet" vs code; VISION Horizon 0
@@ -228,7 +228,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: consistency
 - Component: src/paa/models ↔ budget/ledger
-- Location: `src/paa/models/base.py:511-519` (`ModelResponse.prompt_tokens` / `completion_tokens` / `total_tokens`); `src/paa/models/openai_compatible_provider.py:142-149` (usage parsed from the provider payload); no consumer of usage/token counts exists outside `src/paa/models/` (repo-wide grep); corroborated by `docs/operations/2026-11-09-next-spec/g1-decision.md:70-72` ("This seam writes no token-cost rows to the ledger (`ModelTurn.tokens` is always 0 on the coder path; the router's usage tally lives in-process)")
+- Location: `src/paa/models/base.py:511-519` (`ModelResponse.prompt_tokens` / `completion_tokens` / `total_tokens`); `src/paa/models/openai_compatible_provider.py:153-157` (usage parsed from the provider payload); no consumer of usage/token counts exists outside `src/paa/models/` (repo-wide grep); corroborated by `docs/operations/2026-11-09-next-spec/g1-decision.md:70-72` ("This seam writes no token-cost rows to the ledger (`ModelTurn.tokens` is always 0 on the coder path; the router's usage tally lives in-process)")
 - Root cause: Usage was captured at the transport layer but no budget meter, ledger event, or mandate-scope check was ever wired to read it; the mandate's `scope.budget` field and ROADMAP's cost metrics have no producer.
 - Trigger: Any attempt to enforce a token budget or report spend (H1.3 "record cost", the mandate's budget scope).
 - Expected: Token spend visible to the ledger/budget machinery, per "Deterministic where it matters … anything involving money never depends on a model" (`docs/VISION.md:353-356`) and the mandate scope carrying a budget.

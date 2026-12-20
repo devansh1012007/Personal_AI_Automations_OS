@@ -345,7 +345,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-11-12 | Nit | robustness/ops | `paa.runtime` / `paa.storage.graph` | `src/paa/storage/graph/base.py:319-321` ("safe to call at boot"), `src/paa/stora | confirmed | not individually verified | OPEN |
 | F-12-10 | Nit | consistency | storage.queue | src/paa/storage/queue/redis_backend.py:429-468 (returns the count of *all* idle  | confirmed | not individually verified | OPEN |
 | F-13-11 | Nit | correctness | models/anthropic_provider | `src/paa/models/anthropic_provider.py:150-155` (attaches the tool) and `:269-284 | confirmed | not individually verified | OPEN |
-| F-13-12 | Nit | docs | models/router | `src/paa/models/router.py:297-303` vs `src/paa/models/anthropic_provider.py:286- | confirmed | not individually verified | OPEN |
+| F-13-12 | Nit | docs | models/router | `src/paa/models/router.py:297-303` vs `src/paa/models/anthropic_provider.py:287- | confirmed | not individually verified | OPEN |
 | F-14-14 | Nit | consistency / security | marketplace/package | src/paa/marketplace/package.py:196-221 (`signing_bytes` payload omits `price` an | confirmed | not individually verified | OPEN |
 | F-14-15 | Nit | correctness / ux | mcp/server | src/paa/mcp/server.py:1209-1214 (`any(key in arguments for key in one_of)`; mess | confirmed | not individually verified | OPEN |
 | F-14-17 | Nit | correctness | skills/adapters/mcp (client) | src/paa/skills/adapters/mcp.py:479-491 (`_pending[message_id] = future` before ` | confirmed | not individually verified | OPEN |
