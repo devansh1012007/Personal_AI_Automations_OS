@@ -913,3 +913,204 @@ class TestUpdatesAndZeroTrace:
         assert [e.gate for e in second.gate_evidence] == _GATE_SEQUENCE
         assert await _row_count(db) == 1
         assert (await _row(db))["manifest_digest"] == second.manifest_digest
+
+
+# -- the installer↔runtime join (§7.3 → §7.4 through one object) -----------------
+
+
+class _RecordingRegistry:
+    """The SpecialistInstallRegistry surface over records added in tests."""
+
+    def __init__(self) -> None:
+        self._records: dict[str, Any] = {}
+        self._revoked: set[str] = set()
+
+    def add(self, record: Any) -> None:
+        self._records[record.package_digest] = record
+
+    def record_for_package(self, package_digest: str) -> Any | None:
+        return self._records.get(package_digest)
+
+    def records_for_manifest(self, subagent_manifest_id: str) -> tuple[Any, ...]:
+        return tuple(
+            record
+            for record in self._records.values()
+            if record.declaration.subagent_manifest_id == subagent_manifest_id
+        )
+
+    def is_revoked(self, package_digest: str) -> bool:
+        return package_digest in self._revoked
+
+    def record_revocation(self, package_digest: str, reason: str) -> None:
+        self._revoked.add(package_digest)
+
+
+class _StagedDigests:
+    """The ArtifactDigestBoundary over the installer's real staged tree:
+
+    recomputes the payload digest exactly the way gate 2 did (excluding
+    the declaration and review artifacts), so the join test verifies the
+    disk for real rather than canned strings.
+    """
+
+    def implementation_digest(self, install_root: str, entrypoint: str) -> str:
+        root = Path(install_root)
+        files = {
+            str(path.relative_to(root)): path.read_bytes()
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+            and path.name not in ("specialist.json", REVIEW_ARTIFACT_NAME)
+        }
+        return _payload_digest(files)
+
+
+class _ChildAdapter:
+    """A SubagentAdapter fake: records the contexts it is handed."""
+
+    def __init__(self) -> None:
+        self.contexts: list[Any] = []
+
+    async def invoke(self, ctx: Any) -> Any:
+        from paa.agents.invocation import InvocationOutcome, InvocationResult
+
+        self.contexts.append(ctx)
+        return InvocationResult(
+            outcome=InvocationOutcome.COMPLETED,
+            evidence_tier_achieved="T1",
+            result_text="done",
+        )
+
+
+class _JoinTokens:
+    """A TokenMintingBoundary over the real Wave 3 ledger, recording mints."""
+
+    def __init__(self) -> None:
+        from paa.pipelines.run_tokens import TokenLedger
+
+        self.ledger = TokenLedger(clock=lambda: 1_000.0)
+        self.minted: list[Any] = []
+
+    def mint(self, claims: Any) -> Any:
+        self.minted.append(claims)
+        return self.ledger.mint(claims)
+
+    def revoke_run(self, run_id: Any) -> int:
+        return self.ledger.revoke_run(run_id)
+
+
+class TestTheInstallerRuntimeJoin:
+    """One object joins the two halves: the §7.3 installer's report
+    populates the §7.4 runtime's registry, and resolve → verify → start
+    runs through it — "installs and dispatches" demonstrated end to end."""
+
+    async def test_an_installed_package_resolves_verifies_and_starts(
+        self, tmp_path: Path, db: Database
+    ) -> None:
+        import uuid as _uuid
+
+        from paa.agents.dispatch import DispatchMandate, EnforcementObligations
+        from paa.agents.invocation import AdapterKind, InvocationContext
+        from paa.agents.manifest import SubagentManifest
+        from paa.core.types import PolicyProfile
+        from paa.marketplace.specialist_runtime import (
+            SpecialistRuntime,
+            _as_install_registry,
+        )
+
+        kp = generate_keypair()
+        await _trust_key(db, kp.public_b64)
+        installer = SpecialistInstaller(
+            db,
+            scanner=AstSecurityScanner(),
+            sandbox=SubprocessSandbox(),
+            home=tmp_path / "home",
+            approver=_human_approver(),
+        )
+        report = await installer.install(_package(kp.private_b64, kp.public_b64))
+        assert report.installed, report.reason
+
+        # The record is the installer's own projection of its report —
+        # not a hand-built stand-in.
+        record = installer.install_record(report)
+        assert record.package_digest == report.package_digest
+        assert record.declaration is report.declaration
+        assert record.install_root == str(report.staged)
+
+        registry = _RecordingRegistry()
+        registry.add(record)
+        tokens = _JoinTokens()
+        runtime = SpecialistRuntime(
+            install_registry=_as_install_registry(registry),
+            artifact_digests=_StagedDigests(),
+            tokens=tokens,
+        )
+        adapter = _ChildAdapter()
+        runtime.register_adapter(AdapterKind.INTERNAL, adapter)
+
+        # resolve → verify_installed_artifact → start, through the ONE
+        # registry object the installer's record populated.
+        resolved = runtime.resolve(
+            record.manifest_id, package_digest=record.package_digest
+        )
+        assert resolved.declaration is record.declaration
+        verified = runtime.verify_installed_artifact(resolved.record)
+        assert verified.package_digest == record.package_digest
+
+        manifest = SubagentManifest(
+            id=record.manifest_id,
+            version=record.manifest_version,
+            capabilities=frozenset({"echo"}),
+            harness_kind="internal",
+            mediation_mode="in-process",
+            evidence_tier="T1",
+            resume="ledger-replay",
+            write_scope=frozenset(),
+            env_allowlist=frozenset(),
+            known_bypass_paths=frozenset(),
+            expertise="labelled",
+        )
+        ctx = InvocationContext(
+            invocation_id="inv-join-1",
+            correlation_id="corr-join-1",
+            parent_task_id=str(_uuid.uuid4()),
+            child_task_id="child-join-1",
+            manifest=manifest,
+            mandate=DispatchMandate(
+                policy=PolicyProfile.WORKSPACE_WRITE,
+                allowed_write_scope=frozenset(),
+                budget_remaining=5,
+            ),
+            obligations=EnforcementObligations(
+                wall_clock_limit_s=60,
+                wall_clock_enforced_by="paa",
+                spend_cap=None,
+                spend_enforced_by="paa",
+            ),
+            adapter_kind=AdapterKind.INTERNAL,
+            task_prompt="echo",
+            timeout_s=60,
+        )
+        # The orchestrator-style construction keeps the additive fields
+        # at their None defaults — existing constructions are unchanged.
+        assert ctx.granted_capabilities is None
+        assert ctx.granted_effects is None
+        result = await runtime.start(record, ctx)
+        assert result.outcome.value == "completed"
+        assert len(adapter.contexts) == 1
+        assert len(tokens.minted) == 1
+        # The delivered context carries the ∩-narrowed grant.
+        assert adapter.contexts[0].granted_capabilities == frozenset({"echo"})
+        assert adapter.contexts[0].granted_effects == frozenset()
+
+    async def test_a_drifted_wiring_is_refused_at_the_pin(self) -> None:
+        from paa.marketplace.specialist_runtime import _as_install_registry
+
+        class Broken:
+            pass
+
+        try:
+            _as_install_registry(Broken())
+        except TypeError as exc:
+            assert "SpecialistInstallRegistry" in str(exc)
+        else:  # pragma: no cover
+            raise AssertionError("a registry without the surface must refuse")

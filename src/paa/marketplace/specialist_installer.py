@@ -111,6 +111,7 @@ from paa.marketplace.specialist_package import (
     InstallGateEvidence,
     SpecialistDeclaration,
 )
+from paa.marketplace.specialist_runtime import SpecialistInstallRecord
 from paa.sandbox.base import IsolationLevel
 from paa.storage.relational.base import RelationalBackend
 
@@ -373,6 +374,10 @@ class SpecialistInstallReport:
     review: SpecialistCapabilityReview | None = None
     decision: HumanDecision | None = None
     staged: Path | None = None
+    # The join fields the §7.4 runtime's record projects from (additive,
+    # set during the flow; meaningful on a clean install only):
+    declaration: SpecialistDeclaration | None = None
+    package_digest: str = ""
 
     @property
     def installed(self) -> bool:
@@ -467,6 +472,10 @@ class SpecialistInstaller:
             outcome=SpecialistInstallOutcome.REFUSED, package_name=m.package_name,
             version=m.version,
         )
+        # The package digest is the framing the runtime resolves by (the
+        # signed manifest's own version-prefixed content hash); recorded
+        # up front so even a refusal report can name what was offered.
+        report.package_digest = m.content_hash
 
         def refuse(
             code: SpecialistRefusal, gate: str, reason: str
@@ -586,6 +595,7 @@ class SpecialistInstaller:
         manifest_digest = parsed.manifest_digest
         report.content_digest = declaration.content_digest
         report.manifest_digest = manifest_digest
+        report.declaration = declaration
         if (
             m.package_name != declaration.package_name
             or m.version != declaration.package_version
@@ -842,6 +852,41 @@ class SpecialistInstaller:
             routing=routing_status,
         )
         return report
+
+    def install_record(self, report: SpecialistInstallReport) -> SpecialistInstallRecord:
+        """The §7.4 install-registry record a clean install projects to.
+
+        This is the installer↔runtime join, stated as code: the row this
+        flow persisted (:meth:`_register`) and the record the §7.4
+        runtime resolves by are ONE fact, so the projection is a method
+        on the installer that produced the report, and the runtime's
+        :class:`~paa.marketplace.specialist_runtime.
+        SpecialistInstallRecord` is built from the report's own fields —
+        the parsed declaration, the package digest the runtime resolves
+        and revokes by (the signed manifest's version-prefixed content
+        hash, verbatim — the framing is the installer's and the runtime
+        never parses it), the staged install root, the publisher
+        identity and the full gate-evidence list. Raises
+        :class:`ValueError` for anything but a clean install: a refused
+        install produced no record to project.
+        """
+        if (
+            not report.installed
+            or report.declaration is None
+            or report.staged is None
+        ):
+            raise ValueError(
+                "install_record needs a clean SpecialistInstallReport — "
+                "a refused install produced no record"
+            )
+        return SpecialistInstallRecord(
+            package_digest=report.package_digest,
+            declaration=report.declaration,
+            install_root=str(report.staged),
+            publisher_key_id=report.declaration.publisher_key_id,
+            signature_algorithm=report.declaration.signature_algorithm,
+            gate_evidence=tuple(report.gate_evidence),
+        )
 
     # -- the declaration gate's reader ---------------------------------------
 

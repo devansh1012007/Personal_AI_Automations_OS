@@ -30,9 +30,15 @@ trusted; this module decides *how a trusted package actually runs*:
    :class:`~paa.pipelines.run_tokens.TokenLedger` satisfies it
    structurally), with granted capabilities and allowed effects taken
    from the *admitted* mandate intersected with the declaration's
-   *requests* — never the raw declaration. The structural guarantee is
-   the context itself: every authority-bearing field the adapter sees
-   (:class:`~paa.agents.invocation.InvocationContext`) is a host-minted
+   *requests* — never the raw declaration. The same ∩-narrowed grant is
+   enforced on the DELIVERED context: the
+   :class:`~paa.agents.invocation.InvocationContext` the adapter receives
+   carries it in the additive tail fields ``granted_capabilities`` /
+   ``granted_effects`` (``None`` everywhere else — the orchestrator's W2
+   path passes a full mandate and is untouched; the delivered narrowing
+   is the specialist path's guarantee). The rest of the structural
+   guarantee is the context itself: every other authority-bearing field
+   the adapter sees is a host-minted
    fact, the context has no field a package could set, and no method on
    the runtime hands out a :class:`~paa.ledger.store.LedgerStore`, a
    policy agent, a filesystem path handle or a credential broker — the
@@ -373,7 +379,7 @@ class SpecialistRuntime:
         token_ttl_s: float = DEFAULT_TOKEN_TTL_S,
         clock: Callable[[], float] | None = None,
     ) -> None:
-        self._install_registry = install_registry
+        self._install_registry = _as_install_registry(install_registry)
         self._artifact_digests = artifact_digests
         self._tokens = tokens
         self._token_ttl_s = token_ttl_s
@@ -676,12 +682,26 @@ class SpecialistRuntime:
         (``HARNESS_UNSUPPORTED`` for an unknown kind, ``HARNESS_MISMATCH``
         when the context names another), refuse a context bound to a
         different manifest than the record approves
-        (``MANIFEST_BINDING_MISMATCH``), mint the run-scoped token, and
-        only then invoke the registered adapter for the declared kind
-        (``ADAPTER_NOT_REGISTERED`` when none serves it).
+        (``MANIFEST_BINDING_MISMATCH``), resolve the adapter for the
+        declared kind (``ADAPTER_NOT_REGISTERED`` when none serves it —
+        resolved BEFORE the token is minted, so an unregistered kind
+        leaves no orphan ledger row), mint the run-scoped token, and only
+        then invoke it.
 
-        The context is the host-minted Wave 2 fact and is passed to the
-        adapter unmodified — the runtime adds no field, widens no
+        The context the adapter receives is the host-minted Wave 2 fact
+        with exactly one derivation applied: its capability grant — the
+        additive tail fields ``granted_capabilities``/``granted_effects``
+        on :class:`~paa.agents.invocation.InvocationContext` (``None`` on
+        every other construction path) — is set to the admitted mandate ∩
+        the declaration's requests (:func:`_granted_scope`), the same
+        derivation the minted token's claims carry. The mandate fields
+        stay untouched: they are the §5.4 record of what was admitted;
+        the delivered fields are the narrower grant the child can
+        exercise. That delivered-context narrowing is the specialist
+        path's guarantee — the orchestrator's own internal-child context
+        construction (the W2 path) passes a full mandate and leaves the
+        granted sets ``None``, and this runtime never touches that path.
+        Beyond that one derivation the runtime adds no field, widens no
         environment, and hands over no store, policy agent, filesystem
         handle or credential broker, because it holds none to hand. The
         returned result's attested evidence tier is capped at the
@@ -720,9 +740,16 @@ class SpecialistRuntime:
                 context_manifest=f"{ctx.manifest.id}@{ctx.manifest.version}",
                 invocation_id=ctx.invocation_id,
             )
-        self.mint_run_token(record, ctx, run_id=run_id)
+        # The adapter exists BEFORE anything is minted: an unregistered
+        # kind refuses with no token in the ledger to orphan (no ledger
+        # row for a start that never ran).
         adapter = self._adapter_for(kind)
-        result = await adapter.invoke(ctx)
+        self.mint_run_token(record, ctx, run_id=run_id)
+        capabilities, effects = _granted_scope(ctx, record.declaration)
+        delivered = replace(
+            ctx, granted_capabilities=capabilities, granted_effects=effects
+        )
+        result = await adapter.invoke(delivered)
         return _tier_capped_result(result, record.declaration)
 
     @staticmethod
@@ -752,11 +779,27 @@ class SpecialistRuntime:
         and dispatch gate 10 answers ``PACKAGE_REVOKED`` for new
         dispatches. Live invocations follow
         :meth:`terminate_policy`.
+
+        A digest with no install record refuses ``UNKNOWN_PACKAGE`` — a
+        revocation is a statement about something that was installed, and
+        accepting an unregistered digest would record a silent no-op that
+        reads in the journal as a real revocation. Re-revoking an
+        already-revoked digest stays allowed (idempotent: the revocation
+        set is a set, and each call appends one more event beside the
+        others).
         """
         if not package_digest:
             raise PaaError(
                 "a revocation names a package digest",
                 reason="REVOCATION_REQUIRES_DIGEST",
+            )
+        if self._install_registry.record_for_package(package_digest) is None:
+            raise PaaError(
+                "no install record is registered under this package "
+                "digest — nothing was installed, so there is nothing to "
+                "revoke",
+                reason=UNKNOWN_PACKAGE,
+                package_digest=package_digest,
             )
         self._install_registry.record_revocation(package_digest, reason)
 
@@ -881,3 +924,27 @@ def _as_trust_boundary(
     """The structural pin: the registry-backed boundary satisfies dispatch's
     :class:`~paa.agents.dispatch.PackageTrustBoundary` Protocol."""
     return boundary
+
+
+def _as_install_registry(
+    registry: SpecialistInstallRegistry,
+) -> SpecialistInstallRegistry:
+    """The structural pin for the wiring path: whatever is handed to
+    :class:`SpecialistRuntime` as its install registry really exposes the
+    four-record surface (:meth:`SpecialistInstallRegistry.record_for_package`,
+    ``records_for_manifest``, ``is_revoked``, ``record_revocation``).
+
+    Called in the runtime's constructor, so a registry that has drifted
+    from the Protocol — a missing method, a renamed one — is refused at
+    wiring time, before any resolution can silently mis-answer. The
+    runtime-checkable Protocol's isinstance check pins the method set at
+    runtime; the return annotation pins it for mypy the way
+    :func:`_as_token_boundary` pins the ledger.
+    """
+    if not isinstance(registry, SpecialistInstallRegistry):
+        raise TypeError(
+            "install_registry does not satisfy SpecialistInstallRegistry "
+            "(record_for_package / records_for_manifest / is_revoked / "
+            "record_revocation)"
+        )
+    return registry

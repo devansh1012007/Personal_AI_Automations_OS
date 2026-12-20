@@ -430,13 +430,17 @@ class TestDeclaredAdapterStart:
             asyncio.run(runtime.start(record, _ctx(manifest=_manifest(id="worker"))))
         assert excinfo.value.details["reason"] == MANIFEST_BINDING_MISMATCH
 
-    def test_a_kind_nobody_registered_refuses(self) -> None:
+    def test_a_kind_nobody_registered_refuses_before_anything_is_minted(self) -> None:
         record = _record()  # internal; no adapter registered
-        runtime = _runtime(registry=_FakeRegistry(record), tokens=_SpyTokens())
+        tokens = _SpyTokens()
+        runtime = _runtime(registry=_FakeRegistry(record), tokens=tokens)
 
         with pytest.raises(PaaError) as excinfo:
             asyncio.run(runtime.start(record, _ctx()))
         assert excinfo.value.details["reason"] == ADAPTER_NOT_REGISTERED
+        # The adapter lookup runs BEFORE the token mint: an unregistered
+        # kind leaves no orphan ledger row behind.
+        assert tokens.minted == []
 
     def test_start_refuses_a_revoked_package(self) -> None:
         record = _record()
@@ -495,7 +499,9 @@ class TestTheRunScopedFacade:
     ) -> None:
         record = _record()  # requests {"refactor", "workspace-write"}
         tokens = _SpyTokens()
+        adapter = _FakeAdapter()
         runtime = _runtime(registry=_FakeRegistry(record), tokens=tokens)
+        runtime.register_adapter(AdapterKind.INTERNAL, adapter)
         # The mandate delegated only "refactor" — the extra declared
         # request never widens the grant (§7.2's closing rule).
         mandate = _mandate(
@@ -503,25 +509,79 @@ class TestTheRunScopedFacade:
             delegated_write_domains=frozenset({"workspace"}),
             delegated_capabilities=frozenset({"refactor"}),
         )
-        runtime.mint_run_token(record, _ctx(mandate=mandate))
+        asyncio.run(runtime.start(record, _ctx(mandate=mandate)))
         claims = tokens.minted[0]
         assert claims.capabilities == frozenset({"refactor"})
         assert claims.allowed_effects == frozenset({"workspace"})
+        # The DELIVERED context carries the same narrowed grant — the
+        # child exercises the ∩ set, not the raw mandate or declaration.
+        delivered = adapter.contexts[0]
+        assert delivered.granted_capabilities == frozenset({"refactor"})
+        assert delivered.granted_effects == frozenset({"workspace"})
+        # The §5.4 mandate facts stay intact on the delivered context.
+        assert delivered.mandate.delegated_capabilities == frozenset({"refactor"})
+        assert delivered.mandate.delegated_write_domains == frozenset({"workspace"})
 
     def test_an_over_broad_declaration_under_a_read_only_mandate_grants_nothing(
         self,
     ) -> None:
         record = _record()  # declares write scope {"workspace"}
         tokens = _SpyTokens()
+        adapter = _FakeAdapter()
         runtime = _runtime(registry=_FakeRegistry(record), tokens=tokens)
+        runtime.register_adapter(AdapterKind.INTERNAL, adapter)
         # No delegated authority expressed; the admitted grant is the
         # read-only posture's empty write scope and the manifest's own
         # capabilities — the declaration's write request intersects to
         # nothing, so the granted effect set is empty.
-        runtime.mint_run_token(record, _ctx(mandate=_mandate(allowed_write_scope=frozenset())))
+        asyncio.run(
+            runtime.start(
+                record, _ctx(mandate=_mandate(allowed_write_scope=frozenset()))
+            )
+        )
         claims = tokens.minted[0]
         assert claims.allowed_effects == frozenset()
         assert claims.capabilities == frozenset({"refactor"})
+        # The DELIVERED context is narrowed the same way: the child sees
+        # an empty effect grant and only the intersected capabilities,
+        # even though its manifest and mandate say more.
+        delivered = adapter.contexts[0]
+        assert delivered.granted_effects == frozenset()
+        assert delivered.granted_capabilities == frozenset({"refactor"})
+        assert delivered.mandate.allowed_write_scope == frozenset()
+
+    def test_start_delivers_the_narrowed_grant_and_the_orchestrator_path_stays_none(
+        self,
+    ) -> None:
+        """The narrowing is a specialist-path fact, not a ctx rewrite.
+
+        A context that never went through the runtime (the orchestrator's
+        W2 path) keeps the additive fields ``None`` — every existing
+        construction is unchanged — while the runtime's delivered copy
+        carries exactly the ∩ grant and nothing else changed.
+        """
+        record = _record()
+        adapter = _FakeAdapter()
+        runtime = _runtime(registry=_FakeRegistry(record), tokens=_SpyTokens())
+        runtime.register_adapter(AdapterKind.INTERNAL, adapter)
+        ctx = _ctx()
+        assert ctx.granted_capabilities is None  # W2 path untouched
+        assert ctx.granted_effects is None
+        asyncio.run(runtime.start(record, ctx))
+        delivered = adapter.contexts[0]
+        # The mandate's own grant admits both "refactor" and the
+        # manifest's capabilities; the declaration requests
+        # {"refactor", "workspace-write"} — the ∩ is capabilities
+        # {"refactor"} and effects {"workspace"}.
+        assert delivered.granted_capabilities == frozenset({"refactor"})
+        assert delivered.granted_effects == frozenset({"workspace"})
+        # One derivation, everything else byte-identical: same mandate
+        # facts, same identity, same obligations.
+        assert delivered.mandate is ctx.mandate
+        assert delivered.manifest is ctx.manifest
+        assert delivered.obligations is ctx.obligations
+        assert delivered.invocation_id == ctx.invocation_id
+        assert delivered.env_release == ctx.env_release
 
     def test_a_non_parseable_parent_task_refuses_the_run_scope(self) -> None:
         record = _record()
@@ -615,6 +675,27 @@ class TestRevocation:
     def test_revoke_without_a_digest_refuses(self) -> None:
         with pytest.raises(PaaError):
             _runtime().revoke("")
+
+    def test_revoking_an_unregistered_digest_refuses(self) -> None:
+        """A revocation names something that was installed: a digest with
+        no install record refuses UNKNOWN_PACKAGE instead of silently
+        recording a no-op that would read in the journal as a real
+        revocation."""
+        registry = _FakeRegistry(_record())
+        runtime = _runtime(registry=registry)
+        with pytest.raises(PaaError) as excinfo:
+            runtime.revoke("f" * 64, reason="typo'd digest")
+        assert excinfo.value.details["reason"] == UNKNOWN_PACKAGE
+        assert registry.events == []  # nothing was recorded
+
+    def test_re_revoking_an_installed_digest_stays_idempotent(self) -> None:
+        record = _record()
+        registry = _FakeRegistry(record)
+        runtime = _runtime(registry=registry)
+        runtime.revoke(record.package_digest, reason="first")
+        runtime.revoke(record.package_digest, reason="second")
+        assert registry.is_revoked(record.package_digest)
+        assert [reason for _, reason in registry.events] == ["first", "second"]
 
 
 class TestTheDispatchTrustBoundary:

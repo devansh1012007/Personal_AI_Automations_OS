@@ -51,6 +51,22 @@ class InvocationContext:
     environment. ``env_release`` is exactly the allowlisted, host-filtered
     environment the child may see — the adapter forwards it verbatim or not at
     all, never widens it.
+
+    The two ``granted_*`` fields are additive (they sit at the tail with
+    defaults, so every existing construction is unchanged) and carry the
+    capability grant the child may actually *exercise*:
+
+    * ``None`` (the default) means no narrowing was applied — the mandate
+      above is the whole grant. This is the orchestrator's own path: it
+      mints the context from the admitted mandate, and the mandate facts
+      stay intact as the §5.4 record.
+    * A frozenset means the specialist runtime delivered this context with
+      its grant pre-narrowed to the admitted mandate ∩ the package
+      declaration's requests (§7.4): the mandate fields remain the record
+      of what was admitted, while these sets are the capability/write
+      authority the child can exercise. That narrowing is the
+      specialist-path guarantee; an adapter executing a specialist start
+      reads its grant here, never out of the raw declaration.
     """
 
     invocation_id: str
@@ -65,6 +81,8 @@ class InvocationContext:
     timeout_s: int | None
     env_release: Mapping[str, str] = field(default_factory=dict)
     task_context: str = ""
+    granted_capabilities: frozenset[str] | None = None
+    granted_effects: frozenset[str] | None = None
 
 
 class InvocationOutcome(str, enum.Enum):
