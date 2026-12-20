@@ -111,13 +111,13 @@ flowchart TD
 
 ```
 CLI `paa submit` (cli/main.py:137)
-  → Runtime.submit() (runtime.py:334)
+  → Runtime.submit() (runtime.py:343)
     → ChiefOrchestrator.submit() (src/paa/agents/orchestrator.py:416)
       → LedgerStore.append(TASK_REQUESTED) (ledger/store.py:145)
       → LedgerStore.append(TASK_QUEUED)
       → queue.enqueue(StreamName.ORCHESTRATOR_CORE) (src/paa/agents/orchestrator.py:384)
 CLI `paa run <id>` / daemon dispatch / API `?run=true`
-  → Runtime.run() (runtime.py:444)
+  → Runtime.run() (runtime.py:453)
     → ChiefOrchestrator.run() (src/paa/agents/orchestrator.py:569)
       → project(ledger, cid) (ledger/replay.py:579)
       → _hydrate → context builder (context_agents.py:443)
@@ -186,8 +186,8 @@ paa agent "prompt" (cli/coder.py:44)
         → ToolPermissionPolicy.evaluate() (permissions.py:220)
         → confirm callback on ASK (loop.py:231)
         → tool.run() → build_runtime_tools tool (runtime_tools.py)
-          → e.g. submit_task → Runtime.submit() (runtime.py:334)
-          → e.g. run_task → Runtime.run() (runtime.py:444)
+          → e.g. submit_task → Runtime.submit() (runtime.py:343)
+          → e.g. run_task → Runtime.run() (runtime.py:453)
         → HookRegistry.fire(POST_TOOL_USE)
 ```
 
