@@ -101,7 +101,7 @@ async def _stdin_reader() -> tuple[asyncio.StreamReader, asyncio.ReadTransport]:
     return reader, transport
 
 
-async def _serve(token_env: str | None, mcp_settings: MCPSettings, unattended: bool) -> None
+async def _serve(token_env: str | None, mcp_settings: MCPSettings, unattended: bool) -> None:
     """Build the runtime, open the stdio pipes, serve until EOF.
 
     The session is journalled as a ``builtin.mcp-host`` pipeline run
