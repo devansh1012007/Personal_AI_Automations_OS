@@ -105,7 +105,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
    never repairs (src/paa/ledger/recovery.py:1173-1183).
 6. **Replay fold**: `_PHASE_MAP` (17 entries) + `_NO_PHASE_CHANGE` (41
    entries) = 58 = the full `EventType` membership (verified by enumeration);
-   `TERMINAL_EVENTS` (types.py:471-480) matches ADR-0010 (no
+   `TERMINAL_EVENTS` (types.py:495-504) matches ADR-0010 (no
    `EXECUTION_COMPLETED`; only `MUTATION_COMMITTED` closes success).
    `apply_event` is pure (`model_copy`, no mutation) and partial-plan
    `EXECUTION_COMPLETED` stays `EXECUTING` (src/paa/ledger/replay.py:228-241).

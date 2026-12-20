@@ -207,7 +207,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (accuracy/completeness)
 - Component: docs/glossary.md
-- Location: :48 cites `src/paa/core/types.py:273` for TERMINAL_EVENTS — actual definition at types.py:471 (273 is a chat-session comment); :34 cites `src/paa/ledger/store.py:315` for verify_chain — actual :397; term coverage scan: 0 hits for mandate, fence, overlay, slot, pipeline, effect, vault, SandboxSession, duplex, thread, eval — against code usage MANDATE_GRANTED (10 src files), SandboxSession (17 files), EffectSpec (5), Overlay (4), SlotDeclaration (2), CapabilityToken (2)
+- Location: :48 cites `src/paa/core/types.py:273` for TERMINAL_EVENTS — actual definition at types.py:495 (273 is a chat-session comment); :34 cites `src/paa/ledger/store.py:315` for verify_chain — actual :397; term coverage scan: 0 hits for mandate, fence, overlay, slot, pipeline, effect, vault, SandboxSession, duplex, thread, eval — against code usage MANDATE_GRANTED (10 src files), SandboxSession (17 files), EffectSpec (5), Overlay (4), SlotDeclaration (2), CapabilityToken (2)
 - Root cause: glossary written at the doc-generation run (pre-W6); insert-shift moved the anchors; new subsystem vocabulary never added.
 - Trigger: reader looks up any Wave-6+ term (fence, overlay, facade, capability token, effect registry — the vocabulary three ADRs and two docs speak).
 - Expected: glossary covers "terms used in code" per its own header.

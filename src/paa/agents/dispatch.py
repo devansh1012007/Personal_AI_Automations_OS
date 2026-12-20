@@ -58,7 +58,13 @@ decision is reproducible) and letting the first to pass every gate win is
 the module's one *explicit, deterministic* fallback policy: a candidate
 that fails a walk gate is skipped, never silently — the walk is this
 documented rule, and when every candidate fails, the first candidate's
-first failed gate is the recorded refusal. What is forbidden is the
+first failed gate is the recorded refusal. The two-phase split is also the
+refusal's *attribution* rule: a candidate a set filter removed never
+reaches the walk, so a candidate that would fail both a set filter and a
+walk gate journals the set filter's reason — a manifest below the required
+tier whose binding would also fail verification refuses ``TIER_REFUSED``,
+never ``BINDING_UNVERIFIED``, because the tier floor emptied the candidate
+set before the per-candidate walk ran. What is forbidden is the
 lower-trust fall-through: no candidate that the caller's exact demand
 excluded can win by being tried later, because it was never in the set.
 
