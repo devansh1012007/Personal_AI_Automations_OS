@@ -629,13 +629,14 @@ class SpecialistInstaller:
                 f"{declaration.implementation_entrypoint[:_MAX_FRAGMENT_CHARS]!r} "
                 "is not in the package",
             )
-        if await self._digest_conflict(declaration):
+        if await self._digest_conflict(declaration, manifest_digest):
             return refuse(
                 SpecialistRefusal.DIGEST_CONFLICT,
                 gate,
                 f"{declaration.package_name} v{declaration.package_version} is already "
-                "registered under a different content digest — updates are NEW "
-                "content-addressed versions; a stable digest is never mutated",
+                "registered under a different digest (content or declaration) — "
+                "updates are NEW content-addressed versions; a stable identity is "
+                "never mutated or re-attested in place",
             )
         report.passed_gates.append(gate)
         report.gate_evidence.append(
@@ -769,7 +770,14 @@ class SpecialistInstaller:
 
         # -- gate 9: the human review boundary (§7.3.9) ------------------------
         gate = "capability_review"
-        review_required = self._trusted_routing or self._elevated_ask(declaration)
+        # New publisher trust is a review trigger in its own right: a key
+        # that has never installed a specialist before is freshly trusted
+        # by the store gate 1 consulted, so its first package routes
+        # through a human even when the ask itself is not elevated.
+        new_publisher = await self._publisher_is_new(trusted_key_id)
+        review_required = (
+            self._trusted_routing or self._elevated_ask(declaration) or new_publisher
+        )
         review = SpecialistCapabilityReview(
             package_name=declaration.package_name,
             version=declaration.package_version,
@@ -805,9 +813,10 @@ class SpecialistInstaller:
             return refuse(
                 SpecialistRefusal.REVIEW_NOT_HUMAN,
                 gate,
-                "this install's ask (trusted routing and/or an elevated "
-                "capability) requires a human decision; the recorded approver "
-                f"kind is {decision.approver_kind!r}",
+                "this install's ask (trusted routing, an elevated "
+                "capability, or first-ever publisher trust) requires a "
+                "human decision; the recorded approver kind is "
+                f"{decision.approver_kind!r}",
             )
         report.passed_gates.append(gate)
         report.gate_evidence.append(
@@ -922,24 +931,40 @@ class SpecialistInstaller:
         """
         await self._db.execute(_SPECIALIST_REGISTRY_DDL)
 
-    async def _digest_conflict(self, declaration: SpecialistDeclaration) -> bool:
+    async def _digest_conflict(
+        self, declaration: SpecialistDeclaration, manifest_digest: str
+    ) -> bool:
         """Whether the ``(name, version)`` is registered under another digest.
 
         An update is a NEW content-addressed version. A re-offer of an
         existing identity under different bytes would either mutate what
         the stable digest attests or silently shadow it — both refused;
         the same digest re-offered is an idempotent reinstall.
+
+        The conflict covers BOTH digests, not only the payload's content
+        digest: the declaration digest (sha256 over the closed contract's
+        canonical form, computed at the declaration gate) binds the
+        authority-asking fields — an ``eval_min_score`` lowered or an
+        ``evidence_tier_cap`` widened changes the contract while the
+        implementation bytes stay identical, so a content-digest-only
+        comparison would wave a mutated declaration through behind a
+        stable ``(name, version)``. ANY difference with the existing row
+        is a conflict; only a byte-identical re-offer passes.
         """
         row = await self._db.fetch_one(
             # The table name is this module's own constant, spelled out in
             # the SQL literal: the statement has no interpolated parts.
-            "SELECT content_digest FROM marketplace_specialist_packages "
+            "SELECT content_digest, manifest_digest FROM "
+            "marketplace_specialist_packages "
             "WHERE package_name = ? AND version = ?",
             (declaration.package_name, declaration.package_version),
         )
         if row is None:
             return False
-        return str(row["content_digest"]) != declaration.content_digest
+        return (
+            str(row["content_digest"]) != declaration.content_digest
+            or str(row["manifest_digest"]) != manifest_digest
+        )
 
     # -- the compatibility gate's dependency half ------------------------------
 
@@ -1211,6 +1236,29 @@ class SpecialistInstaller:
             or declaration.evidence_tier_cap != "T1"
         )
 
+    async def _publisher_is_new(self, trusted_key_id: str) -> bool:
+        """Whether this install is the key's *first-ever* specialist install
+        — the new-publisher-trust trigger §7.3.9 routes through a human.
+
+        Gate 1 already refused an untrusted key, so the trust store
+        (:mod:`paa.marketplace.signing` consults the
+        ``marketplace_trusted_keys`` rows :meth:`PackageInstaller.trust_key`
+        writes) holds this key by the time this check runs. "New publisher
+        trust" is therefore observable as install history: a key with no
+        prior row in this module's evidence table was trusted freshly for
+        this very offer, and its first package gets the human boundary no
+        matter how modest its ask. A key with any prior install row is
+        known — the human decided on it once already.
+        """
+        row = await self._db.fetch_one(
+            # The table name is this module's own constant, spelled out in
+            # the SQL literal: the statement has no interpolated parts.
+            "SELECT 1 FROM marketplace_specialist_packages "
+            "WHERE publisher_key_id = ? LIMIT 1",
+            (trusted_key_id,),
+        )
+        return row is None
+
     # -- registration ---------------------------------------------------------
 
     async def _register(
@@ -1271,6 +1319,14 @@ class SpecialistInstaller:
             await self._db.execute(
                 # The table name is this module's own constant, spelled out
                 # in the SQL literal: the statement has no interpolated parts.
+                #
+                # The conflict arm never mutates a differing row: the update
+                # runs only when the incumbent's content digest, declaration
+                # digest AND publisher key id all match this offer's (the
+                # belt behind the declaration gate's digest-conflict refusal
+                # — defense in depth, so no code path, not even one that
+                # skips the gate, can re-attest a stable identity in place).
+                # On any mismatch the row is left exactly as it was.
                 "INSERT INTO marketplace_specialist_packages "
                 "(id, package_name, version, content_digest, manifest_digest, "
                 " publisher_key_id, publisher_key, signature, signature_state, "
@@ -1288,7 +1344,13 @@ class SpecialistInstaller:
                 "  declaration = excluded.declaration, "
                 "  gate_evidence = excluded.gate_evidence, "
                 "  install_evidence = excluded.install_evidence, "
-                "  installed_at = excluded.installed_at",
+                "  installed_at = excluded.installed_at "
+                "WHERE marketplace_specialist_packages.content_digest = "
+                " excluded.content_digest "
+                "AND marketplace_specialist_packages.manifest_digest = "
+                " excluded.manifest_digest "
+                "AND marketplace_specialist_packages.publisher_key_id = "
+                " excluded.publisher_key_id",
                 (
                     str(uuid.uuid4()),
                     declaration.package_name,

@@ -708,6 +708,47 @@ class TestReviewAndRouting:
         assert report.review is not None
         assert report.review.review_required is True
 
+    async def test_a_first_package_from_a_new_key_needs_a_human(
+        self, tmp_path: Path, db: Database
+    ) -> None:
+        kp = generate_keypair()
+        # The ask is minimal — no write scope, no env, no permissions, T1,
+        # no trusted routing — but the key has never installed a
+        # specialist before, so this is NEW publisher trust (§7.3.9) and
+        # the human boundary holds even here.
+        installer = await self._installer(
+            tmp_path, db, kp.public_b64, approver=_human_approver(approver_kind="agent")
+        )
+        report = await installer.install(_package(kp.private_b64, kp.public_b64))
+        assert report.refusal_code is SpecialistRefusal.REVIEW_NOT_HUMAN
+        assert report.review is not None
+        assert report.review.review_required is True
+        assert await _row_count(db) == 0
+
+        # With a human approver the same first package installs.
+        installer = await self._installer(tmp_path, db, kp.public_b64)
+        report = await installer.install(_package(kp.private_b64, kp.public_b64))
+        assert report.installed, report.reason
+
+    async def test_a_second_package_from_a_known_key_needs_no_human(
+        self, tmp_path: Path, db: Database
+    ) -> None:
+        kp = generate_keypair()
+        first_installer = await self._installer(tmp_path, db, kp.public_b64)
+        assert (await first_installer.install(_package(kp.private_b64, kp.public_b64))).installed
+
+        # The key now has install history, so its next minimal package is
+        # not new publisher trust: a non-human approver suffices.
+        agent_installer = await self._installer(
+            tmp_path, db, kp.public_b64, approver=_human_approver(approver_kind="agent")
+        )
+        report = await agent_installer.install(
+            _package(kp.private_b64, kp.public_b64, name="second.specialist")
+        )
+        assert report.installed, report.reason
+        assert report.review is not None
+        assert report.review.review_required is False
+
     async def test_no_approver_wired_refuses_by_default(
         self, tmp_path: Path, db: Database
     ) -> None:
@@ -800,6 +841,45 @@ class TestUpdatesAndZeroTrace:
         assert (await _row(db))["content_digest"] == incumbent_digest
         staged = tmp_path / "home" / "specialists" / "installed" / _NAME / _VERSION
         assert (staged / "impl.py").read_bytes() == b"def run(q):\n    return q\n"
+
+    async def test_a_mutated_declaration_behind_a_stable_identity_refuses(
+        self, tmp_path: Path, db: Database
+    ) -> None:
+        kp = generate_keypair()
+        installer = await self._installer(tmp_path, db, kp.public_b64)
+        assert (await installer.install(_package(kp.private_b64, kp.public_b64))).installed
+        incumbent = await _row(db)
+
+        # Same payload bytes (so the SAME content digest — the declaration
+        # member is excluded from the payload digest), but a MUTATED
+        # declaration: eval_min_score lowered, evidence_tier_cap widened.
+        # The contract changed behind a stable (name, version); only the
+        # declaration digest can tell, and it must refuse.
+        mutated = _package(
+            kp.private_b64,
+            kp.public_b64,
+            eval_min_score=0.5,
+            evidence_tier_cap="T3",
+        )
+        unchanged = _package(kp.private_b64, kp.public_b64)
+        original_declaration = json.loads(unchanged.files["specialist.json"])
+        mutated_declaration = json.loads(mutated.files["specialist.json"])
+        assert original_declaration["content_digest"] == mutated_declaration["content_digest"]
+        assert mutated_declaration["eval_min_score"] == 0.5
+        assert mutated_declaration["evidence_tier_cap"] == "T3"
+
+        report = await installer.install(mutated)
+        assert not report.installed
+        assert report.refusal_code is SpecialistRefusal.DIGEST_CONFLICT
+        assert report.refused_at == "declaration"
+        # The incumbent row is untouched: no digest, no declaration, no
+        # evidence was re-attested in place.
+        after = await _row(db)
+        assert after["content_digest"] == incumbent["content_digest"]
+        assert after["manifest_digest"] == incumbent["manifest_digest"]
+        assert after["declaration"] == incumbent["declaration"]
+        assert after["gate_evidence"] == incumbent["gate_evidence"]
+        assert after["installed_at"] == incumbent["installed_at"]
 
     async def test_a_failed_install_leaves_no_row_and_no_orphan(
         self, tmp_path: Path, db: Database
