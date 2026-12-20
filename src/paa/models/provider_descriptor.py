@@ -22,6 +22,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Final
 
 __all__ = [
     "ASSUMED",
@@ -163,6 +164,71 @@ def _identifier_list(raw: Mapping[str, object], name: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(item for item in value if isinstance(item, str)))
 
 
+#: Credential-VALUE shapes the leak scan refuses (§8.4). Deliberately a
+#: *heuristic*, not a proof: it must catch the shapes real providers write
+#: keys in, while leaving alone the long non-secrets a descriptor
+#: legitimately carries (sha256 digests, UPPER_SNAKE secret names).
+_LEAK_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
+    # Provider key material (``sk-proj-...``, ``sk-ant-...``) — 16+ payload
+    # chars so an ``sk-``-prefixed model name stays parseable.
+    re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
+    # The header form, with any whitespace after the scheme word.
+    re.compile(r"Bearer\s", re.IGNORECASE),
+    # The key-named assignment forms: ``api_key=`` / ``API-KEY:`` / ... .
+    re.compile(r"api[_-]?key\s*[:=]", re.IGNORECASE),
+    # Base64-ish runs of 40+ chars. A *pure-hex* run that long is a digest
+    # (sha256 and friends), which a descriptor's ``source`` or
+    # ``pricing.source`` legitimately carries — the exclusion is applied in
+    # :func:`_looks_like_leak`, not by weakening the pattern here, so the
+    # check stays restricted to alnum-with-symbols shapes that are not hex.
+    re.compile(r"[A-Za-z0-9+/=_-]{40,}"),
+)
+
+#: Pure hex, the digest exemption for the last pattern above.
+_PURE_HEX: Final[re.Pattern[str]] = re.compile(r"[0-9a-fA-F]+")
+
+
+def _looks_like_leak(text: str) -> bool:
+    """Whether one free-text string carries a credential VALUE (§8.4)."""
+    for index, pattern in enumerate(_LEAK_PATTERNS):
+        for match in pattern.finditer(text):
+            if index == len(_LEAK_PATTERNS) - 1 and _PURE_HEX.fullmatch(
+                match.group()
+            ):
+                continue  # a digest, not a secret
+            return True
+    return False
+
+
+def _free_text_fields(raw: Mapping[str, object]) -> dict[str, str]:
+    """The descriptor's free-text fields, flattened for the leak scan.
+
+    Only operator-authored prose is scanned — the places a pasted
+    credential could hide. Deliberately **not** included:
+
+    * ``credential_secret_names`` — UPPER_SNAKE names are the contract's
+      own shape, and a name that happens to trip a pattern is a name,
+      not a value;
+    * the ``source`` field and digest-bearing text — a package source is
+      ``package:<id>@<sha256>``, and refusing a 64-char hex digest would
+      refuse every correctly-derived package source;
+    * capability maps, model ids and versions — closed vocabularies with
+      their own parse rules, not free text.
+    """
+    fields: dict[str, str] = {
+        "display_name": str(raw.get("display_name", "")),
+        "retry_policy": str(raw.get("retry_policy", "")),
+    }
+    rate = raw.get("rate_limit_facts", {})
+    if isinstance(rate, Mapping):
+        for key, value in rate.items():
+            fields[f"rate_limit_facts.{key}"] = str(value)
+    pricing = raw.get("pricing")
+    if isinstance(pricing, Mapping):
+        fields["pricing.source"] = str(pricing.get("source", ""))
+    return {name: text for name, text in fields.items() if text}
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderDescriptor:
     """One provider's closed, versioned capability sheet (§8.2).
@@ -170,8 +236,10 @@ class ProviderDescriptor:
     ``capability_values`` maps :data:`FACT_KEYS` keys to booleans;
     ``capability_provenance`` must cover every key in ``capability_values`` —
     a value without provenance is a parse error, not a silent ``declared``.
-    ``credential_secret_names`` are secret NAMES/scopes only; a descriptor
-    carrying anything that looks like a value is refused by parse (§8.4).
+    ``credential_secret_names`` are secret NAMES/scopes only; the free-text
+    fields are leak-scanned by heuristic (:func:`_looks_like_leak`) and a
+    match refuses the parse (§8.4) — a heuristic that catches the shapes
+    keys are actually written in, not a proof no value slipped through.
     """
 
     provider_id: str
@@ -491,12 +559,13 @@ class ProviderDescriptor:
             last_verified and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", last_verified)
         ):
             raise ValueError("last_verified: must be an ISO-8601 date or empty")
-        secret_leak_scan = json.dumps(raw, default=str)
-        if "api_key=" in secret_leak_scan or "Bearer " in secret_leak_scan:
-            raise ValueError(
-                "provider descriptor: looks like it carries a credential VALUE "
-                "(§8.4 — descriptors carry secret names only)"
-            )
+        for name, text in _free_text_fields(raw).items():
+            if _looks_like_leak(text):
+                raise ValueError(
+                    "provider descriptor: field "
+                    f"{name!r} looks like it carries a credential VALUE "
+                    "(§8.4 — descriptors carry secret names only)"
+                )
         return cls(
             provider_id=provider_id,
             display_name=display_name,

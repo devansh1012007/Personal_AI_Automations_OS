@@ -114,6 +114,67 @@ def test_parse_refuses_a_credential_value_in_place_of_a_name() -> None:
         )
 
 
+def test_the_leak_scan_catches_provider_key_shapes_in_free_text() -> None:
+    """A bare ``sk-`` key needs no ``api_key=`` around it to be a value.
+
+    ``display_name="sk-live-SECRET987..."`` and a rate-limit note quoting
+    ``sk-proj-abc123...`` both parsed clean before the scan widened: the
+    old two-literal check saw neither.
+    """
+    # A key in the display name: refused, and the diagnostic names the field.
+    with pytest.raises(ValueError, match="display_name") as caught:
+        ProviderDescriptor.parse(_raw(display_name="sk-live-SECRET987abcdef012"))
+    assert "credential VALUE" in str(caught.value)
+
+    # The same key in a rate-limit note: refused through the flattened scan.
+    with pytest.raises(ValueError, match="credential VALUE"):
+        ProviderDescriptor.parse(
+            _raw(
+                rate_limit_facts={
+                    "note": "rotates like sk-proj-abc123def456ghi789jkl"
+                }
+            )
+        )
+
+    # The header form with a tab after the scheme word.
+    with pytest.raises(ValueError, match="credential VALUE"):
+        ProviderDescriptor.parse(_raw(retry_policy="Bearer\tsk-anything-long"))
+
+
+def test_the_leak_scan_spares_digests_and_secret_names() -> None:
+    """The heuristic refuses values, not the long hex and names it sits beside.
+
+    A sha256 digest in a pricing source is legitimate content (and a
+    package ``source`` carries one by construction); an UPPER_SNAKE secret
+    name is the contract's own shape. Neither may the widened scan refuse.
+    """
+    digest = "a" * 64  # pure hex, sha256-shaped
+    priced = ProviderDescriptor.parse(
+        _raw(
+            pricing={
+                "amount_usd_per_1k_input_tokens": 0.5,
+                "amount_usd_per_1k_output_tokens": 1.5,
+                "source": f"verified tariff sheet sha256:{digest}",
+                "verified_at": "2026-12-01",
+            },
+        )
+    )
+    assert priced.pricing is not None
+    assert digest in priced.pricing.source
+
+    # A package source is digest-bearing by construction and must parse.
+    packaged = ProviderDescriptor.parse(
+        _raw(source=f"package:acme@{digest}")
+    )
+    assert packaged.source.endswith(digest)
+
+    # UPPER_SNAKE secret names are names, even long ones.
+    named = ProviderDescriptor.parse(
+        _raw(credential_secret_names=["ACME_PROVIDER_LONG_SECRET_NAME"])
+    )
+    assert named.credential_secret_names == ("ACME_PROVIDER_LONG_SECRET_NAME",)
+
+
 def test_parse_refuses_a_bad_source_shape() -> None:
     for source in ("builtin-forge", "package:acme@deadbeef", "acme", 7):
         with pytest.raises(ValueError, match="source"):
