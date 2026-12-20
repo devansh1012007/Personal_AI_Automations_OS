@@ -1221,3 +1221,95 @@ class TestJournalAndLimits:
         )
         assert reply["result"]["allowed"] is True
         assert engine.calls == []  # served from the record, not re-checked
+
+# ---------------------------------------------------------------------------
+# regression wave: bounded contract refusals, flood defence (§6.4)
+# ---------------------------------------------------------------------------
+
+
+class TestBoundedContractRefusals:
+    """A caller-controlled value never rides a refusal or a row unbounded."""
+
+    async def test_a_megabyte_intent_refuses_with_a_bounded_message(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        run_id = uuid.uuid4()
+        _h, client, _session, rid = _host(
+            ledger, tmp_path, run_id=run_id, verifier=_FakeVerifier(run_id)
+        )
+        marker = "x" * 1_000_000
+        reply = await client.call(
+            "ctx.call_agent",
+            {
+                "seq": 1,
+                "token": _BEARER,
+                "target": "specialist.research",
+                "intent": marker,
+                "payload": {},
+                "idempotency_key": "k",
+            },
+        )
+        assert reply["error"]["code"] == -32007
+        assert len(reply["error"]["message"]) <= 200
+        assert marker not in reply["error"]["message"]
+        events = await _events(ledger, rid)
+        blob = "\n".join(str(event) for event in events)
+        assert marker not in blob  # the caller text never reaches durable evidence
+        assert "ctx.call_agent: intent" in blob  # the useful refusal prefix survives
+
+    async def test_a_non_identifier_idempotency_key_refuses_by_name(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        run_id = uuid.uuid4()
+        _h, client, _session, _rid = _host(
+            ledger, tmp_path, run_id=run_id, verifier=_FakeVerifier(run_id)
+        )
+        reply = await client.call(
+            "ctx.call_agent",
+            {
+                "seq": 1,
+                "token": _BEARER,
+                "target": "specialist.research",
+                "intent": "research",
+                "payload": {},
+                "idempotency_key": "BAD KEY!",
+            },
+        )
+        assert reply["error"]["code"] == -32007
+        assert "idempotency_key is not a valid identifier" in reply["error"]["message"]
+
+
+class TestRefusedBearerFloodDefence:
+    """A flood of refused bearers consumes the max_calls budget (§6.4)."""
+
+    async def test_refused_bearers_exhaust_the_call_count_budget(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        from paa.pipelines.rpc_host import _TOKEN_REFUSED_WIRE_CODE
+
+        run_id = uuid.uuid4()
+        verifier = _FakeVerifier(run_id)
+        _h, client, _session, _rid = _host(
+            ledger,
+            tmp_path,
+            run_id=run_id,
+            verifier=verifier,
+            limits=RunLimits(max_calls=2),
+        )
+        params = {
+            "target": "specialist.research",
+            "intent": "research",
+            "payload": {},
+            "idempotency_key": "k",
+        }
+        first = await client.call("ctx.call_agent", {"seq": 1, "token": "wrong", **params})
+        second = await client.call("ctx.call_agent", {"seq": 2, "token": "wrong", **params})
+        assert first["error"]["code"] == _TOKEN_REFUSED_WIRE_CODE
+        assert second["error"]["code"] == _TOKEN_REFUSED_WIRE_CODE
+        third = await client.call("ctx.call_agent", {"seq": 3, "token": _BEARER, **params})
+        # The budget was spent by the refused attempts, not by the valid
+        # bearer: the third call is refused on budget even before token
+        # verification ran (the verifier saw exactly the two refused calls).
+        assert third["error"]["code"] == -32001
+        assert "max_calls budget exhausted" in third["error"]["message"]
+        assert len(verifier.calls) == 2

@@ -37,6 +37,7 @@ __all__ = [
     "GATE_QUESTION_MAX_BYTES",
     "IDEMPOTENCY_KEY_MAX_CHARS",
     "IDENTIFIER_PATTERN",
+    "INTENT_MAX_CHARS",
     "PAYLOAD_MAX_BYTES",
     "RATE_LIMIT_MAX_PER_MIN",
     "CallAgentRequest",
@@ -56,6 +57,14 @@ PAYLOAD_MAX_BYTES = 32768
 GATE_QUESTION_MAX_BYTES = 4096
 EVIDENCE_MAX_BYTES = 8192
 IDEMPOTENCY_KEY_MAX_CHARS = 128
+
+#: The length bound applied to the intent field BEFORE its value is
+#: ever quoted in a refusal (§6.4's bounded-refusal rule): a caller-
+#: controlled string must not ride an error message into the journal
+#: or the wire. A non-string or over-long intent is refused without
+#: its content; only a value inside this bound is quoted, truncated
+#: to it, in the vocabulary error.
+INTENT_MAX_CHARS = 32
 RATE_LIMIT_MAX_PER_MIN = 60
 
 #: Controlled intent vocabulary for ``ctx.call_agent`` — the typed intents the
@@ -173,7 +182,9 @@ class CallAgentRequest:
     ``target`` is a manifest id or approved agent identity; ``intent`` is one
     of :data:`CALL_AGENT_INTENTS`; ``payload`` is the bounded task content.
     ``idempotency_key`` lets a retried request resolve to the same invocation
-    instead of double-executing (§6.4). Everything authority-bearing — sender,
+    instead of double-executing (§6.4); it is an **identifier** — it must
+    match :data:`IDENTIFIER_PATTERN` — because it rides journal rows in
+    clear and free text does not. Everything authority-bearing — sender,
     parent correlation, mandate, scope — is minted by the host, never sent.
     """
 
@@ -185,12 +196,27 @@ class CallAgentRequest:
     @classmethod
     def parse(cls, params: Mapping[str, Any]) -> CallAgentRequest:
         p = _closed_params("ctx.call_agent", params, _CALL_AGENT_KEYS)
+        # Bound the intent BEFORE it is ever quoted (§6.4's bounded-refusal
+        # rule): a caller-controlled string must not ride an error message
+        # into the journal or the wire. Non-strings and over-long values are
+        # refused WITHOUT their content; only a value inside the length bound
+        # is quoted (truncated to INTENT_MAX_CHARS) by the vocabulary error.
         intent = p["intent"]
+        if (
+            not isinstance(intent, str)
+            or not intent
+            or len(intent) > INTENT_MAX_CHARS
+        ):
+            raise invalid_contracts_error(
+                "ctx.call_agent",
+                f"intent must be a 1..{INTENT_MAX_CHARS}-char string from "
+                f"the controlled vocabulary {sorted(CALL_AGENT_INTENTS)}",
+            )
         if intent not in CALL_AGENT_INTENTS:
             raise invalid_contracts_error(
                 "ctx.call_agent",
-                f"intent {intent!r} is not in the controlled vocabulary "
-                f"{sorted(CALL_AGENT_INTENTS)}",
+                f"intent {intent[:INTENT_MAX_CHARS]!r} is not in the "
+                f"controlled vocabulary {sorted(CALL_AGENT_INTENTS)}",
             )
         key = p["idempotency_key"]
         if (
@@ -202,6 +228,10 @@ class CallAgentRequest:
                 "ctx.call_agent",
                 f"idempotency_key must be 1..{IDEMPOTENCY_KEY_MAX_CHARS} chars",
             )
+        # The key is an identifier, not free text (§6.4): it is the one
+        # inline field that rides journal rows in clear by name, so it must
+        # match the same closed pattern as every other identifier.
+        key = _identifier("ctx.call_agent", "idempotency_key", key)
         return cls(
             target=_identifier("ctx.call_agent", "target", p["target"]),
             intent=intent,

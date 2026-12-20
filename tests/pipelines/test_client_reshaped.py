@@ -112,6 +112,16 @@ _BAD: list[tuple[str, str, dict[str, Any]]] = [
         "ctx.gate",
         {"question": "q", "evidence": {}, "approver": "me"},
     ),
+    (
+        "call_agent.oversized_intent",
+        "ctx.call_agent",
+        {"target": "sub.a", "intent": "x" * 1_000_000, "payload": {}, "idempotency_key": "k"},
+    ),
+    (
+        "call_agent.bad_idempotency_key",
+        "ctx.call_agent",
+        {"target": "sub.a", "intent": "research", "payload": {}, "idempotency_key": "BAD KEY!"},
+    ),
     ("gate.missing_field", "ctx.gate", {"question": "q"}),
     ("gate.empty_question", "ctx.gate", {"question": "", "evidence": {}}),
     ("gate.oversized_question", "ctx.gate", {"question": "x" * 5000, "evidence": {}}),
@@ -165,6 +175,7 @@ class TestCopiedContracts:
         assert client_module.GATE_QUESTION_MAX_BYTES == contracts.GATE_QUESTION_MAX_BYTES
         assert client_module.EVIDENCE_MAX_BYTES == contracts.EVIDENCE_MAX_BYTES
         assert client_module.IDEMPOTENCY_KEY_MAX_CHARS == contracts.IDEMPOTENCY_KEY_MAX_CHARS
+        assert client_module.INTENT_MAX_CHARS == contracts.INTENT_MAX_CHARS
         assert client_module.IDENTIFIER_PATTERN == contracts.IDENTIFIER_PATTERN
 
 
@@ -194,6 +205,27 @@ class TestMessageParity:
         assert str(ctx_exc.value) == str(contract_exc.value)
         assert frames == []  # never reached the wire
 
+
+class TestBoundedRefusal:
+    """A caller-controlled value never rides a refusal unbounded (§6.4)."""
+
+    def test_a_megabyte_intent_is_refused_without_quoting_it(self) -> None:
+        marker = "x" * 1_000_000
+        with pytest.raises(ValueError) as client_exc:
+            _VALIDATORS["ctx.call_agent"](
+                {"target": "sub.a", "intent": marker, "payload": {}, "idempotency_key": "k"}
+            )
+        assert len(str(client_exc.value)) <= 200
+        assert marker not in str(client_exc.value)
+
+    async def test_a_megabyte_intent_refusal_through_the_ctx_stays_bounded(self) -> None:
+        ctx, frames = _ctx()
+        marker = "x" * 1_000_000
+        with pytest.raises(ValueError) as ctx_exc:
+            await ctx.call_agent("sub.a", marker, {}, "k")
+        assert len(str(ctx_exc.value)) <= 200
+        assert marker not in str(ctx_exc.value)
+        assert frames == []  # refused before the wire
 
 class TestCallAgent:
     """The reshaped ``ctx.call_agent``: closed shape, fail fast, no smuggling."""

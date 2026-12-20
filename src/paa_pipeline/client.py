@@ -25,6 +25,7 @@ __all__ = [
     "GATE_QUESTION_MAX_BYTES",
     "IDEMPOTENCY_KEY_MAX_CHARS",
     "IDENTIFIER_PATTERN",
+    "INTENT_MAX_CHARS",
     "INVALID_PARAMS",
     "METHOD_NOT_FOUND",
     "PAYLOAD_MAX_BYTES",
@@ -92,6 +93,7 @@ PAYLOAD_MAX_BYTES = 32768
 GATE_QUESTION_MAX_BYTES = 4096
 EVIDENCE_MAX_BYTES = 8192
 IDEMPOTENCY_KEY_MAX_CHARS = 128
+INTENT_MAX_CHARS = 32
 IDENTIFIER_PATTERN = r"[a-z0-9][a-z0-9._-]{0,63}"
 
 _CALL_AGENT_KEYS = frozenset({"target", "intent", "payload", "idempotency_key"})
@@ -152,12 +154,26 @@ def _validated_call_agent(params: Mapping[str, Any]) -> dict[str, Any]:
     so a multi-fault request is named identically at both ends.
     """
     p = _closed_params("ctx.call_agent", params, _CALL_AGENT_KEYS)
+    # Bound the intent BEFORE it is ever quoted (§6.4's bounded-refusal
+    # rule): non-strings and over-long values are refused WITHOUT their
+    # content; only a value inside the length bound is quoted (truncated
+    # to INTENT_MAX_CHARS) by the vocabulary error.
     intent = p["intent"]
+    if (
+        not isinstance(intent, str)
+        or not intent
+        or len(intent) > INTENT_MAX_CHARS
+    ):
+        raise _contract_refusal(
+            "ctx.call_agent",
+            f"intent must be a 1..{INTENT_MAX_CHARS}-char string from "
+            f"the controlled vocabulary {sorted(CALL_AGENT_INTENTS)}",
+        )
     if intent not in CALL_AGENT_INTENTS:
         raise _contract_refusal(
             "ctx.call_agent",
-            f"intent {intent!r} is not in the controlled vocabulary "
-            f"{sorted(CALL_AGENT_INTENTS)}",
+            f"intent {intent[:INTENT_MAX_CHARS]!r} is not in the "
+            f"controlled vocabulary {sorted(CALL_AGENT_INTENTS)}",
         )
     key = p["idempotency_key"]
     if not isinstance(key, str) or not key or len(key) > IDEMPOTENCY_KEY_MAX_CHARS:
@@ -165,6 +181,9 @@ def _validated_call_agent(params: Mapping[str, Any]) -> dict[str, Any]:
             "ctx.call_agent",
             f"idempotency_key must be 1..{IDEMPOTENCY_KEY_MAX_CHARS} chars",
         )
+    # The key is an identifier, not free text (§6.4): it rides journal
+    # rows in clear, so it must match the closed identifier pattern.
+    key = _identifier("ctx.call_agent", "idempotency_key", key)
     return {
         "target": _identifier("ctx.call_agent", "target", p["target"]),
         "intent": intent,
