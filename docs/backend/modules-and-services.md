@@ -19,12 +19,12 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Key behaviors:**
 - `dotenv_value` parses `.env` **without** writing to `os.environ` — provider
   API keys are named per registry row, not stored as settings fields
-  (`config.py:975`).
+  (`config.py:1005`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
   `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:436`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
   (`config.py:454`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:912`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:942`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
@@ -355,7 +355,7 @@ via `resolved_api_key()` (env first, then `.env` via `dotenv_value`, never
 `KNOWN_PROVIDERS`, `provider_names`.
 
 **Failure behavior:** `UnknownProviderError` lists valid names on typo
-(`models/registry.py:67`).
+(`models/registry.py:68`).
 
 ### `models/router.py` — EscalatingModelRouter
 **Responsibility:** Local-first, escalates to frontier on failure when policy

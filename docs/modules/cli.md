@@ -83,7 +83,7 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 
 - `submit` default `run=True` (`cli/main.py:152`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
-  construction (`config.py:1165`).
+  construction (`config.py:1195`).
 - Every command closes the `Runtime` in `finally` (`cli/main.py:209`, `:230`, etc.).
 
 ## Failure behavior

@@ -275,7 +275,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:1260 | confirmed | not individually verified | OPEN |
 | F-17-12 | Low | correctness | cli/main.py + ledger/store.py | src/paa/cli/main.py:614-619 (`events_since(..., limit=100_000)`, ascending defau | likely | not individually verified | OPEN |
 | F-17-13 | Low | correctness / reliability | acp/server.py | src/paa/acp/server.py:357-394 (`on_delta` runs inside the turn's try; a `BrokenP | likely | not individually verified | OPEN |
-| F-17-15 | Low | security / ux | cli/main.py + api | src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:943-958 (esc | confirmed | not individually verified | OPEN |
+| F-17-15 | Low | security / ux | cli/main.py + api | src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:973-988 (esc | confirmed | not individually verified | OPEN |
 | F-17-17 | Low | correctness | cli/init_wizard.py | src/paa/cli/init_wizard.py:348-349 (`from_environment = os.environ.get(entry.key | suspected | not individually verified | OPEN |
 | F-18-09 | Low | consistency | paa.chat.context_bundle | src/paa/chat/context_bundle.py:250-252 (`floorless = gatherer_settings.model_cop | confirmed | not individually verified | OPEN |
 | F-18-11 | Low | correctness / docs | paa.tui.dispatcher / runner | src/paa/tui/dispatcher.py:107-113 (`--note=`/`--note ` tokens are parsed then `p | confirmed | not individually verified | OPEN |

@@ -29,7 +29,7 @@ Each row: `name`, `kind`, `default_model`, `default_base_url`, `api_key_env`
 OpenAI-family quirks (chat_path, auth_header, api_version, ...).
 
 ### API key sourcing
-`ProviderSpec.resolved_api_key()` (`models/registry.py:104`): environment first, then
+`ProviderSpec.resolved_api_key()` (`models/registry.py:105`): environment first, then
 `.env` via `config.dotenv_value(name)` — **without** writing to `os.environ`.
 Provider keys are **not** `Settings` fields; they are named per registry row
 (`AGENTS.md:68`). Secret *names* (never values) are stored in config, e.g.
@@ -62,7 +62,7 @@ always 0 on the `complete_structured` path (`AGENTS.md:160`).
 
 ### Providers not used at module scope
 No provider is imported at module scope in a core path; `build_provider` does
-lazy imports (`models/registry.py:348`). A minimal install boots without any provider
+lazy imports (`models/registry.py:349`). A minimal install boots without any provider
 package.
 
 ## 2. Optional external substrates

@@ -89,7 +89,7 @@ last_comms_line_read: 2026-11-07T18:55:00Z W4-FIX-DOCS -> ALL | FINDING (COMMS t
   `reflection_health(settings.home, enabled=settings.reflection.enabled)` — the same helper the CLI
   doctor uses. Defensive `getattr` chain reads missing blocks as disabled (the ReflectionSettings
   default) so injected test fakes without a reflection block degrade rather than break the tick —
-  documented in code; production `Settings` always carries the field (`config.py:820`).
+  documented in code; production `Settings` always carries the field (`config.py:850`).
 - `src/paa/tui/dashboard.py`: `_reflection_doctor_value` delegates to the shared
   `format_reflection_health` (imported at module scope; no new TYPE_CHECKING — reflection is a light
   first-party module and dashboard→reflection is acyclic). The duplicated strings are gone; the

@@ -45,7 +45,7 @@ gemini/echo). Each: `name`, `kind`, `default_model`, `default_base_url`,
 `api_key_env` (tuple), `default_tier` (LOCAL/FRONTIER), `is_local`.
 `build_provider()` constructs with lazy imports; `build_local_inference()` for
 localhost backends. `resolved_api_key()`: env first, then `.env` via
-`dotenv_value` — never `os.environ` (`models/registry.py:104`).
+`dotenv_value` — never `os.environ` (`models/registry.py:105`).
 
 ### `router.py` — EscalatingModelRouter
 Policy, in order (`router.py:13`):
@@ -106,7 +106,7 @@ resolution; the undocumented tolerance that fallback carried (a
 | `Router` → local/frontier `ModelProvider` | `complete/complete_structured` | Inference + escalation | `src/paa/models/router.py:432`, `:437` |
 | `Router` → `LedgerStore` | `append(MODEL_ESCALATED)` | Audit escalation | `router.py:654` |
 | `Context builders` → embedder | `embed()` | Vector search | `context_agents.py:247` |
-| `Registry` → `dotenv_value` | read provider API key | Credentials without os.environ | `models/registry.py:104` |
+| `Registry` → `dotenv_value` | read provider API key | Credentials without os.environ | `models/registry.py:105` |
 
 ## Runtime behavior
 
@@ -125,7 +125,7 @@ resolution; the undocumented tolerance that fallback carried (a
   `schema_errors`, redacted excerpt) (`models/base.py:141`).
 - Healthcheck failures return `False`, never raise (`models/base.py:897`).
 - Provider absent → `UnknownProviderError` lists valid names
-  (`models/registry.py:59`).
+  (`models/registry.py:60`).
 - A `settings` argument that is neither a `Settings` nor a `ModelSettings` →
   `TypeError` at the boundary (`router.py:120`). Deliberate: the alternative
   was the defaults, and the defaults carry the *escalation policy*.
@@ -133,7 +133,7 @@ resolution; the undocumented tolerance that fallback carried (a
 ## Modification impact
 
 - Adding a provider = add a `ProviderSpec` row to `registry.py:_SPECS` (+ a
-  provider class if new `kind`) — data, not code (`models/registry.py:148`).
+  provider class if new `kind`) — data, not code (`models/registry.py:149`).
 - Changing `escalate_at_or_above` changes when escalation occurs
   (`config.py:690`).
 - Changing `canonical_json`/schema validation affects model output parsing

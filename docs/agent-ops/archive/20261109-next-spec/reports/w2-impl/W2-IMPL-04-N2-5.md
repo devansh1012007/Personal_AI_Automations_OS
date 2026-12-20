@@ -49,7 +49,7 @@ Commands: `pytest tests/coder/test_secret_hygiene.py -q`,
   host env never inherited; child env = `build_child_env(spec)` (DryRun
   records the real one at `sandbox/dryrun_backend.py:91`). So a bash echo of
   `$env:CANARY` can only leak if the caller explicitly allowlists it.
-- `dotenv_value` reads `Path.cwd() / ".env"` [VERIFIED `src/paa/config.py:896-939`],
+- `dotenv_value` reads `Path.cwd() / ".env"` [VERIFIED `src/paa/config.py:926-969`],
   cache cleared by `reset_dotenv_cache()`. Test chdirs to `tmp_path`.
 - Prior art: `tests/coder/test_shell_tools.py:340-362`
   `test_canary_absent_but_allowlisted_present` (real sandbox, slow,
