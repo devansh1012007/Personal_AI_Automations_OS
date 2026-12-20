@@ -45,7 +45,7 @@ Working map of the subsystems this campaign touches. Line refs refreshed at the 
 
 - `src/paa/acp/client.py` — start via SandboxSpec (:174-207); initialize protocolVersion=1 (:247-281); new_session (:283-298); prompt one turn (:300-344); cancel (:346-348); close idempotent (:219-243); permission mediation deterministic policy (:525-600, ask→denied_unattended :698-707); fs read scoped 64KB (:602-648).
 - `src/paa/acp/protocol.py` — PROTOCOL_VERSION=1 (:140); agent_message_chunk only (:160-163); parse_prompt_text refuses resource_link (:251-275).
-- `src/paa/acp/opencode.py` + `src/paa/cli/acp.py` — binary resolve + `==1.19.6` probe + acp --help (:23-95; cli :316-372); `--pass-env` allowlist 12 provider keys (:159-174), `_provider_environment` refuses unset/non-allowlisted (:177-194).
+- `src/paa/acp/opencode.py` + `src/paa/cli/acp.py` — binary resolve + `==1.19.6` probe + acp --help (:23-95; cli :321-376); `--pass-env` allowlist 12 provider keys (:163-178), `_provider_environment` refuses unset/non-allowlisted (:181-198).
 - `src/paa/thread/harness.py` — `HarnessBinding` (:234-360: evidence_tier_cap default T1, known_bypass_paths, env_allowlist, version_range, host_path_argv); verification vocabulary T1/T2/T3 (:66); `verify_installed_version` sandbox probe (:368-424); `HARNESS_FACTS_UNVERIFIED` (:426-443); vendor rows claude-code/codex/opencode all T1 (:507-594); static registry (:599-605).
 - `src/paa/thread/engine.py` — `run_segment` (:651-849): verified binding, probe, handoff packet, workspace manifest, sandbox/recorder run; resume refusals RESUME_WORKSPACE_{CLEAN,DRIFTED,UNKNOWN} (:958-970).
 - Tests: tests/acp/ (offline fake_agent), tests/thread/test_harness*.py, tests/credentials/.
