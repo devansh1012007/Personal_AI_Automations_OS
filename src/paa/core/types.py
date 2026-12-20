@@ -453,9 +453,10 @@ class EventType(str, enum.Enum):
     #     budget_reservation_key, timeout_s, started_at}
     #   SUBAGENT_CHILD_FINISHED         {…the STARTED identity keys…,
     #     evidence_tier_achieved, result_digest?, worktree_before_digest?,
-    #     worktree_after_digest?, budget_reservation_key, started_at,
-    #     ended_at, timed_out, cancelled, exit_state, detail}
-    #   SUBAGENT_CHILD_FAILED           {…, resume_policy, parked, detail}
+    #     worktree_after_digest?, bypass_paths, started_at, ended_at,
+    #     timed_out, cancelled, exit_state, detail}
+    #   SUBAGENT_CHILD_FAILED           {…, evidence_tier_achieved?,
+    #     resume_policy, parked, detail}
     #   SUBAGENT_CHILD_OUTCOME_UNKNOWN  {…, resume_policy, parked, detail}
     #
     # An unknown external outcome is recorded, never retried: the FAILED and
