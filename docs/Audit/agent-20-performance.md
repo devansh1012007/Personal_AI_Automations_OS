@@ -149,7 +149,7 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Confidence: confirmed
 - Category: performance / ux
 - Component: tui.chat.widgets / tui.chat.app
-- Location: `src/paa/tui/chat/widgets.py:356-362` (`_append_block` — `self._blocks.append(block)`, no trim ever; also `system_line` appends per note, widgets.py:282-285), `widgets.py:308-312` (`_active_block` — linear scan), `widgets.py:357-365` (`_refresh_block`: `self._blocks.index(block)` is O(n) and the prefix-sum correction `for i in range(index + 1, len(self._starts)): self._starts[i] += delta` is O(n) per call), driven from `src/paa/tui/chat/app.py:700-713` (`sink` flushes at `_STREAM_FLUSH_SECONDS = 0.03`, src/paa/tui/chat/app.py:108) and `src/paa/tui/chat/app.py:703`.
+- Location: `src/paa/tui/chat/widgets.py:356-362` (`_append_block` — `self._blocks.append(block)`, no trim ever; also `system_line` appends per note, widgets.py:282-285), `widgets.py:308-312` (`_active_block` — linear scan), `widgets.py:366-378` (`_refresh_block`: `self._blocks.index(block)` is O(n) and the prefix-sum correction `for i in range(index + 1, len(self._starts)): self._starts[i] += delta` is O(n) per call), driven from `src/paa/tui/chat/app.py:700-713` (`sink` flushes at `_STREAM_FLUSH_SECONDS = 0.03`, src/paa/tui/chat/app.py:108) and `src/paa/tui/chat/app.py:703`.
 - Root cause: the virtualized stream keeps every message block for the session's lifetime, and the streaming refresh path does a linear list search plus a linear prefix-sum fix-up per flush.
 - Trigger: one long-running chat session (thousands of messages/notes); every streamed reply.
 - Expected: per-flush UI work bounded (constant or O(log n)); resident memory bounded or trimmable.
