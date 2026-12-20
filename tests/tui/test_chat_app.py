@@ -301,3 +301,23 @@ async def test_memory_rail_returns_on_wide_terminal(
         assert chat.rail.styles.display == "block"
         assert chat.rail.styles.width.value == 36
         await _wait_for_setup(app)
+
+
+async def test_stop_turn_awaits_active_turn_cancellation(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    app = ChatApp(wiring)
+    async with app.run_test():
+        started = asyncio.Event()
+
+        async def parked_turn() -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(parked_turn())
+        app._turn_task = task
+        await started.wait()
+        await app._stop_turn()
+        assert task.done()
+        assert task.cancelled()

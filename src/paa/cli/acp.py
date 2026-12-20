@@ -66,19 +66,19 @@ class _StdoutSink:
         self._buffer.flush()
 
 
-async def _stdin_reader() -> asyncio.StreamReader:
-    """A stream reader over stdin, the asyncio way (the mcp serve pattern)."""
+async def _stdin_reader() -> tuple[asyncio.StreamReader, asyncio.ReadTransport]:
+    """Return stdin's stream reader and its transport for explicit teardown."""
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     protocol = asyncio.StreamReaderProtocol(reader)
     try:
-        await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+        transport, _ = await loop.connect_read_pipe(lambda: protocol, sys.stdin)
     except (NotImplementedError, ValueError) as exc:
         raise SystemExit(
             "paa acp serve must be spawned with a pipe on stdin; see your "
             "editor's ACP agent configuration."
         ) from exc
-    return reader
+    return reader, transport
 
 
 @app.command("serve")
@@ -111,7 +111,11 @@ def serve(
                     runtime, extensions=_extension_surface(runtime)
                 )
             )
-            await server.serve(await _stdin_reader(), _StdoutSink())
+            reader, stdin_transport = await _stdin_reader()
+            try:
+                await server.serve(reader, _StdoutSink())
+            finally:
+                stdin_transport.close()
         finally:
             await runtime.close()
 

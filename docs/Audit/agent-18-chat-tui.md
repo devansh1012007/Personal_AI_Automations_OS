@@ -73,7 +73,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Actual: `clear_human_gate(cid, approved=False)` fires, `HUMAN_GATE_REJECTED` is written on the lineage, and the task is terminally rejected. The transcript line does say `approved=False`, but only after the destructive row landed.
 - Impact: A deterministic human gate (the system's central approval mechanism) can be permanently rejected by an ambiguous one-word command in the operator's own dashboard. UI state matches the ledger, but the ledger records a decision the operator did not make.
 - Recommended fix: In dispatcher.py, refuse a flag-less `gate` (raise ValueError with usage), or map `""` to a distinct CommandResult kind; in runner.py, stop deriving a bool from a string tri-state.
-- Missing test: `dispatch("gate <uid>", snapshot)` default-case test plus a runner `_execute` test asserting no `clear_human_gate` call when no flag was passed. Existing tests (tests/tui/test_dispatcher.py:109-130) cover only `--approve`/`--reject`.
+- Missing test: `dispatch("gate <uid>", snapshot)` default-case test plus a runner `_execute` test asserting no `clear_human_gate` call when no flag was passed. Existing tests (tests/tui/test_dispatcher.py:116-130) cover only `--approve`/`--reject`.
 
 ### [F-18-02] The `paa chat` product never wires the extension surface — skills installed from its own Loop Console can never be dispatched by its turns
 - Severity: High
@@ -193,7 +193,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: threading
 - Component: paa.tui.runner
-- Location: src/paa/tui/runner.py:384-412 (`_read_line`: `asyncio.wait_for(..., timeout=REFRESH_SECONDS * 10)` over `run_in_executor`/`to_thread`), src/paa/tui/runner.py:581-599 (loop calls `_read_line` every iteration)
+- Location: src/paa/tui/runner.py:482-511 (`_read_line`: `asyncio.wait_for(..., timeout=REFRESH_SECONDS * 10)` over `run_in_executor`/`to_thread`), src/paa/tui/runner.py:683-708 (loop calls `_read_line` every iteration)
 - Root cause: Cancelling `wait_for` does not stop the executor thread inside `input()`; the abandoned thread keeps holding the terminal. After the timeout the loop redraws and spawns a fresh reader; the old one still competes for stdin.
 - Trigger: Operator idle for ~20 s (2.0 s x 10) at the dashboard, repeatedly.
 - Expected: One persistent reader thread with a queue, or no timeout on the real-terminal path.
@@ -214,7 +214,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Actual: `note=None` written; the attestation loses the human's stated reason.
 - Impact: Weakens the audit value of gate decisions; a comment asserts behavior the code does not have.
 - Recommended fix: Parse the note into args (handling both `--note=v` and `--note v`) and pass it through.
-- Missing test: `dispatch("gate <uid> --approve --note=hi")` asserting `args["note"] == "hi"` (the existing test only asserts approved, tests/tui/test_dispatcher.py:114-129).
+- Missing test: `dispatch("gate <uid> --approve --note=hi")` asserting `args["note"] == "hi"` (the existing test only asserts approved, tests/tui/test_dispatcher.py:116-130).
 
 ### [F-18-12] Unhandled worker exceptions crash the whole chat app (Textual default), against the surface's own "no raw traceback" rule
 - Severity: Medium
@@ -235,7 +235,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux / consistency
 - Component: paa.tui.chat.app
-- Location: src/paa/tui/chat/app.py:580-584 (`except Exception` -> `chat.stream.mark_cancelled()`), src/paa/tui/chat/app.py:602-604 (ledger-failed turns -> `finalize_streaming("")`, leaving an empty assistant block), widgets.py:256-262 (mark_cancelled only stops the caret)
+- Location: src/paa/tui/chat/app.py:580-584 (`except Exception` -> `chat.stream.mark_cancelled()`), src/paa/tui/chat/app.py:602-604 (ledger-failed turns -> `finalize_streaming("")`, leaving an empty assistant block), widgets.py:274-280 (mark_cancelled only stops the caret)
 - Root cause: One visual path ("caret off, keep partial text") serves both cancelled and failed turns; differentiation is only in the system line text.
 - Trigger: Model failure mid-stream vs operator Esc.
 - Expected: A distinct failed marker on the block (the ledger vocabulary separates CANCELLED/FAILED exactly so the UI can).
