@@ -29,7 +29,7 @@ import secrets
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 __all__ = [
     "CALL_AGENT_INTENTS",
@@ -73,6 +73,43 @@ _CALL_AGENT_KEYS = frozenset({"target", "intent", "payload", "idempotency_key"})
 _GATE_KEYS = frozenset({"question", "evidence"})
 _POLICY_KEYS = frozenset({"action", "resource"})
 _TOKEN_KEYS = frozenset({"token", "token_digest"})
+
+
+class TokenVerificationError(ValueError):
+    """A bearer token failed verification.
+
+    ``reason`` is one of the controlled strings: ``expired``, ``revoked``,
+    ``unknown``, ``cross_run``, ``rate_limited``. Hosts map it to a wire
+    refusal; packages see only the reason, never which check failed inside
+    the authority store.
+    """
+
+    def __init__(self, reason: str, detail: str = "") -> None:
+        reasons = {"expired", "revoked", "unknown", "cross_run", "rate_limited"}
+        if reason not in reasons:
+            raise invalid_contracts_error(
+                "token.verify", f"reason {reason!r} not in {sorted(reasons)}"
+            )
+        super().__init__(detail or reason)
+        self.reason = reason
+
+
+class TokenVerifier(Protocol):
+    """The host-side authority over run-scoped tokens (spec §6.3).
+
+    Implementations own the issued-token registry, the revocation set, expiry
+    and per-token request-rate state, and persist only token *digests* — the
+    bearer secret never touches durable evidence. The host calls ``verify``
+    on every request that presents a token; a token scoped to another run is
+    refused with the ``cross_run`` reason even if the bearer is otherwise
+    valid.
+    """
+
+    def verify(
+        self, bearer: str, serving_run_id: uuid.UUID
+    ) -> RunScopedTokenClaims:
+        """Return the claims when the bearer is valid for ``serving_run_id``."""
+        ...
 
 
 def invalid_contracts_error(method: str, reason: str) -> ValueError:
