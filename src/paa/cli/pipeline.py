@@ -1009,13 +1009,17 @@ async def _run_mcp_host_pipeline(goal: str) -> None:
         server = await MCPServer.from_runtime(
             rt, expected_token=await _resolve_token(None)
         )
-        run_id, result = await run_mcp_host_session(
-            server,
-            rt.ledger,
-            reader=await _stdin_reader(),
-            sink=_StdoutSink(),
-            harness=goal,
-        )
+        reader, stdin_transport = await _stdin_reader()
+        try:
+            run_id, result = await run_mcp_host_session(
+                server,
+                rt.ledger,
+                reader=reader,
+                sink=_StdoutSink(),
+                harness=goal,
+            )
+        finally:
+            stdin_transport.close()
         colour = "green" if result.status.value == "completed" else "yellow"
         console.print(f"[{colour}]{result.status.value}[/{colour}] {result.summary}")
         console.print(f"[dim]correlation: {run_id}[/dim]")

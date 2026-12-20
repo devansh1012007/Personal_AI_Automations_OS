@@ -101,7 +101,6 @@ async def test_gather_rows_exposes_ledger_read_errors() -> None:
     assert rows == []
     assert errors and "ledger read failed" in errors[0]
 
-
 async def test_read_line_returns_a_real_stdin_line(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -506,11 +506,9 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
     teardown can never pin process exit.
 
     This function never times out — a read, once started, stays in flight
-    until it yields a line or EOF. Distinguishing the two is the caller's
-    job: :func:`run_tui` bounds how long it *waits* (an expired window is an
-    idle operator, not an exit) while the pending read survives via
-    :func:`asyncio.shield`, so no second read is ever started beside a
-    blocked one.
+    until it yields a line or EOF. The command-driven dashboard does not
+    redraw until this one read completes, so output never collides with the
+    operator's active input line.
     """
     if callable(stdin):
         return await _read_on_daemon_thread(stdin)
@@ -578,6 +576,9 @@ async def _execute(
         case CommandKind.HELP:
             transcript.append(result.note or "help shown")
             return None
+        case CommandKind.REFRESH:
+            # The next loop iteration takes and renders a fresh snapshot.
+            return None
         case CommandKind.QUIT:
             return "quitting"
         case CommandKind.IGNORE:
@@ -610,12 +611,28 @@ async def _display_panels(
             proj = await _latest_projection(rt, cid)
             if proj is not None:
                 panels.append(render_status(proj, theme))
+            else:
+                panels.append(
+                    Text(
+                        f"no task projection found for {cid} "
+                        "(task missing or ledger read failed)",
+                        style=theme.colour("dashboard.error"),
+                    )
+                )
     elif kind == CommandKind.LEDGER:
         cid = result.args.get("correlation_id")
         if cid:
             events = await _latest_events(rt, cid)
             if events:
                 panels.append(render_ledger(events, cid, theme))
+            else:
+                panels.append(
+                    Text(
+                        f"no ledger events found for {cid} "
+                        "(task missing or ledger read failed)",
+                        style=theme.colour("dashboard.error"),
+                    )
+                )
     elif kind == CommandKind.HELP:
         panels.append(render_help(theme))
     # NEW / DRIVE / GATE / QUIT / IGNORE carry no extra view: their side

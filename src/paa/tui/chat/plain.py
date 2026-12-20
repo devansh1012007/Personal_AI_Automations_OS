@@ -50,7 +50,7 @@ from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.errors import ErrorKind, classify, microcopy
 from paa.tui.chat.journal import Journal, journal_for_home
-from paa.tui.chat.render import AnsiSanitizer, fmt_tokens, sanitize
+from paa.tui.chat.render import TerminalSanitizer, fmt_tokens, sanitize
 from paa.tui.chat.wiring import ChatWiring
 
 if TYPE_CHECKING:
@@ -377,7 +377,7 @@ class PlainChat:
         if session_id is None:
             raise PaaError("no session yet — setup has not run")
         self._write_raw(_REPLY_LABEL)
-        sanitizer = AnsiSanitizer()
+        sanitizer = TerminalSanitizer()
 
         async def sink(delta: str) -> None:
             self._write_raw(sanitizer.feed(delta))

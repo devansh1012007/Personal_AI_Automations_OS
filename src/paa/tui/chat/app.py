@@ -418,7 +418,8 @@ class ChatApp(App[None]):
             self._show(ConsoleScreen())
 
     async def on_unmount(self) -> None:
-        """Session state autosaves (spec §3.2 crash-safety)."""
+        """Drain the detached turn before the app and its runtime are torn down."""
+        await self._stop_turn()
         self._save_draft_now()
 
     # -- session lifecycle -----------------------------------------------------
@@ -1252,6 +1253,6 @@ class ChatApp(App[None]):
             self.back_to_chat()
 
     async def action_quit(self) -> None:
-        """Quit (the base signature is async in Textual 8; ``self.exit`` is not)."""
+        """Stop and await an active turn before closing the runtime."""
         await self._stop_turn()
         self.exit()

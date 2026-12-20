@@ -36,6 +36,7 @@ class CommandKind(str, enum.Enum):
     LEDGER = "ledger"
     GATE = "gate"
     DOCTOR = "doctor"
+    REFRESH = "refresh"
     HELP = "help"
     IGNORE = "ignore"  # blank / whitespace-only line: swallow and continue
     QUIT = "quit"
@@ -81,6 +82,8 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
         return CommandResult(kind=CommandKind.HELP, note="type 'help' for the command list")
     if head == "doctor":
         return CommandResult(kind=CommandKind.DOCTOR)
+    if head in {"refresh", "r"}:
+        return CommandResult(kind=CommandKind.REFRESH)
 
     match head:
         case "new":
@@ -98,7 +101,8 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             if len(rest) < 1:
                 raise ValueError("usage: status <correlation-id>")
             cid = parse_correlation_id(rest[0])
-            # Active dashboard rows are not the full lineage index.
+            # The snapshot only contains open tasks. Historical task
+            # projections are retrieved by the runner from the ledger.
             return CommandResult(
                 kind=CommandKind.STATUS,
                 args={"correlation_id": str(cid)},
@@ -107,7 +111,7 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             if len(rest) < 1:
                 raise ValueError("usage: ledger <correlation-id>")
             cid = parse_correlation_id(rest[0])
-            # Completed lineages remain inspectable through the ledger.
+            # Completed correlations remain accessible in ledger history.
             return CommandResult(
                 kind=CommandKind.LEDGER,
                 args={"correlation_id": str(cid)},
@@ -126,7 +130,8 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
                 if tok in {"--approve", "--reject"}:
                     if approved is not None:
                         raise ValueError(
-                            "choose exactly one of --approve or --reject"
+                            "specify exactly one gate decision flag: "
+                            "--approve or --reject (not repeated or combined)"
                         )
                     approved = tok == "--approve"
                     in_note = False
