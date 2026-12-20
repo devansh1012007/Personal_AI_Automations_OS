@@ -242,9 +242,10 @@ class TokenLedger:
                 "unknown", "the presented bearer is not a non-empty string"
             )
         found: _TokenState | None = None
+        bearer_bytes = bearer.encode("utf-8")  # loop-invariant: encode once
         for state in self._tokens.values():
             candidate = hashlib.sha256(
-                state.canonical + bearer.encode("utf-8")
+                state.canonical + bearer_bytes
             ).hexdigest()
             if state.token.verify_digest(candidate):
                 found = state
