@@ -14,7 +14,9 @@ test is deterministic.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import uuid
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -463,3 +465,74 @@ async def test_the_projection_stays_unperturbed_by_child_rows(
     assert EventType.SUBAGENT_CHILD_OUTCOME_UNKNOWN.value not in projection.unknown_events
     assert not projection.is_terminal
     assert _child_rows(events)
+
+
+def _expected_manifest_digest(manifest: SubagentManifest) -> str:
+    """The canonical-form digest, recomputed here independently of the
+    orchestrator's helper — the test derives its own expectation."""
+    import json
+
+    declared = {
+        "id": manifest.id,
+        "version": manifest.version,
+        "capabilities": sorted(manifest.capabilities),
+        "harness_kind": manifest.harness_kind,
+        "mediation_mode": manifest.mediation_mode,
+        "evidence_tier": manifest.evidence_tier,
+        "resume": manifest.resume,
+        "write_scope": sorted(manifest.write_scope),
+        "env_allowlist": sorted(manifest.env_allowlist),
+        "known_bypass_paths": sorted(manifest.known_bypass_paths),
+        "expertise": manifest.expertise,
+        "binding_id": manifest.binding_id,
+        "concurrency_cap": manifest.concurrency_cap,
+        "wall_clock_limit_s": manifest.wall_clock_limit_s,
+        "spend_cap": manifest.spend_cap,
+    }
+    return hashlib.sha256(
+        json.dumps(declared, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+async def test_the_started_row_binds_the_invocation_record_facts(
+    ledger: LedgerStore, tmp_path
+) -> None:
+    # Spec §5.4, additive keys: the STARTED row carries the grant (the
+    # exercised authority the ASSIGNED row journals — one derivation, not a
+    # second set-difference), the grant's domain digest, and the manifest's
+    # canonical-form digest.
+    adapter = _ScriptedAdapter(result=_result(InvocationOutcome.COMPLETED))
+    result, events, _, _ = await _delegate(ledger, adapter, tmp_path, scope=_scope())
+
+    assert result.ok is True
+    started = _child_rows(events)[0].payload
+    assert started["granted_capabilities"] == ["refactor"]
+    assert started["delegated_write_domain_digest"] == hashlib.sha256(
+        b"workspace"
+    ).hexdigest()
+    assert started["manifest_digest"] == _expected_manifest_digest(_manifest())
+    uuid.UUID(started["invocation_id"])  # the unchanged identity keys ride along
+
+
+async def test_the_terminal_row_carries_budget_authority_and_usage(
+    ledger: LedgerStore, tmp_path
+) -> None:
+    # budget_authority is the obligations' spend-enforcement place (the
+    # command row is provider-enforced, ADR-0060 §4); usage_note rides when
+    # the adapter reported it and is honest-absent when it did not.
+    adapter = _ScriptedAdapter(
+        result=replace(
+            _result(InvocationOutcome.COMPLETED),
+            usage_note="tokens_consumed=12 latency_ms=1.0 model_used=fake",
+        )
+    )
+    _, events, _, _ = await _delegate(ledger, adapter, tmp_path, scope=_scope())
+    finished = _child_rows(events)[1].payload
+    assert finished["budget_authority"] == "provider"
+    assert finished["usage_note"] == "tokens_consumed=12 latency_ms=1.0 model_used=fake"
+
+    unreported = _ScriptedAdapter(result=_result(InvocationOutcome.COMPLETED))
+    _, events, _, _ = await _delegate(ledger, unreported, tmp_path, scope=_scope())
+    finished = _child_rows(events)[1].payload
+    assert finished["budget_authority"] == "provider"
+    assert "usage_note" not in finished  # honest-absent, never a placeholder

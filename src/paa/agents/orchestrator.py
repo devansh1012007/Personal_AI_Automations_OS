@@ -927,7 +927,7 @@ class ChiefOrchestrator:
             if winning.harness_kind != "internal":
                 return await self._invoke_external_child(
                     ctx=ctx, child_ctx=child_ctx, decision=decision,
-                    manifest=winning, mandate=mandate, payload=payload,
+                    manifest=winning, mandate=mandate, payload=payload, exercised=exercised,
                 )
             return await self._invoke_internal_child(
                 ctx=ctx, child_ctx=child_ctx, decision=decision, manifest=winning, mandate=mandate,
@@ -1624,8 +1624,17 @@ class ChiefOrchestrator:
         manifest: SubagentManifest,
         mandate: DispatchMandate,
         payload: dict[str, Any],
+        exercised: DelegatedAuthority,
     ) -> AgentResult[Any]:
         """Execute one admitted external child through the adapter registry.
+
+        ``exercised`` is the winning manifest's exercised authority — the
+        :class:`~paa.agents.dispatch.DelegatedAuthority`
+        ``mediate_delegation`` derived for the ASSIGNED row — passed through
+        so the child lifecycle rows journal the grant from the *same*
+        derivation instead of recomputing it (spec §5.4's invocation-record
+        bindings; one source, documented on the payload contract in
+        ``paa.core.types``).
 
         Journal order is the invariant (ledger before side effect, and
         exactly one terminal row per child):
@@ -1681,6 +1690,17 @@ class ChiefOrchestrator:
             "binding_id": manifest.binding_id,
             "adapter_kind": manifest.harness_kind,
             "budget_reservation_key": reservation_key,
+            # Spec §5.4, additive keys: the invocation-record bindings. The
+            # granted sets are the exercised authority `_exercised_child_authority`
+            # already derived for the ASSIGNED row — one derivation, journaled
+            # twice, never a second set-difference; the digests are the repo's
+            # inline hex sha256 (sources documented on the payload contract
+            # in paa.core.types).
+            "granted_capabilities": sorted(exercised.child_capabilities),
+            "delegated_write_domain_digest": _delegated_domain_digest(
+                sorted(exercised.child_write_domains)
+            ),
+            "manifest_digest": _manifest_digest(manifest),
         }
         # Ledger before side effect: the child-start row commits before the
         # adapter is even resolved, so a crash here leaves a lineage that
@@ -1716,6 +1736,10 @@ class ChiefOrchestrator:
             env_release=self._release_env_for(manifest),
             task_context=self._child_workspace_of(ctx),
         )
+        # The spend-enforcement place the obligations name (ADR-0060 §4): one
+        # source, journaled on every terminal row (see the payload contract
+        # in paa.core.types).
+        budget_authority = decision.enforcement.spend_enforced_by
         try:
             adapter = await self._adapter_for(adapter_kind)
             result = await adapter.invoke(invocation)
@@ -1736,6 +1760,7 @@ class ChiefOrchestrator:
                 timed_out=False,
                 cancelled=True,
                 result=None,
+                budget_authority=budget_authority,
                 resume_policy=mandate.resume_policy,
                 parked=False,
                 detail="the parent cancelled the child; the adapter killed and reaped it",
@@ -1757,6 +1782,7 @@ class ChiefOrchestrator:
                 timed_out=False,
                 cancelled=False,
                 result=None,
+                budget_authority=budget_authority,
                 resume_policy=mandate.resume_policy,
                 parked=False,
                 detail=_child_detail(exc.message, exc.details.get("reason")),
@@ -1776,6 +1802,7 @@ class ChiefOrchestrator:
                 timed_out=False,
                 cancelled=False,
                 result=None,
+                budget_authority=budget_authority,
                 resume_policy=mandate.resume_policy,
                 parked=True,
                 detail=_child_detail(
@@ -1804,6 +1831,7 @@ class ChiefOrchestrator:
             timed_out=timed_out,
             cancelled=cancelled,
             result=result,
+            budget_authority=budget_authority,
             resume_policy=mandate.resume_policy,
             parked=parked if event is EventType.SUBAGENT_CHILD_OUTCOME_UNKNOWN else False,
             detail=result.detail,
@@ -1825,6 +1853,7 @@ class ChiefOrchestrator:
         resume_policy: str | None,
         parked: bool,
         detail: str,
+        budget_authority: str,
     ) -> None:
         """Write the one terminal row an external child's run ends with.
 
@@ -1832,6 +1861,8 @@ class ChiefOrchestrator:
         so a redelivered emit dedupes instead of double-journaling; the
         adapter's attested facts ride the payload when it returned a result,
         and the park facts ride every FAILED and OUTCOME_UNKNOWN row.
+        ``budget_authority`` is the obligations' spend-enforcement place
+        (ADR-0060 §4), repeated on every terminal row.
         """
         payload: dict[str, Any] = {
             **identity,
@@ -1843,6 +1874,10 @@ class ChiefOrchestrator:
             "detail": _child_detail(detail, None),
             "resume_policy": resume_policy,
             "parked": parked,
+            # Spec §5.4, additive: where the child's spend is enforced —
+            # the assignment's EnforcementObligations, the same fact the
+            # ASSIGNED row journals reconciled.
+            "budget_authority": budget_authority,
         }
         if result is not None:
             payload["evidence_tier_achieved"] = result.evidence_tier_achieved
@@ -1853,6 +1888,10 @@ class ChiefOrchestrator:
                 payload["worktree_before_digest"] = result.worktree_before_digest
             if result.worktree_after_digest is not None:
                 payload["worktree_after_digest"] = result.worktree_after_digest
+            if result.usage_note is not None:
+                # Known usage rides when the adapter reported it (the
+                # in-process-style adapters do); honest-absent otherwise.
+                payload["usage_note"] = result.usage_note
         if event is not EventType.SUBAGENT_CHILD_FINISHED:
             # The park facts are failed/unknown fates' fields: a finished
             # child needs no resume disposition, and its row carries none.
@@ -2256,6 +2295,58 @@ def _child_detail(message: str, reason: Any = None) -> str:
     """One bounded line for a child journal row's ``detail`` field."""
     text = message if reason is None else f"{message} ({reason})"
     return text[:_CHILD_DETAIL_CHARS]
+
+
+def _delegated_domain_digest(domains: list[str]) -> str:
+    """The inline hex sha256 over the delegated domains granted to one child.
+
+    Canonical form: the newline-joined, sorted, utf-8-encoded domains —
+    sorted before hashing, so the digest is order-independent and
+    recomputable from the ASSIGNED row's ``delegated_write_domains`` list
+    at any later time. The source is the exercised authority
+    :func:`_exercised_child_authority` derived for the ASSIGNED row — one
+    derivation, journaled twice (spec §5.4), never a second set-difference.
+    """
+    import hashlib
+
+    return hashlib.sha256("\n".join(domains).encode("utf-8")).hexdigest()
+
+
+def _manifest_digest(manifest: SubagentManifest) -> str:
+    """The inline hex sha256 over the manifest's deterministic canonical form.
+
+    Canonical form: the JSON object of the manifest's declared fields —
+    sorted keys, tight separators, frozensets as sorted lists, ``None``
+    kept — so the digest on a child row can be recomputed from the
+    registry's row at any later time, on any machine. The registry stores
+    the frozen row itself (no separately-stored registration source), so
+    this explicit field list is the canonical form; a manifest field added
+    later extends it, and rows digested before that extension read back
+    changed digests — the same honesty a schema-version bump carries.
+    """
+    import hashlib
+    import json
+
+    declared: dict[str, Any] = {
+        "id": manifest.id,
+        "version": manifest.version,
+        "capabilities": sorted(manifest.capabilities),
+        "harness_kind": manifest.harness_kind,
+        "mediation_mode": manifest.mediation_mode,
+        "evidence_tier": manifest.evidence_tier,
+        "resume": manifest.resume,
+        "write_scope": sorted(manifest.write_scope),
+        "env_allowlist": sorted(manifest.env_allowlist),
+        "known_bypass_paths": sorted(manifest.known_bypass_paths),
+        "expertise": manifest.expertise,
+        "binding_id": manifest.binding_id,
+        "concurrency_cap": manifest.concurrency_cap,
+        "wall_clock_limit_s": manifest.wall_clock_limit_s,
+        "spend_cap": manifest.spend_cap,
+    }
+    return hashlib.sha256(
+        json.dumps(declared, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
 
 
 def _internal_adapter_factory() -> Callable[..., SubagentAdapter] | None:
