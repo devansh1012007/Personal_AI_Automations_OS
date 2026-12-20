@@ -168,13 +168,11 @@ resync. Test: 128 KiB frame; proxy survives with an error response. Effort: 0.5 
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/tui/runner.py:81-90` | `_gather_rows` passes `CorrelationHead` objects where uuids are expected; against the real `LedgerStore` the task table is always empty a... | - |
-| `src/paa/tui/runner.py:391` | 397, 406-411 (with 560-562) — `_read_line` conflates "input timeout" with EOF: the interactive dashboard exits after 20 idle seconds, and... | - |
+| `src/paa/tui/runner.py:81-98` | `_gather_rows` normalizes each `CorrelationHead` with `_correlation_id_of` before projecting its lineage. | Resolved by PR #66 |
+| `src/paa/tui/runner.py:498-528,669-714` | `_read_line` distinguishes EOF from idle input; the runner holds one shielded daemon read and does not redraw while stdin is active. | Resolved by PR #66 |
 
-1. `src/paa/tui/runner.py:164` - convert CorrelationHead to the correlation id the LedgerStore API
-   documents before the call. Test against a real LedgerStore (not a mock).
-2. `src/paa/tui/runner.py:391` - distinguish input timeout from EOF in `_read_line`: EOF exits,
-   timeout continues. Tests: both paths against the real runner.
+1. Resolved by PR #66: `_gather_rows` passes `_correlation_id_of(head)` to `project_lineage`; the real-ledger contract is exercised by the TUI data tests.
+2. Resolved by PR #66: `_read_line` has no timeout-as-EOF path; the single shielded read remains active until input or EOF, with a stable dashboard while stdin is owned.
 
 Effort: 1 day.
 

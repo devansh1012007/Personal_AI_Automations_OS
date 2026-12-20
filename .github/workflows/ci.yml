@@ -545,7 +545,7 @@ jobs:
           fi
 
       - name: test (pytest)
-        run: .venv/bin/python -m pytest tests/ -o addopts="--strict-markers --strict-config" -q
+        run: .venv/bin/python -m pytest tests/ -o addopts="--strict-markers --strict-config" -o faulthandler_timeout=30 -q
 
   # ------------------------------------------------------------------
   # The documentation-truth job (N0.4, H1.7).
@@ -714,7 +714,7 @@ jobs:
           .venv/bin/python -m pytest tests/ \
             -o addopts="--strict-markers --strict-config" \
             --cov=paa --cov-report=term-missing:skip-covered \
-            --cov-fail-under=84
+            --cov-fail-under=84 -o faulthandler_timeout=30
 
   # ------------------------------------------------------------------
   # The dependency audit (strict CI). Every dependency in the developer
