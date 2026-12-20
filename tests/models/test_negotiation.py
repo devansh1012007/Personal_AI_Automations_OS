@@ -76,8 +76,19 @@ def descriptor_for(
     credentials: tuple[str, ...] = (),
     source: str = "builtin",
 ) -> ProviderDescriptor:
-    """A parsed descriptor with exactly the capability facts asked for."""
-    values: dict[str, bool] = dict(facts or {})
+    """A parsed descriptor with exactly the capability facts asked for.
+
+    Every descriptor here carries a PROVEN locality fact
+    (``leaves_machine`` with ``statically-verified`` provenance) unless the
+    caller overrides it — the shape a candidate negotiation can actually
+    route on now that local_only is gated on the proven fact
+    (:func:`paa.models.negotiation._proven_local`). Caller-supplied
+    ``facts``/``provenance`` entries win over the defaults.
+    """
+    values: dict[str, bool] = {"leaves_machine": locality != "local"}
+    values.update(facts or {})
+    merged_provenance: dict[str, str] = {"leaves_machine": "statically-verified"}
+    merged_provenance.update(provenance or {})
     raw: dict[str, Any] = {
         "provider_id": provider_id,
         "display_name": f"Display {provider_id}",
@@ -89,7 +100,7 @@ def descriptor_for(
         "input_modalities": ["text"],
         "output_modalities": ["text"],
         "capability_values": values,
-        "capability_provenance": dict(provenance or {}),
+        "capability_provenance": merged_provenance,
         "source": source,
     }
     if credentials:
@@ -222,8 +233,8 @@ class TestProvenanceGate:
             "locality": "local",
             "input_modalities": ["text"],
             "output_modalities": ["text"],
-            "capability_values": {},
-            "capability_provenance": {},
+            "capability_values": {"leaves_machine": False},
+            "capability_provenance": {"leaves_machine": "statically-verified"},
             "model_overrides": [
                 {
                     "model_id": "m-1",
@@ -354,6 +365,79 @@ class TestLocalityRefusals:
         assert result.refused
         assert _LOCALITY_GAP in result.unsatisfied
         assert _LOCALITY_GAP == "leaves_machine"
+
+    def test_unproven_locality_cannot_satisfy_local_only(self) -> None:
+        """§8.5 bullet 3: local_only is gated on the PROVEN locality fact.
+
+        A bare ``locality: local`` string with a missing or merely-declared
+        ``leaves_machine`` fact must NOT satisfy a local-only requirement —
+        unproven locality cannot claim the local class (fail-closed). This
+        is the operator-file smuggle the bare-string read allowed: the
+        string says local, nothing proves it, routing believed the string.
+        """
+        missing = descriptor_for(
+            "unproven-local",
+            facts={"leaves_machine": False},
+            provenance={"leaves_machine": "declared"},
+        )
+        result = negotiate(RequirementSet(local_only=True), [missing])
+        assert result.refused
+        assert _LOCALITY_GAP in result.unsatisfied
+
+        # A descriptor with NO locality fact at all (the helper's default
+        # fact deliberately suppressed) — the bare string says local and
+        # nothing else does.
+        no_fact = ProviderDescriptor.parse(
+            {
+                "provider_id": "no-locality-fact",
+                "display_name": "Display no-locality-fact",
+                "implementation_version": "1.0.0",
+                "api_version": "v1",
+                "model_ids": ["m-1"],
+                "default_model": "m-1",
+                "locality": "local",
+                "input_modalities": ["text"],
+                "output_modalities": ["text"],
+                "capability_values": {"streaming": True},
+                "capability_provenance": {"streaming": "declared"},
+                "source": "operator-file",
+            }
+        )
+        assert "leaves_machine" not in no_fact.capability_values
+        result = negotiate(RequirementSet(local_only=True), [no_fact])
+        assert result.refused
+        assert _LOCALITY_GAP in result.unsatisfied
+
+    def test_a_builtin_local_row_still_satisfies_local_only(self) -> None:
+        """The fail-closed gate must not break the real local baseline.
+
+        The discovery builtin mapping sets ``leaves_machine=False`` with
+        ``statically-verified`` provenance for ollama/echo (the loopback
+        ``default_base_url`` is the proof), so a builtin local row passes
+        the proven gate and keeps routing local.
+        """
+        from paa.models.negotiation import _proven_local
+        from paa.models.registry import descriptor_for as builtin_for
+
+        ollama = builtin_for("ollama")
+        assert ollama is not None
+        assert ollama.trusted_supports("leaves_machine") is False
+        assert _proven_local(ollama) is True
+        result = negotiate(RequirementSet(local_only=True), [ollama])
+        assert not result.refused
+        assert [d.provider_id for d in result.eligible] == ["ollama"]
+
+        echo = builtin_for("echo")
+        assert echo is not None
+        assert _proven_local(echo) is True
+
+    def test_a_hosted_row_with_a_proven_leaves_machine_fact_is_refused(self) -> None:
+        """A hosted provenance-true fact stays a locality violation."""
+        hosted = descriptor_for("hosted-a", locality="hosted")
+        assert hosted.trusted_supports("leaves_machine") is True
+        result = negotiate(RequirementSet(local_only=True), [hosted])
+        assert result.refused
+        assert _LOCALITY_GAP in result.unsatisfied
 
     def test_the_gate_upgrades_a_locality_only_gap_to_escalation_unauthorized(
         self,

@@ -87,6 +87,7 @@ from paa.models.base import CompletionRequest, redact, redact_detail
 from paa.models.provider_descriptor import (
     FACT_KEYS,
     MODALITIES,
+    TRUSTED_PROVENANCES,
     ProviderDescriptor,
 )
 
@@ -308,6 +309,33 @@ def derive_requirements(
     )
 
 
+def _proven_local(descriptor: ProviderDescriptor) -> bool:
+    """Whether the descriptor PROVES its work stays on the machine.
+
+    The §8.2 provenance gate applied to locality (§8.5 bullet 3):
+    ``leaves_machine`` is read as a *fact with provenance*, not as the bare
+    locality string. A candidate satisfies a local-only requirement only
+    when a ``leaves_machine=False`` fact is present with routing-eligible
+    provenance — an override on the default model honoured exactly the way
+    :meth:`ProviderDescriptor.trusted_supports` honours every other fact.
+    A missing or untrusted locality fact cannot claim the local class
+    (fail-closed: unproven locality ⇒ cannot claim local), so the join
+    never routes reasoning material on a locality nobody proved.
+    """
+    for override in descriptor.model_overrides:
+        if (
+            override.model_id == descriptor.default_model
+            and "leaves_machine" in override.values
+        ):
+            if override.provenance not in TRUSTED_PROVENANCES:
+                return False
+            return override.values["leaves_machine"] is False
+    provenance = descriptor.capability_provenance.get("leaves_machine")
+    if provenance not in TRUSTED_PROVENANCES:
+        return False
+    return descriptor.capability_values.get("leaves_machine") is False
+
+
 def requirement_gaps(
     requirements: RequirementSet, descriptor: ProviderDescriptor
 ) -> tuple[str, ...]:
@@ -324,6 +352,11 @@ def requirement_gaps(
     Model-level overrides are honoured for the descriptor's default model,
     which is the model the provider serves by default; per-model candidate
     selection is a Wave 6 seam, not a v1 behaviour.
+
+    A ``local_only`` requirement is satisfied only by the PROVEN local
+    fact — see :func:`_proven_local`: ``trusted_supports``-style
+    ``leaves_machine=False``, never the bare ``locality`` string, and
+    never when the fact is missing or untrusted (fail-closed).
     """
     gaps: list[str] = []
     for fact in sorted(requirements.facts):
@@ -333,7 +366,7 @@ def requirement_gaps(
         gaps.append("input_modalities")
     if requirements.output_modalities - descriptor.output_modalities:
         gaps.append("output_modalities")
-    if requirements.local_only and descriptor.leaves_machine:
+    if requirements.local_only and not _proven_local(descriptor):
         gaps.append(_LOCALITY_GAP)
     return tuple(gaps)
 
@@ -440,7 +473,11 @@ def negotiate(
     rule as routing policy, so declared or assumed support never counts —
     and the required input/output modalities are subsets of the
     candidate's declared modality sets, and a local-only requirement is
-    met by a descriptor whose locality keeps work on the machine.
+    met only by the PROVEN locality fact: ``leaves_machine=False`` with
+    routing-eligible provenance (see :func:`_proven_local`), never the
+    bare ``locality`` string, and never when the fact is missing or
+    untrusted — unproven locality cannot claim the local class
+    (fail-closed, §8.5 bullet 3).
 
     Modality declarations are read from the descriptor's modality sets
     without a second provenance gate because trust in those sets is

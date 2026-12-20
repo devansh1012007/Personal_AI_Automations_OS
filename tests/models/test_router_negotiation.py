@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
 import pytest
 import structlog.testing
 
@@ -407,6 +408,71 @@ class TestEscalationGuards:
 
 
 class TestCredentialCanary:
+    async def test_the_canary_never_surfaces_on_a_real_invocation_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The value rides a REAL provider through negotiate+route, and stays put.
+
+        The router's frontier slot is a provider built the way production
+        builds one — :class:`~paa.models.anthropic_provider.AnthropicProvider`
+        via :func:`paa.models.registry.build_provider` with
+        ``api_key_env=ACME_CANARY_KEY``, the canary parked in the ambient
+        environment. A fake httpx transport (no network) serves the call, so
+        the value legitimately lives in provider memory and in the request
+        headers the provider writes — a real invocation path through
+        negotiate → route → escalate → complete — and the assertion is
+        that no log record, no decision payload and no error rendering
+        carries it.
+        """
+        from paa.models.anthropic_provider import AnthropicProvider
+        from paa.models.registry import build_provider
+
+        from .conftest import RequestRecorder, mock_client
+
+        monkeypatch.setenv(CANARY_NAME, CANARY)
+        recorder = RequestRecorder(
+            lambda request: httpx.Response(
+                200,
+                json={
+                    "content": [{"type": "text", "text": "ok"}],
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                },
+            )
+        )
+        provider = build_provider(
+            "anthropic",
+            settings=ModelSettings(),
+            api_key_env=CANARY_NAME,
+            client=mock_client(recorder),
+        )
+        assert isinstance(provider, AnthropicProvider)
+        # The provider really holds the canary — the value is where it
+        # belongs (provider memory); every emitted surface is what must be
+        # clean.
+        assert provider.has_credentials is True
+
+        gate = NegotiationGate(
+            [_hosted_eligible(credentials=(CANARY_NAME,))],
+            context=_authorized(),
+        )
+        router = EscalatingModelRouter(
+            EchoProvider(fail_times=1),
+            provider,
+            settings=ModelSettings(),
+            negotiation=gate,
+        )
+
+        with structlog.testing.capture_logs() as logs:
+            response = await router.complete(
+                _request(), **_escalation_kwargs()
+            )
+            assert response.text == "ok"
+            assert recorder.header("x-api-key") == CANARY  # it really flew
+
+        rendered_logs = repr(logs)
+        assert CANARY not in rendered_logs
+        assert_no_key_leak(rendered_logs, key=CANARY)
+
     async def test_the_canary_value_never_reaches_any_emitted_record(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
