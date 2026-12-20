@@ -264,6 +264,15 @@ class Runtime:
 
     async def close(self) -> None:
         """Release every resource, in reverse dependency order."""
+        # The OTLP BatchSpanProcessor owns a worker thread. Close it with
+        # the runtime rather than relying on the Tracer's atexit fallback:
+        # runtimes are often released before process exit, and the fallback
+        # deliberately holds only a weak reference.
+        try:
+            self.tracer.shutdown()
+        except Exception as exc:  # telemetry teardown must not mask runtime shutdown
+            log.warning("runtime.close_error", component="tracer", error=str(exc))
+
         for closer, name in (
             (getattr(self.graph_store, "close", None), "graph"),
             (getattr(self.vector_store, "close", None), "vector"),

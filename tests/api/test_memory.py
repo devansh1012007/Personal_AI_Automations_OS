@@ -430,12 +430,14 @@ class TestDrain:
             )
 
             app = create_app(rt)
-            client = TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
-            resp = client.post("/memory/drain")
-            assert resp.status_code == 200, resp.text
-            body = resp.json()
-            assert body["claimed"] >= 1
-            assert body["facts_written"] >= 1
+            with TestClient(
+                app, headers={"Authorization": f"Bearer {app.state.api_token}"}
+            ) as client:
+                resp = client.post("/memory/drain")
+                assert resp.status_code == 200, resp.text
+                body = resp.json()
+                assert body["claimed"] >= 1
+                assert body["facts_written"] >= 1
 
             rows = await rt.db.fetch_all(
                 "SELECT initial_confidence FROM hot_serving_active_facts "
@@ -457,11 +459,13 @@ class TestBackpressure:
 
         assert runtime_full.queue is not None
         app = create_app(runtime_full)
-        client = TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
         for _ in range(60):
             await runtime_full.queue.enqueue(StreamName.ORCHESTRATOR_CORE, {"k": "v"})
-        resp = client.get("/memory/facts", params={"entity": ENTITY_ID})
-        assert resp.status_code == 429
+        with TestClient(
+            app, headers={"Authorization": f"Bearer {app.state.api_token}"}
+        ) as client:
+            resp = client.get("/memory/facts", params={"entity": ENTITY_ID})
+            assert resp.status_code == 429
 
 
 class TestRecallTouch:
@@ -607,11 +611,13 @@ class TestHealthOpenTasksArePaged:
 
         monkeypatch.setattr(runtime.ledger, "open_correlations", paged)
         app = create_app(runtime)
-        c = TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
-        resp = c.get("/health")
-        assert resp.status_code == 200, resp.text
-        # One full page plus the two-row tail: the pages are summed, not capped.
-        assert resp.json()["open_tasks"] == 10_002
+        with TestClient(
+            app, headers={"Authorization": f"Bearer {app.state.api_token}"}
+        ) as client:
+            resp = client.get("/health")
+            assert resp.status_code == 200, resp.text
+            # One full page plus the two-row tail: the pages are summed, not capped.
+            assert resp.json()["open_tasks"] == 10_002
 
 
 class _LimitRecordingCreator:
