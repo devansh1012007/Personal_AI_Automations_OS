@@ -290,3 +290,24 @@ async def test_close_releases_every_component_in_reverse_dependency_order(
         runtime.queue = None
         await runtime.close()
     assert order.index("queue") < order.index("db")
+
+
+async def test_close_shuts_down_the_tracer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runtime.close() owns the tracer's exporter worker lifecycle."""
+    settings = _settings(tmp_path, monkeypatch)
+    runtime = await Runtime.build(
+        settings,
+        model_adapter=_StubModel(),
+        run_recovery=False,
+        enable_optional_backends=False,
+    )
+    shutdown_calls: list[bool] = []
+    monkeypatch.setattr(runtime.tracer, "shutdown", lambda: shutdown_calls.append(True))
+    try:
+        await runtime.close()
+    finally:
+        reset_settings_cache()
+
+    assert shutdown_calls == [True]
