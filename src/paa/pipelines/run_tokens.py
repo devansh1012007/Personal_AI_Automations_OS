@@ -150,10 +150,14 @@ class _TokenState:
     safe to drop into any debug dump the host takes).
     """
 
-    __slots__ = ("hits", "token")
+    __slots__ = ("canonical", "hits", "token")
 
     def __init__(self, token: RunScopedToken) -> None:
         self.token = token
+        #: The canonical claims bytes, computed ONCE at mint and reused by
+        #: every digest recomputation — ``verify``'s rescan no longer re-
+        #: serializes the claims per candidate per verification.
+        self.canonical: bytes = token.claims.canonical()
         #: Timestamps (from the injectable clock) of this token's *successful*
         #: verifications inside the trailing window — the sliding-window state.
         self.hits: deque[float] = deque()
@@ -218,7 +222,9 @@ class TokenLedger:
         key — and a second key for the secret is exactly the kind of
         duplicated credential surface this module exists to avoid. Instead
         the ledger recomputes each live token's digest under the presented
-        bearer and constant-time-compares (``RunScopedToken.verify_digest``).
+        bearer — over the canonical claims bytes computed once at mint and
+        cached on the state — and constant-time-compares
+        (``RunScopedToken.verify_digest``).
         The rescan is O(live tokens); at v1 scale that is the number of
         live package runs in one host process — one ledger per process, one
         token per run — and a bearer-indexed hash is a named deferral for
@@ -238,7 +244,7 @@ class TokenLedger:
         found: _TokenState | None = None
         for state in self._tokens.values():
             candidate = hashlib.sha256(
-                state.token.claims.canonical() + bearer.encode("utf-8")
+                state.canonical + bearer.encode("utf-8")
             ).hexdigest()
             if state.token.verify_digest(candidate):
                 found = state
