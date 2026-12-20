@@ -93,6 +93,7 @@ __all__ = [
     "ModelTier",
     "ModelUnavailableError",
     "StructuredOutputError",
+    "ToolCall",
     "TurnUsage",
     "extract_json_object",
     "minimal_instance_for_schema",
@@ -727,6 +728,37 @@ class CompletionRequest(BaseModel):
         return self.model_copy(update={"messages": messages})
 
 
+class ToolCall(BaseModel):
+    """One structured tool invocation a provider asked the runtime to run.
+
+    The honest form of what the Anthropic adapter renders as opaque text
+    today (agent-13 F-13-10: a ``tool_use`` block whose input never reaches
+    the caller as data): a typed row the caller can execute or refuse,
+    not a string to parse by eye. ``arguments_json`` is validated to parse
+    at construction — a tool call whose arguments are not JSON is refused
+    by shape here, at the earliest layer, rather than failing in the
+    executor's ``json.loads`` where the row's provenance is gone.
+
+    ``id`` and ``name`` are bounded: an unbounded provider string here is
+    the same unbounded-prompt risk the request side refuses.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=128)
+    arguments_json: str = Field(min_length=2, max_length=65_536)
+
+    def model_post_init(self, __context: object) -> None:
+        try:
+            json.loads(self.arguments_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"tool call {self.name!r}: arguments_json does not parse "
+                f"as JSON ({exc.msg})"
+            ) from exc
+
+
 class CompletionResponse(BaseModel):
     """One inference result.
 
@@ -734,6 +766,17 @@ class CompletionResponse(BaseModel):
     deliberate under-count rather than an estimate: the observability layer sums
     these into a budget, and a fabricated number would be indistinguishable from
     a measured one at the point where it mattered.
+
+    **Typed output (§9.3), added as a tail so the text-only response is
+    the shape every existing consumer was written against.** ``text``
+    stays exactly what it always was; ``output_blocks`` is the typed view
+    of the same content when the provider reports it in parts (media
+    output blocks carry ``provenance=model_generated``), and
+    ``tool_calls`` carries provider-requested tool invocations as data
+    (§9.4 bullet 7: round-trip, never flattened into the text). A
+    response constructed with neither tail serialises byte-identically
+    to the pre-change response — both are omitted when empty, the same
+    way :attr:`Message.blocks` is.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -745,6 +788,8 @@ class CompletionResponse(BaseModel):
     finish_reason: str | None = None
     latency_ms: float = Field(default=0.0, ge=0.0)
     provider: str = "unknown"
+    output_blocks: tuple[ContentBlock, ...] = ()
+    tool_calls: tuple[ToolCall, ...] = ()
 
     @property
     def total_tokens(self) -> int:
@@ -760,8 +805,16 @@ class CompletionResponse(BaseModel):
         return self.finish_reason in {"length", "max_tokens", "max_output_tokens"}
 
     def to_payload(self) -> dict[str, Any]:
-        """Ledger-safe summary. Excludes the generated text, which can be large."""
-        return {
+        """Ledger-safe summary. Excludes the generated text, which can be large.
+
+        The typed tails contribute **counts and digests only** (§9.4
+        bullet 8): a tool call's ``arguments_json`` is provider-shaped
+        executable content, and an output media block's payload is media
+        — neither belongs in a ledger row, which is queryable surface.
+        The digests are enough to correlate a row with the payload the
+        caller actually received, without carrying it.
+        """
+        payload: dict[str, Any] = {
             "provider": self.provider,
             "model": self.model,
             "prompt_tokens": self.prompt_tokens,
@@ -769,6 +822,33 @@ class CompletionResponse(BaseModel):
             "finish_reason": self.finish_reason,
             "latency_ms": round(self.latency_ms, 3),
         }
+        if self.tool_calls:
+            payload["tool_call_count"] = len(self.tool_calls)
+            payload["tool_call_names"] = [call.name for call in self.tool_calls]
+        if self.output_blocks:
+            payload["output_block_count"] = len(self.output_blocks)
+            payload["output_block_digests"] = [
+                block.block_digest for block in self.output_blocks
+            ]
+        return payload
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_tails(
+        self, handler: Any, info: Any
+    ) -> Any:  # pragma: no cover - trivial delegation
+        """Serialize the typed tails only when the response carries some.
+
+        The text-only response is the shape every existing fixture and
+        replay was written against, so a response with neither tail must
+        keep dumping to the bytes it always dumped to (§9.4 bullet 1's
+        response-side twin).
+        """
+        data = handler(self)
+        if "output_blocks" in data and not data["output_blocks"]:
+            del data["output_blocks"]
+        if "tool_calls" in data and not data["tool_calls"]:
+            del data["tool_calls"]
+        return data
 
 
 class TurnUsage(BaseModel):
