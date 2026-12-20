@@ -1,5 +1,5 @@
 # =====================================================================
-# The gate, on every push.
+# The gate, on main pushes and every pull request.
 #
 # There was no CI in this repository until now: no `.github/`, no
 # Makefile, no tox, no pre-commit. Nothing enforced `ruff`, `mypy` or
