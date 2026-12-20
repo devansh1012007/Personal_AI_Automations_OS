@@ -799,6 +799,13 @@ class ModelSettings(BaseModel):
     #: allowlist of provider ids — anything not listed is
     #: ``disabled-by-allowlist``. Environment spelling (JSON list):
     #: ``PAA_MODELS__ENABLED_PROVIDERS='["ollama","echo"]'``.
+    #:
+    #: An entry that matches no discovered descriptor is **inert**: it enables
+    #: nothing, and a non-empty allowlist still disables every built-in not
+    #: listed in it — a typo in this list therefore turns providers *off*,
+    #: never silently on. Discovery reports each unmatched entry as a
+    #: diagnostic, so the typo is visible in the report rather than only in
+    #: the absence of the provider.
     enabled_providers: tuple[str, ...] = ()
 
     #: Path to an operator-authored provider-descriptor JSON file (default off:

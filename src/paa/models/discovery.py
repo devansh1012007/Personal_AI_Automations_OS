@@ -569,6 +569,21 @@ class ProviderDiscovery:
                 entries.append(self._entry_for(parsed, allowlist))
 
         entries.sort(key=lambda e: e.provider_id)
+        # An allowlist entry that matched nothing is a silent misconfiguration
+        # otherwise: with a non-empty allowlist every unlisted built-in is
+        # disabled, so a typo quietly turns providers off. Name the unmatched
+        # entries so the typo is visible in the report (bounded, one line).
+        if allowlist is not None:
+            matched = {e.provider_id for e in entries}
+            for entry_name in sorted(allowlist - matched):
+                diagnostics.append(
+                    _bound(
+                        f"enabled_providers entry {entry_name!r} matched no "
+                        "discovered descriptor; it enables nothing, and the "
+                        "non-empty allowlist keeps every unlisted provider "
+                        "disabled"
+                    )
+                )
         tokens = sorted(f"{e.digest}:{e.state.value}" for e in entries)
         cache_key = hashlib.sha256("\n".join(tokens).encode("utf-8")).hexdigest()
         return DiscoveryReport(

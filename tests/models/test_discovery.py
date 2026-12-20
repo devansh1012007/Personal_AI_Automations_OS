@@ -749,6 +749,27 @@ def test_activation_of_a_builtin_runs_the_existing_registry_path() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_unknown_allowlist_names_disable_every_builtin_with_a_diagnostic(
+    tmp_path: Path,
+) -> None:
+    """A typo in the allowlist is a visible misconfiguration, not a silent one.
+
+    With a non-empty allowlist every unlisted built-in is disabled, so an
+    entry that matches nothing would otherwise turn providers off with no
+    trace. The report names the inert entry.
+    """
+    discovery = _discovery(tmp_path, enabled_providers=("nonexistent",))
+
+    report = discovery.discover()
+    assert report.enabled_ids() == ()
+    assert all(
+        e.state is DiscoveryState.DISABLED_BY_ALLOWLIST for e in report.entries
+    )
+    assert any("nonexistent" in d and "matched no discovered" in d
+               for d in report.diagnostics)
+    assert all(len(d) <= 240 for d in report.diagnostics)
+
+
 def test_discovery_settings_default_off() -> None:
     models = ModelSettings()
 
