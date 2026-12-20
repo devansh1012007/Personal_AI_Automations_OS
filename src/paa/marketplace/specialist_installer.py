@@ -1,17 +1,21 @@
 """The specialist installer — the five gates, plus the §7.3 specialist tail.
 
 A ``specialist`` .paapkg is implementation code with a trust claim attached,
-so it installs through the marketplace's existing gate order — signature,
-content hash, AST scan, permissions, smoke — **unmodified and in order**,
-and then through the specialist tail the interop spec's §7.3 adds:
+so it installs through the marketplace's existing gate order, in order —
+with the delegation split stated exactly (see "Ownership boundaries"
+below: signature and content hash are this module's own, stricter gates;
+the AST and permission gates run the shared installer's gate bodies; the
+smoke gate is a parallel implementation of the shared smoke contract):
 
-    signature   (Ed25519 under a trusted publisher key only; §7.1 is
-     |          explicit that the HMAC fallback is not proof of publisher
-     |          identity, so an insecure backend refuses — fail closed,
-     |          with no unsigned-install opt-in on this path)
+    signature   (this module's own gate, stricter than the shared
+     |          installer's: Ed25519 under a trusted publisher key only;
+     |          §7.1 is explicit that the HMAC fallback is not proof of
+     |          publisher identity, so an insecure backend refuses — fail
+     |          closed, with no unsigned-install opt-in on this path)
      v
-    content hash (the manifest's signed content hash, then the closed
-     |          declaration's own ``content_digest`` over the same bytes)
+    content hash (this module's own gate: the manifest's signed content
+     |          hash, then the closed declaration's own ``content_digest``
+     |          over the same bytes)
      v
     declaration (the closed §7.2 contract —
      |          :class:`~paa.marketplace.specialist_package.
@@ -24,14 +28,19 @@ and then through the specialist tail the interop spec's §7.3 adds:
      |          pin that cannot be verified in-process is operator-attested
      |          or refused, never passed silently)
      v
-    the gates   (AST scan and permissions run through the existing
-     |          :class:`~paa.marketplace.installer.PackageInstaller` gate
-     |          implementations, delegated — not restated)
+    the gates   (the AST scan and permissions run the shared installer's
+     |          own gate bodies — the ``_gate_ast``/``_gate_permissions``
+     |          methods of :class:`~paa.marketplace.installer.
+     |          PackageInstaller`, called on an instance this module
+     |          constructs: the same code every other kind runs, though
+     |          reached through its private seams — a named coupling)
      v
-    smoke       (staged in isolation, wall-clocked under the sandbox; the
-     |          v1 pass bar is honest and narrow: the declared entrypoint
-     |          resolves in the staged tree and exits 0 under containment
-     |          within the budget — behavioural conformance is wave 7)
+    smoke       (a parallel implementation of the shared smoke contract,
+     |          not the shared gate body: staged in isolation,
+     |          wall-clocked under the sandbox; the v1 pass bar is honest
+     |          and narrow — the declared entrypoint resolves in the
+     |          staged tree and exits 0 under containment within the
+     |          budget; behavioural conformance is wave 7)
      v
     harness     (the declared harness kind and mediation mode must be
      |          expressible by the runtime — the known harness kinds and
@@ -61,11 +70,18 @@ holds — a trusted key row, the running runtime, the operator's mandate,
 the operator's Gate 2 record, a human's decision. Nothing on the
 declaration side grants anything.
 
-Ownership boundaries, stated honestly:
+Ownership boundaries, stated exactly:
 
-* the five existing gates are *delegated*, not reimplemented — the AST and
-  permission gate bodies are the installer's own methods, so they cannot
-  drift from the gates every other kind runs;
+* the five existing gates split three ways, and the split is the honesty:
+  the AST and permission gates are *delegated* — they run the shared
+  installer's own gate bodies (its ``_gate_ast``/``_gate_permissions``
+  methods, on the PackageInstaller instance this module constructs), so
+  they cannot drift from the gates every other kind runs; the signature
+  and content-hash gates are this module's own, because the specialist
+  flow is stricter (no unsigned opt-in, plus the declaration digest); and
+  the smoke gate is a parallel reimplementation of the shared smoke
+  contract — same pass bar (staged, contained, exit 0 in budget), this
+  module's own body;
 * the ``marketplace_packages`` row (and its SQL ``kind`` CHECK) is not
   this flow's registry: specialist installs register in their own
   evidence table (:data:`SPECIALIST_REGISTRY_TABLE`), whose shape is
@@ -79,7 +95,13 @@ Ownership boundaries, stated honestly:
 v1 deferrals (each named where it bites): no ledger event vocabulary for
 specialist installs (the evidence rides the registry row); harness
 bindings for the external kinds are resolved at dispatch, not at install;
-the smoke gate proves resolution-and-exit-0, not behavioural conformance.
+the smoke gate proves resolution-and-exit-0, not behavioural conformance;
+and the crash window is named — registration writes the staged bytes to
+disk BEFORE the evidence row is inserted, and the zero-trace cleanup
+covers raised exceptions only, so a process dying between the staged
+write and the commit leaves an orphaned staging directory (harmless: no
+row, so nothing resolves to it, but it occupies disk) — reconciliation of
+such orphans is a named future item, not silently assumed away.
 """
 
 from __future__ import annotations
@@ -401,7 +423,8 @@ async def specialist_review_refusal(review: SpecialistCapabilityReview) -> Human
 
 
 class SpecialistInstaller:
-    """Runs the five existing gates unmodified, then the specialist tail.
+    """Runs the marketplace's five gates in their existing order (delegated
+    or own, per the module docstring's ownership split), then the specialist tail.
 
     Constructed with the pieces a runtime already owns (the relational
     backend, the AST scanner, the sandbox, the permission mode) plus the
@@ -429,13 +452,16 @@ class SpecialistInstaller:
         clock: Clock | None = None,
     ) -> None:
         self._db = db
-        # The five shared gates run through a real PackageInstaller so the
-        # gate bodies are literally the same code every other kind runs —
-        # this flow never restates a gate it can delegate. Its own
-        # signature gate is not used (the specialist's is stricter: no
-        # unsigned opt-in, fail closed on the HMAC fallback) and its
-        # registration is not used (the specialist row lives in this
-        # module's own evidence table); only the gate *methods* are.
+        # The AST and permission gates run through a real PackageInstaller
+        # so those gate bodies are literally the same code every other
+        # kind runs — this flow delegates them and restates nothing it
+        # delegates (its signature/content-hash gates and the smoke gate
+        # are its own; see the module docstring's ownership split). The
+        # shared installer's signature gate is not used (the specialist's
+        # is stricter: no unsigned opt-in, fail closed on the HMAC
+        # fallback) and its registration is not used (the specialist row
+        # lives in this module's own evidence table); only the gate
+        # *methods* — private seams, a named coupling — are.
         self._gates = PackageInstaller(db, scanner=scanner, sandbox=None,
                                        allow_unverified=False)
         self._sandbox = sandbox
@@ -1092,7 +1118,10 @@ class SpecialistInstaller:
         is the runtime loader's and wave 7's work — and the evidence line
         says so. A sandbox that is missing, unhealthy or reports no
         containment refuses (fail closed), exactly as the shared
-        installer's smoke gate does.
+        installer's smoke gate does. This is THIS MODULE'S OWN
+        implementation of that contract — the shared gate's body is not
+        called (see the module docstring's ownership split); parity is by
+        contract, not by code.
         """
         if self._sandbox is None:
             return (
@@ -1320,7 +1349,9 @@ class SpecialistInstaller:
         written once, after every gate passed and the bytes are on disk.
         A failure in staging or in the insert removes what this attempt
         created, so a failed install leaves no active row and no orphaned
-        executable.
+        executable. (The cleanup is exception-driven: the crash window
+        where the process dies between the staged write and the commit is
+        a named v1 deferral — see the module docstring.)
         """
         target = self.staged_dir(declaration.package_name, declaration.package_version)
         created = not target.exists()

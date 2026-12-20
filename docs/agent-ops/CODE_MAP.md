@@ -24,8 +24,8 @@ Working map of the subsystems this campaign touches. Line refs refreshed at the 
 - `src/paa/marketplace/package.py` — kinds closed {skill,agent,playbook,config,bundle,pipeline,specialist} (:92); content hash v2 (:134-150); zip-slip rules (:83-111, :310-358); signing_bytes (:237-262).
 - `src/paa/marketplace/signing.py` — Ed25519 or HMAC dev fallback (:102-148); `signing_is_secure()` (:55-59).
 - `src/paa/marketplace/installer.py` — 5 gates SIGNATURE→CONTENT_HASH→AST_SCAN→PERMISSIONS→SMOKE_TEST (:82-87, :138-202); signature gate fail-closed on fallback (:217-221); registry upsert (:387-436); trusted keys (:464-482).
-- `src/paa/marketplace/specialist_package.py` — FROZEN §7.2 contract: kind constant (:40); schema version (:43); trusted algo ed25519 (:46); SpecialistDeclaration (:153, parse :202, canonical :340); InstallGateEvidence (:379).
-- `src/paa/marketplace/specialist_installer.py` — §7.3 flow: evidence table (:139-173); 0.95 routing threshold (:182); refusal codes (:218); RoutingEvidence (:267); SpecialistCapabilityReview (:296); 10-step install (:398-463); bounded smoke (:1011); routing judge (:1132); register (:1216).
+- `src/paa/marketplace/specialist_package.py` — FROZEN §7.2 contract: kind constant (:41); schema version (:44); trusted algo ed25519 (:47); SpecialistDeclaration (:166, parse :215, canonical :367); InstallGateEvidence (:406).
+- `src/paa/marketplace/specialist_installer.py` — §7.3 flow: evidence table (:162-185); 0.95 routing threshold (:205); refusal codes (:241); RoutingEvidence (:290); SpecialistCapabilityReview (:319); 10-step install (:425-494); bounded smoke (:1107); routing judge (:1231); register (:1338).
 - `src/paa/pipelines/packages.py` — flow stages source→declaration→compatibility→5 gates→conformance→capability_review→stage (:161-165, :1044-1323); installed packages get no facade v1 (:66-75).
 - Tests: tests/pipelines/test_rpc_host.py (1275 lines), tests/pipelines/test_packages.py, tests/marketplace/*.
 
