@@ -49,9 +49,13 @@ two phases, and the split is stated rather than implied:
   expiry instant, the delegation shape and the envelope — all "the grant
   over this child"), the policy posture, budget availability and
   enforcement authority, the manifest's concurrency slot, and the
-  implementation/package digest and trust state — which v1 runs as an
-  explicit no-op, documented at the gate, because no v1 manifest carries
-  an implementation reference to digest.
+  installed implementation/package digest and trust state — real since
+  WS3 (interop spec §7.4): a manifest bound to an installed specialist
+  package (``source_package_digest``) is dispatched only when the
+  injected :class:`PackageTrustBoundary` answers that the package is
+  registered, not revoked, and still binds that manifest id and version;
+  an unbound row passes the gate as the documented pass-through it has
+  always been, so the built-ins are unaffected.
 
 Walking the surviving candidates in registry order (sorted by id, so the
 decision is reproducible) and letting the first to pass every gate win is
@@ -111,7 +115,7 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Final
+from typing import Final, Protocol, runtime_checkable
 
 from paa.agents.budget import BudgetLedger
 from paa.agents.manifest import EXTERNAL_HARNESS_KINDS, SubagentManifest, SubagentRegistry
@@ -129,15 +133,20 @@ __all__ = [
     "MANIFEST_INCOMPATIBLE",
     "MEDIATION_REFUSED",
     "NO_CAPABLE_SUBAGENT",
+    "PACKAGE_DIGEST_MISMATCH",
+    "PACKAGE_REVOKED",
     "POLICY_REFUSED",
     "SCOPE_EXCEEDED",
     "SCOPE_EXPIRED",
     "TIER_REFUSED",
+    "UNTRUSTED_PACKAGE",
     "DelegatedAuthority",
     "DispatchMandate",
     "DispatchRefusal",
     "DispatchTask",
     "EnforcementObligations",
+    "PackageTrustBoundary",
+    "PackageTrustVerdict",
     "SpendAuthority",
     "SubagentAssignment",
     "dispatch",
@@ -160,13 +169,17 @@ BUDGET_MISSING: Final = "BUDGET_MISSING"
 SCOPE_EXPIRED: Final = "SCOPE_EXPIRED"
 DELEGATION_DEPTH_EXCEEDED: Final = "DELEGATION_DEPTH_EXCEEDED"
 ENVELOPE_EXCEEDED: Final = "ENVELOPE_EXCEEDED"
+UNTRUSTED_PACKAGE: Final = "UNTRUSTED_PACKAGE"
+PACKAGE_REVOKED: Final = "PACKAGE_REVOKED"
+PACKAGE_DIGEST_MISMATCH: Final = "PACKAGE_DIGEST_MISMATCH"
 
 #: Every refusal reason the dispatcher can produce, in gate order — spec
 #: §5.3's numbered checks: identity and capability (1, 3), schema/version
 #: (2), verified binding (4), the tier/mediation trust floor (5), the
 #: mandate block with its own bounds (6), policy (7), budget (8) and
-#: concurrency (9); check (10) is a documented no-op in v1 and names no
-#: code. A new gate means a new name here and a new branch in
+#: concurrency (9); check (10) names the package-trust codes the §7.4
+#: workstream added when manifests grew a package binding. A new gate
+#: means a new name here and a new branch in
 #: :func:`_gate_refusal` — never a free-form detail string standing in
 #: for a reason.
 DISPATCH_REFUSALS: tuple[str, ...] = (
@@ -183,6 +196,9 @@ DISPATCH_REFUSALS: tuple[str, ...] = (
     BUDGET_EXCEEDED,
     BUDGET_MISSING,
     CONCURRENCY_EXCEEDED,
+    UNTRUSTED_PACKAGE,
+    PACKAGE_REVOKED,
+    PACKAGE_DIGEST_MISMATCH,
 )
 
 #: The evidence tiers, weakest first — the same vocabulary
@@ -538,6 +554,53 @@ class DispatchRefusal:
     manifest_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PackageTrustVerdict:
+    """What the trust boundary answers about one bound package (check 10).
+
+    Three facts, all deterministic reads of the install registry:
+
+    * ``known`` — the digest is a registered install record (gate 10 of
+      the §7.3 installation flow persisted it);
+    * ``revoked`` — the package has been revoked since (revocation is
+      additive evidence, never a rewritten record);
+    * ``manifest_binding_matches`` — the record still binds the manifest
+      id and version the row being dispatched declares.
+
+    An unknown package is ``known=False`` with the other fields False —
+    there is nothing to be revoked or bound about a package the registry
+    does not hold, and the dispatcher refuses ``UNTRUSTED_PACKAGE`` on
+    the ``known`` fact alone.
+    """
+
+    known: bool
+    revoked: bool
+    manifest_binding_matches: bool
+
+
+@runtime_checkable
+class PackageTrustBoundary(Protocol):
+    """The check-(10) trust authority over package-bound manifests (§7.4).
+
+    Defined *here*, dispatch-side, on purpose: ``paa.agents`` must not
+    import ``paa.marketplace`` (the package layer is built on the agent
+    contracts, never the reverse), so the dispatcher names the one narrow
+    question it needs answered and the §7.4 specialist runtime
+    (:class:`paa.marketplace.specialist_runtime.RegistryPackageTrustBoundary`)
+    implements this Protocol structurally over the install registry. A
+    caller that dispatches only unbound rows never needs one; a bound row
+    dispatched with no boundary at all refuses fail-closed
+    (``UNTRUSTED_PACKAGE``) — a package binding without a trust authority
+    is not a pass-through, it is an unanswerable question.
+    """
+
+    def package_trust(
+        self, package_digest: str, manifest_id: str, manifest_version: str
+    ) -> PackageTrustVerdict:
+        """The trust facts for one bound package digest, exactly."""
+        ...
+
+
 def dispatch(
     task: DispatchTask,
     manifest_registry: SubagentRegistry,
@@ -546,6 +609,7 @@ def dispatch(
     budget_ledger: BudgetLedger | None = None,
     invocation_key: str | None = None,
     now: datetime | None = None,
+    package_trust: PackageTrustBoundary | None = None,
 ) -> SubagentAssignment | DispatchRefusal:
     """Match one subtask to one subagent manifest — Python only, no model.
 
@@ -592,9 +656,14 @@ def dispatch(
        budget is an unbounded bill), and the ledger reservation, taken
        here between the gates and the slot acquire;
     9. the manifest's concurrency reservation (``CONCURRENCY_EXCEEDED``);
-    10. installed implementation/package digest and trust state — an
-        explicit no-op in v1, documented at the gate: no v1 manifest
-        carries an implementation reference to digest.
+    10. the installed implementation/package digest and trust state: a
+        manifest bound to a specialist package (``source_package_digest``,
+        WS3, interop spec §7.4) is dispatched only when ``package_trust``
+        answers known, unrevoked and manifest-bound — refused
+        ``UNTRUSTED_PACKAGE`` / ``PACKAGE_REVOKED`` / ``PACKAGE_DIGEST_MISMATCH``
+        deterministically otherwise, fail-closed when a bound row arrives
+        with no boundary at all. An unbound row (every built-in) passes
+        here as the documented pass-through it has always been.
 
     A candidate that fails a walk gate is skipped — the walk itself is
     the explicit deterministic fallback policy stated in this module's
@@ -607,7 +676,10 @@ def dispatch(
 
     ``now`` pins the clock the expiry gate compares against; ``None``
     uses the current UTC time. Supply it wherever the decision must be
-    reproducible (tests, replay).
+    reproducible (tests, replay). ``package_trust`` is the check-(10)
+    authority over bound rows; supply it whenever the registry may hold
+    package-bound manifests (the orchestrator wires the specialist
+    runtime's boundary).
 
     Everything here is pure except the two deliberate state touches: the
     winning manifest's concurrency slot is acquired in the registry's
@@ -740,6 +812,7 @@ def dispatch(
             now,
             budget_ledger=budget_ledger,
             invocation_key=invocation_key or "",
+            package_trust=package_trust,
         )
         if refusal is None:
             manifest_registry.acquire(manifest.id)
@@ -868,6 +941,7 @@ def _gate_refusal(
     *,
     budget_ledger: BudgetLedger | None = None,
     invocation_key: str = "",
+    package_trust: PackageTrustBoundary | None = None,
 ) -> DispatchRefusal | None:
     """The first failed gate for one candidate, or ``None`` if it passes all.
 
@@ -879,9 +953,10 @@ def _gate_refusal(
     where the ledger reservation is taken: after the mandate and policy
     gates, before the slot acquire, exactly the placement
     :mod:`paa.agents.budget` documents), concurrency (9), and the
-    implementation-digest check (10), an explicit documented no-op in v1.
-    Checks (1)-(3) and (5) filtered the candidate set before this walk
-    (see :func:`dispatch`). A refusal names the *first* gate that failed,
+    installed-digest-and-trust check (10), real for package-bound rows
+    since WS3 and the documented pass-through for unbound ones. Checks
+    (1)-(3) and (5) filtered the candidate set before this walk (see
+    :func:`dispatch`). A refusal names the *first* gate that failed,
     because that is the gate the caller's journal should show.
     """
     # -- (4) harness kind and verified runtime binding --
@@ -1048,15 +1123,74 @@ def _gate_refusal(
             manifest_id=manifest.id,
         )
 
-    # -- (10) installed implementation/package digest and trust state. An
-    #    explicit no-op in v1, and it says so: no v1 manifest carries an
-    #    implementation reference to digest — the internal rows are this
-    #    very package, and the external rows name a verified harness
-    #    binding, not a package — so there is nothing to compare here.
-    #    Specialist package digests arrive with the package workstream
-    #    (WS3); a manifest that grows one will grow this gate with it.
-    #    Passing with the absence named is the honest shape; a silent
-    #    pass would be the dishonest one.
+    # -- (10) installed implementation/package digest and trust state. Real
+    #    for package-bound rows since WS3 (interop spec §7.4): a manifest
+    #    carrying ``source_package_digest`` is dispatched only when the
+    #    trust boundary answers that the package is a registered install
+    #    record (``UNTRUSTED_PACKAGE`` otherwise), not revoked since
+    #    (``PACKAGE_REVOKED`` — revocation blocks new dispatches, never
+    #    rewriting past evidence), and still bound to *this* manifest id
+    #    and version (``PACKAGE_DIGEST_MISMATCH`` — the digest is the
+    #    identity, and a record bound to another row is not this row's
+    #    backing). The comparison is over the exact digest string, never a
+    #    package name. A bound row with no boundary at all refuses
+    #    fail-closed: an unanswerable trust question is not a pass. An
+    #    unbound row — every built-in — passes here as the documented
+    #    pass-through it has always been: there is nothing to consult.
+    if manifest.source_package_digest is None:
+        return None
+    if package_trust is None:
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=UNTRUSTED_PACKAGE,
+            detail=(
+                f"manifest {manifest.id} binds package digest "
+                f"{manifest.source_package_digest[:12]}… but no package "
+                "trust boundary was supplied — a package-bound row is "
+                "dispatched only through an answered trust check, never "
+                "as an unchecked pass"
+            ),
+            manifest_id=manifest.id,
+        )
+    verdict = package_trust.package_trust(
+        manifest.source_package_digest, manifest.id, manifest.version
+    )
+    if not verdict.known:
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=UNTRUSTED_PACKAGE,
+            detail=(
+                f"manifest {manifest.id} binds package digest "
+                f"{manifest.source_package_digest[:12]}… which is not a "
+                "registered install record — only packages that passed "
+                "every installation gate (spec §7.3) back a dispatchable row"
+            ),
+            manifest_id=manifest.id,
+        )
+    if verdict.revoked:
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=PACKAGE_REVOKED,
+            detail=(
+                f"manifest {manifest.id}'s backing package "
+                f"{manifest.source_package_digest[:12]}… is revoked — "
+                "revocation makes a package ineligible for new dispatches "
+                "(spec §7.4); existing invocation evidence is untouched"
+            ),
+            manifest_id=manifest.id,
+        )
+    if not verdict.manifest_binding_matches:
+        return DispatchRefusal(
+            task_id=task.task_id,
+            reason=PACKAGE_DIGEST_MISMATCH,
+            detail=(
+                f"the install record for {manifest.source_package_digest[:12]}… "
+                f"does not bind manifest {manifest.id} at version "
+                f"{manifest.version} — the row's declared binding disagrees "
+                "with the record the registry approved"
+            ),
+            manifest_id=manifest.id,
+        )
     return None
 
 
@@ -1208,6 +1342,14 @@ def _assignment(
         trust_reasons.append(
             f"mediation mode {manifest.mediation_mode} matches the required "
             f"{task.required_mediation_mode}"
+        )
+    if manifest.source_package_digest is not None:
+        # Check (10) passed for this candidate — the assignment records it,
+        # so the journal shows the package-trust fact beside the others.
+        trust_reasons.append(
+            "package trust: the bound digest "
+            f"{manifest.source_package_digest[:12]}… is a registered, "
+            "unrevoked install record still bound to this manifest (check 10)"
         )
     return SubagentAssignment(
         manifest_id=manifest.id,

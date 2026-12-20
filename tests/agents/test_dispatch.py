@@ -30,10 +30,13 @@ from paa.agents.dispatch import (
     MANIFEST_INCOMPATIBLE,
     MEDIATION_REFUSED,
     NO_CAPABLE_SUBAGENT,
+    PACKAGE_DIGEST_MISMATCH,
+    PACKAGE_REVOKED,
     POLICY_REFUSED,
     SCOPE_EXCEEDED,
     SCOPE_EXPIRED,
     TIER_REFUSED,
+    UNTRUSTED_PACKAGE,
     DelegatedAuthority,
     DispatchMandate,
     DispatchRefusal,
@@ -487,7 +490,9 @@ class TestBudgetMissing:
         to their numbered positions (6, 7, 8, 9), and the four new codes
         took the positions of the checks that name them — schema/version
         (2), verified binding (4), the tier and mediation trust floor (5).
-        Check (10) is a documented v1 no-op and names no code.
+        Check (10) is real since WS3 (interop spec §7.4): a manifest bound
+        to a specialist package is dispatched only through the answered
+        trust check, and its three codes trail the gate order.
         """
         assert DISPATCH_REFUSALS == (
             NO_CAPABLE_SUBAGENT,  # (1) identity pin / (3) capability filter
@@ -503,6 +508,9 @@ class TestBudgetMissing:
             BUDGET_EXCEEDED,  # (8) budget availability
             BUDGET_MISSING,  # (8) enforcement authority (unnumbered external)
             CONCURRENCY_EXCEEDED,  # (9) the manifest's concurrency reservation
+            UNTRUSTED_PACKAGE,  # (10) package digest not a registered record
+            PACKAGE_REVOKED,  # (10) the record is revoked since install
+            PACKAGE_DIGEST_MISMATCH,  # (10) the record binds another manifest
         )
 
 
