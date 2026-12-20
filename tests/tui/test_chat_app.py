@@ -64,6 +64,7 @@ async def test_chat_app_mounts_and_processes_one_turn(
             if await wiring.service.list_sessions():
                 break
         session_id = app.session_id  # raises if the mount setup never ran
+        await _wait_for_setup(app)
 
         chat = app.chat_screen
         assert chat is not None
@@ -116,6 +117,16 @@ def _wiring(
         permission_mode=PermissionMode.ASK,
         model=EchoChatModel(),
     )
+
+
+async def _wait_for_setup(app: ChatApp) -> ChatScreen:
+    """Let the default-screen session worker finish before Pilot teardown."""
+    chat = app.chat_screen
+    assert chat is not None
+    await asyncio.wait_for(
+        chat.workers.wait_for_complete(), timeout=_TURN_TIMEOUT_SECONDS
+    )
+    return chat
 
 
 async def _record_turn(
@@ -184,6 +195,7 @@ async def test_escape_on_a_utility_screen_pops_back_to_the_chat(
         await pilot.press("escape")
         await pilot.pause()
         assert isinstance(app.screen, ChatScreen)
+        await _wait_for_setup(app)
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +255,25 @@ async def test_utility_screens_render_honestly_before_setup_finishes(
             if app.session_id_or_none is not None:
                 break
         assert app.session_id_or_none is not None
+        await _wait_for_setup(app)
+
+    # Catch leaked Textual/asyncio workers here instead of letting the
+    # pytest-asyncio loop finalizer hang much later in the full suite.
+    await asyncio.sleep(0)
+    current = asyncio.current_task()
+    pending = [
+        task
+        for task in asyncio.all_tasks()
+        if task is not current and not task.done()
+    ]
+    details = []
+    for task in pending:
+        frames = task.get_stack(limit=4)
+        location = " -> ".join(
+            f"{frame.f_code.co_name}:{frame.f_lineno}" for frame in frames
+        ) or "no Python frames"
+        details.append(f"{task.get_name()}: {task.get_coro()!r}; stack: {location}")
+    assert not details, "async tasks survived ChatApp.run_test():\n" + "\n".join(details)
 
 
 async def test_stop_turn_awaits_active_turn_cancellation(
