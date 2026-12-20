@@ -299,5 +299,5 @@ async def test_memory_rail_returns_on_wide_terminal(
         chat = app.chat_screen
         assert chat is not None
         assert chat.rail.styles.display == "block"
-        assert chat.rail.styles.width == 36
+        assert chat.rail.styles.width.value == 36
         await _wait_for_setup(app)
