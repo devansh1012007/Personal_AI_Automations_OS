@@ -1137,7 +1137,13 @@ class TestJournalAndLimits:
         assert nesting.nested_code == -32001
         assert outer.get("result", {}).get("state") == "dispatched", outer
         records = await _records(ledger, rid)
-        assert [(r.seq, r.method) for r in records] == [(1, "call_agent")]
+        # The refused nested call carried seq 2: it is burned and journalled
+        # FAILED so an SDK-style client's strict seq stream stays aligned.
+        assert [(r.seq, r.method) for r in records] == [
+            (1, "call_agent"),
+            (2, "call_agent"),
+        ]
+        assert records[1].outcome == CallOutcome.FAILED
 
     async def test_a_contract_violation_refuses_and_journals_failed(
         self, tmp_path: Path, ledger: LedgerStore
@@ -1313,3 +1319,203 @@ class TestRefusedBearerFloodDefence:
         assert third["error"]["code"] == -32001
         assert "max_calls budget exhausted" in third["error"]["message"]
         assert len(verifier.calls) == 2
+
+# ---------------------------------------------------------------------------
+# §6.3 end-to-end: the real TokenLedger is the wire's verifier (no fakes)
+# ---------------------------------------------------------------------------
+
+
+class TestRealTokenLedgerWire:
+    """§6.5: the ledger half and the wire half of §6.3 finally meet.
+
+    The verifier wired into the host is the real :class:`TokenLedger` —
+    mint, present, cross-run, revoke and expiry are exercised end-to-end
+    over the real framing, not in two halves that never touch.
+    """
+
+    def _ledger_with_token(self, run_id: uuid.UUID) -> tuple[Any, Any]:
+        from paa.pipelines.run_tokens import TokenLedger
+
+        clock = {"now": 1_000_000.0}
+        ledger = TokenLedger(clock=lambda: clock["now"])
+        token = ledger.mint(_claims(run_id))
+        return ledger, token, clock
+
+    async def test_a_real_minted_token_serves_the_happy_path(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        run_id = uuid.uuid4()
+        token_ledger, token, _clock = self._ledger_with_token(run_id)
+        dispatcher = _FakeDispatcher()
+        _h, client, _session, rid = _host(
+            ledger,
+            tmp_path,
+            run_id=run_id,
+            verifier=token_ledger,
+            dispatcher=dispatcher,
+        )
+        reply = await client.call(
+            "ctx.call_agent",
+            {
+                "seq": 1,
+                "token": token.bearer,
+                "target": "specialist.research",
+                "intent": "research",
+                "payload": {},
+                "idempotency_key": "k",
+            },
+        )
+        assert reply["result"]["state"] == "dispatched", reply
+        assert dispatcher.calls  # the dispatch really happened
+        records = await _records(ledger, rid)
+        assert records[0].outcome == CallOutcome.COMPLETED
+        blob = "\n".join(str(r) for r in records)
+        assert token.bearer not in blob  # §6.3: the secret never reaches evidence
+
+    async def test_a_token_minted_for_another_run_is_refused_cross_run(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        run_id = uuid.uuid4()
+        other_run = uuid.uuid4()
+        from paa.pipelines.rpc_host import _TOKEN_REFUSED_WIRE_CODE
+        from paa.pipelines.run_tokens import TokenLedger
+
+        clock = {"now": 1_000_000.0}
+        token_ledger = TokenLedger(clock=lambda: clock["now"])
+        token = token_ledger.mint(_claims(other_run))
+        _h, client, _session, rid = _host(
+            ledger, tmp_path, run_id=run_id, verifier=token_ledger
+        )
+        reply = await client.call(
+            "ctx.policy.check",
+            {"seq": 1, "token": token.bearer, "action": "think", "resource": "a"},
+        )
+
+        assert reply["error"]["code"] == _TOKEN_REFUSED_WIRE_CODE
+        assert "cross_run" in reply["error"]["message"]
+        records = await _records(ledger, rid)
+        assert records[0].outcome == CallOutcome.FAILED
+
+    async def test_a_revoked_token_is_refused(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        run_id = uuid.uuid4()
+        token_ledger, token, _clock = self._ledger_with_token(run_id)
+        from paa.pipelines.rpc_host import _TOKEN_REFUSED_WIRE_CODE
+
+        assert token_ledger.revoke(token.digest) is True
+        _h, client, _session, _rid = _host(
+            ledger, tmp_path, run_id=run_id, verifier=token_ledger
+        )
+        reply = await client.call(
+            "ctx.policy.check",
+            {"seq": 1, "token": token.bearer, "action": "think", "resource": "a"},
+        )
+        assert reply["error"]["code"] == _TOKEN_REFUSED_WIRE_CODE
+        assert "revoked" in reply["error"]["message"]
+
+    async def test_an_expired_token_is_refused_via_the_injectable_clock(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        run_id = uuid.uuid4()
+        token_ledger, token, clock = self._ledger_with_token(run_id)
+        from paa.pipelines.rpc_host import _TOKEN_REFUSED_WIRE_CODE
+
+        clock["now"] = _claims(run_id).expires_at + 1.0
+        _h, client, _session, _rid = _host(
+            ledger, tmp_path, run_id=run_id, verifier=token_ledger
+        )
+        reply = await client.call(
+            "ctx.policy.check",
+            {"seq": 1, "token": token.bearer, "action": "think", "resource": "a"},
+        )
+        assert reply["error"]["code"] == _TOKEN_REFUSED_WIRE_CODE
+        assert "expired" in reply["error"]["message"]
+
+
+class TestSeqBurnOnRecursionRefusal:
+    """The pre-validation refusal burns the seq the SDK client already counted."""
+
+    async def test_an_sdk_style_client_recovers_after_a_nested_refusal(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        from paa_pipeline.client import PipelineCtx, RpcError
+
+        run_id = uuid.uuid4()
+
+        class _NestingOnceDispatcher(_FakeDispatcher):
+            """Nests exactly once, through a real-sequence SDK PipelineCtx."""
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.ctx: PipelineCtx | None = None
+                self.host: RpcPipelineHost | None = None
+                self.session: _RecordingSession | None = None
+                self.refused_code: int | None = None
+                self.nested = False
+
+            async def dispatch_call_agent(
+                self, request: CallAgentRequest, authority: Any
+            ) -> CallAgentResult:
+                await super().dispatch_call_agent(request, authority)
+                if self.nested:
+                    return self._result
+                self.nested = True
+                ctx = self.ctx
+                assert (
+                    ctx is not None
+                    and self.host is not None
+                    and self.session is not None
+                )
+                with pytest.raises(RpcError) as exc:
+                    await ctx.call_agent(
+                        "specialist.research", "coding", {}, "nested-1"
+                    )
+                self.refused_code = exc.value.code
+                return self._result
+
+        nesting = _NestingOnceDispatcher()
+        host, _wire_client, session, rid = _host(
+            ledger,
+            tmp_path,
+            run_id=run_id,
+            verifier=_FakeVerifier(run_id),
+            dispatcher=nesting,
+        )
+        nesting.host = host
+        nesting.session = session
+
+        async def request(method: str, params: dict[str, Any]) -> Any:
+            before = len(session.frames)
+            await host._serve(
+                {"jsonrpc": "2.0", "id": 99, "method": method, "params": params}
+            )
+            chunk = b"".join(session.frames[before:]).decode("utf-8")
+            replies = [json.loads(line) for line in chunk.splitlines() if line.strip()]
+            assert replies, "no reply frame for the SDK call"
+            reply = replies[-1]
+            if "error" in reply:
+                raise RpcError(reply["error"]["code"], reply["error"]["message"])
+            return reply["result"]
+
+        nesting.ctx = PipelineCtx(request, {}, 0)
+        nesting.ctx.set_token(_BEARER)
+        outer = await nesting.ctx.call_agent(
+            "specialist.research", "research", {}, "outer"
+        )
+        assert outer["state"] == "dispatched", outer
+        assert nesting.refused_code == -32001
+        # The SAME SDK client's next call succeeds: its monotonic counter —
+        # incremented before sending — was not desynced by the refusal.
+        result = await nesting.ctx.call_agent(
+            "specialist.research", "review", {}, "after-refusal"
+        )
+        assert result["state"] == "dispatched"
+        records = await _records(ledger, rid)
+        assert [(r.seq, r.method) for r in records] == [
+            (1, "call_agent"),
+            (2, "call_agent"),
+            (3, "call_agent"),
+        ]
+        assert records[1].outcome == CallOutcome.FAILED
+        assert records[2].outcome == CallOutcome.COMPLETED
