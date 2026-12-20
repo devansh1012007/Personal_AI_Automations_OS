@@ -66,7 +66,7 @@ Import-graph tooling: AST parse of all 255 files under `src/` (module-level + pa
 - Expected: An architecture test fails on any first-party `paa` import under `src/paa_pipeline`.
 - Actual: No such test exists (grep over `tests/` shows `paa_pipeline` referenced only by tests/pipelines/test_rpc_host.py, which asserts the two strings).
 - Impact: The repo's single most load-bearing dependency invariant is protected by a docstring. Silent erosion is possible via an innocent-looking "reuse" refactor.
-- Recommended fix: Add a convention test (AST-based, same style as `test_the_keyword_table_lives_in_a_leaf`, test_import_conventions.py:1612-1650) asserting zero `paa`/`paa.` imports in `src/paa_pipeline/**`; optionally also lock `paa.core.*` imports-nothing-first-party (docs/architecture/overview.md:231's "true foundation" claim is currently verified only by this review, not by the suite).
+- Recommended fix: Add a convention test (AST-based, same style as `test_the_keyword_table_lives_in_a_leaf`, test_import_conventions.py:1630-1668) asserting zero `paa`/`paa.` imports in `src/paa_pipeline/**`; optionally also lock `paa.core.*` imports-nothing-first-party (docs/architecture/overview.md:231's "true foundation" claim is currently verified only by this review, not by the suite).
 - Missing test: `tests/conventions/test_package_boundaries.py` — AST sweep: no `paa*` import inside `paa_pipeline`; no first-party import inside `paa.core`.
 
 ### [F-01-02] Foundation layers depend on memory vocabulary through the heavy `paa.memory` package `__init__`

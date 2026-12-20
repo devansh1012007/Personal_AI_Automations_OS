@@ -75,7 +75,7 @@ table at `src/paa/ledger/profiles.py:125`.
 
 2. **`read_only` joins the grant matrix.** A new `PermissionMode.READ_ONLY`
    member (`src/paa/core/types.py:777`) with the row
-   {SANDBOX_RUN, SECRET_READ} (`src/paa/core/types.py:815`): sandbox
+   {SANDBOX_RUN, SECRET_READ} (`src/paa/core/types.py:817`): sandbox
    inspection plus vault reads; every write, egress, delete, DDL,
    escalation and cross-session permission denied. SECRET_READ cannot
    exfiltrate (the sandbox network is default-deny), which keeps the row

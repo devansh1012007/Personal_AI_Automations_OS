@@ -1873,7 +1873,6 @@ if TYPE_CHECKING:
     from paa.agents.invocation import (
         AdapterKind,
         InvocationContext,
-        InvocationOutcome,
         InvocationResult,
         SubagentAdapter,
     )
@@ -2234,6 +2233,8 @@ def _child_terminal_fate(
     adapter returned without a usable exit state keeps that honesty: the
     exit_state stays ``None`` rather than being invented here.
     """
+    from paa.agents.invocation import InvocationOutcome
+
     outcome = result.outcome
     if outcome is InvocationOutcome.COMPLETED:
         return (
@@ -2264,6 +2265,8 @@ def _child_agent_result(result: InvocationResult, *, parked: bool) -> AgentResul
     transcript. COMPLETED carries the bounded result text; an unknown
     outcome is a failure the caller parks, never an automatic retry.
     """
+    from paa.agents.invocation import InvocationOutcome
+
     if result.outcome is InvocationOutcome.COMPLETED:
         return AgentResult.success(
             result.result_text,

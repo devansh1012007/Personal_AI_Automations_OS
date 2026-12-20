@@ -119,8 +119,13 @@ CLI `paa submit` (cli/main.py:137)
 CLI `paa run <id>` / daemon dispatch / API `?run=true`
   → Runtime.run() (runtime.py:453)
     → ChiefOrchestrator.run() (src/paa/agents/orchestrator.py:569)
+<<<<<<< HEAD
       → project(ledger, cid) (ledger/replay.py:579)
       → _hydrate → context builder (context_agents.py:443)
+=======
+      → project(ledger, cid) (ledger/replay.py:589)
+      → _hydrate → context builder (context_agents.py:424)
+>>>>>>> a78d7349 (test(agents): external adapter + child lifecycle suites; docs-lock re-points)
       → _plan → planner (reasoning.py:89)
       → _check_policy → policy agent (policy.py:256)
       → _execute_steps: per step
