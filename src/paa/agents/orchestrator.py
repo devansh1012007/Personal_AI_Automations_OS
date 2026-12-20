@@ -921,17 +921,17 @@ class ChiefOrchestrator:
                     f"subagent-dispatch:{child_ctx.task_id}:assigned"
                 ),
             )
-            # An external child executes through the host-side adapter
-            # registry (spec §5.2); an internal child keeps the reviewed
-            # in-process path — §5.5 leaves internal dispatch unchanged.
+            # Every child — external and internal alike — executes through
+            # the host-side adapter registry (spec §5.2); the harness kind
+            # decides which invocation record the run journals (§5.4/§5.5).
             if winning.harness_kind != "internal":
                 return await self._invoke_external_child(
                     ctx=ctx, child_ctx=child_ctx, decision=decision,
                     manifest=winning, mandate=mandate, payload=payload,
                 )
-            return await self._run_internal_child(
-                agent, ctx, child_ctx, sender=sender, target=target,
-                intent=intent, payload=payload,
+            return await self._invoke_internal_child(
+                ctx=ctx, child_ctx=child_ctx, decision=decision, manifest=winning, mandate=mandate,
+                payload=payload, agent=agent, sender=sender, target=target, intent=intent,
             )
         finally:
             if isinstance(decision, SubagentAssignment):
@@ -1396,16 +1396,76 @@ class ChiefOrchestrator:
     #: injection seam — populates it eagerly.
     _subagent_adapters: dict[AdapterKind, SubagentAdapter] | None = None
 
+    #: The adapter factory registry, keyed by AdapterKind — for kinds whose
+    #: adapter is per-invocation state. The internal adapter wraps one agent
+    #: under one host-minted child context (one adapter per invocation), so
+    #: its registry row holds a *factory* the orchestrator calls with the
+    #: pieces it already holds at the invocation moment; a static instance
+    #: slot for INTERNAL would be a permanent placeholder (there is no
+    #: stateless internal adapter to put in it).
+    _subagent_adapter_factories: dict[
+        AdapterKind, Callable[..., SubagentAdapter]
+    ] | None = None
+
+    def register_adapter_factory(
+        self, kind: AdapterKind, factory: Callable[..., SubagentAdapter]
+    ) -> None:
+        """Register (or replace) the factory that builds one kind's adapter.
+
+        The composition root's — and a test's — injection seam for
+        per-invocation adapters, the factory-shaped twin of
+        :meth:`register_adapter`. The factory is called with the invocation
+        pieces the orchestrator already holds (for INTERNAL: the child
+        agent, the child context, and the delegating sender/intent/payload)
+        and must return an object carrying ``invoke``; a factory that is
+        not callable is refused at the seam — a registry row that cannot
+        build an executor is the same lie one layer earlier that the
+        manifest registry refuses.
+        """
+        if not callable(factory):
+            raise PaaError(
+                "an adapter factory must be callable",
+                adapter_kind=kind.value,
+            )
+        registry = self._subagent_adapter_factories
+        if registry is None:
+            registry = {}
+            self._subagent_adapter_factories = registry
+        registry[kind] = factory
+
+    def _adapter_factory_for(
+        self, kind: AdapterKind
+    ) -> Callable[..., SubagentAdapter] | None:
+        """The factory for one harness kind, or ``None`` when none serves it.
+
+        A registered factory wins; the INTERNAL kind falls back to the
+        built-in factory from ``paa.agents.internal_adapter`` — the
+        reviewed in-process path, behind the frozen protocol since W2 —
+        so production internal children need no eager registration.
+        """
+        from paa.agents.invocation import AdapterKind
+
+        registered = self._subagent_adapter_factories
+        if registered is not None and kind in registered:
+            factory: Callable[..., SubagentAdapter] | None = registered[kind]
+            return factory
+        if kind is AdapterKind.INTERNAL:
+            return _internal_adapter_factory()
+        return None
+
     def register_adapter(self, kind: AdapterKind, adapter: SubagentAdapter) -> None:
         """Register (or replace) the adapter that executes one harness kind.
 
-        The composition root's — and a test's — injection seam. The internal
-        adapter's self-registration from ``paa.agents.internal_adapter``
-        lands through the same door when that module lands, and a registered
-        adapter takes precedence over the lazy defaults for the rest of the
-        process. An adapter that does not carry ``invoke`` is refused at the
-        seam: a registry row that cannot execute the protocol is a lie one
-        layer earlier than the one the manifest registry refuses.
+        The composition root's — and a test's — injection seam for
+        stateless external adapters (the ACP and COMMAND adapters are
+        frozen values over injected collaborators and slot in directly);
+        a per-invocation adapter — the internal one, which wraps one agent
+        under one child context — registers through
+        :meth:`register_adapter_factory` instead. A registered adapter
+        takes precedence over the lazy defaults for the rest of the
+        process. An adapter that does not carry ``invoke`` is refused at
+        the seam: a registry row that cannot execute the protocol is a lie
+        one layer earlier than the one the manifest registry refuses.
         """
         if not callable(getattr(adapter, "invoke", None)):
             raise PaaError(
@@ -1431,7 +1491,7 @@ class ChiefOrchestrator:
         return self._subagent_adapters
 
     async def _build_adapter_registry(self) -> dict[AdapterKind, SubagentAdapter]:
-        """The v1 registry: two external adapters, one internal seam.
+        """The v1 registry: two external adapters; INTERNAL rides factories.
 
         ACP and COMMAND pre-register here — ACP through the mediated client
         factory (its permission policy is the fail-closed default posture:
@@ -1443,28 +1503,17 @@ class ChiefOrchestrator:
         slots on the refusing placeholder (``ADAPTER_NOT_REGISTERED``) —
         fail-closed, never a weaker fallback.
 
-        INTERNAL is documented here, not executed: the reviewed in-process
-        path runs internal children this wave (spec §5.5 leaves internal
-        dispatch behaviour unchanged). The internal adapter registers itself
-        from ``paa.agents.internal_adapter`` through :func:`_internal_adapter`
-        when that module exposes a registry-ready adapter — W2's landed
-        adapter is per-invocation by design (constructed around one agent,
-        one child context, one sender/intent/payload), so the probe reads it
-        back as absent and the slot holds the placeholder; a stateless
-        registry-ready internal adapter takes the slot without further
-        orchestrator changes.
+        INTERNAL holds no instance slot: its adapter is per-invocation by
+        design (constructed around one agent, one child context, one
+        sender/intent/payload), so the registry row is a *factory* —
+        :meth:`register_adapter_factory` (host/test seam) or the built-in
+        ``paa.agents.internal_adapter`` factory — and the internal path in
+        :meth:`mediate_delegation` builds its adapter per invocation. One
+        execution path, no permanent placeholder in the instance registry.
         """
         from paa.agents.invocation import AdapterKind
 
         registry: dict[AdapterKind, SubagentAdapter] = {}
-        internal = _internal_adapter()
-        registry[AdapterKind.INTERNAL] = (
-            internal
-            if internal is not None
-            else _UnregisteredAdapter(
-                AdapterKind.INTERNAL, "paa.agents.internal_adapter"
-            )
-        )
         sandbox = await _external_child_sandbox()
         if sandbox is None:
             registry[AdapterKind.ACP] = _UnregisteredAdapter(
@@ -1821,25 +1870,50 @@ class ChiefOrchestrator:
             discriminator=f"subagent-child:{identity['child_task_id']}:{fate}",
         )
 
-    async def _run_internal_child(
+    async def _invoke_internal_child(
         self,
-        agent: Agent | None,
+        *,
         ctx: AgentContext,
         child_ctx: AgentContext,
-        *,
+        decision: SubagentAssignment,
+        manifest: SubagentManifest,
+        mandate: DispatchMandate,
+        payload: dict[str, Any],
+        agent: Agent | None,
         sender: str,
         target: str,
         intent: MessageType,
-        payload: dict[str, Any],
     ) -> AgentResult[Any]:
-        """The reviewed in-process path, behaviour-for-behaviour Wave 1's.
+        """Execute one admitted internal child through the adapter registry.
 
-        Extracted verbatim when the external branch joined this call site so
-        the two execution shapes read side by side; nothing about the
-        internal path changed (spec §5.5). An internal manifest whose Python
-        agent is missing refuses — the registry invariant the registration
-        path already guards.
+        The one execution path: the host-minted
+        :class:`~paa.agents.invocation.InvocationContext` is built exactly
+        once — here — and the adapter the INTERNAL factory builds from the
+        pieces this call already holds (the child agent, the child context,
+        the delegating sender/intent/payload) runs it, exactly as the
+        external path builds its adapter from its own host-minted context.
+        The registry holds factories, not instances, because the internal
+        adapter is per-invocation by design — one adapter wraps one agent
+        under one child context (``paa.agents.internal_adapter``).
+
+        §5.5's internal behavior is carried over unchanged where it lives in
+        the payload: the delegation ``payload`` stays the task content and
+        the invocation's ``task_prompt`` slot stays empty (the adapter
+        documents its non-consumption); ``env_release`` is empty — an
+        in-process child shares the host process, and the adapter refuses
+        anything else. What the protocol adds is the boundary's own
+        obligations: the wall clock the host minted
+        (``decision.enforcement.wall_clock_limit_s``) is observed at the
+        adapter, and every terminal path comes back as a normalized result
+        mapped onto the ``AgentResult`` the delegating caller has always
+        received — the duplicated in-process tail this method replaces
+        minted the message and called ``agent.run`` by hand, the exact
+        shape the adapter performs field for field.
         """
+        import asyncio
+
+        from paa.agents.invocation import AdapterKind, InvocationContext
+
         if agent is None:
             return AgentResult.failure(
                 PaaError(
@@ -1847,18 +1921,55 @@ class ChiefOrchestrator:
                     target=target,
                 )
             )
-        message = AgentMessage(
-            task_id=child_ctx.task_id,
-            parent_task_id=ctx.task_id,
-            correlation_id=ctx.correlation_id,
-            session_id=ctx.session_id,
-            sender=sender,
-            recipient=target,
-            intent=intent,
-            payload=payload,
-            recursion_depth=child_ctx.recursion_depth,
+        factory = self._adapter_factory_for(AdapterKind.INTERNAL)
+        if factory is None:
+            return AgentResult.failure(
+                PaaError(
+                    "no adapter factory is registered for this harness kind",
+                    reason=ADAPTER_NOT_REGISTERED,
+                    adapter_kind=AdapterKind.INTERNAL.value,
+                    registration_seam="ChiefOrchestrator.register_adapter_factory",
+                    target=target,
+                )
+            )
+        adapter = factory(
+            agent, child_ctx, sender=sender, intent=intent, payload=payload
         )
-        return await agent.run(message, child_ctx)
+        invocation = InvocationContext(
+            invocation_id=uuid.uuid4().hex,
+            correlation_id=str(ctx.correlation_id),
+            parent_task_id=str(ctx.task_id),
+            child_task_id=str(child_ctx.task_id),
+            manifest=manifest,
+            mandate=mandate,
+            obligations=decision.enforcement,
+            adapter_kind=AdapterKind.INTERNAL,
+            # The delegation payload is the internal child's task content
+            # (§5.5): the invocation's prompt slot stays empty, and the
+            # adapter documents its deliberate non-consumption.
+            task_prompt="",
+            timeout_s=decision.enforcement.wall_clock_limit_s,
+            env_release={},
+        )
+        try:
+            result = await adapter.invoke(invocation)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # The old in-process tail could not raise into this caller —
+            # ``Agent.run`` converts every child exception into a structured
+            # failure — and a factory or contract breach must not break that
+            # contract: the delegating parent gets a failure, never an
+            # interrupted pipeline step attributed to it.
+            return AgentResult.failure(
+                PaaError(
+                    "the internal adapter failed without attesting the child's fate",
+                    reason="INTERNAL_ADAPTER_ERROR",
+                    target=target,
+                    detail=_child_detail(f"{type(exc).__name__}: {exc}", None),
+                )
+            )
+        return _internal_agent_result(result)
 
 
 # DECISION: this second TYPE_CHECKING block sits at the end of the file
@@ -1866,6 +1977,7 @@ class ChiefOrchestrator:
 # docs-references lock pins every cited line non-blank — adding an import
 # to the block at the top would shift every citation below it.
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import datetime
 
     from paa.agents.budget import BudgetLedger
@@ -2146,36 +2258,45 @@ def _child_detail(message: str, reason: Any = None) -> str:
     return text[:_CHILD_DETAIL_CHARS]
 
 
-def _internal_adapter() -> SubagentAdapter | None:
-    """W2's internal adapter, when its module exposes a registry-ready one.
+def _internal_adapter_factory() -> Callable[..., SubagentAdapter] | None:
+    """The INTERNAL registry factory: one invocation's pieces in, adapter out.
 
-    Imported defensively at call time: ``paa.agents.internal_adapter`` is a
-    parallel workstream's deliverable, may not exist yet, and its absence
-    must cost nothing. The probe is a no-arg construction plus an ``invoke``
-    check — a module whose adapter is per-invocation by design (constructed
-    around one agent, one child context, one sender/intent/payload, as W2's
-    landed adapter is) does not fit a static registry slot and reads back as
-    absent: the placeholder holds the slot, and the reviewed direct path
-    keeps serving internal children (spec §5.5). A module that one day
-    exposes a stateless registry-ready adapter — or a registration factory
-    — takes the slot through the same probe without further orchestrator
-    changes.
+    ``paa.agents.internal_adapter``'s :class:`InternalPythonAgentAdapter`
+    is per-invocation by design — it wraps one agent under one host-minted
+    child context and carries that invocation's sender/intent/payload — so
+    the registry holds this factory rather than an instance. The
+    orchestrator calls it with exactly the pieces it already holds at the
+    invocation moment (the child agent, the child context, the delegating
+    sender/intent/payload) and the reviewed in-process path runs behind the
+    frozen :class:`~paa.agents.invocation.SubagentAdapter` protocol — the
+    same protocol shape, and the same registry seam, the external adapters
+    answer to (spec §5.2/§5.5). Imported defensively at call time: the
+    module's absence would cost nothing (it landed in W2 and ships with the
+    package, so the guard is the boundary honesty, not a live path).
     """
     try:
         from paa.agents import internal_adapter as internal_adapter_module
     except ImportError:
         return None
-    factory: Any = getattr(internal_adapter_module, "InternalPythonAgentAdapter", None)
-    if not callable(factory):
+    adapter_class: Any = getattr(
+        internal_adapter_module, "InternalPythonAgentAdapter", None
+    )
+    if not callable(adapter_class):
         return None
-    try:
-        candidate: Any = factory()
-    except Exception:
-        return None
-    if not callable(getattr(candidate, "invoke", None)):
-        return None
-    adapter: SubagentAdapter = candidate
-    return adapter
+
+    def factory(
+        agent: Agent,
+        child_ctx: AgentContext,
+        *,
+        sender: str,
+        intent: MessageType,
+        payload: dict[str, Any],
+    ) -> SubagentAdapter:
+        return internal_adapter_module.InternalPythonAgentAdapter(
+            agent, child_ctx, sender=sender, intent=intent, payload=payload
+        )
+
+    return factory
 
 
 async def _external_child_sandbox() -> Sandbox | None:
@@ -2289,6 +2410,68 @@ def _child_agent_result(result: InvocationResult, *, parked: bool) -> AgentResul
     return AgentResult.failure(
         PaaError(
             "external child did not complete",
+            reason="CHILD_FAILED",
+            outcome=result.outcome.value,
+            exit_state=result.exit_state,
+            detail=result.detail,
+        )
+    )
+
+
+def _internal_agent_result(result: InvocationResult) -> AgentResult[Any]:
+    """The delegating caller's view of one internal child, normalized back.
+
+    The adapter boundary speaks the protocol's :class:`InvocationResult`;
+    the parent keeps receiving the ``AgentResult`` shape ``delegate`` has
+    always returned: COMPLETED carries the child's bounded result text
+    (and its own usage/latency accounting, which the in-process adapter
+    sees directly), a known non-completion — failed, timed out,
+    cancelled — is a structured failure naming the fate, and a genuinely
+    unknown outcome is a failure the caller parks, never an automatic
+    retry. The mapping mirrors :func:`_child_agent_result` so both paths
+    speak one failure vocabulary.
+    """
+    from paa.agents.invocation import InvocationOutcome
+
+    if result.outcome is InvocationOutcome.COMPLETED:
+        kwargs: dict[str, Any] = {
+            "telemetry": {
+                "outcome": result.outcome.value,
+                "evidence_tier": result.evidence_tier_achieved,
+                "result_digest": result.result_digest,
+                "usage_note": result.usage_note,
+            }
+        }
+        if result.started_at is not None and result.ended_at is not None:
+            kwargs["latency_ms"] = max(
+                0.0, (result.ended_at - result.started_at) * 1000.0
+            )
+        return AgentResult.success(result.result_text, **kwargs)
+    if result.child_error is not None:
+        # The child's own structured failure record (§5.5's parent-visible
+        # error shape): a refusal raised deep in a delegation chain keeps
+        # its identity — type, cycle, depth — for the delegating caller,
+        # exactly as the direct ``agent.run`` path delivered it. Rehydrated
+        # verbatim, not re-wrapped in this host's vocabulary.
+        return AgentResult(
+            ok=False,
+            error=dict(result.child_error),
+            telemetry={
+                "outcome": result.outcome.value,
+                "evidence_tier": result.evidence_tier_achieved,
+            },
+        )
+    if result.outcome is InvocationOutcome.OUTCOME_UNKNOWN:
+        return AgentResult.failure(
+            PaaError(
+                "internal child outcome is unknown; the invocation is parked",
+                reason="OUTCOME_UNKNOWN",
+                detail=result.detail,
+            )
+        )
+    return AgentResult.failure(
+        PaaError(
+            "internal child did not complete",
             reason="CHILD_FAILED",
             outcome=result.outcome.value,
             exit_state=result.exit_state,

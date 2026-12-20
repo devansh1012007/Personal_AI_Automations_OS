@@ -334,6 +334,12 @@ class InternalPythonAgentAdapter:
                 if message
                 else "the child reported failure without an error payload"
             ),
+            # The child's own structured failure record rides verbatim
+            # (§5.5's parent-visible error shape): a refusal raised deep in
+            # a delegation chain keeps its identity — type, cycle, depth —
+            # for the delegating caller, exactly as the direct
+            # ``agent.run`` path this adapter mirrors delivered it.
+            child_error=dict(error) if error else None,
         )
 
     @staticmethod

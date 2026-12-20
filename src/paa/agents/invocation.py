@@ -20,7 +20,7 @@ from __future__ import annotations
 import enum
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 if TYPE_CHECKING:  # pragma: no cover - import for type checking only
     from paa.agents.dispatch import DispatchMandate, EnforcementObligations
@@ -88,6 +88,13 @@ class InvocationResult:
     artifacts (result text, transcript, worktree state) or ``None`` when the
     adapter genuinely cannot attest that artifact — ``None`` is honest-absent,
     never a placeholder for unknown.
+
+    ``child_error`` is the structured error payload the child *itself*
+    reported, carried verbatim when the adapter can (an in-process child's
+    own failure record, so a refusal keeps its identity through a chain of
+    delegations); an external child has no structured error to carry — its
+    fate rides ``outcome``/``exit_state``/``detail`` — so external adapters
+    leave it ``None``.
     """
 
     outcome: InvocationOutcome
@@ -103,6 +110,7 @@ class InvocationResult:
     started_at: float | None = None
     ended_at: float | None = None
     detail: str = ""
+    child_error: dict[str, Any] | None = None
 
 
 @runtime_checkable

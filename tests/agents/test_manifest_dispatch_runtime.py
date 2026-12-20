@@ -11,6 +11,8 @@ import pytest
 
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.dispatch import DispatchMandate, SpendAuthority
+from paa.agents.internal_adapter import InternalPythonAgentAdapter
+from paa.agents.invocation import AdapterKind
 from paa.agents.manifest import SubagentManifest
 from paa.agents.orchestrator import (
     ChiefOrchestrator,
@@ -1059,3 +1061,143 @@ class TestExpressedGrantsStayFailClosed:
             if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
         ]
         assert len(assigned) == 1  # the depth-1 relay ran; only the grandchild fell
+
+
+class TestInternalChildrenRunThroughTheAdapterRegistry:
+    """One execution path: an internal child runs through the adapter the
+    registry builds, not through a duplicated ``agent.run`` tail.
+
+    The registry row for INTERNAL is a *factory* — the adapter is
+    per-invocation state (one agent under one host-minted child context) —
+    so the test overrides the factory at the host seam and watches the
+    orchestrator hand it exactly the pieces ``mediate_delegation`` holds at
+    the invocation moment.
+    """
+
+    async def test_an_internal_child_runs_through_the_registered_factory(
+        self, ledger: LedgerStore
+    ) -> None:
+        built: list[dict[str, Any]] = []
+
+        def factory(
+            agent: Agent,
+            child_ctx: AgentContext,
+            *,
+            sender: str,
+            intent: MessageType,
+            payload: dict[str, Any],
+        ) -> Any:
+            built.append(
+                {
+                    "agent": agent,
+                    "child_ctx": child_ctx,
+                    "sender": sender,
+                    "intent": intent,
+                    "payload": payload,
+                }
+            )
+            return InternalPythonAgentAdapter(
+                agent, child_ctx, sender=sender, intent=intent, payload=payload
+            )
+
+        worker = _Target()
+        caller = _Caller()
+        orchestrator = ChiefOrchestrator(
+            ledger, worker=worker, permission_mode=PermissionMode.AUTO
+        )
+        orchestrator.register_adapter_factory(AdapterKind.INTERNAL, factory)
+        orchestrator.register(caller)
+        correlation_id = await orchestrator.submit(TaskRequest(goal="delegate once"))
+        ctx = AgentContext(
+            correlation_id=correlation_id,
+            permission_mode=PermissionMode.AUTO,
+        )
+        result = await caller.run(
+            AgentMessage(
+                task_id=uuid.uuid4(),
+                correlation_id=correlation_id,
+                sender="test",
+                recipient="caller",
+                intent=MessageType.DELEGATION,
+            ),
+            ctx,
+        )
+
+        assert result.ok is True
+        assert worker.calls == 1  # the agent ran, through the adapter
+        assert len(built) == 1  # exactly one adapter was built for one child
+        row = built[0]
+        assert row["agent"] is worker
+        assert row["sender"] == "caller"
+        assert row["intent"] is MessageType.DELEGATION
+        assert row["payload"] == {}
+        assert row["child_ctx"].correlation_id == correlation_id
+
+    async def test_the_built_in_factory_produces_the_internal_adapter(
+        self, ledger: LedgerStore
+    ) -> None:
+        from paa.agents import orchestrator as orchestrator_module
+
+        factory = orchestrator_module._internal_adapter_factory()
+        assert factory is not None
+        parent = AgentContext(
+            correlation_id=uuid.uuid4(),
+            permission_mode=PermissionMode.AUTO,
+        )
+        adapter = factory(
+            parent.child(),
+            parent,
+            sender="s",
+            intent=MessageType.DELEGATION,
+            payload={},
+        )
+        assert isinstance(adapter, InternalPythonAgentAdapter)
+        assert adapter.adapter_kind is AdapterKind.INTERNAL
+
+        # None registers as absent, and the absent factory refuses the kind
+        # with the typed reason — the placeholder behaviour, factory-shaped.
+        monkey = pytest.MonkeyPatch()
+        monkey.setattr(orchestrator_module, "_internal_adapter_factory", lambda: None)
+        try:
+            assert orchestrator_module._internal_adapter_factory() is None
+        finally:
+            monkey.undo()
+
+    async def test_an_internal_child_refuses_without_any_factory(
+        self, ledger: LedgerStore
+    ) -> None:
+        from paa.agents import orchestrator as orchestrator_module
+
+        worker = _Target()
+        caller = _Caller()
+        orchestrator = ChiefOrchestrator(
+            ledger, worker=worker, permission_mode=PermissionMode.AUTO
+        )
+        orchestrator.register(caller)
+        correlation_id = await orchestrator.submit(TaskRequest(goal="delegate once"))
+        ctx = AgentContext(
+            correlation_id=correlation_id,
+            permission_mode=PermissionMode.AUTO,
+        )
+
+        def no_factory() -> None:
+            return None
+
+        with pytest.MonkeyPatch.context() as monkey:
+            monkey.setattr(
+                orchestrator_module, "_internal_adapter_factory", no_factory
+            )
+            result = await caller.run(
+                AgentMessage(
+                    task_id=uuid.uuid4(),
+                    correlation_id=correlation_id,
+                    sender="test",
+                    recipient="caller",
+                    intent=MessageType.DELEGATION,
+                ),
+                ctx,
+            )
+
+        assert result.ok is False
+        assert result.error["reason"] == "ADAPTER_NOT_REGISTERED"
+        assert worker.calls == 0  # nothing ran without an adapter to run it
