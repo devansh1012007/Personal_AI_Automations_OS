@@ -329,7 +329,9 @@ class _Snapshot:
     operator_path: str
     operator_bytes: bytes | None
     operator_found: bool
-    packages: tuple[tuple[str, bool, tuple[tuple[str, bytes | None], ...]], ...]
+    packages: tuple[
+        tuple[str, bool, tuple[tuple[str, bytes | None], ...], tuple[str, ...]], ...
+    ]
 
 
 class ProviderDiscovery:
@@ -475,18 +477,32 @@ class ProviderDiscovery:
             except OSError:
                 operator_bytes = None
 
-        packages: list[tuple[str, bool, tuple[tuple[str, bytes | None], ...]]] = []
+        packages: list[
+            tuple[str, bool, tuple[tuple[str, bytes | None], ...], tuple[str, ...]]
+        ] = []
         for raw_dir in self._settings.provider_discovery_package_dirs:
             dir_path = Path(raw_dir)
             files: list[tuple[str, bytes | None]] = []
+            escaped: list[str] = []
             found = dir_path.is_dir()
             if found:
+                # Containment: the glob may follow symlinks out of the
+                # configured directory, and a descriptor that points at
+                # ``/etc/…`` or any other outside file would have its bytes
+                # parsed as provider metadata. Resolve both sides to their
+                # real paths and refuse anything that escapes: the file is
+                # skipped unread (its bytes are never parsed), with a
+                # diagnostic naming the escaping entry.
+                real_dir = dir_path.resolve()
                 for path in sorted(dir_path.glob("*.descriptor.json")):
+                    if not path.resolve().is_relative_to(real_dir):
+                        escaped.append(path.name)
+                        continue
                     try:
                         files.append((path.name, path.read_bytes()))
                     except OSError:
                         files.append((path.name, None))
-            packages.append((str(dir_path), found, tuple(files)))
+            packages.append((str(dir_path), found, tuple(files), tuple(escaped)))
 
         return _Snapshot(
             allowlist=allowlist,
@@ -515,12 +531,19 @@ class ProviderDiscovery:
             self._load_operator_file(snapshot, entries, diagnostics)
 
         seen = {e.provider_id for e in entries}
-        for dir_path, dir_found, files in snapshot.packages:
+        for dir_path, dir_found, files, escaped in snapshot.packages:
             if not dir_found:
                 diagnostics.append(
                     _bound(f"package discovery dir {dir_path!r} does not exist")
                 )
                 continue
+            for name in escaped:
+                diagnostics.append(
+                    _bound(
+                        f"package descriptor {dir_path}/{name} resolves outside "
+                        "the configured directory (symlink); skipped unread"
+                    )
+                )
             for name, data in files:
                 if data is None:
                     diagnostics.append(

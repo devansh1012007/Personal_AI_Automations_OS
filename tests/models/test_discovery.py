@@ -337,6 +337,35 @@ def test_broken_package_files_are_isolated_with_diagnostics(tmp_path: Path) -> N
     assert all(len(d) <= 240 for d in report.diagnostics)
 
 
+def test_a_symlinked_descriptor_escaping_the_dir_is_skipped_unread(
+    tmp_path: Path,
+) -> None:
+    """Glob follows symlinks; discovery must not follow them out of the dir.
+
+    ``evil.descriptor.json`` → a file outside the configured package dir.
+    The entry is skipped with a bounded diagnostic and the target's bytes
+    are never parsed: a descriptor planted by symlink has no more claim to
+    be package metadata than one written past the dir by path traversal.
+    """
+    package_dir = tmp_path / "pkgs"
+    package_dir.mkdir()
+    target = tmp_path / "target.descriptor.json"
+    target.write_text(json.dumps(_operator_raw(provider_id="evil")), encoding="utf-8")
+    (package_dir / "evil.descriptor.json").symlink_to(target)
+
+    discovery = _discovery(
+        tmp_path, provider_discovery_package_dirs=(str(package_dir),)
+    )
+    report = discovery.discover()
+
+    assert report.entry("evil") is None  # the target's bytes never parsed
+    assert any(
+        "resolves outside" in d and "evil.descriptor.json" in d
+        for d in report.diagnostics
+    )
+    assert all(len(d) <= 240 for d in report.diagnostics)
+
+
 # ---------------------------------------------------------------------------
 # Honesty rules: unverified claims are listed untrusted
 # ---------------------------------------------------------------------------
