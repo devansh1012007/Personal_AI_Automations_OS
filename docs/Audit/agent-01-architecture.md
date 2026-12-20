@@ -130,7 +130,7 @@ Import-graph tooling: AST parse of all 255 files under `src/` (module-level + pa
 - Confidence: confirmed
 - Category: correctness / robustness
 - Component: src/paa_pipeline
-- Location: src/paa_pipeline/client.py:586-592 (`run_task`/`ctx` single slots), :823-840 (`pipeline.run` handler — the audited overwrite of `run_task` with no in-flight check is closed: a second concurrent run is now refused), :842-845 (`pipeline.cancel` cancels only the latest handle)
+- Location: src/paa_pipeline/client.py:691-692 (`run_task`/`ctx` single slots), :823-840 (`pipeline.run` handler — the audited overwrite of `run_task` with no in-flight check is closed: a second concurrent run is now refused), :842-845 (`pipeline.cancel` cancels only the latest handle)
 - Root cause: The protocol is one-run-at-a-time (ADR-0055 §2; client.py docstring "One call at a time per ``pipeline.run``"), and the conforming host never sends a second `pipeline.run`, so the SDK never guards the case.
 - Trigger: A nonconforming or buggy host (or a third-party host the freeze anticipates) sends `pipeline.run` twice. Two `run_and_answer` coroutines then share one `PipelineCtx`: `_seq` increments interleave (src/paa_pipeline/client.py:285-292), so journal fingerprints mismatch and the host stops the run with `-32004` divergence; the orphaned first task is uncancellable via `pipeline.cancel`.
 - Expected: The SDK either refuses the second run (JSON-RPC `-32600`-style error, the pattern it already uses for run-before-initialize at :396–411) or cancels the previous task.
