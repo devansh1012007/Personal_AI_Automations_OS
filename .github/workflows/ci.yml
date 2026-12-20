@@ -68,7 +68,11 @@ name: ci
 # them) sees a key called `True` instead of a key called `on`. GitHub's own
 # parser does not have that quirk, and quoting costs nothing there.
 "on":
+  # Feature branches are validated by their pull_request run. Running the
+  # full service-backed matrix again on every branch push duplicates the
+  # same validation and can cancel an in-flight run through concurrency.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
