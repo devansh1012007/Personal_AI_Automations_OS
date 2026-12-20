@@ -1446,9 +1446,13 @@ class ChiefOrchestrator:
         INTERNAL is documented here, not executed: the reviewed in-process
         path runs internal children this wave (spec §5.5 leaves internal
         dispatch behaviour unchanged). The internal adapter registers itself
-        from ``paa.agents.internal_adapter`` when that module lands —
-        imported here when present — and takes the slot without further
-        orchestrator changes; until then the slot holds the placeholder.
+        from ``paa.agents.internal_adapter`` through :func:`_internal_adapter`
+        when that module exposes a registry-ready adapter — W2's landed
+        adapter is per-invocation by design (constructed around one agent,
+        one child context, one sender/intent/payload), so the probe reads it
+        back as absent and the slot holds the placeholder; a stateless
+        registry-ready internal adapter takes the slot without further
+        orchestrator changes.
         """
         from paa.agents.invocation import AdapterKind
 
@@ -2144,21 +2148,29 @@ def _child_detail(message: str, reason: Any = None) -> str:
 
 
 def _internal_adapter() -> SubagentAdapter | None:
-    """W2's internal adapter, when its module has landed, else ``None``.
+    """W2's internal adapter, when its module exposes a registry-ready one.
 
     Imported defensively at call time: ``paa.agents.internal_adapter`` is a
     parallel workstream's deliverable, may not exist yet, and its absence
-    must cost nothing. A module that exists but does not expose a ready
-    ``InternalPythonAgentAdapter`` — one that constructs cleanly and carries
-    ``invoke`` — is treated as absent: the placeholder refuses, and the
-    reviewed direct path keeps serving internal children (spec §5.5).
+    must cost nothing. The probe is a no-arg construction plus an ``invoke``
+    check — a module whose adapter is per-invocation by design (constructed
+    around one agent, one child context, one sender/intent/payload, as W2's
+    landed adapter is) does not fit a static registry slot and reads back as
+    absent: the placeholder holds the slot, and the reviewed direct path
+    keeps serving internal children (spec §5.5). A module that one day
+    exposes a stateless registry-ready adapter — or a registration factory
+    — takes the slot through the same probe without further orchestrator
+    changes.
     """
     try:
-        from paa.agents.internal_adapter import InternalPythonAgentAdapter
+        from paa.agents import internal_adapter as internal_adapter_module
     except ImportError:
         return None
+    factory: Any = getattr(internal_adapter_module, "InternalPythonAgentAdapter", None)
+    if not callable(factory):
+        return None
     try:
-        candidate: Any = InternalPythonAgentAdapter()
+        candidate: Any = factory()
     except Exception:
         return None
     if not callable(getattr(candidate, "invoke", None)):

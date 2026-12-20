@@ -173,20 +173,15 @@ class CommandSubagentAdapter:
             exit_state = "spawn_refused"
             detail = _bounded(f"{type(exc).__name__}: {exc}")
         except Exception as exc:
-            if spawn_reached:
-                # The process ran and its fate is not attested by anything
-                # this adapter holds — unknown, never a guessed completion.
-                outcome = InvocationOutcome.OUTCOME_UNKNOWN
-                exit_state = None
-                detail = _bounded(
-                    f"the child's fate could not be attested after spawn: "
-                    f"{type(exc).__name__}: {exc}"
-                )
-            else:
-                # argv/spec assembly refused before any spawn attempt.
-                outcome = InvocationOutcome.FAILED
-                exit_state = "spawn_refused"
-                detail = _bounded(f"{type(exc).__name__}: {exc}")
+            # Any other failure leaves the child's fate unattested by
+            # anything this adapter holds — the process may or may not have
+            # started — so the outcome is unknown, never a guessed
+            # completion and never a claimed kill.
+            outcome = InvocationOutcome.OUTCOME_UNKNOWN
+            exit_state = None
+            detail = _bounded(
+                f"the child's fate could not be attested: {type(exc).__name__}: {exc}"
+            )
         ended_at = self.clock()
         after_digest = await self._workspace_digest(workspace)
         if after_digest is None and spawn_reached:

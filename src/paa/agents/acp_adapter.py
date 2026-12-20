@@ -35,11 +35,10 @@ a completion:
 
 Evidence is recorded at the tier the adapter can actually attest, never
 above the manifest's declared cap: **T2** only when the journalled mediation
-boundary was wired (the adapter's own client carries the ledger that makes
-every permission ask and file read an auditable row) *and* the run reached
-an answer inside it — a session was created and a prompt came back.
-Anything shorter is **T1** observed. A custom client factory the adapter
-cannot vouch for also records T1, honestly.
+boundary was wired (the adapter's own construction carries the ledger that
+makes every permission ask and file read an auditable row) *and* the run
+reached an answer inside it — a session was created and a prompt came back.
+Anything shorter is **T1** observed.
 
 v1 deferrals, stated plainly: one turn per invocation (the client's own
 v1-minimal surface — no ``session/load``, no modes, no elicitation); the
@@ -215,8 +214,11 @@ class AcpSubagentAdapter:
         started_at = self.clock()
         # The mediation boundary this adapter can attest from its own
         # construction: a wired ledger makes every mediated call auditable.
-        # A custom client factory is a client this adapter cannot vouch for.
-        journalled_boundary = self.ledger is not None and self.client_factory is None
+        # The client factory is construction-time, host-injected wiring (the
+        # injectable seam tests and the composition root use), so the
+        # attestation is the ledger wire — a run with no wired ledger is
+        # observed-only T1, whatever client produced it.
+        journalled_boundary = self.ledger is not None
         client = self._client_for(ctx, binding, workspace)
         session_id: str | None = None
         turn_in_flight = False
@@ -228,7 +230,7 @@ class AcpSubagentAdapter:
         try:
             self._assert_budget_left(budget_s, started_at)
             await self._within_budget(
-                client.start(
+                lambda: client.start(
                     self.sandbox,
                     workspace=workspace,
                     env=dict(ctx.env_release),
@@ -238,16 +240,16 @@ class AcpSubagentAdapter:
                 budget_s,
                 started_at,
             )
-            await self._within_budget(
-                client.initialize(), budget_s, started_at
-            )
+            self._assert_budget_left(budget_s, started_at)
+            await self._within_budget(client.initialize, budget_s, started_at)
             self._assert_budget_left(budget_s, started_at)
             session_id = await self._within_budget(
-                client.new_session(), budget_s, started_at
+                client.new_session, budget_s, started_at
             )
             turn_in_flight = True
+            self._assert_budget_left(budget_s, started_at)
             stop_reason = await self._within_budget(
-                client.prompt(
+                lambda: client.prompt(
                     session_id,
                     ctx.task_prompt,
                     on_update=_text_collector(result_text_parts),
@@ -403,17 +405,28 @@ class AcpSubagentAdapter:
             raise _BudgetExceeded()
 
     async def _within_budget(
-        self, awaitable: Any, budget_s: float, started_at: float
+        self, make: Callable[[], Any], budget_s: float, started_at: float
     ) -> Any:
         """Await one phase under the invocation's remaining wall clock.
 
-        A phase that outlives the budget raises :class:`_BudgetExceeded` —
-        deliberately not a bare :class:`TimeoutError`, so a nested
-        per-call client timeout (a handshake stall, say) stays
-        distinguishable and maps to FAILED, not to the host's own deadline.
+        The phase's awaitable is built by ``make`` only after the remaining
+        budget is checked, so a dead budget never leaves an un-awaited
+        coroutine behind. A phase that outlives the budget raises
+        :class:`_BudgetExceeded` — deliberately not a bare
+        :class:`TimeoutError`, so the two are distinguishable: the host's own
+        deadline expiry (the budget is gone when the timeout fires) maps to
+        TIMEOUT, while a nested per-call client timeout that fires with
+        budget still left (a stalled handshake, say) maps to FAILED.
         """
         remaining = budget_s - (self.clock() - started_at)
-        return await asyncio.wait_for(awaitable, timeout=remaining)
+        if remaining <= 0:
+            raise _BudgetExceeded()
+        try:
+            return await asyncio.wait_for(make(), timeout=remaining)
+        except TimeoutError:
+            if self.clock() - started_at >= budget_s:
+                raise _BudgetExceeded() from None
+            raise
 
     async def _teardown(
         self, client: AcpClientLike, session_id: str | None, *, cancel_first: bool
