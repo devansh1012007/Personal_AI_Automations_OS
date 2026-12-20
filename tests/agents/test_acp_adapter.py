@@ -13,6 +13,7 @@ sleeps.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -455,6 +456,25 @@ class TestRefusalsBeforeSpawn:
         assert client.calls == []
 
 
+class _StallingCancelClient(_FakeAcpClient):
+    """A client whose ``cancel`` parks until released, so a second
+    cancellation can be delivered while the ladder is mid-step."""
+
+    def __init__(self) -> None:
+        super().__init__(stop_reason="cancelled")
+        self.cancel_entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def cancel(self, session_id: str) -> None:
+        self.calls.append("cancel")
+        self.cancel_entered.set()
+        await self.release.wait()
+
+    async def close(self) -> Any:
+        self.calls.append("close")
+        return None
+
+
 class TestTeardown:
     async def test_the_teardown_runs_on_every_exit(self, tmp_path, ledger) -> None:
         clients = (
@@ -467,6 +487,37 @@ class TestTeardown:
             adapter, _ = _adapter(client, ledger)
             await adapter.invoke(_ctx(tmp_path))
             assert client.calls[-1] == "close", client.calls
+
+    async def test_a_second_cancellation_during_the_ladder_still_closes(
+        self, tmp_path, ledger
+    ) -> None:
+        # The parent cancels again while the ladder is parked inside
+        # cancel() (the wall-clock path tears down with the turn still in
+        # flight, so cancel-first runs): a bare suppress(Exception) does
+        # not catch the CancelledError that lands on that await, so the
+        # ladder used to abort halfway and the ACP process outlived the
+        # run that owns it. Each step is shielded now: the second
+        # cancellation is absorbed, the run's own fate stands, and
+        # cancel→close completes.
+        client = _StallingCancelClient()
+        adapter, _ = _adapter(
+            client, ledger, clock=SteppedClock(step=2.0)
+        )
+        task = asyncio.create_task(adapter.invoke(_ctx(tmp_path, timeout_s=14)))
+        await asyncio.wait_for(client.cancel_entered.wait(), timeout=5)
+        assert client.calls == ["start", "initialize", "new_session", "cancel"]
+
+        task.cancel()
+        # One loop pass delivers the cancellation at exactly the await the
+        # ladder is suspended on; the fake's release then lets the
+        # shielded cancel step finish.
+        await asyncio.sleep(0)
+        client.release.set()
+        result = await asyncio.wait_for(task, timeout=5)
+
+        assert result.outcome is InvocationOutcome.TIMEOUT
+        assert result.exit_state is None
+        assert client.calls == ["start", "initialize", "new_session", "cancel", "close"]
 
 
 class TestClientFactorySeam:

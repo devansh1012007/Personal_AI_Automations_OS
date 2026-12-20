@@ -434,12 +434,20 @@ class AcpSubagentAdapter:
         """The teardown ladder: cancel the turn (when one is in flight), then
         close — the whole-tree kill. Best-effort by contract: a teardown
         failure must not replace the outcome the caller is about to record.
+
+        Each await is shielded: a second cancellation delivered *during* the
+        ladder — the parent cancelling again while ``cancel`` is in flight —
+        must not abort the ladder halfway, or the ACP process outlives the
+        run that owns it (exactly the leak the finally-block exists to
+        close). :func:`asyncio.shield` keeps the step running; the
+        ``CancelledError`` the awaiting task sees is suppressed alongside
+        the ordinary failures, so cancel→close always completes.
         """
         if session_id is not None and cancel_first:
-            with contextlib.suppress(Exception):
-                await client.cancel(session_id)
-        with contextlib.suppress(Exception):
-            await client.close()
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.shield(client.cancel(session_id))
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await asyncio.shield(client.close())
 
 
 class _BudgetExceeded(Exception):
