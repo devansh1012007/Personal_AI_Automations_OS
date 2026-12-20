@@ -239,7 +239,7 @@ class TestDashboardSeam:
         stripped_default = _ANSI_STYLE.sub("", default_styled)
         stripped_light = _ANSI_STYLE.sub("", light_styled)
         for content in (
-            "paa — live dashboard",
+            "paa — command dashboard",
             "EXECUTING",
             "summarise today's notes",
             "attention_top",
