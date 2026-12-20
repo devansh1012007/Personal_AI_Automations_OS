@@ -63,13 +63,81 @@ The wire's own rules (spec §5), restated as this module's contract:
   budget owns it, and a driver that needs the guarantee tightens it there;
 * the v1 surface is the wire-shaped subset of the facade:
   ``think``, ``use_skill``, ``recall``, ``remember``, ``commit``,
-  ``sub_run``, ``plan.submit``, ``now``, ``random``, ``progress``. The
-  projection-carrying three — ``call_agent``, ``gate``, ``policy.check``
-  — answer ``-32601`` with the reason named, because their in-process
-  parameter shapes (``TaskProjection``, ``AgentContext``) are exactly
-  what :mod:`paa.pipelines.base` marks "will be reshaped by the RPC
-  transport", and reshaping them is the facade-adapter integration's
-  work, not the transport's.
+  ``sub_run``, ``plan.submit``, ``now``, ``random``, ``progress`` — plus,
+  since the interop wave (spec §6.1-§6.5), the three reshaped methods
+  ``ctx.call_agent`` / ``ctx.gate`` / ``ctx.policy.check``, served as
+  closed typed requests built from the frozen contract module
+  (:mod:`paa.pipelines.rpc_contracts`). The protocol string is unchanged
+  (``paa-pipeline/1``, ADR-0055): the new methods are additive vocabulary
+  inside the frozen major, and an existing pipeline that never calls them
+  is unaffected — the frames it always sent get the same answers.
+
+The reshaped methods' own contract (spec §6.2-§6.4), as this module
+implements it:
+
+* **authority is host-derived** — the requests are closed (unknown
+  fields, invalid enums, over-sized payloads and malformed identifiers
+  are refused by the contract classes' ``parse``), and none of them
+  accepts a caller-supplied sender, parent correlation id, mandate,
+  permission mode, write scope, policy profile or human identity. The
+  host binds what a dispatch needs into :class:`DispatchAuthority` /
+  :class:`PolicyCheckContext` from the serving run, the declaration and
+  the verified token's claims;
+* **every reshaped call presents the §6.3 run-scoped bearer** in the
+  same ``token`` param the capability nonces ride, verified through the
+  :class:`~paa.pipelines.rpc_contracts.TokenVerifier` Protocol. With no
+  verifier configured the host refuses ``-32019`` rather than serve an
+  unauthenticated call; a verifier refusal maps to ``-32018`` with the
+  controlled reason (``expired``/``revoked``/``unknown``/``cross_run``/
+  ``rate_limited``) named — never the authority store's internals;
+* **the dispatch seam** — the host has no orchestrator instance in its
+  current wiring, so ``call_agent``'s dispatch goes through the
+  host-owned :class:`CallAgentDispatcher` Protocol. The documented real
+  wiring is the Workstream 1 dispatcher (``paa.agents.dispatch`` via the
+  orchestrator's ``mediate_delegation`` path): the seam hands it the
+  host-derived authority, and the manifest capability checks and
+  delegation gates stay the dispatcher's — the package path cannot
+  bypass them because it never leaves the dispatcher. The default
+  refuses ``CALL_AGENT_UNAVAILABLE`` rather than improvise an authority
+  it does not have;
+* **the gate seam** — a package may open a gate; the answer arrives only
+  through the operator path (the orchestrator's ``open_gate`` /
+  ``clear_human_gate`` machinery). There is no wire method, param or
+  result shape that approves, rejects or clears a gate, and the wire
+  result is always ``parked``. The default sink mints a run-scoped gate
+  id; emitting the operator-facing ``AWAITING_HUMAN_ATTESTATION`` row is
+  the facade-adapter integration's wiring — a gate identity minted
+  anywhere else would be a second gate authority, and the orchestrator
+  owns that identity;
+* **policy parity** — ``ctx.policy.check`` routes through
+  ``compute_grants`` (the same grant policy function the run's own mint
+  applied) in the default engine, so the wire answer and the native
+  path's answer cannot disagree on identical input;
+* **journal and limits** — the three are journalled calls: PROPOSED
+  before execution, outcome after, params redacted first (bounded
+  identifiers in clear; free-text bodies as digest + length only;
+  credential-ish keys as digest only — and the bearer never reaches a
+  row at all, it is a transport param stripped beside ``seq``). A
+  repeated call id (the ``idempotency_key`` for ``call_agent``, the
+  question digest for ``gate``, the ``action``+``resource`` pair for
+  ``policy.check``) with a *different* request digest is a divergence:
+  ``-32016`` and the run stops, like every divergence the host never
+  resyncs. The same id with the *same* digest is served the recorded
+  outcome without re-executing. An unknown outcome on resume is never
+  auto-reissued (the D-6 rule, mirrored). Per-call limits: the contracts
+  bound the request size, the host bounds the reply (``-32020``), a
+  per-call wall clock (injectable clock) refuses a call that overruns
+  it, the shared call-count budget counts the new methods, the call
+  lock serialises them, and a nested ``call_agent`` on the same host is
+  refused as the named ``recursion_depth`` budget — the delegation-depth
+  authority itself is the dispatcher's own gate, reached through the
+  seam. The wave's three honest v1 deferrals, each stated where it
+  lives: the Workstream 1 dispatch wiring (the default dispatcher
+  refuses by name), the operator-facing gate-row emission (the default
+  sink mints a run-scoped id; ``AWAITING_HUMAN_ATTESTATION`` is the
+  orchestrator's identity to mint), and cross-restart idempotency-key
+  dedup (the registry is one live run's; the replay table owns the
+  resumed seq stream).
 
 Declared effects (P-104 — an ADR-0055 §2-compliant additive extension:
 new methods may be added within the frozen major): the child may serve
@@ -102,17 +170,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
-from collections.abc import Mapping, Sequence
+import time
+import uuid
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 import structlog
 
 from paa.core.errors import BudgetExceededError, SandboxError
 from paa.effects.spec import EffectSpec
+from paa.ledger.events import canonical_json
 from paa.mcp.protocol import (
     encode_frame,
     error_response,
@@ -134,6 +206,7 @@ from paa.pipelines.base import (
     PipelineResult,
     PipelineStatus,
     RunLimits,
+    compute_grants,
 )
 from paa.pipelines.effects_declare import (
     DECLARE_METHOD,
@@ -142,9 +215,20 @@ from paa.pipelines.effects_declare import (
     parse_declared_effects,
     validate_against_jail,
 )
-from paa.pipelines.journal import CallJournal
+from paa.pipelines.journal import CallJournal, fingerprint
 from paa.pipelines.registry import _parse_runtime_range
 from paa.pipelines.replay import ReplayAction, ReplayedCallFailedError, ReplayView
+from paa.pipelines.rpc_contracts import (
+    CallAgentRequest,
+    CallAgentResult,
+    GateRequest,
+    GateRequestResult,
+    PolicyCheckRequest,
+    PolicyCheckResult,
+    RunScopedTokenClaims,
+    TokenVerificationError,
+    TokenVerifier,
+)
 from paa.pipelines.sandboxed import _bounded_summary, _metrics_of
 from paa.pipelines.slots import PipelineDeclaration
 from paa.sandbox.base import (
@@ -159,9 +243,18 @@ __all__ = [
     "HANDSHAKE_TIMEOUT_SECONDS",
     "RUN_TIMEOUT_SECONDS",
     "TOKENS_ENV",
+    "CallAgentDispatcher",
+    "DispatchAuthority",
+    "DivergentRepeatError",
+    "GateSink",
+    "OutputTooLargeError",
+    "PolicyCheckContext",
+    "PolicyCheckEngine",
     "RpcCapabilityFacade",
     "RpcPipelineError",
     "RpcPipelineHost",
+    "TokenAuthUnavailableError",
+    "TokenRefusedError",
 ]
 
 log = structlog.get_logger(__name__)
@@ -218,6 +311,97 @@ class RpcPipelineError(PipelineError):
     """The RPC transport could not drive the pipeline as contracted."""
 
     wire_code = _RPC_TRANSPORT_WIRE_CODE
+
+
+#: The wire codes the reshaped methods (spec §6.2-§6.4) refuse with. They
+#: continue the in-tree convention of extending past the spec's frozen
+#: ``-32001..-32008`` run for platform errors: ``-32009`` (MCP auth),
+#: ``-32010`` (recorder frame), ``-32011`` (publish), ``-32012..-32015``
+#: (manifest/selection/sandboxed/this transport) are taken, so the reshaped
+#: surface takes the next free slots. Why these classes live here and not in
+#: :mod:`paa.pipelines.base`: the base error table is coordinator-owned and
+#: frozen for the duration of the interop wave (two parallel agents build
+#: against it), and all three refusals are transport-specific facts —
+#: idempotency-key divergence, bearer verification and reply bounding exist
+#: only on the wire — so the wave's own module is the honest home, the same
+#: precedent ``-32015`` set.
+_DIVERGENT_REPEAT_WIRE_CODE = -32016
+_TOKEN_REFUSED_WIRE_CODE = -32018
+_TOKEN_AUTH_UNAVAILABLE_WIRE_CODE = -32019
+_OUTPUT_TOO_LARGE_WIRE_CODE = -32020
+
+
+class DivergentRepeatError(PipelineError):
+    """A repeated call id arrived with a different request digest (-32016).
+
+    Spec §6.4: a repeated call id (the ``idempotency_key`` for
+    ``ctx.call_agent``, the question digest for ``ctx.gate``, the
+    ``action``+``resource`` pair for ``ctx.policy.check``) whose request
+    digest differs from the one already recorded under that id is a
+    divergence — the record can no longer speak for which request the
+    outcome belongs to — and it halts the run, the same never-resync rule
+    the replay table enforces for transport-level divergence (ADR-0050).
+    """
+
+    wire_code = _DIVERGENT_REPEAT_WIRE_CODE
+
+    def __init__(self, call_id: str, recorded_digest: str, actual_digest: str) -> None:
+        super().__init__(
+            "a repeated call id carries a different request digest; the run "
+            "stops and never resyncs (the record cannot say which request "
+            "the recorded outcome belongs to)",
+            call_id=call_id,
+            recorded_digest=recorded_digest,
+            actual_digest=actual_digest,
+        )
+        self.call_id = call_id
+        self.recorded_digest = recorded_digest
+        self.actual_digest = actual_digest
+
+
+class TokenRefusedError(PipelineError):
+    """The presented run-scoped bearer failed verification (-32018).
+
+    Every :class:`~paa.pipelines.rpc_contracts.TokenVerificationError`
+    reason maps to this one code — the reason (``expired``, ``revoked``,
+    ``unknown``, ``cross_run``, ``rate_limited``) rides the message and
+    the error details, and nothing else about the authority store's
+    decision crosses the wire. A call that presents no bearer at all is
+    the ``unknown`` reason: there is nothing to distinguish it from a
+    forged one, and the wire must not teach the difference.
+    """
+
+    wire_code = _TOKEN_REFUSED_WIRE_CODE
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(
+            f"the run-scoped token was refused: {reason}", reason=reason
+        )
+        self.reason = reason
+
+
+class TokenAuthUnavailableError(PipelineError):
+    """No TokenVerifier is configured; the host cannot authenticate (-32019).
+
+    Fail-closed by design: a host without the §6.3 authority must not
+    serve the reshaped methods on trust, because the run-scoped token is
+    the only thing binding a wire call to one package and one run.
+    """
+
+    wire_code = _TOKEN_AUTH_UNAVAILABLE_WIRE_CODE
+
+
+class OutputTooLargeError(PipelineError):
+    """A call's wire result exceeded the host's output bound (-32020).
+
+    Spec §6.4's output-size limit: the request size is the contracts'
+    bound, the reply size is the host's — a result past the bound is
+    refused (and journalled FAILED) rather than truncated, because a
+    silently truncated result is a lie the replay table would serve back
+    forever.
+    """
+
+    wire_code = _OUTPUT_TOO_LARGE_WIRE_CODE
 
 
 class _FrameOverflowError(Exception):
@@ -340,6 +524,216 @@ class RpcCapabilityFacade(Protocol):
     async def progress(self, status: str) -> None: ...
 
 
+# ---------------------------------------------------------------------------
+# The reshaped methods' seams (spec §6.2-§6.4): authority the host derives,
+# work the host hands to the one component that owns it.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchAuthority:
+    """The host-derived authority one ``ctx.call_agent`` dispatch carries.
+
+    Spec §6.2: the request never carries sender, parent correlation,
+    mandate, permission mode or write scope — the host binds them. This
+    is that binding, as far as the host's current wiring can derive it:
+    the serving run's ids, the launching package's identity, the granted
+    capability names, the approved subagent manifests (from the verified
+    token's claims — the §6.3 scoping the host enforces again here so a
+    dispatcher implementation cannot miss it) and the delegation depth.
+
+    ``delegation_depth`` is the depth the dispatched child occupies
+    relative to the serving run (1 for a first-level delegation). The
+    multi-level depth *authority* is the dispatcher's own gate —
+    ``DispatchTask.delegation_depth`` against
+    ``DispatchMandate.max_delegation_depth`` — which the real dispatcher
+    wiring feeds from the run's mandate; this host cannot see deeper
+    lineage through its current seams and does not pretend to.
+    """
+
+    serving_run_id: uuid.UUID
+    correlation_id: str
+    package_name: str
+    package_version: str
+    granted_capabilities: frozenset[str]
+    allowed_subagent_manifests: frozenset[str]
+    delegation_depth: int
+
+
+class CallAgentDispatcher(Protocol):
+    """The host-owned seam to the Workstream 1 dispatch path (spec §6.2).
+
+    The real wiring is ``paa.agents.dispatch.dispatch`` reached through
+    the orchestrator's ``mediate_delegation`` path — the seam exists
+    because the RPC host's current wiring holds no orchestrator instance,
+    and improvising one would mean minting authority the host does not
+    have. An implementation translates :class:`DispatchAuthority` into
+    the dispatcher's own task/mandate shapes (building the
+    ``DispatchTask`` with the authority's depth and target, and the
+    ``DispatchMandate`` from the run's real mandate), so the manifest
+    capability checks and the delegation gates are the dispatcher's own —
+    the package path cannot bypass them because it never leaves the
+    dispatcher.
+
+    Implementations must be cancellation-safe: the host enforces the
+    per-call wall clock by cancelling the awaited dispatch, and a
+    cancelled dispatch is journalled FAILED like any refused call. The
+    returned :class:`~paa.pipelines.rpc_contracts.CallAgentResult` must
+    be a honest terminal state (``dispatched`` with a child task id,
+    ``refused`` with a refusal code, or ``parked``) — the host validates
+    the state vocabulary before journalling or replying.
+    """
+
+    async def dispatch_call_agent(
+        self, request: CallAgentRequest, authority: DispatchAuthority
+    ) -> CallAgentResult: ...
+
+
+class _UnavailableCallAgentDispatcher:
+    """The default dispatcher: refuse, name the missing wiring.
+
+    v1 deferral, documented where it lives: wiring the real Workstream 1
+    dispatch path (orchestrator ``mediate_delegation`` /
+    ``paa.agents.dispatch.dispatch``) is the facade-adapter integration's
+    work — the host must not synthesize a mandate or an orchestrator to
+    fake it. Until that wiring lands, a package's ``call_agent`` gets a
+    deterministic refusal result, not a hang and not an improvised
+    dispatch.
+    """
+
+    async def dispatch_call_agent(
+        self, request: CallAgentRequest, authority: DispatchAuthority
+    ) -> CallAgentResult:
+        return CallAgentResult(
+            state="refused",
+            refusal_code="CALL_AGENT_UNAVAILABLE",
+            detail=(
+                "no dispatcher is wired into this host; the Workstream 1 "
+                "dispatch path is the facade-adapter integration's wiring"
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyCheckContext:
+    """The host-derived policy context one ``ctx.policy.check`` answers in.
+
+    Spec §6.2: the package cannot pass a more permissive profile or
+    self-assert granted permissions — the context carries what the host
+    knows (run ids, package identity, the granted capability names the
+    mint produced) and nothing the caller said.
+    """
+
+    serving_run_id: uuid.UUID
+    correlation_id: str
+    package_name: str
+    package_version: str
+    granted_capabilities: frozenset[str]
+
+
+class PolicyCheckEngine(Protocol):
+    """The policy seam ``ctx.policy.check`` answers through (spec §6.2).
+
+    The engine receives the host-derived :class:`PolicyCheckContext` and
+    the closed request; it returns the contract's
+    :class:`~paa.pipelines.rpc_contracts.PolicyCheckResult` — the same
+    triple (allowed, matched policy, bounded reason) the native policy
+    path journals, so the wire answer and the native answer cannot
+    disagree.
+    """
+
+    async def check_policy(
+        self, request: PolicyCheckRequest, context: PolicyCheckContext
+    ) -> PolicyCheckResult: ...
+
+
+class _GrantCeilingPolicyEngine:
+    """The default policy engine: the host's own grant policy, reused.
+
+    The host's native policy path for a capability call *is* the grant
+    intersection — :func:`paa.pipelines.base.compute_grants`, the function
+    the run's mint applied (requested capabilities intersected with every
+    authority ceiling, tighten-only). This engine routes the wire question
+    through that same function with the run's granted set as the
+    constraint, so ``ctx.policy.check`` answers exactly what a real call
+    of that capability would have been granted: no reimplementation, no
+    second vocabulary, no permissive drift.
+    """
+
+    def __init__(self, grants: CapabilitySet) -> None:
+        self._grants = grants
+
+    async def check_policy(
+        self, request: PolicyCheckRequest, context: PolicyCheckContext
+    ) -> PolicyCheckResult:
+        del context  # the context rides the journal row; the grant set decides
+        try:
+            requested = Capability(request.action)
+        except ValueError:
+            return PolicyCheckResult(
+                allowed=False,
+                matched_policy="capability-vocabulary",
+                reason=(
+                    f"action {request.action!r} is not in the host "
+                    "capability vocabulary"
+                ),
+            )
+        granted = compute_grants((requested,), self._grants)
+        allowed = bool(granted)
+        reason = (
+            "granted to this run "
+            f"for resource {request.resource}"
+            if allowed
+            else "capability is not granted to this run "
+            f"for resource {request.resource}"
+        )
+        return PolicyCheckResult(
+            allowed=allowed,
+            matched_policy="capability-grant-intersection-v1",
+            reason=reason,
+        )
+
+
+class GateSink(Protocol):
+    """The gate seam a package's ``ctx.gate`` opens through (spec §6.2).
+
+    The real wiring is the orchestrator's ``open_gate`` — the one place a
+    gate is opened, whose ``AWAITING_HUMAN_ATTESTATION`` row is what the
+    operator path reads and whose ``clear_human_gate`` is the only path
+    that answers one. Routing package gates through it makes a
+    package-created gate indistinguishable from any other gate request
+    in the operator path, except for the recorded origin. The sink
+    receives the parsed request and the origin facts; it returns the
+    gate id the caller may reference. There is deliberately no answer,
+    approve or clear method on this seam: the human decision never
+    flows back through the wire.
+    """
+
+    async def open_gate(
+        self, request: GateRequest, *, origin: Mapping[str, Any]
+    ) -> str: ...
+
+
+class _RunScopedGateSink:
+    """The default gate sink: a run-scoped id, honestly short of the operator row.
+
+    v1 deferral, documented where it lives: emitting the operator-facing
+    ``AWAITING_HUMAN_ATTESTATION`` event is the facade-adapter
+    integration's wiring (the gate identity — the discriminator the
+    operator path answers — is the orchestrator's to mint, and minting a
+    look-alike here would be exactly the second gate authority the spec
+    forbids). Until that wiring lands, the sink mints a deterministic,
+    run-scoped id from the origin facts and the gate lives as its
+    journalled call row, state ``parked``.
+    """
+
+    async def open_gate(
+        self, request: GateRequest, *, origin: Mapping[str, Any]
+    ) -> str:
+        del request  # the question rides the journal row as a digest
+        return f"gate:{origin.get('run_id', 'unknown-run')}:{origin.get('seq', 0)}"
+
+
 @dataclass(frozen=True, slots=True)
 class _WireMethod:
     """One dispatchable wire method: its journal name, grant, journaling."""
@@ -372,15 +766,180 @@ _WIRE_METHODS: dict[str, _WireMethod] = {
     "ctx.progress": _WireMethod("progress", None, False),
 }
 
-#: The wire methods that exist in the vocabulary but are not servable by
-#: this transport in v1 — their in-process parameter shapes are what
-#: ``base.CapabilityFacade`` marks as the RPC transport's reshaping work.
-_RESHAPED_METHODS = frozenset({"ctx.call_agent", "ctx.gate", "ctx.policy.check"})
+#: The reshaped methods (spec §6.2), servable as closed typed requests.
+#: Their journal names follow the facade convention (``plan.submit`` →
+#: ``plan_submit``): a call's identity is transport-independent. All three
+#: are journalled; their authority is the §6.3 run-scoped bearer verified
+#: through the :class:`TokenVerifier` Protocol, not the per-capability
+#: nonce (they are not facade capabilities). Additive within the frozen
+#: major: a pipeline that never sends them sees no difference.
+_RESHAPED_WIRE_METHODS: dict[str, _WireMethod] = {
+    "ctx.call_agent": _WireMethod("call_agent", None, True),
+    "ctx.gate": _WireMethod("gate", None, True),
+    "ctx.policy.check": _WireMethod("policy_check", None, True),
+}
 
 #: The two params that are the transport's, not the call's: ``seq`` rides
 #: the journal row's own key, and ``token`` is the out-of-band secret that
-#: must never reach a fingerprint, a shape preview or a payload.
+#: must never reach a fingerprint, a shape preview or a payload. The
+#: reshaped methods ride the same channel: their ``token`` is the §6.3
+#: bearer, stripped the same way so it can never reach a journal row.
 _TRANSPORT_PARAMS = frozenset({"seq", "token"})
+
+#: The per-call wall clock the reshaped methods get (§6.4's deadline
+#: limit). The session's lifetime clock still bounds the whole run; this
+#: bounds one call's serving window so one slow dispatch cannot hold the
+#: serialized call lock (and the run's heartbeat flow) indefinitely.
+CALL_DEADLINE_SECONDS = 60.0
+
+#: The output bound (§6.4's output-size limit): the reply a reshaped call
+#: may carry. The request side is the contracts' bound (``rpc_contracts``
+#: owns the numbers); the reply side is the host's.
+MAX_RESULT_BYTES = 32768
+
+#: Bounded identifiers ride the journal row in clear (they are the closed
+#: vocabulary — a manifest id, an intent, an action); longer strings never
+#: do. The bound is generous against the contract's own identifier cap.
+_JOURNAL_INLINE_CHARS = 128
+
+#: Substrings that make a params key credential-ish (§6.4: never put
+#: credentials in RPC journals). A field whose key matches rides only as
+#: a digest, whatever its size — the redaction rule is over the KEY, not
+#: the value, so a "password" that happens to be short is still not
+#: written in clear.
+_CREDENTIALISH_MARKERS = frozenset(
+    {
+        "token",
+        "bearer",
+        "secret",
+        "password",
+        "passwd",
+        "credential",
+        "authorization",
+        "api_key",
+        "apikey",
+        "access_key",
+        "private_key",
+        "cookie",
+    }
+)
+
+#: The bounded identifiers each reshaped request may journal in clear.
+_RESHAPED_INLINE_FIELDS: dict[str, frozenset[str]] = {
+    "ctx.call_agent": frozenset({"target", "intent", "idempotency_key"}),
+    "ctx.gate": frozenset(),
+    "ctx.policy.check": frozenset({"action", "resource"}),
+}
+
+#: The fields each reshaped request's closed contract knows — the rest are
+#: unknown keys, recorded by name only.
+_RESHAPED_KNOWN_FIELDS: dict[str, frozenset[str]] = {
+    "ctx.call_agent": frozenset({"target", "intent", "payload", "idempotency_key"}),
+    "ctx.gate": frozenset({"question", "evidence"}),
+    "ctx.policy.check": frozenset({"action", "resource"}),
+}
+
+
+def _credentialish(key: str) -> bool:
+    lowered = key.lower()
+    return any(marker in lowered for marker in _CREDENTIALISH_MARKERS)
+
+
+def _body_ref(value: Any) -> dict[str, Any]:
+    """The journal-safe reference to one body: length and digest only.
+
+    Free-text and object bodies never ride the ledger — a prompt body can
+    carry a credential and a question body can carry an operator's
+    private context, and neither belongs in durable evidence (§6.4). The
+    reference is enough to orient a reader and to make the row's
+    fingerprint injective: two different bodies produce two different
+    digests, so divergence detection never loses its teeth to redaction.
+    """
+
+    def _digest(raw: bytes) -> str:
+        return hashlib.sha256(raw).hexdigest()
+
+    if isinstance(value, str):
+        encoded = value.encode("utf-8")
+        return {"len_bytes": len(encoded), "sha256": _digest(encoded)}
+    try:
+        encoded = canonical_json(value).encode("utf-8")
+    except (TypeError, ValueError):
+        encoded = repr(value).encode("utf-8")
+    return {"len_bytes": len(encoded), "sha256": _digest(encoded)}
+
+
+def _redacted_reshaped_params(
+    wire_method: str, params: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The journal-safe projection of a reshaped call's params (§6.4).
+
+    The redaction rule, stated once: **bounded identifiers ride in clear**
+    (``target``, ``intent``, ``idempotency_key``, ``action``, ``resource``
+    — the closed vocabulary the contracts validate, never free text);
+    **every other field rides as a digest + length** (:func:`_body_ref`),
+    so no prompt body, question body or evidence blob reaches a row;
+    **any field whose key looks credential-ish** (:func:`_credentialish`)
+    rides as a digest whatever its size; **unknown keys are listed by
+    name** (in ``unknown_keys``, their values as digest references — a
+    refused call's shape is still worth recording, its content is not);
+    and the bearer token never reaches this function at all — it
+    is a transport param, stripped beside ``seq`` before anything is
+    journalled. Total over arbitrary JSON-shaped params: a malformed call
+    is redacted and refused, never crashed on.
+    """
+    inline = _RESHAPED_INLINE_FIELDS.get(wire_method, frozenset())
+    known = _RESHAPED_KNOWN_FIELDS.get(wire_method, frozenset())
+    fields: dict[str, Any] = {}
+    unknown: list[str] = []
+    for key in sorted(params):
+        value = params[key]
+        if key in _TRANSPORT_PARAMS:
+            continue  # the seq rides the row's discriminator; the token never rides
+        if key not in known:
+            unknown.append(key)
+            fields[key] = _body_ref(value)
+            continue
+        if key not in inline or _credentialish(key):
+            # A known free-text body (payload, question, evidence) or any
+            # credential-ish key: digest + length only, never the content.
+            fields[key] = _body_ref(value)
+            continue
+        if isinstance(value, str) and len(value) <= _JOURNAL_INLINE_CHARS:
+            fields[key] = value
+        else:
+            fields[key] = _body_ref(value)
+    return {
+        "schema": "reshaped-v1",
+        "method": wire_method,
+        "fields": fields,
+        "unknown_keys": sorted(unknown),
+    }
+
+
+_T = TypeVar("_T")
+
+
+def _validated_call_agent_result(result: CallAgentResult) -> CallAgentResult:
+    """A dispatcher answer must be an honest terminal state, or the host refuses it.
+
+    The seam's return value is journalled and served verbatim, so a result
+    outside the contract's vocabulary (an unknown state, a ``refused``
+    without a refusal code, a ``dispatched`` without a child task id) is a
+    seam fault — refused by name, never folded into a plausible-looking
+    answer.
+    """
+    if result.state not in ("dispatched", "refused", "parked"):
+        raise RpcPipelineError(
+            "the dispatcher returned a call_agent result outside the "
+            "contract's state vocabulary",
+            state=result.state,
+        )
+    if result.state == "refused" and not result.refusal_code:
+        raise RpcPipelineError("a refused call_agent result must name its refusal code")
+    if result.state == "dispatched" and not result.child_task_id:
+        raise RpcPipelineError("a dispatched call_agent result must name its child task")
+    return result
 
 
 def _wire_code(exc: Exception) -> int:
@@ -527,6 +1086,13 @@ class RpcPipelineHost:
         handshake_timeout_s: float = HANDSHAKE_TIMEOUT_SECONDS,
         cancel_grace_s: float = CANCEL_GRACE_SECONDS,
         memory_mb: int = 256,
+        dispatcher: CallAgentDispatcher | None = None,
+        gate_sink: GateSink | None = None,
+        policy_engine: PolicyCheckEngine | None = None,
+        token_verifier: TokenVerifier | None = None,
+        call_deadline_s: float | None = CALL_DEADLINE_SECONDS,
+        max_result_bytes: int = MAX_RESULT_BYTES,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         if not command or any(not part for part in command):
             raise RpcPipelineError(
@@ -545,6 +1111,27 @@ class RpcPipelineHost:
         self._handshake_timeout_s = handshake_timeout_s
         self._cancel_grace_s = cancel_grace_s
         self._memory_mb = memory_mb
+        # -- the reshaped methods' seams and limits (spec §6.2-§6.4) ------
+        # Defaults are fail-closed or honest: no dispatcher wired → the
+        # dispatch refuses by name; no gate sink wired → a run-scoped id,
+        # the operator-row emission deferred to the integration; the
+        # policy engine defaults to the host's own grant intersection; no
+        # verifier wired → every reshaped call refuses until one is.
+        self._dispatcher = (
+            dispatcher if dispatcher is not None else _UnavailableCallAgentDispatcher()
+        )
+        self._gate_sink = gate_sink if gate_sink is not None else _RunScopedGateSink()
+        self._policy_engine = (
+            policy_engine
+            if policy_engine is not None
+            else _GrantCeilingPolicyEngine(grants)
+        )
+        self._token_verifier = token_verifier
+        self._call_deadline_s = call_deadline_s
+        self._max_result_bytes = max_result_bytes
+        self._clock: Callable[[], float] = (
+            clock if clock is not None else time.monotonic
+        )
         # -- per-run state (one run per instance; run() sets the rest) --
         self._session: SandboxSession | None = None
         self._reader: asyncio.StreamReader | None = None
@@ -568,6 +1155,11 @@ class RpcPipelineHost:
         self._child_version: str | None = None
         self._stderr_tail: str | None = None
         self._ran = False
+        # -- reshaped-call state: the idempotency registry (call id →
+        # (request digest, recorded wire result)) and the re-entrancy
+        # flag the same-host depth guard reads.
+        self._reshaped_outcomes: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._dispatch_in_flight = False
 
     @property
     def journal(self) -> CallJournal:
@@ -1025,20 +1617,18 @@ class RpcPipelineHost:
         try:
             spec = _WIRE_METHODS.get(wire_method)
             if spec is None:
-                if wire_method in _RESHAPED_METHODS:
-                    reply: Mapping[str, Any] = error_response(
-                        request_id,
-                        -32601,
-                        f"{wire_method} is not servable over "
-                        f"{PIPELINE_PROTOCOL} yet: its parameter shapes are "
-                        "the in-process facade's and are reshaped by the "
-                        "facade-adapter integration, not this transport",
+                reshaped = _RESHAPED_WIRE_METHODS.get(wire_method)
+                if reshaped is None:
+                    await self._send(
+                        error_response(
+                            request_id, -32601, f"unknown method {wire_method!r}"
+                        )
                     )
-                else:
-                    reply = error_response(
-                        request_id, -32601, f"unknown method {wire_method!r}"
-                    )
-                await self._send(reply)
+                    return
+                # The reshaped surface (spec §6.2): served under the same
+                # outer handling as every call — the error reply and the
+                # dead-pipe suppression below are the shared tail.
+                await self._serve_reshaped(request_id, wire_method, reshaped, params)
                 return
             if spec.method == "progress":
                 # The heartbeat: no seq, no journal, no lock — a long
@@ -1214,6 +1804,462 @@ class RpcPipelineHost:
                     seq, spec.method, result, effect=declared_effect
                 )
             await self._send(result_response(request_id, result))
+
+    # -- serving the reshaped methods (spec §6.2-§6.4) ----------------------
+
+    async def _serve_reshaped(
+        self,
+        request_id: Any,
+        wire_method: str,
+        spec: _WireMethod,
+        params: Mapping[str, Any],
+    ) -> None:
+        """Serve one reshaped call: the §6.3 token, the closed contract, the seam.
+
+        The same-host depth guard runs *before* the call lock: a dispatch
+        that is executing on this host and tries to serve another reshaped
+        call would otherwise deadlock on the serialized call lock. The
+        nested call is refused deterministically as the named recursion
+        budget (the error table's ``-32001``, the same refusal shape the
+        call-count limit uses) and the outer dispatch continues. That is
+        this host's half of the §6.4 recursion limit; the delegation-depth
+        authority itself is the dispatcher's own gate, reached through the
+        seam.
+        """
+        if self._dispatch_in_flight:
+            raise BudgetExceededError(
+                "recursion_depth",
+                1,
+                2,
+                detail=(
+                    "a call_agent dispatch is already executing on this "
+                    "host; nested delegation depth is the dispatcher's own "
+                    "gate, and a same-host nest cannot be served"
+                ),
+            )
+        await self._serve_reshaped_call(request_id, wire_method, spec, params)
+
+    async def _serve_reshaped_call(
+        self,
+        request_id: Any,
+        wire_method: str,
+        spec: _WireMethod,
+        params: Mapping[str, Any],
+    ) -> None:
+        """One reshaped call under the call lock: the §6.4 machinery in order.
+
+        The order mirrors :meth:`_serve_call` exactly: the seq burn, the
+        replay decision (an unknown outcome on a resumed run is answered
+        ``-32008`` — the D-6 rule, never auto-reissued), the PROPOSED row
+        over the *redacted* params, then — token, contract, budget,
+        idempotency, execution. A refused call is still a call the record
+        saw; the bearer never reaches a row because it never reaches
+        ``journal_params``.
+
+        v1 deferral, stated where it lives: the idempotency registry is
+        per-run, in-memory state on this host instance, so duplicate
+        detection covers one live run. Across a host restart, a retried
+        call whose seq matches the record is served by the replay table
+        (same machinery as every journalled call), but a retry that
+        arrives under a *new* seq re-enters through here — cross-restart
+        dedup by idempotency key alone is the facade-adapter
+        integration's work, which owns resume.
+        """
+        async with self._call_lock:
+            seq = params.get("seq")
+            if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+                raise InvalidCallParamsError(
+                    "the call's 'seq' param must be a positive int", param="seq"
+                )
+            if seq != self._last_seq + 1:
+                raise InvalidCallParamsError(
+                    "the call's 'seq' must be exactly one past the previous "
+                    f"call's (expected {self._last_seq + 1}, got {seq})",
+                    param="seq",
+                )
+            self._last_seq = seq
+            bearer = params.get("token")
+            journal_params = _redacted_reshaped_params(wire_method, params)
+            if self._replay is not None:
+                decision = self._replay.check(seq, spec.method, journal_params)
+                if decision.action is ReplayAction.SERVE:
+                    await self._send(result_response(request_id, decision.result))
+                    return
+                if decision.action is ReplayAction.DIVERGED:
+                    await self._journal.run_diverged(
+                        seq,
+                        decision.expected_fingerprint or "",
+                        decision.actual_fingerprint or "",
+                    )
+                    await self._send(
+                        error_response(
+                            request_id,
+                            PipelineDivergedError.wire_code,
+                            "the call sequence diverged from the journal; "
+                            "the run stops and never resyncs",
+                        )
+                    )
+                    await self._stop_the_run(
+                        PipelineDivergedError(
+                            seq,
+                            decision.expected_fingerprint or "",
+                            decision.actual_fingerprint or "",
+                        )
+                    )
+                    return
+                if decision.action is ReplayAction.OUTCOME_UNKNOWN:
+                    await self._send(
+                        error_response(
+                            request_id,
+                            -32008,
+                            "the recorded outcome of this call cannot be "
+                            "classified; the pipeline decides (D-6)",
+                        )
+                    )
+                    return
+                if decision.action is ReplayAction.FAIL:
+                    await self._send(
+                        error_response(
+                            request_id,
+                            ReplayedCallFailedError.wire_code,
+                            "the recorded outcome of this call is a real "
+                            f"failure and it stands: {decision.reason}",
+                        )
+                    )
+                    return
+                # EXECUTE: a new call, or a pure call whose interrupted
+                # outcome is safe to resolve by re-execution. Fall through.
+            try:
+                await self._journal.call_proposed(seq, spec.method, journal_params)
+            except BaseException:
+                # The PROPOSED append failed before it landed: the seq burn
+                # rolls back (same rule, same safety window as _serve_call).
+                self._last_seq = seq - 1
+                raise
+            try:
+                claims = self._verify_bearer(bearer)
+                request, canonical = self._parse_reshaped(wire_method, params)
+                self._calls_made += 1
+                if (
+                    self._limits.max_calls is not None
+                    and self._calls_made > self._limits.max_calls
+                ):
+                    raise BudgetExceededError(
+                        "max_calls",
+                        float(self._limits.max_calls),
+                        float(self._calls_made - 1),
+                    )
+                call_id, digest = self._reshaped_call_id(spec.method, request, canonical)
+                recorded = self._reshaped_outcomes.get(call_id)
+                if recorded is not None and recorded[0] != digest:
+                    raise DivergentRepeatError(call_id, recorded[0], digest)
+                if recorded is not None:
+                    # Idempotent duplicate (§6.4): the recorded outcome is
+                    # the answer — no seam call, no second execution, no
+                    # second dispatch. The duplicate still journals its own
+                    # row so the seq stream stays complete for replay.
+                    result = recorded[1]
+                else:
+                    result = await self._execute_reshaped(request, claims, seq)
+                    self._reshaped_outcomes[call_id] = (digest, result)
+                self._check_result_bound(result)
+            except DivergentRepeatError as exc:
+                # §6.4's divergence halt, in the replay table's own order:
+                # the FAILED row, the divergence audit row, the wire
+                # refusal, then the run stops — the record cannot say
+                # which request the recorded outcome belongs to.
+                await asyncio.shield(
+                    self._journal.call_failed(seq, spec.method, _call_reason(exc))
+                )
+                await self._journal.run_diverged(seq, exc.recorded_digest, exc.actual_digest)
+                await self._send(
+                    error_response(
+                        request_id, DivergentRepeatError.wire_code, _call_reason(exc)
+                    )
+                )
+                await self._stop_the_run(exc)
+                return
+            except asyncio.CancelledError:
+                await asyncio.shield(
+                    self._journal.call_failed(seq, spec.method, "cancelled")
+                )
+                raise
+            except Exception as exc:
+                await asyncio.shield(
+                    self._journal.call_failed(seq, spec.method, _call_reason(exc))
+                )
+                raise
+            await self._journal.call_completed(seq, spec.method, result)
+            await self._send(result_response(request_id, result))
+
+    def _verify_bearer(self, bearer: Any) -> RunScopedTokenClaims:
+        """The §6.3 token gate: verify the bearer against the serving run.
+
+        No verifier configured is fail-closed (``-32019``); a missing or
+        forged bearer is the ``unknown`` reason (``-32018``) — the wire
+        must not teach a caller the difference between absent and wrong;
+        a verifier refusal maps its controlled reason onto the one token
+        refusal code, and the authority store's own detail (which may name
+        internal registry state) does not cross the wire.
+        """
+        if self._token_verifier is None:
+            raise TokenAuthUnavailableError(
+                "no run-token verifier is configured for this host; the "
+                "reshaped methods are refused rather than served "
+                "unauthenticated"
+            )
+        if not isinstance(bearer, str) or not bearer:
+            raise TokenRefusedError("unknown")
+        try:
+            return self._token_verifier.verify(bearer, self._journal.run_id)
+        except TokenVerificationError as exc:
+            raise TokenRefusedError(exc.reason) from exc
+
+    def _parse_reshaped(
+        self, wire_method: str, params: Mapping[str, Any]
+    ) -> tuple[CallAgentRequest | GateRequest | PolicyCheckRequest, dict[str, Any]]:
+        """Parse the closed contract; return the request and its canonical form.
+
+        The transport params are stripped first — the contracts' closed
+        parse would (correctly) refuse them as unknown fields. A
+        ``ValueError`` from ``parse`` is the contract module's one refusal
+        shape; it maps onto the frozen invalid-params wire error with the
+        contract's own message (which names the rule, never a value's
+        content).
+        """
+        fields = {
+            key: value
+            for key, value in params.items()
+            if key not in _TRANSPORT_PARAMS
+        }
+        try:
+            if wire_method == "ctx.call_agent":
+                call = CallAgentRequest.parse(fields)
+                parsed: CallAgentRequest | GateRequest | PolicyCheckRequest = call
+                canonical = {
+                    "target": call.target,
+                    "intent": call.intent,
+                    "payload": dict(call.payload),
+                    "idempotency_key": call.idempotency_key,
+                }
+            elif wire_method == "ctx.gate":
+                gate = GateRequest.parse(fields)
+                parsed = gate
+                canonical = {"question": gate.question, "evidence": dict(gate.evidence)}
+            elif wire_method == "ctx.policy.check":
+                check = PolicyCheckRequest.parse(fields)
+                parsed = check
+                canonical = {"action": check.action, "resource": check.resource}
+            else:  # pragma: no cover - the reshaped table is closed
+                raise RpcPipelineError(f"no reshaped contract for {wire_method!r}")
+        except ValueError as exc:
+            raise InvalidCallParamsError(str(exc)) from exc
+        return parsed, canonical
+
+    @staticmethod
+    def _reshaped_call_id(
+        method: str,
+        request: CallAgentRequest | GateRequest | PolicyCheckRequest,
+        canonical: dict[str, Any],
+    ) -> tuple[str, str]:
+        """The call id and request digest one reshaped call is deduped by.
+
+        §6.4's repeated-call-id rule, per method: the caller's
+        ``idempotency_key`` for ``call_agent``; the question digest for
+        ``gate`` (so the same question with different evidence is a
+        different request under the same id — exactly the divergence
+        case); the ``action``+``resource`` pair for ``policy.check``. The
+        digest is the journal's own fingerprint over the canonical
+        request fields, so the dedup identity and the journalled identity
+        are one and the same computation.
+        """
+        if isinstance(request, CallAgentRequest):
+            call_id = f"call_agent:{request.idempotency_key}"
+        elif isinstance(request, GateRequest):
+            question_digest = hashlib.sha256(request.question.encode("utf-8")).hexdigest()
+            call_id = f"gate:{question_digest}"
+        else:
+            call_id = f"policy_check:{request.action}:{request.resource}"
+        return call_id, fingerprint(method, canonical)
+
+    async def _execute_reshaped(
+        self,
+        request: CallAgentRequest | GateRequest | PolicyCheckRequest,
+        claims: RunScopedTokenClaims,
+        seq: int,
+    ) -> dict[str, Any]:
+        """Dispatch one parsed reshaped request to its seam, under the deadline."""
+        started = self._clock()
+        if isinstance(request, CallAgentRequest):
+            return await self._dispatch_call_agent(request, claims, seq, started)
+        if isinstance(request, GateRequest):
+            return await self._open_package_gate(request, seq, started)
+        return await self._check_package_policy(request, claims, started)
+
+    async def _within_deadline(
+        self, work: Coroutine[Any, Any, _T], started: float
+    ) -> _T:
+        """Await one reshaped call's work under the per-call wall clock (§6.4).
+
+        The clock is injectable (tests pin it); the budget is computed
+        from it and the enforcement is the loop's own timeout, so a call
+        that overruns is cancelled and refused as the named budget
+        refusal — the wire code is the error table's ``-32001``, the same
+        refusal any wall clock in the platform carries. The outcome of
+        work cancelled mid-flight is its FAILED row, never a fabricated
+        result; a seam whose work cannot tolerate cancellation must say
+        so in its own contract.
+        """
+        remaining: float | None = None
+        if self._call_deadline_s is not None:
+            elapsed = self._clock() - started
+            remaining = self._call_deadline_s - elapsed
+            if remaining <= 0:
+                # The budget was spent before the work began: refuse without
+                # executing — and close the not-yet-awaited coroutine so the
+                # refusal leaves no dangling work behind it.
+                work.close()
+                raise BudgetExceededError(
+                    "call_deadline_s",
+                    self._call_deadline_s,
+                    elapsed,
+                    detail=(
+                        "the per-call wall clock was exhausted before the "
+                        "call executed"
+                    ),
+                )
+        try:
+            if remaining is None:
+                return await work
+            return await asyncio.wait_for(work, timeout=remaining)
+        except TimeoutError as exc:
+            raise BudgetExceededError(
+                "call_deadline_s",
+                self._call_deadline_s if self._call_deadline_s is not None else 0.0,
+                self._clock() - started,
+                detail=(
+                    "the per-call wall clock ran out mid-execution; the "
+                    "call's FAILED row is the record"
+                ),
+            ) from exc
+
+    async def _dispatch_call_agent(
+        self,
+        request: CallAgentRequest,
+        claims: RunScopedTokenClaims,
+        seq: int,
+        started: float,
+    ) -> dict[str, Any]:
+        """Serve ``ctx.call_agent``: approve the target, bind the authority, dispatch.
+
+        The target must be one of the verified token's approved subagent
+        manifests — the §6.3 scoping enforced host-side before the
+        dispatcher is reached, so a package cannot even hand the
+        dispatcher a target its token does not name. Everything
+        authority-bearing is derived here (the run's ids, the
+        declaration's package identity, the granted capabilities, the
+        approved manifests) and handed to the seam as
+        :class:`DispatchAuthority`; nothing caller-supplied beyond the
+        closed request itself crosses into the dispatch.
+        """
+        if request.target not in claims.allowed_subagent_manifests:
+            return CallAgentResult(
+                state="refused",
+                refusal_code="CALL_AGENT_TARGET_NOT_APPROVED",
+                detail=(
+                    f"target {request.target!r} is not in the run token's "
+                    "approved subagent manifests"
+                ),
+            ).as_wire()
+        authority = DispatchAuthority(
+            serving_run_id=self._journal.run_id,
+            correlation_id=claims.correlation_id,
+            package_name=self._declaration.name,
+            package_version=self._declaration.version,
+            granted_capabilities=frozenset(capability.value for capability in self._grants),
+            allowed_subagent_manifests=frozenset(claims.allowed_subagent_manifests),
+            delegation_depth=1,
+        )
+        self._dispatch_in_flight = True
+        try:
+            result = await self._within_deadline(
+                self._dispatcher.dispatch_call_agent(request, authority), started
+            )
+        finally:
+            self._dispatch_in_flight = False
+        _validated_call_agent_result(result)
+        return result.as_wire()
+
+    async def _open_package_gate(
+        self, request: GateRequest, seq: int, started: float
+    ) -> dict[str, Any]:
+        """Serve ``ctx.gate``: open the gate through the sink, answer parked.
+
+        The result is always the contract's creation state (``parked``):
+        there is no package-visible approved shape and no wire path that
+        approves, rejects or clears a gate — the human answer continues
+        through the operator-facing gate machinery the sink is wired to.
+        The origin facts ride the sink call (package identity from the
+        declaration, run and seq from the journal — host-derived, never
+        caller-supplied) so the operator row can record where the gate
+        came from; that origin is the only thing that distinguishes a
+        package-created gate in the operator path.
+        """
+        origin = {
+            "kind": "package",
+            "run_id": str(self._journal.run_id),
+            "seq": seq,
+            "package": self._declaration.name,
+            "package_version": self._declaration.version,
+        }
+        gate_id = await self._within_deadline(
+            self._gate_sink.open_gate(request, origin=origin), started
+        )
+        if not isinstance(gate_id, str) or not gate_id:
+            raise RpcPipelineError("the gate sink returned no gate id")
+        return GateRequestResult(gate_id=gate_id).as_wire()
+
+    async def _check_package_policy(
+        self,
+        request: PolicyCheckRequest,
+        claims: RunScopedTokenClaims,
+        started: float,
+    ) -> dict[str, Any]:
+        """Serve ``ctx.policy.check``: the host's policy path, host-derived context.
+
+        The engine is the host's own — by default
+        :func:`paa.pipelines.base.compute_grants`, the same grant policy
+        function the run's mint applied — and it is given a
+        :class:`PolicyCheckContext` derived from the serving run. The
+        caller names only the action and the resource, so there is
+        nothing on the wire that could make the answer more permissive
+        than the native path's answer to the identical question.
+        """
+        context = PolicyCheckContext(
+            serving_run_id=self._journal.run_id,
+            correlation_id=claims.correlation_id,
+            package_name=self._declaration.name,
+            package_version=self._declaration.version,
+            granted_capabilities=frozenset(capability.value for capability in self._grants),
+        )
+        verdict = await self._within_deadline(
+            self._policy_engine.check_policy(request, context), started
+        )
+        if not isinstance(verdict, PolicyCheckResult):
+            raise RpcPipelineError(
+                "the policy engine returned a result outside the contract"
+            )
+        return verdict.as_wire()
+
+    def _check_result_bound(self, result: dict[str, Any]) -> None:
+        """The §6.4 output-size limit: the reply the wire may carry."""
+        encoded = canonical_json(result).encode("utf-8")
+        if len(encoded) > self._max_result_bytes:
+            raise OutputTooLargeError(
+                "the call's wire result exceeds the host's output bound",
+                limit_bytes=self._max_result_bytes,
+                actual_bytes=len(encoded),
+            )
 
     async def _execute_declare(
         self, seq: int, params: Mapping[str, Any]
