@@ -15,7 +15,7 @@ Working map of the subsystems this campaign touches. Line refs refreshed at the 
 
 - `src/paa/pipelines/base.py` — `PIPELINE_PROTOCOL="paa-pipeline/1"` (:98); `FACADE_RUNTIME_VERSION="4.1"` (:81); `Capability` 10 members (:101-122); manifest-requestable 7 (registry.py:98); `CapabilityToken` (:214-226), `CapabilitySet` (:229-275), `compute_grants` tighten-only (:278-295), profile ceiling (:308-310); `RunLimits` (:344-359).
 - `src/paa/pipelines/rpc_host.py` — `_WIRE_METHODS` 11 served (:361-373); `_RESHAPED_METHODS` = {ctx.call_agent, ctx.gate, ctx.policy.check} refused -32601 (:378, :1028-1041); token env `PAA_PIPELINE_TOKENS` (:206, :667-681); `_require_token` -32006 (:1256-1269); frame cap 1 MiB (:193, oversized = -32015 :197-214); seq strict :1077-1091; fingerprint journaling, transport params stripped (:383, :1092-1096); divergence halt (:1108-1129); host = test-only constructor.
-- `src/paa_pipeline/client.py` — SDK already exposes ctx.call_agent (:138), ctx.gate (:158), ctx.policy_check (:168); fold mirrors host (:234-317).
+- `src/paa_pipeline/client.py` — SDK exposes the §6.2-reshaped ctx.call_agent (:339), ctx.gate (:384), ctx.policy_check (:404) behind the copied closed-contract validation (:68-207) and the §6.3 set_token/clear_token bearer channel; fold mirrors host (:481-545).
 - `src/paa/pipelines/journal.py` — event vocab (:95-105); fingerprint = sha256 canonical {method, params} (:149-160); params_shape (:163-194).
 - `src/paa/pipelines/replay.py` — decision table (:169-229); PURE_METHODS={think} (:96); D-6 OUTCOME_UNKNOWN for mutating.
 - `src/paa/pipelines/conformance.py` — six checks, `CHECK_NAMES` (:80-87); installed_conformance (:2822-3122). No RPC-transport entry, no harness suite.
