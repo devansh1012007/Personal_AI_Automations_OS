@@ -268,7 +268,17 @@ class TestInstallThroughTheGates:
             await _wait_for(
                 pilot, lambda: len(listing.children) == 1, "the discovered skill"
             )
-            assert listing.index == 0  # highlighted: Enter is the promise
+            assert listing.index == 0
+            # First Enter opens a review. It cannot start the install.
+            await pilot.press("enter")
+            await pilot.pause()
+            review = _static_text(modal.query_one("#install-help", Static))
+            assert "REVIEW: greeter v1.0.0" in review
+            assert "Signature: UNVERIFIED" in review
+            assert "Requested permissions:" in review
+            assert not screen._installing
+
+            # A second Enter on the same row explicitly opts in.
             await pilot.press("enter")
 
             # The install rides the real gates (the smoke gate runs the
@@ -334,6 +344,25 @@ class TestInstallThroughTheGates:
             await _wait_for(
                 pilot, lambda: len(listing.children) == 1, "the discovered skill"
             )
+            await pilot.press("enter")
+
+            # Unsigned local packages require a separate review/confirmation
+            # step. Pin the source, entrypoint, permissions and unverified
+            # signature before the operator explicitly authorizes installation.
+            help_panel = modal.query_one("#install-help", Static)
+            await _wait_for(
+                pilot,
+                lambda: "REVIEW: greeter v1.0.0" in _static_text(help_panel),
+                "the unsigned-package review",
+            )
+            review = _static_text(help_panel)
+            assert "Source:" in review
+            assert "Entrypoint: main.py" in review
+            assert "Requested permissions: PERM_SANDBOX_RUN" in review
+            assert "Signature: UNVERIFIED" in review
+
+            # A second Enter is the explicit opt-in; now the AST gate rejects
+            # the hostile entrypoint without staging bytes or writing a row.
             await pilot.press("enter")
 
             # The AST gate's own refusal, rendered as one — never

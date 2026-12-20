@@ -64,6 +64,7 @@ async def test_chat_app_mounts_and_processes_one_turn(
             if await wiring.service.list_sessions():
                 break
         session_id = app.session_id  # raises if the mount setup never ran
+        await _wait_for_setup(app)
 
         chat = app.chat_screen
         assert chat is not None
@@ -116,6 +117,16 @@ def _wiring(
         permission_mode=PermissionMode.ASK,
         model=EchoChatModel(),
     )
+
+
+async def _wait_for_setup(app: ChatApp) -> ChatScreen:
+    """Let the default-screen session worker finish before Pilot teardown."""
+    chat = app.chat_screen
+    assert chat is not None
+    await asyncio.wait_for(
+        chat.workers.wait_for_complete(), timeout=_TURN_TIMEOUT_SECONDS
+    )
+    return chat
 
 
 async def _record_turn(
@@ -184,6 +195,7 @@ async def test_escape_on_a_utility_screen_pops_back_to_the_chat(
         await pilot.press("escape")
         await pilot.pause()
         assert isinstance(app.screen, ChatScreen)
+        await _wait_for_setup(app)
 
 
 # ---------------------------------------------------------------------------
@@ -243,3 +255,49 @@ async def test_utility_screens_render_honestly_before_setup_finishes(
             if app.session_id_or_none is not None:
                 break
         assert app.session_id_or_none is not None
+
+        # Publishing the session id happens before transcript hydration and
+        # focus restoration finish. Wait for the full mount worker.
+        await _wait_for_setup(app)
+
+    # The Pilot context must leave no asyncio task attached to this test's
+    # loop. Report the task and its Python stack here rather than letting
+    # pytest-asyncio hang later while cancelling it in its loop finalizer.
+    await asyncio.sleep(0)
+    current = asyncio.current_task()
+    pending = [
+        task
+        for task in asyncio.all_tasks()
+        if task is not current and not task.done()
+    ]
+    details = []
+    for task in pending:
+        frames = task.get_stack(limit=4)
+        location = " -> ".join(
+            f"{frame.f_code.co_name}:{frame.f_lineno}" for frame in frames
+        ) or "no Python frames"
+        details.append(f"{task.get_name()}: {task.get_coro()!r}; stack: {location}")
+    assert not details, "async tasks survived ChatApp.run_test():\n" + "\n".join(details)
+
+
+async def test_memory_rail_hides_on_narrow_terminal(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)):
+        chat = app.chat_screen
+        assert chat is not None
+        assert chat.rail.styles.display == "none"
+        await _wait_for_setup(app)
+
+
+async def test_memory_rail_returns_on_wide_terminal(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(140, 40)):
+        chat = app.chat_screen
+        assert chat is not None
+        assert chat.rail.styles.display == "block"
+        assert chat.rail.styles.width.value == 36
+        await _wait_for_setup(app)

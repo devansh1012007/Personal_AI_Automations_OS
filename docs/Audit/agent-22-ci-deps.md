@@ -94,7 +94,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Confidence: confirmed
 - Category: testing / consistency
 - Component: CI + packaging
-- Location: pyproject.toml:10 (`requires-python = ">=3.11"`), :194 (mypy `python_version = "3.11"`); .github/workflows/ci.yml:260 and :505 (`python-version: "3.12"` — the only version, in every job); Dockerfile:34,109,147, deploy/worker/Dockerfile:31, deploy/toolbox/Dockerfile:66,69 (all images built on `python:3.12-slim`).
+- Location: pyproject.toml:10 (`requires-python = ">=3.11"`), :194 (mypy `python_version = "3.11"`); .github/workflows/ci.yml:264,600,662,740,791,981 (`python-version: "3.12"` — the only version, in every job); Dockerfile:34,109,147, deploy/worker/Dockerfile:31, deploy/toolbox/Dockerfile:66,69 (all images built on `python:3.12-slim`).
 - Root cause: CI's matrix is over install shapes only (ci.yml:50-57 says so explicitly); the version dimension was never added.
 - Trigger: a contributor on 3.11 (the metadata floor) or 3.13+ hits a version-specific break (stdlib behavior change, wheel availability).
 - Expected: the oldest supported interpreter (3.11) — and ideally current stable — runs the gate.
@@ -108,7 +108,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Confidence: confirmed
 - Category: testing
 - Component: CI + sandbox/_win32
-- Location: .github/workflows/ci.yml:89,483,542 (`runs-on: ubuntu-latest` — the only platform); README.md:48 (documented Windows invocation `.venv\Scripts\python.exe`); README.md:203-214 (original dev environment Windows 11; "Windows uses Job Object caps, workspace jail, and AST pre-scan", ADR-0006); tests/sandbox/test_win32.py:1-28 (Windows code is contract-tested on Linux by flipping the platform constant).
+- Location: .github/workflows/ci.yml:93,578,649,729,780,838,970 (`runs-on: ubuntu-latest` — the only platform); README.md:48 (documented Windows invocation `.venv\Scripts\python.exe`); README.md:203-214 (original dev environment Windows 11; "Windows uses Job Object caps, workspace jail, and AST pre-scan", ADR-0006); tests/sandbox/test_win32.py:1-28 (Windows code is contract-tested on Linux by flipping the platform constant).
 - Root cause: AGENTS.md:454-486 documents CI without platform jobs (so the doc doesn't lie), but the README-documented Windows usage and the Windows-only sandbox containment code (src/paa/sandbox/_win32) are never executed on Windows by any gate.
 - Trigger: a Windows-specific API change (Job Object, WSL probe) breaks real Windows behavior while all gates stay green.
 - Expected: at least one CI job on windows-latest running the suite (the repo's own origin machine was Windows).

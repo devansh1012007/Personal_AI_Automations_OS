@@ -98,9 +98,7 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             if len(rest) < 1:
                 raise ValueError("usage: status <correlation-id>")
             cid = parse_correlation_id(rest[0])
-            existing = snapshot.row_for(cid)
-            if existing is None:
-                raise ValueError(f"no such task {rest[0]!r}")
+            # Active dashboard rows are not the full lineage index.
             return CommandResult(
                 kind=CommandKind.STATUS,
                 args={"correlation_id": str(cid)},
@@ -109,9 +107,7 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             if len(rest) < 1:
                 raise ValueError("usage: ledger <correlation-id>")
             cid = parse_correlation_id(rest[0])
-            existing = snapshot.row_for(cid)
-            if existing is None:
-                raise ValueError(f"no such task {rest[0]!r}")
+            # Completed lineages remain inspectable through the ledger.
             return CommandResult(
                 kind=CommandKind.LEDGER,
                 args={"correlation_id": str(cid)},
@@ -128,6 +124,10 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             in_note = False
             for tok in rest[1:]:
                 if tok in {"--approve", "--reject"}:
+                    if approved is not None:
+                        raise ValueError(
+                            "choose exactly one of --approve or --reject"
+                        )
                     approved = tok == "--approve"
                     in_note = False
                 elif tok == "--note":
