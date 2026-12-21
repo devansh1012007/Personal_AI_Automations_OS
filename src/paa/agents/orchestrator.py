@@ -826,6 +826,17 @@ class ChiefOrchestrator:
         decision: SubagentAssignment | DispatchRefusal | None = None
         budget_ledger: BudgetLedger | None = None
         slot_reserved = False
+        # The reservation size the dispatcher will reserve for this child
+        # (DispatchTask's default — a dispatch that cannot say what it costs
+        # assumes the least it can defend), captured before the try so the
+        # settle in the finally can convert an attested usage to the
+        # ledger's unit on every exit path, including the ones that never
+        # reach the dispatch call.
+        steps_needed = 1
+        # The single-slot collector the invocation path appends its
+        # InvocationResult to, so the settle in the finally can read the
+        # adapter's attested usage (C4 — see _attested_usage_steps).
+        attestation: list[InvocationResult] = []
         try:
             manifest_id = self._delegation_manifest_id(target, agent)
             if manifest_id is None:
@@ -859,6 +870,7 @@ class ChiefOrchestrator:
                     task_id=str(child_ctx.task_id),
                     required_capabilities=required,
                     preferred_manifest_id=manifest_id,
+                    steps_needed=steps_needed,
                     delegation_depth=child_ctx.recursion_depth,
                     delegated_children_so_far=live_before,
                 ),
@@ -942,20 +954,32 @@ class ChiefOrchestrator:
                 return await self._invoke_external_child(
                     ctx=ctx, child_ctx=child_ctx, decision=decision,
                     manifest=winning, mandate=mandate, payload=payload, exercised=exercised,
+                    attestation=attestation,
                 )
             return await self._invoke_internal_child(
                 ctx=ctx, child_ctx=child_ctx, decision=decision, manifest=winning, mandate=mandate,
                 payload=payload, agent=agent, sender=sender, target=target, intent=intent,
+                attestation=attestation,
             )
         finally:
             if isinstance(decision, SubagentAssignment):
                 self._subagent_registry.release(decision.manifest_id)
                 if budget_ledger is not None:
-                    # v1: an in-process child does not report step counts,
-                    # so the completion is reconciled with unknown usage —
-                    # the reservation the child actually launched under is
-                    # the charge (paa.agents.budget's unknown-usage rule).
-                    budget_ledger.reconcile(str(child_ctx.task_id), None)
+                    # C4 (INV-06 §(a)2/§(a)5): the settle consumes the
+                    # adapter's attested usage when it attested one —
+                    # converted to the ledger's unit by the
+                    # attested-usage-settles-known-at-the-bound-v1 rule in
+                    # _attested_usage_steps, never a raw token count (the
+                    # ledger is a steps ledger; a token attestation is
+                    # journal material). A child without an attestation —
+                    # every external child today, and any invocation that
+                    # never returned a result — settles as unknown usage:
+                    # the reservation it launched under remains the charge
+                    # (paa.agents.budget's unknown-usage rule).
+                    budget_ledger.reconcile(
+                        str(child_ctx.task_id),
+                        _attested_usage_steps(attestation, steps_needed),
+                    )
             # The fan-out slot is released on every terminal path — refusal,
             # failure and completion alike — but only when this call
             # reserved one: an exit before the increment (the missing
@@ -1639,6 +1663,7 @@ class ChiefOrchestrator:
         mandate: DispatchMandate,
         payload: dict[str, Any],
         exercised: DelegatedAuthority,
+        attestation: list[InvocationResult],
     ) -> AgentResult[Any]:
         """Execute one admitted external child through the adapter registry.
 
@@ -1649,6 +1674,13 @@ class ChiefOrchestrator:
         derivation instead of recomputing it (spec §5.4's invocation-record
         bindings; one source, documented on the payload contract in
         ``paa.core.types``).
+
+        ``attestation`` is the single-slot collector the caller's settle
+        reads (C4): the adapter's normalized result is appended here when
+        one was produced, so :meth:`mediate_delegation`'s finally can convert
+        an attested usage to the ledger's unit; every path that never
+        returned a result — a refusal, a crash, a cancellation — leaves the
+        collector empty and the settle settles unknown usage.
 
         Journal order is the invariant (ledger before side effect, and
         exactly one terminal row per child):
@@ -1676,8 +1708,9 @@ class ChiefOrchestrator:
 
         Every release still runs in :meth:`mediate_delegation`'s own
         finally — the manifest's concurrency slot, the budget reservation
-        (reconciled with unknown usage: external children report no step
-        counts, so the bound the child launched under is the charge) and
+        (reconciled with the adapter's attested usage when it attested one,
+        else unknown usage — external children report no step counts today,
+        so the bound the child launched under is the charge) and
         the delegation graph edge — on normal completion, on a refusal
         raised before any spawn, on a timeout, on a cancellation and on a
         parent cancellation alike. The ledger's idempotency keys and the
@@ -1757,6 +1790,10 @@ class ChiefOrchestrator:
         try:
             adapter = await self._adapter_for(adapter_kind)
             result = await adapter.invoke(invocation)
+            # The attested facts reach the caller's settle through the
+            # collector — the terminal row below journals the same result's
+            # evidence; the settle consumes its usage attestation.
+            attestation.append(result)
         except asyncio.CancelledError:
             # Parent cancellation: the adapter has already killed and reaped
             # the child (its own contract); the terminal fact is recorded
@@ -1946,6 +1983,7 @@ class ChiefOrchestrator:
         sender: str,
         target: str,
         intent: MessageType,
+        attestation: list[InvocationResult],
     ) -> AgentResult[Any]:
         """Execute one admitted internal child through the adapter registry.
 
@@ -1972,6 +2010,15 @@ class ChiefOrchestrator:
         received — the duplicated in-process tail this method replaces
         minted the message and called ``agent.run`` by hand, the exact
         shape the adapter performs field for field.
+
+        ``attestation`` is the single-slot collector the caller's settle
+        reads (C4): the internal adapter's normalized result is appended
+        here when one was produced — the internal adapter attests the
+        child's usage (``tokens_consumed=N latency_ms=M model_used=K``) on
+        the paths where the child reported — so :meth:`mediate_delegation`'s
+        finally can convert the attestation to the ledger's unit; a
+        timed-out, cancelled or never-run child leaves the collector empty
+        and the settle settles unknown usage.
         """
         import asyncio
 
@@ -2016,6 +2063,10 @@ class ChiefOrchestrator:
         )
         try:
             result = await adapter.invoke(invocation)
+            # The internal adapter's attested usage reaches the caller's
+            # settle through the collector (C4); the delegating caller gets
+            # the same facts as telemetry in the returned AgentResult.
+            attestation.append(result)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -2593,4 +2644,65 @@ def _internal_agent_result(result: InvocationResult) -> AgentResult[Any]:
             detail=result.detail,
         )
     )
+
+
+def _attested_usage_steps(
+    attestation: list[InvocationResult], reserved: int
+) -> int | None:
+    """The child's attested usage, expressed in the ledger's unit (C4).
+
+    The settle's unit rule (INV-06 §(a)2/§(a)5): the BudgetLedger is a
+    *steps* ledger — the grant's budget and the reservation are steps —
+    while the only usage attestation any adapter makes today is the token
+    count rendered into ``usage_note``. No token→step rate exists anywhere
+    in the platform, and two rules forbid inventing one: paa.agents.budget's
+    "PAA does not invent a step count it did not observe", and INV-06
+    §(a)5's "token/cost usage rides the journal, NOT the steps ledger — do
+    not bolt tokens onto the steps ledger, that changes the grant semantics"
+    (a child attesting 12 tokens against a 5-step grant would otherwise
+    charge the whole grant through the ledger's known-actual cap).
+
+    The conversion chosen is therefore the rule
+    ``attested-usage-settles-known-at-the-bound-v1``:
+
+    * a child that attests **zero** usage settles zero — zero is zero in
+      every unit, so a child that demonstrably consumed nothing releases
+      its reservation instead of charging the bound it never spent;
+    * a child that attests **positive** usage settles at the bound it
+      launched under — the same charge the unknown-usage rule takes, but
+      recorded as *known* usage: the token count is not a step count and
+      no rate converts it, so the bound — never the raw number — is what
+      the ledger keeps, and the charge never exceeds the reservation by
+      construction.
+
+    The token attestation itself still rides the journal — the terminal
+    row's ``usage_note`` (external children) and the delegating caller's
+    telemetry (internal children) — exactly §(a)5's disposition.
+
+    The note's rendering is the internal adapter's fixed
+    ``tokens_consumed=N latency_ms=M model_used=K`` (the first field); the
+    parse below is strict, not a regex: a note whose first field is not
+    ``tokens_consumed=<digits>`` — a different rendering, a negative, a
+    float, garbage — converts to ``None`` (unknown usage), never a
+    guessed or coerced number. The root fix INV-06 §(a)1 names (a
+    structured, typed attestation on ``InvocationResult``) is a later
+    wave's field on the adapter contract; when it lands, this is the one
+    derivation that changes.
+    """
+    if not attestation:
+        # No result ever returned — a refusal, a crash, a cancellation, or
+        # a child that never started: usage genuinely unknown.
+        return None
+    note = attestation[0].usage_note
+    if note is None:
+        # The adapter attested no usage (a timed-out or cancelled child):
+        # unknown, never invented.
+        return None
+    head, _, _rest = note.partition(" ")
+    key, _, value = head.partition("=")
+    if key != "tokens_consumed" or not value.isdigit():
+        # A shape this settle does not recognise: honest-unknown, never a
+        # coerced count (the malformed-usage rule INV-06 §(d) states).
+        return None
+    return 0 if int(value) == 0 else reserved
 
