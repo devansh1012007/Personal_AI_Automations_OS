@@ -127,7 +127,16 @@ def resolve_model_settings(settings: ModelSettings | Settings) -> ModelSettings:
 
 @dataclass
 class ProviderUsage:
-    """Per-provider counters consumed by the observability layer."""
+    """Per-provider counters consumed by the observability layer.
+
+    The token sums are **reported usage only**; ``unreported_calls`` (INV-06
+    §(b)2, T-307) keeps the int seam's under-count visible instead of silent:
+    a plain ``complete()`` response whose counts are the ``0``/``0`` default
+    pair, and a structured call whose surfaced usage is ``None``, are calls
+    the provider reported nothing for — the aggregate can say "N calls, M of
+    them unreported" (the CostEstimator rule stated at the router aggregate)
+    rather than presenting the under-count as a measured zero.
+    """
 
     calls: int = 0
     failures: int = 0
@@ -136,6 +145,9 @@ class ProviderUsage:
     escalations_into: int = 0
     """Times this provider was reached *by escalation* rather than as first
     choice. The number that answers "how often did work leave the machine?"."""
+
+    unreported_calls: int = 0
+    """Calls that completed but reported no usage — the honest unknowns."""
 
     @property
     def total_tokens(self) -> int:
@@ -296,7 +308,12 @@ class EscalatingModelRouter:
         Keys are ``"<slot>:<provider name>"`` — ``"local:echo"``,
         ``"frontier:anthropic"`` — because the same provider name can sit in
         both slots, and a merged bucket would answer "how much did this cost?"
-        with a sum over two tiers.
+        with a sum over two tiers. Each value carries ``calls``/
+        ``failures``/the token sums/``escalations_into``/``unreported_calls``,
+        so a reader can state the accounting honestly: "N calls, M of them
+        unreported" — the under-count the int seam has always carried is
+        visible in the aggregate instead of laundered into the sums as
+        measured zeros (INV-06 §(b)2).
         """
         return {name: asdict(usage) for name, usage in sorted(self._usage.items())}
 
@@ -898,6 +915,15 @@ class EscalatingModelRouter:
                 if schema is None:
                     response = await provider.complete(request)
                     usage.calls += 1
+                    # The plain path's zero-fidelity rule (INV-06 §(b)2):
+                    # the int seam's ``0``/``0`` default pair *is* the
+                    # under-count, not a measurement, so a call that
+                    # reported nothing counts as unreported — the sums below
+                    # still add its zeros (the wire shape stays), but the
+                    # aggregate keeps the distinction a spend ceiling needs
+                    # to not present a default as data.
+                    if not response.usage_reported:
+                        usage.unreported_calls += 1
                     usage.prompt_tokens += response.prompt_tokens
                     usage.completion_tokens += response.completion_tokens
                     return response
@@ -910,11 +936,15 @@ class EscalatingModelRouter:
             usage.calls += 1
             # The structured path's tokens reach the aggregate counters from
             # the same surfaced numbers the caller sees — one source of truth
-            # for both. An unreported call (usage None) adds nothing, which
-            # is the honest under-count, not a fabricated zero.
+            # for both. An unreported call (usage None) adds nothing to the
+            # sums, which is the honest under-count, not a fabricated zero —
+            # and it counts as unreported, the same rule the plain path's
+            # ``usage_reported`` gate states for the int seam.
             if structured.usage is not None:
                 usage.prompt_tokens += structured.usage.prompt_tokens or 0
                 usage.completion_tokens += structured.usage.completion_tokens or 0
+            else:
+                usage.unreported_calls += 1
             return structured
 
     # -- audit --------------------------------------------------------------
