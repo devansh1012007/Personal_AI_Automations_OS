@@ -47,9 +47,15 @@ persisted (the recorder's job) — but the *whole observed stream* is
 attested by a running digest: one sha256 over ``canonical_json`` of every
 ``session/update`` params object received, in arrival order, hashed before
 any shape filtering, so the transcript attestation covers malformed frames
-the bounded preview deliberately skips (INV-07 Option A); usage is unknown
-(external children report no step counts; the orchestrator reconciles the
-reservation as the charge).
+the bounded preview deliberately skips (INV-07 Option A). Usage is attested
+as the explicit ``unavailable`` claim (T-307, INV-06 §(a)1): the v1-minimal
+ACP wire carries no usage vocabulary at all — ``session/update`` streams
+``agent_message_chunk`` frames only, and nothing in the protocol names a
+token or cost count — so the honest attestation is "no usage attested",
+never an invented count; the orchestrator still reconciles the reservation
+as the charge (the unknown-usage rule), and the typed claim retires this
+adapter's leg of the settle's note-parse bridge: ``usage`` is read first,
+and it says ``unavailable`` on every exit path alike.
 """
 
 from __future__ import annotations
@@ -67,6 +73,7 @@ from paa.agents.invocation import (
     InvocationContext,
     InvocationOutcome,
     InvocationResult,
+    InvocationUsage,
 )
 from paa.core.errors import PaaError
 from paa.ledger.events import canonical_json
@@ -319,6 +326,13 @@ class AcpSubagentAdapter:
             bypass_paths=frozenset(ctx.manifest.known_bypass_paths)
             | frozenset(binding.known_bypass_paths),
             exit_state=exit_state,
+            # The typed usage attestation (T-307): the ACP wire carries no
+            # usage vocabulary, so the claim is the explicit no-attestation
+            # one — identical in behaviour to the pre-field ``usage_note=None``
+            # (the settle charges the reservation as unknown usage), but the
+            # typed vocabulary now says so instead of saying nothing, and the
+            # note-parse bridge no longer carries this adapter's traffic.
+            usage=InvocationUsage(provenance="unavailable"),
             started_at=started_at,
             ended_at=ended_at,
             detail=detail,

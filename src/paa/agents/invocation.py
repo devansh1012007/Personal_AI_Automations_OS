@@ -118,9 +118,10 @@ class InvocationUsage:
     ``provenance="unavailable"`` is the explicit no-attestation claim and
     leaves all three counts ``None``; constructing one with a count under
     it is refused loudly (a contradiction, not a shape to coerce), and a
-    negative count is refused the same way — INV-06 §(d)'s malformed-usage
-    rule at the child boundary: refused, never folded into a real-looking
-    count.
+    negative or non-integer count — a bool, a float (NaN and infinity
+    included), anything the count vocabulary never held — is refused the
+    same way: INV-06 §(d)'s malformed-usage rule at the child boundary:
+    refused, never folded into a real-looking count.
     """
 
     prompt_tokens: int | None = None
@@ -129,6 +130,26 @@ class InvocationUsage:
     provenance: Literal["reported", "estimated", "unavailable"] = "reported"
 
     def __post_init__(self) -> None:
+        for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                # INV-06 §(d)'s malformed-usage rule at the child boundary:
+                # a bool masquerades as an int in Python, a float (NaN and
+                # infinity included) is a shape the count vocabulary never
+                # held, and a string is not a count at all — each is refused
+                # loudly, never coerced into a real-looking count. The rule
+                # mirrors :meth:`paa.recorder.spend.CostEstimator.record_usage`
+                # and the providers' own ``_as_count`` refusals, so one
+                # malformed-shape vocabulary governs every usage seam.
+                raise ValueError(
+                    f"{name} must be a non-negative integer count, got {value!r}"
+                )
+            if value < 0:
+                raise ValueError(
+                    f"{name} must be a non-negative count, got {value}"
+                )
         if self.provenance == "unavailable" and (
             self.prompt_tokens is not None
             or self.completion_tokens is not None
@@ -140,12 +161,6 @@ class InvocationUsage:
                 f"completion_tokens={self.completion_tokens!r}, "
                 f"total_tokens={self.total_tokens!r}"
             )
-        for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
-            value = getattr(self, name)
-            if value is not None and value < 0:
-                raise ValueError(
-                    f"{name} must be a non-negative count, got {value}"
-                )
         if (
             self.total_tokens is not None
             and self.prompt_tokens is not None
@@ -199,12 +214,15 @@ class InvocationResult:
     ``usage`` (additive, C4) is the typed attestation the settle consumes
     (INV-06 §(a)1): present only when the adapter attested usage — the
     internal adapter fills a total or the explicit ``unavailable`` claim
-    for the legacy zero (see :class:`InternalPythonAgentAdapter`); the ACP
-    and command adapters' adoption is deferred (T-307) — and ``None`` is
-    the no-attestation case, never a zero. ``usage_note`` stays the legacy
-    journal rendering the terminal rows carry; an adapter that adopts the
-    structured field keeps its note derived from the same child facts, so
-    the journal keeps its shape while the settle stops parsing strings.
+    for the legacy zero, and the ACP and command adapters attest the
+    explicit ``unavailable`` claim on every exit path (T-307: their wires
+    carry no usage vocabulary — the ACP protocol and a vendor CLI's argv
+    define none — so the claim is "no usage attested", never an invented
+    count) — and ``None`` is the no-attestation case, never a zero.
+    ``usage_note`` stays the legacy journal rendering the terminal rows
+    carry; an adapter that adopts the structured field keeps its note
+    derived from the same child facts, so the journal keeps its shape
+    while the settle stops parsing strings.
     """
 
     outcome: InvocationOutcome

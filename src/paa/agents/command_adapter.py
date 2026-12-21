@@ -57,6 +57,14 @@ non-zero exit → ``FAILED``; a sandbox that cannot even start the process →
 attested → ``OUTCOME_UNKNOWN``. Parent cancellation propagates after the
 sandbox's own tree reaping — the backend's run contract reaps an
 externally-cancelled child exactly like a timed-out one.
+
+Usage is attested as the explicit ``unavailable`` claim (T-307, INV-06
+§(a)1): a vendor CLI child attests no tokens — the wire a binding's argv
+defines carries no usage line to parse, and inventing a parse of free-text
+stdout for counts INV-06 §(d) forbids as guessing — so the honest claim is
+"no usage attested", never an invented count. The settle still charges the
+reservation as unknown usage (the unknown-usage rule), and the typed claim
+retires this adapter's leg of the settle's note-parse bridge.
 """
 
 from __future__ import annotations
@@ -73,6 +81,7 @@ from paa.agents.invocation import (
     InvocationContext,
     InvocationOutcome,
     InvocationResult,
+    InvocationUsage,
 )
 from paa.core.errors import PaaError, SandboxError
 
@@ -424,6 +433,12 @@ class CommandSubagentAdapter:
             worktree_after_digest=after_digest,
             bypass_paths=bypass_paths,
             exit_state=exit_state,
+            # The typed usage attestation (T-307): the one construction site
+            # every exit path funnels through, so the claim rides COMPLETED,
+            # FAILED, TIMEOUT and OUTCOME_UNKNOWN alike — the vendor CLI
+            # child attests no tokens, and the attestation says exactly that
+            # (``unavailable``), never a zero dressed as a count.
+            usage=InvocationUsage(provenance="unavailable"),
             started_at=started_at,
             ended_at=ended_at,
             detail=detail,
