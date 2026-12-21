@@ -1898,6 +1898,16 @@ class ChiefOrchestrator:
             payload["bypass_paths"] = sorted(result.bypass_paths)
             if result.result_digest is not None:
                 payload["result_digest"] = result.result_digest
+            if result.transcript_digest is not None:
+                # C5 (INV-07 Option A): the adapter's streaming sha256 over
+                # every observed session/update frame, kept or skipped by the
+                # preview collector — additive and honest-absent when the
+                # adapter observed nothing. Timeout and OUTCOME_UNKNOWN rows
+                # carry it too when frames were observed: the digest attests
+                # what the host actually saw before the fate arrived, and a
+                # row written without the key replays unchanged (the fold
+                # treats SUBAGENT_CHILD_* as payload-only, no phase change).
+                payload["transcript_digest"] = result.transcript_digest
             if result.worktree_before_digest is not None:
                 payload["worktree_before_digest"] = result.worktree_before_digest
             if result.worktree_after_digest is not None:

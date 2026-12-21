@@ -536,3 +536,71 @@ async def test_the_terminal_row_carries_budget_authority_and_usage(
     finished = _child_rows(events)[1].payload
     assert finished["budget_authority"] == "provider"
     assert "usage_note" not in finished  # honest-absent, never a placeholder
+
+
+async def test_a_filled_transcript_digest_reaches_the_finished_row(
+    ledger: LedgerStore, tmp_path
+) -> None:
+    # C5 (INV-07 Option A): the adapter's streaming digest over the whole
+    # observed session/update stream rides the FINISHED row's payload when
+    # the adapter attests it — the row is the surface the digest was born
+    # for (the journal keeps the question readable, not the stream).
+    adapter = _ScriptedAdapter(
+        result=replace(
+            _result(InvocationOutcome.COMPLETED), transcript_digest="b" * 64
+        )
+    )
+    _, events, _, _ = await _delegate(ledger, adapter, tmp_path, scope=_scope())
+    finished = _child_rows(events)[1].payload
+    assert finished["transcript_digest"] == "b" * 64
+
+
+async def test_an_absent_transcript_digest_is_honest_absent(
+    ledger: LedgerStore, tmp_path
+) -> None:
+    # The key is optional-additive: an adapter that observed nothing writes
+    # no placeholder — the row replays exactly like one written before the
+    # key existed (additive tolerance for old ledgers).
+    adapter = _ScriptedAdapter(result=_result(InvocationOutcome.COMPLETED))
+    _, events, _, _ = await _delegate(ledger, adapter, tmp_path, scope=_scope())
+    finished = _child_rows(events)[1].payload
+    assert "transcript_digest" not in finished
+
+
+async def test_a_timeout_row_carries_the_digest_when_frames_were_observed(
+    ledger: LedgerStore, tmp_path
+) -> None:
+    # INV-07's recommendation, pinned: a timed-out child that streamed frames
+    # before the wall clock expired still attests what the host observed —
+    # the digest rides the FAILED (timed_out) row exactly as it would a
+    # FINISHED one.
+    adapter = _ScriptedAdapter(
+        result=replace(
+            _result(InvocationOutcome.TIMEOUT), transcript_digest="c" * 64
+        )
+    )
+    _, events, _, _ = await _delegate(ledger, adapter, tmp_path, scope=_scope())
+    failed = _child_rows(events)[1]
+    assert failed.event_type is EventType.SUBAGENT_CHILD_FAILED
+    assert failed.payload["timed_out"] is True
+    assert failed.payload["transcript_digest"] == "c" * 64
+
+
+async def test_a_digest_carrying_row_leaves_the_projection_unperturbed(
+    ledger: LedgerStore, tmp_path
+) -> None:
+    # Additive-key tolerance: a FINISHED row carrying the digest is still a
+    # payload-only, no-phase-change row — the fold neither moves the task nor
+    # records an unknown event, so old and new rows replay identically.
+    adapter = _ScriptedAdapter(
+        result=replace(
+            _result(InvocationOutcome.COMPLETED), transcript_digest="b" * 64
+        )
+    )
+    _, events, _, correlation_id = await _delegate(
+        ledger, adapter, tmp_path, scope=_scope()
+    )
+    projection = await project(ledger, correlation_id)
+    assert EventType.SUBAGENT_CHILD_FINISHED.value not in projection.unknown_events
+    assert not projection.is_terminal
+    assert _child_rows(events)[1].payload["transcript_digest"] == "b" * 64

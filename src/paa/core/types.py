@@ -461,14 +461,15 @@ class EventType(str, enum.Enum):
     #     delegated_write_domain_digest, manifest_digest, evidence_tier_cap,
     #     bypass_paths, budget_reservation_key, timeout_s, started_at}
     #   SUBAGENT_CHILD_FINISHED         {…the STARTED identity keys…,
-    #     evidence_tier_achieved, result_digest?, worktree_before_digest?,
-    #     worktree_after_digest?, bypass_paths, budget_authority,
-    #     usage_note?, started_at, ended_at, timed_out, cancelled,
-    #     exit_state, detail}
+    #     evidence_tier_achieved, result_digest?, transcript_digest?,
+    #     worktree_before_digest?, worktree_after_digest?, bypass_paths,
+    #     budget_authority, usage_note?, started_at, ended_at, timed_out,
+    #     cancelled, exit_state, detail}
     #   SUBAGENT_CHILD_FAILED           {…, evidence_tier_achieved?,
+    #     transcript_digest?, budget_authority, resume_policy, parked,
+    #     detail}
+    #   SUBAGENT_CHILD_OUTCOME_UNKNOWN  {…, transcript_digest?,
     #     budget_authority, resume_policy, parked, detail}
-    #   SUBAGENT_CHILD_OUTCOME_UNKNOWN  {…, budget_authority, resume_policy,
-    #     parked, detail}
     #
     # The §5.4 invocation-record bindings (additive keys over the v1 rows):
     # granted_capabilities and delegated_write_domain_digest journal the
@@ -481,7 +482,12 @@ class EventType(str, enum.Enum):
     # row). The terminal rows repeat the STARTED identity keys and add
     # budget_authority — the assignment's EnforcementObligations
     # spend_enforced_by (ADR-0060 §4) — and usage_note when the adapter
-    # reported usage, honest-absent otherwise.
+    # reported usage, honest-absent otherwise. `transcript_digest?` (C5,
+    # INV-07 Option A) is the adapter's streaming sha256 over every observed
+    # session/update frame — additive and optional, carried by every
+    # terminal row whose result attests it (timeout and OUTCOME_UNKNOWN
+    # included when frames were observed) and honest-absent otherwise, so
+    # rows written before the key exist replay unchanged.
     #
     # An unknown external outcome is recorded, never retried: the FAILED and
     # OUTCOME_UNKNOWN rows carry the grant's ``resume_policy`` (none|park)
