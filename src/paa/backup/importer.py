@@ -84,7 +84,7 @@ from paa.backup.manifest import (
     TableEntry,
     load_manifest,
 )
-from paa.backup.verify import (
+from paa.backup.verifier import (
     _key_availability,
     _sha256_file,
     _verify_blobs,

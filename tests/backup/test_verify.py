@@ -1,6 +1,6 @@
 """``paa backup verify``'s library core — the offline verification layers.
 
-Fail-first: nothing here exists before ``paa/backup/verify.py``. The
+Fail-first: nothing here exists before ``paa/backup/verifier.py``. The
 tamper cases are the spec's own exit line ("a backup containing data but
 no way to verify it") made executable: flip a byte, see the refusal; flip
 a payload *field* (file digest re-fixed to hide the edit) and the chain
@@ -17,7 +17,7 @@ import pytest
 from paa.backup.errors import BackupVerificationError
 from paa.backup.exporter import export_backup
 from paa.backup.manifest import LEDGER_TABLE, load_manifest
-from paa.backup.verify import read_jsonl_rows, verify_backup
+from paa.backup.verifier import read_jsonl_rows, verify_backup
 from paa.config import get_settings
 
 

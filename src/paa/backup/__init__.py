@@ -9,7 +9,7 @@ One package, three doors over one format:
     Restores such a directory into an *empty* install, idempotently at
     every durable boundary, with the ledger chain verified before any
     write and the derived state rebuilt after them.
-``paa backup verify`` (:mod:`paa.backup.verify`)
+``paa backup verify`` (:mod:`paa.backup.verifier`)
     Checks a backup set against its own manifest offline — and optionally
     against a home — so "a backup containing data but no way to verify or
     restore it" (spec §6.1's refusal) can never be produced here.

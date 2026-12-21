@@ -193,7 +193,7 @@ def backup_verify(
     the payload, not trusted from the manifest.
     """
 
-    from paa.backup.verify import verify_backup
+    from paa.backup.verifier import verify_backup
 
     try:
         report = verify_backup(
