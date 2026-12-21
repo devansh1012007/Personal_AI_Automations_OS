@@ -9,9 +9,11 @@ clock, and the durable-evidence rule — digests only, never the bearer.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from dataclasses import FrozenInstanceError, asdict
+from typing import Any
 
 import pytest
 
@@ -29,6 +31,9 @@ from paa.pipelines.run_tokens import (
 
 _RUN = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 _OTHER_RUN = uuid.UUID("00000000-0000-0000-0000-0000000000bb")
+
+#: The real constructor, captured before any test patches the module attr.
+_REAL_SHA256 = hashlib.sha256
 
 
 class _Clock:
@@ -296,6 +301,155 @@ class TestLifecycle:
         clock.now = 60.0
         ledger.expire_cleanup()
         assert ledger.revoke(token.digest) is False  # no longer a live token
+        with pytest.raises(TokenVerificationError) as excinfo:
+            ledger.verify(token.bearer, _RUN)
+        assert _refusal(excinfo.value) == "unknown"
+
+
+class TestBearerIndex:
+    """The O(1) bearer index: constant work, no authority of its own.
+
+    The index is a derived lookup keyed by ``sha256(bearer)``; every refusal
+    reason the rescan produced must survive it unchanged (the negative
+    batteries above already run through the indexed path), the located
+    claims must be the same object the linear scan would locate, and the
+    hash count during one verify must be constant in the live-token count.
+    """
+
+    @staticmethod
+    def _counting_sha256(counter: list[int]) -> Any:
+        """A hashlib.sha256 stand-in that counts constructions."""
+
+        def construct(data: bytes = b"") -> Any:
+            counter[0] += 1
+            return _REAL_SHA256(data)
+
+        return construct
+
+    def test_one_verification_hashes_a_constant_number_of_times(self) -> None:
+        """2 hashes (index key + binding digest) at N=1, 8 and 64 live tokens.
+
+        The rescan this replaces hashed once per live token, so this count
+        is the structural pin that the fix is O(1) — no timing, no flake.
+        The patch is a plain save/restore of the module attribute so the
+        window covers exactly one ``verify`` call.
+        """
+        for live in (1, 8, 64):
+            ledger = TokenLedger()
+            for index in range(live):
+                ledger.mint(_claims(correlation_id=f"corr-{index}"))
+            token = ledger.mint(_claims(correlation_id="target"))
+            counter = [0]
+            original = hashlib.sha256
+            hashlib.sha256 = self._counting_sha256(counter)
+            try:
+                claims = ledger.verify(token.bearer, _RUN)
+            finally:
+                hashlib.sha256 = original
+            assert claims.correlation_id == "target"
+            assert counter[0] == 2, f"live={live}: {counter[0]} hash constructions"
+
+    def test_a_miss_costs_one_hash_not_two(self) -> None:
+        """An unregistered bearer is one index lookup and no binding digest."""
+        ledger = TokenLedger()
+        ledger.mint(_claims())
+        counter = [0]
+        original = hashlib.sha256
+        hashlib.sha256 = self._counting_sha256(counter)
+        try:
+            with pytest.raises(TokenVerificationError) as excinfo:
+                ledger.verify("never-minted", _RUN)
+        finally:
+            hashlib.sha256 = original
+        assert _refusal(excinfo.value) == "unknown"
+        assert counter[0] == 1  # the index key; no candidate was recomputed
+
+    def test_the_index_never_authenticates_on_its_own(self) -> None:
+        """A wrong state under a real bearer's key refuses as unknown.
+
+        Hash collisions and registry/index disagreement cannot mint
+        authority: the binding digest is still recomputed against the
+        entry the index named, and a mismatch falls through to the same
+        refusal an absent key gets.
+        """
+        ledger = TokenLedger()
+        real = ledger.mint(_claims(correlation_id="real"))
+        decoy = ledger.mint(_claims(correlation_id="decoy"))
+        key = hashlib.sha256(real.bearer.encode("utf-8")).hexdigest()
+        ledger._by_bearer[key] = ledger._tokens[decoy.digest]
+        with pytest.raises(TokenVerificationError) as excinfo:
+            ledger.verify(real.bearer, _RUN)
+        assert _refusal(excinfo.value) == "unknown"
+        # restore the entry the mint wrote, and the same bearer verifies:
+        ledger._by_bearer[key] = ledger._tokens[real.digest]
+        assert ledger.verify(real.bearer, _RUN).correlation_id == "real"
+
+    def test_the_indexed_lookup_agrees_with_the_linear_scan(self) -> None:
+        """Outcome equality against the linear oracle the rescan used to be.
+
+        The oracle rescans the registry, recomputes binding digests, then
+        applies the same refusal precedence verify() applies (locate →
+        cross_run → expired → revoked); the indexed verify must produce the
+        identical outcome — the same claims object, or the same reason
+        string — for every bearer in the battery, malformed ones included.
+        The rate window is out of the battery (no clock motion here); its
+        own behaviour is pinned by TestRateLimit above.
+        """
+        clock = _Clock(start=10.0)
+        ledger = TokenLedger(clock)
+        live = ledger.mint(_claims(correlation_id="live"))
+        revoked = ledger.mint(_claims(correlation_id="revoked"))
+        expired = ledger.mint(_claims(correlation_id="gone", expires_at=5.0))
+        ledger.revoke(revoked.digest)
+
+        def linear_outcome(bearer: object, run_id: uuid.UUID) -> object:
+            if not isinstance(bearer, str) or not bearer:
+                return "unknown"
+            encoded = bearer.encode("utf-8")
+            state: Any = None
+            for candidate_state in ledger._tokens.values():
+                digest = hashlib.sha256(candidate_state.canonical + encoded).hexdigest()
+                if candidate_state.token.verify_digest(digest):
+                    state = candidate_state
+                    break
+            if state is None:
+                return "unknown"
+            claims = state.token.claims
+            if claims.run_id != run_id:
+                return "cross_run"
+            if clock.now >= claims.expires_at:
+                return "expired"
+            if state.token.digest in ledger._revoked:
+                return "revoked"
+            return claims
+
+        cases: list[tuple[object, uuid.UUID]] = [
+            (live.bearer, _RUN),
+            (revoked.bearer, _RUN),
+            (expired.bearer, _RUN),
+            (live.bearer, _OTHER_RUN),
+            ("never-minted", _RUN),
+            ("", _RUN),
+            (7, _RUN),
+        ]
+        for bearer, run_id in cases:
+            expected = linear_outcome(bearer, run_id)
+            if isinstance(expected, str):
+                with pytest.raises(TokenVerificationError) as excinfo:
+                    ledger.verify(bearer, run_id)
+                assert _refusal(excinfo.value) == expected, (bearer, run_id)
+            else:
+                assert ledger.verify(bearer, run_id) is expected
+
+    def test_cleanup_drops_the_index_entry_with_the_registry_row(self) -> None:
+        """A cleaned token's bearer addresses nothing afterwards."""
+        clock = _Clock()
+        ledger = TokenLedger(clock)
+        token = ledger.mint(_claims(expires_at=50.0))
+        clock.now = 60.0
+        assert ledger.expire_cleanup() == 1
+        key = hashlib.sha256(token.bearer.encode("utf-8")).hexdigest()
+        assert key not in ledger._by_bearer
         with pytest.raises(TokenVerificationError) as excinfo:
             ledger.verify(token.bearer, _RUN)
         assert _refusal(excinfo.value) == "unknown"

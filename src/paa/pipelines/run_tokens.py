@@ -60,16 +60,18 @@ reason                  when
                         ``claims.rate_limit_per_min``
 ======================  ====================================================
 
-v1 deferrals, named: (1) locating a token by bearer is a rescan over the
-live registry — see :meth:`TokenLedger.verify` for why and why it is fine
-at v1 scale; (2) refused verification attempts do not consume the rate
-window, so a flood of invalid attempts cannot lock a token (the host's own
+v1 deferrals, named: (1) refused verification attempts do not consume the
+rate window, so a flood of invalid attempts cannot lock a token (the host's own
 call-count budget is the flood defence and it counts refused
 verifications: the host increments its call counter BEFORE verifying,
 so a flood of refused bearers exhausts ``max_calls`` like any other
-flood); (3) no synchronization — the
+flood); (2) no synchronization — the
 ledger is called from the host's single asyncio event loop, like every
-other host-owned run state in this platform.
+other host-owned run state in this platform. (The former deferral (1) —
+verify-by-rescan — is closed: :meth:`TokenLedger.verify` now resolves a
+bearer through a per-process index keyed by ``sha256(bearer)`` in O(1),
+with the binding digest still recomputed and constant-time-compared so
+the index can never authenticate on its own.)
 """
 
 from __future__ import annotations
@@ -192,6 +194,15 @@ class TokenLedger:
         self._clock = clock if clock is not None else time.time
         self._tokens: dict[str, _TokenState] = {}
         self._revoked: set[str] = set()
+        #: The bearer index — ``sha256(bearer)`` → the live state that mint
+        #: it. Memory-only, per-process, exactly where the bearer itself
+        #: already lives (inside ``_TokenState.token``); maintained in lock
+        #: step with ``_tokens`` (mint adds, ``expire_cleanup`` drops) so the
+        #: lookup structure never disagrees with the registry. It is a
+        #: derived view with no authority of its own: a hit still recomputes
+        #: the binding digest and constant-time-compares, and a miss or
+        #: mismatch refuses ``unknown`` — see :meth:`verify`.
+        self._by_bearer: dict[str, _TokenState] = {}
 
     # -- minting -------------------------------------------------------------
 
@@ -208,31 +219,52 @@ class TokenLedger:
         contract type's dataclass repr would print it.
         """
         token = RunScopedToken(claims)
-        self._tokens[token.digest] = _TokenState(token)
+        state = _TokenState(token)
+        self._tokens[token.digest] = state
+        self._by_bearer[self._bearer_index_key(token.bearer)] = state
         return token
+
+    @staticmethod
+    def _bearer_index_key(bearer: str) -> str:
+        """The index key for one bearer: ``sha256(bearer)`` alone.
+
+        The same construction :func:`redact_bearer` already uses for log
+        correlation — it binds the secret alone (never the claims) and is
+        preimage-resistant, so the index never carries a claim fact and can
+        never authenticate on its own. Two different mints hold two
+        different bearers by construction (32 fresh random bytes), so the
+        key is collision-free in practice; a repeated mint with the *same*
+        bearer string overwrites the entry, mirroring what the digest-keyed
+        registry itself would do for identical claims.
+        """
+        return hashlib.sha256(bearer.encode("utf-8")).hexdigest()
 
     # -- verification (the frozen TokenVerifier Protocol) ---------------------
 
     def verify(self, bearer: str, serving_run_id: uuid.UUID) -> RunScopedTokenClaims:
         """Verify a presented bearer for ``serving_run_id``; return the claims.
 
-        Locating the token is **by recomputed digest**: the evidence digest
-        binds the canonical claims *and* the bearer, so a presented bearer
-        alone cannot index a registry row without a second bearer-derived
-        key — and a second key for the secret is exactly the kind of
-        duplicated credential surface this module exists to avoid. Instead
-        the ledger recomputes each live token's digest under the presented
-        bearer — over the canonical claims bytes computed once at mint and
-        cached on the state — and constant-time-compares
-        (``RunScopedToken.verify_digest``).
-        The rescan is O(live tokens); at v1 scale that is the number of
-        live package runs in one host process — one ledger per process, one
-        token per run — and a bearer-indexed hash is a named deferral for
-        the day that is not small.
+        Locating the token is **by bearer index, then by recomputed digest**:
+        the evidence digest binds the canonical claims *and* the bearer, so a
+        presented bearer alone cannot index the registry's authoritative rows
+        — but ``sha256(bearer)`` can address a *derived* lookup keyed by the
+        secret alone. The index is memory-only, per-process, exactly where the
+        bearer itself already lives, and holds no authority of its own: on a
+        hit the ledger still recomputes the binding digest over the cached
+        canonical claims bytes and constant-time-compares it through
+        ``RunScopedToken.verify_digest``; a miss, a hash collision or any
+        other mismatch falls through to ``unknown``. The index is maintained
+        in lock step with the registry (mint adds, ``expire_cleanup`` drops),
+        so a revoked token is still *found* by its bearer and keeps its named
+        ``revoked`` reason — revocation does not remove the registry row, and
+        the index must not narrow the refusal vocabulary.
 
-        The returned claims are the minted frozen object itself: read-only
-        by construction, never widened, never re-copied with edits.
-        Refusals are
+        Verification is O(1): two hashes (the index key, the binding digest)
+        and one dict lookup, independent of the live-token count; the O(n)
+        rescan it replaces is still observable in the linear oracle the
+        equality tests hold against. The returned claims are the minted
+        frozen object itself: read-only by construction, never widened,
+        never re-copied with edits. Refusals are
         :class:`~paa.pipelines.rpc_contracts.TokenVerificationError` with
         the controlled ``reason`` strings; the error text never quotes the
         presented bearer.
@@ -241,15 +273,17 @@ class TokenLedger:
             raise TokenVerificationError(
                 "unknown", "the presented bearer is not a non-empty string"
             )
-        found: _TokenState | None = None
         bearer_bytes = bearer.encode("utf-8")  # loop-invariant: encode once
-        for state in self._tokens.values():
-            candidate = hashlib.sha256(
-                state.canonical + bearer_bytes
-            ).hexdigest()
-            if state.token.verify_digest(candidate):
-                found = state
-                break
+        found: _TokenState | None = self._by_bearer.get(
+            self._bearer_index_key(bearer)
+        )
+        if found is not None:
+            candidate = hashlib.sha256(found.canonical + bearer_bytes).hexdigest()
+            if not found.token.verify_digest(candidate):
+                # A collision or a wrong entry: the index can never
+                # authenticate on its own, so the miss falls through to the
+                # same refusal an absent key gets.
+                found = None
         if found is None:
             raise TokenVerificationError(
                 "unknown", "the bearer does not match any token in this ledger"
@@ -332,7 +366,10 @@ class TokenLedger:
             if state.token.claims.expires_at <= now
         ]
         for digest in stale:
-            del self._tokens[digest]
+            # The index drops with the registry row: a cleaned token's
+            # bearer must address nothing afterwards (it verifies unknown).
+            state = self._tokens.pop(digest)
+            self._by_bearer.pop(self._bearer_index_key(state.token.bearer), None)
         return len(stale)
 
     # -- evidence ------------------------------------------------------------
