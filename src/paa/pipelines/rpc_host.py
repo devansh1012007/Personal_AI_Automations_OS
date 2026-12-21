@@ -131,13 +131,15 @@ implements it:
   lock serialises them, and a nested ``call_agent`` on the same host is
   refused as the named ``recursion_depth`` budget — the delegation-depth
   authority itself is the dispatcher's own gate, reached through the
-  seam. The wave's three honest v1 deferrals, each stated where it
-  lives: the Workstream 1 dispatch wiring (the default dispatcher
-  refuses by name), the operator-facing gate-row emission (the default
-  sink mints a run-scoped id; ``AWAITING_HUMAN_ATTESTATION`` is the
-  orchestrator's identity to mint), and cross-restart idempotency-key
-  dedup (the registry is one live run's; the replay table owns the
-  resumed seq stream).
+  seam. The wave's two remaining honest v1 deferrals, each stated where
+  it lives: the Workstream 1 dispatch wiring (the default dispatcher
+  refuses by name) and the operator-facing gate-row emission (the
+  default sink mints a run-scoped id; ``AWAITING_HUMAN_ATTESTATION`` is
+  the orchestrator's identity to mint). Cross-restart idempotency-key
+  dedup is closed: the PROPOSED row carries the call id, the driver
+  folds an ``IdempotencyView`` from the journal beside the replay view,
+  and a new-seq retry of a completed call is served from the record —
+  with the same divergence halt for a same-id/different-request retry.
 
 Declared effects (P-104 — an ADR-0055 §2-compliant additive extension:
 new methods may be added within the frozen major): the child may serve
@@ -217,7 +219,13 @@ from paa.pipelines.effects_declare import (
 )
 from paa.pipelines.journal import CallJournal, fingerprint
 from paa.pipelines.registry import _parse_runtime_range
-from paa.pipelines.replay import ReplayAction, ReplayedCallFailedError, ReplayView
+from paa.pipelines.replay import (
+    IdempotencyView,
+    RecordedOutcome,
+    ReplayAction,
+    ReplayedCallFailedError,
+    ReplayView,
+)
 from paa.pipelines.rpc_contracts import (
     CallAgentRequest,
     CallAgentResult,
@@ -928,6 +936,41 @@ def _redacted_reshaped_params(
     }
 
 
+def _reshaped_call_id_from_params(
+    wire_method: str, params: Mapping[str, Any]
+) -> str | None:
+    """The §6.4 call id derived from the raw wire params, pre-parse.
+
+    The PROPOSED row must carry the call id for a restarted host's fold to
+    rebuild the cross-restart registry, but the closed contract's parse
+    happens after that row lands (the documented order: the record sees a
+    refused call too). This derivation uses exactly the three fields the
+    parse derives the id from — ``idempotency_key`` verbatim, the sha256
+    over the question's bytes (the same digest ``_body_ref`` journals),
+    the ``action``+``resource`` pair — so for every request that parses,
+    it agrees with :meth:`RpcPipelineHost._reshaped_call_id` (held equal
+    by test). A request that cannot yield an id (malformed shapes) writes
+    no id on the row; such a call never completes, so the registry never
+    sees it either.
+    """
+    if wire_method == "ctx.call_agent":
+        key = params.get("idempotency_key")
+        return f"call_agent:{key}" if isinstance(key, str) and key else None
+    if wire_method == "ctx.gate":
+        question = params.get("question")
+        if not isinstance(question, str) or not question:
+            return None
+        digest = hashlib.sha256(question.encode("utf-8")).hexdigest()
+        return f"gate:{digest}"
+    action = params.get("action")
+    resource = params.get("resource")
+    if not isinstance(action, str) or not action:
+        return None
+    if not isinstance(resource, str) or not resource:
+        return None
+    return f"policy_check:{action}:{resource}"
+
+
 _T = TypeVar("_T")
 
 
@@ -1176,6 +1219,7 @@ class RpcPipelineHost:
         self._calls_made = 0
         self._sub_runs_made = 0
         self._replay: ReplayView | None = None
+        self._idempotency: IdempotencyView | None = None
         self._child_name: str | None = None
         self._child_version: str | None = None
         self._stderr_tail: str | None = None
@@ -1220,6 +1264,7 @@ class RpcPipelineHost:
         *,
         params: Mapping[str, Any] | None = None,
         replay: ReplayView | None = None,
+        idempotency: IdempotencyView | None = None,
     ) -> PipelineResult:
         """One run: launch, initialize, ``pipeline.run``, shutdown.
 
@@ -1249,6 +1294,7 @@ class RpcPipelineHost:
                 facade_version=FACADE_RUNTIME_VERSION,
             )
         self._replay = replay
+        self._idempotency = idempotency
         await self._launch()
         try:
             await self._initialize(goal, params or {})
@@ -1907,19 +1953,20 @@ class RpcPipelineHost:
         The order mirrors :meth:`_serve_call` exactly: the seq burn, the
         replay decision (an unknown outcome on a resumed run is answered
         ``-32008`` — the D-6 rule, never auto-reissued), the PROPOSED row
-        over the *redacted* params, then — token, contract, budget,
-        idempotency, execution. A refused call is still a call the record
-        saw; the bearer never reaches a row because it never reaches
-        ``journal_params``.
+        over the *redacted* params (carrying the call id, so the fold can
+        rebuild the idempotency registry), then — token, contract,
+        budget, idempotency, execution. A refused call is still a call the
+        record saw; the bearer never reaches a row because it never
+        reaches ``journal_params``.
 
-        v1 deferral, stated where it lives: the idempotency registry is
-        per-run, in-memory state on this host instance, so duplicate
-        detection covers one live run. Across a host restart, a retried
-        call whose seq matches the record is served by the replay table
-        (same machinery as every journalled call), but a retry that
-        arrives under a *new* seq re-enters through here — cross-restart
-        dedup by idempotency key alone is the facade-adapter
-        integration's work, which owns resume.
+        Idempotency spans restarts: the in-memory registry covers one
+        live run, and the driver-built :class:`~paa.pipelines.replay.IdempotencyView`
+        (folded from this run's journal before the re-run) covers the
+        calls a prior process already completed — same call id plus a
+        different journalled fingerprint is the same divergence halt,
+        same id plus same fingerprint is the recorded outcome served
+        without re-execution. A call with no view entry executes as it
+        always did.
         """
         async with self._call_lock:
             seq = params.get("seq")
@@ -1936,6 +1983,13 @@ class RpcPipelineHost:
             self._last_seq = seq
             bearer = params.get("token")
             journal_params = _redacted_reshaped_params(wire_method, params)
+            # The journalled identity — the same fingerprint the row's
+            # PROPOSED payload will carry, and the digest the restarted
+            # fold's idempotency view compared the retry against. Computing
+            # it here keeps the dedup identity and the journalled identity
+            # one and the same computation.
+            journal_digest = fingerprint(spec.method, journal_params)
+            call_id = _reshaped_call_id_from_params(wire_method, params)
             if self._replay is not None:
                 decision = self._replay.check(seq, spec.method, journal_params)
                 if decision.action is ReplayAction.SERVE:
@@ -1986,7 +2040,9 @@ class RpcPipelineHost:
                 # EXECUTE: a new call, or a pure call whose interrupted
                 # outcome is safe to resolve by re-execution. Fall through.
             try:
-                await self._journal.call_proposed(seq, spec.method, journal_params)
+                await self._journal.call_proposed(
+                    seq, spec.method, journal_params, call_id=call_id
+                )
             except BaseException:
                 # The PROPOSED append failed before it landed: the seq burn
                 # rolls back (same rule, same safety window as _serve_call).
@@ -2013,6 +2069,18 @@ class RpcPipelineHost:
                 request, canonical = self._parse_reshaped(wire_method, params)
                 call_id, digest = self._reshaped_call_id(spec.method, request, canonical)
                 recorded = self._reshaped_outcomes.get(call_id)
+                prior: RecordedOutcome | None = None
+                if recorded is None and self._idempotency is not None:
+                    # Cross-restart dedup (§6.4): a call a prior process of
+                    # this run already completed. The comparison digest is
+                    # the journalled one — the same fingerprint the row
+                    # carries — so a restarted fold and a live retry agree
+                    # by construction.
+                    prior = self._idempotency.get(call_id)
+                    if prior is not None and prior.fingerprint != journal_digest:
+                        raise DivergentRepeatError(
+                            call_id, prior.fingerprint, journal_digest
+                        )
                 if recorded is not None and recorded[0] != digest:
                     raise DivergentRepeatError(call_id, recorded[0], digest)
                 if recorded is not None:
@@ -2021,6 +2089,13 @@ class RpcPipelineHost:
                     # second dispatch. The duplicate still journals its own
                     # row so the seq stream stays complete for replay.
                     result = recorded[1]
+                elif prior is not None:
+                    # The restarted registry's answer: the recorded outcome
+                    # served without re-execution, and the in-memory
+                    # registry learns it so a later duplicate inside this
+                    # live run never re-consults the fold.
+                    result = dict(prior.result)
+                    self._reshaped_outcomes[call_id] = (digest, result)
                 else:
                     result = await self._execute_reshaped(request, claims, seq)
                     self._reshaped_outcomes[call_id] = (digest, result)
