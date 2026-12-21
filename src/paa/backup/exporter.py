@@ -36,7 +36,21 @@ and every *row* the table pass writes is scanned with the attest bundle's
 secret-shape corpus — the precedent the attestation builder set when it
 refused to bundle secret-looking material into a portable artifact
 [VERIFIED src/paa/attest/bundle.py:105-127] — so a secret that leaked *into
-data* refuses the export at the source rather than shipping.
+data* refuses the export at the source rather than shipping. The specialist
+evidence rows carry publisher public keys and signatures — evidence
+material, not credentials; the scan applies to them like every other row,
+so a secret-shaped value in one refuses the export (R-FIN-002's ruling:
+the rows travel, the no-secrets rule does not bend for them).
+
+**The module-owned specialist tables travel.** The two specialist tables
+live in no shared schema file (the installer/registry modules own their DDL
+and create them at boot), so a home whose specialist wiring never ran has
+no such tables — and this module's table pass reads exactly
+:data:`EXPORTED_TABLES`. The exporter therefore runs the owning module's
+own idempotent ``ensure_tables`` **on the snapshot copy** (never on the live
+DB) before the table pass: the manifest always names both tables, honestly
+at zero rows when the source home never installed a specialist, and the
+DDL comes from its one owner rather than being restated here.
 
 D-005, binding: a Postgres-backed relational store refuses fail-closed in
 v1 (this build snapshots SQLite pages; pretending the same cut quality over
@@ -167,6 +181,30 @@ def _snapshot_database(db_path: Path, snapshot_path: Path) -> None:
             target.close()
     finally:
         source.close()
+
+
+def _ensure_module_owned_tables(snapshot_path: Path, home: Path) -> None:
+    """Create the module-owned specialist tables on the snapshot if absent.
+
+    The two specialist tables are the installer/registry modules' own — they
+    live in no shared schema file, so a home whose specialist wiring never
+    ran does not have them, and the table pass below reads exactly
+    :data:`EXPORTED_TABLES`. Running the owning module's own public
+    ``ensure_tables`` (idempotent ``CREATE TABLE IF NOT EXISTS`` plus the
+    guarded ``package_digest`` ALTER) on *this snapshot copy* — never on the
+    live database — puts the export on the same footing a booted runtime
+    has, with the DDL from its one owner rather than restated here. The
+    result is honest either way: a home with installed specialists exports
+    their rows verbatim, a home without exports the tables at zero rows
+    (R-FIN-002 — the set is self-describing again).
+    """
+    from paa.marketplace.specialist_registry import SpecialistInstallRegistry
+
+    registry = SpecialistInstallRegistry(snapshot_path, home)
+    try:
+        registry.ensure_tables()
+    finally:
+        registry.dispose()
 
 
 def _snapshot_ledger_boundary(conn: sqlite3.Connection) -> int:
@@ -507,6 +545,11 @@ def export_backup(
         try:
             snapshot_path = scratch / "snapshot.db"
             _snapshot_database(db_path, snapshot_path)
+            # The module-owned specialist tables are ensured on the *snapshot*
+            # copy (R-FIN-002): the table pass reads EXPORTED_TABLES, and a
+            # home whose specialist wiring never ran simply does not have
+            # them — zero rows there, verbatim rows on a home with installs.
+            _ensure_module_owned_tables(snapshot_path, home)
             conn = sqlite3.connect(f"file:{snapshot_path.as_posix()}?mode=ro", uri=True)
             try:
                 boundary = _snapshot_ledger_boundary(conn)

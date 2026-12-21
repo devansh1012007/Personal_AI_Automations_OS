@@ -73,7 +73,7 @@ async def reset_to_booted_empty(paa_home: Path) -> None:
     """
     for tree in (
         "vault", "threads", "sessions", "pipelines", "attest", "observe",
-        "record", "workspaces", "skills",
+        "record", "workspaces", "skills", "specialists",
     ):
         shutil.rmtree(paa_home / tree, ignore_errors=True)
     shutil.rmtree(paa_home / "cold_lake", ignore_errors=True)
@@ -154,8 +154,14 @@ async def _seed_user_data(db: Database, store: ContentAddressedStore) -> tuple[s
             str(uuid.uuid4()),
             "cas://artifact",
             "/tmp/backup-drill/source-workspace/file.txt",
-            hashlib.sha256(b"artifact body").hexdigest(),
-            len(b"artifact body"),
+            # Production-shaped (the archive writer sets checksum, size and
+            # uri from the one CAS ref): the checksum IS the digest of the
+            # blob the row pins, so the import's widened reference census
+            # (R-FIN-004 — the checksum is a live CAS address) resolves it.
+            # The row shares the signal's blob rather than pinning bytes the
+            # lake never held, which the widened census would rightly flag.
+            ref.sha256,
+            len(BLOB_BYTES),
             "zstd",
             ref.uri,
             json.dumps({"note": "the archived artifact"}),

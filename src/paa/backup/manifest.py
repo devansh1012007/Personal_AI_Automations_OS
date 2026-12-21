@@ -33,12 +33,33 @@ the boot sweep, never by shipping claimed messages), and
 ``schema_migrations`` is the *target's* business — the importer's build
 brings its own version and refuses mismatches.
 
+The specialist install state travels too (R-FIN-002's ruling, CARRY):
+``marketplace_specialist_packages`` and
+``marketplace_specialist_revocations`` are *operator* state, not derived
+state — the evidence row is the record of a gate-passed install
+(``specialist_installer.py``'s own table, module-owned beside its gates) and
+the revocation store is audit/trust history (a revoked digest must stay
+revoked after a restore) — and the ``specialists/installed`` tree carries
+the digest-bound payload bytes those rows resolve to
+[VERIFIED src/paa/marketplace/specialist_installer.py:224-227]. Their rows
+are plain TEXT and the tree is ordinary files, so they travel exactly like
+the sibling marketplace tables and the skills trees. This addition is
+*additive within ``/1``* by the format rule above: the two table entries are
+new members of an existing list (an older reader collects them as unknown
+tables and skips them — exactly the path its parser was built with), and
+the tree is new file paths, which no reader rejects.
+
 Secrets never travel: :data:`SECRET_EXCLUDED_PATHS` is the exclusion list
 the manifest states (and the exporter enforces); the attest key's *identity*
 (``key_id`` — a SHA-256 over the public half's base64 text, an identifier,
 not secret material [VERIFIED src/paa/attest/bundle.py:166-168]) travels in
 ``signing_material`` so a restored install can report whether its key can
-re-verify the source's signed evidence.
+re-verify the source's signed evidence. The specialist evidence rows carry
+publisher *public* keys and signatures — evidence material, not credentials,
+the same posture ``marketplace_trusted_keys.public_key`` already travels
+with — and the exporter's secret-shape row scan applies to them exactly as
+to every other row: a secret-shaped value in one is a refusal, never a
+shipped backup.
 """
 
 from __future__ import annotations
@@ -76,6 +97,7 @@ __all__ = [
     "SECRET_EXCLUDED_PATHS",
     "WORKSPACE_ROOT",
     "Manifest",
+    "is_hex64_digest",
     "load_manifest",
     "manifest_bytes",
     "parse_manifest",
@@ -120,6 +142,12 @@ EXPORTED_TABLES: tuple[str, ...] = (
     "hot_serving_memory_registry",
     "marketplace_packages",
     "marketplace_trusted_keys",
+    # R-FIN-002 (CARRY): the specialist install evidence and the revocation
+    # store — operator state, not derived. Free tables (plain TEXT columns,
+    # no FK dependencies; module-owned by the installer/registry and created
+    # on both sides by the owning module's own idempotent ensure).
+    "marketplace_specialist_packages",
+    "marketplace_specialist_revocations",
 )
 
 #: Tables deliberately NOT exported, and why the import rebuilds or ignores
@@ -166,13 +194,19 @@ SECRET_EXCLUDED_PATHS: tuple[str, ...] = (
 #: User-data file trees that travel under ``files/`` (home-relative).
 #: ``attest`` is listed *without* its key: the walk skips exactly
 #: ``attest/attest-key.json`` (in :data:`SECRET_EXCLUDED_PATHS`) and carries
-#: the signed evidence bundles only.
+#: the signed evidence bundles only. ``specialists/installed`` is the
+#: installer's digest-bound payload tree — the precise sub-root the layout's
+#: own constant names [VERIFIED src/paa/marketplace/specialist_installer.py:227]
+#: — mirroring ``skills/installed``: the rows above resolve into it, so a
+#: backup that carried the rows but not the bytes would restore evidence
+#: that cannot execute (R-FIN-002).
 FILE_TREE_ROOTS: tuple[str, ...] = (
     "vault",
     "threads",
     "sessions",
     "skills/personal",
     "skills/installed",
+    "specialists/installed",
     "pipelines",
     "attest",
     "observe",
@@ -307,6 +341,17 @@ def _hex64(value: Any, where: str) -> str:
     if not isinstance(value, str) or not _HEX64.match(value):
         raise BackupRefusal(f"{where}: expected a 64-char lowercase hex digest, got {value!r}")
     return value
+
+
+def is_hex64_digest(value: str) -> bool:
+    """Whether ``value`` has the digest shape the format calls an address.
+
+    The one shape rule this module owns (``_HEX64``), as a predicate: the
+    importer's blob-reference census needs it to tell a CAS address from a
+    checksum-shaped value that is not one — the same distinction the
+    manifest's own ``sha256`` validators enforce, stated once.
+    """
+    return _HEX64.match(value) is not None
 
 
 def _int_at_least(value: Any, minimum: int, where: str) -> int:

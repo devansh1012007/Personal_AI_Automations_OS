@@ -31,7 +31,15 @@ each phase below is one boundary, driven by one journal:
   non-empty (never a merge: two ledgers' chain heads and idempotency
   keys make merging a research problem, out of scope for v1). The
   journal is what lets an interrupted import back in — the non-emptiness
-  is then *ours*, verified row by row rather than trusted.
+  is then *ours*, verified row by row rather than trusted. The module-owned
+  specialist tables are ensured *before* the gate counts them: they live
+  in no shared schema file, so a target that has only ever connected the
+  shared schema does not have them yet, and the gate's count (and the
+  restore's column read) would crash rather than answer. The ensure is the
+  owning module's own idempotent ``ensure_tables`` — the same call a
+  runtime boot makes — so the restore lands the specialist install
+  evidence, the revocation store and the ``specialists/installed`` tree
+  (R-FIN-002: operator state travels, and survives the restore).
 - **Ledger restore** — full-row raw inserts preserving
   ``sequence_id``/``state_version``/``prev_hash``/``event_hash``/
   ``idempotency_key`` exactly. This is the raw-insert door INV-09 named
@@ -82,6 +90,7 @@ from paa.backup.manifest import (
     FileEntry,
     Manifest,
     TableEntry,
+    is_hex64_digest,
     load_manifest,
 )
 from paa.backup.verifier import (
@@ -158,6 +167,16 @@ _HEAD_UPSERT_SQL = (
 )
 
 _QUEUE_TABLES = ("queue_messages", "queue_locks")
+
+#: The module-owned specialist tables (R-FIN-002): created by the owning
+#: module's ``ensure_tables`` on both sides, never by a shared schema file.
+#: Their column *order* is not part of the contract — the owner's guarded
+#: ``ALTER ... ADD COLUMN package_digest`` appends the digest to tables an
+#: older build created while a fresh create places it in DDL order, so the
+#: name *set* is what the restore compares (the INSERT reads by name).
+_MODULE_OWNED_TABLES = frozenset(
+    {"marketplace_specialist_packages", "marketplace_specialist_revocations"}
+)
 
 
 @dataclass
@@ -299,6 +318,8 @@ _PK_BY_TABLE: dict[str, str] = {
     "hot_serving_memory_registry": "domain",
     "marketplace_packages": "id",
     "marketplace_trusted_keys": "key_id",
+    "marketplace_specialist_packages": "id",
+    "marketplace_specialist_revocations": "package_digest",
 }
 
 
@@ -488,6 +509,32 @@ class _Journal:
 # ---------------------------------------------------------------------------
 
 
+def _ensure_module_owned_tables(settings: Settings) -> None:
+    """Create the module-owned specialist tables on the target if absent.
+
+    The two specialist tables live in no shared schema file — the
+    installer/registry modules own their DDL and a runtime boot creates them
+    through ``ensure_tables`` — so a target that has only ever connected the
+    shared schema does not have them yet, and both the empty gate's count and
+    the restore's ``PRAGMA`` column read below would crash rather than
+    answer. Running the owning module's own public ``ensure_tables`` here
+    (idempotent, the same call a boot makes) puts the target on the same
+    footing a booted runtime has, with the DDL from its one owner rather
+    than restated here. The call is sync and fast (two ``CREATE TABLE IF NOT
+    EXISTS`` plus a guarded no-op ``ALTER`` on a second connection to the
+    same SQLite file); it runs before the gate and again on every resume,
+    where it is a no-op. A refusal *after* it leaves the two empty tables on
+    the target — the state a boot would create anyway, never import state.
+    """
+    from paa.marketplace.specialist_registry import SpecialistInstallRegistry
+
+    registry = SpecialistInstallRegistry(settings.storage.sqlite_path, settings.home)
+    try:
+        registry.ensure_tables()
+    finally:
+        registry.dispose()
+
+
 async def _gate_empty_install(db: Database, settings: Settings, manifest: Manifest) -> None:
     """Refuse a non-empty target, naming what is non-empty."""
     nonempty: list[str] = []
@@ -571,6 +618,12 @@ async def import_backup(
         try:
             journal = _Journal.open_or_refuse(settings.home / JOURNAL_PATH, manifest)
             try:
+                # The module-owned specialist tables exist on the target
+                # before anything counts or reads them (R-FIN-002): they are
+                # not in the shared schema, so this ensure — the owning
+                # module's own, the same one a boot runs — is what puts the
+                # restore on a booted home's footing. Idempotent on resume.
+                _ensure_module_owned_tables(settings)
                 # A fresh journal, or one that was created but never got a
                 # boundary marked (crash between creation and the gate):
                 # the empty gate is the entry contract. A journal with
@@ -737,24 +790,42 @@ async def _table_columns(db: Database, table: str, entry: TableEntry) -> tuple[s
 
     The manifest records the exporting build's column list; the target's
     live ``PRAGMA table_info`` is the restore's authority for the INSERT
-    shape. The two must agree exactly — a drift means the schema_version
-    gate was somehow bypassed, and a wrong-shape insert would be either a
-    failed statement or, worse, a silent default. The name reaches SQL
-    only after the manifest parser's table-name shape check has vetted
-    it, and it is read through the database's own connection rather than
-    a second one opened beside it.
+    shape. The two must agree — a drift means the schema_version gate was
+    somehow bypassed, and a wrong-shape insert would be either a failed
+    statement or, worse, a silent default. For the shared-schema tables the
+    agreement is *exact* (same names in the same order). For the two
+    module-owned specialist tables it is the name *set*: the owning module
+    appends the ``package_digest`` column with a guarded ``ALTER`` to tables
+    an older build created (order: last) while a fresh create places it in
+    DDL order — the order is an upgrade artifact, not the contract, and the
+    INSERT reads columns by name either way. The name reaches SQL only
+    after the manifest parser's table-name shape check has vetted it, and
+    it is read through the database's own connection rather than a second
+    one opened beside it.
     """
     rows = await db.fetch_all(f"PRAGMA table_info({table})")
     columns = tuple(str(row["name"]) for row in rows)
     if not columns:
         raise BackupRefusal(f"table {table} does not exist in the target install")
-    if entry.columns is not None and columns != tuple(entry.columns):
+    if entry.columns is not None and not _columns_agree(table, columns, entry.columns):
         raise BackupRefusal(
             f"table {table}: the manifest's columns {list(entry.columns)} differ "
             f"from the target's {list(columns)} — the schema_version gate should "
             "have caught this; refusing rather than importing a wrong shape"
         )
     return columns
+
+
+def _columns_agree(table: str, target: tuple[str, ...], source: tuple[str, ...]) -> bool:
+    """Whether the two column lists agree for ``table``.
+
+    Exact order for every shared-schema table; name-set equality for the
+    module-owned tables (``_MODULE_OWNED_TABLES`` states why order there is
+    an upgrade artifact, not a contract).
+    """
+    if table in _MODULE_OWNED_TABLES:
+        return set(target) == set(source)
+    return target == source
 
 
 async def _rebuild_heads(db: Database, journal: _Journal) -> None:
@@ -810,11 +881,15 @@ async def _verify_restored(
     """The restore-verification report — the import's exit door.
 
     Chain verification on the *restored* rows; every blob reference the
-    rows carry resolved against the CAS that now holds them; the
+    rows carry resolved against the CAS that now holds them — the same
+    census the retention sweeper runs (R-FIN-004): the two ``blob_uri``
+    columns, plus the artifact ``sha256_checksum`` leg for rows that pin
+    their blob by the checksum alone (``blob_uri`` never populated, content
+    not inlined — the digest is the CAS address by construction). The
     provenance report over the host paths the restored rows reference
-    (reported, never fatal — a workspace that did not travel is a fact
-    the operator needs, not a refusal); the signing-key availability
-    sentence; and row counts beside the manifest's.
+    (reported, never fatal — a workspace that did not travel is a fact the
+    operator needs, not a refusal); the signing-key availability sentence;
+    and row counts beside the manifest's.
     """
     ledger = LedgerStore(db)
     chain_problems = await ledger.verify_all_chains()
@@ -826,10 +901,30 @@ async def _verify_restored(
     ):
         rows = await db.fetch_all(f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL")  # noqa: S608
         for row in rows:
-            uri = str(row[column])
-            digest = uri.removeprefix("cas://")
+            value = str(row[column])
+            digest = value.removeprefix("cas://")
             if not store.exists(digest):
-                missing_refs.append(f"{table}.{column}={uri}")
+                missing_refs.append(f"{table}.{column}={value}")
+
+    # The checksum leg (R-FIN-004): an artifact row with no ``blob_uri``
+    # and no inlined ``payload_content`` pins its blob by the checksum
+    # alone — the digest is the CAS address by construction, exactly the
+    # reference the retention sweeper's census counts live. Rows that
+    # carry the payload inline (the malformed-signal quarantine writer
+    # [VERIFIED src/paa/memory/creator.py:2022]) hash *content*, not a
+    # blob address — demanding a blob for them would be a false alarm —
+    # and a checksum-shaped value that is not a hex64 digest (a foreign
+    # algorithm, a case-folded hash) is not an address any CAS could
+    # resolve, so both are skipped rather than reported.
+    rows = await db.fetch_all(
+        "SELECT sha256_checksum FROM cold_lake_artifacts_archive "
+        "WHERE blob_uri IS NULL AND payload_content IS NULL "
+        "AND sha256_checksum IS NOT NULL"
+    )
+    for row in rows:
+        checksum = str(row["sha256_checksum"])
+        if is_hex64_digest(checksum) and not store.exists(checksum):
+            missing_refs.append(f"cold_lake_artifacts_archive.sha256_checksum={checksum}")
 
     referenced: set[str] = set()
     for sql, column in (

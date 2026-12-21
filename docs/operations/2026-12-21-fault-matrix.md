@@ -24,12 +24,12 @@ related coverage exists but the named fault is not directly pinned; **MISSING** 
 |---|---|---|---|---|---|
 | 1 | crash during task/workspace preparation | **PARTIAL** | `tests/ledger/test_recovery.py` requeue/checkpoint pins; thread crash-truth | — (pre-existing; decision documented) | resume; reconcile (drift → rollback) |
 | 2 | partial workspace creation and orphan cleanup | **PINNED** | `tests/thread/test_orphan_prune.py` (14); `tests/marketplace/test_specialist_installer.py`; `tests/ledger/test_recovery.py` | 50e38183 (T-303); 87b86cd0 (W2, T-201) | reconcile (prune provable orphans); park-for-human (crash window) |
-| 3 | retry after authorization or policy changes | **PINNED** | `tests/ledger/test_mandate.py` TestResumeAfterPolicyChange (7) + submit-time pins | 5701c7b0 (T-304); 6044d951 (T-309 promotion) | refuse (stale submit; boundary); resume under grant; refuse to widen |
+| 3 | retry after authorization or policy changes | **PINNED** | `tests/ledger/test_mandate.py` TestResumeAfterPolicyChange (7) + submit-time pins | 5701c7b0 (T-304); 6044d951 (T-309 promotion); 742fd586 (T-311 mandate docstring truth) | refuse (stale submit; boundary); resume under grant; refuse to widen |
 | 4 | torn journal/NDJSON tail and interrupted session resume | **PINNED** | `tests/recorder/test_record.py`; `tests/pipelines/test_replay.py`; chat/coder chaos | — (pre-existing; this register is the decision doc) | refuse (torn tail); resume (session, exactly-once close) |
 | 5 | duplicate trigger/redelivery and exactly-once intake effects | **PINNED** | `tests/ambient/test_trigger_journal.py` (10); `tests/daemon/test_intake_exactly_once.py` (4); queue/store pins | b509eb66 (T-301) | resume / refuse / idempotent re-run (per-fault table, §5 below) |
-| 6 | concurrent recovery sweeps and sweep-lock behavior | **PINNED** | `tests/ledger/test_recovery_sweep_lock.py` (8); `tests/integration/test_recovery_single_flight.py` (2) | 52bf056f (T-302); 2a69cf7a + 68042e99 (T-306 queue primitive) | refuse-to-run (defer, name holder); reconcile (expiry, no-op requeue) |
+| 6 | concurrent recovery sweeps and sweep-lock behavior | **PINNED** | `tests/ledger/test_recovery_sweep_lock.py` (8); `tests/integration/test_recovery_single_flight.py` (2); `tests/ledger/test_recovery_requeue_wiring.py` (4) | 52bf056f (T-302); 2a69cf7a + 68042e99 (T-306 queue primitive); ea7f4f39 (T-311 rewire) | refuse-to-run (defer, name holder); reconcile (expiry, no-op requeue) |
 | 7 | concurrent workspace writers and rollback | **PINNED** | `tests/ledger/test_recovery_concurrent_writers.py` (2); kill-mid-rollback pins | 52bf056f (T-302) | reconcile (converge / detect-name-settle-next-sweep); refuse-to-loop |
-| 8 | provider success followed by lost acknowledgement | **PINNED** | `tests/pipelines/test_replay.py` decision table; `tests/pipelines/test_replay_chaos.py`; late-usage/settle pins | 95a44cde + 720c0ea2 (T-307); 961ac406 (T-309 feeder) | reconcile (pure re-executes once; mutating never auto-repeats → park unknown) |
+| 8 | provider success followed by lost acknowledgement | **PINNED** | `tests/pipelines/test_replay.py` decision table; `tests/pipelines/test_replay_chaos.py`; late-usage/settle pins | 95a44cde + 720c0ea2 (T-307); 961ac406 (T-309 feeder); 742fd586 (T-311 fold claim) | reconcile (pure re-executes once; mutating never auto-repeats → park unknown) |
 | 9 | child-process cancellation and process-tree cleanup | **PINNED** | `tests/sandbox/test_cancellation.py`; `tests/sandbox/test_session.py`; `tests/coder/test_cancellation.py` | — (pre-existing) | reconcile (kill + reap the tree, journal FAILED, re-raise) |
 | 10 | restore/import interrupted at every durable boundary | **PINNED** | `tests/backup/test_interrupted_import.py` (12 cuts) + drill/no-secrets suites (81 total) | 9a8933b7 + f920cbe6 (T-305 core; with 3176e871, db25c454, 214aeec0, a9e2e7f4, 78d83160, 293e86b0, c0d1a444) | resume (idempotent re-run); refuse (tampered/non-empty/concurrent) |
 | 11* | heartbeat death of a wedged worker — **out-of-plan** | **PINNED** | `tests/sandbox/test_session.py` idle-timeout + breach-kill | — (pre-existing) | kill on breach/idle-timeout (envelope, not the clock); reconcile |
@@ -113,10 +113,13 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
   silently re-authorised under the stale grant); a loosened live policy → **refuse to widen**
   (the minted posture is bounded by the grant's recorded posture, stricter-of via
   set-inclusion over the permission-mode grant matrix).
-- **Residual gaps + owners:** the `src/paa/ledger/mandate.py:51` module-docstring sentence
-  "not bounded by that posture today" is now stale (the bound landed) — one-paragraph update
-  for the mandate.py owner (NEED posted by T-309). Owner: future wave / W3-IMPL-04's
-  write-set successor.
+- **Residual gaps + owners:** none — the last named gap (the stale `src/paa/ledger/mandate.py:51`
+  docstring sentence) landed in the wave-3 improve pass (commit 742fd586, task T-311):
+  the module docstring now states the reverse bound and points at the promoted pin
+  (`src/paa/ledger/mandate.py:51`; the bound itself at `src/paa/agents/orchestrator.py:709`,
+  its pin at `tests/ledger/test_mandate.py:1051`). The register's original row (NEED posted
+  by T-309, owner "future wave") is retired; a future wave following it would have redone
+  landed work.
 
 ### Class 4 — torn journal/NDJSON tail and interrupted session resume
 
@@ -175,16 +178,24 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
 - **Fault (verbatim):** "concurrent recovery sweeps and sweep-lock behavior."
 - **Coverage: PINNED.** Wave 0 called this the clearest gap (no sweep lock existed); wave 3
   closed both legs: `boot_sweep` is single-flight under a TTL lease row `lock:sweep:boot`
-  (`src/paa/ledger/recovery.py:1289`), and the requeue is idempotent
-  (`src/paa/ledger/recovery.py:1932` — a live queue message for the lineage suppresses the
-  enqueue). Tests: `tests/ledger/test_recovery_sweep_lock.py` (8; two concurrent sweeps drive
-  the task exactly once at `tests/ledger/test_recovery_sweep_lock.py:89`; a re-sweep does not
-  enqueue a second copy at `tests/ledger/test_recovery_sweep_lock.py:223`) and
+  (`src/paa/ledger/recovery.py:1289`), and the requeue is idempotent on every substrate —
+  `recovery.py` `_requeue` calls the queue layer's `requeue_if_absent` through the guarded
+  attribute read (`src/paa/ledger/recovery.py:1932`; the call site at
+  `src/paa/ledger/recovery.py:1984`), so a live queue message for the lineage suppresses
+  the enqueue wherever the queue lives. Tests: `tests/ledger/test_recovery_sweep_lock.py`
+  (8; two concurrent sweeps drive the task exactly once at
+  `tests/ledger/test_recovery_sweep_lock.py:89`; a re-sweep does not enqueue a second copy
+  at `tests/ledger/test_recovery_sweep_lock.py:223`) and
   `tests/integration/test_recovery_single_flight.py` (a boot beside a live daemon lease
-  defers visibly and completes at `tests/integration/test_recovery_single_flight.py:32`).
+  defers visibly and completes at `tests/integration/test_recovery_single_flight.py:32`),
+  plus the wiring pins `tests/ledger/test_recovery_requeue_wiring.py` (4 — the redis
+  re-sweep dedup at the engine, the guarded-contract wiring, the sqlite regression leg,
+  and the lease-takeover mid-lineage composition).
   Commits: 52bf056f (T-302). The queue-layer primitive for the other substrate —
   `requeue_if_absent` on both backends (`src/paa/storage/queue/base.py:287`) — landed with
-  T-306 (commits 2a69cf7a + 68042e99).
+  T-306 (commits 2a69cf7a + 68042e99); the call-site rewire itself landed in the wave-3
+  improve pass (commit ea7f4f39, task T-311, R-W3-001 — the substrate-local probe it
+  deleted is what the redis topology's double re-enqueue rode on).
 - **Decision (documented, T-302's per-fault table):** concurrent sweeps → **refuse-to-run
   (defer)**: the loser skips the sweep visibly (`skipped_reason` names the live holder),
   never waits, never deadlocks — single-flight under the lease, the ledger stays
@@ -192,11 +203,13 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
   acquire; mid-sweep lease loss stops the sweep honestly with a truthful `scanned` count —
   the sweep is idempotent, the next boot finishes); repeated boots with no progress →
   **reconcile** (the no-op requeue: only `done`/`dead` messages free the lineage).
-- **Residual gaps + owners:** the redis-queue topology's call-site rewire — `recovery.py`
-  `_requeue` should call `queue.requeue_if_absent` instead of its own sqlite-substrate probe
-  (a one-line rewire; the primitive is landed and tested) — NEED posted by T-306; owner: the
-  next wave owning `ledger/recovery.py`. The Postgres lane of the lease SQL is unverified in
-  this sandbox (the `queue_locks` DDL exists in both schemas).
+- **Residual gaps + owners:** the redis-queue topology's call-site rewire has landed —
+  `recovery.py` `_requeue` goes through `queue.requeue_if_absent` and the substrate-local
+  probe is deleted (commit ea7f4f39, task T-311; pinned by
+  `tests/ledger/test_recovery_requeue_wiring.py`, all four red under the reverted probe);
+  the register's original row (NEED posted by T-306, owner "the next wave owning
+  `ledger/recovery.py`") is retired. Remaining: the Postgres lane of the lease SQL is
+  unverified in this sandbox (the `queue_locks` DDL exists in both schemas).
 
 ### Class 7 — concurrent workspace writers and rollback
 
@@ -238,18 +251,26 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
   record after an unknown settle changes nothing (`tests/agents/test_budget_late_usage.py:38`,
   commit 95a44cde); the child terminal row carries the verbatim typed usage
   (`tests/agents/test_child_terminal_usage_row.py:208`, commit 720c0ea2); the usage feeder is
-  production-reachable (commit 961ac406, T-309).
+  production-reachable (commit 961ac406, T-309); and the fold's `_NO_PHASE_CHANGE` claims
+  the fifth child member `SUBAGENT_CHILD_USAGE_LATE`
+  (`src/paa/ledger/replay.py:571`, commit 742fd586, task T-311) — a journaled late-usage row
+  now folds without the per-row unknown-event warning, pinned by
+  `tests/ledger/test_replay_usage_late.py` (3).
 - **Decision (documented):** **reconcile** — the interrupted pure call re-executes exactly
   once and the provider-side duplicate invocation is **bounded at one** (the acceptance the
   chaos suite states at `tests/pipelines/test_replay_chaos.py:24`); the interrupted mutating
   call is OUTCOME_UNKNOWN and never blindly retried — **park** for the operator's decision
   path; no second aggregation of one attestation (the terminal row renders verbatim, the
   settle reads it once).
-- **Residual gaps + owners:** `ledger/replay.py`'s `_NO_PHASE_CHANGE` should claim the new
-  `SUBAGENT_CHILD_USAGE_LATE` member (`src/paa/ledger/replay.py:561` is the claim site's
-  sibling block) and the late-usage row emission is the orchestrator owner's — both are
-  §6.4 accounting items adjacent to this class, NEED posted by T-309. Owner: replay.py /
-  orchestrator.py owners in a future wave.
+- **Residual gaps + owners:** the fold-claim half of the original row has landed (commit
+  742fd586, task T-311 — `_NO_PHASE_CHANGE` claims `SUBAGENT_CHILD_USAGE_LATE` at
+  `src/paa/ledger/replay.py:571`, pinned by `tests/ledger/test_replay_usage_late.py`); the
+  register's original NEED for it is retired. What remains is the emission site: no
+  production code journals the `SUBAGENT_CHILD_USAGE_LATE` row yet — honestly stated where
+  the contract lives (`src/paa/core/types.py:497` names the emission site as the orchestrator
+  owner's; `src/paa/ledger/replay.py:560` states the member is contract-only until an emitter
+  lands). Owner: orchestrator.py owner in a future wave (NEED posted by T-309 stands for
+  that half alone).
 
 ### Class 9 — child-process cancellation and process-tree cleanup
 

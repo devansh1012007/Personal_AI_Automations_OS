@@ -144,3 +144,59 @@ async def test_a_row_with_secret_shaped_material_refuses_the_export(
     # Nothing was written — the refusal is at the source, before the
     # export directory was laid down.
     assert not backup_dir.exists() or not any(backup_dir.iterdir())
+
+
+async def test_a_specialist_evidence_row_with_secret_shaped_material_refuses(
+    paa_home: Path, seeded_home, tmp_path: Path
+) -> None:
+    """The R-FIN-002 extension: the two specialist tables now travel, so
+    the no-secrets row scan must reach them exactly as it reaches every
+    other table. The rows' honest fields — publisher *public* keys and
+    signatures, evidence material, not credentials — never trip the corpus
+    (the pinning suite proves the clean rows export); a row carrying a
+    secret-shaped value in any field is a refusal at the source, the same
+    sentence, the same rule, no exemption for the new tables."""
+    from paa.marketplace.specialist_registry import SpecialistInstallRegistry
+
+    settings = get_settings()
+    # The owning module's own door creates the table the leak lands in —
+    # the same ensure a boot runs (the evidence table is module-owned).
+    registry = SpecialistInstallRegistry(settings.storage.sqlite_path, paa_home)
+    try:
+        registry.ensure_tables()
+    finally:
+        registry.dispose()
+
+    db = Database(settings.storage.sqlite_path)
+    await db.connect()
+    try:
+        await db.execute(
+            "INSERT INTO marketplace_specialist_packages "
+            "(id, package_name, version, content_digest, manifest_digest, "
+            " publisher_key_id, publisher_key, signature, signature_state, "
+            " routing_status, declaration, gate_evidence, install_evidence, "
+            " installed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                str(uuid.uuid4()),
+                "leaky.specialist",
+                "1.0.0",
+                "0" * 64,
+                "1" * 64,
+                "leak-key-1",
+                "the-public-half-not-a-secret",
+                "a-signature-not-a-secret",
+                "valid",
+                "unproven_claim",
+                json.dumps({"package_name": "leaky.specialist"}),
+                "[]",
+                json.dumps({"note": f"pasted: {_AWS_KEY_SHAPE}"}),
+                to_iso(datetime.now(UTC)),
+            ),
+        )
+    finally:
+        await db.close()
+
+    backup_dir = tmp_path / "leaky-specialist-backup"
+    with pytest.raises(BackupRefusal, match="secret-looking material"):
+        export_backup(get_settings(), backup_dir)
+    assert not backup_dir.exists() or not any(backup_dir.iterdir())
