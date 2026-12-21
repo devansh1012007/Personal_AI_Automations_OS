@@ -29,7 +29,7 @@ it.
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
@@ -52,6 +52,12 @@ log = structlog.get_logger(__name__)
 _DEFAULT_NAMESPACE = "paa:q"
 _DEFAULT_GROUP = "paa"
 _MAX_ERROR_CHARS = 2000
+
+#: Entries per page of :meth:`RedisMessageQueue._find_live_handle`'s scan.
+#: Bounded like every other page size in this package (claim, reclaim,
+#: promotion) so a cold-path scan cannot ask the server for one unbounded
+#: reply.
+_SCAN_BATCH = 128
 
 #: Separator between the stream name and the backend entry id inside a
 #: ``QueueMessage.id``. XACK needs the stream key, and the interface only hands
@@ -567,6 +573,149 @@ class RedisMessageQueue(MessageQueue):
         self._groups_ready.discard(stream)
         log.info("queue.purged", stream=stream.value, removed=removed, backend="redis")
         return removed
+
+    async def purge_done_older_than(self, cutoff: datetime, *, limit: int = 500) -> int:
+        """Retention sweep of ``done`` rows — on Redis there are none.
+
+        ``ack`` here is ``XDEL`` + ``XACK``: a finished entry leaves the
+        stream entirely, so the SQLite backend's unbounded ``done`` table
+        (INV-10 F-1) has no Redis counterpart to bound. The honest answer is
+        a logged 0, not a raise — retention's sweep loops until 0 either way.
+        """
+        if limit < 1:
+            raise ValueError(f"limit must be >= 1, got {limit}")
+        log.debug("queue.retention_swept", status="done", removed=0, backend="redis")
+        return 0
+
+    async def purge_dead_older_than(self, cutoff: datetime, *, limit: int = 500) -> int:
+        """Retention sweep of dead letters, one bounded batch.
+
+        Dead letters live on a per-stream key (``<ns>:<stream>:dead``), so a
+        sweep walks every stream's dead stream in the RFC's fixed enum order
+        — the same iteration ``reclaim_expired`` performs over the PELs —
+        and stops as soon as a page retires ``limit`` entries, so one call's
+        work is bounded the way the SQLite backend's ``LIMIT ?`` subquery
+        bounds its. Entries are ordered by id (which carries the enqueue
+        millis), so "older than the cutoff" is an ``XRANGE`` up to the
+        cutoff's millis boundary. Ids are listed first so each destroyed
+        letter is named at WARNING before it goes, then retired by id — the
+        audit trail and the deletes cover exactly the same ids, which a
+        one-shot ``XTRIM`` over the range cannot promise while the listing is
+        capped. The caller loops until a call returns 0.
+        """
+        if limit < 1:
+            raise ValueError(f"limit must be >= 1, got {limit}")
+        removed = 0
+        for stream in StreamName:
+            if removed >= limit:
+                break
+            key = self._keys.dead(stream)
+            cutoff_ms = f"{int(cutoff.timestamp() * 1000)}-0"
+            entries = await self.client.xrange(key, min="-", max=cutoff_ms, count=limit)
+            if not entries:
+                continue
+            for entry_id, _fields in entries:
+                if removed >= limit:
+                    break
+                # The audit trail for evidence being destroyed: the log
+                # line is all that survives the entry.
+                log.warning(
+                    "queue.dead_letter_expired",
+                    message_id=f"{stream.value}{_ID_SEP}{entry_id}",
+                )
+                if await self.client.xdel(key, entry_id):
+                    removed += 1
+        if removed:
+            log.info("queue.retention_swept", status="dead", removed=removed, backend="redis")
+        return removed
+
+    async def requeue_if_absent(
+        self,
+        stream: StreamName,
+        payload: dict[str, object],
+        *,
+        correlation_id: uuid.UUID | None = None,
+        session_id: uuid.UUID | None = None,
+        delay_seconds: float = 0.0,
+        max_attempts: int | None = None,
+    ) -> QueueMessage | None:
+        """The guarded enqueue the recovery requeue dedupes on (T-302).
+
+        Redis Streams have no secondary index on ``correlation_id``, so "is
+        this lineage already in flight?" is answered by scanning the
+        stream's still-present entries and the delayed side table for an
+        envelope carrying it — a cold-path scan (recovery boots), never the
+        dispatch hot path. An entry that was ``XDEL``-ed (acked, or retired by
+        a nack's successor path, which republishes the successor *before*
+        retiring the old entry) is not live; the successor is, and the scan
+        finds it. Dead letters never count as live.
+        """
+        if correlation_id is None:
+            return await self.enqueue(
+                stream,
+                payload,
+                correlation_id=None,
+                session_id=session_id,
+                delay_seconds=delay_seconds,
+                max_attempts=max_attempts,
+            )
+        live = await self._find_live_handle(stream, correlation_id)
+        if live is not None:
+            log.info(
+                "queue.requeue_suppressed",
+                stream=stream.value,
+                correlation_id=str(correlation_id),
+                backend="redis",
+            )
+            return None
+        return await self.enqueue(
+            stream,
+            payload,
+            correlation_id=correlation_id,
+            session_id=session_id,
+            delay_seconds=delay_seconds,
+            max_attempts=max_attempts,
+        )
+
+    async def _find_live_handle(
+        self, stream: StreamName, correlation_id: uuid.UUID
+    ) -> str | None:
+        """The composite message id of a live entry driving ``correlation_id``.
+
+        "Live" means still present in the stream (never ``XDEL``-ed) or
+        parked in the delayed side table: exactly the states the SQLite
+        backend's ``status IN ('ready', 'claimed')`` covers — a claimed entry
+        is present in the stream and in a PEL, an acked or nack-retired entry
+        is gone, and a nack's successor (same correlation, published before
+        the old entry was retired) is present and found. Dead-letter entries
+        live on a different key and never count.
+
+        Paginated by entry id so a long stream costs bounded pages, not one
+        unbounded ``XRANGE``; the inclusive ``min`` makes the first item of
+        page N a repeat of page N-1's last, which the loop skips.
+        """
+        target = str(correlation_id)
+        key = self._keys.stream(stream)
+        cursor = "-"
+        while True:
+            entries = await self.client.xrange(key, min=cursor, max="+", count=_SCAN_BATCH)
+            if not entries:
+                break
+            for entry_id, fields in entries:
+                if entry_id == cursor:
+                    continue
+                envelope = loads(fields.get("d") if fields else None, {}) or {}
+                if envelope.get("correlation_id") == target:
+                    return f"{stream.value}{_ID_SEP}{entry_id}"
+            cursor = entries[-1][0]
+            if len(entries) < _SCAN_BATCH:
+                break
+        for nonce in await self.client.zrange(self._keys.delayed(stream), 0, -1):
+            raw = await self.client.hget(self._keys.delayed_body(stream), nonce)
+            envelope = loads(raw, {}) or {}
+            if envelope.get("correlation_id") == target:
+                return f"{stream.value}{_ID_SEP}{_DELAYED_PREFIX}{nonce}"
+        return None
 
     async def close(self) -> None:
         """Close only a client we created; an injected one belongs to the caller."""
