@@ -17,6 +17,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from paa.agents.budget import (
+    ABANDONED,
     RECONCILED,
     RELEASED,
     RESERVED,
@@ -322,3 +323,30 @@ class TestTheUnboundedLedger:
         assert snapshot[0].status == RELEASED
         assert snapshot[1].status == RESERVED
         assert snapshot[1].reserved_steps == 1
+
+class TestAbandonBeforeLaunch:
+    def test_an_abandoned_reservation_reconciles_without_charge(self) -> None:
+        ledger = BudgetLedger(total_steps=5)
+        ledger.reserve("child-1", 3)
+
+        assert ledger.abandon("child-1") is True
+        assert ledger.remaining == 5
+        settled = ledger.reconcile("child-1")
+
+        assert settled.status == ABANDONED
+        assert settled.reserved_steps == 3
+        assert settled.usage_steps is None
+        assert settled.charged_steps == 0
+        assert ledger.committed == 0
+        assert ledger.unknown_usage == 0
+
+    def test_an_abandoned_invocation_key_is_terminal(self) -> None:
+        ledger = BudgetLedger(total_steps=5)
+        ledger.reserve("child-1", 2)
+        assert ledger.abandon("child-1") is True
+
+        # The same idempotency key cannot be reused for a later launch.
+        assert ledger.reserve("child-1", 2).granted is False
+        assert ledger.abandon("child-1") is False
+        assert ledger.remaining == 5
+

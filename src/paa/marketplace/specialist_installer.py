@@ -1342,19 +1342,21 @@ class SpecialistInstaller:
         report: SpecialistInstallReport,
         decision: HumanDecision,
     ) -> tuple[Path | None, str]:
-        """Stage the gated bytes and write the one evidence row.
+        """Stage the gated bytes, atomically swap them in, then write the evidence row.
 
-        Returns ``(staged_path, "")`` on success or ``(None, reason)`` on
-        failure. Registration is the LAST thing that happens: the row is
-        written once, after every gate passed and the bytes are on disk.
-        A failure in staging or in the insert removes what this attempt
-        created, so a failed install leaves no active row and no orphaned
-        executable. (The cleanup is exception-driven: the crash window
-        where the process dies between the staged write and the commit is
-        a named v1 deferral — see the module docstring.)
+        The live directory is never used as a build directory. A unique
+        sibling staging tree is completed first; an incumbent is renamed
+        to a backup before the staged tree is moved into place. If the
+        registry write fails, the new tree is removed and the incumbent
+        backup is restored. This keeps the filesystem and registry aligned
+        for ordinary exceptions (a process crash between the swap and DB
+        commit remains the documented v1 crash-window deferral).
         """
         target = self.staged_dir(declaration.package_name, declaration.package_version)
-        created = not target.exists()
+        staging = target.with_name(f".{target.name}.staging-{uuid.uuid4().hex}")
+        backup = target.with_name(f".{target.name}.backup-{uuid.uuid4().hex}")
+        backup_moved = False
+        staging_installed = False
         # The row's evidence list includes the registration record itself,
         # so the persisted artifact is the complete flow, not a prefix of it.
         register_evidence = InstallGateEvidence(
@@ -1374,24 +1376,27 @@ class SpecialistInstaller:
             "review": report.review.to_json(decision) if report.review else {},
             "gate_evidence": persisted_evidence,
         }
+        import shutil
+
         try:
             from paa.storage.relational.database import to_iso, utc_now
 
             target.parent.mkdir(parents=True, exist_ok=True)
-            if not created:
-                import shutil
-
-                shutil.rmtree(target)
-            target.mkdir(parents=True)
+            staging.mkdir()
             for name, data in package.files.items():
-                member = target / name
+                member = staging / name
                 member.parent.mkdir(parents=True, exist_ok=True)
                 member.write_bytes(data)
-            (target / REVIEW_ARTIFACT_NAME).write_text(
+            (staging / REVIEW_ARTIFACT_NAME).write_text(
                 json.dumps(install_evidence, indent=2, sort_keys=True),
                 encoding="utf-8",
             )
             await self._ensure_registry_table()
+            if target.exists():
+                target.replace(backup)
+                backup_moved = True
+            staging.replace(target)
+            staging_installed = True
             await self._db.execute(
                 # The table name is this module's own constant, spelled out
                 # in the SQL literal: the statement has no interpolated parts.
@@ -1445,18 +1450,26 @@ class SpecialistInstaller:
                 ),
             )
         except Exception as exc:
-            # Zero trace: whatever this attempt staged, this attempt removes
-            # — an incumbent staging (a reinstall) is left whole, exactly as
-            # the pipeline flow treats an incumbent row.
-            if not created:
-                import shutil
-
+            shutil.rmtree(staging, ignore_errors=True)
+            if staging_installed:
                 shutil.rmtree(target, ignore_errors=True)
+            if backup_moved and backup.exists():
+                try:
+                    backup.replace(target)
+                except OSError as rollback_exc:
+                    return (
+                        None,
+                        f"registration failed ({type(exc).__name__}); the previous "
+                        f"install is preserved at {backup.name}, but automatic "
+                        f"restore failed ({type(rollback_exc).__name__})",
+                    )
             return (
                 None,
-                f"registration failed ({type(exc).__name__}); the attempt "
-                "left no row and no staged bytes",
+                f"registration failed ({type(exc).__name__}); the attempt left "
+                "no staged executable and any incumbent was restored",
             )
+        if backup_moved:
+            shutil.rmtree(backup, ignore_errors=True)
         report.gate_evidence.append(register_evidence)
         return target, ""
 
