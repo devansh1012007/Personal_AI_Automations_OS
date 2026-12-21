@@ -1559,11 +1559,18 @@ class ChiefOrchestrator:
         factory (its permission policy is the fail-closed default posture:
         unattended asks are denials, and operator allow-rules are a later
         wave's configuration seam), COMMAND through the sandbox the factory
-        selects. The sandbox is built lazily on the first external child, so
-        a host that never dispatches externally never pays for a backend
-        probe; a backend that cannot be established leaves the external
-        slots on the refusing placeholder (``ADAPTER_NOT_REGISTERED``) —
-        fail-closed, never a weaker fallback.
+        selects, executing recorder-mediated: the slot's adapter carries a
+        :class:`~paa.recorder.core.RecorderCore` built over that same
+        sandbox with the runtime's home as its record root (the T3 wiring
+        W2-IMPL-04's recorder seam was built for — every delegated command
+        child runs under the live SandboxSession with the flight record and
+        observe bundle behind it, and the binding's own evidence cap stays
+        the authority on what tier a row may attest). The sandbox is built
+        lazily on the first external child, so a host that never dispatches
+        externally never pays for a backend probe; a backend that cannot
+        be established leaves the external slots on the refusing
+        placeholder (``ADAPTER_NOT_REGISTERED``) — fail-closed, never a
+        weaker fallback.
 
         INTERNAL holds no instance slot: its adapter is per-invocation by
         design (constructed around one agent, one child context, one
@@ -1599,7 +1606,24 @@ class ChiefOrchestrator:
             ledger=self._ledger,
             client_factory=make_acp_client_factory(policy, self._ledger),
         )
-        registry[AdapterKind.COMMAND] = CommandSubagentAdapter(sandbox=sandbox)
+        # The T3 wiring (INV-07; the CONTRACT line W2-IMPL-04 posted): the
+        # command slot's recorder is built over the very sandbox this
+        # registry selected — one containment backend, no second instance
+        # with its own isolation facts — with the runtime's home as the
+        # record root. ``get_settings()`` is the runtime's own default
+        # settings source (Runtime.build resolves ``settings or
+        # get_settings()``); a composition root that hands Runtime a
+        # different Settings object owns forwarding it here — the same
+        # settings-source discipline runtime.py's F13 records. The adapter
+        # keeps tier honesty: the recorder-mediated execution raises the
+        # evidence ceiling for a capped binding, never the attestation.
+        from paa.config import get_settings
+        from paa.recorder.core import RecorderCore
+
+        registry[AdapterKind.COMMAND] = CommandSubagentAdapter(
+            sandbox=sandbox,
+            recorder=RecorderCore(sandbox, home=get_settings().home),
+        )
         return registry
 
     async def _adapter_for(self, kind: AdapterKind) -> SubagentAdapter:
@@ -2704,21 +2728,40 @@ def _attested_usage_steps(
     row's ``usage_note`` (external children) and the delegating caller's
     telemetry (internal children) — exactly §(a)5's disposition.
 
-    The note's rendering is the internal adapter's fixed
-    ``tokens_consumed=N latency_ms=M model_used=K`` (the first field); the
-    parse below is strict, not a regex: a note whose first field is not
-    ``tokens_consumed=<digits>`` — a different rendering, a negative, a
-    float, garbage — converts to ``None`` (unknown usage), never a
-    guessed or coerced number. The root fix INV-06 §(a)1 names (a
-    structured, typed attestation on ``InvocationResult``) is a later
-    wave's field on the adapter contract; when it lands, this is the one
-    derivation that changes.
+    The attestation arrives in two shapes, and the structured one is
+    authoritative: ``result.usage`` (the typed
+    :class:`~paa.agents.invocation.InvocationUsage` INV-06 §(a)1 names) is
+    read first — a known total converts under the same bound rule (zero →
+    zero, positive → the bound), an ``unavailable`` provenance or a
+    one-sided attestation (either count ``None`` — the total is not known)
+    is honest-unknown. No adapter fills the structured field today, so
+    the legacy bridge below still serves every production child: the
+    internal adapter's fixed ``tokens_consumed=N latency_ms=M model_used=K``
+    note (the first field). The bridge's parse is strict, not a regex: a
+    note whose first field is not ``tokens_consumed=<digits>`` — a
+    different rendering, a negative, a float, garbage — converts to
+    ``None`` (unknown usage), never a guessed or coerced number. When an
+    adapter adopts the structured field the bridge is the one branch that
+    retires.
     """
     if not attestation:
         # No result ever returned — a refusal, a crash, a cancellation, or
         # a child that never started: usage genuinely unknown.
         return None
-    note = attestation[0].usage_note
+    result = attestation[0]
+    if result.usage is not None:
+        # INV-06 §(a)1's typed attestation is the authority: no string
+        # parsing, and the provenance label decides honesty (an
+        # "unavailable" attestation is the explicit unknown, never a
+        # zero; a one-sided attestation leaves the total unknown).
+        usage = result.usage
+        if usage.provenance == "unavailable":
+            return None
+        tokens = usage.tokens_consumed
+        if tokens is None:
+            return None
+        return 0 if tokens == 0 else reserved
+    note = result.usage_note
     if note is None:
         # The adapter attested no usage (a timed-out or cancelled child):
         # unknown, never invented.

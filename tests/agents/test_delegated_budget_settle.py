@@ -15,12 +15,15 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import pytest
+
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.invocation import (
     AdapterKind,
     InvocationContext,
     InvocationOutcome,
     InvocationResult,
+    InvocationUsage,
 )
 from paa.agents.manifest import SubagentManifest, SubagentRegistry
 from paa.agents.orchestrator import (
@@ -97,6 +100,7 @@ def _internal_result(
     usage_note: str | None,
     outcome: InvocationOutcome = InvocationOutcome.COMPLETED,
     exit_state: str | None = "ok",
+    usage: InvocationUsage | None = None,
 ) -> InvocationResult:
     return InvocationResult(
         outcome=outcome,
@@ -105,6 +109,7 @@ def _internal_result(
         result_digest="a" * 64,
         exit_state=exit_state,
         usage_note=usage_note,
+        usage=usage,
     )
 
 
@@ -502,3 +507,125 @@ async def test_the_settle_runs_on_every_admitted_child_once(
     assert all(row.usage_steps == 1 for row in rows)
     assert orchestrator._budget_ledgers[cid].committed == 3
     assert orchestrator._budget_ledgers[cid].remaining == 2
+
+
+# -- the structured attestation (INV-06 §(a)1, the C4 root fix) ----------
+
+
+def test_the_typed_attestation_is_the_authority_the_settle_reads() -> None:
+    # The root fix the NEED named: InvocationUsage — typed, provenance-
+    # labelled — is what the settle consumes; the note-parse bridge serves
+    # only results that carry no structured field. The units rule is the
+    # same one the note bridge converts under: zero settles zero, a
+    # positive total settles at the bound, and an attestation that leaves
+    # the total unknown is honest-unknown.
+    reported = _internal_result(
+        usage_note=None,
+        usage=InvocationUsage(prompt_tokens=3, completion_tokens=9),
+    )
+    assert _attested_usage_steps([reported], reserved=1) == 1
+    assert _attested_usage_steps([reported], reserved=5) == 5
+    zero = _internal_result(
+        usage_note=None,
+        usage=InvocationUsage(prompt_tokens=0, completion_tokens=0),
+    )
+    assert _attested_usage_steps([zero], reserved=1) == 0
+    assert _attested_usage_steps([zero], reserved=5) == 0
+    estimated = _internal_result(
+        usage_note=None,
+        usage=InvocationUsage(prompt_tokens=1, completion_tokens=1, provenance="estimated"),
+    )
+    assert _attested_usage_steps([estimated], reserved=5) == 5
+    # An attestation that does not know its total cannot settle a number:
+    # either side unknown, or the explicit "unavailable" claim.
+    one_sided = _internal_result(
+        usage_note=None,
+        usage=InvocationUsage(prompt_tokens=7, completion_tokens=None),
+    )
+    assert _attested_usage_steps([one_sided], reserved=5) is None
+    unavailable = _internal_result(
+        usage_note=None,
+        usage=InvocationUsage(provenance="unavailable"),
+    )
+    assert _attested_usage_steps([unavailable], reserved=5) is None
+
+
+def test_the_typed_attestation_outranks_a_stale_note() -> None:
+    # Precedence, pinned: when a result carries both shapes the structured
+    # field decides — a note that disagrees (an adapter that adopted the
+    # field but kept rendering a stale string) never wins the settle.
+    result = _internal_result(
+        usage_note="tokens_consumed=0 latency_ms=1.000",
+        usage=InvocationUsage(prompt_tokens=4, completion_tokens=8),
+    )
+    assert _attested_usage_steps([result], reserved=5) == 5
+
+
+def test_malformed_typed_attestations_are_refused_at_construction() -> None:
+    # INV-06 §(d)'s malformed-usage rule at the child boundary: a negative
+    # count and an "unavailable" provenance carrying counts are refused
+    # loudly at construction — never coerced into a real-looking count or
+    # silently clamped — so no fabricated attestation can reach the settle.
+    with pytest.raises(ValueError, match="non-negative"):
+        InvocationUsage(prompt_tokens=-1, completion_tokens=5)
+    with pytest.raises(ValueError, match="non-negative"):
+        InvocationUsage(prompt_tokens=5, completion_tokens=-2)
+    with pytest.raises(ValueError, match="attests no counts"):
+        InvocationUsage(prompt_tokens=5, completion_tokens=None, provenance="unavailable")
+
+
+async def test_a_structured_attestation_settles_known_usage_end_to_end(
+    ledger: LedgerStore,
+) -> None:
+    # The end-to-end pin of the root fix: a child whose adapter attests
+    # usage through the typed field — with NO note to parse — settles as
+    # known usage. Fail-first: with the structured branch reverted, the
+    # settle falls back to the note bridge, finds nothing, and charges the
+    # reservation as unknown — the exact red this test replaces.
+    orchestrator, cid = await _delegate_internal(
+        ledger,
+        factory=_factory_for(
+            _internal_result(
+                usage_note=None,
+                usage=InvocationUsage(prompt_tokens=3, completion_tokens=9),
+            )
+        ),
+        scope=_scope(),
+    )
+    row = _settled(orchestrator, cid)
+    assert row.usage_steps == 1  # 12 attested tokens, at the 1-step bound
+    assert row.charged_steps == 1
+    assert orchestrator._budget_ledgers[cid].unknown_usage == 0
+
+    zero = _internal_result(
+        usage_note=None,
+        usage=InvocationUsage(prompt_tokens=0, completion_tokens=0),
+    )
+    orchestrator2, cid2 = await _delegate_internal(
+        ledger, factory=_factory_for(zero), scope=_scope()
+    )
+    row2 = _settled(orchestrator2, cid2)
+    assert row2.usage_steps == 0
+    assert row2.charged_steps == 0
+    assert orchestrator2._budget_ledgers[cid2].remaining == 5
+
+
+async def test_an_unavailable_typed_attestation_settles_unknown(
+    ledger: LedgerStore,
+) -> None:
+    # The unknown-usage rule survives the typed field: an adapter that
+    # explicitly attests "unavailable" (an external child with no usage
+    # stream, a mediated child that could not observe one) still charges
+    # the reservation as unknown — the typed vocabulary says "no usage"
+    # only when counts say zero, never when provenance says unavailable.
+    unavailable = _internal_result(
+        usage_note=None,
+        usage=InvocationUsage(provenance="unavailable"),
+    )
+    orchestrator, cid = await _delegate_internal(
+        ledger, factory=_factory_for(unavailable), scope=_scope()
+    )
+    row = _settled(orchestrator, cid)
+    assert row.usage_steps is None
+    assert row.charged_steps == 1
+    assert orchestrator._budget_ledgers[cid].unknown_usage == 1

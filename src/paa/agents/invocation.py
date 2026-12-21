@@ -20,7 +20,7 @@ from __future__ import annotations
 import enum
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:  # pragma: no cover - import for type checking only
     from paa.agents.dispatch import DispatchMandate, EnforcementObligations
@@ -96,6 +96,56 @@ class InvocationOutcome(str, enum.Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class InvocationUsage:
+    """One adapter's typed usage attestation (INV-06 §(a)1 — the C4 root fix).
+
+    The structured complement to ``usage_note``'s free-text rendering: the
+    settle consumes this field without parsing a string, and the
+    provenance label keeps a reported count, an estimate and an honest
+    "no usage attested" from collapsing into one another — the same
+    three-way honesty the model seam carries as
+    :class:`paa.models.base.TurnUsage`'s count-or-``None``, placed on the
+    child seam where no such typing existed.
+
+    Both counts are known-or-unknown independently (``None`` = that side
+    was not attested, never a fabricated zero), so the attested *total* is
+    known only when both sides are. ``provenance="unavailable"`` is the
+    explicit no-attestation claim and leaves both counts ``None``;
+    constructing one with a count under it is refused loudly (a
+    contradiction, not a shape to coerce), and a negative count is refused
+    the same way — INV-06 §(d)'s malformed-usage rule at the child
+    boundary: refused, never folded into a real-looking count.
+    """
+
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    provenance: Literal["reported", "estimated", "unavailable"] = "reported"
+
+    def __post_init__(self) -> None:
+        if self.provenance == "unavailable" and (
+            self.prompt_tokens is not None or self.completion_tokens is not None
+        ):
+            raise ValueError(
+                "usage provenance 'unavailable' attests no counts; got "
+                f"prompt_tokens={self.prompt_tokens!r}, "
+                f"completion_tokens={self.completion_tokens!r}"
+            )
+        for name in ("prompt_tokens", "completion_tokens"):
+            value = getattr(self, name)
+            if value is not None and value < 0:
+                raise ValueError(
+                    f"{name} must be a non-negative count, got {value}"
+                )
+
+    @property
+    def tokens_consumed(self) -> int | None:
+        """The attested total — known only when both sides are known."""
+        if self.prompt_tokens is None or self.completion_tokens is None:
+            return None
+        return self.prompt_tokens + self.completion_tokens
+
+
+@dataclass(frozen=True, slots=True)
 class InvocationResult:
     """Normalized result of one child invocation.
 
@@ -120,6 +170,14 @@ class InvocationResult:
     bytes. Present only when the adapter executed the child through the
     live :class:`~paa.sandbox.base.SandboxSession` under the recorder
     (ADR-0060's T3); every other run leaves both honest-absent ``None``.
+
+    ``usage`` (additive, C4) is the typed attestation the settle consumes
+    (INV-06 §(a)1): present only when the adapter attested usage — today
+    no adapter fills it, so every construction is unchanged — and ``None``
+    is the no-attestation case, never a zero. ``usage_note`` stays the
+    legacy journal rendering the terminal rows carry; when an adapter
+    adopts the structured field it derives its note from it, so the
+    journal keeps its shape while the settle stops parsing strings.
     """
 
     outcome: InvocationOutcome
@@ -138,6 +196,7 @@ class InvocationResult:
     child_error: dict[str, Any] | None = None
     record_run_dir: str | None = None
     record_bundle_digest: str | None = None
+    usage: InvocationUsage | None = None
 
 
 @runtime_checkable
