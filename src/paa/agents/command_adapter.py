@@ -33,11 +33,22 @@ workspace's content manifest (:class:`~paa.validation.workspace.WorkspaceSnapsho
 the same vocabulary the thread engine's crash truth and the recovery sweep
 trust) is captured before the spawn and after the exit, so the run's
 worktree drift is two digests PAA computed itself — bytes on disk, not a
-witness of every action the harness took. The full **T3 contained** story
-(a recorded :class:`~paa.sandbox.base.SandboxSession` under the recorder) is
-a v1 deferral: the one-shot ``run`` path this adapter reuses is the thread
-engine's plainly-contained story, and claiming T3 for it would be exactly
-the tier lie the manifest registry refuses at registration time.
+witness of every action the harness took. The **T3 contained** story is
+reachable now (INV-07): the adapter carries a recorder seam — a
+constructor-injected :class:`~paa.recorder.core.RecorderCore` over this
+same sandbox — and a wired seam routes the run through the recorder's whole
+evidence boundary (a live :class:`~paa.sandbox.base.SandboxSession`, the
+hash-chained flight record, the manifest/git snapshots, the observe bundle,
+and the ``PAA_RECORD_*`` door a cooperating harness finds the proxy
+through — the one set of variables this adapter lets ride beside the
+release, because they *are* the contained run's evidence plumbing). T3 is
+attested only when every fact holds: the run went through that seam, the
+recorder's artifacts are actually on disk (the observe bundle the tier's
+evidence names), and the binding row's own cap allows T3 — a row an
+integration test proved, not a docstring (ADR-0060 §5). Everything else —
+no seam, no artifacts, a T1-capped row — stays the T1 floor, and claiming
+T3 for it would be exactly the tier lie the manifest registry refuses at
+registration time.
 
 Outcomes map honestly (never invent a completion): exit 0 → ``COMPLETED``;
 the sandbox's wall-clock kill → ``TIMEOUT``; any other kill reason or a
@@ -66,6 +77,7 @@ from paa.agents.invocation import (
 from paa.core.errors import PaaError, SandboxError
 
 if TYPE_CHECKING:  # pragma: no cover - import for type checking only
+    from paa.recorder.core import RecorderCore
     from paa.sandbox.base import Sandbox, SandboxResult
     from paa.thread.harness import HarnessBinding
 
@@ -115,10 +127,18 @@ class CommandSubagentAdapter:
     and the binding's own backend-compatibility check reads the same
     object's declared isolation), and the clock the journal's instants come
     from (an injectable seam — tests step time, they never sleep).
+
+    ``recorder`` is the T3 seam (INV-07): a
+    :class:`~paa.recorder.core.RecorderCore` built over this same sandbox,
+    whose presence routes the run through the live SandboxSession under the
+    recorder. ``None`` — the default — keeps today's one-shot T1 story, so
+    wiring the seam is the composition root's explicit decision, never a
+    silent default flip.
     """
 
     sandbox: Sandbox
     clock: Callable[[], float] = _default_clock
+    recorder: RecorderCore | None = None
 
     async def invoke(self, ctx: InvocationContext) -> InvocationResult:
         """Run the verified binding the host-minted context describes.
@@ -140,6 +160,8 @@ class CommandSubagentAdapter:
         stdout = ""
         detail = ""
         spawn_reached = False
+        record_run_dir: Path | None = None
+        observe_path: Path | None = None
         try:
             from paa.sandbox.base import SandboxSpec
             from paa.thread.harness import BindingContext
@@ -160,18 +182,46 @@ class CommandSubagentAdapter:
                     task_prompt=task_prompt,
                 )
             )
-            result = await self.sandbox.run(
-                SandboxSpec(
-                    command=argv,
-                    workspace_path=workspace,
-                    env=dict(ctx.env_release),
-                    timeout_seconds=timeout_s,
+            if self.recorder is not None:
+                # The contained story (T3): mirror the thread engine's
+                # record=True branch — the run goes through the recorder's
+                # whole evidence boundary (live SandboxSession, hash-chained
+                # flight record, manifest/git snapshots, observe bundle, the
+                # PAA_RECORD_* door a cooperating harness reaches the proxy
+                # through), with the run directory as the evidence pointer.
+                # attest=False for the same reason run_segment passes it: the
+                # signed reviewer bundle is the operator front door's
+                # artifact, not a subagent run's; quiet=True because a
+                # delegated child's stdout is evidence the result carries,
+                # not an interactive window the operator fronts.
+                recorded = await self.recorder.record(
+                    argv,
+                    workspace=workspace,
+                    timeout_s=timeout_s,
                     memory_mb=_MEMORY_MB,
-                    cpu_cores=_CPU_CORES,
-                    allow_network=False,
-                    parent_task_id=ctx.parent_task_id,
+                    child_env=dict(ctx.env_release),
+                    attest=False,
+                    quiet=True,
                 )
-            )
+                result = recorded.result
+                record_run_dir = recorded.run_dir
+                observe_path = recorded.observe_bundle_path
+            else:
+                # The plainly contained story: jailed cwd, allowlisted env,
+                # wall clock, memory ceiling — and no evidence beyond the
+                # packet, the ledger and the stdout relayed after the fact.
+                result = await self.sandbox.run(
+                    SandboxSpec(
+                        command=argv,
+                        workspace_path=workspace,
+                        env=dict(ctx.env_release),
+                        timeout_seconds=timeout_s,
+                        memory_mb=_MEMORY_MB,
+                        cpu_cores=_CPU_CORES,
+                        allow_network=False,
+                        parent_task_id=ctx.parent_task_id,
+                    )
+                )
             spawn_reached = True
             stdout = result.stdout
             outcome, exit_state, detail = _outcome_of_result(result)
@@ -203,9 +253,21 @@ class CommandSubagentAdapter:
                 (detail + "; " if detail else "")
                 + "the post-run workspace digest could not be computed"
             )
+        # The observe bundle is digested only when it actually landed: the
+        # T3 attestation (and its result fields) key on real bytes on disk,
+        # never on the recorder merely having been wired.
+        record_bundle_digest = (
+            hashlib.sha256(observe_path.read_bytes()).hexdigest()
+            if observe_path is not None and observe_path.is_file()
+            else None
+        )
         return self._result(
             ctx,
             outcome,
+            achieved_tier=_achieved_tier(
+                binding=binding,
+                bundle_digest=record_bundle_digest,
+            ),
             stdout=stdout,
             exit_state=exit_state,
             started_at=started_at,
@@ -215,6 +277,8 @@ class CommandSubagentAdapter:
             after_digest=after_digest,
             bypass_paths=frozenset(ctx.manifest.known_bypass_paths)
             | frozenset(binding.known_bypass_paths),
+            record_run_dir=str(record_run_dir) if record_run_dir is not None else None,
+            record_bundle_digest=record_bundle_digest,
         )
 
     # -- the runnable facts --------------------------------------------------
@@ -321,6 +385,7 @@ class CommandSubagentAdapter:
         ctx: InvocationContext,
         outcome: InvocationOutcome,
         *,
+        achieved_tier: str,
         stdout: str,
         exit_state: str | None,
         started_at: float,
@@ -329,19 +394,24 @@ class CommandSubagentAdapter:
         before_digest: str | None,
         after_digest: str | None,
         bypass_paths: frozenset[str],
+        record_run_dir: str | None,
+        record_bundle_digest: str | None,
     ) -> InvocationResult:
         """The one result shape every exit path returns.
 
-        The evidence tier is the T1 floor this adapter can actually attest —
-        observed bytes on disk, bounded output, the sandbox's own exit
-        record — capped by the manifest's declared tier. The worktree
-        digests are the adapter's own manifests, computed before and after
-        the run; a missing digest is honest-absent.
+        The evidence tier is what this adapter can actually attest — the
+        T1 floor of observed bytes on disk, bounded output and the sandbox's
+        own exit record, or T3 when the run went through the recorder seam
+        and its artifacts landed — capped by the manifest's declared tier,
+        never above it. The worktree digests are the adapter's own
+        manifests, computed before and after the run; a missing digest is
+        honest-absent. The recorder pointer and observe-bundle digest ride
+        only a recorder-mediated run; a one-shot run leaves both ``None``.
         """
         result_digest = (
             hashlib.sha256(stdout.encode("utf-8")).hexdigest() if stdout else None
         )
-        tier = "T1"
+        tier = achieved_tier
         if ctx.manifest.evidence_tier in _TIERS:
             tier = _TIERS[min(_TIERS.index(tier), _TIERS.index(ctx.manifest.evidence_tier))]
         return InvocationResult(
@@ -357,7 +427,29 @@ class CommandSubagentAdapter:
             started_at=started_at,
             ended_at=ended_at,
             detail=detail,
+            record_run_dir=record_run_dir,
+            record_bundle_digest=record_bundle_digest,
         )
+
+
+def _achieved_tier(*, binding: HarnessBinding, bundle_digest: str | None) -> str:
+    """The tier the run's own facts support (ADR-0060 §3.3, INV-07).
+
+    T3 (contained) requires every fact to hold: the run went through the
+    recorder seam (a digestable observe bundle only that seam produces —
+    real bytes on disk, verified before the claim, not the seam merely
+    having been wired), and the binding row's own cap allows T3 — the row
+    an integration test proved rather than a docstring asserted
+    (ADR-0060 §5). A T1-capped row stays T1 even through the recorder,
+    because its facts were never proven at T3; anything short of the full
+    set is the T1 floor.
+    """
+    if (
+        bundle_digest is not None
+        and _TIERS.index(binding.evidence_tier_cap) >= _TIERS.index("T3")
+    ):
+        return "T3"
+    return "T1"
 
 
 def _outcome_of_result(result: SandboxResult) -> tuple[InvocationOutcome, str | None, str]:

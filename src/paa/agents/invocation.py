@@ -113,6 +113,13 @@ class InvocationResult:
     delegations); an external child has no structured error to carry — its
     fate rides ``outcome``/``exit_state``/``detail`` — so external adapters
     leave it ``None``.
+
+    ``record_run_dir`` / ``record_bundle_digest`` (additive, C5) are the
+    recorder-mediated run's evidence: the run directory the flight record
+    and observe bundle live in, and the sha256 over the observe bundle's
+    bytes. Present only when the adapter executed the child through the
+    live :class:`~paa.sandbox.base.SandboxSession` under the recorder
+    (ADR-0060's T3); every other run leaves both honest-absent ``None``.
     """
 
     outcome: InvocationOutcome
@@ -129,6 +136,8 @@ class InvocationResult:
     ended_at: float | None = None
     detail: str = ""
     child_error: dict[str, Any] | None = None
+    record_run_dir: str | None = None
+    record_bundle_digest: str | None = None
 
 
 @runtime_checkable
