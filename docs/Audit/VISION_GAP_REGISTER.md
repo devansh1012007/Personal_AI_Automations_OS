@@ -113,8 +113,8 @@ all tracked in `docs/plans/2026-12-19-paa-master-completion-spec.md`.
 
 ### Same-date documentation reconciliation
 
-The fully-implemented plan docs `docs/plans/2026-12-18-ambient-orchestrator.md`
-(the ambient campaign, PR #46 `b732d1ee`) and `docs/plans/2026-11-08-user-guide.md`
+The fully-implemented plan docs `docs/plans/archive/2026-12-18-ambient-orchestrator.md`
+(the ambient campaign, PR #46 `b732d1ee`) and `docs/plans/archive/2026-11-08-user-guide.md`
 (delivered as `docs/user_guide.md`, indexed `README.md:41` and
 `docs/README.md:64`) were archived to `docs/plans/archive/` on 2026-12-21 under
 the archive convention (verbatim move + status banner). Live guidance remains

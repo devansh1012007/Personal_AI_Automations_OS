@@ -7,7 +7,7 @@
 - **Current integration PR:** #49 (merged 2026-12-19); this plan's §5 workstreams were executed by the interop campaign and **merged as PR #70** (merge commit 35783ab6, 2026-12-21; final head ec78ab40, all 10 CI checks green; completion links on §5.1–§5.7).
 - **Baseline references:** main at 836051bee5b0ebd0f20978c17d10828d5aa603b6; PR #49 head before this document at 22f56469ce205ce1b8c39082c2df528227153126.
 - **Detailed sub-spec:** [Interop Platform Completion Specification](2026-12-19-interop-platform-completion-spec.md).
-- **Primary sources reconciled:** docs/VISION.md, docs/ROADMAP.md, docs/agent-ops/BOARD.md, docs/Audit/VISION_GAP_REGISTER.md, docs/plans/2026-12-15-paa-next-phases.md, docs/plans/2026-12-18-ambient-orchestrator.md, PRs #49–#51, and the implementation evidence recorded in the board.
+- **Primary sources reconciled:** docs/VISION.md, docs/ROADMAP.md, docs/agent-ops/BOARD.md, docs/Audit/VISION_GAP_REGISTER.md, docs/plans/2026-12-15-paa-next-phases.md, docs/plans/archive/2026-12-18-ambient-orchestrator.md (archived 2026-12-21), PRs #49–#51, and the implementation evidence recorded in the board.
 - **Purpose:** Identify the remaining work across PAA, distinguish code gaps from evidence gaps and gated product work, and provide one ordered plan with testable exit criteria.
 
 ---
@@ -727,7 +727,7 @@ When a claim cannot be verified, label it **unverified** and make the first task
 - [Coordination board](../agent-ops/BOARD.md)
 - [Vision gap register](../Audit/VISION_GAP_REGISTER.md)
 - [PAA next phases P0–P7](2026-12-15-paa-next-phases.md)
-- [Ambient orchestrator execution plan](2026-12-18-ambient-orchestrator.md)
+- [Ambient orchestrator execution plan](archive/2026-12-18-ambient-orchestrator.md)
 - [Interop platform completion sub-spec](2026-12-19-interop-platform-completion-spec.md)
 - [PR #49](https://github.com/devansh1012007/Personal_AI_Automations_OS/pull/49)
 - [PR #50](https://github.com/devansh1012007/Personal_AI_Automations_OS/pull/50)

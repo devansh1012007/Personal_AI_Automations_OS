@@ -11,3 +11,9 @@ here on 2026-12-21 alongside the 2026-11-08 user-guide plan).
 
 Live, in-force plans stay directly in `docs/plans/`. Each archived file carries a
 one-line status banner at the top naming the date it was archived and why.
+
+Status banners (and in-body notes) dated before 2026-12-21 that reference the
+pre-archive live path `docs/plans/2026-12-18-ambient-orchestrator.md` mean this
+directory's own `2026-12-18-ambient-orchestrator.md` (archived here 2026-12-21);
+the §0 they point at is that plan's "Corrections to the supplied spec (the sweep's
+findings)" section.

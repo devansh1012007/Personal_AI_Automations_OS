@@ -357,7 +357,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Closed campaign: AMBIENT-ORCHESTRATOR — the ambient orchestrator spec + the docs-truth sweep (2026-12-18, merged as the feat/ambient-orchestrator-v1 PR)
 
-- Plan: `docs/plans/2026-12-18-ambient-orchestrator.md`; ADRs 0059-0062; campaign
+- Plan: `docs/plans/archive/2026-12-18-ambient-orchestrator.md` (archived 2026-12-21); ADRs 0059-0062; campaign
   summary `docs/agent-ops/20261218-ambient-orchestrator/SUMMARY.md`.
 - Landed: shell protected-path enforcement + adversarial suite (flag True);
   thread crash truth + the worktree merge gate; SubagentManifest + the
