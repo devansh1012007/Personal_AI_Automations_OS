@@ -104,6 +104,24 @@ _READ_CHUNK_BYTES = 65536
 #: on an otherwise idle loop.
 _EXIT_POLL_SECONDS = 0.05
 
+#: How long ``close()`` will wait for the exit of a root that *looks*
+#: un-exited to be observed before it believes that look and labels the
+#: close a kill. The exit code is a fact the child watcher delivers
+#: asynchronously — a callback that can land after the EOF the draining
+#: caller already consumed — so a root that exited cleanly with code 0 can
+#: still read ``returncode is None`` at close time; without this bounded
+#: observation, ``close()`` in the recorder posture (drain stdout to EOF,
+#: then close) journalled ``killed_reason="closed"`` for an exit-0 child
+#: whose own observe bundle recorded ``exit_code: 0`` — self-contradicting
+#: evidence. The bound must exceed ``_EXIT_POLL_SECONDS`` (the poll that
+#: resolves ``_exit_future`` once the code lands) and the deferred watcher
+#: delivery the fail-first test installs; a genuinely live child times out
+#: here, and the kill label it gets afterwards is then honest — the bound
+#: is the same ``wait_for(shield(_exit_future))`` idiom ``_terminate`` and
+#: ``_collect_and_build`` already use, at the decision point instead of
+#: after it.
+_EXIT_OBSERVE_SECONDS = 0.25
+
 
 # ---------------------------------------------------------------------------
 # Windows Job Object — genuinely kernel-enforced memory containment
@@ -488,6 +506,19 @@ class SubprocessSandboxSession(SandboxSession):
             if self._final_result is not None:
                 return self._final_result
             self._closing = True
+            if self._proc.returncode is None and not self._terminated:
+                # A root that already exited is reported by its own exit
+                # code — but the watcher may not have delivered that code
+                # yet (the drain's EOF read can resolve first), so observe
+                # the exit, bounded, before claiming a kill: "closed" must
+                # mean a kill happened. A live child never resolves
+                # ``_exit_future``; the timeout is then the honest kill-
+                # labelling path below.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        asyncio.shield(self._exit_future),
+                        timeout=_EXIT_OBSERVE_SECONDS,
+                    )
             if self._proc.returncode is None and not self._terminated:
                 # The caller is ending a live session: that is a kill, and
                 # the result must say so. A root that already exited is

@@ -1197,7 +1197,11 @@ def _wire_specialists(db: RelationalBackend, settings: Settings) -> tuple[Any, A
         # be degrade-and-leak.
         if registry is not None:
             with contextlib.suppress(Exception):
-                registry.close()
+                # Sync arm, sync close: the async ``close()`` cannot be
+                # awaited here, and calling it un-awaited closes nothing
+                # (a dropped coroutine) — ``dispose`` is the synchronous
+                # release of the same connection.
+                registry.dispose()
         log.warning("runtime.specialist_wiring_unavailable", error=redact(str(exc)))
         return None, None, None
 

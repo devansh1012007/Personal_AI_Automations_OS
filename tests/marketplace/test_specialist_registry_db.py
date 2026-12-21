@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import structlog
 
 pytest.importorskip(
     "cryptography",
@@ -32,6 +33,7 @@ pytest.importorskip(
     "(the attest extra)",
 )
 
+from paa.config import Settings
 from paa.marketplace.signing import generate_keypair
 from paa.marketplace.specialist_installer import (
     SpecialistInstaller,
@@ -44,6 +46,7 @@ from paa.marketplace.specialist_registry import (
     manifest_row,
 )
 from paa.marketplace.specialist_runtime import RegistryPackageTrustBoundary
+from paa.runtime import _wire_specialists
 from paa.sandbox.subprocess_backend import SubprocessSandbox
 from paa.storage.relational.database import Database
 from paa.validation.ast_scanner import AstSecurityScanner
@@ -337,3 +340,86 @@ class TestTheProductionArtifactBoundary:
                 str(tmp_path / "nowhere" / "at" / "all"), "main.py"
             )
         assert refusal.value.details["reason"] == "ARTIFACT_DRIFT"
+
+
+class TestRevocationFailClosed:
+    async def test_an_unreadable_revocation_store_answers_revoked(
+        self, tmp_path: Path, db: Database
+    ) -> None:
+        """TREV R-W2-005 — the fail-closed catch arm, pinned directly.
+
+        The garbage-file test in the orphan suite exercises the sweep path
+        only; here the evidence table still answers (the package is known
+        and bound) while the revocation read cannot be. The verdict must
+        then be *revoked* — an unanswerable revocation question is not
+        "not revoked" — and that verdict is exactly what gate 10 refuses a
+        revoked package's dispatch on.
+        """
+        report, registry = await _installed(db, tmp_path)
+        bare = _bare_digest(report.package_digest)
+        # The store reads: the honest answer is "not revoked".
+        assert not registry.is_revoked(bare)
+        # Drop the revocation store after the boot step created it — the
+        # evidence row stays consultable, the revocation read cannot be
+        # answered.
+        registry._conn.execute(
+            # The table name is the registry module's own constant's table,
+            # spelled out in the SQL literal: no interpolated parts.
+            "DROP TABLE marketplace_specialist_revocations"
+        )
+        with structlog.testing.capture_logs() as logs:
+            assert registry.is_revoked(bare) is True
+        warnings = [
+            e for e in logs if e["event"] == "specialist_registry.revocation_read_failed"
+        ]
+        assert len(warnings) == 1
+        assert warnings[0]["package_digest"] == bare[:12]
+        # And the verdict the dispatch-side consult composes: known, bound,
+        # revoked — the PACKAGE_REVOKED refusal gate 10 makes.
+        verdict = _boundary(registry).package_trust(bare, _NAME, "1.0.0")
+        assert verdict.known
+        assert verdict.revoked
+        assert verdict.manifest_binding_matches
+
+
+class TestTheRuntimeClosesTheConnectionItOpened:
+    """REV MINOR-1 (R-W2-004) — the degrade arm's promise, pinned here.
+
+    The arm's own comment says degrade-never-raise must not be
+    degrade-and-leak; it used to call the *async* ``close()`` from a sync
+    ``except`` — a coroutine object dropped un-awaited, the connection open
+    until GC. The registry this suite documents ("the runtime that built
+    this registry is the one that closes it") gained a sync ``dispose``, and
+    this test pins the boot that fails after opening one: the connection is
+    closed synchronously, not leaked.
+    """
+
+    async def test_a_failed_wiring_degrades_without_leaking_the_connection(
+        self, db: Database, settings: Settings, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        built: list[SpecialistInstallRegistry] = []
+        real_init = SpecialistInstallRegistry.__init__
+
+        def _recording_init(
+            registry_self: SpecialistInstallRegistry, db_path: Path | str, home: Path | str
+        ) -> None:
+            real_init(registry_self, db_path, home)
+            built.append(registry_self)
+
+        monkeypatch.setattr(SpecialistInstallRegistry, "__init__", _recording_init)
+
+        def _unreadable_boot_step(registry_self: SpecialistInstallRegistry) -> None:
+            raise sqlite3.OperationalError("the boot step cannot read its tables")
+
+        monkeypatch.setattr(
+            SpecialistInstallRegistry, "ensure_tables", _unreadable_boot_step
+        )
+
+        boundary, rows, registry = _wire_specialists(db, settings)
+        assert boundary is None and rows is None and registry is None
+        # The connection the failed wiring opened is closed — the degrade
+        # path's own promise, delivered synchronously (a connection still
+        # open would answer the probe below; a closed one refuses).
+        assert len(built) == 1
+        with pytest.raises(sqlite3.ProgrammingError):
+            built[0]._conn.execute("SELECT 1")

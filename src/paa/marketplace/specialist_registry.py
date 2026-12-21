@@ -179,16 +179,29 @@ class SpecialistInstallRegistry:
             root = root / part
         return root
 
+    def dispose(self) -> None:
+        """Release the dedicated connection — synchronously.
+
+        The sync counterpart of :meth:`close`: callers that are themselves
+        synchronous cannot ``await`` the async entry point, and calling it
+        without awaiting drops a coroutine object that closes nothing —
+        exactly the leak the ``_wire_specialists`` degrade arm had (its
+        sync ``except`` arm held a connection it must close *now*, not a
+        coroutine to abandon to GC). One implementation serves both entry
+        points: ``close`` delegates here.
+        """
+        self._conn.close()
+
     async def close(self) -> None:
         """Release the dedicated synchronous connection.
 
         Async to sit in :meth:`paa.runtime.Runtime.close`'s closer list
-        beside the substrate's own async teardowns; the body is a plain
-        driver close. The runtime that built this registry is the one that
-        closes it — a test or host that constructs one directly owns it
-        itself.
+        beside the substrate's own async teardowns; the body is the plain
+        driver close of :meth:`dispose`. The runtime that built this
+        registry is the one that closes it — a test or host that
+        constructs one directly owns it itself.
         """
-        self._conn.close()
+        self.dispose()
 
     # -- schema (module-owned, additive) -------------------------------------
 
