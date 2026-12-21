@@ -4,7 +4,8 @@ The in-process suite (``tests/models/``) drives the provider against a stub
 transport; this script drives the *real* service the way the G1 real-model run
 will: ``build_provider("openrouter", model=...)`` straight from the registry,
 then healthcheck plus one sentinel completion per model. It is the executable
-evidence behind ``docs/plans/2026-12-18-ambient-orchestrator.md`` §0.6:
+evidence behind ``docs/plans/archive/2026-12-18-ambient-orchestrator.md``
+§0.6 (archived 2026-12-21):
 the key supplied 2026-12-18 had one stray trailing hex character and was
 recovered by a bounded single-character deletion sweep (position 64 — the
 last digit); the recovered key is valid with a $1 workspace budget.
