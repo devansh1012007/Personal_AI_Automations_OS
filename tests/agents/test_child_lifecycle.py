@@ -604,3 +604,74 @@ async def test_a_digest_carrying_row_leaves_the_projection_unperturbed(
     assert EventType.SUBAGENT_CHILD_FINISHED.value not in projection.unknown_events
     assert not projection.is_terminal
     assert _child_rows(events)[1].payload["transcript_digest"] == "b" * 64
+
+
+async def test_a_recorder_run_dir_and_bundle_digest_reach_the_terminal_rows(
+    ledger: LedgerStore, tmp_path
+) -> None:
+    # T3 (ADR-0060): the recorder-mediated run's evidence — the run
+    # directory the flight record and observe bundle live in, plus the
+    # sha256 over the bundle's bytes — rides any result-bearing terminal
+    # row, FINISHED and FAILED alike (the emit is result-shaped, the same
+    # rule transcript_digest follows). Fail-first: the keys never landed
+    # on any row before this emit arm existed.
+    adapter = _ScriptedAdapter(
+        result=replace(
+            _result(InvocationOutcome.COMPLETED),
+            record_run_dir="/x/run",
+            record_bundle_digest="a" * 64,
+        )
+    )
+    _, events, _, _ = await _delegate(ledger, adapter, tmp_path, scope=_scope())
+    finished = _child_rows(events)[1].payload
+    assert finished["record_run_dir"] == "/x/run"
+    assert finished["record_bundle_digest"] == "a" * 64
+
+    failed = _ScriptedAdapter(
+        result=replace(
+            _result(InvocationOutcome.FAILED),
+            record_run_dir="/x/run",
+            record_bundle_digest="a" * 64,
+        )
+    )
+    _, events, _, _ = await _delegate(ledger, failed, tmp_path, scope=_scope())
+    row = _child_rows(events)[1]
+    assert row.event_type is EventType.SUBAGENT_CHILD_FAILED
+    assert row.payload["record_run_dir"] == "/x/run"
+    assert row.payload["record_bundle_digest"] == "a" * 64
+
+
+async def test_absent_recorder_keys_are_honest_absent(
+    ledger: LedgerStore, tmp_path
+) -> None:
+    # Additive tolerance: an adapter that did not run through the recorder
+    # writes no placeholder — the row replays exactly like one written
+    # before the keys existed (old ledgers stay forward-compatible).
+    adapter = _ScriptedAdapter(result=_result(InvocationOutcome.COMPLETED))
+    _, events, _, _ = await _delegate(ledger, adapter, tmp_path, scope=_scope())
+    finished = _child_rows(events)[1].payload
+    assert "record_run_dir" not in finished
+    assert "record_bundle_digest" not in finished
+
+
+async def test_a_record_carrying_row_leaves_the_projection_unperturbed(
+    ledger: LedgerStore, tmp_path
+) -> None:
+    # Payload-only, no phase change: the fold treats the new keys exactly
+    # as it does transcript_digest — a carrying row neither moves the
+    # task nor records an unknown event, so old and new rows replay
+    # identically.
+    adapter = _ScriptedAdapter(
+        result=replace(
+            _result(InvocationOutcome.COMPLETED),
+            record_run_dir="/x/run",
+            record_bundle_digest="a" * 64,
+        )
+    )
+    _, events, _, correlation_id = await _delegate(
+        ledger, adapter, tmp_path, scope=_scope()
+    )
+    projection = await project(ledger, correlation_id)
+    assert EventType.SUBAGENT_CHILD_FINISHED.value not in projection.unknown_events
+    assert not projection.is_terminal
+    assert _child_rows(events)[1].payload["record_run_dir"] == "/x/run"

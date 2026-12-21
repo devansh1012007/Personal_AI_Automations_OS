@@ -239,8 +239,11 @@ def test_the_attestation_converts_to_the_ledger_unit_at_the_bound() -> None:
     # attested-usage-settles-known-at-the-bound-v1 rule): a positive token
     # attestation converts to the bound the child launched under — never the
     # raw token count, and never a sub-reservation token count either (2
-    # tokens are not 2 steps); a zero attestation converts to zero, because
-    # zero is zero in every unit.
+    # tokens are not 2 steps). The note bridge's zero is NOT a zero
+    # attestation: it is the legacy int seam's default-0 (R-W2-002 — an
+    # under-count, indistinguishable from "never attested" in a string),
+    # so it settles unknown; release-on-zero is the typed attestation's
+    # rule, pinned in the structured suite below.
     result = _internal_result(
         usage_note="tokens_consumed=12 latency_ms=1.000 model_used=fake"
     )
@@ -249,14 +252,17 @@ def test_the_attestation_converts_to_the_ledger_unit_at_the_bound() -> None:
     two = _internal_result(usage_note="tokens_consumed=2 latency_ms=1.000")
     assert _attested_usage_steps([two], reserved=5) == 5
     zero = _internal_result(usage_note="tokens_consumed=0")
-    assert _attested_usage_steps([zero], reserved=1) == 0
-    assert _attested_usage_steps([zero], reserved=5) == 0
+    assert _attested_usage_steps([zero], reserved=1) is None
+    assert _attested_usage_steps([zero], reserved=5) is None
 
 
 def test_a_shape_the_settle_does_not_recognise_is_honest_unknown() -> None:
     # Malformed or foreign attestations never coerce to a number: a
-    # reordered note, a negative, a float, prose, or no attestation at all
-    # convert to unknown usage (INV-06 §(d)'s malformed-usage rule).
+    # reordered note, a negative, a float, prose, no attestation at all,
+    # or a non-ASCII digit (``str.isdigit`` admits them — ``int`` refuses
+    # some and silently folds others, so the bridge's check is
+    # ASCII-exact) convert to unknown usage (INV-06 §(d)'s
+    # malformed-usage rule).
     unknown: list[InvocationResult | None] = [
         _internal_result(usage_note=None),  # no attestation
         _internal_result(usage_note="latency_ms=1.000 tokens_consumed=12"),
@@ -264,6 +270,8 @@ def test_a_shape_the_settle_does_not_recognise_is_honest_unknown() -> None:
         _internal_result(usage_note="tokens_consumed=12.5 latency_ms=1.000"),
         _internal_result(usage_note="the child worked quite hard"),
         _internal_result(usage_note=""),
+        _internal_result(usage_note="tokens_consumed=٣ latency_ms=1.000"),
+        _internal_result(usage_note="tokens_consumed=² latency_ms=1.000"),
     ]
     for result in unknown:
         assert _attested_usage_steps([result], reserved=1) is None
@@ -294,12 +302,15 @@ async def test_an_internal_child_with_attested_usage_settles_known_usage(
     assert orchestrator._budget_ledgers[cid].unknown_usage == 0
 
 
-async def test_an_internal_child_attesting_zero_usage_releases_the_reservation(
+async def test_a_legacy_zero_note_settles_unknown_not_a_free_release(
     ledger: LedgerStore,
 ) -> None:
-    # The honest delta the clamp buys: a child that demonstrably consumed
-    # nothing settles zero and releases its whole reservation — it no longer
-    # charges the bound it never spent.
+    # R-W2-002's gate, end to end: the note bridge cannot distinguish an
+    # attested zero from the int seam's default-0 (INV-06 §(b) — missing
+    # usage reads as zero), so its zero is an unknown-usage charge — the
+    # reservation the child launched under — never a free release. A
+    # child that demonstrably consumed nothing releases through the typed
+    # attestation instead (the structured suite below pins that arm).
     orchestrator, cid = await _delegate_internal(
         ledger,
         factory=_factory_for(
@@ -308,9 +319,10 @@ async def test_an_internal_child_attesting_zero_usage_releases_the_reservation(
         scope=_scope(),
     )
     row = _settled(orchestrator, cid)
-    assert row.usage_steps == 0
-    assert row.charged_steps == 0
-    assert orchestrator._budget_ledgers[cid].remaining == 5
+    assert row.usage_steps is None
+    assert row.charged_steps == 1
+    assert orchestrator._budget_ledgers[cid].unknown_usage == 1
+    assert orchestrator._budget_ledgers[cid].remaining == 4
 
 
 async def test_the_attestation_never_charges_more_than_the_reservation(
@@ -365,8 +377,11 @@ async def test_the_real_internal_adapter_feeds_the_settle_end_to_end(
 ) -> None:
     # The production internal path, not a scripted adapter: the real
     # InternalPythonAgentAdapter wraps a worker whose AgentResult attests
-    # tokens, renders the note, and the settle converts it — positive usage
-    # settles known, and the default zero-token worker settles zero.
+    # tokens — the adapter fills the typed field the settle reads, and
+    # keeps rendering the note — so positive usage settles known, while
+    # the default zero-token worker attests `unavailable` on the typed
+    # field (its 0 is the legacy under-count, never an attested zero) and
+    # settles unknown — the reservation the charge.
     from paa.agents.internal_adapter import InternalPythonAgentAdapter
 
     def real_factory(
@@ -435,8 +450,13 @@ async def test_the_real_internal_adapter_feeds_the_settle_end_to_end(
         ctx2,
     )
     row2 = _settled(orchestrator2, correlation_id2)
-    assert row2.usage_steps == 0  # the default worker attests zero tokens
-    assert row2.charged_steps == 0
+    # R-W2-002's fail-first pin: the default 0-token worker (the legacy
+    # int seam's under-count) attests `unavailable` on the typed field, so
+    # the settle charges the reservation as unknown — pre-fix, the note
+    # bridge read its "0" and released the whole reservation for free.
+    assert row2.usage_steps is None
+    assert row2.charged_steps == 1
+    assert orchestrator2._budget_ledgers[correlation_id2].unknown_usage == 1
 
 
 async def test_the_settle_is_settle_once_never_a_double_charge(
@@ -536,6 +556,19 @@ def test_the_typed_attestation_is_the_authority_the_settle_reads() -> None:
         usage=InvocationUsage(prompt_tokens=1, completion_tokens=1, provenance="estimated"),
     )
     assert _attested_usage_steps([estimated], reserved=5) == 5
+    # An in-process child attests a single total, not a split: the same
+    # units rule covers the directly attested total (positive → the
+    # bound; the typed zero → the release, R-W2-002's sanctioned arm).
+    total_only = _internal_result(
+        usage_note=None, usage=InvocationUsage(total_tokens=12)
+    )
+    assert _attested_usage_steps([total_only], reserved=1) == 1
+    assert _attested_usage_steps([total_only], reserved=5) == 5
+    total_zero = _internal_result(
+        usage_note=None, usage=InvocationUsage(total_tokens=0)
+    )
+    assert _attested_usage_steps([total_zero], reserved=1) == 0
+    assert _attested_usage_steps([total_zero], reserved=5) == 0
     # An attestation that does not know its total cannot settle a number:
     # either side unknown, or the explicit "unavailable" claim.
     one_sided = _internal_result(
@@ -563,15 +596,22 @@ def test_the_typed_attestation_outranks_a_stale_note() -> None:
 
 def test_malformed_typed_attestations_are_refused_at_construction() -> None:
     # INV-06 §(d)'s malformed-usage rule at the child boundary: a negative
-    # count and an "unavailable" provenance carrying counts are refused
-    # loudly at construction — never coerced into a real-looking count or
-    # silently clamped — so no fabricated attestation can reach the settle.
+    # count, an "unavailable" provenance carrying counts, and a total that
+    # contradicts the attested split are refused loudly at construction —
+    # never coerced into a real-looking count or silently clamped — so no
+    # fabricated attestation can reach the settle.
     with pytest.raises(ValueError, match="non-negative"):
         InvocationUsage(prompt_tokens=-1, completion_tokens=5)
     with pytest.raises(ValueError, match="non-negative"):
         InvocationUsage(prompt_tokens=5, completion_tokens=-2)
+    with pytest.raises(ValueError, match="non-negative"):
+        InvocationUsage(total_tokens=-3)
     with pytest.raises(ValueError, match="attests no counts"):
         InvocationUsage(prompt_tokens=5, completion_tokens=None, provenance="unavailable")
+    with pytest.raises(ValueError, match="attests no counts"):
+        InvocationUsage(total_tokens=7, provenance="unavailable")
+    with pytest.raises(ValueError, match="disagrees with the attested split"):
+        InvocationUsage(prompt_tokens=3, completion_tokens=4, total_tokens=8)
 
 
 async def test_a_structured_attestation_settles_known_usage_end_to_end(

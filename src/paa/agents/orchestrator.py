@@ -1993,6 +1993,21 @@ class ChiefOrchestrator:
                 # row written without the key replays unchanged (the fold
                 # treats SUBAGENT_CHILD_* as payload-only, no phase change).
                 payload["transcript_digest"] = result.transcript_digest
+            if result.record_run_dir is not None:
+                # T3 (ADR-0060): the recorder-mediated run's own evidence —
+                # the run directory the flight record and observe bundle
+                # live in — additive and honest-absent, the same
+                # result-shaped rule transcript_digest follows: any
+                # terminal row whose result attests it carries it (a FAILED
+                # command run recorded its bundle too), and a row written
+                # without the key replays unchanged (payload-only, no
+                # phase change).
+                payload["record_run_dir"] = result.record_run_dir
+            if result.record_bundle_digest is not None:
+                # T3's second half: the sha256 over the observe bundle's
+                # bytes — the digest that makes the run directory's
+                # evidence verifiable, the same additive rule as above.
+                payload["record_bundle_digest"] = result.record_bundle_digest
             if result.worktree_before_digest is not None:
                 payload["worktree_before_digest"] = result.worktree_before_digest
             if result.worktree_after_digest is not None:
@@ -2714,9 +2729,17 @@ def _attested_usage_steps(
     The conversion chosen is therefore the rule
     ``attested-usage-settles-known-at-the-bound-v1``:
 
-    * a child that attests **zero** usage settles zero — zero is zero in
-      every unit, so a child that demonstrably consumed nothing releases
-      its reservation instead of charging the bound it never spent;
+    * a child whose *typed* attestation attests **zero** usage settles
+      zero — zero is zero in every unit, so a child that demonstrably
+      consumed nothing releases its reservation instead of charging the
+      bound it never spent. The release is gated on the typed field
+      (R-W2-002): the legacy note bridge's "0" is the int seam's
+      documented default-0 (INV-06 §(b) — missing usage reads as zero), an
+      under-count that cannot distinguish attested-zero from
+      unattested-zero, so the bridge's zero converts to unknown usage
+      and charges the bound, never a free release — the production
+      worker cell builds results without a count and would otherwise
+      settle free, the grant never drawing down;
     * a child that attests **positive** usage settles at the bound it
       launched under — the same charge the unknown-usage rule takes, but
       recorded as *known* usage: the token count is not a step count and
@@ -2731,18 +2754,22 @@ def _attested_usage_steps(
     The attestation arrives in two shapes, and the structured one is
     authoritative: ``result.usage`` (the typed
     :class:`~paa.agents.invocation.InvocationUsage` INV-06 §(a)1 names) is
-    read first — a known total converts under the same bound rule (zero →
-    zero, positive → the bound), an ``unavailable`` provenance or a
-    one-sided attestation (either count ``None`` — the total is not known)
-    is honest-unknown. No adapter fills the structured field today, so
-    the legacy bridge below still serves every production child: the
-    internal adapter's fixed ``tokens_consumed=N latency_ms=M model_used=K``
-    note (the first field). The bridge's parse is strict, not a regex: a
-    note whose first field is not ``tokens_consumed=<digits>`` — a
-    different rendering, a negative, a float, garbage — converts to
-    ``None`` (unknown usage), never a guessed or coerced number. When an
-    adapter adopts the structured field the bridge is the one branch that
-    retires.
+    read first — a known total (the split's sum, or the directly attested
+    ``total_tokens`` an in-process child reports) converts under the same
+    bound rule (zero → zero, positive → the bound), an ``unavailable``
+    provenance or an attestation that leaves the total unknown is
+    honest-unknown. The internal adapter fills the structured field, so
+    the legacy bridge below serves the external children (ACP and
+    command — their adoption is deferred to T-307): the internal
+    adapter's fixed ``tokens_consumed=N latency_ms=M model_used=K``
+    note (the first field) no longer reaches the bridge, because its
+    result carries the typed field. The bridge's parse is strict, not a
+    regex: a note whose first field is not ``tokens_consumed=<ASCII
+    digits>`` — a different rendering, a negative, a float, a
+    non-ASCII digit, garbage — converts to ``None`` (unknown usage),
+    never a guessed or coerced number, and its zero converts to unknown
+    too (the gate above). When the external adapters adopt the
+    structured field the bridge retires entirely.
     """
     if not attestation:
         # No result ever returned — a refusal, a crash, a cancellation, or
@@ -2753,7 +2780,8 @@ def _attested_usage_steps(
         # INV-06 §(a)1's typed attestation is the authority: no string
         # parsing, and the provenance label decides honesty (an
         # "unavailable" attestation is the explicit unknown, never a
-        # zero; a one-sided attestation leaves the total unknown).
+        # zero; an attestation without a known total — a one-sided split
+        # with no total — leaves the total unknown).
         usage = result.usage
         if usage.provenance == "unavailable":
             return None
@@ -2768,11 +2796,24 @@ def _attested_usage_steps(
         return None
     head, _, _rest = note.partition(" ")
     key, _, value = head.partition("=")
-    if key != "tokens_consumed" or not value.isdigit():
-        # A shape this settle does not recognise: honest-unknown, never a
-        # coerced count (the malformed-usage rule INV-06 §(d) states).
+    if key != "tokens_consumed" or not value.isascii() or not value.isdigit():
+        # A shape this settle does not recognise — a different rendering,
+        # a negative, a float, garbage, or a non-ASCII digit
+        # (``str.isdigit`` alone admits those: ``int`` refuses some and
+        # silently folds others, so the check is ASCII-exact) — is
+        # honest-unknown, never a coerced count (the malformed-usage rule
+        # INV-06 §(d) states).
         return None
-    return 0 if int(value) == 0 else reserved
+    if int(value) == 0:
+        # R-W2-002's gate: the bridge's zero is the legacy int seam's
+        # default-0 (INV-06 §(b) — missing usage reads as zero), an
+        # under-count not an observation, indistinguishable from "never
+        # attested" in a string. Release-on-zero is the typed
+        # attestation's rule above; the bridge's zero stays an
+        # unknown-usage charge so a worker cell that attests nothing
+        # cannot settle free.
+        return None
+    return reserved
 
 
 #: The role a package-created gate question is keyed under at v1 (INV-05

@@ -462,9 +462,9 @@ class EventType(str, enum.Enum):
     #     bypass_paths, budget_reservation_key, timeout_s, started_at}
     #   SUBAGENT_CHILD_FINISHED         {…the STARTED identity keys…,
     #     evidence_tier_achieved, result_digest?, transcript_digest?,
-    #     worktree_before_digest?, worktree_after_digest?, bypass_paths,
-    #     budget_authority, usage_note?, started_at, ended_at, timed_out,
-    #     cancelled, exit_state, detail}
+    #     record_run_dir?, record_bundle_digest?, worktree_before_digest?,
+    #     worktree_after_digest?, bypass_paths, budget_authority, usage_note?,
+    #     started_at, ended_at, timed_out, cancelled, exit_state, detail}
     #   SUBAGENT_CHILD_FAILED           {…, evidence_tier_achieved?,
     #     transcript_digest?, budget_authority, resume_policy, parked, detail}
     #   SUBAGENT_CHILD_OUTCOME_UNKNOWN  {…, transcript_digest?,
@@ -472,16 +472,16 @@ class EventType(str, enum.Enum):
     #
     # The §5.4 invocation-record bindings (additive keys over the v1 rows):
     # granted_capabilities and delegated_write_domain_digest journal the
-    # exercised authority the orchestrator's `_exercised_child_authority`
-    # derived for the ASSIGNED row — one derivation, journaled twice, never
-    # a second set-difference; the domain digest is the repo's inline hex
-    # sha256 over the newline-joined sorted domains; manifest_digest is the
-    # inline hex sha256 over the manifest's canonical JSON (sorted declared
-    # fields, frozensets as sorted lists — recomputable from the registry's
-    # row). The terminal rows repeat the STARTED identity keys and add
-    # budget_authority — the obligations' spend_enforced_by (ADR-0060 §4) —
-    # usage_note when reported; transcript_digest? (C5, INV-07 Option A)
-    # rides any row whose result attests it — additive, honest-absent.
+    # ASSIGNED row's exercised authority — `_exercised_child_authority`,
+    # one derivation journaled twice, never a second set-difference; the
+    # domain digest is inline hex sha256 over newline-joined sorted domains;
+    # manifest_digest is inline hex sha256 over the manifest's canonical
+    # JSON (sorted declared fields, frozensets as sorted lists —
+    # recomputable from the registry's row). The terminal rows repeat the
+    # STARTED identity keys and add budget_authority — the obligations'
+    # spend_enforced_by (ADR-0060 §4) — usage_note when reported;
+    # transcript_digest? (C5, INV-07 Option A) and record_run_dir?/
+    # record_bundle_digest? (T3) ride any result-bearing row — additive, honest-absent.
     #
     # An unknown external outcome is recorded, never retried: the FAILED and
     # OUTCOME_UNKNOWN rows carry the grant's ``resume_policy`` (none|park)

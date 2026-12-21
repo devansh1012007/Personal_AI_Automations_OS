@@ -50,16 +50,6 @@ class _Target(Agent):
         return AgentResult.success({"ran": True})
 
 
-class _AttestingTarget(_Target):
-    """A worker that attests token usage, so the C4 settle reconciles the
-    completion as known usage (a zero-usage child settles zero instead —
-    see the delegated-budget-settle suite)."""
-
-    async def handle(self, message: AgentMessage, ctx: AgentContext) -> AgentResult[Any]:
-        self.calls += 1
-        return AgentResult.success({"ran": True}, tokens_consumed=3)
-
-
 class _Caller(Agent):
     role = AgentRole.WORKER
     can_delegate = True
@@ -218,14 +208,8 @@ class TestMandateDerivedDispatch:
         self, ledger: LedgerStore
     ) -> None:
         mandate = _persisted_mandate(Scope(budget=5))
-        # The target attests token usage (C4): the settle then reconciles
-        # the completion as *known* usage at the bound the child launched
-        # under — the same charge the unknown-usage rule takes (the token
-        # count is journal material, never a step count), but the ledger's
-        # unknown counter no longer increments.
-        target = _AttestingTarget()
-        result, _, events, orchestrator, cid = await _invoke_with(
-            ledger, mandate, worker=target
+        result, target, events, orchestrator, cid = await _invoke_with(
+            ledger, mandate
         )
         assert result.ok is True
         assert target.calls == 1
@@ -236,14 +220,15 @@ class TestMandateDerivedDispatch:
         ]
         assert len(assigned) == 1
         # The reservation was taken before launch (post-reservation view
-        # journaled) and the completion reconciled with attested usage —
-        # known at the bound the child launched under, the charge.
+        # journaled) and the completion reconciled with unknown usage —
+        # the bound the child launched under is the charge. The default
+        # worker attests no usage (its int seam's 0 is the legacy
+        # under-count, typed `unavailable` — see the delegated-budget-
+        # settle suite), so the unknown-usage rule applies.
         assert assigned[0].payload["budget_remaining_steps"] == 4
         ledger_view = orchestrator._budget_ledgers[cid]
         assert ledger_view.committed == 1
-        assert ledger_view.unknown_usage == 0
-        settled = ledger_view.invocations[0]
-        assert settled.usage_steps == 1
+        assert ledger_view.unknown_usage == 1
         projection = await project(ledger, cid)
         assert EventType.SUBAGENT_DISPATCH_ASSIGNED.value not in projection.unknown_events
 
@@ -296,12 +281,8 @@ class TestMandateDerivedDispatch:
                 )
 
         mandate = _persisted_mandate(Scope(budget=1))
-        # A zero-usage child settles zero under C4 (zero is zero in every
-        # unit), so the premise this test pins — a child that consumes the
-        # grant's last step — needs a target that attests usage.
-        target = _AttestingTarget()
-        result, _, events, _, _ = await _invoke_with(
-            ledger, mandate, caller=_TwiceCaller(), worker=target
+        result, target, events, _, _ = await _invoke_with(
+            ledger, mandate, caller=_TwiceCaller()
         )
         assert target.calls == 1  # the second delegation never started
         assert result.value == {"first_ok": True, "second_ok": False}

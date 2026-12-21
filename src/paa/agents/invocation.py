@@ -109,40 +109,65 @@ class InvocationUsage:
 
     Both counts are known-or-unknown independently (``None`` = that side
     was not attested, never a fabricated zero), so the attested *total* is
-    known only when both sides are. ``provenance="unavailable"`` is the
-    explicit no-attestation claim and leaves both counts ``None``;
-    constructing one with a count under it is refused loudly (a
-    contradiction, not a shape to coerce), and a negative count is refused
-    the same way — INV-06 §(d)'s malformed-usage rule at the child
-    boundary: refused, never folded into a real-looking count.
+    known only when both sides are. ``total_tokens`` is the total-only
+    vocabulary an in-process child attests — ``AgentResult`` carries a
+    single count, not a split — and the same honesty rule governs it: a
+    known split wins over a total (a disagreeing pair is a contradiction,
+    refused), a total with no split is the attested total, and a total
+    under ``unavailable`` is refused exactly like a count under it.
+    ``provenance="unavailable"`` is the explicit no-attestation claim and
+    leaves all three counts ``None``; constructing one with a count under
+    it is refused loudly (a contradiction, not a shape to coerce), and a
+    negative count is refused the same way — INV-06 §(d)'s malformed-usage
+    rule at the child boundary: refused, never folded into a real-looking
+    count.
     """
 
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    total_tokens: int | None = None
     provenance: Literal["reported", "estimated", "unavailable"] = "reported"
 
     def __post_init__(self) -> None:
         if self.provenance == "unavailable" and (
-            self.prompt_tokens is not None or self.completion_tokens is not None
+            self.prompt_tokens is not None
+            or self.completion_tokens is not None
+            or self.total_tokens is not None
         ):
             raise ValueError(
                 "usage provenance 'unavailable' attests no counts; got "
                 f"prompt_tokens={self.prompt_tokens!r}, "
-                f"completion_tokens={self.completion_tokens!r}"
+                f"completion_tokens={self.completion_tokens!r}, "
+                f"total_tokens={self.total_tokens!r}"
             )
-        for name in ("prompt_tokens", "completion_tokens"):
+        for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
             value = getattr(self, name)
             if value is not None and value < 0:
                 raise ValueError(
                     f"{name} must be a non-negative count, got {value}"
                 )
+        if (
+            self.total_tokens is not None
+            and self.prompt_tokens is not None
+            and self.completion_tokens is not None
+            and self.total_tokens != self.prompt_tokens + self.completion_tokens
+        ):
+            # A split that says 5 and a total that says 7 is two attestations
+            # of one fact disagreeing — the same contradiction INV-06 §(d)
+            # refuses elsewhere, never a shape to average or pick a side of.
+            raise ValueError(
+                "total_tokens disagrees with the attested split: "
+                f"{self.total_tokens} vs {self.prompt_tokens} + "
+                f"{self.completion_tokens}"
+            )
 
     @property
     def tokens_consumed(self) -> int | None:
-        """The attested total — known only when both sides are known."""
-        if self.prompt_tokens is None or self.completion_tokens is None:
-            return None
-        return self.prompt_tokens + self.completion_tokens
+        """The attested total — the split's sum when both sides are known,
+        else the directly attested total; unknown when neither is."""
+        if self.prompt_tokens is not None and self.completion_tokens is not None:
+            return self.prompt_tokens + self.completion_tokens
+        return self.total_tokens
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,12 +197,14 @@ class InvocationResult:
     (ADR-0060's T3); every other run leaves both honest-absent ``None``.
 
     ``usage`` (additive, C4) is the typed attestation the settle consumes
-    (INV-06 §(a)1): present only when the adapter attested usage — today
-    no adapter fills it, so every construction is unchanged — and ``None``
-    is the no-attestation case, never a zero. ``usage_note`` stays the
-    legacy journal rendering the terminal rows carry; when an adapter
-    adopts the structured field it derives its note from it, so the
-    journal keeps its shape while the settle stops parsing strings.
+    (INV-06 §(a)1): present only when the adapter attested usage — the
+    internal adapter fills a total or the explicit ``unavailable`` claim
+    for the legacy zero (see :class:`InternalPythonAgentAdapter`); the ACP
+    and command adapters' adoption is deferred (T-307) — and ``None`` is
+    the no-attestation case, never a zero. ``usage_note`` stays the legacy
+    journal rendering the terminal rows carry; an adapter that adopts the
+    structured field keeps its note derived from the same child facts, so
+    the journal keeps its shape while the settle stops parsing strings.
     """
 
     outcome: InvocationOutcome
