@@ -14,6 +14,9 @@ What is pinned here
   (policy changed after the mandate was created) refuses as well.
 * The refusal event carries the correlation lineage so the caller can
   find it again.
+* Retry after a policy change (spec §6.3 class 3, TestResumeAfterPolicyChange):
+  a resumed/redelivered task keeps its original grant bytes, runs its
+  per-call checks under the CURRENT policy, and mints no new grant.
 
 ``ScriptedModel`` mirrors ``tests/api/conftest.py`` (and the pattern in
 ``tests/coder/test_agent.py``) so the runtime can be built without a
@@ -31,9 +34,15 @@ from typing import Any
 import pytest
 
 from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
+from paa.agents.policy import PolicyRiskAgent
 from paa.config import PolicySettings, Settings, reset_settings_cache
 from paa.core.errors import PaaError
-from paa.core.types import EventType, PermissionMode, new_correlation_id
+from paa.core.types import (
+    AgentRole,
+    EventType,
+    PermissionMode,
+    new_correlation_id,
+)
 from paa.ledger.events import LedgerEvent, canonical_json
 from paa.ledger.mandate import (
     MANDATE_SCHEMA_VERSION,
@@ -50,8 +59,11 @@ from paa.ledger.mandate import (
     implicit_mandate,
     require_explicit_mandate,
 )
+from paa.ledger.profiles import PolicyProfile
+from paa.ledger.replay import TaskPhase
 from paa.ledger.store import LedgerStore
 from paa.runtime import Runtime
+from tests.agents.test_orchestrator import _FakeAgent, _orchestrator
 
 
 class ScriptedModel:
@@ -842,3 +854,298 @@ class TestDelegatedAuthorityValidation:
         scope = Scope(expires_at="2026-12-31T23:59:59Z")
         payload = _delegated_mandate(scope).granted_payload()["scope"]
         assert payload["expires_at"] == "2026-12-31T23:59:59Z"
+
+
+#: One mutating step every plan below proposes — the effect the per-call gate
+#: judges. ``mv`` is the honest probe: it mutates (READ_ONLY's mutation scan
+#: refuses it), it is not irreversible (SAFE's scan does not), and it carries
+#: no declared permission (the grant matrix is not consulted either way).
+_MUTATING_STEP = "mv notes.txt archive/notes.txt"
+
+#: One benign step — allowed under every mode; used where the run must
+#: complete so the assertions can name what the resume did to the *grant*.
+_BENIGN_STEP = "read the notes"
+
+
+def _gate_orchestrator(
+    ledger: LedgerStore,
+    *,
+    mode: PermissionMode,
+    plan_step: str,
+    policy_profile: Any = None,
+) -> ChiefOrchestrator:
+    """One process's orchestrator, built under the live policy ``mode``.
+
+    The class-3 shape (retry after a policy change): the planner is a fake
+    that always proposes one step carrying ``plan_step``, and the policy slot
+    carries the REAL :class:`PolicyRiskAgent` constructed under the live
+    mode — exactly how ``Runtime.build`` constructs it
+    (src/paa/runtime.py:1370-1377) and how the run's context is minted
+    (``ChiefOrchestrator._context_for`` reads the construction-time mode,
+    src/paa/agents/orchestrator.py:725-733). A second orchestrator on the same
+    ledger is a restarted process whose policy differs from the one the
+    lineage's grant was minted under.
+    """
+    planner = _FakeAgent(
+        AgentRole.STRATEGIC_PLANNER,
+        {
+            "execution_steps": [{"index": 0, "action": plan_step}],
+            "step_requirements": {},
+        },
+    )
+    return _orchestrator(
+        ledger,
+        permission_mode=mode,
+        policy_profile=policy_profile,
+        planner=planner,
+        policy=PolicyRiskAgent(settings=PolicySettings(mode=mode)),
+    )
+
+
+async def _submit_under(
+    ledger: LedgerStore, grant_mode: PermissionMode, *, basis: Mandate | None = None
+) -> tuple[Any, dict[str, Any]]:
+    """Submit one task under ``grant_mode`` and return (cid, grant payload).
+
+    The grant-time policy is ``PolicySettings(mode=grant_mode)`` — the
+    mandate's ``policy_version`` is stamped under it, exactly what the
+    runtime's submit door does (src/paa/runtime.py:400-413) before the
+    orchestrator persists the grant as the lineage head.
+    """
+    mandate = basis if basis is not None else explicit_mandate(
+        kind="cli", requester_id="operator", policy=PolicySettings(mode=grant_mode)
+    )
+    orch = _gate_orchestrator(
+        ledger, mode=grant_mode, plan_step=_MUTATING_STEP
+    )
+    cid = await orch.submit(TaskRequest(goal="tidy the notes", mandate=mandate))
+    events = await ledger.read_correlation(cid)
+    grants = [e for e in events if e.event_type is EventType.MANDATE_GRANTED]
+    assert len(grants) == 1, "submit mints exactly one grant"
+    return cid, grants[0].payload
+
+
+class TestResumeAfterPolicyChange:
+    """Spec §6.3 class 3 — retry after an authorization/policy change.
+
+    The fault: a task is granted under one effective policy; the policy
+    changes; the lineage is then resumed or redelivered (a crash + sweep
+    requeue, or a queue redelivery) and driven by a process built under the
+    NEW policy. What governs the continued work?
+
+    The decided semantics (see the module docstring in
+    src/paa/ledger/mandate.py and the W3-IMPL-04 report): the resumed run
+    continues under its ORIGINAL grant — the authority trail (the head
+    ``MANDATE_GRANTED`` bytes) is never rewritten, and redelivery mints no
+    new grant — while every per-call check runs under the CURRENT policy, so
+    an effect the new policy denies is refused at the enforcement boundary
+    despite the old grant. The alternative semantics (re-validate the grant's
+    policy version at resume, or run the per-call checks under the grant's
+    recorded posture) are what these tests exist to keep out: each one names
+    the decision it pins.
+    """
+
+    async def test_resumed_run_keeps_the_grant_bytes_under_a_changed_policy(
+        self, ledger: LedgerStore
+    ) -> None:
+        """(a) The authority trail does not rewrite when the policy changes.
+
+        Grant under ASK, policy changes to SAFE, the lineage is driven by a
+        process built under SAFE: the run completes, and the grant is
+        byte-identical to what submit wrote — still stamped with the OLD
+        policy's hash, now stale relative to the live policy. The resume ran
+        anyway: the decision is resume-under-grant, not re-validation, and
+        nothing in the resume path mints a new grant or a refusal for a grant
+        the OLD policy already authorised.
+        """
+        cid, grant_before = await _submit_under(ledger, PermissionMode.ASK)
+
+        orch_v2 = _gate_orchestrator(
+            ledger, mode=PermissionMode.SAFE, plan_step=_MUTATING_STEP
+        )
+        outcome = await orch_v2.run(cid)
+        assert outcome.phase is TaskPhase.COMMITTED
+
+        events = await ledger.read_correlation(cid)
+        grants = [e for e in events if e.event_type is EventType.MANDATE_GRANTED]
+        assert len(grants) == 1
+        assert grants[0].payload == grant_before, "the authority trail rewrote"
+        assert grants[0].payload["policy_version"] == effective_policy_version(
+            PolicySettings(mode=PermissionMode.ASK)
+        ).sha256
+        # Stale relative to the live policy — and the resume did not care:
+        # that is the resume-under-grant decision, not an oversight.
+        assert grants[0].payload["policy_version"] != effective_policy_version(
+            PolicySettings(mode=PermissionMode.SAFE)
+        ).sha256
+        assert not [
+            e for e in events if e.event_type is EventType.MANDATE_REFUSED
+        ]
+        # What ``paa doctor`` counts for the lineage is unchanged by the resume.
+        assert count_bases(events).explicit == 1
+
+    async def test_newly_denied_action_is_refused_at_enforcement_despite_the_grant(
+        self, ledger: LedgerStore
+    ) -> None:
+        """(b) The old grant never loosens the gate: the live policy refuses.
+
+        The grant allowed the mutating step under AUTO; the policy tightened
+        to READ_ONLY before the redelivery. The resumed run's per-call gate
+        consults the CURRENT mode, so the step the grant allowed is refused
+        with ``POLICY_BLOCKED`` — before any execution. The refusal is at the
+        enforcement boundary, NOT a mandate re-refusal: no ``MANDATE_REFUSED``
+        is minted and the grant bytes are unchanged. (If the resume instead
+        ran under the grant's recorded posture — the wrong semantics — this
+        task would commit and this test would fail.)
+        """
+        cid, grant_before = await _submit_under(ledger, PermissionMode.AUTO)
+
+        orch_v2 = _gate_orchestrator(
+            ledger, mode=PermissionMode.READ_ONLY, plan_step=_MUTATING_STEP
+        )
+        outcome = await orch_v2.run(cid)
+        assert outcome.phase is TaskPhase.BLOCKED
+
+        events = await ledger.read_correlation(cid)
+        kinds = [e.event_type for e in events]
+        assert kinds.count(EventType.POLICY_BLOCKED) == 1
+        # New effects are refused, not merely discouraged: the worker never ran.
+        assert EventType.EXECUTION_STARTED not in kinds
+        # The refusal is the gate's, not a re-authorisation decision on the grant.
+        assert EventType.MANDATE_REFUSED not in kinds
+        grants = [e for e in events if e.event_type is EventType.MANDATE_GRANTED]
+        assert grants[0].payload == grant_before
+        blocked = next(e for e in events if e.event_type is EventType.POLICY_BLOCKED)
+        assert "mutating operation under READ_ONLY" in blocked.payload["reason"]
+
+    async def test_redelivery_mints_no_new_grant_under_a_changed_policy(
+        self, ledger: LedgerStore
+    ) -> None:
+        """(c) Redelivery mints no grant — widened or otherwise.
+
+        Granted under the tight READ_ONLY posture, the policy loosens to SAFE
+        before the redelivery. The run is driven to completion, and the
+        lineage still carries exactly the one grant submit wrote, byte for
+        byte: neither the requeue nor the run re-stamps authority. (Whether
+        the resumed run may execute a posture the grant denied is pinned
+        separately below — it is the one guarantee still missing.)
+        """
+        cid, grant_before = await _submit_under(ledger, PermissionMode.READ_ONLY)
+
+        orch_v2 = _gate_orchestrator(
+            ledger, mode=PermissionMode.SAFE, plan_step=_MUTATING_STEP
+        )
+        await orch_v2.run(cid)
+
+        events = await ledger.read_correlation(cid)
+        grants = [e for e in events if e.event_type is EventType.MANDATE_GRANTED]
+        assert len(grants) == 1, "redelivery minted a second grant"
+        assert grants[0].payload == grant_before
+        assert EventType.MANDATE_REFUSED not in [e.event_type for e in events]
+        assert count_bases(events).explicit == 1
+
+    @pytest.mark.xfail(
+        reason=(
+            "The resumed run's per-call posture follows the live mode only: "
+            "ChiefOrchestrator._context_for (src/paa/agents/orchestrator.py:725-733) "
+            "mints AgentContext.permission_mode from the construction-time mode and "
+            "never bounds it by the persisted grant's scope.permission_mode — the "
+            "dispatch view of the grant (_PersistedMandate) does not even carry the "
+            "field. A grant recorded under read_only therefore widens to the live "
+            "safe posture on redelivery: an authority upgrade the grant never gave. "
+            "Promotion (NEED posted to COMMS): bound the minted mode by the grant's "
+            "recorded posture at the _context_for boundary, then delete this pin and "
+            "assert BLOCKED here — the run must stay inside its original mandate."
+        ),
+        strict=True,
+    )
+    async def test_a_loosened_policy_does_not_widen_the_grants_posture(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The one missing class-3 guarantee, pinned as a known gap.
+
+        The honest semantics — a resumed run continues under its ORIGINAL
+        mandate — means a posture the grant denied stays denied even when
+        the current policy now allows it. The code does not guarantee this
+        today: the per-call posture is the live mode alone. This test is the
+        fail-first witness: it asserts the honest outcome and fails today;
+        ``strict=True`` keeps the promotion loud (an XPASS means the bound
+        landed and this pin must be replaced by the plain assertion).
+        """
+        cid, _grant_before = await _submit_under(ledger, PermissionMode.READ_ONLY)
+
+        orch_v2 = _gate_orchestrator(
+            ledger, mode=PermissionMode.SAFE, plan_step=_MUTATING_STEP
+        )
+        outcome = await orch_v2.run(cid)
+        assert outcome.phase is TaskPhase.BLOCKED, (
+            "a read_only grant must not execute a mutating step because the live "
+            "policy loosened"
+        )
+
+    async def test_strict_mode_tightening_does_not_retro_refuse_a_resumed_grant(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The strictness check is a submit-time decision, not a resume one.
+
+        The lineage was granted under AUTO with an implicit basis (legal
+        then); the policy tightens to LOCKDOWN, which forces
+        ``require_explicit_mandate``. The resumed run continues under the
+        original grant: no ``MANDATE_REFUSED`` is minted retroactively —
+        re-refusing would rewrite an authorisation decision the OLD policy
+        already made — while the live LOCKDOWN posture still judges every
+        new plan at the gate (a benign step is approved; a network step
+        would be refused there). The strictness leg of class 3 is therefore
+        pinned as resume-under-grant, with the per-call boundary holding the
+        line the way (b) pins it.
+        """
+        cid, grant_before = await _submit_under(
+            ledger,
+            PermissionMode.AUTO,
+            basis=implicit_mandate(PolicySettings(mode=PermissionMode.AUTO)),
+        )
+
+        orch_v2 = _gate_orchestrator(
+            ledger, mode=PermissionMode.LOCKDOWN, plan_step=_BENIGN_STEP
+        )
+        outcome = await orch_v2.run(cid)
+        assert outcome.phase is TaskPhase.COMMITTED
+
+        events = await ledger.read_correlation(cid)
+        assert EventType.MANDATE_REFUSED not in [e.event_type for e in events]
+        grants = [e for e in events if e.event_type is EventType.MANDATE_GRANTED]
+        assert len(grants) == 1
+        assert grants[0].payload == grant_before
+        assert count_bases(events).implicit == 1
+
+    async def test_profile_tightening_to_ci_verify_only_refuses_at_the_run_door(
+        self, ledger: LedgerStore
+    ) -> None:
+        """A profile change refuses the resume where work begins.
+
+        The grant was minted with no profile configured; the process is
+        rebuilt under ``ci_verify_only`` (whose mode is LOCKDOWN), and the
+        resumed lineage hits the admission refusal the run door owns —
+        before any planning, with the durable submission and the grant
+        untouched. The refusal is terminal, replayable and named; it is not
+        a mandate re-refusal, and it mints no fresh grant.
+        """
+        cid, grant_before = await _submit_under(ledger, PermissionMode.ASK)
+
+        orch_v2 = _gate_orchestrator(
+            ledger,
+            mode=PermissionMode.LOCKDOWN,
+            plan_step=_BENIGN_STEP,
+            policy_profile=PolicyProfile.CI_VERIFY_ONLY,
+        )
+        outcome = await orch_v2.run(cid)
+        assert outcome.phase is TaskPhase.BLOCKED
+
+        events = await ledger.read_correlation(cid)
+        kinds = [e.event_type for e in events]
+        assert kinds.count(EventType.POLICY_BLOCKED) == 1
+        assert EventType.PLAN_COMPILED not in kinds
+        assert EventType.MANDATE_REFUSED not in kinds
+        grants = [e for e in events if e.event_type is EventType.MANDATE_GRANTED]
+        assert len(grants) == 1
+        assert grants[0].payload == grant_before

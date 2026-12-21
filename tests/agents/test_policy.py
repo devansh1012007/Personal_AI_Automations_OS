@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Iterable, Sequence
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, ClassVar, NamedTuple
 
 import numpy as np
 import pytest
@@ -1496,3 +1496,56 @@ class TestAskOnSensitiveGate:
         assert result.ok
         verdict = result.value
         assert verdict["requires_human_gate"] is False
+
+
+class TestStaleGrantDoesNotLoosenTheGate:
+    """Spec §6.3 class 3 — the gate's half of retry after a policy change.
+
+    A resumed or redelivered task arrives at this gate carrying a grant whose
+    recorded posture was minted under the OLD policy (the grant's
+    ``scope.permission_mode`` and ``policy_version``). The gate never sees
+    the grant: its verdict keys off the context's LIVE mode — the mode the
+    runtime constructed the orchestrator under (src/paa/runtime.py:971-972
+    → ``_context_for`` → ``ctx.permission_mode``), never the stale posture.
+    The pairing below is the whole class-3 claim at this boundary: one plan,
+    judged twice — approved under the posture the grant was minted with,
+    refused under the one the live policy now sets. If the gate ever started
+    consulting the recorded grant posture, the refused half would stop
+    refusing and this class fails.
+    """
+
+    _MUTATING: ClassVar[list[dict[str, Any]]] = [
+        {"index": 0, "action": "mv notes.txt archive/notes.txt"}
+    ]
+
+    async def test_the_live_mode_decides_not_the_grant_time_posture(self) -> None:
+        """The same mutating plan: approved under the grant's AUTO, refused
+        under the live READ_ONLY — the verdict tracks the live mode only."""
+        agent = PolicyRiskAgent()
+
+        under_the_grant = await _decide(agent, self._MUTATING, PermissionMode.AUTO)
+        assert under_the_grant["decision"] == "STATUS_APPROVED"
+        assert under_the_grant["requires_human_gate"] is False
+
+        under_the_live_policy = await _decide(
+            agent, self._MUTATING, PermissionMode.READ_ONLY
+        )
+        assert under_the_live_policy["decision"] == "STATUS_BLOCKED"
+        assert "mutating operation under READ_ONLY" in under_the_live_policy["reason"]
+
+    async def test_a_gated_step_becomes_a_refusal_under_a_tightened_lockdown(
+        self,
+    ) -> None:
+        """Tightening hardens the boundary: what the old posture merely
+        gated (a human could have approved it) the live LOCKDOWN refuses
+        outright — the stale grant cannot keep the old, softer answer."""
+        agent = PolicyRiskAgent()
+        network = [{"index": 0, "action": "curl https://example.com/feed"}]
+
+        under_the_grant = await _decide(agent, network, PermissionMode.AUTO)
+        assert under_the_grant["decision"] == "STATUS_APPROVED"
+        assert under_the_grant["requires_human_gate"] is True
+
+        under_the_live_policy = await _decide(agent, network, PermissionMode.LOCKDOWN)
+        assert under_the_live_policy["decision"] == "STATUS_BLOCKED"
+        assert "network egress attempted under LOCKDOWN" in under_the_live_policy["reason"]

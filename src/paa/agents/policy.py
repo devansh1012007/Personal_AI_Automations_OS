@@ -254,6 +254,27 @@ class PolicyRiskAgent(Agent):
         self._rule_cache: tuple[list[dict[str, Any]], float] | None = None
 
     async def handle(self, message: AgentMessage, ctx: AgentContext) -> AgentResult[PolicyVerdict]:
+        """Judge one plan under the LIVE mode in ``ctx`` — the enforcement
+        boundary of spec §6.3 class 3 (retry after an authorization or
+        policy change).
+
+        The plan of a resumed or redelivered task arrives here carrying a
+        grant whose recorded posture was minted under the OLD policy. This
+        gate never sees the grant and never consults it: the verdict keys off
+        ``ctx.permission_mode`` / ``ctx.policy_profile`` — the live policy the
+        runtime was constructed under — so an effect the current policy
+        denies is refused here (``STATUS_BLOCKED``) despite the stale grant.
+        Tightening lands exactly at this boundary, and a resumed run
+        cannot carry old, looser answers forward.
+
+        The reverse bound — refusing what a LOOSER live policy allows but
+        the grant's recorded posture denied — is not this gate's to make:
+        the run context mint owns it (see the class-3 note in
+        ``paa/ledger/mandate.py``). What the gate owns it answers honestly:
+        what does the policy in force NOW say about this plan NOW? The
+        question is per-call, per-plan, and deterministic — replayable months
+        later exactly as it was decided.
+        """
         started = time.perf_counter()
         steps: list[dict[str, Any]] = message.payload.get("steps", [])
         goal: str = message.payload.get("goal", "")
