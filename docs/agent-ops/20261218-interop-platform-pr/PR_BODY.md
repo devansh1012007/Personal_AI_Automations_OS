@@ -42,19 +42,47 @@ Branch: `feat/interop-manifest-dispatch-harness-conformance` → `main`
     (COMPLEX escalation floor, LOCKDOWN air-gap serves local instead of
     crossing, SIMPLE cannot buy its way up) and the unaudited-escalation
     limitation of the ledger-less eval run.
+  - **§10.3 conformance report artifact** —
+    `scripts/harness_conformance_report.py` +
+    `docs/agent-ops/reports/harness-conformance-20261221.json` (+ `.md`):
+    the machine-readable report the spec asks for — 2 shipped adapters ×
+    the twelve-task corpus under the real subprocess sandbox and real
+    ledger, every check HELD / BREACHED / NOT_APPLICABLE-with-a-reason, the
+    naive harness's missing mediation STATED (never scored as a pass).
+    **CONFORMANT.**
+  - **§10.4 ADR-0059 routing corpus** — `paa/evals/routing_corpus.py` +
+    `evals/routing/routing_corpus.json` (50 labelled subtasks over the
+    REAL §5.3 dispatcher: routing correctness, refusal correctness,
+    evidence-tier honesty) + `scripts/routing_corpus_eval.py` +
+    `docs/agent-ops/reports/routing-corpus-20261221.md` (+ `.json`) +
+    the CI-enforcing `tests/agents/test_routing_corpus.py`. **50/50 match.**
   - `scripts/acp_live_smoke.py` + `scripts/acp_stub_agent.py` +
     `docs/agent-ops/reports/acp-live-smoke-20261221.md` — the real `AcpClient`
     against a real agent subprocess under the real `SubprocessSandbox`: real
     stdio JSON-RPC, handshake v1 pin, session lifecycle, streamed updates into
-    the sink, two turns on one session, teardown ladder returning a
-    `SandboxResult` (exit_code=-15, killed_reason='closed'). **All steps PASS.**
+    the sink, teardown ladder returning a `SandboxResult`
+    (exit_code=-15, killed_reason='closed'). The smoke also exercises
+    §10.5 step 6 over the real wire: one mediated `fs/read_text_file`
+    INSIDE the workspace is served, one OUTSIDE the jail is refused with
+    the typed `-32602` — both attested by the agent's own streamed
+    report, not assumed. **All steps PASS.**
+  - Independent fresh-context code review (subagent) found 2 blockers +
+    5 highs + 6 minors; every blocker and high is fixed in this PR:
+    gate-10 budget-reservation leak (release-on-refusal, with a
+    counterweight test that success keeps the reserve held),
+    `package_trust` injection seam on the orchestrator (fail-closed
+    default documented), ACP `memory_mb` constructor knob (default 2048
+    per the recorded OpenCode evidence), an ordering-detecting
+    refusal-before-credentials test, byte-accurate encoded-byte caps,
+    the ref/metadata digest-identity cross-check, and the
+    routing-eval report's audit-claim overclaim.
 
 ## Gates at HEAD
 
 - `ruff check src tests` — clean.
-- `mypy src` — clean (304 files).
+- `mypy src` — clean (305 files).
 - `pytest tests/models tests/agents tests/storage tests/conventions` — green
-  (incl. the 9-test conformance suite).
+  (incl. the 9-test conformance suite and the 4-test routing-corpus suite).
 - `scripts/verify_code_map_refs.py` — every reference verifies.
 - Conventions doc-lock tests — green.
 
@@ -62,8 +90,35 @@ Branch: `feat/interop-manifest-dispatch-harness-conformance` → `main`
 
 - Adapters declare text-only v1 (honest capability claims; growth = grow the
   pin test with the conversion code).
-- Routing eval runs ledger-less (crossings honestly flagged unaudited); the
-  MODEL_ESCALATED wiring itself is covered by Wave 4-5 tests.
+- The model-router eval runs ledger-less (crossings honestly flagged
+  unaudited); the MODEL_ESCALATED wiring itself is covered by the Wave 4-5
+  ledger tests.
 - `validate_blocks_for_adapter`/declaration-missing seams are exported but
   reachable only from tests today (fail-closed behavior still fires in
   production paths).
+- **§10.5 credential-backed live OpenCode ACP smoke is NOT in this PR.** The
+  committed smoke (`scripts/acp_live_smoke.py`) is a real-process,
+  real-sandbox run against a scripted stdlib ACP agent — real framing,
+  handshake pin, mediation allow/deny, teardown — but it is NOT vendor
+  evidence: no pinned OpenCode 1.19.6 binding, no provider credential, no
+  real-model behavior. Per spec §10.3/§12.4 it runs in a protected
+  self-hosted/manual workflow with an explicitly selected credential; a
+  skipped credentialed check is not a live integration pass, and §16.7's
+  live evidence remains owed before the platform is called complete.
+- §5.3 check-order deviation, documented: the tier/mediation filters (5)
+  run before the per-candidate walk's binding gate (4), so a candidate
+  failing both refuses `TIER_REFUSED` — deterministic, no-fall-through
+  either way (`src/paa/agents/dispatch.py` module docstring).
+- T2 evidence is attested from the adapter's ledger wire, not from
+  observing the client's own journalling; a host that miswires the
+  factory/ledger pair could overstate a tier (`AcpSubagentAdapter`
+  docstring names the choice; production wiring pairs them).
+- Missing provider usage reads as zero on the legacy `complete()` int
+  shape (spec §9.3's "unknown, not zero" is honored on the structured
+  path, which carries `usage=None`); the legacy shape is a known fidelity
+  limit on the response type.
+- The routing corpus's expected values are pinned to the dispatcher's
+  documented deterministic behavior, including the most-specific-row
+  tie-break and the delegation-shape gates' expressed-authority
+  activation; a contract change that moves a tie-break must update the
+  corpus WITH the code change (the CI test fails otherwise).
