@@ -22,3 +22,9 @@ Executes the agent-executable remainder of the PAA Master Completion Specificati
 - Per-wave gates: `docs/agent-ops/20261221-completion/gates/` (baseline + w1/w2/w3).
 - Reviews: independent code + test reviewers per wave, improvement pass per wave, delta reviews, and a final cross-wave integration review (1 BLOCKER + 1 MAJOR found and **fixed** — see `reports/final/`).
 - Run summary: `docs/agent-ops/20261221-completion/SUMMARY.md`.
+
+## Post-run integration & final CI evidence
+
+Main advanced mid-run (another session's PR #72 post-interop marketplace fixes + PR #77 docs truth-sweep). Integrated into this branch (merge `236007cc`, integration report: `docs/agent-ops/20261221-completion/reports/final/INT-01-T-402.md`): 15 conflicts resolved semantically — both sides' behavior survives (PR #72's new tests pass by name in the merged tree; 1996 collected, 0 failed in the merged area). Full local gate re-run post-merge: ruff clean, mypy (315 files), CODE_MAP 0 broken, conventions green, status green, full pytest in 4 chunks exit 0.
+
+CI: the `pull_request` trigger did not fire for this PR (GitHub-side; noted honestly), so the full matrix was dispatched on the exact branch heads via `workflow_dispatch`: pre-merge head `aeaeeaa9` (run 50903125988 — all 9 jobs success) and the final merged head `6f75f8c4` (run 50914178971 — **all 9 jobs success**: gate minimal/dev/all, coverage floor 84, status --check, packaging, pip-audit, embed separation, ChatApp lifecycle).
