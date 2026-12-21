@@ -641,7 +641,7 @@ class ChiefOrchestrator:
             state = await project(self._ledger, correlation_id)
             return TaskOutcome(uuid.UUID(str(correlation_id)), state.phase, state)
 
-        agent_ctx = self._context_for(state)
+        agent_ctx = await self._context_for(state)
         task = PipelineTask(
             correlation_id=agent_ctx.correlation_id,
             session_id=agent_ctx.session_id,
@@ -706,7 +706,7 @@ class ChiefOrchestrator:
         """Mint the capability facade for one run — the host grants (ADR-0051)."""
         return BuiltinPipelineFacade(self, self._pipeline.stages, agent_ctx)
 
-    def _context_for(self, state: TaskProjection) -> AgentContext:
+    async def _context_for(self, state: TaskProjection) -> AgentContext:
         profile = MODALITY_PROFILES[state.modality]
         metadata: dict[str, Any] = {}
         if state.workspace_path:
@@ -726,11 +726,42 @@ class ChiefOrchestrator:
             correlation_id=uuid.UUID(state.correlation_id),
             session_id=uuid.UUID(state.session_id) if state.session_id else None,
             modality=state.modality,
-            permission_mode=self._mode,
+            permission_mode=await self._grant_bounded_mode(state),
             policy_profile=self._policy_profile,
             tokens_budget=profile.token_ceiling,
             metadata=metadata,
         )
+
+    async def _grant_bounded_mode(self, state: TaskProjection) -> PermissionMode:
+        """The live mode, bounded by the persisted grant's recorded posture.
+
+        Spec §6.3 class 3's one missing guarantee (T-304's decision,
+        landed as T-309): a resumed or redelivered lineage continues under
+        its ORIGINAL grant, so a posture the grant's recorded
+        ``scope.permission_mode`` denies stays denied even when the live
+        policy now allows it — the run context mint is the seam that
+        owns the bound (the gate's verdicts key off
+        ``ctx.permission_mode``, and the dispatch view of the grant is the
+        ledger's own truth, re-read here through the same
+        ``_dispatch_mandate_seed`` every delegated dispatch reads).
+
+        The bound is a grant-row ceiling, not an invented strictness
+        order: when the live mode's grant-matrix row is covered by the
+        recorded posture's row (``live.granted ⊆ recorded.granted``)
+        the live mode wins — the CURRENT policy governs per-call
+        enforcement, so a tightened live posture keeps refusing effects
+        the old grant allowed (class 3's (b) leg) and an equal row (AUTO
+        and ASK share theirs) is the same authority under a different
+        gate policy. When the live row grants anything the recorded row
+        does not, the recorded posture is minted — the run stays
+        inside its original mandate, never wider. A grant without a
+        recorded posture (pre-mandate lineage, absent key) leaves the live
+        mode unchanged, the legacy shape.
+        """
+        seed = await self._dispatch_mandate_seed(uuid.UUID(state.correlation_id))
+        if seed is None or seed.permission_mode is None:
+            return self._mode
+        return _grant_bounded_mode(self._mode, seed.permission_mode)
 
     def message(
         self, state: TaskProjection, ctx: AgentContext, intent: MessageType, payload: dict[str, Any]
@@ -2197,6 +2228,13 @@ class _PersistedMandate:
     """The dispatch view of one lineage's ``MANDATE_GRANTED`` payload."""
 
     budget: int | None
+    permission_mode: str | None
+    """The grant's recorded ``scope.permission_mode`` (T-304/T-309): the
+    posture the grant was minted under, read by the run-context mint's
+    grant-posture bound (``_grant_bounded_mode``). ``None`` when the
+    payload carries no readable posture — pre-mandate lineages and
+    grants recorded without one — which leaves the live mode
+    unbounded, the legacy shape."""
     delegated_write_domains: tuple[str, ...]
     delegated_write_domains_expressed: bool
     """The payload carried ``delegated_write_domains`` as a list at all —
@@ -2355,6 +2393,8 @@ def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | 
     scope = payload.get("scope")
     if not isinstance(scope, dict):
         return None
+    permission_mode = scope.get("permission_mode")
+    recorded_mode = permission_mode if isinstance(permission_mode, str) else None
     domains = scope.get("delegated_write_domains")
     domains_expressed = isinstance(domains, list)
     capabilities = scope.get("allowed_capabilities")
@@ -2386,6 +2426,7 @@ def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | 
         raw_budget = None
     return _PersistedMandate(
         budget=raw_budget,
+        permission_mode=recorded_mode,
         delegated_write_domains=(
             tuple(str(domain) for domain in domains)
             if isinstance(domains, list)
@@ -2411,6 +2452,39 @@ def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | 
         expires_at=expires_at,
         session_id=session_id if isinstance(session_id, str) else None,
     )
+
+
+def _grant_bounded_mode(live: PermissionMode, recorded: str | None) -> PermissionMode:
+    """The grant-row ceiling over the permission-mode matrix (T-309).
+
+    Pure on purpose — the same discipline as
+    :func:`paa.agents.dispatch.intersect_authority`: the bound is
+    decidable without I/O, so it is stated where it can be read and
+    tested alone, and the reading of the grant stays where the ledger is.
+
+    ``recorded`` is the grant's ``scope.permission_mode`` string; a value
+    outside the closed vocabulary (an unparseable posture) reads as no
+    bound — the tolerant-parse discipline ``_persisted_dispatch_mandate``
+    applies to every payload field, so a shape this binary does not
+    recognise degrades to the neutral value rather than crashing the run
+    door.
+    """
+    if recorded is None:
+        return live
+    known = {mode.value for mode in PermissionMode}
+    if recorded not in known:
+        return live
+    recorded_mode = PermissionMode(recorded)
+    if live.granted <= recorded_mode.granted:
+        # The live posture is at or below the grant's row: the CURRENT
+        # policy governs per-call enforcement (class 3's (b) leg — a
+        # tightened live posture keeps refusing what the old grant
+        # allowed; the grant never loosens the gate).
+        return live
+    # The live policy would grant permissions the recorded posture does
+    # not: the resumed run stays inside its original mandate — the
+    # recorded posture is minted, never wider than the grant.
+    return recorded_mode
 
 
 # ---------------------------------------------------------------------------

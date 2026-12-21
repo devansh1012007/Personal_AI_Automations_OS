@@ -937,11 +937,15 @@ class TestResumeAfterPolicyChange:
     src/paa/ledger/mandate.py and the W3-IMPL-04 report): the resumed run
     continues under its ORIGINAL grant — the authority trail (the head
     ``MANDATE_GRANTED`` bytes) is never rewritten, and redelivery mints no
-    new grant — while every per-call check runs under the CURRENT policy, so
-    an effect the new policy denies is refused at the enforcement boundary
-    despite the old grant. The alternative semantics (re-validate the grant's
-    policy version at resume, or run the per-call checks under the grant's
-    recorded posture) are what these tests exist to keep out: each one names
+    new grant — while the run context's minted posture is the stricter of
+    the CURRENT mode and the grant's recorded ``scope.permission_mode``
+    (T-309's ``_context_for`` bound): an effect the new policy denies is
+    refused at the enforcement boundary despite the old grant, and a
+    posture the original grant denied stays denied despite a loosened
+    policy. The alternative semantics these tests keep out: re-validating
+    the grant's policy version at resume (a rewrite of an authorisation
+    decision the OLD policy already made), or minting the live mode
+    unbounded (an authority upgrade the grant never gave). Each test names
     the decision it pins.
     """
 
@@ -1024,11 +1028,11 @@ class TestResumeAfterPolicyChange:
         """(c) Redelivery mints no grant — widened or otherwise.
 
         Granted under the tight READ_ONLY posture, the policy loosens to SAFE
-        before the redelivery. The run is driven to completion, and the
+        before the redelivery. The run is driven under the grant's own
+        posture (the reverse bound below refuses the mutating step), and the
         lineage still carries exactly the one grant submit wrote, byte for
-        byte: neither the requeue nor the run re-stamps authority. (Whether
-        the resumed run may execute a posture the grant denied is pinned
-        separately below — it is the one guarantee still missing.)
+        byte: neither the requeue nor the run re-stamps authority, and the
+        bound that reads the grant never rewrites it.
         """
         cid, grant_before = await _submit_under(ledger, PermissionMode.READ_ONLY)
 
@@ -1044,33 +1048,20 @@ class TestResumeAfterPolicyChange:
         assert EventType.MANDATE_REFUSED not in [e.event_type for e in events]
         assert count_bases(events).explicit == 1
 
-    @pytest.mark.xfail(
-        reason=(
-            "The resumed run's per-call posture follows the live mode only: "
-            "ChiefOrchestrator._context_for (src/paa/agents/orchestrator.py:725-733) "
-            "mints AgentContext.permission_mode from the construction-time mode and "
-            "never bounds it by the persisted grant's scope.permission_mode — the "
-            "dispatch view of the grant (_PersistedMandate) does not even carry the "
-            "field. A grant recorded under read_only therefore widens to the live "
-            "safe posture on redelivery: an authority upgrade the grant never gave. "
-            "Promotion (NEED posted to COMMS): bound the minted mode by the grant's "
-            "recorded posture at the _context_for boundary, then delete this pin and "
-            "assert BLOCKED here — the run must stay inside its original mandate."
-        ),
-        strict=True,
-    )
     async def test_a_loosened_policy_does_not_widen_the_grants_posture(
         self, ledger: LedgerStore
     ) -> None:
-        """The one missing class-3 guarantee, pinned as a known gap.
+        """The reverse bound: a loosened live policy cannot widen the grant.
 
-        The honest semantics — a resumed run continues under its ORIGINAL
-        mandate — means a posture the grant denied stays denied even when
-        the current policy now allows it. The code does not guarantee this
-        today: the per-call posture is the live mode alone. This test is the
-        fail-first witness: it asserts the honest outcome and fails today;
-        ``strict=True`` keeps the promotion loud (an XPASS means the bound
-        landed and this pin must be replaced by the plain assertion).
+        The resumed run continues under its ORIGINAL mandate, so a posture
+        the grant's recorded ``scope.permission_mode`` denied stays denied
+        even when the current policy now allows it: the grant was minted
+        under READ_ONLY, the live policy loosens to SAFE, and the mutating
+        step the grant never allowed is refused — ``POLICY_BLOCKED``,
+        never an authority upgrade the grant did not give. (This was the
+        class-3 gap pinned as a strict xfail by W3-IMPL-04; T-309 landed
+        the ``_context_for`` bound — mint the stricter of the live mode
+        and the grant's recorded posture — and promoted this pin.)
         """
         cid, _grant_before = await _submit_under(ledger, PermissionMode.READ_ONLY)
 
@@ -1082,6 +1073,13 @@ class TestResumeAfterPolicyChange:
             "a read_only grant must not execute a mutating step because the live "
             "policy loosened"
         )
+        events = await ledger.read_correlation(cid)
+        blocked = next(e for e in events if e.event_type is EventType.POLICY_BLOCKED)
+        assert "mutating operation under READ_ONLY" in blocked.payload["reason"]
+        # The grant's own bytes are untouched by the bound: it mints the run
+        # context, it never rewrites authority.
+        grants = [e for e in events if e.event_type is EventType.MANDATE_GRANTED]
+        assert len(grants) == 1
 
     async def test_strict_mode_tightening_does_not_retro_refuse_a_resumed_grant(
         self, ledger: LedgerStore
