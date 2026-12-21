@@ -120,10 +120,10 @@ class SubagentManifest:
     source_package_digest: str | None = None
     """The exact installed package digest backing this row, or ``None``.
 
-    A bare hex sha256 when set (the specialist package contract's digest
-    shape, §7.2); the dispatcher consults the trust boundary over exactly
-    this string, and the §7.4 runtime resolves the specialist by it —
-    never by package name."""
+    Accepts legacy bare v1 SHA-256 and the current versioned ``v2:<hex>``
+    package hash. The installer stores the signed package manifest's
+    digest verbatim; dispatch and the §7.4 runtime compare that exact
+    identity, never a normalized or package-name-derived substitute."""
     source_package_version: str | None = None
     """The package version ``source_package_digest`` resolves to, or ``None``."""
 
@@ -181,18 +181,18 @@ class SubagentManifest:
                 manifest=self.id,
                 harness_kind=self.harness_kind,
             )
-        if self.source_package_digest is not None and not (
-            len(self.source_package_digest) == 64
-            and all(c in "0123456789abcdef" for c in self.source_package_digest)
-        ):
-            # The digest is the identity dispatch's check (10) consults: a
-            # row bound to a non-sha256 string is a row bound to nothing,
-            # refused at registration rather than at dispatch.
-            raise PaaError(
-                "source_package_digest must be a bare hex sha256 digest when set",
-                manifest=self.id,
-                source_package_digest=f"<{len(self.source_package_digest)} chars>",
-            )
+        if self.source_package_digest is not None:
+            digest = self.source_package_digest
+            # Validate the versioned value verbatim; never strip signed framing.
+            bare_digest = digest[3:] if digest.startswith("v2:") else digest
+            if len(bare_digest) != 64 or not all(
+                c in "0123456789abcdef" for c in bare_digest
+            ):
+                raise PaaError(
+                    "source_package_digest must be a v1 hex sha256 or v2:<hex> digest",
+                    manifest=self.id,
+                    source_package_digest=f"<{len(digest)} chars>",
+                )
 
 
 class SubagentRegistry:
