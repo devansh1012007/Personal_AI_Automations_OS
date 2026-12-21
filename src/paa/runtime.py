@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -252,6 +253,16 @@ class Runtime:
     and joined to the ledger lineage by ``correlation_id``. ``None`` only
     on a hand-constructed Runtime; :meth:`build` always wires it.
     """
+    specialist_registry: Any = None
+    """The specialist install registry (C1) behind the orchestrator's
+    package-trust boundary — operator state read at every consult, not
+    truth.
+
+    Held on the runtime so :meth:`close` can release its dedicated
+    synchronous connection; ``None`` when the wiring degraded (a
+    PostgreSQL backend, a boot-time failure) — the boundary then refuses
+    package-bound rows fail-closed and everything else is unchanged.
+    """
     _boot_report: Any = None
 
     # -- lifecycle ---------------------------------------------------------
@@ -278,6 +289,7 @@ class Runtime:
             (getattr(self.vector_store, "close", None), "vector"),
             (getattr(self.queue, "close", None), "queue"),
             (self._close_model_layer, "model_router"),
+            (getattr(self.specialist_registry, "close", None), "specialist_registry"),
             (self.db.close, "db"),
         ):
             if closer is None:
@@ -933,6 +945,16 @@ class Runtime:
             tracer = Tracer(settings)
             runs = ExecutionRunRepository(db)
 
+            # The specialist install wiring (C1): the registry-backed trust
+            # boundary for dispatch gate 10, plus the package-bound manifest
+            # rows installed records project to. Degrade-never-raise — see
+            # ``_wire_specialists``; ``None`` on either seam is the
+            # orchestrator's documented default (fail-closed for bound rows,
+            # the shipped registry for the manifest store).
+            specialist_boundary, specialist_rows, specialist_registry = _wire_specialists(
+                db, settings
+            )
+
             orchestrator = ChiefOrchestrator(
                 ledger,
                 context_builder=agents["context_builder_planner"],
@@ -949,6 +971,8 @@ class Runtime:
                 permission_mode=settings.policy.mode,
                 policy_profile=settings.policy.profile,
                 tracer=tracer,
+                subagent_registry=specialist_rows,
+                package_trust_boundary=specialist_boundary,
             )
 
             runtime = cls(
@@ -967,6 +991,7 @@ class Runtime:
                 memory_creator=memory_creator,
                 tracer=tracer,
                 runs=runs,
+                specialist_registry=specialist_registry,
             )
 
             if run_recovery:
@@ -1084,6 +1109,97 @@ def _try_blob_store(settings: Settings) -> Any:
     except Exception as exc:
         log.warning("runtime.blob_store_unavailable", error=str(exc))
         return None
+
+
+def _wire_specialists(db: RelationalBackend, settings: Settings) -> tuple[Any, Any, Any]:
+    """(C1) The specialist install wiring: registry, boundary, manifest rows.
+
+    Returns ``(package_trust_boundary, subagent_registry, install_registry)``
+    for the orchestrator's two injection seams plus the runtime's own close
+    hook, or ``(None, None, None)`` — never a raise — when the wiring cannot
+    be built. ``None`` costs the *installed-package* dispatches only: gate 10
+    keeps its documented fail-closed default (``UNTRUSTED_PACKAGE`` for a
+    package-bound row) and every shipped unbound row dispatches exactly as
+    before, so a boot this degrades on is a boot that still works.
+
+    The shape is INV-04 Option A: a DB-backed
+    :class:`~paa.marketplace.specialist_registry.SpecialistInstallRegistry`
+    over the installer's own evidence table (plus the module-owned
+    revocation store and the additive ``package_digest`` column), wrapped in
+    the existing
+    :class:`~paa.marketplace.specialist_runtime.RegistryPackageTrustBoundary`
+    and passed to ``ChiefOrchestrator(package_trust_boundary=...)`` — the
+    seam the orchestrator has carried since WS3, which the ambient runtime
+    simply never fed. The installed records are projected into a manifest
+    registry through the *existing* ``SubagentRegistry.register`` (the
+    raised refusals — a binding or tier overclaim, a manifest id already
+    taken — are operator-facing: they are logged as warnings and the one
+    offending record is skipped, so one bad package cannot cost the others
+    their trust wiring, and no refusal is weakened to let one through).
+
+    The registry serves the embedded SQLite backend (a synchronous read
+    path over the local file the Protocol's sync surface needs); a
+    PostgreSQL backend gets the warning and the fail-closed default — a
+    named follow-up, not a silent ignore.
+
+    Last, the C6 crash-window sweep (§7.3's named deferral: staged bytes
+    land before the evidence row, and the zero-trace cleanup covers raised
+    exceptions only) runs here, after the DB is connected, in its own
+    degrade-never-raise guard so a sweep failure can never cost the wiring
+    — it reclaims disk only.
+    """
+    registry: Any = None
+    try:
+        from paa.agents.manifest import shipped_registry
+        from paa.marketplace.specialist_registry import (
+            SpecialistInstallRegistry,
+            manifest_row,
+        )
+        from paa.marketplace.specialist_runtime import RegistryPackageTrustBoundary
+
+        path = getattr(db, "path", None)
+        if not isinstance(path, Path):
+            log.warning(
+                "runtime.specialist_registry_unavailable",
+                backend=type(db).__name__,
+                detail="the specialist registry v1 serves the embedded sqlite "
+                "backend; package-bound rows fail closed on postgres",
+            )
+            return None, None, None
+        registry = SpecialistInstallRegistry(path, settings.home)
+        registry.ensure_tables()
+        boundary = RegistryPackageTrustBoundary(registry)
+        rows = shipped_registry()
+        for record in registry.installed_records():
+            try:
+                rows.register(manifest_row(record))
+            except PaaError as exc:
+                # The registry's own refusals (manifest.py) are
+                # operator-facing boundary conditions: logged, and the one
+                # offending record stays undispatchable rather than being
+                # widened to fit.
+                log.warning(
+                    "runtime.specialist_manifest_refused",
+                    manifest=record.manifest_id,
+                    package=record.declaration.package_name,
+                    error=redact(str(exc)),
+                )
+        try:
+            removed = registry.reconcile_staging()
+            if removed:
+                log.info("runtime.specialist_orphans_reclaimed", removed=removed)
+        except Exception as exc:
+            log.warning("runtime.specialist_reconcile_failed", error=redact(str(exc)))
+        return boundary, rows, registry
+    except Exception as exc:
+        # The registry's dedicated connection, if one opened before the
+        # failure, is this failure's to close — degrade-never-raise must not
+        # be degrade-and-leak.
+        if registry is not None:
+            with contextlib.suppress(Exception):
+                registry.close()
+        log.warning("runtime.specialist_wiring_unavailable", error=redact(str(exc)))
+        return None, None, None
 
 
 def _build_memory_creator(
