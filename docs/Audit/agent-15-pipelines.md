@@ -57,7 +57,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: consistency / honesty
 - Component: pipelines.compose / cli / runtime
-- Location: src/paa/pipelines/compose.py:755-779 (stub runner); src/paa/cli/pipeline.py:749 (`runners = default_host_runners(registry)`); src/paa/runtime.py:496 (`runners=default_host_runners(registry)`)
+- Location: src/paa/pipelines/compose.py:755-779 (stub runner); src/paa/cli/pipeline.py:749 (`runners = default_host_runners(registry)`); src/paa/runtime.py:505 (`runners=default_host_runners(registry)`)
 - Root cause: `default_host_runners` — the only runner table both production composition doors use — mints a runner that returns `PipelineResult(status=COMPLETED, summary=f"delegation received by {run.name}")` without executing anything (compose.py:783-788). The docstring admits "Wiring the full one-shot drivers per worker is the improve-wave follow-up", but the consumers present it as real delegation: the CLI driver's docstring (cli/pipeline.py:592-594) claims "The workers are the registered builtins' own one-shot drivers".
 - Trigger: any `builtin.manager` run through either production door, e.g. `paa pipeline run builtin.manager '{"delegations":[{"pipeline":"coder.tool-loop","goal":"fix the test"}]}'`.
 - Expected: a journalled `sub_run` COMPLETED row attests the child actually ran (the ledger-is-the-truth invariant).
@@ -155,7 +155,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: correctness / resource-limits
 - Component: pipelines.base / builtin / compose
-- Location: src/paa/pipelines/base.py:328-343 (`RunLimits` docstring claims "the facade's budget checks are always live regardless" — the built-in facade contains no budget checks); src/paa/pipelines/builtin.py (no max_calls/max_tokens/max_wall_s reference in the facade or pipeline); src/paa/pipelines/compose.py:379-388 (wallet keys checked `<= 0` but never decremented per call); src/paa/pipelines/rpc_host.py:988-1002 (max_calls/max_sub_runs enforced per call — the only enforcement point); docs/adr/0050 (journal rows "bounded by the manifest's max_calls")
+- Location: src/paa/pipelines/base.py:328-343 (`RunLimits` docstring claims "the facade's budget checks are always live regardless" — the built-in facade contains no budget checks); src/paa/pipelines/builtin.py (no max_calls/max_tokens/max_wall_s reference in the facade or pipeline); src/paa/pipelines/compose.py:379-388 (wallet keys checked `<= 0` but never decremented per call); src/paa/pipelines/rpc_host.py:1758-1779 (max_calls/max_sub_runs enforced per call on the facade surface, mirrored for the reshaped methods at :1942-1951); docs/adr/0050 (journal rows "bounded by the manifest's max_calls")
 - Root cause: `max_calls` is treated as a grant-allocation quantity in composition (halved, never consumed) and is absent in the built-in facade; `max_wall_s`/`max_tokens` bind only via the sandbox session on the RPC/sandboxed paths.
 - Trigger: an in-process pipeline with a declared `max_calls` that loops makes unbounded capability calls; every call adds PROPOSED+outcome rows.
 - Expected: the manifest's `[limits]` bind every run (ADR-0052), and journal growth is bounded (ADR-0050).
@@ -211,7 +211,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: consistency / wire parity
 - Component: pipelines.rpc_host
-- Location: src/paa/pipelines/rpc_host.py:1104-1111 (returns `{"status", "summary", "metrics"}` only); contrast src/paa/pipelines/compose.py:525-535 (`_result_payload` includes `artifacts`) and src/paa/pipelines/rpc_host.py:399-426 (`_fold_run_result` keeps them for `pipeline.run`)
+- Location: src/paa/pipelines/rpc_host.py:2377-2384 (returns `{"status", "summary", "metrics"}` only); contrast src/paa/pipelines/compose.py:525-535 (`_result_payload` includes `artifacts`) and src/paa/pipelines/rpc_host.py:1001-1047 (`_fold_run_result` keeps them for `pipeline.run`)
 - Root cause: the wire fold of a sub_run result omits the `[{kind, sha256}]` artifacts ADR-0055 §5 names part of the frozen result vocabulary.
 - Trigger: an out-of-process child calls `ctx.sub_run`; the composed child produces artifacts.
 - Expected: in-process and wire sub_run return the same result shape (the freeze's "one wire, three users" rule).

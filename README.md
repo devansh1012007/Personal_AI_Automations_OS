@@ -70,8 +70,6 @@ paa verify <bundle-dir>          # offline verification on a clean machine: hash
                                  #   signature, key — exit 0 only when every door held
 paa mcp serve                    # MCP server over stdio — spawn me from your harness
 paa memory facts <entity>        # live facts for one entity (also: search/signals/drain/world-model)
-paa memory conflicts list       # review quarantined contradictions
-paa memory conflicts resolve <id> challenger  # record a human tie-break
 paa agent "fix the failing test" # the router-backed coder loop
 ```
 
@@ -328,7 +326,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Credential broker v0 + connector manifests + the harness engineer's config gate (ADR-0062) | Tested | 80 (credentials 23 + connectors 26 + harness_engineer 31) |
 
 <!-- STATUS:BEGIN -->
-**Generated status** (`scripts/status.py`): 290 `src/**/*.py` files, 144,441 physical lines; 8,522 tests collected.
+**Generated status** (`scripts/status.py`): 305 `src/**/*.py` files, 158,491 physical lines; 9,256 tests collected.
 Method: physical lines count blank and comment lines (`Path.read_text` + `splitlines` over `src/**/*.py`); collected = `pytest --collect-only -q -o addopts=""`. Outcome counts are not measured here (host-dependent); run `python -m pytest tests/ -q`.
 <!-- STATUS:END -->
 

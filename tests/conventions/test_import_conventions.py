@@ -162,7 +162,10 @@ FAMILY = (
 #: to convert, more than four of the ten ``C`` members cost. What separates
 #: them is the *intent* the guard records.
 TYPE_CHECKING_CLASSES: dict[str, str] = {
+    "paa.agents.acp_adapter": "E",
     "paa.agents.base": "C",
+    "paa.agents.command_adapter": "E",
+    "paa.agents.invocation": "E",
     "paa.agents.orchestrator": "C",
     "paa.chat.extensions": "E",
     "paa.chat.service": "C",
@@ -196,6 +199,7 @@ TYPE_CHECKING_CLASSES: dict[str, str] = {
     "paa.improvement.reflection": "C",
     "paa.memory.creator": "E",
     "paa.models": "E",
+    "paa.models.adapter_blocks": "E",
     "paa.models.embeddings": "C",
     "paa.models.registry": "E",
     "paa.models.router": "C",
@@ -235,6 +239,21 @@ TYPE_CHECKING_CLASS_KEYS: frozenset[str] = frozenset({"A", "B", "C", "D", "E"})
 #: disagrees with a class can re-run the measurement rather than argue with
 #: the table.
 TYPE_CHECKING_NOTES: dict[str, str] = {
+    "paa.agents.acp_adapter": (
+        "names paa.coder.permissions, paa.ledger.store, paa.sandbox.base and "
+        "paa.thread.harness for annotation-only seams; all first-party, all "
+        "resolved lazily at call time, converting breaks no import"
+    ),
+    "paa.agents.command_adapter": (
+        "names paa.sandbox.base and paa.thread.harness for annotation-only "
+        "seams; both first-party, both resolved lazily at call time, "
+        "converting breaks no import"
+    ),
+    "paa.agents.invocation": (
+        "names paa.agents.dispatch and paa.agents.manifest for the frozen "
+        "protocol's annotation-only fields; both first-party and both "
+        "resolved lazily by callers, converting breaks no import"
+    ),
     "paa.chat.extensions": (
         "names paa.sandbox.base and paa.validation.ast_scanner for the "
         "constructor's annotation-only seams, both already on the module's "
@@ -347,6 +366,10 @@ TYPE_CHECKING_NOTES: dict[str, str] = {
         "names paa.memory.contradiction, which it already imports at runtime: -0.5 ms"
     ),
     "paa.models": "names paa.config and paa.ledger.store: +15.1 ms",
+    "paa.models.adapter_blocks": (
+        "names paa.models.base CompletionRequest, which the adapters "
+        "already import at runtime: ~0 ms"
+    ),
     "paa.models.embeddings": "names paa.storage.vector.embeddings: +48.0 ms",
     "paa.models.registry": "names paa.config.ModelSettings: +0.2 ms",
     "paa.models.router": "names paa.ledger.store, which it does not otherwise import: +14.4 ms",

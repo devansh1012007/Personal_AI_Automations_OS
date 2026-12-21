@@ -130,20 +130,20 @@ from paa.docsgraph import (
 #: list of pins for citations nobody writes any more.
 PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     # The architecture doc's Chain A: task submission and execution.
-    ("docs/architecture/component-interactions.md", "runtime.py:334", "async def submit("),
-    ("docs/architecture/component-interactions.md", "runtime.py:444", "async def run("),
+    ("docs/architecture/component-interactions.md", "runtime.py:343", "async def submit("),
+    ("docs/architecture/component-interactions.md", "runtime.py:453", "async def run("),
     (
         "docs/architecture/component-interactions.md",
-        "src/paa/agents/orchestrator.py:416",
+        "src/paa/agents/orchestrator.py:429",
         "async def submit(",
     ),
     (
         "docs/architecture/component-interactions.md",
-        "src/paa/agents/orchestrator.py:569",
+        "src/paa/agents/orchestrator.py:582",
         "async def run(",
     ),
     ("docs/architecture/component-interactions.md", "ledger/store.py:145", "async def append("),
-    ("docs/architecture/component-interactions.md", "ledger/replay.py:579", "async def project("),
+    ("docs/architecture/component-interactions.md", "ledger/replay.py:589", "async def project("),
     (
         "docs/architecture/component-interactions.md",
         "context_agents.py:443",
@@ -152,18 +152,18 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ("docs/architecture/component-interactions.md", "reasoning.py:89", "class StrategicPlanner"),
     ("docs/architecture/component-interactions.md", "policy.py:256", "async def handle("),
     # The doors the module docs name.
-    ("docs/modules/daemon.md", "runtime.py:742", "async def boot_recovery"),
-    ("docs/modules/ledger.md", "runtime.py:772", "async def build("),
-    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:772", "async def build("),
+    ("docs/modules/daemon.md", "runtime.py:751", "async def boot_recovery"),
+    ("docs/modules/ledger.md", "runtime.py:781", "async def build("),
+    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:781", "async def build("),
     # The extensibility re-audit's own evidence.
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:334",
+        "src/paa/runtime.py:343",
         "async def submit(",
     ),
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:444",
+        "src/paa/runtime.py:453",
         "async def run(",
     ),
     (

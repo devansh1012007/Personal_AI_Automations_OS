@@ -26,9 +26,9 @@ live-server run still needs a pass (parity + backend verification pending).
 
 ## Runtime startup
 
-Programmatic: `Runtime.build()` (`src/paa/runtime.py:772`):
+Programmatic: `Runtime.build()` (`src/paa/runtime.py:781`):
 1. `Settings()` → `ensure_directories()` creates all state dirs
-   (`config.py:912`).
+   (`config.py:942`).
 2. `Database` connects + applies `schema_sqlite.sql`.
 3. `LedgerStore(db)`.
 4. Model router built (or a `model_adapter` injected); `RouterModelAdapter`

@@ -36,6 +36,7 @@ class CommandKind(str, enum.Enum):
     LEDGER = "ledger"
     GATE = "gate"
     DOCTOR = "doctor"
+    REFRESH = "refresh"
     HELP = "help"
     IGNORE = "ignore"  # blank / whitespace-only line: swallow and continue
     QUIT = "quit"
@@ -81,6 +82,8 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
         return CommandResult(kind=CommandKind.HELP, note="type 'help' for the command list")
     if head == "doctor":
         return CommandResult(kind=CommandKind.DOCTOR)
+    if head in {"refresh", "r"}:
+        return CommandResult(kind=CommandKind.REFRESH)
 
     match head:
         case "new":
@@ -98,9 +101,8 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             if len(rest) < 1:
                 raise ValueError("usage: status <correlation-id>")
             cid = parse_correlation_id(rest[0])
-            existing = snapshot.row_for(cid)
-            if existing is None:
-                raise ValueError(f"no such task {rest[0]!r}")
+            # The snapshot only contains open tasks. Historical task
+            # projections are retrieved by the runner from the ledger.
             return CommandResult(
                 kind=CommandKind.STATUS,
                 args={"correlation_id": str(cid)},
@@ -109,9 +111,7 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             if len(rest) < 1:
                 raise ValueError("usage: ledger <correlation-id>")
             cid = parse_correlation_id(rest[0])
-            existing = snapshot.row_for(cid)
-            if existing is None:
-                raise ValueError(f"no such task {rest[0]!r}")
+            # Completed correlations remain accessible in ledger history.
             return CommandResult(
                 kind=CommandKind.LEDGER,
                 args={"correlation_id": str(cid)},
@@ -128,6 +128,11 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             in_note = False
             for tok in rest[1:]:
                 if tok in {"--approve", "--reject"}:
+                    if approved is not None:
+                        raise ValueError(
+                            "specify exactly one gate decision flag: "
+                            "--approve or --reject (not repeated or combined)"
+                        )
                     approved = tok == "--approve"
                     in_note = False
                 elif tok == "--note":

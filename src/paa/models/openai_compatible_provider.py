@@ -25,6 +25,7 @@ import httpx
 import structlog
 
 from paa.models._http import HttpModelProvider
+from paa.models.adapter_blocks import validate_request_blocks
 from paa.models.base import (
     CompletionRequest,
     CompletionResponse,
@@ -39,6 +40,13 @@ log = structlog.get_logger(__name__)
 
 class OpenAICompatibleProvider(HttpModelProvider):
     """Chat completions from any OpenAI-shaped endpoint."""
+
+    #: §9.3 block declaration — what this adapter's request/response
+    #: code can genuinely serialise today. Text alone is the honest v1
+    #: declaration; growing this set without the conversion code is a
+    #: capability claim the shared layer refuses on the adapter's behalf.
+    ACCEPTS_INPUT_BLOCKS: frozenset[str] = frozenset({"text"})
+    PRODUCES_OUTPUT_BLOCKS: frozenset[str] = frozenset({"text"})
 
     def __init__(
         self,
@@ -137,6 +145,9 @@ class OpenAICompatibleProvider(HttpModelProvider):
         return self._model
 
     async def complete(self, request: CompletionRequest) -> CompletionResponse:
+        # §9.2/§9.4(3): refuse undeclared block types before any
+        # credential release or network I/O.
+        validate_request_blocks(request, self)
         started = time.perf_counter()
         payload = await self._post_json(
             self._with_query(self._chat_path),

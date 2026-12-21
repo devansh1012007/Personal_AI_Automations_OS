@@ -58,7 +58,9 @@ def render_help(theme: Theme = DEFAULT_THEME) -> Panel:
         "ledger <id>         walk the event chain for <id>",
         "gate <id> [--approve|--reject]   clear or reject a human gate",
         "doctor              show which backends are live",
+        "refresh / r         refresh this snapshot",
         "help                this message",
+        "dashboard refreshes after each command; status/ledger accept historical IDs",
         "q / :q / :quit     exit the dashboard",
         "",
         "Tip: ``ledger`` shows every event in chronological order — that's the "
@@ -70,27 +72,35 @@ def render_help(theme: Theme = DEFAULT_THEME) -> Panel:
     )
 
 
+def _has_panel_data(value: Any) -> bool:
+    """Hide empty panel shells while preserving meaningful false/zero values."""
+    if value is None:
+        return False
+    if isinstance(value, (dict, list, tuple, set, str)):
+        return len(value) > 0
+    return True
+
+
 def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
     header = Text(
-        "paa — live dashboard",
+        "paa — command dashboard",
         style=theme.colour("dashboard.header"),
         justify="center",
     )
 
-    # PLAN:integration-fix:P006 — the five named panels always render (even
-    # when there are no open tasks), one sub-panel per field. ``None`` (or an
-    # empty container) renders "No data yet" — that empty state is the T07
-    # acceptance criterion, not a placeholder. Every user-controlled string
-    # below is wrapped in Text so it is data, never markup: a Panel built
-    # from a str (or a table cell that is a str) parses markup, so "[red]"
-    # text changes style and a bare "[/red]" raises MarkupError and kills the
-    # dashboard loop. Panel *titles* are fixed field names, never data.
+    # Empty panels are omitted so a clean installation does not spend its
+    # first screen on five bordered placeholders.
+    panel_specs = (
+        (snapshot.attention_top, _panel_attention),
+        (snapshot.memory_browser_counts, _panel_memory),
+        (snapshot.decision_tracker, _panel_decisions),
+        (snapshot.autonomy_state, _panel_autonomy),
+        (snapshot.agent_monitor, _panel_agents),
+    )
     panels: list[Any] = [
-        _panel_attention(snapshot.attention_top, theme),
-        _panel_memory(snapshot.memory_browser_counts, theme),
-        _panel_decisions(snapshot.decision_tracker, theme),
-        _panel_autonomy(snapshot.autonomy_state, theme),
-        _panel_agents(snapshot.agent_monitor, theme),
+        render_panel(value, theme)
+        for value, render_panel in panel_specs
+        if not _is_empty_panel(value)
     ]
 
     if not snapshot.rows:
@@ -98,7 +108,12 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
         # Text never parses console markup: the theme colour rides the
         # `style=` argument, not a bracketed tag inside the string (which
         # would render as literal "[grey50]…[/grey50]" junk).
-        empty = Text("no active tasks", justify="center", style=muted)
+        empty_label = (
+            f"tasks unavailable — {snapshot.tasks_error}"
+            if snapshot.tasks_error
+            else "no active tasks"
+        )
+        empty = Text(empty_label, justify="center", style=muted)
         # ``type(x or 'n/a')`` would print the *string's* class name —
         # "vector: str" — whenever no vector store is live, so the label
         # takes the type off the object itself and falls back to "n/a".
@@ -113,8 +128,11 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
             justify="center",
             style=muted,
         )
+        extras: list[Any] = panels or [
+            Text("no additional panels have data yet", style=muted, justify="center")
+        ]
         return Panel(
-            Group(header, empty, summary, *panels),
+            Group(header, empty, summary, *extras),
             border_style=theme.colour("dashboard.border"),
         )
 
@@ -139,7 +157,7 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
         )
 
     footer = Text(
-        "type a command and press Enter; live updates refresh on each poll tick.",
+        "type a command and press Enter; use refresh to poll the runtime again.",
         justify="center",
         style=theme.colour("dashboard.muted"),
     )

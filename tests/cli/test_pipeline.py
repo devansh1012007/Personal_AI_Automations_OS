@@ -671,7 +671,16 @@ class TestMcpHostRun:
             async def drain(self) -> None:
                 return None
 
-        async def _fed_reader() -> Any:
+        class _Transport:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def close(self) -> None:
+                self.closed = True
+
+        stdin_transport = _Transport()
+
+        async def _fed_reader() -> tuple[asyncio.StreamReader, _Transport]:
             reader = asyncio.StreamReader()
             reader.feed_data(
                 encode_frame(
@@ -688,7 +697,7 @@ class TestMcpHostRun:
                 )
             )
             reader.feed_eof()
-            return reader
+            return reader, stdin_transport
 
         monkeypatch.setattr(mcp_cli, "_stdin_reader", _fed_reader)
         monkeypatch.setattr(mcp_cli, "_StdoutSink", _Sink)
@@ -696,6 +705,7 @@ class TestMcpHostRun:
             app, ["pipeline", "run", "builtin.mcp-host", "--goal", "cli-door-test"]
         )
         assert run.exit_code == 0
+        assert stdin_transport.closed
         assert "completed" in run.stdout
         assert "correlation:" in run.stdout
 

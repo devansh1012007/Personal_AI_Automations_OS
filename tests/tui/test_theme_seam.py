@@ -89,6 +89,9 @@ def _snapshot() -> Snapshot:
             )
         ],
         runtime_info={"mode": "auto"},
+        # The renderer now omits unpopulated panels. Seed this panel so this
+        # seam test exercises theme propagation for a panel that is present.
+        attention_top={"attention-task": 0.95},
     )
 
 
@@ -239,7 +242,7 @@ class TestDashboardSeam:
         stripped_default = _ANSI_STYLE.sub("", default_styled)
         stripped_light = _ANSI_STYLE.sub("", light_styled)
         for content in (
-            "paa — live dashboard",
+            "paa — command dashboard",
             "EXECUTING",
             "summarise today's notes",
             "attention_top",

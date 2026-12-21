@@ -850,7 +850,16 @@ class TestMcpServePipeline:
             async def drain(self) -> None:
                 return None
 
-        async def _fed_reader() -> object:
+        class _Transport:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def close(self) -> None:
+                self.closed = True
+
+        stdin_transport = _Transport()
+
+        async def _fed_reader() -> tuple[asyncio.StreamReader, _Transport]:
             reader = asyncio.StreamReader()
             reader.feed_data(
                 encode_frame(
@@ -867,12 +876,13 @@ class TestMcpServePipeline:
                 )
             )
             reader.feed_eof()
-            return reader
+            return reader, stdin_transport
 
         monkeypatch.setattr(mcp_cli, "_stdin_reader", _fed_reader)
         monkeypatch.setattr(mcp_cli, "_StdoutSink", _Sink)
         result = runner.invoke(app, ["mcp", "serve"])
         assert result.exit_code == 0
+        assert stdin_transport.closed
         # Stdout discipline held: the wire went to the sink alone.
         assert len(frames) == 1
 

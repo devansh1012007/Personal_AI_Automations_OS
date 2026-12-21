@@ -30,6 +30,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
+from rich.cells import cell_len, set_cell_size
 from rich.console import Console, ConsoleDimensions, ConsoleOptions
 from rich.markdown import Markdown
 from rich.segment import Segment
@@ -71,6 +72,16 @@ ROLE_SYSTEM: Final = "system"
 #: Column width of the role label ("assistant: " is the widest). The label is
 #: the glyph-first role signifier; colour is not involved.
 LABEL_WIDTH: Final = 11
+
+
+def _truncate_cells(value: str, width: int) -> str:
+    """Truncate at terminal-cell boundaries, reserving one cell for an ellipsis."""
+    if width <= 0:
+        return ""
+    if cell_len(value) <= width:
+        return value
+    return set_cell_size(value, width - 1).rstrip() + "…"
+
 
 #: Upper bound on any block's rendered line count, used for the Markdown
 #: render's ConsoleOptions. ``sanitize`` bounds a block's text at
@@ -229,7 +240,8 @@ class MessageStream(ScrollView):
             role=role,
             text=sanitize(text),
             streaming=streaming,
-            markdown=role == ROLE_ASSISTANT,
+            # Stream as plain text; parse Markdown once when the turn completes.
+            markdown=role == ROLE_ASSISTANT and not streaming,
         )
         self._append_block(block)
 
@@ -258,6 +270,7 @@ class MessageStream(ScrollView):
             return
         block.text = sanitize(text)
         block.streaming = False
+        block.markdown = block.role == ROLE_ASSISTANT
         self._refresh_block(block)
 
     def mark_cancelled(self) -> None:
@@ -630,12 +643,15 @@ class MemoryRail(VerticalScroll):
         lines = ["consulted"]
         for fact in facts:
             statement = fact.statement.replace("\n", " ")
-            if len(statement) > 34:
-                statement = statement[:33] + "…"
+            statement = _truncate_cells(statement, 34)
             line = f" ▸ {statement}  {fact.confidence:.2f}"
             if fact.cited:
                 line += f" · cited {fact.cited}\u00d7"
-            lines.append(line)
+            # Truncate the complete rendered row by display cells, including
+            # the confidence/citation suffix, so wide glyphs cannot overflow.
+            line_text = Text(line)
+            line_text.truncate(32, overflow="ellipsis")
+            lines.append(line_text.plain)
         # A rich Text, never a markup string: statements are free text
         # derived from conversation, and Static.update(str) parses Textual
         # markup — a statement like "use [/] as a separator" would crash the

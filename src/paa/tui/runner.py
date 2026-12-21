@@ -19,10 +19,10 @@ Every iteration:
 4. render inline panels for ``status`` / ``ledger`` / ``doctor`` / ``help``
 5. sleep a beat before repeating
 
-A quiet operator is not an exit: the read window bounds how long each *wait*
-for a command line lasts, never the read itself — while the operator is idle
-the dashboard keeps refreshing, and only EOF (Ctrl-D) or ``quit`` ends the
-loop.
+The dashboard is a stable snapshot while the operator is typing. It is
+redrawn after each command, never concurrently with a blocking stdin read;
+this avoids moving the prompt or appending repeated dashboard copies to the
+terminal scrollback. Only EOF (Ctrl-D) or ``quit`` ends the loop.
 
 Side effects produce transcript lines (``text = await _execute(...)``); display
 results are :class:`rich.console.Group` panels returned from a helper. Both get
@@ -66,71 +66,69 @@ __all__ = ["build_panel_fields", "run_tui"]
 
 log = structlog.get_logger(__name__)
 
-REFRESH_SECONDS = 2.0
+# Keep the pause between command responses without refreshing while stdin is
+# active. The dashboard is redrawn after the next command is received.
 INLINE_PAUSE_SECONDS = 0.25
 
-# How many refresh beats one wait for a command line spans before the
-# dashboard redraws (see :func:`run_tui`). The window bounds the *wait*,
-# never the read: a read that outlives it stays in flight, so an idle
-# operator gets a refreshed dashboard instead of an exit, and the line they
-# eventually type reaches the one live read instead of being swallowed by
-# an abandoned one.
-_READ_WINDOW_TICKS = 10
-
 # PLAN:integration-fix:P006 — bound on how many open lineages a panel scans
-# per build. The dashboard rebuilds every 2s tick; an unbounded per-row scan
-# would grow without limit as open tasks grow. The counts panel is a single
-# bounded COUNT query (see FactRepository.count_facts_by_domain) and is not
-# subject to this limit.
+# per build. The dashboard rebuilds for each completed command; an unbounded
+# per-row scan would grow without limit as open tasks grow. The counts panel
+# is a single bounded COUNT query (see FactRepository.count_facts_by_domain)
+# and is not subject to this limit.
 _PANEL_SCAN_LIMIT = 50
 
 
-async def _gather_rows(rt: Any) -> list[CorrelationRow]:
+async def _gather_rows(
+    rt: Any, *, errors: list[str] | None = None
+) -> list[CorrelationRow]:
+    """Gather active rows and report read/projection failures separately."""
     rows: list[CorrelationRow] = []
+    failures = errors if errors is not None else []
     try:
-        for head in await rt.ledger.open_correlations():
-            # The real LedgerStore returns CorrelationHead rows; the store's
-            # reads below are keyed by the correlation id the head carries,
-            # so hand them the id, never the head object itself.
-            cid = _correlation_id_of(head)
-            try:
-                proj = await project_lineage(rt.ledger, cid)
-            except Exception as exc:  # pragma: cover - surface in .errors
-                log.warning("tui.project_failed", correlation_id=str(cid), error=str(exc))
-                continue
-            mod = proj.modality or ComplexityModality.STANDARD
-            request = proj.request or {}
-            # Truncate in BOTH branches: operator precedence used to bind
-            # the `[:60]` to the str-request branch only, so a dict request
-            # (TaskProjection.request's normal shape) rendered unbounded and
-            # the ellipsis condition was dead there.
-            goal_text = (
-                str(request.get("goal") or "")
-                if isinstance(request, dict)
-                else str(request)
-            )
-            goal = goal_text[:60]
-            rows.append(
-                CorrelationRow(
-                    correlation_id=CorrelationId(cid),
-                    phase=proj.phase,
-                    modality=mod,
-                    attempts=proj.attempts,
-                    tokens_consumed=proj.tokens_consumed,
-                    created_at=(
-                        proj.created_at.strftime("%H:%M:%S")
-                        if proj.created_at
-                        else None
-                    ),
-                    goal_preview=goal + ("…" if len(goal) == 60 else ""),
-                )
-            )
-    except Exception as exc:  # pragma: no no cover - defensive
+        heads = await rt.ledger.open_correlations()
+    except Exception as exc:  # pragma: no cover - defensive
         log.warning("tui.rows_failed", error=str(exc))
+        failures.append(f"ledger read failed ({type(exc).__name__})")
+        return rows
+    for head in heads:
+        cid = _correlation_id_of(head)
+        try:
+            proj = await project_lineage(rt.ledger, cid)
+        except Exception as exc:  # pragma: no cover - surface in .errors
+            log.warning("tui.project_failed", correlation_id=str(cid), error=str(exc))
+            failures.append(
+                f"lineage {str(cid)[:8]} projection failed ({type(exc).__name__})"
+            )
+            continue
+        mod = proj.modality or ComplexityModality.STANDARD
+        request = proj.request or {}
+        goal_text = (
+            str(request.get("goal") or "")
+            if isinstance(request, dict)
+            else str(request)
+        )
+        goal = goal_text[:60]
+        rows.append(
+            CorrelationRow(
+                correlation_id=CorrelationId(cid),
+                phase=proj.phase,
+                modality=mod,
+                attempts=proj.attempts,
+                tokens_consumed=proj.tokens_consumed,
+                created_at=(
+                    proj.created_at.strftime("%H:%M:%S")
+                    if proj.created_at
+                    else None
+                ),
+                goal_preview=goal + ("…" if len(goal) == 60 else ""),
+            )
+        )
     return rows
 
 
-async def _build_info(settings: Any, rt: Any) -> dict[str, Any]:
+async def _build_info(
+    settings: Any, rt: Any, *, errors: list[str] | None = None
+) -> dict[str, Any]:
     sandbox = rt.sandbox
     # The TUI and the CLI must not disagree about the same fact. The CLI
     # probes the backend before it renders the isolation level, because the
@@ -154,9 +152,18 @@ async def _build_info(settings: Any, rt: Any) -> dict[str, Any]:
     # ``__repr__`` (``CorrelationHead(<uuid> v<n> <event>)``), not the id. The
     # info dict feeds the dashboard "open tasks" row and the ``/health``
     # mirror, which consume id strings.
-    open_tasks = [
-        str(_correlation_id_of(head)) for head in await rt.ledger.open_correlations()
-    ]
+    try:
+        open_tasks = [
+            str(_correlation_id_of(head))
+            for head in await rt.ledger.open_correlations()
+        ]
+    except Exception as exc:  # pragma: no cover - defensive
+        log.warning("tui.open_tasks_failed", error=str(exc))
+        open_tasks = []
+        failures = errors if errors is not None else []
+        failure = f"ledger read failed ({type(exc).__name__})"
+        if failure not in failures:
+            failures.append(failure)
     # REV-W4 R-W4-003: the doctor mirror's three reflection keys. The CLI
     # doctor renders reflection_health(settings.home, enabled=...), and the
     # TUI renders the same helper's output through the shared formatter, so
@@ -499,11 +506,9 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
     teardown can never pin process exit.
 
     This function never times out — a read, once started, stays in flight
-    until it yields a line or EOF. Distinguishing the two is the caller's
-    job: :func:`run_tui` bounds how long it *waits* (an expired window is an
-    idle operator, not an exit) while the pending read survives via
-    :func:`asyncio.shield`, so no second read is ever started beside a
-    blocked one.
+    until it yields a line or EOF. The command-driven dashboard does not
+    redraw until this one read completes, so output never collides with the
+    operator's active input line.
     """
     if callable(stdin):
         return await _read_on_daemon_thread(stdin)
@@ -571,6 +576,9 @@ async def _execute(
         case CommandKind.HELP:
             transcript.append(result.note or "help shown")
             return None
+        case CommandKind.REFRESH:
+            # The next loop iteration takes and renders a fresh snapshot.
+            return None
         case CommandKind.QUIT:
             return "quitting"
         case CommandKind.IGNORE:
@@ -603,12 +611,28 @@ async def _display_panels(
             proj = await _latest_projection(rt, cid)
             if proj is not None:
                 panels.append(render_status(proj, theme))
+            else:
+                panels.append(
+                    Text(
+                        f"no task projection found for {cid} "
+                        "(task missing or ledger read failed)",
+                        style=theme.colour("dashboard.error"),
+                    )
+                )
     elif kind == CommandKind.LEDGER:
         cid = result.args.get("correlation_id")
         if cid:
             events = await _latest_events(rt, cid)
             if events:
                 panels.append(render_ledger(events, cid, theme))
+            else:
+                panels.append(
+                    Text(
+                        f"no ledger events found for {cid} "
+                        "(task missing or ledger read failed)",
+                        style=theme.colour("dashboard.error"),
+                    )
+                )
     elif kind == CommandKind.HELP:
         panels.append(render_help(theme))
     # NEW / DRIVE / GATE / QUIT / IGNORE carry no extra view: their side
@@ -667,16 +691,16 @@ async def run_tui(
         rt = await Runtime.build(run_recovery=False)
     active = theme if theme is not None else DEFAULT_THEME
     console = Console()
-    # One command read in flight at a time. The window bounds each await of
-    # the read, never the read itself (``asyncio.shield`` keeps it alive
-    # across timeouts), so an input timeout means "redraw and keep waiting"
-    # while only a real EOF (``None``) or ``quit`` exits the loop.
+    # One command read in flight at a time. The dashboard remains stable while
+    # the read owns stdin; a fresh snapshot is rendered after the command is
+    # handled, so concurrent writes cannot move the prompt.
     read_task: asyncio.Task[str | None] | None = None
     try:
         transcript: list[str] = []
         while True:
-            rows = await _gather_rows(rt)
-            info = await _build_info(settings, rt)
+            task_errors: list[str] = []
+            rows = await _gather_rows(rt, errors=task_errors)
+            info = await _build_info(settings, rt, errors=task_errors)
             # PLAN:integration-fix:P006 — panels come from the one shared
             # builder so this surface and /health cannot disagree. The builder
             # never raises (per-panel isolation), so a panel source failure
@@ -690,22 +714,21 @@ async def run_tui(
                 decision_tracker=panels["decision_tracker"],
                 autonomy_state=panels["autonomy_state"],
                 agent_monitor=panels["agent_monitor"],
+                tasks_error="; ".join(task_errors[:3]) or None,
             )
+            if console.is_terminal:
+                # Clear only between completed reads. Never write over an active
+                # input() prompt or make every dashboard snapshot scroll forever.
+                console.clear()
             console.print(render_dashboard(snapshot, active))
 
             if read_task is None:
                 read_task = asyncio.create_task(
                     _read_line(stdin, active.colour("dashboard.muted"))
                 )
-            try:
-                raw = await asyncio.wait_for(
-                    asyncio.shield(read_task),
-                    timeout=REFRESH_SECONDS * _READ_WINDOW_TICKS,
-                )
-            except TimeoutError:
-                # Input timeout, not EOF: the operator is merely quiet. The
-                # pending read stays in flight; redraw and keep waiting.
-                continue
+            # Never redraw while input() owns the terminal. Refresh after
+            # the next command has been handled.
+            raw = await asyncio.shield(read_task)
             read_task = None
             if raw is None:
                 break

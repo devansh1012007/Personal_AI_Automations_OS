@@ -15,7 +15,7 @@ string they travel under.*
 ## Context
 
 The pipeline spec gated its own wire protocol on population.
-[docs/plans/2026-11-21-pipeline-platform-spec.md](../plans/2026-11-21-pipeline-platform-spec.md)
+[docs/plans/archive/2026-11-21-pipeline-platform-spec.md](../plans/archive/2026-11-21-pipeline-platform-spec.md)
 titles §5 "`paa-pipeline/1`, draft until three pipelines use it", its P1
 exit line says "three pipelines run on one facade. Only now is the interface
 worth freezing", and its risk table names the failure mode this record
@@ -74,10 +74,13 @@ exists at all.
    the host journals a call's params as given and the SDK reads only the
    keys it knows); a child at 1.x must tolerate unknown params in
    `pipeline.initialize` and unknown result fields on its calls. The three
-   facade operations the RPC host cannot yet serve (`ctx.call_agent`,
-   `ctx.gate`, `ctx.policy.check`, `src/paa/pipelines/rpc_host.py:284`)
-   are absent, not removed — making one servable is an addition and is
-   permitted by this freeze.
+   facade operations the RPC host originally could not serve
+   (`ctx.call_agent`, `ctx.gate`, `ctx.policy.check`) were absent, not
+   removed — making one servable is an addition and is permitted by this
+   freeze; they have since been added additively within the same major
+   (`_RESHAPED_WIRE_METHODS`, `src/paa/pipelines/rpc_host.py:776`, the
+   interop spec's §6.2 work), which is exactly the rule this paragraph
+   grants.
 
 3. **A v2 needs its own ADR and a real negotiation.** The spec's "the host
    refuses a pipeline whose declared range excludes the facade version"

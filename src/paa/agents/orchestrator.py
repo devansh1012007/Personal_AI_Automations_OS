@@ -34,6 +34,7 @@ from paa.agents.dispatch import (
     DispatchMandate,
     DispatchRefusal,
     DispatchTask,
+    PackageTrustBoundary,
     SubagentAssignment,
 )
 from paa.agents.dispatch import dispatch as dispatch_subagent
@@ -244,6 +245,7 @@ class ChiefOrchestrator:
         max_step_retries: int = 2,
         tracer: Tracer | None = None,
         subagent_registry: SubagentRegistry | None = None,
+        package_trust_boundary: PackageTrustBoundary | None = None,
     ) -> None:
         self._ledger = ledger
         self._queue = queue
@@ -267,6 +269,17 @@ class ChiefOrchestrator:
         # shared for the process lifetime so concurrency reservations cannot
         # drift between separate delegation calls.
         self._subagent_registry = subagent_registry or shipped_registry()
+        # Dispatch's gate (10): the package-trust boundary a package-bound
+        # manifest row is dispatched through. Injected — the boundary that
+        # answers it lives with the specialist installer's registry
+        # (``RegistryPackageTrustBoundary`` over the install records), which
+        # the ambient runtime does not construct today; a host that installs
+        # specialist packages wires the boundary here at its composition
+        # root. ``None`` is the honest fail-closed default: any package-bound
+        # row then refuses ``UNTRUSTED_PACKAGE`` (an unanswerable trust
+        # question is not a pass), while every built-in row — unbound —
+        # dispatches as it always has.
+        self._package_trust_boundary = package_trust_boundary
         self._agent_manifest_ids: dict[str, str] = {}
 
         self._agents: dict[str, Agent] = {}
@@ -284,6 +297,7 @@ class ChiefOrchestrator:
                 self.register(agent)
 
         self._delegations = DelegationRegistry()
+        self._init_dispatch_lineage_state()
 
         # P1.2: the strategy is a pipeline; the orchestrator is its host.
         # The stage agents are captured here, at construction, so a
@@ -402,8 +416,7 @@ class ChiefOrchestrator:
                 execution_mode=modality,
                 agent_role=role.value if role else None,
                 payload=payload or {},
-                attempt=attempt,
-                discriminator=discriminator,
+                attempt=attempt, discriminator=discriminator,
             )
         )
 
@@ -662,6 +675,7 @@ class ChiefOrchestrator:
             return TaskOutcome(agent_ctx.correlation_id, state.phase, state, exc.to_payload())
         finally:
             self._delegations.discard(agent_ctx.correlation_id)
+            self._discard_dispatch_lineage_state(agent_ctx.correlation_id)
 
         return TaskOutcome(agent_ctx.correlation_id, state.phase, state)
 
@@ -762,7 +776,7 @@ class ChiefOrchestrator:
         it is the only place the depth, cycle and node bounds need enforcing.
         """
         agent = self._agents.get(target)
-        if agent is None:
+        if agent is None and target not in self._subagent_registry.ids():
             return AgentResult.failure(f"no agent registered under {target!r}")
 
         profile = MODALITY_PROFILES[ctx.modality]
@@ -810,8 +824,10 @@ class ChiefOrchestrator:
             return AgentResult.failure(exc)
 
         decision: SubagentAssignment | DispatchRefusal | None = None
+        budget_ledger: BudgetLedger | None = None
+        slot_reserved = False
         try:
-            manifest_id = self._agent_manifest_ids.get(target)
+            manifest_id = self._delegation_manifest_id(target, agent)
             if manifest_id is None:
                 return AgentResult.failure(
                     PaaError(
@@ -822,23 +838,35 @@ class ChiefOrchestrator:
 
             required = _AGENT_REQUIRED_CAPABILITIES.get(target, frozenset())
             policy_profile = _dispatch_policy_profile(ctx)
-            allowed_write_scope = (
-                frozenset({"workspace"})
-                if policy_profile
-                in {PolicyProfile.WORKSPACE_WRITE, PolicyProfile.ASK_ON_SENSITIVE}
-                else frozenset()
+            # The dispatch mandate is built from the authoritative
+            # persisted MANDATE_GRANTED head event, re-read from the
+            # ledger (the truth) and intersected with the policy profile's
+            # ceiling (spec §5.1); no grant = the legacy ceiling-only shape.
+            seed = await self._dispatch_mandate_seed(ctx.correlation_id)
+            budget_ledger = self._budget_ledger_for(ctx.correlation_id, seed)
+            mandate = self._dispatch_mandate(
+                policy_profile,
+                seed,
+                budget_ledger.remaining if budget_ledger is not None else None,
             )
+            # Reserve-before-gate / release-on-refusal: the fan-out slot is
+            # held across the awaited ASSIGNED emit (see _init_dispatch_lineage_state).
+            live_before = self._live_delegated_children.get(ctx.correlation_id, 0)
+            self._live_delegated_children[ctx.correlation_id] = live_before + 1
+            slot_reserved = True
             decision = dispatch_subagent(
                 DispatchTask(
                     task_id=str(child_ctx.task_id),
                     required_capabilities=required,
                     preferred_manifest_id=manifest_id,
+                    delegation_depth=child_ctx.recursion_depth,
+                    delegated_children_so_far=live_before,
                 ),
                 self._subagent_registry,
-                DispatchMandate(
-                    policy=policy_profile,
-                    allowed_write_scope=allowed_write_scope,
-                ),
+                mandate,
+                budget_ledger=budget_ledger,
+                invocation_key=str(child_ctx.task_id),
+                package_trust=self._package_trust_boundary,
             )
             if isinstance(decision, DispatchRefusal):
                 await self.emit(
@@ -866,6 +894,8 @@ class ChiefOrchestrator:
                     )
                 )
 
+            winning = self._subagent_registry.get(decision.manifest_id)
+            exercised = _exercised_child_authority(policy_profile, seed, winning)
             await self.emit(
                 ctx.correlation_id,
                 EventType.SUBAGENT_DISPATCH_ASSIGNED,
@@ -879,6 +909,24 @@ class ChiefOrchestrator:
                     "evidence_tier": decision.evidence_tier,
                     "expertise": decision.expertise,
                     "required_capabilities": sorted(required),
+                    # Spec §5.1, additive keys only (every key above is
+                    # unchanged for replay): the grant's remaining steps
+                    # *after* this child's reservation was taken (evidence
+                    # the reserve happened before launch), the exercised
+                    # delegated domains and the reconciled spend
+                    # enforcement — journalled before the child runs.
+                    "budget_remaining_steps": (
+                        budget_ledger.remaining
+                        if budget_ledger is not None
+                        else None
+                    ),
+                    "delegated_write_domains": tuple(
+                        sorted(exercised.child_write_domains)
+                    ) if _delegated_domains_expressed(seed) else (),
+                    "spend_enforcement": _journaled_spend_enforcement(
+                        mandate, decision.harness_kind
+                    ),
+                    "spend_ceiling_usd": decision.enforcement.spend_ceiling_usd,
                 },
                 modality=ctx.modality,
                 role=AgentRole.ORCHESTRATOR,
@@ -887,21 +935,38 @@ class ChiefOrchestrator:
                     f"subagent-dispatch:{child_ctx.task_id}:assigned"
                 ),
             )
-            message = AgentMessage(
-                task_id=child_ctx.task_id,
-                parent_task_id=ctx.task_id,
-                correlation_id=ctx.correlation_id,
-                session_id=ctx.session_id,
-                sender=sender,
-                recipient=target,
-                intent=intent,
-                payload=payload,
-                recursion_depth=child_ctx.recursion_depth,
+            # Every child — external and internal alike — executes through
+            # the host-side adapter registry (spec §5.2); the harness kind
+            # decides which invocation record the run journals (§5.4/§5.5).
+            if winning.harness_kind != "internal":
+                return await self._invoke_external_child(
+                    ctx=ctx, child_ctx=child_ctx, decision=decision,
+                    manifest=winning, mandate=mandate, payload=payload, exercised=exercised,
+                )
+            return await self._invoke_internal_child(
+                ctx=ctx, child_ctx=child_ctx, decision=decision, manifest=winning, mandate=mandate,
+                payload=payload, agent=agent, sender=sender, target=target, intent=intent,
             )
-            return await agent.run(message, child_ctx)
         finally:
             if isinstance(decision, SubagentAssignment):
                 self._subagent_registry.release(decision.manifest_id)
+                if budget_ledger is not None:
+                    # v1: an in-process child does not report step counts,
+                    # so the completion is reconciled with unknown usage —
+                    # the reservation the child actually launched under is
+                    # the charge (paa.agents.budget's unknown-usage rule).
+                    budget_ledger.reconcile(str(child_ctx.task_id), None)
+            # The fan-out slot is released on every terminal path — refusal,
+            # failure and completion alike — but only when this call
+            # reserved one: an exit before the increment (the missing
+            # manifest refusal, a failed seed read) never held a slot, and
+            # freeing one here would release a sibling's reservation.
+            if slot_reserved:
+                live = self._live_delegated_children.get(ctx.correlation_id, 0) - 1
+                if live > 0:
+                    self._live_delegated_children[ctx.correlation_id] = live
+                else:
+                    self._live_delegated_children.pop(ctx.correlation_id, None)
             graph.release(edge)
 
     # -- human gates -------------------------------------------------------
@@ -1170,10 +1235,1374 @@ class ChiefOrchestrator:
             limit=limit,
         )
 
+    # -- dispatch authority (spec §5.1) ------------------------------------
+    #
+    # These five methods and the module-level mandate view below sit at the
+    # file's tail on purpose — the same reason the second TYPE_CHECKING
+    # block does: docs/ cites orchestrator.py:<line> over a hundred times,
+    # and content above this point is pinned by the docs-references lock.
+    # The dispatch authority itself is per-lineage state derived from the
+    # authoritative persisted mandate: the seed is the MANDATE_GRANTED
+    # payload's dispatch view, resolved once per correlation (the head
+    # event never changes, so the cache cannot go stale); the budget ledger
+    # enforces that grant's step budget across the lineage's delegations;
+    # the live-children count feeds the grant's max_delegated_children
+    # bound. All three are in-process v1 state — reservations are not
+    # journaled in this wave — created with a run and discarded with it.
+
+    def _init_dispatch_lineage_state(self) -> None:
+        """Create the per-lineage dispatch state the run will populate.
+
+        The fan-out counter's ordering invariant: a delegated child's slot
+        is *reserved* (incremented) before its dispatch gate reads the
+        count and released on every terminal path — refusal, failure and
+        completion alike. Reserving only after the awaited ASSIGNED emit
+        left a window in which a second concurrent mediate_delegation read
+        a stale count, and two children both passed one grant's
+        ``max_delegated_children`` bound.
+        """
+        self._dispatch_mandates: dict[uuid.UUID, _PersistedMandate | None] = {}
+        self._budget_ledgers: dict[uuid.UUID, BudgetLedger] = {}
+        self._live_delegated_children: dict[uuid.UUID, int] = {}
+
+    def _discard_dispatch_lineage_state(self, correlation_id: uuid.UUID) -> None:
+        """Drop one finished lineage's dispatch state, with the graph."""
+        self._dispatch_mandates.pop(correlation_id, None)
+        self._budget_ledgers.pop(correlation_id, None)
+        self._live_delegated_children.pop(correlation_id, None)
+
+    async def _dispatch_mandate_seed(
+        self, correlation_id: uuid.UUID
+    ) -> _PersistedMandate | None:
+        """The lineage's persisted mandate as the dispatch view (spec §5.1).
+
+        The grant is the lineage's head event, so the first
+        ``MANDATE_GRANTED`` carries the authority every delegated dispatch
+        under this correlation must run inside — the same read-back rule
+        the runtime's recorded-pipeline scope uses, applied to dispatch:
+        the ledger is the truth, so a dispatch after a restart is the
+        dispatch the mandate says it is. Resolved once per correlation and
+        cached (the head event is immutable, so the cache cannot drift);
+        ``None`` is cached too, for the lineage submitted without a grant.
+        """
+        if correlation_id in self._dispatch_mandates:
+            return self._dispatch_mandates[correlation_id]
+        seed: _PersistedMandate | None = None
+        for event in await self._ledger.read_correlation(correlation_id):
+            if event.event_type is not EventType.MANDATE_GRANTED:
+                continue
+            seed = _persisted_dispatch_mandate(event.payload)
+            break
+        self._dispatch_mandates[correlation_id] = seed
+        return seed
+
+    def _budget_ledger_for(
+        self, correlation_id: uuid.UUID, seed: _PersistedMandate | None
+    ) -> BudgetLedger | None:
+        """The grant's step-budget ledger, created on first bounded need.
+
+        ``None`` when the persisted grant carries no step budget: the
+        lineage is unbudgeted and dispatch runs under the named
+        ``internal-unbudgeted-compat-v1`` rule (external rows refuse with
+        ``BUDGET_MISSING`` in the dispatcher). One ledger per correlation,
+        so every delegated dispatch of the lineage draws on the same
+        grant — the reserve-before-launch rule is what keeps two
+        concurrent children from spending the same remaining steps.
+        """
+        if seed is None or seed.budget is None:
+            return None
+        from paa.agents.budget import BudgetLedger
+
+        ledger = self._budget_ledgers.get(correlation_id)
+        if ledger is None:
+            ledger = BudgetLedger(total_steps=seed.budget)
+            self._budget_ledgers[correlation_id] = ledger
+        return ledger
+
+    def _dispatch_mandate(
+        self,
+        policy_profile: PolicyProfile,
+        seed: _PersistedMandate | None,
+        budget_remaining: int | None,
+    ) -> DispatchMandate:
+        """Build the dispatcher's mandate: persisted grant ∩ profile ceiling.
+
+        The §5.1 intersection (:func:`paa.agents.dispatch.intersect_authority`):
+        the persisted mandate's delegated domains and capabilities govern
+        when the grant expresses them, the policy profile's write ceiling
+        bounds them, and the result can only narrow the parent. A lineage
+        with no persisted mandate (or one granted before delegation
+        existed) dispatches under the profile ceiling alone — the legacy
+        write-scope shape, kept behind its own named rule
+        ``internal-profile-ceiling-compat-v1`` (distinct from the budget
+        rule ``internal-unbudgeted-compat-v1``, which governs the
+        ``budget_remaining=None`` case) so existing behaviour is unchanged.
+
+        A grant that names delegated domains but no capabilities delegates
+        to nothing capable, fail-closed: the empty capability set is the
+        mandate scope's own "delegates no capabilities" (spec §5.1), so
+        the dispatcher refuses every capability-bearing manifest rather
+        than guessing a set the grant never wrote.
+
+        An expressed grant whose domains the ceiling intersects to empty
+        keeps its delegation gates: the mandate carries
+        ``delegated_write_domains_expressed`` from the grant's own word,
+        so the dispatcher gates on the *expressed* authority even when
+        the intersection emptied it — fail-closed on expressed facts,
+        never silently the legacy shape.
+        """
+        from paa.agents.dispatch import SpendAuthority, intersect_authority
+
+        if seed is None:
+            return DispatchMandate(
+                policy=policy_profile,
+                allowed_write_scope=_profile_write_ceiling(policy_profile),
+                budget_remaining=budget_remaining,
+            )
+        parent_write_domains = _expressed_parent_domains(seed)
+        authority = intersect_authority(
+            parent_write_domains=parent_write_domains,
+            parent_capabilities=_expressed_parent_capabilities(seed),
+            ceiling_write_domains=_profile_write_ceiling(policy_profile),
+        )
+        known_spend = {authority_.value for authority_ in SpendAuthority}
+        return DispatchMandate(
+            policy=policy_profile,
+            allowed_write_scope=authority.write_domains,
+            budget_remaining=budget_remaining,
+            delegated_write_domains=(
+                authority.write_domains
+                if parent_write_domains is not None
+                else frozenset()
+            ),
+            delegated_write_domains_expressed=parent_write_domains is not None,
+            delegated_capabilities=authority.capabilities,
+            max_delegated_children=seed.max_delegated_children,
+            max_delegation_depth=seed.max_delegation_depth,
+            child_wall_clock_seconds=seed.child_wall_clock_seconds,
+            child_token_budget=seed.child_token_budget,
+            spend_ceiling_usd=seed.spend_ceiling_usd,
+            spend_enforcement=(
+                SpendAuthority(seed.spend_enforcement)
+                if seed.spend_enforcement in known_spend
+                else SpendAuthority.UNAVAILABLE
+            ),
+            spawn_children=seed.spawn_children,
+            max_retries=seed.max_retries,
+            resume_policy=seed.resume_policy,
+            expires_at=seed.expires_at,
+            session_id=seed.session_id,
+        )
+
+    # -- external child invocation (W2, interop spec §5.2/§5.4) --------------
+    #
+    # This block sits at the class tail on purpose — the same reason the
+    # dispatch-authority block above does: docs/ cites orchestrator.py:<line>
+    # over a hundred times, and content above this point is pinned by the
+    # docs-references lock. The host-side adapter registry (keyed by the
+    # frozen protocol's AdapterKind), the env-release and workspace seams,
+    # and the child-lifecycle journaling live here, built against
+    # paa.agents.invocation and never widening it.
+
+    #: The host-side adapter registry, keyed by AdapterKind (spec §5.2).
+    #: ``None`` = not built yet; :meth:`_adapter_registry` builds it on the
+    #: first external child and :meth:`register_adapter` — the host and test
+    #: injection seam — populates it eagerly.
+    _subagent_adapters: dict[AdapterKind, SubagentAdapter] | None = None
+
+    #: The adapter factory registry, keyed by AdapterKind — for kinds whose
+    #: adapter is per-invocation state. The internal adapter wraps one agent
+    #: under one host-minted child context (one adapter per invocation), so
+    #: its registry row holds a *factory* the orchestrator calls with the
+    #: pieces it already holds at the invocation moment; a static instance
+    #: slot for INTERNAL would be a permanent placeholder (there is no
+    #: stateless internal adapter to put in it).
+    _subagent_adapter_factories: dict[
+        AdapterKind, Callable[..., SubagentAdapter]
+    ] | None = None
+
+    def register_adapter_factory(
+        self, kind: AdapterKind, factory: Callable[..., SubagentAdapter]
+    ) -> None:
+        """Register (or replace) the factory that builds one kind's adapter.
+
+        The composition root's — and a test's — injection seam for
+        per-invocation adapters, the factory-shaped twin of
+        :meth:`register_adapter`. The factory is called with the invocation
+        pieces the orchestrator already holds (for INTERNAL: the child
+        agent, the child context, and the delegating sender/intent/payload)
+        and must return an object carrying ``invoke``; a factory that is
+        not callable is refused at the seam — a registry row that cannot
+        build an executor is the same lie one layer earlier that the
+        manifest registry refuses.
+        """
+        if not callable(factory):
+            raise PaaError(
+                "an adapter factory must be callable",
+                adapter_kind=kind.value,
+            )
+        registry = self._subagent_adapter_factories
+        if registry is None:
+            registry = {}
+            self._subagent_adapter_factories = registry
+        registry[kind] = factory
+
+    def _adapter_factory_for(
+        self, kind: AdapterKind
+    ) -> Callable[..., SubagentAdapter] | None:
+        """The factory for one harness kind, or ``None`` when none serves it.
+
+        A registered factory wins; the INTERNAL kind falls back to the
+        built-in factory from ``paa.agents.internal_adapter`` — the
+        reviewed in-process path, behind the frozen protocol since W2 —
+        so production internal children need no eager registration.
+        """
+        from paa.agents.invocation import AdapterKind
+
+        registered = self._subagent_adapter_factories
+        if registered is not None and kind in registered:
+            factory: Callable[..., SubagentAdapter] | None = registered[kind]
+            return factory
+        if kind is AdapterKind.INTERNAL:
+            return _internal_adapter_factory()
+        return None
+
+    def register_adapter(self, kind: AdapterKind, adapter: SubagentAdapter) -> None:
+        """Register (or replace) the adapter that executes one harness kind.
+
+        The composition root's — and a test's — injection seam for
+        stateless external adapters (the ACP and COMMAND adapters are
+        frozen values over injected collaborators and slot in directly);
+        a per-invocation adapter — the internal one, which wraps one agent
+        under one child context — registers through
+        :meth:`register_adapter_factory` instead. A registered adapter
+        takes precedence over the lazy defaults for the rest of the
+        process. An adapter that does not carry ``invoke`` is refused at
+        the seam: a registry row that cannot execute the protocol is a lie
+        one layer earlier than the one the manifest registry refuses.
+        """
+        if not callable(getattr(adapter, "invoke", None)):
+            raise PaaError(
+                "an adapter must implement the SubagentAdapter protocol (invoke)",
+                adapter_kind=kind.value,
+            )
+        registry = self._subagent_adapters
+        if registry is None:
+            registry = {}
+            self._subagent_adapters = registry
+        registry[kind] = adapter
+
+    async def _adapter_registry(self) -> dict[AdapterKind, SubagentAdapter]:
+        """The adapter registry, built on first use.
+
+        Two concurrent external invocations can race the build; both builds
+        are deterministic (frozen adapter values over the same
+        collaborators), so the race costs a duplicate build, never a wrong
+        dispatch.
+        """
+        if self._subagent_adapters is None:
+            self._subagent_adapters = await self._build_adapter_registry()
+        return self._subagent_adapters
+
+    async def _build_adapter_registry(self) -> dict[AdapterKind, SubagentAdapter]:
+        """The v1 registry: two external adapters; INTERNAL rides factories.
+
+        ACP and COMMAND pre-register here — ACP through the mediated client
+        factory (its permission policy is the fail-closed default posture:
+        unattended asks are denials, and operator allow-rules are a later
+        wave's configuration seam), COMMAND through the sandbox the factory
+        selects. The sandbox is built lazily on the first external child, so
+        a host that never dispatches externally never pays for a backend
+        probe; a backend that cannot be established leaves the external
+        slots on the refusing placeholder (``ADAPTER_NOT_REGISTERED``) —
+        fail-closed, never a weaker fallback.
+
+        INTERNAL holds no instance slot: its adapter is per-invocation by
+        design (constructed around one agent, one child context, one
+        sender/intent/payload), so the registry row is a *factory* —
+        :meth:`register_adapter_factory` (host/test seam) or the built-in
+        ``paa.agents.internal_adapter`` factory — and the internal path in
+        :meth:`mediate_delegation` builds its adapter per invocation. One
+        execution path, no permanent placeholder in the instance registry.
+        """
+        from paa.agents.invocation import AdapterKind
+
+        registry: dict[AdapterKind, SubagentAdapter] = {}
+        sandbox = await _external_child_sandbox()
+        if sandbox is None:
+            registry[AdapterKind.ACP] = _UnregisteredAdapter(
+                AdapterKind.ACP, "no containment backend could be established"
+            )
+            registry[AdapterKind.COMMAND] = _UnregisteredAdapter(
+                AdapterKind.COMMAND, "no containment backend could be established"
+            )
+            return registry
+        from paa.agents.acp_adapter import (
+            AcpSubagentAdapter,
+            make_acp_client_factory,
+        )
+        from paa.agents.command_adapter import CommandSubagentAdapter
+        from paa.coder.permissions import ToolPermissionPolicy
+
+        policy = ToolPermissionPolicy()
+        registry[AdapterKind.ACP] = AcpSubagentAdapter(
+            sandbox=sandbox,
+            policy=policy,
+            ledger=self._ledger,
+            client_factory=make_acp_client_factory(policy, self._ledger),
+        )
+        registry[AdapterKind.COMMAND] = CommandSubagentAdapter(sandbox=sandbox)
+        return registry
+
+    async def _adapter_for(self, kind: AdapterKind) -> SubagentAdapter:
+        """The adapter for one harness kind, or the refusing placeholder."""
+        registry = await self._adapter_registry()
+        adapter = registry.get(kind)
+        if adapter is None:
+            return _UnregisteredAdapter(kind, "ChiefOrchestrator.register_adapter")
+        return adapter
+
+    def _delegation_manifest_id(self, target: str, agent: Agent | None) -> str | None:
+        """The manifest one delegation target addresses.
+
+        A registered Python agent addresses the manifest bound to it at
+        registration; a target that is not a Python agent addresses an
+        external manifest by its own registry id — the subagent registry is
+        the authority for external rows. ``None`` = the target has no
+        manifest at all, and the caller refuses.
+        """
+        bound = self._agent_manifest_ids.get(target)
+        if bound is not None:
+            return bound
+        if agent is None and target in self._subagent_registry.ids():
+            return target
+        return None
+
+    @staticmethod
+    def _release_env_for(manifest: SubagentManifest) -> dict[str, str]:
+        """The host-filtered child environment, exactly as wide as declared.
+
+        The manifest's ``env_allowlist`` is names-only (the thread harness
+        registry enforces the shape at registration); the host resolves
+        those names from its own environment and releases nothing else —
+        values never come from the payload, the model or the caller, and a
+        name the host does not hold is simply absent. The adapters forward
+        this verbatim or not at all; neither can widen it.
+        """
+        import os
+
+        return {
+            name: os.environ[name]
+            for name in sorted(manifest.env_allowlist)
+            if name in os.environ
+        }
+
+    @staticmethod
+    def _child_workspace_of(ctx: AgentContext) -> str:
+        """The declared workspace an external child runs jailed in, or ``""``.
+
+        The workspace travels the same seam the worker's does — the task's
+        projected workspace path, carried on ``AgentContext.metadata`` and
+        copied by ``AgentContext.child()``. An external child without one is
+        refused by the adapters: no workspace, no honest containment story.
+        """
+        from paa.agents.reasoning import WORKSPACE_METADATA_KEY
+
+        declared = ctx.metadata.get(WORKSPACE_METADATA_KEY)
+        if isinstance(declared, str) and declared.strip():
+            return declared
+        return ""
+
+    @staticmethod
+    def _child_task_prompt(payload: dict[str, Any]) -> str:
+        """The bounded instruction one external child is driven with.
+
+        The delegated payload's own ``goal`` when it carries one; otherwise
+        the canonical JSON of the payload, bounded. The prompt is the
+        child's work order, not an authority grant — the context the
+        adapters receive is host-minted around it.
+        """
+        goal = payload.get("goal")
+        if isinstance(goal, str) and goal.strip():
+            return goal
+        from paa.ledger.events import canonical_json
+
+        return canonical_json(payload)[:_CHILD_PROMPT_CHARS]
+
+    async def _invoke_external_child(
+        self,
+        *,
+        ctx: AgentContext,
+        child_ctx: AgentContext,
+        decision: SubagentAssignment,
+        manifest: SubagentManifest,
+        mandate: DispatchMandate,
+        payload: dict[str, Any],
+        exercised: DelegatedAuthority,
+    ) -> AgentResult[Any]:
+        """Execute one admitted external child through the adapter registry.
+
+        ``exercised`` is the winning manifest's exercised authority — the
+        :class:`~paa.agents.dispatch.DelegatedAuthority`
+        ``mediate_delegation`` derived for the ASSIGNED row — passed through
+        so the child lifecycle rows journal the grant from the *same*
+        derivation instead of recomputing it (spec §5.4's invocation-record
+        bindings; one source, documented on the payload contract in
+        ``paa.core.types``).
+
+        Journal order is the invariant (ledger before side effect, and
+        exactly one terminal row per child):
+
+        1. ``SUBAGENT_CHILD_STARTED`` is written BEFORE the adapter launches
+           the child — the fact of the launch is durable before the child
+           exists;
+        2. the adapter runs the host-minted
+           :class:`~paa.agents.invocation.InvocationContext` and returns a
+           normalized :class:`~paa.agents.invocation.InvocationResult`;
+        3. exactly one terminal row follows, keyed by the child task and the
+           fate so a redelivered event dedupes (ADR-0008):
+           ``SUBAGENT_CHILD_FINISHED`` on COMPLETED; ``SUBAGENT_CHILD_FAILED``
+           on FAILED — and on CANCELLED and TIMEOUT, which are *known* fates
+           whose ``exit_state`` says which (the deterministic rule, chosen
+           over folding them into OUTCOME_UNKNOWN because a killed-and-reaped
+           child's fate is exactly what the journal can attest);
+           ``SUBAGENT_CHILD_OUTCOME_UNKNOWN`` when the child's fate is
+           genuinely unknown.
+
+        An unknown outcome is parked per the grant's ``resume_policy``
+        (none|park; an absent policy parks — the honest default) and is
+        never automatically re-executed: the terminal row records ``parked``
+        and there is no retry path behind it.
+
+        Every release still runs in :meth:`mediate_delegation`'s own
+        finally — the manifest's concurrency slot, the budget reservation
+        (reconciled with unknown usage: external children report no step
+        counts, so the bound the child launched under is the charge) and
+        the delegation graph edge — on normal completion, on a refusal
+        raised before any spawn, on a timeout, on a cancellation and on a
+        parent cancellation alike. The ledger's idempotency keys and the
+        budget ledger's reserve/reconcile idempotency make a redelivered
+        event or a retried dispatch a no-op, never a double release or a
+        double charge.
+        """
+        import asyncio
+
+        from paa.agents.invocation import AdapterKind, InvocationContext
+
+        adapter_kind = AdapterKind(manifest.harness_kind)
+        invocation_id = uuid.uuid4().hex
+        reservation_key = str(child_ctx.task_id)
+        started_at = _child_now_iso()
+        identity: dict[str, Any] = {
+            "v": 1,
+            "invocation_id": invocation_id,
+            "correlation_id": str(ctx.correlation_id),
+            "parent_task_id": str(ctx.task_id),
+            "child_task_id": reservation_key,
+            "manifest_id": manifest.id,
+            "manifest_version": manifest.version,
+            "binding_id": manifest.binding_id,
+            "adapter_kind": manifest.harness_kind,
+            "budget_reservation_key": reservation_key,
+            # Spec §5.4, additive keys: the invocation-record bindings. The
+            # granted sets are the exercised authority `_exercised_child_authority`
+            # already derived for the ASSIGNED row — one derivation, journaled
+            # twice, never a second set-difference; the digests are the repo's
+            # inline hex sha256 (sources documented on the payload contract
+            # in paa.core.types).
+            "granted_capabilities": sorted(exercised.child_capabilities),
+            "delegated_write_domain_digest": _delegated_domain_digest(
+                sorted(exercised.child_write_domains)
+            ),
+            "manifest_digest": _manifest_digest(manifest),
+        }
+        # Ledger before side effect: the child-start row commits before the
+        # adapter is even resolved, so a crash here leaves a lineage that
+        # says a child was launched and nothing about its fate yet — the
+        # recoverable shape, not a silent one.
+        await self.emit(
+            ctx.correlation_id,
+            EventType.SUBAGENT_CHILD_STARTED,
+            session_id=ctx.session_id,
+            payload={
+                **identity,
+                "evidence_tier_cap": manifest.evidence_tier,
+                "bypass_paths": sorted(manifest.known_bypass_paths),
+                "timeout_s": decision.enforcement.wall_clock_limit_s,
+                "started_at": started_at,
+            },
+            modality=ctx.modality,
+            role=AgentRole.ORCHESTRATOR,
+            attempt=0,
+            discriminator=f"subagent-child:{reservation_key}:started",
+        )
+        invocation = InvocationContext(
+            invocation_id=invocation_id,
+            correlation_id=str(ctx.correlation_id),
+            parent_task_id=str(ctx.task_id),
+            child_task_id=reservation_key,
+            manifest=manifest,
+            mandate=mandate,
+            obligations=decision.enforcement,
+            adapter_kind=adapter_kind,
+            task_prompt=self._child_task_prompt(payload),
+            timeout_s=decision.enforcement.wall_clock_limit_s,
+            env_release=self._release_env_for(manifest),
+            task_context=self._child_workspace_of(ctx),
+        )
+        # The spend-enforcement place the obligations name (ADR-0060 §4): one
+        # source, journaled on every terminal row (see the payload contract
+        # in paa.core.types).
+        budget_authority = decision.enforcement.spend_enforced_by
+        try:
+            adapter = await self._adapter_for(adapter_kind)
+            result = await adapter.invoke(invocation)
+        except asyncio.CancelledError:
+            # Parent cancellation: the adapter has already killed and reaped
+            # the child (its own contract); the terminal fact is recorded
+            # before the unwind continues. A second cancellation arriving
+            # mid-emit can lose this row — the STARTED row remains the
+            # evidence a child was launched, which is the survivable failure
+            # this ordering buys.
+            await self._emit_child_terminal(
+                ctx,
+                identity,
+                started_at=started_at,
+                ended_at=_child_now_iso(),
+                event=EventType.SUBAGENT_CHILD_FAILED,
+                exit_state="cancelled",
+                timed_out=False,
+                cancelled=True,
+                result=None,
+                budget_authority=budget_authority,
+                resume_policy=mandate.resume_policy,
+                parked=False,
+                detail="the parent cancelled the child; the adapter killed and reaped it",
+            )
+            raise
+        except PaaError as exc:
+            # A refusal the adapter raised before any child process existed
+            # (unverified binding, undeclared workspace, unbounded wall
+            # clock) or the placeholder's adapter-not-registered: journaled
+            # as the FAILED fate it is, with the named refusal as the exit
+            # state — never dressed up as a child that ran.
+            await self._emit_child_terminal(
+                ctx,
+                identity,
+                started_at=started_at,
+                ended_at=_child_now_iso(),
+                event=EventType.SUBAGENT_CHILD_FAILED,
+                exit_state=f"refused:{exc.details.get('reason') or 'adapter'}",
+                timed_out=False,
+                cancelled=False,
+                result=None,
+                budget_authority=budget_authority,
+                resume_policy=mandate.resume_policy,
+                parked=False,
+                detail=_abandon_child_failure(self, child_ctx, exc),
+            )
+            return AgentResult.failure(exc)
+        except Exception as exc:
+            # An adapter crash: the child's fate is attested by nothing the
+            # host holds — unknown, parked, never retried, never a guessed
+            # completion.
+            await self._emit_child_terminal(
+                ctx,
+                identity,
+                started_at=started_at,
+                ended_at=_child_now_iso(),
+                event=EventType.SUBAGENT_CHILD_OUTCOME_UNKNOWN,
+                exit_state=None,
+                timed_out=False,
+                cancelled=False,
+                result=None,
+                budget_authority=budget_authority,
+                resume_policy=mandate.resume_policy,
+                parked=True,
+                detail=_child_detail(
+                    f"the adapter failed without attesting the child's fate: "
+                    f"{type(exc).__name__}: {exc}",
+                    None,
+                ),
+            )
+            return AgentResult.failure(
+                PaaError(
+                    "external child outcome is unknown; the invocation is parked",
+                    reason="OUTCOME_UNKNOWN",
+                    invocation_id=invocation_id,
+                    detail=_child_detail(f"{type(exc).__name__}: {exc}", None),
+                )
+            )
+        event, exit_state, timed_out, cancelled = _spawn_fate(self, child_ctx, result)
+        parked = (mandate.resume_policy or "park") == "park"
+        await self._emit_child_terminal(
+            ctx,
+            identity,
+            started_at=started_at,
+            ended_at=_child_now_iso(),
+            event=event,
+            exit_state=exit_state,
+            timed_out=timed_out,
+            cancelled=cancelled,
+            result=result,
+            budget_authority=budget_authority,
+            resume_policy=mandate.resume_policy,
+            parked=parked if event is EventType.SUBAGENT_CHILD_OUTCOME_UNKNOWN else False,
+            detail=result.detail,
+        )
+        return _child_agent_result(result, parked=parked)
+
+    async def _emit_child_terminal(
+        self,
+        ctx: AgentContext,
+        identity: dict[str, Any],
+        *,
+        started_at: str,
+        ended_at: str,
+        event: EventType,
+        exit_state: str | None,
+        timed_out: bool,
+        cancelled: bool,
+        result: InvocationResult | None,
+        resume_policy: str | None,
+        parked: bool,
+        detail: str,
+        budget_authority: str,
+    ) -> None:
+        """Write the one terminal row an external child's run ends with.
+
+        The row is keyed to the child task and the fate (the discriminator),
+        so a redelivered emit dedupes instead of double-journaling; the
+        adapter's attested facts ride the payload when it returned a result,
+        and the park facts ride every FAILED and OUTCOME_UNKNOWN row.
+        ``budget_authority`` is the obligations' spend-enforcement place
+        (ADR-0060 §4), repeated on every terminal row.
+        """
+        payload: dict[str, Any] = {
+            **identity,
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "timed_out": timed_out,
+            "cancelled": cancelled,
+            "exit_state": exit_state,
+            "detail": _child_detail(detail, None),
+            "resume_policy": resume_policy,
+            "parked": parked,
+            # Spec §5.4, additive: where the child's spend is enforced —
+            # the assignment's EnforcementObligations, the same fact the
+            # ASSIGNED row journals reconciled.
+            "budget_authority": budget_authority,
+        }
+        if result is not None:
+            payload["evidence_tier_achieved"] = result.evidence_tier_achieved
+            payload["bypass_paths"] = sorted(result.bypass_paths)
+            if result.result_digest is not None:
+                payload["result_digest"] = result.result_digest
+            if result.worktree_before_digest is not None:
+                payload["worktree_before_digest"] = result.worktree_before_digest
+            if result.worktree_after_digest is not None:
+                payload["worktree_after_digest"] = result.worktree_after_digest
+            if result.usage_note is not None:
+                # Known usage rides when the adapter reported it (the
+                # in-process-style adapters do); honest-absent otherwise.
+                payload["usage_note"] = result.usage_note
+        if event is not EventType.SUBAGENT_CHILD_FINISHED:
+            # The park facts are failed/unknown fates' fields: a finished
+            # child needs no resume disposition, and its row carries none.
+            payload["resume_policy"] = resume_policy
+            payload["parked"] = parked
+        fate = event.value.removeprefix("SUBAGENT_CHILD_").lower()
+        await self.emit(
+            ctx.correlation_id,
+            event,
+            session_id=ctx.session_id,
+            payload=payload,
+            modality=ctx.modality,
+            role=AgentRole.ORCHESTRATOR,
+            attempt=0,
+            discriminator=f"subagent-child:{identity['child_task_id']}:{fate}",
+        )
+
+    async def _invoke_internal_child(
+        self,
+        *,
+        ctx: AgentContext,
+        child_ctx: AgentContext,
+        decision: SubagentAssignment,
+        manifest: SubagentManifest,
+        mandate: DispatchMandate,
+        payload: dict[str, Any],
+        agent: Agent | None,
+        sender: str,
+        target: str,
+        intent: MessageType,
+    ) -> AgentResult[Any]:
+        """Execute one admitted internal child through the adapter registry.
+
+        The one execution path: the host-minted
+        :class:`~paa.agents.invocation.InvocationContext` is built exactly
+        once — here — and the adapter the INTERNAL factory builds from the
+        pieces this call already holds (the child agent, the child context,
+        the delegating sender/intent/payload) runs it, exactly as the
+        external path builds its adapter from its own host-minted context.
+        The registry holds factories, not instances, because the internal
+        adapter is per-invocation by design — one adapter wraps one agent
+        under one child context (``paa.agents.internal_adapter``).
+
+        §5.5's internal behavior is carried over unchanged where it lives in
+        the payload: the delegation ``payload`` stays the task content and
+        the invocation's ``task_prompt`` slot stays empty (the adapter
+        documents its non-consumption); ``env_release`` is empty — an
+        in-process child shares the host process, and the adapter refuses
+        anything else. What the protocol adds is the boundary's own
+        obligations: the wall clock the host minted
+        (``decision.enforcement.wall_clock_limit_s``) is observed at the
+        adapter, and every terminal path comes back as a normalized result
+        mapped onto the ``AgentResult`` the delegating caller has always
+        received — the duplicated in-process tail this method replaces
+        minted the message and called ``agent.run`` by hand, the exact
+        shape the adapter performs field for field.
+        """
+        import asyncio
+
+        from paa.agents.invocation import AdapterKind, InvocationContext
+
+        if agent is None:
+            return AgentResult.failure(
+                PaaError(
+                    "the internal manifest has no registered Python agent",
+                    target=target,
+                )
+            )
+        factory = self._adapter_factory_for(AdapterKind.INTERNAL)
+        if factory is None:
+            return AgentResult.failure(
+                PaaError(
+                    "no adapter factory is registered for this harness kind",
+                    reason=ADAPTER_NOT_REGISTERED,
+                    adapter_kind=AdapterKind.INTERNAL.value,
+                    registration_seam="ChiefOrchestrator.register_adapter_factory",
+                    target=target,
+                )
+            )
+        adapter = factory(
+            agent, child_ctx, sender=sender, intent=intent, payload=payload
+        )
+        invocation = InvocationContext(
+            invocation_id=uuid.uuid4().hex,
+            correlation_id=str(ctx.correlation_id),
+            parent_task_id=str(ctx.task_id),
+            child_task_id=str(child_ctx.task_id),
+            manifest=manifest,
+            mandate=mandate,
+            obligations=decision.enforcement,
+            adapter_kind=AdapterKind.INTERNAL,
+            # The delegation payload is the internal child's task content
+            # (§5.5): the invocation's prompt slot stays empty, and the
+            # adapter documents its deliberate non-consumption.
+            task_prompt="",
+            timeout_s=decision.enforcement.wall_clock_limit_s,
+            env_release={},
+        )
+        try:
+            result = await adapter.invoke(invocation)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # The old in-process tail could not raise into this caller —
+            # ``Agent.run`` converts every child exception into a structured
+            # failure — and a factory or contract breach must not break that
+            # contract: the delegating parent gets a failure, never an
+            # interrupted pipeline step attributed to it.
+            return AgentResult.failure(
+                PaaError(
+                    "the internal adapter failed without attesting the child's fate",
+                    reason="INTERNAL_ADAPTER_ERROR",
+                    target=target,
+                    detail=_child_detail(f"{type(exc).__name__}: {exc}", None),
+                )
+            )
+        return _internal_agent_result(result)
+
 
 # DECISION: this second TYPE_CHECKING block sits at the end of the file
 # because docs/ cites orchestrator.py:<line> over a hundred times and the
 # docs-references lock pins every cited line non-blank — adding an import
 # to the block at the top would shift every citation below it.
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from datetime import datetime
+
+    from paa.agents.budget import BudgetLedger
+    from paa.agents.dispatch import DelegatedAuthority
+    from paa.agents.invocation import (
+        AdapterKind,
+        InvocationContext,
+        InvocationResult,
+        SubagentAdapter,
+    )
     from paa.config import AllocatorSettings
+    from paa.ledger.store import LedgerStore
+    from paa.sandbox.base import Sandbox
+
+
+#: The dispatch-relevant view of a lineage's persisted mandate (spec §5.1).
+#:
+#: Parsed from the ``MANDATE_GRANTED`` payload — the ledger is the truth —
+#: rather than carried in from the submit call, so a dispatch after a
+#: restart reads the same authority a dispatch before one did. Parsing is
+#: tolerant by design: a payload field an older binary never wrote reads
+#: back as its neutral value, and a field a newer binary writes in a shape
+#: this one does not recognise degrades to that neutral value instead of
+#: crashing the dispatch. Sits at the file's tail for the same reason the
+#: second TYPE_CHECKING block does (see the class-tail decision note).
+@dataclass(frozen=True, slots=True)
+class _PersistedMandate:
+    """The dispatch view of one lineage's ``MANDATE_GRANTED`` payload."""
+
+    budget: int | None
+    delegated_write_domains: tuple[str, ...]
+    delegated_write_domains_expressed: bool
+    """The payload carried ``delegated_write_domains`` as a list at all —
+    an explicitly-empty list is an expressed "delegates nothing" and must
+    stay distinguishable from an absent key (the writer omits empty
+    lists, so v1 payloads from this binary never carry one; a payload
+    that does is honoured, not collapsed)."""
+    allowed_capabilities: tuple[str, ...]
+    max_delegated_children: int | None
+    max_delegation_depth: int | None
+    child_wall_clock_seconds: int | None
+    child_token_budget: int | None
+    spend_ceiling_usd: float | None
+    spend_enforcement: str | None
+    spawn_children: bool
+    max_retries: int | None
+    resume_policy: str | None
+    expires_at: datetime | None
+    session_id: str | None
+
+
+def _int_field(scope: dict[str, Any], key: str) -> int | None:
+    """A payload integer that is really an integer (``bool`` is not one here)."""
+    value = scope.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _profile_write_ceiling(policy_profile: PolicyProfile) -> frozenset[str]:
+    """The posture's own write ceiling — the §5.1 ceiling side of the
+    dispatch mandate and of the exercised-authority derivation below."""
+    return (
+        frozenset({"workspace"})
+        if policy_profile
+        in {PolicyProfile.WORKSPACE_WRITE, PolicyProfile.ASK_ON_SENSITIVE}
+        else frozenset()
+    )
+
+
+def _expressed_parent_domains(seed: _PersistedMandate) -> frozenset[str] | None:
+    """The grant's expressed delegated write domains, ``None`` when unexpressed.
+
+    An explicitly-empty list in the payload IS an expressed "delegates
+    nothing" — preserved as the empty set so the §5.1 intersection sees
+    it (that is the semantics :func:`paa.agents.dispatch.intersect_authority`
+    defines for an expressed empty parent), while an absent key is
+    unexpressed. The v1 payload writer omits empty lists, so today the
+    marker is reachable only from payloads that carry the key explicitly;
+    the two shapes are kept distinct here regardless, so reader and pure
+    function agree.
+    """
+    if seed.delegated_write_domains or seed.delegated_write_domains_expressed:
+        return frozenset(seed.delegated_write_domains)
+    return None
+
+
+def _expressed_parent_capabilities(seed: _PersistedMandate) -> frozenset[str] | None:
+    """The grant's expressed delegated capabilities, ``None`` when unexpressed.
+
+    No empty-marker counterpart here on purpose: an explicitly-empty
+    capabilities list and an absent one are indistinguishable after
+    parsing, and both read back as "no capabilities delegated" — which for
+    an expressed grant is already the fail-closed answer, and for an
+    unexpressed one the ceiling governs.
+    """
+    if seed.allowed_capabilities:
+        return frozenset(seed.allowed_capabilities)
+    return None
+
+
+def _delegated_domains_expressed(seed: _PersistedMandate | None) -> bool:
+    """Whether the lineage's grant expressed delegated write domains."""
+    if seed is None:
+        return False
+    return bool(seed.delegated_write_domains) or seed.delegated_write_domains_expressed
+
+
+def _exercised_child_authority(
+    policy_profile: PolicyProfile,
+    seed: _PersistedMandate | None,
+    manifest: SubagentManifest,
+) -> DelegatedAuthority:
+    """The winning manifest's exercised authority (spec §5.1).
+
+    The same intersection the mandate build ran, now narrowed by the
+    winning manifest's own sets: the ASSIGNED payload journals
+    ``child_write_domains`` from here, so the journal and the gates share
+    one derivation instead of drifting through a second, hand-rolled set
+    difference at the emit site.
+    """
+    from paa.agents.dispatch import intersect_authority
+
+    return intersect_authority(
+        parent_write_domains=(
+            _expressed_parent_domains(seed) if seed is not None else None
+        ),
+        parent_capabilities=(
+            _expressed_parent_capabilities(seed) if seed is not None else None
+        ),
+        ceiling_write_domains=_profile_write_ceiling(policy_profile),
+        manifest_write_scope=manifest.write_scope,
+        manifest_capabilities=manifest.capabilities,
+    )
+
+
+def _journaled_spend_enforcement(mandate: DispatchMandate, harness_kind: str) -> str:
+    """The ``spend_enforcement`` fact the ASSIGNED payload journals.
+
+    The journal mirrors the assignment's obligations (dispatch's
+    ``spend_enforced_by``), not the grant's word: an internal winner is
+    enforced by PAA — the in-process child's reservation is the charge —
+    so ``"paa"`` is journaled whatever the grant named; for an external
+    row the provider enforces the spend where PAA cannot see token counts
+    (ADR-0060 §4), so the payload journals the provider-side authority
+    instead. The mandate's ``spend_enforcement`` word is advisory — it
+    names where the *grantor* believed enforcement lives — and the grant's
+    ceiling still rides the payload as the obligations'
+    ``spend_ceiling_usd``; only the enforcement *place* is reconciled
+    against the winning row, so the two journal facts (this value and the
+    assignment's ``spend_enforced_by``) never contradict.
+    """
+    from paa.agents.dispatch import SpendAuthority
+    from paa.agents.manifest import EXTERNAL_HARNESS_KINDS
+
+    if harness_kind in EXTERNAL_HARNESS_KINDS:
+        return SpendAuthority.PROVIDER_SIDE.value
+    return SpendAuthority.PAA.value
+
+
+def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | None:
+    """Parse the dispatch view out of a ``MANDATE_GRANTED`` payload.
+
+    ``None`` when the payload carries no readable scope — a lineage without
+    a mandate grant dispatches under the profile ceiling alone, the shape
+    every pre-mandate lineage already had.
+
+    Two shapes are kept distinct on purpose (reader and pure function must
+    agree): an explicitly-empty ``delegated_write_domains`` list is an
+    expressed "delegates nothing" and reads back with
+    ``delegated_write_domains_expressed=True``, while an absent key reads
+    back unexpressed — the writer omits empty lists, so the two are only
+    distinguishable here, at the parse boundary.
+
+    A negative ``budget`` is malformed payload content, not a bound: it
+    reads back as no budget (the ``fail-closed-payload-budget-v1`` rule)
+    so the named behaviours govern — an external row refuses
+    ``BUDGET_MISSING``, an internal row keeps
+    ``internal-unbudgeted-compat-v1`` — and a ``BudgetLedger`` ValueError
+    can never escape ``mediate_delegation`` for payload content. Zero is
+    not folded in: it is a real, spent budget and ``BudgetLedger(0)``
+    enforces it honestly.
+    """
+    from datetime import datetime
+
+    scope = payload.get("scope")
+    if not isinstance(scope, dict):
+        return None
+    domains = scope.get("delegated_write_domains")
+    domains_expressed = isinstance(domains, list)
+    capabilities = scope.get("allowed_capabilities")
+    spend_ceiling = scope.get("spend_ceiling_usd")
+    if isinstance(spend_ceiling, bool) or not isinstance(spend_ceiling, int | float):
+        spend_ceiling_usd = None
+    else:
+        spend_ceiling_usd = float(spend_ceiling)
+    spend_enforcement = scope.get("spend_enforcement")
+    resume_policy = scope.get("resume_policy")
+    session_id = payload.get("session_id")
+    expires_at: datetime | None = None
+    raw_expires = scope.get("expires_at")
+    if isinstance(raw_expires, str):
+        try:
+            parsed = datetime.fromisoformat(raw_expires)
+        except ValueError:
+            parsed = None
+        # A zone-less stamp is not an instant (the mandate scope's own
+        # rule), so it is read back as no expiry rather than compared
+        # against an aware clock.
+        if parsed is not None and parsed.tzinfo is not None:
+            expires_at = parsed
+    raw_budget = _int_field(scope, "budget")
+    if raw_budget is not None and raw_budget < 0:
+        # fail-closed-payload-budget-v1: malformed payload content, not a
+        # bound — see this function's docstring for the named behaviours
+        # that govern instead.
+        raw_budget = None
+    return _PersistedMandate(
+        budget=raw_budget,
+        delegated_write_domains=(
+            tuple(str(domain) for domain in domains)
+            if isinstance(domains, list)
+            else ()
+        ),
+        delegated_write_domains_expressed=domains_expressed,
+        allowed_capabilities=(
+            tuple(str(capability) for capability in capabilities)
+            if isinstance(capabilities, list)
+            else ()
+        ),
+        max_delegated_children=_int_field(scope, "max_delegated_children"),
+        max_delegation_depth=_int_field(scope, "max_delegation_depth"),
+        child_wall_clock_seconds=_int_field(scope, "child_wall_clock_seconds"),
+        child_token_budget=_int_field(scope, "child_token_budget"),
+        spend_ceiling_usd=spend_ceiling_usd,
+        spend_enforcement=(
+            spend_enforcement if isinstance(spend_enforcement, str) else None
+        ),
+        spawn_children=scope.get("spawn_children") is True,
+        max_retries=_int_field(scope, "max_retries"),
+        resume_policy=resume_policy if isinstance(resume_policy, str) else None,
+        expires_at=expires_at,
+        session_id=session_id if isinstance(session_id, str) else None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# External-child helpers (W2, interop spec §5.2/§5.4)
+#
+# These five helpers and the placeholder below sit at the file's very tail
+# for the docs-lock reason the class-tail blocks state: content above this
+# point is line-cited by docs/, and only the tail is free to grow.
+# ---------------------------------------------------------------------------
+
+#: The named refusal the unregistered-adapter placeholder raises. It rides
+#: the raised :class:`PaaError`'s ``details['reason']`` — the same matchable
+#: vocabulary the adapters' own refusals use. (Module-tail constants: the
+#: file's top import block is docs-cited and does not grow for the tail.)
+ADAPTER_NOT_REGISTERED = "ADAPTER_NOT_REGISTERED"
+
+#: The bounded work order one external child is driven with, and the bounded
+#: detail string the child journal rows carry (the ledger-payload rule:
+#: digests and bounded previews, never unbounded text).
+_CHILD_PROMPT_CHARS = 4000
+_CHILD_DETAIL_CHARS = 300
+
+
+def _child_now_iso() -> str:
+    """The wall-clock instant a child journal row carries (UTC, milliseconds)."""
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _child_detail(message: str, reason: Any = None) -> str:
+    """One bounded line for a child journal row's ``detail`` field."""
+    text = message if reason is None else f"{message} ({reason})"
+    return text[:_CHILD_DETAIL_CHARS]
+
+
+def _delegated_domain_digest(domains: list[str]) -> str:
+    """The inline hex sha256 over the delegated domains granted to one child.
+
+    Canonical form: the newline-joined, sorted, utf-8-encoded domains —
+    sorted before hashing, so the digest is order-independent and
+    recomputable from the ASSIGNED row's ``delegated_write_domains`` list
+    at any later time. The source is the exercised authority
+    :func:`_exercised_child_authority` derived for the ASSIGNED row — one
+    derivation, journaled twice (spec §5.4), never a second set-difference.
+    """
+    import hashlib
+
+    return hashlib.sha256("\n".join(domains).encode("utf-8")).hexdigest()
+
+
+def _manifest_digest(manifest: SubagentManifest) -> str:
+    """The inline hex sha256 over the manifest's deterministic canonical form.
+
+    Canonical form: the JSON object of the manifest's declared fields —
+    sorted keys, tight separators, frozensets as sorted lists, ``None``
+    kept — so the digest on a child row can be recomputed from the
+    registry's row at any later time, on any machine. The registry stores
+    the frozen row itself (no separately-stored registration source), so
+    this explicit field list is the canonical form; a manifest field added
+    later extends it, and rows digested before that extension read back
+    changed digests — the same honesty a schema-version bump carries.
+    """
+    import hashlib
+    import json
+
+    declared: dict[str, Any] = {
+        "id": manifest.id,
+        "version": manifest.version,
+        "capabilities": sorted(manifest.capabilities),
+        "harness_kind": manifest.harness_kind,
+        "mediation_mode": manifest.mediation_mode,
+        "evidence_tier": manifest.evidence_tier,
+        "resume": manifest.resume,
+        "write_scope": sorted(manifest.write_scope),
+        "env_allowlist": sorted(manifest.env_allowlist),
+        "known_bypass_paths": sorted(manifest.known_bypass_paths),
+        "expertise": manifest.expertise,
+        "binding_id": manifest.binding_id,
+        "concurrency_cap": manifest.concurrency_cap,
+        "wall_clock_limit_s": manifest.wall_clock_limit_s,
+        "spend_cap": manifest.spend_cap,
+    }
+    return hashlib.sha256(
+        json.dumps(declared, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _internal_adapter_factory() -> Callable[..., SubagentAdapter] | None:
+    """The INTERNAL registry factory: one invocation's pieces in, adapter out.
+
+    ``paa.agents.internal_adapter``'s :class:`InternalPythonAgentAdapter`
+    is per-invocation by design — it wraps one agent under one host-minted
+    child context and carries that invocation's sender/intent/payload — so
+    the registry holds this factory rather than an instance. The
+    orchestrator calls it with exactly the pieces it already holds at the
+    invocation moment (the child agent, the child context, the delegating
+    sender/intent/payload) and the reviewed in-process path runs behind the
+    frozen :class:`~paa.agents.invocation.SubagentAdapter` protocol — the
+    same protocol shape, and the same registry seam, the external adapters
+    answer to (spec §5.2/§5.5). Imported defensively at call time: the
+    module's absence would cost nothing (it landed in W2 and ships with the
+    package, so the guard is the boundary honesty, not a live path).
+    """
+    try:
+        from paa.agents import internal_adapter as internal_adapter_module
+    except ImportError:
+        return None
+    adapter_class: Any = getattr(
+        internal_adapter_module, "InternalPythonAgentAdapter", None
+    )
+    if not callable(adapter_class):
+        return None
+
+    def factory(
+        agent: Agent,
+        child_ctx: AgentContext,
+        *,
+        sender: str,
+        intent: MessageType,
+        payload: dict[str, Any],
+    ) -> SubagentAdapter:
+        return internal_adapter_module.InternalPythonAgentAdapter(
+            agent, child_ctx, sender=sender, intent=intent, payload=payload
+        )
+
+    return factory
+
+
+async def _external_child_sandbox() -> Sandbox | None:
+    """The containment backend external children run in, or ``None``.
+
+    The unattended door: the orchestrator's own control path is the
+    unattended case, so the factory's P2-1 refusal holds — an auto walk that
+    can only land on advisory containment refuses rather than degrades, and
+    an operator who accepts the process sandbox says so explicitly with
+    ``PAA_ALLOW_PROCESS_SANDBOX``. Any establishment failure returns ``None``
+    (the registry then holds refusing placeholders for the external slots)
+    rather than raising into an admitted dispatch.
+    """
+    from paa.sandbox import get_sandbox
+
+    try:
+        return await get_sandbox(unattended=True)
+    except Exception:
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class _UnregisteredAdapter:
+    """The documented placeholder for a harness kind no real adapter serves.
+
+    Every invocation it receives refuses with the typed
+    ``ADAPTER_NOT_REGISTERED`` — never a silent fallthrough to a weaker
+    execution path, never a fabricated result. ``seam`` names where a real
+    adapter registers, so the refusal tells the operator the fix.
+    """
+
+    kind: AdapterKind
+    seam: str
+
+    async def invoke(self, ctx: InvocationContext) -> InvocationResult:
+        raise PaaError(
+            "no adapter is registered for this harness kind",
+            reason=ADAPTER_NOT_REGISTERED,
+            adapter_kind=self.kind.value,
+            registration_seam=self.seam,
+            invocation_id=ctx.invocation_id,
+        )
+
+
+def _child_terminal_fate(
+    result: InvocationResult,
+) -> tuple[EventType, str | None, bool, bool]:
+    """Map one normalized result onto (terminal event, exit_state, timed_out,
+    cancelled) — the deterministic fate rule.
+
+    CANCELLED and TIMEOUT are *known* fates and journal as
+    ``SUBAGENT_CHILD_FAILED`` with their ``exit_state`` (a killed-and-reaped
+    child's fate is exactly what the journal can attest); only a genuinely
+    unknown fate gets ``SUBAGENT_CHILD_OUTCOME_UNKNOWN``. A result the
+    adapter returned without a usable exit state keeps that honesty: the
+    exit_state stays ``None`` rather than being invented here.
+    """
+    from paa.agents.invocation import InvocationOutcome
+
+    outcome = result.outcome
+    if outcome is InvocationOutcome.COMPLETED:
+        return (
+            EventType.SUBAGENT_CHILD_FINISHED,
+            result.exit_state or "completed",
+            False,
+            False,
+        )
+    if outcome is InvocationOutcome.TIMEOUT:
+        return (EventType.SUBAGENT_CHILD_FAILED, result.exit_state or "timeout", True, False)
+    if outcome is InvocationOutcome.CANCELLED:
+        return (
+            EventType.SUBAGENT_CHILD_FAILED,
+            result.exit_state or "cancelled",
+            False,
+            True,
+        )
+    if outcome is InvocationOutcome.OUTCOME_UNKNOWN:
+        return (EventType.SUBAGENT_CHILD_OUTCOME_UNKNOWN, result.exit_state, False, False)
+    return (EventType.SUBAGENT_CHILD_FAILED, result.exit_state or "failed", False, False)
+
+
+def _child_agent_result(result: InvocationResult, *, parked: bool) -> AgentResult[Any]:
+    """The parent-facing result of one external child, normalized.
+
+    The parent receives only the validated outcome and a bounded detail —
+    never the child's authority, never its environment, never an unbounded
+    transcript. COMPLETED carries the bounded result text; an unknown
+    outcome is a failure the caller parks, never an automatic retry.
+    """
+    from paa.agents.invocation import InvocationOutcome
+
+    if result.outcome is InvocationOutcome.COMPLETED:
+        return AgentResult.success(
+            result.result_text,
+            telemetry={
+                "outcome": result.outcome.value,
+                "evidence_tier": result.evidence_tier_achieved,
+                "result_digest": result.result_digest,
+            },
+        )
+    if result.outcome is InvocationOutcome.OUTCOME_UNKNOWN:
+        return AgentResult.failure(
+            PaaError(
+                "external child outcome is unknown; the invocation is parked",
+                reason="OUTCOME_UNKNOWN",
+                outcome=result.outcome.value,
+                parked=parked,
+                detail=result.detail,
+            )
+        )
+    return AgentResult.failure(
+        PaaError(
+            "external child did not complete",
+            reason="CHILD_FAILED",
+            outcome=result.outcome.value,
+            exit_state=result.exit_state,
+            detail=result.detail,
+        )
+    )
+
+
+def _internal_agent_result(result: InvocationResult) -> AgentResult[Any]:
+    """The delegating caller's view of one internal child, normalized back.
+
+    The adapter boundary speaks the protocol's :class:`InvocationResult`;
+    the parent keeps receiving the ``AgentResult`` shape ``delegate`` has
+    always returned: COMPLETED carries the child's bounded result text
+    (and its own usage/latency accounting, which the in-process adapter
+    sees directly), a known non-completion — failed, timed out,
+    cancelled — is a structured failure naming the fate, and a genuinely
+    unknown outcome is a failure the caller parks, never an automatic
+    retry. The mapping mirrors :func:`_child_agent_result` so both paths
+    speak one failure vocabulary.
+    """
+    from paa.agents.invocation import InvocationOutcome
+
+    if result.outcome is InvocationOutcome.COMPLETED:
+        kwargs: dict[str, Any] = {
+            "telemetry": {
+                "outcome": result.outcome.value,
+                "evidence_tier": result.evidence_tier_achieved,
+                "result_digest": result.result_digest,
+                "usage_note": result.usage_note,
+            }
+        }
+        if result.started_at is not None and result.ended_at is not None:
+            kwargs["latency_ms"] = max(
+                0.0, (result.ended_at - result.started_at) * 1000.0
+            )
+        return AgentResult.success(result.result_text, **kwargs)
+    if result.child_error is not None:
+        # The child's own structured failure record (§5.5's parent-visible
+        # error shape): a refusal raised deep in a delegation chain keeps
+        # its identity — type, cycle, depth — for the delegating caller,
+        # exactly as the direct ``agent.run`` path delivered it. Rehydrated
+        # verbatim, not re-wrapped in this host's vocabulary.
+        return AgentResult(
+            ok=False,
+            error=dict(result.child_error),
+            telemetry={
+                "outcome": result.outcome.value,
+                "evidence_tier": result.evidence_tier_achieved,
+            },
+        )
+    if result.outcome is InvocationOutcome.OUTCOME_UNKNOWN:
+        return AgentResult.failure(
+            PaaError(
+                "internal child outcome is unknown; the invocation is parked",
+                reason="OUTCOME_UNKNOWN",
+                detail=result.detail,
+            )
+        )
+    return AgentResult.failure(
+        PaaError(
+            "internal child did not complete",
+            reason="CHILD_FAILED",
+            outcome=result.outcome.value,
+            exit_state=result.exit_state,
+            detail=result.detail,
+        )
+    )
+
+
+def _abandon_child_budget(orchestrator: Any, child_ctx: Any) -> None:
+    """Release the lineage reservation when the adapter proves no spawn occurred."""
+    ledger = orchestrator._budget_ledgers.get(child_ctx.correlation_id)
+    if ledger is not None:
+        ledger.abandon(str(child_ctx.task_id))
+
+
+def _abandon_child_failure(orchestrator: Any, child_ctx: Any, exc: PaaError) -> str:
+    """Record the same bounded refusal detail after abandoning pre-launch spend."""
+    _abandon_child_budget(orchestrator, child_ctx)
+    return _child_detail(exc.message, exc.details.get("reason"))
+
+
+def _spawn_fate(
+    orchestrator: Any, child_ctx: Any, result: Any
+) -> tuple[EventType, str | None, bool, bool]:
+    """Map an adapter result, abandoning only an explicit no-spawn outcome."""
+    if result.exit_state == "spawn_refused":
+        _abandon_child_budget(orchestrator, child_ctx)
+    return _child_terminal_fate(result)
+

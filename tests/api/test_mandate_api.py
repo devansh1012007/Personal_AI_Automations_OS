@@ -16,7 +16,7 @@ runtime below stays independent of the shared one.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -94,23 +94,29 @@ async def lockdown_runtime(
 
 
 @pytest.fixture
-def client(runtime: Runtime) -> Any:
+def client(runtime: Runtime) -> Iterator[Any]:
     from fastapi.testclient import TestClient
 
     from paa.api import create_app
 
     app = create_app(runtime)
-    return TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
+    with TestClient(
+        app, headers={"Authorization": f"Bearer {app.state.api_token}"}
+    ) as test_client:
+        yield test_client
 
 
 @pytest.fixture
-def lockdown_client(lockdown_runtime: Runtime) -> Any:
+def lockdown_client(lockdown_runtime: Runtime) -> Iterator[Any]:
     from fastapi.testclient import TestClient
 
     from paa.api import create_app
 
     app = create_app(lockdown_runtime)
-    return TestClient(app, headers={"Authorization": f"Bearer {app.state.api_token}"})
+    with TestClient(
+        app, headers={"Authorization": f"Bearer {app.state.api_token}"}
+    ) as test_client:
+        yield test_client
 
 
 class TestSubmitWithMandate:

@@ -299,6 +299,8 @@ class ChatApp(App[None]):
         self._turn_task: asyncio.Task[None] | None = None
         self._last_result: TurnResult | None = None
         self._stream_buf: list[str] = []
+        self._stream_chars: int = 0
+        self._next_stream_render_chars: int = 64
         self._last_flush: float = 0.0
         self._draft_timer: Timer | None = None
         self._pending_draft: str = ""
@@ -416,7 +418,8 @@ class ChatApp(App[None]):
             self._show(ConsoleScreen())
 
     async def on_unmount(self) -> None:
-        """Session state autosaves (spec §3.2 crash-safety)."""
+        """Drain the detached turn before the app and its runtime are torn down."""
+        await self._stop_turn()
         self._save_draft_now()
 
     # -- session lifecycle -----------------------------------------------------
@@ -637,6 +640,8 @@ class ChatApp(App[None]):
         stream.append_message(ROLE_USER, text)
         stream.append_message(ROLE_ASSISTANT, "", streaming=True)
         self._stream_buf.clear()
+        self._stream_chars = 0
+        self._next_stream_render_chars = 64
         self._last_flush = time.monotonic()
         self.journal.log("chat.turn_submitted", session_id=str(self._session_id))
         self._turn_task = asyncio.create_task(self._drive_turn(text))
@@ -698,8 +703,12 @@ class ChatApp(App[None]):
 
         async def sink(delta: str) -> None:
             self._stream_buf.append(delta)
-            now = time.monotonic()
-            if now - self._last_flush >= _STREAM_FLUSH_SECONDS:
+            self._stream_chars += len(delta)
+            elapsed = time.monotonic() - self._last_flush
+            if elapsed >= _STREAM_FLUSH_SECONDS and (
+                self._stream_chars >= self._next_stream_render_chars
+                or elapsed >= 0.5
+            ):
                 self._flush_stream()
 
         return sink
@@ -710,6 +719,9 @@ class ChatApp(App[None]):
             return
         chat.stream.update_streaming("".join(self._stream_buf))
         self._last_flush = time.monotonic()
+        self._next_stream_render_chars = max(
+            self._stream_chars + 64, self._stream_chars * 2
+        )
 
     async def _update_rail(self, result: TurnResult) -> None:
         """Rail: consulted facts (confidence, times cited), signals, budget."""
@@ -1241,5 +1253,6 @@ class ChatApp(App[None]):
             self.back_to_chat()
 
     async def action_quit(self) -> None:
-        """Quit (the base signature is async in Textual 8; ``self.exit`` is not)."""
+        """Stop and await an active turn before closing the runtime."""
+        await self._stop_turn()
         self.exit()

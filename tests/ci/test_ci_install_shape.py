@@ -265,6 +265,18 @@ class TestEveryPytestJobCarriesTheBootstrap:
                 "same generator-version pin the gate carries"
             )
 
+        # The gate and focused TUI regression job also exercise the
+        # sandbox's restricted PATH. Keep the PEP 394 alias local to the
+        # runner: an unrelated apt feed must not block test execution.
+        for name in ("gate", "tui-regression"):
+            alias = _step_block(
+                _job_block(text, name), "expose /usr/bin/python alias"
+            )
+            assert "test -x /usr/bin/python3" in alias
+            assert "sudo ln -sfnT /usr/bin/python3 /usr/bin/python" in alias
+            assert "test -x /usr/bin/python" in alias
+            assert "apt-get" not in alias
+
     def test_the_coverage_bootstraps_cache_key_names_the_job(self):
         # The gate legs suffix their cache keys per matrix shape so the
         # three download sets do not race one key. Coverage is a single

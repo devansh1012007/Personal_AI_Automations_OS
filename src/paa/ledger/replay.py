@@ -552,6 +552,16 @@ _NO_PHASE_CHANGE = frozenset(
         EventType.PIPELINE_PACKAGE_REFUSED,
         EventType.SUBAGENT_DISPATCH_ASSIGNED,
         EventType.SUBAGENT_DISPATCH_REFUSED,
+        # W2 (interop spec §5.4) — the four delegated-child lifecycle events
+        # live here for the same reason the dispatch pair above does: a
+        # delegated child runs on its parent's correlation, moves no task
+        # phase, closes nothing, and is never terminal. The child's own fate
+        # is the event payload; the parent lineage's phase belongs to the
+        # parent's own events.
+        EventType.SUBAGENT_CHILD_STARTED,
+        EventType.SUBAGENT_CHILD_FINISHED,
+        EventType.SUBAGENT_CHILD_FAILED,
+        EventType.SUBAGENT_CHILD_OUTCOME_UNKNOWN,
     }
 )
 

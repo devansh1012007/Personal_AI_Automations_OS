@@ -29,7 +29,7 @@ Six surfaces, file:line evidence (branch main @ 5f8b2c9). No files modified.
 ## E — API auth: none
 - `src/paa/api/app.py:54-67` `create_app` — no middleware/dependencies/token of any kind; routes `POST /tasks` (124-157), `POST /tasks/{cid}/gate` (181-192), correction (194), signals (245), `GET /ledger/{cid}` (218), memory (299-367).
 - `PAA_HOME`: `config.py:57-63`, `Settings.home` 1031, `_normalise_home` 1073-1106.
-- Knob exemplar: `allow_non_loopback` (`config.py:1056-1071` + `_enforce_loopback` validator 1108-1123, error names `PAA_ALLOW_NON_LOOPBACK=1`); bind path `cli/main.py:1018-1057`; tests `tests/cli/test_cli.py:368-429`, compose env table `tests/deployment/test_compose_config.py:48-72`.
+- Knob exemplar: `allow_non_loopback` (`config.py:1086-1101` + `_enforce_loopback` validator 1108-1123, error names `PAA_ALLOW_NON_LOOPBACK=1`); bind path `cli/main.py:1018-1057`; tests `tests/cli/test_cli.py:368-429`, compose env table `tests/deployment/test_compose_config.py:48-72`.
 
 ## F — lockdown dead half + pattern gaps
 - `agents/policy.py:249-258` checks tuple: `_check_permissions` FIRST → `_check_lockdown`'s declared-permission half (319-322, "egress/external-write requested under LOCKDOWN") UNREACHABLE (LOCKDOWN grants only SANDBOX_RUN). Strict xfail `tests/agents/test_policy.py:176-210` names the fix: move `_check_lockdown` ahead.

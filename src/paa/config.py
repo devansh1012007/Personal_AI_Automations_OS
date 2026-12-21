@@ -785,6 +785,43 @@ class ModelSettings(BaseModel):
     #: quality is materially worse, so it warns loudly at startup.
     allow_hash_embedder_fallback: bool = True
 
+    # -- §8.1 controlled provider discovery ----------------------------------
+    #:
+    #: Additive knobs for :mod:`paa.models.discovery`, all default-off so the
+    #: static registry table stays the whole world until an operator opens one
+    #: of these doors. Discovery reads descriptor *metadata* only: it never
+    #: imports package code, never crawls for Python modules, and never reads
+    #: a credential value (§8.4 — secret names travel, values do not).
+    #:
+    #: Enabled-provider allowlist. Empty (the default) means the default
+    #: policy: built-in registry rows are enabled and every externally
+    #: discovered descriptor stays listed-but-disabled. Non-empty: an explicit
+    #: allowlist of provider ids — anything not listed is
+    #: ``disabled-by-allowlist``. Environment spelling (JSON list):
+    #: ``PAA_MODELS__ENABLED_PROVIDERS='["ollama","echo"]'``.
+    #:
+    #: An entry that matches no discovered descriptor is **inert**: it enables
+    #: nothing, and a non-empty allowlist still disables every built-in not
+    #: listed in it — a typo in this list therefore turns providers *off*,
+    #: never silently on. Discovery reports each unmatched entry as a
+    #: diagnostic, so the typo is visible in the report rather than only in
+    #: the absence of the provider.
+    enabled_providers: tuple[str, ...] = ()
+
+    #: Path to an operator-authored provider-descriptor JSON file (default off:
+    #: empty string). Accepted shapes: one descriptor object, a list of them,
+    #: or ``{"descriptors": [...]}``; each entry must declare
+    #: ``"source": "operator-file"``. A malformed or missing file yields a
+    #: bounded diagnostic and is skipped — it never breaks startup.
+    provider_descriptors_file: str = ""
+
+    #: Explicit allowlist of directories holding metadata-only package
+    #: descriptors (default empty — nothing is scanned). Discovery reads
+    #: ``*.descriptor.json`` files at the top level of each named directory,
+    #: assigns each a ``package:<id>@<sha256(file bytes)>`` source, and never
+    #: imports or executes anything found there (§8.1 prohibitions).
+    provider_discovery_package_dirs: tuple[str, ...] = ()
+
 
 class QueueSettings(BaseModel):
     """Backpressure and dispatch. RFC §6."""
