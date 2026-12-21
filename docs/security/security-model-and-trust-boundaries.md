@@ -130,7 +130,7 @@ correlations (`delegation.py:167`).
 
 - Model provider errors and exceptions redact secrets via `redact()`
   (`models/base.py:256`, patterns for `sk-`, Bearer, `api_key=`).
-- `CompletionResponse.to_payload()` excludes generated text (`models/base.py:561`).
+- `CompletionResponse.to_payload()` excludes generated text (`models/base.py:599`).
 - Skills never receive secrets; they emit a `get_secret` system call resolved by
   the host `SecretBroker` after checking `PERM_SECRET_READ`
   (`skills/secrets.py:304`). Plaintext exists only in the host process for one

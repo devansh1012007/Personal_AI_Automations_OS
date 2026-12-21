@@ -52,14 +52,14 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness
 - Component: models/anthropic_provider
-- Location: `src/paa/models/anthropic_provider.py:251-252` (`if request.temperature: body["temperature"] = request.temperature`); contract at `src/paa/models/base.py:449-463`
+- Location: `src/paa/models/anthropic_provider.py:251-252` (`if request.temperature: body["temperature"] = request.temperature`); contract at `src/paa/models/base.py:714-718`
 - Root cause: `CompletionRequest.temperature` defaults to `0.0` for replay determinism ("sampling variance would make a replay diverge from the run it is supposed to reproduce", `src/paa/models/base.py:453-465`). The Anthropic `_build_body` guards the field with a truthiness test, so the `0.0` default is *omitted* from the Messages API body. The Anthropic Messages API default temperature is 1.0.
 - Trigger: any escalated call — `complete()` or `complete_structured()` (which builds via `_build_body(request.with_schema(None))` at `anthropic_provider.py:183`) — with the default temperature.
 - Expected: the frontier provider receives `temperature: 0.0`, matching the determinism contract every other provider honours (OpenAI `openai_compatible_provider.py:185`, Ollama `ollama_provider.py:136`, Gemini `gemini_provider.py:187` all send it unconditionally).
 - Actual: the field is absent; Anthropic samples at ~1.0. An escalated planner/coder answer is not reproducible, two replays of the same lineage diverge at the first escalation, and the "repair" loop (F-13-02) becomes a re-roll rather than a deterministic non-convergence signal.
 - Impact: breaks the replay-determinism rationale on exactly the path (escalation) that ADR-0015 makes the audited, deliberate event; invalidates ledger-replay equality claims that include frontier turns; also quietly changes the meaning of `max_retries` structured repairs (resampling instead of repairing).
 - Recommended fix: send `temperature` unconditionally (`body["temperature"] = request.temperature`), or special-case `is not None`. Add a request-shaping test asserting the JSON body contains `"temperature": 0.0` for all four HTTP providers.
-- Missing test: `tests/models/` has request-shape tests for Gemini (`test_gemini.py:27`) and the OpenAI family (`test_openai_platforms.py:68`) but none asserts Anthropic's body temperature. A `test_anthropic_body_pins_temperature_zero` against `MockTransport` would have caught this.
+- Missing test: `tests/models/` has request-shape tests for Gemini (`test_gemini.py:28`) and the OpenAI family (`test_openai_platforms.py:68`) but none asserts Anthropic's body temperature. A `test_anthropic_body_pins_temperature_zero` against `MockTransport` would have caught this.
 
 ### [F-13-02] Anthropic `complete_structured` "repair" loop re-sends the byte-identical request — no error feedback, no repair turn
 - Severity: Medium
@@ -108,7 +108,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: observability / consistency
 - Component: models/router, models/base
-- Location: `src/paa/models/router.py:129-143` (`ProviderUsage`, "consumed by the observability layer"), `src/paa/models/router.py:293-295` (`token_usage`, "for the metrics registry"); `src/paa/models/base.py:561-570` (`to_payload`, "Ledger-safe summary"), `src/paa/models/base.py:542-546` (docstring: "the observability layer sums these into a budget")
+- Location: `src/paa/models/router.py:129-143` (`ProviderUsage`, "consumed by the observability layer"), `src/paa/models/router.py:293-295` (`token_usage`, "for the metrics registry"); `src/paa/models/base.py:599-608` (`to_payload`, "Ledger-safe summary"), `src/paa/models/base.py:542-546` (docstring: "the observability layer sums these into a budget")
 - Root cause: grep over `src/` shows zero references to `token_usage`, `ProviderUsage` (outside `models/`), or `CompletionResponse.to_payload()`. `paa/observability/metrics.py` defines no model/token/provider metric. The ledger records `MODEL_ESCALATED` (an *intent* payload listing the configured `to_model`/`to_provider`, `src/paa/models/router.py:985-993`) but no event ever records the `provider`/`model`/token counts of a *served* call; `CompletionResponse.provider` is dropped on every path except chat's own reply count (`chat/loop.py:365`).
 - Trigger: any successful or failed inference call.
 - Expected: per the module's own documentation, the observability layer sums token counts into a budget and the metrics registry consumes per-provider counters.
@@ -192,7 +192,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness
 - Component: models/anthropic_provider
-- Location: `src/paa/models/anthropic_provider.py:150-155` (attaches the tool) and `:269-284`/`:317-320` (text extracted from `type: "text"` blocks only; a `tool_use` response yields `""`)
+- Location: `src/paa/models/anthropic_provider.py:150-155` (attaches the tool) and `:386-392`/`:317-320` (text extracted from `type: "text"` blocks only; a `tool_use` response yields `""`)
 - Root cause: `complete()` attaches the forced tool when a schema is present but parses the reply as plain text; with `tool_choice` pinned, the answer arrives as a `tool_use` block and `_extract_text` returns `""`. No in-repo caller uses this combination (`Router.complete` passes `schema=None`), but it is public API.
 - Trigger: `await provider.complete(request.with_schema(schema))`.
 - Expected: either return the tool input (or raise), never a silent empty success.

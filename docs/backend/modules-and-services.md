@@ -342,7 +342,7 @@ subset); `redact` (secret scrubbing); `extract_json_object`; `minimal_instance_f
 
 **Failure behavior:** `healthcheck()` must never raise (`models/base.py:897`).
 `complete_structured` retries up to `max_retries`, then raises
-`StructuredOutputError` with schema errors (`src/paa/models/base.py:1052`).
+`StructuredOutputError` with schema errors (`src/paa/models/base.py:1139`).
 
 ### `models/registry.py` — Provider registry
 **Responsibility:** `ProviderSpec` rows for ~20 providers (OpenAI family +
