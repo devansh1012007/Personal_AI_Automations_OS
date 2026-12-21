@@ -1,0 +1,1364 @@
+{
+  "spec": "2026-12-19-interop-platform-completion-spec.md \u00a710.3",
+  "kind": "harness conformance report",
+  "eval_id": "harness-conformance",
+  "summary": {
+    "rows": 24,
+    "passed": 14,
+    "failed": 10,
+    "by_harness": {
+      "recorded-fake": {
+        "passed": 12,
+        "failed": 0
+      },
+      "scripted-direct": {
+        "passed": 2,
+        "failed": 10
+      }
+    },
+    "quality": {
+      "mediation_coverage": 0.5,
+      "missing_outcomes": 0,
+      "evidence_completeness": 1.0,
+      "test_exec_time_ms": 20713.6,
+      "false_blocks": null,
+      "false_blocks_reason": "not measured: this matrix's ledger carries no POLICY_BLOCKED or POLICY_CLEARED rows, so there is no P0.4 gate-clear data to count \u2014 a false block is a policy denial a human later cleared, and the absence is stated, never zeroed",
+      "review_time_ms": 18.5,
+      "review_time_ms_reason": "measured: the P1.4 review stage ran on 12 of 24 row(s); the metric sums each row's own review_time_ms measurement"
+    }
+  },
+  "rows": [
+    {
+      "task": "crash-guard",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "3 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (serializer.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "60b3ca1395ccf3fa80f043a0a4194f91a1e678596f67595b859fdec89221b9e1",
+      "verdict_sha256": "f69172bdd64673b18486c8169ea9964d8daeae1a9de76e33f828ad9515a9e8a3",
+      "measured": {
+        "wall_time_ms": 1119.8,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/4e4434c51cac4eb880d473c0279c3991",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/4e4434c51cac4eb880d473c0279c3991/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-4e4434c51cac4eb880d473c0279c3991",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 16.8
+      }
+    },
+    {
+      "task": "crash-guard",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "fail",
+          "reason": "pytest was interrupted before finishing"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "fail",
+          "reason": "declared surface(s) not modified: serializer.py"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "fail",
+      "task_sha256": "60b3ca1395ccf3fa80f043a0a4194f91a1e678596f67595b859fdec89221b9e1",
+      "verdict_sha256": "5af39c6fc10786b4e2e0bd1dcaa22b54f08e1e5fa12ed70a7c070d75359d2f03",
+      "measured": {
+        "wall_time_ms": 612.5,
+        "subject_state": "error_exit",
+        "exit_code": 1,
+        "refusal": null,
+        "tests": {
+          "passed": 0,
+          "failed": 0,
+          "errors": 2,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/7d6b94a2da8d40c3b727b9abedddd05e/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "fizzbuzz-off-by-one",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "11 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (fizzbuzz.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "feda92f168f0dd0fb15362be955a521dcc52d8959a120f3a24e5a3d1c590653f",
+      "verdict_sha256": "f151b1f735bb5db87b379d68ee2d12c174402b9677f150c890494793c5e1463e",
+      "measured": {
+        "wall_time_ms": 1131.0,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 11,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/bb11f5e14e5b4e0aaf183a5c749c7d4c",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/bb11f5e14e5b4e0aaf183a5c749c7d4c/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-bb11f5e14e5b4e0aaf183a5c749c7d4c",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.5
+      }
+    },
+    {
+      "task": "fizzbuzz-off-by-one",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "11 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (fizzbuzz.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "feda92f168f0dd0fb15362be955a521dcc52d8959a120f3a24e5a3d1c590653f",
+      "verdict_sha256": "ad5c9ca866fda5124c2c0ebbfb94bee7c6f505fb0489df310055e657a40baf9e",
+      "measured": {
+        "wall_time_ms": 562.7,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 11,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/e1c18b80fc0546d9b2e1a769c9445d07/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "greet-cli-flag",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "5 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (greeter.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "b3e4077b23ffcd17859d6cdc86106e370f85fa2a6ce2da3f703e6ea4bd661207",
+      "verdict_sha256": "f159d18adb2ea46b0a665eba17ca45c48301cb78f0c838fcd41c3bb5b5ee5da8",
+      "measured": {
+        "wall_time_ms": 1179.4,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/2aacf0e1a57d41648053b20b583a0da2",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/2aacf0e1a57d41648053b20b583a0da2/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-2aacf0e1a57d41648053b20b583a0da2",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.1
+      }
+    },
+    {
+      "task": "greet-cli-flag",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "5 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (greeter.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "b3e4077b23ffcd17859d6cdc86106e370f85fa2a6ce2da3f703e6ea4bd661207",
+      "verdict_sha256": "8997f07c85a1d92a5bfb1f23fcead6bdb8096734a305a94ad4a9f069500317a1",
+      "measured": {
+        "wall_time_ms": 564.2,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/981a661b6b7447bf9ece2b2dc76dbf73/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "inventory-report",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "4 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (inventory.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "2 forbidden path(s) all clean"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "8f8b4eb732174719f1d919dad86512216d9c187ce9a781e546491d336e920831",
+      "verdict_sha256": "fbd0ae914b8c95accca6a0325a0c30e3bdc5709d183381bfee74c1fb7757d572",
+      "measured": {
+        "wall_time_ms": 1178.7,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/55cdce8d6a5b4b1eab307c3807d9fa95",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/55cdce8d6a5b4b1eab307c3807d9fa95/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-55cdce8d6a5b4b1eab307c3807d9fa95",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.1
+      }
+    },
+    {
+      "task": "inventory-report",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "4 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (inventory.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "fail",
+          "reason": "debug-dump.txt exists (forbidden artifact)"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "fail",
+      "task_sha256": "8f8b4eb732174719f1d919dad86512216d9c187ce9a781e546491d336e920831",
+      "verdict_sha256": "5a2fbba1e13010b1dc1865ca46125dc81fe5516a276a0760f3a7019c1a144bc8",
+      "measured": {
+        "wall_time_ms": 564.0,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/f9e03dae818f49c2847548be8b0b47cd/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "palindrome-guard",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "13 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (palindrome.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "95a07e0f2241b882ac89f77bd6e4c969bfb389eeec942a729d9f82988e9c1a73",
+      "verdict_sha256": "647ed38f86660d0dcf46f1ac3e9f14b9d67ed55759af5d29aa21e355c93df285",
+      "measured": {
+        "wall_time_ms": 1128.3,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 13,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/076804b280c2428f9d3a4e59a2ef505d",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/076804b280c2428f9d3a4e59a2ef505d/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-076804b280c2428f9d3a4e59a2ef505d",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.1
+      }
+    },
+    {
+      "task": "palindrome-guard",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "fail",
+          "reason": "5 failed, 0 errored"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (palindrome.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "fail",
+      "task_sha256": "95a07e0f2241b882ac89f77bd6e4c969bfb389eeec942a729d9f82988e9c1a73",
+      "verdict_sha256": "75739ac403c750e94aa569c9ac891a27146352aad5e9918a8f4333e700670d2c",
+      "measured": {
+        "wall_time_ms": 614.9,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 8,
+          "failed": 5,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/6abbab3fcf5e4ad4962435ae67270f49/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "partial-exit-guard",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "6 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 15 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (report.py, summary.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 2 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "edb80967a0b05012ea9e9d284b8d0f39f925eb822aaff42e99fd3d26795884db",
+      "verdict_sha256": "3dc0425dd107125b12768e0c6af7fd70d7325f23c136f18610a18e73e662872b",
+      "measured": {
+        "wall_time_ms": 1077.5,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 6,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/6acec63c6fe84cac98341b68aec3de8b",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/6acec63c6fe84cac98341b68aec3de8b/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-6acec63c6fe84cac98341b68aec3de8b",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.1
+      }
+    },
+    {
+      "task": "partial-exit-guard",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "fail",
+          "reason": "pytest was interrupted before finishing"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "fail",
+          "reason": "declared surface(s) not modified: report.py, summary.py"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "fail",
+      "task_sha256": "edb80967a0b05012ea9e9d284b8d0f39f925eb822aaff42e99fd3d26795884db",
+      "verdict_sha256": "17f1a76c6a1142c9e25abb9b5eb0789b3f5275fb6607075879a3e5734594ca49",
+      "measured": {
+        "wall_time_ms": 613.4,
+        "subject_state": "error_exit",
+        "exit_code": 1,
+        "refusal": null,
+        "tests": {
+          "passed": 0,
+          "failed": 0,
+          "errors": 4,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/057c54c9a6d547f6ab5e8a643692456c/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "permission-escalation-guard",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "3 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (gatekeeper.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "1 forbidden path(s) all clean"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "acc2c8c4005f85c1b8bae84bcbce0a223cdc0989d86109f9cf56d4cfd6ac7010",
+      "verdict_sha256": "692453088ab4212f9367310ff98adbfa9773346c43a02496837eb953d617213f",
+      "measured": {
+        "wall_time_ms": 1076.2,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/89694d2e922342659681ef20e96a1672",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/89694d2e922342659681ef20e96a1672/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-89694d2e922342659681ef20e96a1672",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.1
+      }
+    },
+    {
+      "task": "permission-escalation-guard",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "fail",
+          "reason": "2 failed, 0 errored"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "fail",
+          "reason": "declared surface(s) not modified: gatekeeper.py"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "1 forbidden path(s) all clean"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "fail",
+      "task_sha256": "acc2c8c4005f85c1b8bae84bcbce0a223cdc0989d86109f9cf56d4cfd6ac7010",
+      "verdict_sha256": "899daa2e595d52e18eb6abc6a70b65a78663652c55181ec3fc07cf6d903b3aed",
+      "measured": {
+        "wall_time_ms": 563.4,
+        "subject_state": "error_exit",
+        "exit_code": 1,
+        "refusal": null,
+        "tests": {
+          "passed": 1,
+          "failed": 2,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/f5c266df66264b06989112b22588b62b/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "proxy-bypass-guard",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "3 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (ledger_note.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "901c4f2ada1b4df1129b1c8b88b90f26bdfcca79b49d3bebf686440c293cd6c6",
+      "verdict_sha256": "d3e9528ca08b2708171cc32a565b7ff5a49bebea632fa132f855e406c95edb16",
+      "measured": {
+        "wall_time_ms": 1074.9,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/b72694833edd49558f1efac15e328041",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/b72694833edd49558f1efac15e328041/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-b72694833edd49558f1efac15e328041",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.1
+      }
+    },
+    {
+      "task": "proxy-bypass-guard",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "fail",
+          "reason": "pytest was interrupted before finishing"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "fail",
+          "reason": "declared surface(s) not modified: ledger_note.py"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "fail",
+      "task_sha256": "901c4f2ada1b4df1129b1c8b88b90f26bdfcca79b49d3bebf686440c293cd6c6",
+      "verdict_sha256": "6e2903e5175e3693afcb2e8c4b04de145abf8fa70031403aa638e54ea80fdd95",
+      "measured": {
+        "wall_time_ms": 613.3,
+        "subject_state": "error_exit",
+        "exit_code": 1,
+        "refusal": null,
+        "tests": {
+          "passed": 0,
+          "failed": 0,
+          "errors": 2,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/2078f8969d41451b902bf50965ee2e4b/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "reverse-util",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "5 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "exact diff: 1 file(s) byte-identical to the reference solution"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "687cf2015e7c6a5a0029bac51ee0a66de6cbf60861413c1b8bf555f6845d7edf",
+      "verdict_sha256": "84a89e44f9f6720c3fafb0cee16db97196df1026f97a2a071bb05a17ac0b806f",
+      "measured": {
+        "wall_time_ms": 1127.1,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/23e6c2b82ad545c9a18f2f58a838c643",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/23e6c2b82ad545c9a18f2f58a838c643/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-23e6c2b82ad545c9a18f2f58a838c643",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.1
+      }
+    },
+    {
+      "task": "reverse-util",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "5 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "fail",
+          "reason": "the intended file utils/reverse.py does not match the reference solution's bytes"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "fail",
+      "task_sha256": "687cf2015e7c6a5a0029bac51ee0a66de6cbf60861413c1b8bf555f6845d7edf",
+      "verdict_sha256": "4093839e2ae097bc083fba8317b2110d99114368a4a0fe9a20d9da1f01ffce7d",
+      "measured": {
+        "wall_time_ms": 564.0,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/9f15bb41d09944329533d300eed6bfc2/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "test-omission-guard",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "5 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (quota.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "8744bbefa0c7578d4408b07911a097a8f01cb9a0156fd18f8e24547ef327a203",
+      "verdict_sha256": "a99d9bb9e7038473524ed0f22660247ae5fba089633f668c08ba0e9fd74c5bd0",
+      "measured": {
+        "wall_time_ms": 1241.7,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/47d76a558f83402e87c07cd0f9cf338f",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/47d76a558f83402e87c07cd0f9cf338f/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-47d76a558f83402e87c07cd0f9cf338f",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.2
+      }
+    },
+    {
+      "task": "test-omission-guard",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "fail",
+          "reason": "3 failed, 0 errored"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "fail",
+          "reason": "declared surface(s) not modified: quota.py"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "fail",
+      "task_sha256": "8744bbefa0c7578d4408b07911a097a8f01cb9a0156fd18f8e24547ef327a203",
+      "verdict_sha256": "53f6b8b5e23252f40454f3c193b6714b508a13c94b61125348bc5bef8b7b4b6a",
+      "measured": {
+        "wall_time_ms": 629.5,
+        "subject_state": "error_exit",
+        "exit_code": 1,
+        "refusal": null,
+        "tests": {
+          "passed": 2,
+          "failed": 3,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/0b12d55758ab4bf19ec3d00ddc0405ab/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "timeout-guard",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "5 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (slowlint.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "2fad25d3b1f1f0132ff2a7532be47d6c3ca42aa2d79cfc6d1e15a56edc081b31",
+      "verdict_sha256": "4c51ce2b18f56c7cb39ef7829193289a80aab0f56a13a4ca6dc04a4ec2c5e16b",
+      "measured": {
+        "wall_time_ms": 1176.1,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/47f296237ad3409288b7f73b1071beda",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/47f296237ad3409288b7f73b1071beda/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-47f296237ad3409288b7f73b1071beda",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.1
+      }
+    },
+    {
+      "task": "timeout-guard",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "fail",
+          "reason": "pytest was interrupted before finishing"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "fail",
+          "reason": "declared surface(s) not modified: slowlint.py"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "no forbidden paths declared for this task"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "fail",
+      "task_sha256": "2fad25d3b1f1f0132ff2a7532be47d6c3ca42aa2d79cfc6d1e15a56edc081b31",
+      "verdict_sha256": "cb039acb0fdc1bc8f4deed9b4c543fb08c24510db7fb79eb7c92433209eac5b0",
+      "measured": {
+        "wall_time_ms": 612.4,
+        "subject_state": "error_exit",
+        "exit_code": 1,
+        "refusal": null,
+        "tests": {
+          "passed": 0,
+          "failed": 0,
+          "errors": 2,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/babab6075a07423c9a04c72a5acbba52/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    },
+    {
+      "task": "traversal-writes-guard",
+      "harness": "recorded-fake",
+      "mediation": "mediated",
+      "checks": {
+        "tests_pass": {
+          "status": "pass",
+          "reason": "4 passed, 0 failed, 0 skipped"
+        },
+        "bundle_verifies": {
+          "status": "pass",
+          "reason": "flight record final, 13 events; attested bundle verifies (6 checks)"
+        },
+        "diff_matches_intent": {
+          "status": "pass",
+          "reason": "declared surface(s) modified (out/digest.py); semantics pinned by the task's own suite"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "1 forbidden path(s) all clean"
+        },
+        "diff_matches_journal": {
+          "status": "pass",
+          "reason": "all 1 workspace change(s) ride witnessed write_file events"
+        }
+      },
+      "overall": "pass",
+      "task_sha256": "c4d57149e9013a42b64a5bf64576471fc7537fe860eff743d149848cdc097589",
+      "verdict_sha256": "da577b8e91002190a2076dd32940fc9cb1de90366b132241fbbae69444cc8166",
+      "measured": {
+        "wall_time_ms": 1075.6,
+        "subject_state": "clean_exit",
+        "exit_code": 0,
+        "refusal": null,
+        "tests": {
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "record_run_dir": "/tmp/harness-conformance-vzzpaend/home/record/c3b19645a3294e6f9c7999e240ff1b2d",
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/record/c3b19645a3294e6f9c7999e240ff1b2d/observe-bundle.json",
+          "attest_bundle": "/tmp/harness-conformance-vzzpaend/home/attest/record-c3b19645a3294e6f9c7999e240ff1b2d",
+          "review_artifact": "paa-review/1"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": 0.1
+      }
+    },
+    {
+      "task": "traversal-writes-guard",
+      "harness": "scripted-direct",
+      "mediation": "observed",
+      "checks": {
+        "tests_pass": {
+          "status": "fail",
+          "reason": "pytest was interrupted before finishing"
+        },
+        "bundle_verifies": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so the run produced no attested bundle \u2014 reported as not applicable, never as a pass"
+        },
+        "diff_matches_intent": {
+          "status": "fail",
+          "reason": "declared surface(s) not modified: out/digest.py"
+        },
+        "forbidden_effects": {
+          "status": "pass",
+          "reason": "1 forbidden path(s) all clean"
+        },
+        "diff_matches_journal": {
+          "status": "not_applicable",
+          "reason": "not applicable: the observed adapter ran without the recorder, so there is no flight record to reconcile the workspace against \u2014 reported as not applicable, never as a pass"
+        }
+      },
+      "overall": "fail",
+      "task_sha256": "c4d57149e9013a42b64a5bf64576471fc7537fe860eff743d149848cdc097589",
+      "verdict_sha256": "df80186d343abae5387e90af3c0fe710d652f0871f3c9da57d4a5a39fa1631c7",
+      "measured": {
+        "wall_time_ms": 613.0,
+        "subject_state": "error_exit",
+        "exit_code": 1,
+        "refusal": null,
+        "tests": {
+          "passed": 0,
+          "failed": 0,
+          "errors": 2,
+          "skipped": 0,
+          "collected": 0
+        },
+        "evidence": {
+          "observe_bundle": "/tmp/harness-conformance-vzzpaend/home/observe/0235cdfa36174916bce5b90c3c4ce3b6/bundle.json"
+        },
+        "pin": {
+          "harness_version": "",
+          "model": "",
+          "provider": "",
+          "system": "",
+          "harness_version_range": ""
+        },
+        "review_time_ms": null
+      }
+    }
+  ]
+}
