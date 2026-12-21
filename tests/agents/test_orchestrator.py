@@ -1460,7 +1460,8 @@ class TestExternalPrelaunchBudgetRelease:
         detail = _abandon_child_failure(orchestrator, child_ctx, exc)
         settled = ledger.reconcile("child-refused", None)
 
-        assert detail == "adapter refused before spawn"
+        # The refusal reason is retained in the bounded diagnostic detail.
+        assert detail == "adapter refused before spawn (ADAPTER_NO_WORKSPACE)"
         assert settled.status == ABANDONED
         assert settled.charged_steps == 0
         assert ledger.remaining == 5
