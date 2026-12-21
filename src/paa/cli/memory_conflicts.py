@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 import typer
 from rich.table import Table
 from rich.text import Text
 
-from paa.runtime import Runtime
+if TYPE_CHECKING:
+    from paa.runtime import Runtime
 
 app = typer.Typer(
     name="conflicts",
