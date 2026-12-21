@@ -324,6 +324,7 @@ class TestTheUnboundedLedger:
         assert snapshot[1].status == RESERVED
         assert snapshot[1].reserved_steps == 1
 
+
 class TestAbandonBeforeLaunch:
     def test_an_abandoned_reservation_reconciles_without_charge(self) -> None:
         ledger = BudgetLedger(total_steps=5)

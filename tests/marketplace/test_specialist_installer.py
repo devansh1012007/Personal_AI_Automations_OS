@@ -1134,6 +1134,7 @@ class TestTheInstallerRuntimeJoin:
         else:  # pragma: no cover
             raise AssertionError("a registry without the surface must refuse")
 
+
 class TestRegistrationRollback:
     async def _installer(
         self, tmp_path: Path, db: Database, public_key: str

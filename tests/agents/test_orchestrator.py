@@ -1438,6 +1438,7 @@ class TestProfileAdmission:
         outcome = await orch.run(cid)
         assert outcome.phase is TaskPhase.COMMITTED
 
+
 class TestExternalPrelaunchBudgetRelease:
     def test_adapter_refusal_abandons_budget_before_final_reconcile(self) -> None:
         import uuid

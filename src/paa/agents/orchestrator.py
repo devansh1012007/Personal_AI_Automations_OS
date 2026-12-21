@@ -2584,6 +2584,7 @@ def _internal_agent_result(result: InvocationResult) -> AgentResult[Any]:
         )
     )
 
+
 def _abandon_child_budget(orchestrator: Any, child_ctx: Any) -> None:
     """Release the lineage reservation when the adapter proves no spawn occurred."""
     ledger = orchestrator._budget_ledgers.get(child_ctx.correlation_id)
