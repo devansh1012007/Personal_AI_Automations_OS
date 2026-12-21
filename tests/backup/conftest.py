@@ -1,0 +1,214 @@
+"""Shared fixtures for the backup suite: a seeded, real-schema home.
+
+The drill is the spec's own exit line made executable, so the seed is the
+*real* stack — a connected :class:`Database` (schema applied), a
+:class:`~paa.ledger.store.LedgerStore` appending genuine chain-sealed
+events, a content-addressed blob written through the CAS, raw rows in the
+user-data tables the STRICT schema validates, and user-data files on disk.
+Nothing is faked at a boundary the backup crosses.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from paa.config import get_settings
+from paa.core.types import EventType
+from paa.ledger.events import LedgerEvent
+from paa.ledger.store import LedgerStore
+from paa.storage.coldlake.cas import ContentAddressedStore
+from paa.storage.relational.database import Database, to_iso
+
+# A distinctive payload whose bytes the no-secrets and drill tests can
+# grep for and whose digest they can assert — chosen so no secret-shape
+# regex ever matches it (it must export cleanly).
+BLOB_MARKER = "the-oversized-signal-attachment-body"
+BLOB_BYTES = (BLOB_MARKER * 64).encode("utf-8")
+BLOB_DIGEST = hashlib.sha256(BLOB_BYTES).hexdigest()
+
+
+@dataclass
+class SeededHome:
+    """Everything the seed created, for assertions on the far side."""
+
+    home: Path
+    events: list[LedgerEvent]
+    blob_digest: str
+    correlation_ids: list[uuid.UUID]
+    signal_id: str
+    entity_id: str
+    thread_file: Path
+    vault_file: Path
+
+    @property
+    def head_hashes(self) -> dict[str, str]:
+        """The last event's digest per correlation — the head's authority."""
+        return {
+            str(cid): [e for e in self.events if e.correlation_id == cid][-1].event_hash
+            or ""
+            for cid in self.correlation_ids
+        }
+
+
+def _now_iso() -> str:
+    return to_iso(datetime.now(UTC))
+
+
+async def _seed_events(ledger: LedgerStore) -> tuple[list[LedgerEvent], list[uuid.UUID]]:
+    """Two lineages, two events each, the second closed terminally."""
+    events: list[LedgerEvent] = []
+    correlation_ids: list[uuid.UUID] = []
+    for i in range(2):
+        cid = uuid.uuid5(uuid.NAMESPACE_URL, f"backup-seed-{i}")
+        correlation_ids.append(cid)
+        events.append(
+            await ledger.append(
+                LedgerEvent.create(
+                    cid,
+                    EventType.TASK_REQUESTED,
+                    payload={"goal": f"backup seed {i}"},
+                )
+            )
+        )
+        events.append(
+            await ledger.append(
+                LedgerEvent.create(
+                    cid,
+                    EventType.EXECUTION_STARTED,
+                    payload={"step": i},
+                    discriminator=f"step-{i}",
+                )
+            )
+        )
+    return events, correlation_ids
+
+
+async def _seed_user_data(db: Database, store: ContentAddressedStore) -> tuple[str, str]:
+    """One blob-backed signal, one artifact, one entity + one indexed fact."""
+    signal_id = str(uuid.uuid4())
+    entity_id = str(uuid.uuid4())
+    ref = store.put(BLOB_BYTES)
+
+    await db.execute(
+        "INSERT INTO cold_lake_signals (id, received_at, channel, external_id, "
+        "raw_payload, content_hash, blob_uri, sync_status, arrival_seq) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            signal_id,
+            _now_iso(),
+            "backup-test",
+            "external-1",
+            json.dumps({"summary": "an oversized attachment"}),
+            ref.sha256,
+            ref.uri,
+            "processed",
+            1,
+        ),
+    )
+    await db.execute(
+        "INSERT INTO cold_lake_artifacts_archive (id, signal_id, correlation_id, "
+        "virtual_uri, absolute_host_path, sha256_checksum, size_bytes, compression, "
+        "blob_uri, payload_content, archived_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            str(uuid.uuid4()),
+            signal_id,
+            str(uuid.uuid4()),
+            "cas://artifact",
+            "/tmp/backup-drill/source-workspace/file.txt",
+            hashlib.sha256(b"artifact body").hexdigest(),
+            len(b"artifact body"),
+            "zstd",
+            ref.uri,
+            json.dumps({"note": "the archived artifact"}),
+            _now_iso(),
+        ),
+    )
+    await db.execute(
+        "INSERT INTO hot_serving_entity_index (id, class, canonical_name, aliases, "
+        "importance_weight, confidence_rating, attributes, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            entity_id,
+            "person",
+            "Backup Seed",
+            json.dumps(["seed"]),
+            0.5,
+            0.9,
+            json.dumps({"source": "test"}),
+            _now_iso(),
+            _now_iso(),
+        ),
+    )
+    await db.execute(
+        "INSERT INTO hot_serving_active_facts (id, entity_id, predicate, object_value, "
+        "memory_domain, memory_scope, initial_confidence, importance, source_signal_id, "
+        "provenance, embedding_status, created_at, last_queried_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            str(uuid.uuid4()),
+            entity_id,
+            "seeded_by",
+            "backup-suite",
+            "general",
+            "global",
+            0.9,
+            0.5,
+            signal_id,
+            json.dumps({"source": "test"}),
+            # 'indexed' on the source machine — the import must land it as
+            # 'pending' so this machine's vector drain re-embeds it.
+            "indexed",
+            _now_iso(),
+            _now_iso(),
+        ),
+    )
+    return signal_id, entity_id
+
+
+@pytest.fixture
+async def seeded_home(paa_home: Path) -> AsyncIterator[SeededHome]:
+    """A booted-schema home with real ledger, blob and user-data content."""
+    settings = get_settings()
+    settings.ensure_directories()
+    db = Database(settings.storage.sqlite_path)
+    await db.connect()
+    try:
+        ledger = LedgerStore(db)
+        events, correlation_ids = await _seed_events(ledger)
+        store = ContentAddressedStore(settings.storage.cold_lake_path)
+        signal_id, entity_id = await _seed_user_data(db, store)
+        await db.execute(
+            "INSERT INTO marketplace_trusted_keys (key_id, public_key, owner, added_at) "
+            "VALUES (?, ?, ?, ?)",
+            ("b" * 64, "public-verification-material", "seed", _now_iso()),
+        )
+    finally:
+        await db.close()
+
+    vault_file = paa_home / "vault" / "governance" / "mission.md"
+    vault_file.parent.mkdir(parents=True, exist_ok=True)
+    vault_file.write_bytes(b"strategic memory, byte-exact\n")
+    thread_file = paa_home / "threads" / f"{uuid.uuid4()}.json"
+    thread_file.parent.mkdir(parents=True, exist_ok=True)
+    thread_file.write_text(
+        json.dumps({"thread_id": "seed", "state": "IDLE"}), encoding="utf-8"
+    )
+
+    yield SeededHome(
+        home=paa_home,
+        events=events,
+        blob_digest=BLOB_DIGEST,
+        correlation_ids=correlation_ids,
+        signal_id=signal_id,
+        entity_id=entity_id,
+        thread_file=thread_file,
+        vault_file=vault_file,
+    )
