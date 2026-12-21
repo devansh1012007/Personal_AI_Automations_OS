@@ -1,3 +1,4 @@
+> **Status:** ARCHIVED 2026-12-21 — delivered as docs/user_guide.md per board ambient item 11. See docs/user_guide.md.
 # Plan — user_guide.md dummy-proof guide (run 20261108)
 
 **Status:** ready for dispatch (investigation done).

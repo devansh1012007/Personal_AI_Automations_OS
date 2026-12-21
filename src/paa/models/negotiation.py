@@ -1,7 +1,7 @@
 """Capability negotiation between a typed request and provider descriptors.
 
 This is interop spec §8.3 ("Negotiation and routing",
-``docs/plans/2026-12-19-interop-platform-completion-spec.md``) made
+``docs/plans/archive/2026-12-19-interop-platform-completion-spec.md``) made
 executable on top of the frozen §8.2 descriptor contract
 (:mod:`paa.models.provider_descriptor`). Before selecting a provider the
 runtime derives required capabilities from the typed request, the caller,

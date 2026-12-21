@@ -1,7 +1,7 @@
 # Ambient Orchestrator campaign — 2026-12-18
 
 - **Branch:** `feat/ambient-orchestrator-v1` (one PR to main).
-- **Plan:** `docs/plans/2026-12-18-ambient-orchestrator.md`; ADR-0059..0062.
+- **Plan:** `docs/plans/archive/2026-12-18-ambient-orchestrator.md`; ADR-0059..0062.
 - **Method:** four read-only documentation-truth sweep subagents first (the operator's order: sweep before code), then three implementation waves, each closed green (`ruff check src tests`, `mypy src`, the touched suites, `scripts/status.py --check`, `tests/conventions`).
 
 ## What landed

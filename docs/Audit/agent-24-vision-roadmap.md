@@ -144,8 +144,8 @@ beyond existence.
 - Confidence: confirmed
 - Category: docs
 - Component: docs/ROADMAP.md
-- Location: `docs/ROADMAP.md:41-53` (the "Not true yet" list), stale snapshot at `docs/ROADMAP.md:30-33`
-- Root cause: The section was written against commit `4ac96db` (pre next-spec Wave 2) and was never re-measured or rewritten after Waves 2–9 landed, despite ROADMAP.md:33 telling readers to re-measure and the SPEC 2 §9 rule that a landing commit flips the rows it satisfies.
+- Location: `docs/ROADMAP.md:43-57` (the "Not true yet" list), stale snapshot at `docs/ROADMAP.md:30-35`
+- Root cause: The section was written against commit `4ac96db` (pre next-spec Wave 2) and was never re-measured or rewritten after Waves 2–9 landed, despite ROADMAP.md:34 telling readers to re-measure and the SPEC 2 §9 rule that a landing commit flips the rows it satisfies.
 - Trigger: Any reader reconciling ROADMAP against the tree.
 - Expected: The status section matches the code (the repo's own pitch is "Honesty over hype", `docs/VISION.md:359-360`; doc-truth item H1.7).
 - Actual: Of the four "Not true yet" bullets, at least three are now false: (a) "The coder loop is not ledger-integrated" — it is (`src/paa/coder/journal.py:1-33`; `tests/coder/test_journal.py`; 20/20 kill drill `docs/operations/2026-11-09-next-spec/s1-report.md:119-138`); (b) "Tasks do not record who requested them or under which policy" — mandate v0 exists (`src/paa/ledger/mandate.py:234-389`; `src/paa/runtime.py:298-347`); (c) "Third-party agents cannot be hosted" — the mediated ACP client and `paa record` host external agents behind the sandbox (`src/paa/acp/client.py`; W7-IMPL-07 report). The "about 52,000 lines of source, 3,145 tests" snapshot (ROADMAP.md:30-33) is superseded by the README's generated block (255 files / 111,338 lines / 5,875 tests, `README.md:320-323`).
@@ -200,7 +200,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: testing / roadmap
 - Component: src/paa/evals
-- Location: `src/paa/evals/harnesses.py:22-26` ("the two adapters shipped here are **scripted fakes**"), `162–199` (both registrations); exit criterion `docs/ROADMAP.md:122` ("Two agents run the same ten tasks and are scored by tests, not by self-report")
+- Location: `src/paa/evals/harnesses.py:22-26` ("the two adapters shipped here are **scripted fakes**"), `162–199` (both registrations); exit criterion `docs/ROADMAP.md:127` ("Two agents run the same ten tasks and are scored by tests, not by self-report")
 - Root cause: C7.4 scoped the wave's acceptance to "2 harnesses × 5 tasks" with fake harnesses offline (`docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-05-evals.md`), deliberately deferring real-harness adapters; no follow-up wave owns the real-agent integration.
 - Trigger: Comparing the H3.6 done-when to the shipped state.
 - Expected: Two real agents (e.g. claude-code, codex) × ten tasks scored by the harness.
@@ -214,7 +214,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: roadmap
 - Component: Horizon 1 exit / gate G1
-- Location: `docs/operations/2026-11-09-next-spec/g1-decision.md:3` ("Status: PENDING — operator run required"), `:31–33` ("the live run made no `git_stage`/`git_commit` calls … H1.3's 'request to `MUTATION_COMMITTED`' has no live evidence yet"), `:70–74` (no token-cost rows); H1.3 done-when `docs/ROADMAP.md:79`; Horizon 1 exit `docs/ROADMAP.md:85-86`
+- Location: `docs/operations/2026-11-09-next-spec/g1-decision.md:3` ("Status: PENDING — operator run required"), `:31–33` ("the live run made no `git_stage`/`git_commit` calls … H1.3's 'request to `MUTATION_COMMITTED`' has no live evidence yet"), `:70–74` (no token-cost rows); H1.3 done-when `docs/ROADMAP.md:84`; Horizon 1 exit `docs/ROADMAP.md:90-91`
 - Root cause: No model API key in the development environment (operator-blocking, per `W3-IMPL-01-N3-1.md` deferred row and `g1-decision.md:19-21`); the one live run (2026-11-10, free OpenRouter model) succeeded to green tests but stopped short of commit, and paid attempts were provider-blocked (HTTP 403).
 - Trigger: Evaluating whether Horizon 1 is closed.
 - Expected: "A documented run from request to `MUTATION_COMMITTED`, with the trace and the failures it hit" plus the G1 decision fields filled.
@@ -270,7 +270,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: roadmap
 - Component: Horizon 2 / decision gate G2 / belief B3
-- Location: H2.6 done-when `docs/ROADMAP.md:103` ("A written measurement: what share of the agent's writes and commands were visible through the protocol versus only through the sandbox. **This decides whether belief B3 holds.**"); H2.7 done-when `docs/ROADMAP.md:104` ("A written go/no-go."); gate table `docs/ROADMAP.md:211`
+- Location: H2.6 done-when `docs/ROADMAP.md:108` ("A written measurement: what share of the agent's writes and commands were visible through the protocol versus only through the sandbox. **This decides whether belief B3 holds.**"); H2.7 done-when `docs/ROADMAP.md:109` ("A written go/no-go."); gate table `docs/ROADMAP.md:216`
 - Root cause: The mediation machinery that would produce the measurement now exists (`paa record` honesty block `src/paa/recorder/record.py:43-47`; ACP mediated client), but no measurement document or go/no-go decision was ever written; repo-wide search for the measurement/go-no-go finds only the roadmap rows themselves.
 - Trigger: Asking "does B3 hold?" (agents acting outside observable boundaries).
 - Expected: G2 answerable from H2.6 + H2.7 artifacts.
@@ -312,7 +312,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: docs / consistency
 - Component: ROADMAP H3.2 ↔ src/paa/observe + policy modes
-- Location: H3.2 row `docs/ROADMAP.md:118` ("Accept modes per policy: `off`, `observe` … In observe mode a proactive candidate produces a ledger record and no task"); shipped observer `src/paa/cli/observe.py:147` + `src/paa/observe/observer.py` (T1 evidence tier for *arbitrary CLI commands*, per W7-IMPL-01); no `observe` member in `PermissionMode` (`src/paa/core/types.py:532-540`: AUTO/ASK/SUPERVISED/LOCKDOWN/SAFE/HIGH_RISK)
+- Location: H3.2 row `docs/ROADMAP.md:123` ("Accept modes per policy: `off`, `observe` … In observe mode a proactive candidate produces a ledger record and no task"); shipped observer `src/paa/cli/observe.py:147` + `src/paa/observe/observer.py` (T1 evidence tier for *arbitrary CLI commands*, per W7-IMPL-01); no `observe` member in `PermissionMode` (`src/paa/core/types.py:532-540`: AUTO/ASK/SUPERVISED/LOCKDOWN/SAFE/HIGH_RISK)
 - Root cause: SPEC 2 C7.1 mapped H3.2 to the command observer ("H3.2 observer mode, T1 evidence tier"), re-using the word "observe" for a different mechanism; the accept-mode concept (proactive candidates gated by a written rule) has no implementation and cannot have one until a trigger source exists (D-1 deliberately deferred `TRIGGER_RECEIVED`/`ELIGIBILITY_DECIDED`, `docs/plans/archive/2026-11-09-next-spec.md:113`).
 - Trigger: Reading H3.2's done-when against the shipped `paa observe`.
 - Expected: Per-policy accept modes with an observe tier for proactive candidates.
@@ -340,7 +340,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: docs / roadmap
 - Component: Horizon 1 H1.1 ↔ coder work tools
-- Location: H1.1 row `docs/ROADMAP.md:77` ("…run through the sandbox … the tools work under the subprocess, WSL2, and Docker backends"); actual isolation recorded per call: `bash` attests `PROCESS`, file/git tools attest `NONE` ("in-process filesystem ops — the level is honest about never entering the sandbox", `docs/operations/2026-11-09-next-spec/s1-report.md:83-86`); ADR-0045 records the jail-not-sandbox decision
+- Location: H1.1 row `docs/ROADMAP.md:82` ("…run through the sandbox … the tools work under the subprocess, WSL2, and Docker backends"); actual isolation recorded per call: `bash` attests `PROCESS`, file/git tools attest `NONE` ("in-process filesystem ops — the level is honest about never entering the sandbox", `docs/operations/2026-11-09-next-spec/s1-report.md:83-86`); ADR-0045 records the jail-not-sandbox decision
 - Root cause: D-2/D-3 (`docs/plans/archive/2026-11-09-next-spec.md:114-115`) put edits through `PatchApplier` and git through fixed-argv in-process tools with a path jail; only `bash` crosses the sandbox. The roadmap row predates that decision and was never reconciled with it.
 - Trigger: Evaluating H1.1's done-when.
 - Expected: Every tool demonstrably working under subprocess/WSL2/Docker backends.
@@ -354,7 +354,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: roadmap
 - Component: VISION validation & kill criteria ↔ measurement surface
-- Location: Belief table `docs/VISION.md:119-127`; validation test `docs/VISION.md:317-337`; decision gates `docs/ROADMAP.md:208-212`; metric list `docs/ROADMAP.md:214-222` (mandate coverage / recovery success / boundary coverage / attention per change / verification time)
+- Location: Belief table `docs/VISION.md:119-127`; validation test `docs/VISION.md:317-337`; decision gates `docs/ROADMAP.md:213-217`; metric list `docs/ROADMAP.md:219-227` (mandate coverage / recovery success / boundary coverage / attention per change / verification time)
 - Root cause: Sequencing is defensible (validation is Horizon 3's exit), but of the five metrics the roadmap says to track "from Horizon 1 onward", only mandate basis counts are implemented (`src/paa/cli/main.py:607-623`) and recovery success has a chaos suite; boundary coverage, attention per change, and verification time have no producer at all (see F-24-07/F-24-10/F-24-11).
 - Trigger: Asking what would falsify B2/B6 or trigger a kill decision.
 - Expected: Measurable instruments behind each falsifiable belief.
@@ -500,7 +500,7 @@ beyond existence.
    itself is operator-host-dependent and not CI-reproducible; future regressions in
    recovery would only be caught by the chaos suite, which is a lighter instrument.
 3. **CI reality** — ROADMAP cross-cutting says "treat CI as unverified until green"
-   (`docs/ROADMAP.md:233-234`); no CI state is verifiable from this checkout. The
+   (`docs/ROADMAP.md:238-239`); no CI state is verifiable from this checkout. The
    H1.7 "CI fails on stale README numbers" claim is therefore unproven here.
 4. **Windows-host claims in ops reports** — several wave reports record
    Windows-only runs with degraded shells; honest-limitation notes are present, but
