@@ -70,3 +70,4 @@
 
 ## Out-of-plan discoveries
 - See each INV report's "Out-of-scope findings"; consolidated at summary time.
+- D-010: ADR-0060 is the evidence-tier authority (T3 = inside SandboxSession under the recorder); the evals vocabulary disagreement (harnesses.py T1/T2, RecorderCore=T2) is NOT changed this wave — implemented per ADR-0060 with a code-comment + report flag for a future operator ruling.
