@@ -1937,14 +1937,23 @@ class RecoveryEngine:
         recoverable; losing the sweep is not.
 
         The re-queue is idempotent (D2 / fault class 6, the sequential leg):
-        before enqueueing, a *still-live* message for this lineage on the
-        orchestrator stream means the task is already in flight — enqueuing
-        again would put a second copy of the same task into the queue, and
-        the queue's ``enqueue`` has no correlation dedupe of its own, so
-        this check is the only thing standing between a re-sweep and a
-        task driven twice. Without it every fresh boot of any process
-        re-enqueued every open lineage, in direct violation of this
-        module's own idempotence design rule.
+        the call goes through the queue layer's ``requeue_if_absent``
+        (T-306's primitive, both backends), which suppresses the enqueue
+        when a *still-live* message for this lineage already drives it — a
+        ``status IN ('ready', 'claimed')`` row on the sqlite substrate, a
+        scan of the still-present stream entries plus the delayed side
+        table on the redis topology. The queue's plain ``enqueue`` has no
+        correlation dedupe of its own, so this guarded form is the only
+        thing standing between a re-sweep and a task driven twice; without
+        it every fresh boot of any process re-enqueued every open lineage,
+        in direct violation of this module's own idempotence design rule.
+
+        A requeuer without the guarded method — a test double; the
+        ``Requeuer`` protocol only promises ``enqueue`` — keeps the raw
+        enqueue contract, and the single-flight lease remains its
+        mutual-exclusion story. The queue layer's documented check-then-act
+        window is what the lease closes for *concurrent sweeps*; repeated
+        *boots* are what this door makes idempotent.
         """
         if self._requeuer is None:
             return
@@ -1955,25 +1964,38 @@ class RecoveryEngine:
         except Exception:  # queue package not present in a minimal install
             stream = "orchestrator:core"  # type: ignore[assignment]
 
-        if await self._lineage_has_live_message(stream, projection.correlation_id):
-            log.info(
-                "recovery.requeue_suppressed",
-                correlation_id=projection.correlation_id,
-                reason="a live queue message already drives this lineage",
-            )
-            return
-
+        payload = {
+            "correlation_id": projection.correlation_id,
+            "session_id": projection.session_id,
+            "resume_phase": projection.phase.value,
+            "resume_step_index": projection.current_step_index,
+            "recovered": True,
+        }
+        # ``Any`` on purpose: the declared attribute type is the broad
+        # ``Requeuer`` protocol (enqueue-only), and the guarded form is an
+        # optional capability resolved at the call site — the runtime wires
+        # the real queue here, and a ``getattr`` keeps the fallback
+        # structural instead of an isinstance against a queue class this
+        # module must stay importable without (the substrate-neutral probe
+        # this replaces was exactly that coupling, and answered "no live
+        # message" for every non-sqlite requeuer — the redis re-sweep
+        # double-enqueue R-W3-001 named).
+        requeuer: Any = self._requeuer
+        requeue_if_absent: Any = getattr(requeuer, "requeue_if_absent", None)
         try:
-            await self._requeuer.enqueue(
-                stream,
-                {
-                    "correlation_id": projection.correlation_id,
-                    "session_id": projection.session_id,
-                    "resume_phase": projection.phase.value,
-                    "resume_step_index": projection.current_step_index,
-                    "recovered": True,
-                },
-                correlation_id=projection.correlation_id,
+            if requeue_if_absent is not None:
+                message = await requeue_if_absent(
+                    stream, payload, correlation_id=projection.correlation_id
+                )
+                if message is None:
+                    log.info(
+                        "recovery.requeue_suppressed",
+                        correlation_id=projection.correlation_id,
+                        reason="a live queue message already drives this lineage",
+                    )
+                return
+            await requeuer.enqueue(
+                stream, payload, correlation_id=projection.correlation_id
             )
         except Exception as exc:
             log.error(
@@ -1981,43 +2003,6 @@ class RecoveryEngine:
                 correlation_id=projection.correlation_id,
                 error=str(exc),
             )
-
-    async def _lineage_has_live_message(self, stream: Any, correlation_id: str) -> bool:
-        """Whether a live ('ready'/'claimed') message already drives ``correlation_id``.
-
-        Only answerable on the durable-sqlite queue substrate, and only when
-        the requeuer is that queue over *this* engine's database (the shipped
-        runtime wiring passes the same ``Database`` to both — verified at
-        ``runtime.py``'s ``_try_queue``/``RecoveryEngine`` construction). A
-        Redis-backed requeuer's messages do not live in ``queue_messages``,
-        so the check would be a false "no live message" there; for that
-        topology the single-flight lease is the mutual-exclusion story, and
-        correlation-level enqueue idempotency belongs to the queue layer
-        (T-306's write-set). Test doubles keep their unrestricted behaviour
-        so existing tests observe the raw enqueue contract.
-        """
-        try:
-            from paa.storage.queue.sqlite_backend import SqliteMessageQueue
-        except Exception:  # minimal install: no queue substrate to consult
-            return False
-        # ``Any`` on purpose: the declared attribute type is the broad
-        # ``Requeuer`` protocol, and mypy (correctly, by protocol variance
-        # around the queue's keyword-only enqueue signature) does not treat
-        # ``SqliteMessageQueue`` as a subtype of it — an isinstance against
-        # the declared type would be statically "always False". The runtime
-        # wires the real queue here as an ``Any``, and the runtime check is
-        # the point: substrate identity decides whether the dedupe question
-        # is answerable at all.
-        requeuer: Any = self._requeuer
-        if not isinstance(requeuer, SqliteMessageQueue):
-            return False
-        stream_value = getattr(stream, "value", stream)
-        live = await self._db.fetch_value(
-            "SELECT COUNT(*) FROM queue_messages "
-            "WHERE stream = ? AND correlation_id = ? AND status IN ('ready', 'claimed')",
-            (stream_value, correlation_id),
-        )
-        return int(live or 0) > 0
 
 
 async def _is_system_tier_lineage(store: LedgerStore, cid: uuid.UUID) -> bool:
