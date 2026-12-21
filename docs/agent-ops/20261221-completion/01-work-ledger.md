@@ -28,10 +28,10 @@
 | T-104 | docs/board | SURFACE | BOARD pre-#70 state; spec lacks completion links | BOARD.md, master spec, interop spec, run-folder records | INV-03 | 1 | W1-IMPL-04 | DONE 8de38b19 (27 SHAs verified) |
 | T-105 | citations | SURFACE | archive-move + BOARD shift left stale refs | agent-23 hygiene, ADR-0059..0062, archive README, openrouter probe | REV NEEDs | 1 | W1-IMPL-05 | DONE 05f35b20 (7 citations re-pointed) |
 | T-106 | improve | SURFACE | reviewer DO-NOW citations | master spec, gap register, BOARD:360, inventory.json, archive banners | REV-01/02 | 1 | W1-RECOVERY-02 (impr crashed; recovered) | DONE 0e30ebc6 (5 fixed, 3 rejected w/ evidence, 5 deferred w/ reason) |
-| T-201 | runtime/marketplace | DEEP | 5 absent components: registry, boundary wiring, digest column, manifest registration, orphan sweep | src/paa/runtime.py, new specialist_registry.py, specialist_installer.py, tests/runtime+tests/marketplace (new files) | INV-04 | 2 | W2-IMPL-01 | pending |
-| T-202 | pipelines | DEEP-ish | bearer channel absent; dedup per-instance; O(n) verify | src/paa/pipelines/{run_tokens.py, journal/client files}, tests/pipelines | INV-05 | 2 | W2-IMPL-02 | pending |
-| T-203 | agents/orchestrator | DEEP-ish | no gate-row emission; digest field unread; settle reconciles None | src/paa/agents/orchestrator.py ONLY, tests/agents | INV-05/06/07 | 2 | W2-IMPL-03 | pending |
-| T-204 | agents adapters/thread | SURFACE+ | adapters hard-None digest; T3 unreachable (non-record sandbox path; T1 caps) | adapter files, thread engine, bindings; NOT orchestrator.py | INV-07 | 2 | W2-IMPL-04 | pending |
+| T-201 | runtime/marketplace | DEEP | 5 absent components: registry, boundary wiring, digest column, manifest registration, orphan sweep | src/paa/runtime.py, new specialist_registry.py, specialist_installer.py, tests/runtime+tests/marketplace (new files) | INV-04 | 2 | W2-IMPL-01 | DONE 87b86cd0 (28 new tests; 360 scoped green; mypy/ruff clean) |
+| T-202 | pipelines | DEEP-ish | bearer channel absent; dedup per-instance; O(n) verify | src/paa/pipelines/{run_tokens.py, journal/client files}, tests/pipelines | INV-05 | 2 | W2-IMPL-02+W2-RECOVERY-03 | DONE 3a882796+cf6f33d1+1ce5c796+a111448a (629 tests green; D-007 resolved: zero production construction sites, host-side acceptance + e2e test) |
+| T-203 | agents/orchestrator | DEEP-ish | no gate-row emission; digest field unread; settle reconciles None | src/paa/agents/orchestrator.py ONLY, tests/agents | INV-05/06/07 | 2 | W2-IMPL-03+W2-RECOVERY-04 | DONE d06c71e6+61c5614d+1c300345+d09c5792+c54b4742 (924 tests green) |
+| T-204 | agents adapters/thread | SURFACE+ | adapters hard-None digest; T3 unreachable (non-record sandbox path; T1 caps) | adapter files, thread engine, bindings; NOT orchestrator.py | INV-07 | 2 | W2-IMPL-04 | DONE ce31ab1b (916 tests green; 9/13 fail-first reversal proven) |
 | T-301 | queue/intake | SURFACE+ | exactly-once pinning on existing queue path | queue/intake files + tests | INV-08 | 3 | W3-IMPL-01 | pending |
 | T-302 | ledger/recovery | DEEP-ish | no cross-process sweep lock; concurrent writers untested | src/paa/ledger/recovery.py (single writer), runtime sweep site, tests | INV-08 | 3 | W3-IMPL-02 | pending |
 | T-303 | thread | SURFACE | thread worktree orphans never pruned | thread engine files + tests | INV-08 | 3 | W3-IMPL-03 | pending |
@@ -61,8 +61,13 @@
 - Gate: gates/gate-w1-1.md — conventions 83 green, verifier 0 broken, status --check green; baseline full-suite green pre-implementation (gates/baseline-pytest.md); docs-only wave (no src/tests changes).
 - Review: W1-REV-01 + W1-REV-02, both APPROVE-WITH-CHANGES (0 BLOCKER, 2 MAJOR total) → improve pass fixed both MAJORs; delta checked by ORCH. Cycles used: 1/2.
 - Residual: CODE_MAP row 7 will re-rot when Wave-2 C1/agents touch orchestrator.py — re-pin scheduled at Wave-2 close (R-W1 ask). Governance gap noted by REV-01 (markdown link targets unchecked anywhere) → future improvement candidate, logged in SUMMARY.
-### Wave 2 — C-list — PLANNED (briefs next)
-### Wave 3 — D-list — PLANNED (briefs after W2)
+### Wave 2 — C-list — CLOSED 2026-12-21
+- WAVE_BASE_SHA: 1644ec40 area (post-wave-1 close). Agents: W2-IMPL-01..04 + recoveries W2-RECOVERY-03/04 (two agents' Task calls hit client-side timeouts AFTER their server-side work committed — all work recovered/audited, none lost).
+- Outcome: T-201..T-204 DONE. C1 (registry+digest column+wiring+sweep), C2 (OrchestratorGateSink + host-side acceptance; production emission documented as activating when the run door lands — D-007 resolved: zero production construction sites), C3a/b/c, C4 core (typed usage + settle authority + internal-adapter adoption; zero-release gated), C5 (ACP digest Option A + terminal emit + T3 recorder path + preview caps pinned). C7 stays deferred (D-004).
+- Review: W2-REV-01 + W2-TREV-02 (APPROVE-WITH-CHANGES; 3 MAJOR: dormant usage adoption, settle zero-release, sandbox race) → improve pass T-211/212/213 (3 agents: 6bc933d9, a08d1737, d3323270) fixed all three MAJORs + MINORs → delta review W2-REV-03 APPROVE (2 residual MINORs logged: starved-delivery kill label; latent int() bridge edge — pre-existing, COMMS'd). Cycles used: 2/2 (cap reached legitimately: second cycle was the delta check).
+- Gate (gates/gate-w2-1.md): ruff clean, mypy 0/306, CODE_MAP verifier 0 broken, conventions green, status --check green (regenerated via script), full pytest 4/4 chunks exit 0.
+- Deferrals recorded: TREV R-W2-006 FAILED-row retry gap (pipelines test gap) → future; ACP/command usage provenance adoption → T-307 (W3); recorder-test outcome-assert retirement (NIT) → future; CLI specialist install door (D-001); SpecialistRuntime/TokenLedger construction follow-up.
+### Wave 3 — D-list — PLANNED (briefs next)
 ### Future waves (recorded, out of this run): W4 E-list agent-executable items (§8.1 attention ledger, §8.3 symbol extraction), W5+ conditional seams per spec gates.
 
 ## Deferred / open items
