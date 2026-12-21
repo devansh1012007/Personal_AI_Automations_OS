@@ -466,8 +466,7 @@ class EventType(str, enum.Enum):
     #     budget_authority, usage_note?, started_at, ended_at, timed_out,
     #     cancelled, exit_state, detail}
     #   SUBAGENT_CHILD_FAILED           {…, evidence_tier_achieved?,
-    #     transcript_digest?, budget_authority, resume_policy, parked,
-    #     detail}
+    #     transcript_digest?, budget_authority, resume_policy, parked, detail}
     #   SUBAGENT_CHILD_OUTCOME_UNKNOWN  {…, transcript_digest?,
     #     budget_authority, resume_policy, parked, detail}
     #
@@ -480,14 +479,9 @@ class EventType(str, enum.Enum):
     # inline hex sha256 over the manifest's canonical JSON (sorted declared
     # fields, frozensets as sorted lists — recomputable from the registry's
     # row). The terminal rows repeat the STARTED identity keys and add
-    # budget_authority — the assignment's EnforcementObligations
-    # spend_enforced_by (ADR-0060 §4) — and usage_note when the adapter
-    # reported usage, honest-absent otherwise. `transcript_digest?` (C5,
-    # INV-07 Option A) is the adapter's streaming sha256 over every observed
-    # session/update frame — additive and optional, carried by every
-    # terminal row whose result attests it (timeout and OUTCOME_UNKNOWN
-    # included when frames were observed) and honest-absent otherwise, so
-    # rows written before the key exist replay unchanged.
+    # budget_authority — the obligations' spend_enforced_by (ADR-0060 §4) —
+    # usage_note when reported; transcript_digest? (C5, INV-07 Option A)
+    # rides any row whose result attests it — additive, honest-absent.
     #
     # An unknown external outcome is recorded, never retried: the FAILED and
     # OUTCOME_UNKNOWN rows carry the grant's ``resume_policy`` (none|park)
