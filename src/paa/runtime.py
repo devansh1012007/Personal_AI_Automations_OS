@@ -56,7 +56,7 @@ from paa.ledger.mandate import (
     implicit_mandate,
     require_explicit_mandate,
 )
-from paa.ledger.recovery import RecoveryEngine
+from paa.ledger.recovery import RecoveryEngine, RecoveryReport
 from paa.ledger.store import LedgerStore
 from paa.models.base import redact
 from paa.observability import (
@@ -771,8 +771,19 @@ class Runtime:
         that feeds backpressure and API load-shedding. The reap is
         getattr-guarded and degrade-never-raise — a queue without (or with a
         broken) reaper cannot block boot; a non-zero reap count is logged.
+
+        Single-flight (D1 / fault class 6): the sweep itself now takes a
+        cross-process lease, so this boot can come up *beside* a daemon
+        whose sweep is already running — the report then says so
+        (``skipped_reason``), this log restates it at the runtime boundary,
+        and the boot proceeds without waiting: a CLI one-shot must never
+        deadlock against the daemon, and the ledger being authoritative
+        means the daemon's sweep (or the next boot) recovers the work.
         """
-        self._boot_report = await self.orchestrator.boot()
+        report = await self.orchestrator.boot()
+        if isinstance(report, RecoveryReport) and report.skipped_reason:
+            log.info("runtime.boot_sweep_deferred", reason=report.skipped_reason)
+        self._boot_report = report
         queue = self.queue
         reap = getattr(queue, "reclaim_expired", None)
         if queue is not None and reap is not None:
