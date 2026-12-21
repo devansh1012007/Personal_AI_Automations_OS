@@ -48,11 +48,13 @@ re-refusing a grant the OLD policy already authorised would rewrite the
 authority decision mid-flight. The CURRENT effective policy still governs
 every per-call check on the resumed run — an effect the live policy denies
 is refused at the enforcement boundary (``POLICY_BLOCKED``), never silently
-re-authorised under the stale grant. What the record cannot enforce on its
-own is the reverse bound: a run whose live policy is LOOSER than the grant's
-recorded ``permission_mode`` is not bounded by that posture today — the run
-context mint owns that seam (see ``ChiefOrchestrator._context_for``); the
-class-3 pin for it lives in ``tests/ledger/test_mandate.py``.
+re-authorised under the stale grant. The reverse bound holds at the run
+context mint: a lineage whose live policy is LOOSER than its grant's
+recorded ``permission_mode`` still runs at the stricter-of the two postures
+(``ChiefOrchestrator._context_for`` mints it via ``_grant_bounded_mode``,
+T-309), so the grant's recorded posture is a ceiling, never widened by a
+later loosening — the promoted class-3 pin for it lives in
+``tests/ledger/test_mandate.py``.
 """
 
 from __future__ import annotations
