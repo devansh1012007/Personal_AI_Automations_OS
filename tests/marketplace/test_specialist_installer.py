@@ -1204,3 +1204,29 @@ class TestRegistrationRollback:
         assert not any(".backup-" in path.name for path in siblings)
         assert await _row_count(db) == 1
 
+        # A conditional ON CONFLICT update can decline to update the row
+        # (rowcount == 0) without raising. Treat that outcome as a failed
+        # registration too, and restore the same incumbent bytes.
+        original_execute = db.execute
+
+        async def decline_registry_update(sql: str, params: Any = ()) -> int:
+            if "INSERT INTO marketplace_specialist_packages" in sql:
+                return 0
+            return await original_execute(sql, params)
+
+        monkeypatch.setattr(db, "execute", decline_registry_update)
+        declined = await installer.install(_package(kp.private_b64, kp.public_b64))
+
+        assert not declined.installed
+        assert declined.refusal_code is SpecialistRefusal.STAGE_FAILED
+        after_decline = await _row(db)
+        assert after_decline["content_digest"] == incumbent_row["content_digest"]
+        assert after_decline["manifest_digest"] == incumbent_row["manifest_digest"]
+        assert after_decline["installed_at"] == incumbent_row["installed_at"]
+        assert (target / "impl.py").read_bytes() == incumbent_bytes
+        siblings = list(target.parent.iterdir())
+        assert target in siblings
+        assert not any(".staging-" in path.name for path in siblings)
+        assert not any(".backup-" in path.name for path in siblings)
+        assert await _row_count(db) == 1
+
