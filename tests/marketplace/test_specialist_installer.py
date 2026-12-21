@@ -8,6 +8,15 @@ with their named code; an update changes the digest and reruns every
 gate; a failed install leaves no active registry row and no orphaned
 executable. No network, no model, and the only key material is what
 :mod:`paa.marketplace.signing` generates in-process.
+
+Minimal installs SKIP this suite, honestly: the trusted lane signs and
+verifies real Ed25519 packages, and on a minimal install (no
+``cryptography``) the signing backend is the HMAC dev fallback —
+``signing_is_secure()`` is False — so the installer fails closed on
+every trusted installation (§7.1) and these rows would honestly fail
+rather than pass. The same line tests/evals/test_matrix.py takes for
+its verifying bundles: a suite that cannot run truthfully on a shape
+states that instead of turning the shape into failures.
 """
 
 from __future__ import annotations
@@ -19,6 +28,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+pytest.importorskip(
+    "cryptography",
+    reason="the trusted-lane installer gates need real Ed25519 (the attest extra)",
+)
 
 from paa.improve.gate import DECISION_APPROVED, DECISION_REJECTED, HumanDecision
 from paa.marketplace.package import PackageManifest, SkillPackage
