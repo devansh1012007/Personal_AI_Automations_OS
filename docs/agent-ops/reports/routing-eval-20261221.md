@@ -78,8 +78,11 @@ tiers are EchoProviders; the point is the POLICY, not the models.
 
 - Local tier serves SIMPLE and STANDARD work without leaving the
   machine (10/10).
-- A local failure escalates to the frontier under ASK and AUTO,
-  writing one MODEL_ESCALATED per crossing (15/15 failover tasks).
+- A local failure escalates to the frontier under ASK and AUTO
+  (15/15 failover tasks). The MODEL_ESCALATED ledger write itself
+  is exercised by the Wave 4-5 ledger tests — THIS run is
+  ledger-less (see the limitation below), so it proves the
+  escalation DECISIONS, not the audit write.
 - MAX modality may be forced straight to the frontier under ASK
   (5/5); a forced escalation that the policy refuses (LOCKDOWN, or
   SIMPLE below the COMPLEX floor) never crosses — the local tier
