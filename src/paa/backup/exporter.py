@@ -78,6 +78,7 @@ from paa.backup.manifest import (
 )
 from paa.config import Settings
 from paa.storage.coldlake.cas import DEFAULT_CHUNK_SIZE, ContentAddressedStore
+from paa.storage.coldlake.errors import NotFound
 from paa.storage.relational.database import SCHEMA_VERSION
 
 __all__ = ["ExportResult", "export_backup"]
@@ -295,10 +296,25 @@ def _write_blob(
     size_bytes = 0
     compressor = zstandard.ZstdCompressor(level=zstd_level)
     with destination.open("wb") as sink, compressor.stream_writer(sink) as writer:
-        for chunk in store.get_stream(digest):
-            hasher.update(chunk)
-            size_bytes += len(chunk)
-            writer.write(chunk)
+        try:
+            for chunk in store.get_stream(digest):
+                hasher.update(chunk)
+                size_bytes += len(chunk)
+                writer.write(chunk)
+        except NotFound as exc:
+            # The blob was enumerated but vanished before its copy — the
+            # retention GC's documented coordination window (D-005). INV-09
+            # §5's designed surface is a *named refusal with a re-run
+            # message*, not a raw NotFound traceback at the operator: the
+            # staging sibling is discarded by the caller's finally, so
+            # nothing shippable exists; re-running the export once the lake
+            # is quiet produces a complete set.
+            raise BackupRefusal(
+                f"blob {digest} vanished from the cold lake mid-export ({exc}) — "
+                "the retention GC or an operator removed it between the "
+                "census and the copy; nothing shippable was left behind; "
+                "re-run the export once the cold lake is quiet"
+            ) from exc
     actual = hasher.hexdigest()
     if actual != digest:
         raise BackupRefusal(
