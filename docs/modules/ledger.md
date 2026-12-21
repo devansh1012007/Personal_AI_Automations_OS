@@ -120,9 +120,9 @@ only (`src/paa/effects/registry.py:83`) and orders them by the row's
 `state_version`, never by `owner.seq` — on the facade lineage the two
 journals' seq counters are independent. The boot sweep's window-2 carry is
 the payload-contract consequence: `close_interrupted_calls`
-(`src/paa/ledger/recovery.py:754`) writes the v2 FAILED shape and copies
+(`src/paa/ledger/recovery.py:821`) writes the v2 FAILED shape and copies
 the PROPOSED's `effect` through the total reader (`_carried_effect`,
-`src/paa/ledger/recovery.py:643`) — a malformed or fact-id-smuggling
+`src/paa/ledger/recovery.py:710`) — a malformed or fact-id-smuggling
 effect reads as absent and is never copied verbatim.
 
 The producer's capture seam and the loop ordering live in
@@ -202,9 +202,9 @@ from that version.
 | Component | Relationship | Why it connects | Source |
 |---|---|---|---|
 | `ChiefOrchestrator` | calls `LedgerStore.append` | Emits every state transition | `src/paa/agents/orchestrator.py:272` |
-| `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:793` |
-| `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1069` |
-| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:589` |
+| `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:1014` |
+| `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1136` |
+| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:596` |
 | `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:153` |
 | `CLI paa ledger` | calls `read_correlation` + `verify_chain` | Terminal explainability | `cli/main.py:220` |
 | `Database` | used by `LedgerStore` | SQLite persistence | `storage/relational/database.py:111` |
@@ -212,7 +212,7 @@ from that version.
 ## Runtime behavior
 
 - Initialized by `Runtime.build()`; `boot_recovery()` runs at startup
-  (`runtime.py:763`).
+  (`runtime.py:973`).
 - All writes are async, inside `Database.transaction()` (`BEGIN IMMEDIATE`).
 - Termination: append returns the sealed event; no long-running loop.
 
@@ -222,9 +222,9 @@ from that version.
   (`ledger/store.py:173`).
 - Concurrent writer race → re-read by key, return what landed
   (`ledger/store.py:203`).
-- Chain verification failure → reported, not repaired (`recovery.py:1173-1183`).
+- Chain verification failure → reported, not repaired (`recovery.py:1357-1367`).
 - One bad lineage in recovery → logged as `UNRECOVERABLE`, sweep continues
-  (`recovery.py:1214-1225`).
+  (`recovery.py:1420-1431`).
 
 ## Modification impact
 

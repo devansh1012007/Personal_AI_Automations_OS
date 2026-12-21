@@ -115,7 +115,7 @@ resolution; the undocumented tolerance that fallback carried (a
 - `max_concurrent_streams=2` — prevents swap on 3.5 GB machines
   (`router.py:29`).
 - Escalation only when policy permits; local failure under LOCKDOWN raises
-  (air-gap promise kept) (`router.py:541`).
+  (air-gap promise kept) (`router.py:721`).
 
 ## Failure behavior
 

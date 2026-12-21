@@ -9,63 +9,63 @@ default (Redis optional), and the ledger is authoritative over the queue
 
 ## 1. The Daemon
 
-`Daemon(runtime)` (`daemon.py:53`) runs three cooperating, independently
+`Daemon(runtime)` (`daemon.py:64`) runs three cooperating, independently
 supervised loops plus a one-time boot recovery:
 
 | Loop | Interval | What it does |
 |---|---|---|
-| Boot recovery | once at `start()` | `runtime.boot_recovery()` — replay open lineages, reconcile workspaces, re-queue (`daemon.py:91`) |
-| Dispatch | 0.5s | Claims queued tasks from `StreamName.ORCHESTRATOR_CORE` and runs each through `runtime.run(cid)`; `ack` on success, `nack` on failure (`daemon.py:164`) |
-| Ingestion | 1.0s | Drains unprocessed signals into hot serving via `MemoryCreator.run_batch(limit=25)`; isolates one poison signal from the batch (`daemon.py:173`) |
-| Maintenance | 6h | `DecaySweeper(db).sweep()` — evicts stale facts per domain decay policy (`daemon.py:193`) |
+| Boot recovery | once at `start()` | `runtime.boot_recovery()` — replay open lineages, reconcile workspaces, re-queue (`daemon.py:108`) |
+| Dispatch | 0.5s | Claims queued tasks from `StreamName.ORCHESTRATOR_CORE` and runs each through `runtime.run(cid)`; `ack` on success, `nack` on failure (`daemon.py:174`) |
+| Ingestion | 1.0s | Drains unprocessed signals into hot serving via `MemoryCreator.run_batch(limit=25)`; isolates one poison signal from the batch (`daemon.py:239`) |
+| Maintenance | 6h | `DecaySweeper(db).sweep()` — evicts stale facts per domain decay policy (`daemon.py:259`) |
 
 ### Supervision
-Each loop is wrapped in `_supervise()` (`daemon.py:125`): an unexpected error is
+Each loop is wrapped in `_supervise()` (`daemon.py:155`): an unexpected error is
 logged and the loop restarts after 1s — one failing loop cannot take down the
 others. `asyncio.CancelledError` propagates on shutdown.
 
 ### Shutdown
 Cooperative: `stop()` sets an `asyncio.Event`; loops check it between cycles
-and drain (`daemon.py:104`). `run_forever()` blocks on the event
-(`daemon.py:115`).
+and drain (`daemon.py:121`). `run_forever()` blocks on the event
+(`daemon.py:145`).
 
 ### Claim semantics
-`_claim_and_run()` (`daemon.py:150`) claims messages (not just reads), so a
+`_claim_and_run()` (`daemon.py:180`) claims messages (not just reads), so a
 crash mid-task leaves the message reclaimable — no task is silently dropped.
 On exception it `nack`s (with error) rather than `ack`, allowing redelivery up
-to `max_delivery_attempts` (`daemon.py:170`).
+to `max_delivery_attempts` (`daemon.py:232`).
 
 ### Queue dependency
 If `runtime.queue is None` (no queue backend), the dispatch loop sleeps out its
-interval and drains nothing (`daemon.py:154`).
+interval and drains nothing (`daemon.py:182`).
 
 ## 2. Recovery boot sweep
 
-`RecoveryEngine.boot_sweep()` (`recovery.py:1168`), invoked by
-`ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:875`) and by `Runtime.build()`
-(`runtime.py:575`) and `Daemon.start()` (`daemon.py:91`):
+`RecoveryEngine.boot_sweep()` (`recovery.py:1289`), invoked by
+`ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1271`) and by `Runtime.build()`
+(`runtime.py:1238`) and `Daemon.start()` (`daemon.py:108`):
 
 1. `verify_all_chains()` — hash-chain integrity across all lineages; problems
-   are **reported, never auto-repaired** (`recovery.py:1173-1183`).
+   are **reported, never auto-repaired** (`recovery.py:1357-1367`).
 2. `open_correlations()` — reads open lineages from the **head projection**
    (`is_terminal = 0`), never from the queue (`ledger/store.py:353`).
 3. For each head: `project()` → `TaskProjection`:
-   - terminal → `ALREADY_TERMINAL` (repair head projection) (`recovery.py:1283-1287`).
+   - terminal → `ALREADY_TERMINAL` (repair head projection) (`recovery.py:1485-1489`).
    - `AWAITING_HUMAN` → `PARKED_HUMAN`; a crash is never interpreted as consent
-     (`recovery.py:1419-1429`).
-   - `attempts >= max_attempts` → `TASK_ABANDONED` (`recovery.py:1431-1439`).
+     (`recovery.py:1621-1631`).
+   - `attempts >= max_attempts` → `TASK_ABANDONED` (`recovery.py:1633-1641`).
    - `_reconcile_workspace()` — compare disk vs checkpoint manifest; on drift,
      `STATE_ROLLBACK_TRIGGERED` + restore + `ROLLED_BACK`; else `RESUMED`
-     (`recovery.py:1552`).
+     (`recovery.py:1784`).
    - `_requeue()` — enqueue to `StreamName.ORCHESTRATOR_CORE` with `resume_phase`
      and `resume_step_index`; enqueue failure is logged, non-fatal
-     (`recovery.py:1686-1704`).
+     (`recovery.py:1932`).
    - `_record_sweep()` — appends `RECOVERY_REPLAY_COMPLETED` audit event,
      suppressed if the latest event is already one (idempotent sweeps;
-     `src/paa/ledger/recovery.py:1479`).
+     `src/paa/ledger/recovery.py:1730`).
 
 `RecoveryOutcome`: `RESUMED`, `ROLLED_BACK`, `PARKED_HUMAN`, `ABANDONED`,
-`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:125-128`).
+`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:160-176`).
 
 Idempotent by design — running the sweep twice yields the same end state
 (`recovery.py:20`).
@@ -101,11 +101,11 @@ lineages. The event vocabulary (`src/paa/core/types.py:129`):
 - Queue `max_delivery_attempts` (default 3) governs message redelivery
   (`config.py:685`).
 - Recovery `max_attempts` (default 3, from `QueueSettings.max_delivery_attempts`)
-  governs re-queue retries; beyond it → `TASK_ABANDONED` (`recovery.py:1431-1439`).
+  governs re-queue retries; beyond it → `TASK_ABANDONED` (`recovery.py:1633-1641`).
 
 ## 5. Concurrency controls
 
-- Daemon `claim_batch=4` (`daemon.py:65`).
+- Daemon `claim_batch=4` (`daemon.py:76`).
 - Model router semaphore: `max_concurrent_streams=2` (`models/router.py:227`) — memory
   bound on constrained hardware.
 - Delegation graph: `max_depth` (modality `recursion_ceiling`), `max_nodes`
@@ -117,13 +117,13 @@ lineages. The event vocabulary (`src/paa/core/types.py:129`):
 
 | Failure | Handling |
 |---|---|
-| Daemon loop exception | Logged, loop restarted after 1s (`daemon.py:154`) |
-| Task run exception | Logged, message nacked (redelivery) (`daemon.py:170`) |
+| Daemon loop exception | Logged, loop restarted after 1s (`daemon.py:164`) |
+| Task run exception | Logged, message nacked (redelivery) (`daemon.py:232`) |
 | Orchestrator `PaaError` | `EXECUTION_FAILED` event, re-project, return error (`src/paa/agents/orchestrator.py:467`) |
 | Sandbox step failure | `VALIDATION_FAILED`; retry up to budget (`src/paa/pipelines/builtin.py:812`) |
-| Recovery single lineage failure | Logged as `UNRECOVERABLE`; sweep continues (`recovery.py:1214-1225`) |
-| Hash-chain problem | Reported in `RecoveryReport.chain_problems`, never repaired (`recovery.py:1173-1183`) |
-| Queue enqueue failure in recovery | Logged, non-fatal; ledger already records the task as open (`recovery.py:1699-1704`) |
+| Recovery single lineage failure | Logged as `UNRECOVERABLE`; sweep continues (`recovery.py:1420-1431`) |
+| Hash-chain problem | Reported in `RecoveryReport.chain_problems`, never repaired (`recovery.py:1357-1367`) |
+| Queue enqueue failure in recovery | Logged, non-fatal; ledger already records the task as open (`recovery.py:2001-2006`) |
 
 ## 7. What is NOT present (honest gaps)
 

@@ -19,12 +19,12 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Key behaviors:**
 - `dotenv_value` parses `.env` **without** writing to `os.environ` — provider
   API keys are named per registry row, not stored as settings fields
-  (`config.py:1416`).
+  (`config.py:1516`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
-  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:436`).
+  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1454`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
-  (`config.py:454`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:942`).
+  (`config.py:1482`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:1506`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
@@ -84,7 +84,7 @@ restores drift, re-queues resumable tasks, parks human-gated tasks.
 `WorkspaceSnapshotter`/`Requeuer` protocols.
 
 **Failure behavior:** One bad lineage does not abort the sweep
-(`ledger/recovery.py:1214-1225`). Recovery is idempotent — running twice yields the same end
+(`ledger/recovery.py:1420-1431`). Recovery is idempotent — running twice yields the same end
 state (`recovery.py:20`).
 
 ## 3. Agents — `agents/`
