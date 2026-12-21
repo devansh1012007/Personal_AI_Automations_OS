@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from paa.backup.importer import JOURNAL_PATH
 from paa.config import get_settings
 from paa.core.types import EventType
 from paa.ledger.events import LedgerEvent
@@ -56,6 +58,35 @@ class SeededHome:
             or ""
             for cid in self.correlation_ids
         }
+
+
+async def reset_to_booted_empty(paa_home: Path) -> None:
+    """Reduce a home to the state a fresh boot leaves: schema'd empty DB,
+    empty trees — so an import's empty gate passes.
+
+    Shared by the import, interruption and drill suites: every one of them
+    needs "an empty install" that still carries the schema an import
+    writes into, which is the state ``Database.connect()``'s migration
+    run leaves behind, not a bare directory. The import journal goes
+    too — a leftover one from an interrupted test would turn the next
+    import into a resume against a wiped home.
+    """
+    for tree in (
+        "vault", "threads", "sessions", "pipelines", "attest", "observe",
+        "record", "workspaces", "skills",
+    ):
+        shutil.rmtree(paa_home / tree, ignore_errors=True)
+    shutil.rmtree(paa_home / "cold_lake", ignore_errors=True)
+    (paa_home / "state" / "paa.db").unlink(missing_ok=True)
+    for extra in (paa_home / "state").glob("paa.db-*"):
+        extra.unlink()
+    (paa_home / JOURNAL_PATH).unlink(missing_ok=True)
+
+    settings = get_settings()
+    settings.ensure_directories()
+    db = Database(settings.storage.sqlite_path)
+    await db.connect()
+    await db.close()
 
 
 def _now_iso() -> str:
