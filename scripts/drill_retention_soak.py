@@ -25,8 +25,13 @@ Assertions (the bounded-growth contract):
 * done rows stay within the retention window's steady state, never the
   naive accumulation;
 * every terminal lineage's marks stay clipped to the keep-newest-K policy;
-* every archived blob survives — the reference census interlock exercised
-  in vivo (artifacts are referenced rows, so GC never deletes them);
+* every archived blob survives — with ``--cold-lake-gc on`` this is the
+  reference-census interlock exercised *in vivo*: the GC enumerates the
+  whole lake on every sweep, deletes every planted orphan, and keeps every
+  archived (referenced) artifact; with the default ``off`` no GC ever ran,
+  and the blob count is a growth assertion only — saying so plainly here
+  because the earlier revision of this docstring claimed the interlock ran
+  with the GC off;
 * the ledger grows exactly linearly (the never-pruned domain) and its
   hash chain verifies at the end;
 * the SQLite page count plateaus once the retention windows have
@@ -36,6 +41,7 @@ Usage (repo root, dev venv):
 
     .venv/bin/python scripts/drill_retention_soak.py --iterations 24
     .venv/bin/python scripts/drill_retention_soak.py --iterations 6 --sweep-every 1
+    .venv/bin/python scripts/drill_retention_soak.py --iterations 9 --cold-lake-gc on
 """
 
 from __future__ import annotations
@@ -170,9 +176,22 @@ async def _snapshot(db: Database, cas: ContentAddressedStore, home: Path) -> dic
 
 
 async def run_drill(
-    home: Path, iterations: int, messages: int, sweep_every: int, dry_sweeps: bool
-) -> tuple[Path, list[dict[str, int]]]:
-    """Drive the growth loop; return the CSV path and the snapshots."""
+    home: Path,
+    iterations: int,
+    messages: int,
+    sweep_every: int,
+    dry_sweeps: bool,
+    cold_lake_gc: str = "off",
+) -> tuple[Path, list[dict[str, int]], dict[str, int]]:
+    """Drive the growth loop; return the CSV path, snapshots, GC evidence.
+
+    ``cold_lake_gc="on"`` plants one orphan blob per iteration beside the
+    archived artifact: the orphan is the control leg (the live GC must
+    delete it — armed, not an off switch) and the archived artifact is the
+    interlock leg (the reference census must keep it). With the GC off no
+    orphans are planted, so the growth leg is byte-identical to the
+    pre-GC drill.
+    """
     state = home / "state"
     state.mkdir(parents=True, exist_ok=True)
     db = Database(state / "paa.db")
@@ -182,8 +201,8 @@ async def run_drill(
     runs = ExecutionRunRepository(db)
     ledger = LedgerStore(db)
     signals = SignalRepository(db, cas)
-    sweeper = RetentionSweeper(db, _settings(dry_run=False), queue=queue, runs=runs,
-                               blob_store=cas, home=home)
+    sweeper = RetentionSweeper(db, _settings(dry_run=False, cold_lake_gc=cold_lake_gc),
+                               queue=queue, runs=runs, blob_store=cas, home=home)
     workspace = home / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
 
@@ -193,6 +212,7 @@ async def run_drill(
         encoding="utf-8",
     )
     snapshots: list[dict[str, int]] = []
+    gc: dict[str, int] = {"wet_sweeps": 0, "deleted": 0, "last_kept": -1, "last_scanned": -1}
     preview_done = False
     base = utc_now()
     try:
@@ -203,6 +223,11 @@ async def run_drill(
             await signals.record("soak", {"iteration": iteration, "at": clock.isoformat()})
             await _checkpoint_marks(db, ledger, clock)
             await _archive_artifact(db, cas, workspace, clock)
+            if cold_lake_gc == "on":
+                # The GC leg's control: an unreferenced blob the census
+                # must not keep. Unique content per iteration so the count
+                # of planted orphans is exactly ``iterations``.
+                cas.put(f"soak-orphan-{uuid.uuid4()}".encode())
             await db.execute(
                 "INSERT INTO hot_serving_execution_runs "
                 "(trace_id, correlation_id, agent_role, modality, permission_mode, started_at, "
@@ -214,8 +239,13 @@ async def run_drill(
                 # The first sweep of the run is a preview — the daemon's
                 # first-tick discipline, honoured by the instrument.
                 dry = dry_sweeps or not preview_done
-                await sweeper.sweep(now=clock, dry_run=dry)
+                report = await sweeper.sweep(now=clock, dry_run=dry)
                 preview_done = True
+                if not dry:
+                    gc["wet_sweeps"] += 1
+                    gc["deleted"] += report.cold_lake.deleted
+                    gc["last_kept"] = report.cold_lake.kept_live_reference
+                    gc["last_scanned"] = report.cold_lake.scanned
 
             snap = await _snapshot(db, cas, home)
             snapshots.append(snap)
@@ -229,13 +259,19 @@ async def run_drill(
                     )
                     + "\n"
                 )
-        return csv_path, snapshots
+        return csv_path, snapshots, gc
     finally:
         await db.close()
 
 
 def _assert_convergence(
-    snapshots: list[dict[str, int]], iterations: int, messages: int, sweep_every: int
+    snapshots: list[dict[str, int]],
+    iterations: int,
+    messages: int,
+    sweep_every: int,
+    *,
+    cold_lake_gc: str = "off",
+    gc: dict[str, int] | None = None,
 ) -> None:
     """The bounded-growth contract, asserted (non-zero exit on failure)."""
     steady = snapshots[-1]
@@ -256,7 +292,20 @@ def _assert_convergence(
     # The ledger is linear (never pruned): exactly two events per iteration.
     assert steady["ledger"] == 2 * iterations, steady
 
-    # Every archived blob survives the whole run: referenced rows pin them.
+    # The cold-lake legs. ``off`` (the default): every archived blob survives
+    # and nothing more is claimed — a growth assertion; no GC ever ran. ``on``:
+    # the interlock *in vivo* — the GC enumerated the whole lake on every wet
+    # sweep, deleted every planted orphan (the control leg: the GC was armed
+    # and live, not an off switch), and kept every archived artifact (the
+    # reference census held), so exactly ``iterations`` blobs remain.
+    if cold_lake_gc == "on":
+        assert gc is not None and gc["wet_sweeps"] >= 1, "no wet GC sweep ever ran"
+        assert gc["deleted"] == iterations, (
+            f"the live GC must have deleted all {iterations} planted orphans: {gc}"
+        )
+        assert gc["last_kept"] == iterations, (
+            f"every archived artifact must have been kept by the census: {gc}"
+        )
     assert steady["blobs"] == iterations, steady
 
     # The database file: growth decelerates once the retention windows have
@@ -288,24 +337,51 @@ async def main_async(argv: list[str] | None = None) -> int:
         action="store_true",
         help="run every sweep dry (report-only; the CSV still converges on arrivals)",
     )
+    parser.add_argument(
+        "--cold-lake-gc",
+        choices=("off", "on"),
+        default="off",
+        help=(
+            "run the cold-lake GC leg (default off = the growth leg only; "
+            "'on' plants one orphan blob per iteration and asserts the live GC "
+            "deletes every orphan while every referenced artifact survives)"
+        ),
+    )
     args = parser.parse_args(argv)
 
     keep = args.home is not None
     home = Path(args.home) if keep else Path(tempfile.mkdtemp(prefix="paa-soak-"))
     try:
-        csv_path, snapshots = await run_drill(
-            home, args.iterations, args.messages, args.sweep_every, args.dry_sweeps
+        csv_path, snapshots, gc = await run_drill(
+            home,
+            args.iterations,
+            args.messages,
+            args.sweep_every,
+            args.dry_sweeps,
+            args.cold_lake_gc,
         )
         if args.dry_sweeps:
             print(f"[soak] dry-run sweeps only; CSV: {csv_path}")
             return 0
-        _assert_convergence(snapshots, args.iterations, args.messages, args.sweep_every)
+        _assert_convergence(
+            snapshots,
+            args.iterations,
+            args.messages,
+            args.sweep_every,
+            cold_lake_gc=args.cold_lake_gc,
+            gc=gc,
+        )
         print(
             f"[soak] {args.iterations} iterations, {args.messages} msgs/iter: "
             f"done={snapshots[-1]['queue_done']} marks={snapshots[-1]['marks']} "
             f"ledger={snapshots[-1]['ledger']} blobs={snapshots[-1]['blobs']} "
             f"page_count={snapshots[-1]['page_count']}"
         )
+        if args.cold_lake_gc == "on":
+            print(
+                f"[soak] cold-lake-gc={args.cold_lake_gc}: wet_sweeps={gc['wet_sweeps']} "
+                f"orphans_deleted={gc['deleted']} last_kept={gc['last_kept']}"
+            )
         print(f"[soak] CSV evidence: {csv_path}")
         return 0
     except AssertionError as exc:
