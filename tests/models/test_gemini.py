@@ -9,6 +9,7 @@ from typing import Any, cast
 import httpx
 import pytest
 import structlog
+from pydantic import ValidationError
 
 from paa.config import reset_dotenv_cache
 from paa.models.base import CompletionRequest, Message, ModelUnavailableError
@@ -103,21 +104,27 @@ async def test_a_schema_that_is_not_a_mapping_degrades_to_an_empty_one(
 ) -> None:
     """A non-mapping schema must not raise out of the provider call.
 
-    :meth:`~paa.models.base.CompletionRequest.with_schema` copies with
-    ``model_copy(update=...)``, which bypasses pydantic's validation, so a
-    schema that was never validated reaches the provider as whatever the
-    caller passed. It degrades to an empty ``responseSchema`` — the same
-    treatment the other schema consumers in the model layer give it — rather
-    than raising an ``AttributeError``, which the router's escalation
-    machinery cannot recognise as a provider failure and so would let escape
-    the escalation path entirely.
+    Since the W6 review fixes, ``with_schema`` re-validates, so the
+    public builder refuses a non-mapping schema at the request
+    boundary — pinned here. But ``model_copy`` remains the raw escape
+    hatch pydantic always offers, and a schema that slips through it
+    still reaches the provider as whatever the caller passed. It
+    degrades to an empty ``responseSchema`` — the same treatment the
+    other schema consumers in the model layer give it — rather than
+    raising an ``AttributeError``, which the router's escalation
+    machinery cannot recognise as a provider failure and so would let
+    escape the escalation path entirely.
     """
     monkeypatch.setenv("GEMINI_API_KEY", FAKE_KEY)
     recorder = RequestRecorder(lambda _req: gemini_response("ok"))
     provider = GeminiProvider(client=mock_client(recorder))
 
     request = CompletionRequest(messages=(Message.user("x"),))
-    unvalidated = request.with_schema(cast(Any, ["not", "a", "mapping"]))
+    with pytest.raises(ValidationError):
+        request.with_schema(cast(Any, ["not", "a", "mapping"]))
+    unvalidated = request.model_copy(
+        update={"json_schema": cast(Any, ["not", "a", "mapping"])}
+    )
 
     response = await provider.complete(unvalidated)
 

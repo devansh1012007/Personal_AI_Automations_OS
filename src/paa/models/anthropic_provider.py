@@ -232,6 +232,10 @@ class AnthropicProvider(HttpModelProvider):
         attempts are spend the caller paid for, exactly as the base class's
         own loop accounts for its repair attempts.
         """
+        # §9.2/§9.4(3): the structured path is the one override that
+        # skips complete(), so it validates blocks itself, before
+        # ``_api_key()`` and before any HTTP send (W6r2 P1).
+        validate_request_blocks(request, self)
         refuse_malformed_schema(schema, provider=self.name)
 
         api_key = self._api_key()

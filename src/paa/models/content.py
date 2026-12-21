@@ -47,9 +47,10 @@ __all__ = [
 #: "content" the way an unbounded string message would be refused.
 MAX_BLOCKS_PER_MESSAGE: Final[int] = 32
 
-#: Most characters in one text block — the same budget the legacy string
-#: message shape enforces, applied per block so a many-block message is
-#: bounded by both counts.
+#: Most characters in one text block. The legacy string message has
+#: no character bound of its own and §9.1 keeps that shape unchanged,
+#: so this cap is the block path's own: a many-block message is
+#: bounded by both its per-block budgets and its block count.
 MAX_TEXT_CHARS: Final[int] = 100_000
 
 #: Most bytes of an encoded (base64 or raw) in-message payload. Larger
@@ -119,6 +120,21 @@ _REFERENCE: Final[re.Pattern[str]] = re.compile(
 #: A declared (not fetched) remote-style reference: the operator named a
 #: source; the fetch boundary owns the retrieval. Bounded length.
 _DECLARED_SOURCE_MAX: Final[int] = 256
+
+#: The only metadata keys beyond the five §9.1 facts, per block type.
+#: The set is closed like everything else in the contract: a key that
+#: is not named here is not a fact the contract knows how to bound.
+_PER_TYPE_METADATA_KEYS: Final[dict[str, frozenset[str]]] = {
+    "image": frozenset({"pixels"}),
+    "audio": frozenset({"duration_s"}),
+    "video": frozenset({"frames"}),
+}
+
+#: Most characters any one metadata value may carry. Metadata is a
+#: summary, not a channel; an unbounded value beside the bounded
+#: payload is how the total-bytes bound gets hollowed out (W6r1
+#: P1-3).
+_MAX_METADATA_VALUE_CHARS: Final[int] = 256
 
 
 class BlockType:
@@ -248,6 +264,22 @@ class ContentBlock(BaseModel):
             raise ValueError(
                 f"{self.type} block: metadata missing {missing}"
             )
+        per_type = _PER_TYPE_METADATA_KEYS.get(self.type, frozenset())
+        unknown = set(self.metadata) - set(required) - per_type
+        if unknown:
+            raise ValueError(
+                f"{self.type} block: metadata keys beyond the closed "
+                f"set: {sorted(unknown)} (§9.1 closed shapes; an open "
+                "metadata dict is an unbounded channel riding beside "
+                "the bounded payload)"
+            )
+        for key, value in self.metadata.items():
+            if len(value) > _MAX_METADATA_VALUE_CHARS:
+                raise ValueError(
+                    f"{self.type} block: metadata {key!r} value exceeds "
+                    f"{_MAX_METADATA_VALUE_CHARS} chars (§9.2 total-bytes "
+                    "bound)"
+                )
         media_type = self.metadata["media_type"]
         if media_type not in _MEDIA_TYPES[self.type]:
             raise ValueError(
@@ -272,7 +304,10 @@ class ContentBlock(BaseModel):
                 "closed vocabulary"
             )
         size = self.metadata["size"]
-        if not size.isdigit() or int(size) < 0:
+        # ASCII digits only: ``str.isdigit`` accepts Arabic-Indic
+        # digits and superscripts, and ``int()`` then raises its own
+        # raw message instead of this one (W6r1 P3-2).
+        if not re.fullmatch(r"[0-9]+", size):
             raise ValueError(
                 f"{self.type} block: metadata size must be a non-negative "
                 "integer string (bytes)"
@@ -290,7 +325,7 @@ class ContentBlock(BaseModel):
         # -- per-type declared bounds (§9.2) ------------------------------
         if self.type == BlockType.IMAGE:
             pixels = self.metadata.get("pixels")
-            if pixels is None or not pixels.isdigit():
+            if pixels is None or not re.fullmatch(r"[0-9]+", pixels):
                 raise ValueError(
                     "image block: metadata pixels (declared dimensions) "
                     "is required"
@@ -306,12 +341,16 @@ class ContentBlock(BaseModel):
                 raise ValueError(
                     "audio block: metadata duration_s is required"
                 )
-            try:
-                seconds = float(duration)
-            except ValueError:
+            # A plain decimal, not anything float() happens to eat
+            # (" 600 ", "1e2", "infinity") — the value is metadata a
+            # reader re-parses, so the shape is the contract (W6r1
+            # P3-2).
+            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", duration):
                 raise ValueError(
-                    "audio block: metadata duration_s must be a number"
-                ) from None
+                    "audio block: metadata duration_s must be a plain "
+                    "decimal number of seconds"
+                )
+            seconds = float(duration)
             if not 0.0 <= seconds <= MAX_AUDIO_SECONDS:
                 raise ValueError(
                     f"audio block: duration_s {duration} exceeds "
@@ -319,7 +358,7 @@ class ContentBlock(BaseModel):
                 )
         if self.type == BlockType.VIDEO:
             frames = self.metadata.get("frames")
-            if frames is None or not frames.isdigit():
+            if frames is None or not re.fullmatch(r"[0-9]+", frames):
                 raise ValueError(
                     "video block: metadata frames (declared) is required"
                 )

@@ -22,7 +22,9 @@ codebase — rather than ``declared`` (a claim this code cannot check):
   gemini ``responseSchema``, anthropic ``tools``/``tool_choice``, echo
   ``minimal_instance_for_schema``) and the base class validates-and-retries.
 * ``tool_calling`` — false. No adapter accepts caller-supplied tool
-  definitions and ``CompletionResponse`` carries no ``tool_calls`` (the
+  definitions; ``CompletionResponse`` carries ``tool_calls`` as typed
+  data (Wave 6 §9.3: provider-requested invocations, never flattened;
+  the
   anthropic ``tools`` attach is the *internal* structured-output mechanism,
   not an exposed surface).
 * ``parallel_tool_calls`` — false. No request surface for it exists anywhere

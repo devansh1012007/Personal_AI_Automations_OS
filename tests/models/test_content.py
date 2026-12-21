@@ -43,16 +43,22 @@ _HEX64: str = "ab" * 32
 _HEX64_ALT: str = "cd" * 32
 
 
-def _media_metadata(**overrides: str) -> dict[str, str]:
-    """The five §9.1 facts every non-text block must carry."""
+def _media_metadata(type_: str = "image", **overrides: str) -> dict[str, str]:
+    """The five §9.1 facts every non-text block must carry.
+
+    Type-aware: ``pixels`` is an image-only fact under the closed
+    per-type metadata set, so a file/audio/video block built here
+    carries exactly its own keys and nothing more.
+    """
     metadata = {
         "media_type": MediaType.PNG,
         "size": "1024",
         "digest": _HEX64,
         "provenance": ContentProvenance.OPERATOR_UPLOAD,
         "access": ContentAccess.PUBLIC,
-        "pixels": "64000",
     }
+    if type_ == "image":
+        metadata["pixels"] = "64000"
     metadata.update(overrides)
     return metadata
 
@@ -175,9 +181,7 @@ def test_the_media_type_vocabulary_is_per_type() -> None:
     ContentBlock(
         type="file",
         ref=f"content://{_HEX64}",
-        metadata=_media_metadata(
-            media_type=MediaType.PDF, pixels="1"
-        ),
+        metadata=_media_metadata("file", media_type=MediaType.PDF),
     )
 
 
@@ -239,6 +243,7 @@ def test_an_audio_block_declares_duration_within_the_bound() -> None:
             type="audio",
             ref=f"content://{_HEX64}",
             metadata=_media_metadata(
+                "audio",
                 media_type=MediaType.WAV,
                 duration_s=str(MAX_AUDIO_SECONDS + 1),
             ),
@@ -248,7 +253,7 @@ def test_an_audio_block_declares_duration_within_the_bound() -> None:
         ContentBlock(
             type="audio",
             ref=f"content://{_HEX64}",
-            metadata=_media_metadata(media_type=MediaType.WAV),
+            metadata=_media_metadata("audio", media_type=MediaType.WAV),
         )
 
 
@@ -258,6 +263,7 @@ def test_a_video_block_declares_frames_within_the_bound() -> None:
             type="video",
             ref=f"content://{_HEX64}",
             metadata=_media_metadata(
+                "video",
                 media_type=MediaType.MP4,
                 frames=str(MAX_VIDEO_FRAMES + 1),
             ),
@@ -267,7 +273,7 @@ def test_a_video_block_declares_frames_within_the_bound() -> None:
         ContentBlock(
             type="video",
             ref=f"content://{_HEX64}",
-            metadata=_media_metadata(media_type=MediaType.MP4),
+            metadata=_media_metadata("video", media_type=MediaType.MP4),
         )
 
 

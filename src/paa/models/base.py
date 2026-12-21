@@ -79,12 +79,15 @@ from paa.core.errors import PaaError
 from paa.core.json_schema import SchemaError, schema_shape_errors
 from paa.models.content import (
     MAX_BLOCKS_PER_MESSAGE,
+    MAX_ENCODED_BYTES,
     BlockType,
     ContentBlock,
+    ContentProvenance,
 )
 
 __all__ = [
     "MAX_BLOCKS_PER_REQUEST",
+    "MAX_TOTAL_ENCODED_BYTES",
     "CompletionRequest",
     "CompletionResponse",
     "MalformedSchemaError",
@@ -481,6 +484,15 @@ class ModelTier(enum.IntEnum):
 #: shape's own.
 MAX_BLOCKS_PER_REQUEST: Final[int] = 2 * MAX_BLOCKS_PER_MESSAGE
 
+#: Most encoded payload bytes one **whole request** may carry, summed
+#: across every block of every message. A per-block cap alone is not
+#: §9.2's "total bytes" bound: 64 blocks at the per-block cap would
+#: ride half a gigabyte through a request that passes every count
+#: check. The pick is one block's worth — a request that needs more
+#: inline bytes is a request asking for a reference, not a payload
+#: (W6r1 P1-2).
+MAX_TOTAL_ENCODED_BYTES: Final[int] = MAX_ENCODED_BYTES
+
 
 def validate_blocks(messages: tuple[Message, ...]) -> None:
     """Enforce the §9.2 request-side block bounds. Raises, never mutates.
@@ -491,19 +503,25 @@ def validate_blocks(messages: tuple[Message, ...]) -> None:
     handing a request to a provider, so the two layers enforce one rule
     rather than two copies of it.
 
-    Two checks, in order:
+    Three checks, in order:
 
-    * **per message**: at most ``MAX_BLOCKS_PER_MESSAGE`` blocks — already
-      refused by :meth:`Message.model_post_init` when each message was
-      built, restated here so a message that bypassed that path (a raw
-      ``model_construct``, a hand-built tuple) cannot slip past the
-      request boundary;
+    * **per message**: at most ``MAX_BLOCKS_PER_MESSAGE`` blocks *and*
+      the ``content``/``blocks`` join rule — already refused by
+      :meth:`Message.model_post_init` when each message was built,
+      restated here because ``model_copy`` skips ``model_post_init``,
+      so a message that bypassed that path must not slip past the
+      request boundary (W6r1 P1-1);
     * **per request**: at most :data:`MAX_BLOCKS_PER_REQUEST` blocks
       summed across *all* messages — the bound the per-message cap
       cannot give (see its comment for why the product with the message
-      count was the wrong pick).
+      count was the wrong pick);
+    * **per request, bytes**: at most :data:`MAX_TOTAL_ENCODED_BYTES`
+      summed over every block's ``encoded`` payload — §9.2 bounds
+      *total* bytes, and a per-block cap alone lets a full request
+      carry half a gigabyte (W6r1 P1-2).
     """
     total = 0
+    total_bytes = 0
     for index, message in enumerate(messages):
         if len(message.blocks) > MAX_BLOCKS_PER_MESSAGE:
             raise ValueError(
@@ -511,10 +529,30 @@ def validate_blocks(messages: tuple[Message, ...]) -> None:
                 f"MAX_BLOCKS_PER_MESSAGE={MAX_BLOCKS_PER_MESSAGE}"
             )
         total += len(message.blocks)
+        if message.blocks:
+            texts = [
+                block.text
+                for block in message.blocks
+                if block.type == BlockType.TEXT and block.text is not None
+            ]
+            if message.content != "\n".join(texts):
+                raise ValueError(
+                    f"message {index}: content is not the '\\n'-join of "
+                    "its text blocks — the two views must agree at the "
+                    "request boundary"
+                )
+        for block in message.blocks:
+            if block.encoded is not None:
+                total_bytes += len(block.encoded)
     if total > MAX_BLOCKS_PER_REQUEST:
         raise ValueError(
             f"request carries {total} blocks across {len(messages)} messages; "
             f"MAX_BLOCKS_PER_REQUEST={MAX_BLOCKS_PER_REQUEST}"
+        )
+    if total_bytes > MAX_TOTAL_ENCODED_BYTES:
+        raise ValueError(
+            f"request carries {total_bytes} encoded bytes; "
+            f"MAX_TOTAL_ENCODED_BYTES={MAX_TOTAL_ENCODED_BYTES}"
         )
 
 
@@ -712,8 +750,18 @@ class CompletionRequest(BaseModel):
         takes ``system`` as a *top-level* parameter and rejects ``"system"`` as
         a message role. Doing the split here means every provider agrees on what
         the system prompt is, instead of each one re-deriving it.
+
+        A system turn with empty content — the media-only typed turn —
+        contributes nothing, and a system section with no content at
+        all is ``None``, the omission shape every provider was built
+        against, rather than the empty string Anthropic would send
+        as a prompt (W6r1 P2-1).
         """
-        parts = [m.content for m in self.messages if m.role == "system"]
+        parts = [
+            m.content
+            for m in self.messages
+            if m.role == "system" and m.content
+        ]
         return "\n\n".join(parts) if parts else None
 
     @property
@@ -722,10 +770,26 @@ class CompletionRequest(BaseModel):
         return tuple(m for m in self.messages if m.role != "system")
 
     def with_schema(self, schema: dict[str, Any] | None) -> CompletionRequest:
-        return self.model_copy(update={"json_schema": schema})
+        # Rebuilt, not ``model_copy``-ied: the copy path skips
+        # ``model_post_init``, so the block bounds and the join rule
+        # would not re-run. Constructing through ``model_validate``
+        # re-runs every check on the new request (W6r1 P1-1).
+        return self.model_validate(
+            {
+                **self.model_dump(exclude={"json_schema"}),
+                "json_schema": schema,
+            }
+        )
 
     def with_messages(self, messages: tuple[Message, ...]) -> CompletionRequest:
-        return self.model_copy(update={"messages": messages})
+        # The same re-validation rule as ``with_schema``: a copy would
+        # skip the block bounds and the join rule (W6r1 P1-1).
+        return self.model_validate(
+            {
+                **self.model_dump(exclude={"messages"}),
+                "messages": [m.model_dump() for m in messages],
+            }
+        )
 
 
 class ToolCall(BaseModel):
@@ -751,12 +815,18 @@ class ToolCall(BaseModel):
 
     def model_post_init(self, __context: object) -> None:
         try:
-            json.loads(self.arguments_json)
+            parsed = json.loads(self.arguments_json)
         except json.JSONDecodeError as exc:
             raise ValueError(
                 f"tool call {self.name!r}: arguments_json does not parse "
                 f"as JSON ({exc.msg})"
             ) from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                f"tool call {self.name!r}: arguments_json must be a JSON "
+                f"object, not {type(parsed).__name__} — arguments are a "
+                "named-parameter payload, not any parsed value"
+            )
 
 
 class CompletionResponse(BaseModel):
@@ -791,6 +861,23 @@ class CompletionResponse(BaseModel):
     output_blocks: tuple[ContentBlock, ...] = ()
     tool_calls: tuple[ToolCall, ...] = ()
 
+    def model_post_init(self, __context: object) -> None:
+        """Output media blocks are model-generated (§9.3).
+
+        The response contract says an output media block's provenance
+        is ``model_generated`` — a block that came from anywhere else
+        is not the model's output wearing the model's name, so it is
+        refused here, at the earliest layer the response has.
+        """
+        for block in self.output_blocks:
+            if block.type == BlockType.TEXT:
+                continue
+            provenance = (block.metadata or {}).get("provenance")
+            if provenance != ContentProvenance.MODEL_GENERATED:
+                raise ValueError(
+                    "output media blocks must carry "
+                    f"provenance=model_generated (got {provenance!r})"
+                )
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens
