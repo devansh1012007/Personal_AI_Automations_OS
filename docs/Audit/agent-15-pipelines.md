@@ -141,7 +141,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: security / policy
 - Component: pipelines.builtin / rpc_host
-- Location: src/paa/pipelines/builtin.py:494-521 (commit = grant check + MUTATION_COMMITTED emission only; docstring at :496-500 defers clearance enforcement "once the journal lands (P2/P3)"); src/paa/pipelines/rpc_host.py:284-290 (`_RESHAPED_METHODS` → -32601) vs :275 (`ctx.commit` servable); `_serve_call` performs no clearance correlation for commit
+- Location: src/paa/pipelines/builtin.py:494-521 (commit = grant check + MUTATION_COMMITTED emission only; docstring at :496-500 defers clearance enforcement "once the journal lands (P2/P3)"); src/paa/pipelines/rpc_host.py:1725-1731 (unknown method → -32601) vs :801 (`ctx.commit` servable); `_serve_call` performs no clearance correlation for commit
 - Root cause: ADR-0051's "commit requires a POLICY_CLEARED covering the plan hash" is enforced nowhere in the platform: the in-process facade trusts first-party code, and the wire transport serves commit while the only operations that mint clearance are unservable — a wire child's commit can never be backed by a clearance, yet lands as `MUTATION_COMMITTED`.
 - Trigger: an out-of-process pipeline calls `ctx.commit` (with its granted token) without any policy interaction; or an in-process pipeline commits before `check_policy`.
 - Expected: commit refused (or degraded to a recorded no-op) unless the lineage carries a clearance matching the submitted plan.
@@ -211,7 +211,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: consistency / wire parity
 - Component: pipelines.rpc_host
-- Location: src/paa/pipelines/rpc_host.py:2377-2384 (returns `{"status", "summary", "metrics"}` only); contrast src/paa/pipelines/compose.py:525-535 (`_result_payload` includes `artifacts`) and src/paa/pipelines/rpc_host.py:1001-1047 (`_fold_run_result` keeps them for `pipeline.run`)
+- Location: src/paa/pipelines/rpc_host.py:2530-2541 (returns `{"status", "summary", "metrics"}` only); contrast src/paa/pipelines/compose.py:573-583 (`_result_payload` includes `artifacts`) and src/paa/pipelines/rpc_host.py:1077-1136 (`_fold_run_result` keeps them for `pipeline.run`)
 - Root cause: the wire fold of a sub_run result omits the `[{kind, sha256}]` artifacts ADR-0055 §5 names part of the frozen result vocabulary.
 - Trigger: an out-of-process child calls `ctx.sub_run`; the composed child produces artifacts.
 - Expected: in-process and wire sub_run return the same result shape (the freeze's "one wire, three users" rule).

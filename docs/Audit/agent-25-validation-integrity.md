@@ -60,7 +60,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 
 ## Execution paths traced
 
-1. **Worker output → critic gate** (`src/paa/runtime.py:121-144 CriticValidatorAdapter.validate` →
+1. **Worker output → critic gate** (`src/paa/runtime.py:122-145 CriticValidatorAdapter.validate` →
    `src/paa/validation/engine.py:215-276 validate`): adapter maps the worker output dict onto a
    `ValidationArtifact` with `source_files`, `patch`, `payload(+schema)`,
    `workspace_path=settings.storage.workspace_root` — and **never** sets `run_tests` or

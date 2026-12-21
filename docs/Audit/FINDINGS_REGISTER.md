@@ -367,7 +367,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-25-20 | Nit | robustness | validation/patch | src/paa/validation/patch.py:827-852 (`os.fsync(stream.fileno())` at :844; | confirmed | not individually verified | OPEN |
 | F-25-21 | Nit | correctness (cosmetic) | validation/patch | src/paa/validation/patch.py:567-568, 610 (`newline = "\r\n" if "\r\n" in text el | confirmed | not individually verified | OPEN |
 | F-01-07 | Improvement | architecture | src/paa/api, src/paa/tui | src/paa/api/app.py:74-81 (function-local `from paa.tui.runner import build_panel | confirmed | not individually verified | OPEN |
-| F-01-09 | Improvement | robustness | src/paa/runtime.py | src/paa/runtime.py:760-790 (`except Exception` at :768, :778, :788; intent state | confirmed | not individually verified | OPEN |
+| F-01-09 | Improvement | robustness | src/paa/runtime.py | src/paa/runtime.py:1020-1052 (`except Exception` at :1028, :1038, :1048; intent state | confirmed | not individually verified | OPEN |
 | F-03-09 | Improvement | security / docs | storage schema, paa.ledger.store | src/paa/storage/relational/schema_sqlite.sql:36-74 and src/paa/storage/relationa | confirmed | not individually verified | OPEN |
 | F-04-14 | Improvement | correctness (defense-in-depth) | coder.agent vs pipelines.replay | `src/paa/coder/agent.py:378-384` (guidance strings "do not re-run" injected as a | likely | not individually verified | OPEN |
 | F-06-11 | Improvement | security / diagnostics | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:668-689 (`_detect_runtime` = membership in `do | confirmed | not individually verified | OPEN |

@@ -93,13 +93,13 @@ subprocess backend (`sandbox/base.py:26`).
   session's whole lifetime, a whole-tree kill (SIGTERM grace, then SIGKILL to
   the root's process group and every `run_within` child's) on
   close/cancel/timeout/breach/root death, and `run_within`
-  (`subprocess_backend.py:1111`) for one-shots inside the envelope. `run()`
-  (`subprocess_backend.py:1123`) is a thin wrapper over `open()`: seal stdin,
+  (`subprocess_backend.py:1213`) for one-shots inside the envelope. `run()`
+  (`subprocess_backend.py:1229`) is a thin wrapper over `open()`: seal stdin,
   drain stdout, await the exit under the spec's budget, `close()` — no spawn
   logic of its own. There is deliberately **no `setrlimit`**: it would need
   `preexec_fn`, which is unsafe in a threaded parent, and would make the
   session's containment a different story from `run()`'s
-  (`subprocess_backend.py:303`).
+  (`subprocess_backend.py:321`).
 - `WslSandbox` — NAMESPACE via WSL2 (`ulimit -v/-t/-c 0`, `unshare` when
   available). Refuses `open` (`wsl_backend.py:272`): no host exists on which
   a duplex-over-`wsl.exe` session could be tested.

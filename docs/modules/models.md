@@ -101,7 +101,7 @@ resolution; the undocumented tolerance that fallback carried (a
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `RouterModelAdapter` → `EscalatingModelRouter` | `complete_structured()` | Bridge agents' ModelLike to router | `src/paa/runtime.py:156` |
+| `RouterModelAdapter` → `EscalatingModelRouter` | `complete_structured()` | Bridge agents' ModelLike to router | `src/paa/runtime.py:148` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:26` |
 | `Router` → local/frontier `ModelProvider` | `complete/complete_structured` | Inference + escalation | `src/paa/models/router.py:432`, `:437` |
 | `Router` → `LedgerStore` | `append(MODEL_ESCALATED)` | Audit escalation | `router.py:654` |
