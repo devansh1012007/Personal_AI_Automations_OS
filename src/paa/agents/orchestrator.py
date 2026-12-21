@@ -1009,9 +1009,33 @@ class ChiefOrchestrator:
 
         The event is written before the caller returns, and the projection it
         returns is the parked one — the caller does not have to re-read the
-        lineage to learn that the task is now waiting for a human.
+        lineage to learn that the task is now waiting for a human. The
+        minting itself lives one door deeper — :meth:`open_gate_with_id` —
+        so the orchestrator-backed :class:`OrchestratorGateSink` enters
+        through the same single place and receives the discriminator the
+        operator path answers, instead of a look-alike id minted at the
+        seam (INV-05 §C2).
+        """
+        _, projection = await self.open_gate_with_id(ctx, role, payload)
+        return projection
+
+    async def open_gate_with_id(
+        self, ctx: AgentContext, role: AgentRole, payload: dict[str, Any]
+    ) -> tuple[str, TaskProjection]:
+        """Open the gate and return the discriminator minted for its row.
+
+        The one place a gate is opened — :meth:`open_gate` delegates here
+        and :class:`OrchestratorGateSink` enters through this door, so
+        every question's identity is minted here and nowhere else. The
+        discriminator is computed before the emit from the answered-ordinal
+        scheme (ADR-0034) and returned with the parked projection: a
+        redelivery of an unanswered question re-mints the same
+        discriminator, the ledger's idempotency key suppresses the
+        duplicate row, and the caller that asked twice receives the same
+        id.
         """
         questions = await self.gate_history(ctx.correlation_id)
+        discriminator = self._gate_discriminator(questions, role)
         await self.emit(
             ctx.correlation_id,
             EventType.AWAITING_HUMAN_ATTESTATION,
@@ -1019,9 +1043,9 @@ class ChiefOrchestrator:
             payload=payload,
             modality=ctx.modality,
             role=role,
-            discriminator=self._gate_discriminator(questions, role),
+            discriminator=discriminator,
         )
-        return await project(self._ledger, ctx.correlation_id)
+        return discriminator, await project(self._ledger, ctx.correlation_id)
 
     #: The private name the gate-identity tests call directly; the pipeline
     #: host protocol reaches for the public one (P1.2).
@@ -2091,7 +2115,7 @@ class ChiefOrchestrator:
 # docs-references lock pins every cited line non-blank — adding an import
 # to the block at the top would shift every citation below it.
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
     from datetime import datetime
 
     from paa.agents.budget import BudgetLedger
@@ -2104,6 +2128,7 @@ if TYPE_CHECKING:
     )
     from paa.config import AllocatorSettings
     from paa.ledger.store import LedgerStore
+    from paa.pipelines.rpc_contracts import GateRequest
     from paa.sandbox.base import Sandbox
 
 
@@ -2706,3 +2731,95 @@ def _attested_usage_steps(
         return None
     return 0 if int(value) == 0 else reserved
 
+
+#: The role a package-created gate question is keyed under at v1 (INV-05
+#: §C2's design, option (a)): a package is not a stage, so keying the
+#: question per stage vocabulary would be a lie; the honest v1 options were
+#: a fixed role or a vocabulary change, and the vocabulary stays frozen —
+#: every package gate asks as the serving run's worker role, and the
+#: payload's ``origin`` (``kind: package`` with the run/seq/package facts)
+#: is what distinguishes it in the operator path.
+_PACKAGE_GATE_ROLE = AgentRole.WORKER
+
+
+class OrchestratorGateSink:
+    """The pipelines ``GateSink`` backed by the orchestrator's own gate.
+
+    INV-05 §C2's design: a package's ``ctx.gate`` request — parsed on the
+    wire by :class:`paa.pipelines.rpc_contracts.GateRequest` — parks today
+    as a journalled call row with a run-scoped id the default sink minted
+    (``_RunScopedGateSink`` in ``paa.pipelines.rpc_host``), invisible to
+    every operator surface. This sink routes the request through
+    :meth:`ChiefOrchestrator.open_gate_with_id` — the one place a gate is
+    opened — so the serving lineage gains the
+    ``AWAITING_HUMAN_ATTESTATION`` row every operator surface reads (the
+    CLI status table's awaiting row, the TUI panel, the API projection,
+    recovery's parked-on-human-gate handling), and the id handed back to
+    the package is the discriminator the operator path answers
+    (:meth:`ChiefOrchestrator.clear_human_gate`) — minted by the
+    orchestrator, never self-minted here: a second gate authority is
+    exactly what the spec forbids.
+
+    The class matches the ``GateSink`` protocol (``paa.pipelines.rpc_host``)
+    structurally, without importing it: the RPC host module is the wire
+    transport's own, and pulling it into the agents layer for a protocol
+    this class satisfies by shape would buy nothing but the import — the
+    sink's ``open_gate(request, *, origin) -> str`` is the protocol's shape.
+
+    The payload carries the full question text — the operator row is the
+    one surface whose point is readability (the pipeline call journal keeps
+    the question only as a digest, §6.4's redaction) — plus the request's
+    evidence refs and the origin facts the seam supplies, copied verbatim
+    into ``payload["origin"]`` (``kind: package``, the run id, the seq, the
+    package and its version): the origin is the only thing that
+    distinguishes a package-created gate in the operator path.
+
+    Replay safety is the gate machinery's own (ADR-0034's answered-ordinal
+    discriminators): a redelivery of an unanswered question re-mints the
+    same discriminator, the ledger's idempotency key
+    (correlation | event_type | attempt | discriminator) suppresses the
+    duplicate row, and this sink returns the same id; a genuinely new
+    question can only be asked after the previous one was answered, so its
+    ordinal — and its id — differ. Only a real caller (CLI/TUI/API)
+    clears: nothing in the automated path can, which is what makes the
+    row meaningful.
+    """
+
+    def __init__(
+        self, orchestrator: ChiefOrchestrator, agent_ctx: AgentContext
+    ) -> None:
+        self._orchestrator = orchestrator
+        self._ctx = agent_ctx
+
+    async def open_gate(
+        self, request: GateRequest, *, origin: Mapping[str, Any]
+    ) -> str:
+        """Open the gate for one package request and return its id.
+
+        ``origin`` is the seam's host-derived fact mapping (``kind``,
+        ``run_id``, ``seq``, ``package``, ``package_version``) — the
+        host's own facts, never caller-supplied on the wire — copied
+        verbatim: an unexpected key rides along rather than being dropped,
+        and a missing one rides as its honest absence.
+        """
+        from paa.pipelines.rpc_contracts import GATE_QUESTION_MAX_BYTES
+
+        question_bytes = len(request.question.encode("utf-8"))
+        if question_bytes > GATE_QUESTION_MAX_BYTES:
+            # The wire's own parse bounds the question; a request built
+            # directly bypassed it, and the operator row is not the surface
+            # an unbounded question lands on. A host-contract breach
+            # raises — this is not a child outcome to normalize.
+            raise ValueError(
+                "a gate question may not exceed "
+                f"{GATE_QUESTION_MAX_BYTES} bytes, got {question_bytes}"
+            )
+        payload: dict[str, Any] = {
+            "question": request.question,
+            "evidence": dict(request.evidence),
+            "origin": dict(origin),
+        }
+        discriminator, _projection = await self._orchestrator.open_gate_with_id(
+            self._ctx, _PACKAGE_GATE_ROLE, payload
+        )
+        return discriminator
