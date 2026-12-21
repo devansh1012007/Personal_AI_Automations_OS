@@ -432,3 +432,194 @@ def test_the_boot_probe_bound_is_longer_than_the_backends_own_timeout() -> None:
     from paa.sandbox.docker_backend import _HEALTHCHECK_TIMEOUT_SECONDS
 
     assert _SANDBOX_PROBE_BOUND_SECONDS > _HEALTHCHECK_TIMEOUT_SECONDS
+
+
+# ---- the gVisor override (issue #52) -------------------------------------
+#
+# Under gVisor's sandbox network stack a container cannot reach Docker's
+# embedded DNS resolver at ``127.0.0.11`` — the only server that answers
+# container names on the user-defined ``paa_net`` bridge. When the override
+# put the ``paa`` daemon itself under ``runsc``, the daemon could not resolve
+# ``postgres``/``redis``/``qdrant``/``seaweedfs`` and crash-looped at boot
+# (``failed to resolve host 'postgres': [Errno -3] Temporary failure in name
+# resolution``). A ``dns:`` entry does not substitute: on a user-defined
+# network the container's resolv.conf points at ``127.0.0.11`` regardless of
+# ``dns:``, and no upstream DNS server knows Docker's service names. The
+# override therefore keeps runsc for the *worker* containers — the boundary
+# that matters — and leaves the daemon on the default runtime. These tests
+# pin that shape, so the daemon going back under runsc is a deliberate act
+# that fails here loudly rather than a line that drifts in.
+
+#: A service key at two-space indent, its own keys at four.
+_OVERRIDE_SERVICE = re.compile(r"^  ([A-Za-z0-9_.-]+):\s*$")
+_OVERRIDE_KEY = re.compile(r"^    ([A-Za-z0-9_.-]+):\s*(.*?)\s*$")
+
+
+def _override_service_keys(path: Path) -> dict[str, dict[str, str]]:
+    """Every service's *direct* keys (four-space indent) in a compose file.
+
+    Read as text, like every other reader in this directory: PyYAML is not a
+    dependency of this project. Only keys of the service itself are
+    collected — anything nested one level deeper (``environment:`` entries at
+    six spaces) has a longer indent and does not match.
+    """
+    services: dict[str, dict[str, str]] = {}
+    service = ""
+    in_services = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not line[0].isspace():
+            in_services = stripped == "services:"
+            service = ""
+            continue
+        if not in_services:
+            continue
+        named = _OVERRIDE_SERVICE.match(line)
+        if named is not None:
+            service = named.group(1)
+            services[service] = {}
+            continue
+        if not service:
+            continue
+        entry = _OVERRIDE_KEY.match(line)
+        if entry is not None:
+            services[service][entry.group(1)] = entry.group(2)
+    return services
+
+
+def test_the_gvisor_override_does_not_put_the_daemon_under_runsc() -> None:
+    """runsc cannot reach Docker's embedded DNS, so the daemon stays on runc.
+
+    The override used to set ``runtime: runsc`` on the ``paa`` service, and
+    the daemon crash-looped: its resolver could not reach ``127.0.0.11``,
+    where the ``postgres``/``redis``/``qdrant``/``seaweedfs`` names live and
+    nowhere else does. The line remains in the file only as a commented
+    escape hatch for a host whose gVisor reaches the embedded resolver —
+    commented, so re-enabling it is a deliberate edit and not the default.
+    """
+    services = _override_service_keys(COMPOSE_GVISOR)
+    assert "paa" in services, "the gvisor override has no paa service"
+    for name, keys in services.items():
+        assert "runtime" not in keys, (
+            f"{name} is put under an explicit runtime ({keys['runtime']!r}) by "
+            "the gvisor override — a daemon under runsc cannot reach Docker's "
+            "embedded DNS (127.0.0.11) and crash-loops resolving its backing "
+            "services (issue #52). Re-enabling it requires the documented "
+            "evidence that the runsc host resolves container names."
+        )
+    # The escape hatch must stay discoverable: the file explains WHY the
+    # daemon is off runsc, and keeps the line commented for a deliberate
+    # re-enable on a host that can do it.
+    text = COMPOSE_GVISOR.read_text(encoding="utf-8")
+    assert "127.0.0.11" in text, (
+        "the gvisor override no longer explains the embedded-DNS limitation "
+        "that keeps the daemon off runsc"
+    )
+    assert re.search(r"^\s*#\s*runtime: runsc\s*$", text, re.MULTILINE), (
+        "the commented `runtime: runsc` escape hatch is gone from the gvisor "
+        "override — restore it, commented, so the re-enable path is visible"
+    )
+
+
+def test_the_gvisor_override_still_puts_the_worker_containers_under_runsc() -> None:
+    """The DNS limitation must not be read as a reason to drop runsc entirely.
+
+    The security-critical boundary is the *worker* containers the runtime
+    spawns, and those are selected by ``PAA_SANDBOX__CONTAINER_RUNTIME``, not
+    by the daemon's own ``runtime:`` key. The override still pins that
+    variable to ``runsc`` — interpolated, so an operator can choose, with the
+    safe default intact — and still pins the backend to ``docker`` so an
+    "auto" probe cannot silently degrade it.
+    """
+    environment = _paa_environment(COMPOSE_GVISOR)
+    runtime = environment.get("PAA_SANDBOX__CONTAINER_RUNTIME")
+    assert runtime is not None, (
+        "the gvisor override no longer sets PAA_SANDBOX__CONTAINER_RUNTIME — "
+        "the worker containers would silently fall back to the base stack's "
+        "default (runc), losing the gVisor boundary entirely"
+    )
+    assert "${" in runtime, (
+        "PAA_SANDBOX__CONTAINER_RUNTIME is hard-coded in the gvisor override, "
+        "so .env cannot override it — the safe default has to be interpolated"
+    )
+    assert _rendered(runtime) == "runsc", (
+        f"the gvisor override defaults the worker runtime to "
+        f"{_rendered(runtime)!r}, not runsc"
+    )
+    backend = environment.get("PAA_SANDBOX__BACKEND")
+    assert backend is not None and "docker" in backend, (
+        "the gvisor override no longer pins PAA_SANDBOX__BACKEND to docker — "
+        "an 'auto' probe could silently degrade to host-process execution"
+    )
+
+
+def test_the_gvisor_override_is_structurally_valid_yaml() -> None:
+    """The override stays a file Compose can read.
+
+    PyYAML is not a dependency of this project, so this is a structural
+    read, not a parse: YAML forbids tab characters outright, every top-level
+    key sits at column zero, and the service names sit one level (two
+    spaces) under ``services:``. Those checks would catch the accidents a
+    hand edit produces — a tab pasted in, a key un-indented, a service
+    dropped out of the map — without adding a dependency the runtime does
+    not carry.
+    """
+    for path in COMPOSE_FILES:
+        text = path.read_text(encoding="utf-8")
+        tabbed = [
+            number
+            for number, line in enumerate(text.splitlines(), start=1)
+            if "\t" in line and not line.lstrip().startswith("#")
+        ]
+        assert not tabbed, (
+            f"{path.name} carries tab characters on lines {tabbed} — YAML "
+            "forbids tabs in indentation and Compose would refuse the file"
+        )
+        top_level = [
+            line for line in text.splitlines()
+            if line and not line.startswith("#") and not line[0].isspace()
+        ]
+        assert top_level, f"{path.name} has no top-level keys"
+        assert any(key.rstrip() == "services:" for key in top_level), (
+            f"{path.name} declares no services: map"
+        )
+        for key in top_level:
+            # A top-level line is either a bare key (`services:`) or a key
+            # with a scalar value (`name: paa`) — never anything else.
+            assert re.match(r"^[A-Za-z0-9_.-]+:(\s|$)", key), (
+                f"{path.name} has a non-key line at the top level: {key!r}"
+            )
+    services = _override_service_keys(COMPOSE_GVISOR)
+    assert "paa" in services, "the gvisor override declares no paa service"
+
+
+def test_the_deployment_guide_agrees_the_daemon_stays_off_runsc() -> None:
+    """The guide's gVisor section must match what the override actually does.
+
+    The guide used to say the override ran the daemon under runsc "as defence
+    in depth" and told the operator to comment that line out — the opposite
+    of what the file now does. A reader who followed the guide would
+    re-enable the crash. This pins the documented claim to the file's shape:
+    the guide explains the embedded-DNS limitation, and no longer instructs
+    anyone to comment the runtime line in.
+    """
+    guide = (REPO_ROOT / "docs" / "deployment" / "docker.md").read_text(
+        encoding="utf-8"
+    )
+    assert "127.0.0.11" in guide, (
+        "docs/deployment/docker.md no longer explains Docker's embedded-DNS "
+        "limitation under runsc — restore the explanation the compose "
+        "override's correctness depends on"
+    )
+    assert "comment that line out" not in guide, (
+        "docs/deployment/docker.md still tells the operator to comment out "
+        "`runtime: runsc` — the override now ships it commented already, so "
+        "the instruction re-enables the issue #52 crash"
+    )
+    assert "itself under runsc as defence in depth" not in guide, (
+        "docs/deployment/docker.md still claims the override runs the paa "
+        "daemon under runsc — the daemon stays on the default runtime (issue "
+        "#52)"
+    )
