@@ -30,15 +30,8 @@ from typing import Any
 import structlog
 
 from paa.core.errors import PaaError
-from paa.marketplace.specialist_package import SPECIALIST_PACKAGE_KIND
 
-__all__ = [
-    "PIPELINE_KIND",
-    "SPECIALIST_KIND",
-    "PackageError",
-    "PackageManifest",
-    "SkillPackage",
-]
+__all__ = ["PIPELINE_KIND", "PackageError", "PackageManifest", "SkillPackage"]
 
 log = structlog.get_logger(__name__)
 
@@ -77,21 +70,7 @@ _DRIVE_COMPONENT_RE = re.compile(r"^[A-Za-z]:")
 #: Stated here, beside the kind set, so the constant has exactly one home.
 PIPELINE_KIND = "pipeline"
 
-#: The ``specialist`` package kind (interop spec §7.2, wave 4): a package
-#: whose payload is a closed :class:`~paa.marketplace.specialist_package.
-#: SpecialistDeclaration` plus the implementation module its entrypoint
-#: names. It rides the same signed ``.paapkg`` form and the same gate
-#: order as every other kind — the five existing gates run unmodified —
-#: and what it *adds* is the specialist tail (declaration digest,
-#: harness/mediation conformance, routing evidence, human review and an
-#: evidence row), enforced by :mod:`paa.marketplace.specialist_installer`.
-#: Stated here, beside the kind set, so the constant has exactly one
-#: home (the declaration module stays metadata-only and imports nothing).
-SPECIALIST_KIND = SPECIALIST_PACKAGE_KIND
-
-_VALID_KINDS = frozenset(
-    {"skill", "agent", "playbook", "config", "bundle", PIPELINE_KIND, SPECIALIST_KIND}
-)
+_VALID_KINDS = frozenset({"skill", "agent", "playbook", "config", "bundle", PIPELINE_KIND})
 
 #: The fields a manifest cannot do without. The installer gates a package on
 #: its name and its version, and the manifest's own constructor needs the

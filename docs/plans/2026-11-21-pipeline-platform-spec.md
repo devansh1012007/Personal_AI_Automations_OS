@@ -1,4 +1,3 @@
-> **Status:** ARCHIVED 2026-12-19 — landed P0-P7 (frozen protocol ADR-0055); all residuals verified present (fork/diff CLI, acp-client row, TypeScript SDK). Reference only.
 # SPEC: A universal pipeline platform ("add any loop, customise it")
 
 Status: Landed P0–P5 and most of P6/P7 (frozen protocol ADR-0055). Residuals — pipeline fork/diff verbs, submit/agent --pipeline, the acp-client adapter row, the TypeScript SDK — land in the 2026-12-18 ambient-orchestrator campaign.

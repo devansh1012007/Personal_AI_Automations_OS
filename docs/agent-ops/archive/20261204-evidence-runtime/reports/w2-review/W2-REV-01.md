@@ -81,7 +81,7 @@ confidence: high (every load-bearing claim probed at source; all scoped suites +
 - Evidence: emitter 5 adds `"source": "deterministic_rule"` unconditionally (design D1.9.1 mandates it; the golden row pins it) — auth-refusal payloads change even with no profile. Code correct per design; the "byte-identical" phrase is not. Comment-only fix.
 
 ### R-W2-007 [NIT] `globals()["PolicyProfile"] = PolicyProfile` after the bottom imports is redundant
-- Location: `src/paa/config.py:1287`, `src/paa/agents/base.py:474`.
+- Location: `src/paa/config.py:1197`, `src/paa/agents/base.py:474`.
 - Evidence: the unconditional bottom import already binds the name in module globals; the `globals()` assignment writes the same object to the same key. [RAN import probes ×5: config-first / ledger-first / profiles-first / agents-first / fresh `paa.config` all clean; `AgentContext.model_fields['policy_profile']` resolves to `paa.ledger.profiles.PolicyProfile | None`.] Becomes moot if R-W2-010 fix (a) is taken.
 
 ### R-W2-008 [NIT] the two binary resolvers disagree on a stale `PAA_EVAL_HARNESS_BIN`

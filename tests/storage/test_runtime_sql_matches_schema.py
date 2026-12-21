@@ -99,13 +99,6 @@ _NOT_RUNTIME_TABLES: Final[dict[str, str]] = {
     # migration's copy step does, and it is gone before the version row
     # is written.
     "marketplace_packages_v6": "v7's transient rebuild source",
-    # The specialist evidence table (interop WS3): one table owned by
-    # the marketplace module, whose DDL lives beside its gates
-    # (specialist_installer.py, SPECIALIST_REGISTRY_TABLE) rather than
-    # in the shared schema files — the module's documented deferral, so
-    # the runtime statements against it are decided here, not by the
-    # schema parser.
-    "marketplace_specialist_packages": "module-owned specialist evidence table",
 }
 
 

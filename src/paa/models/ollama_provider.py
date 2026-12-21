@@ -27,7 +27,6 @@ import httpx
 import structlog
 
 from paa.models._http import HttpModelProvider
-from paa.models.adapter_blocks import validate_request_blocks
 from paa.models.base import (
     CompletionRequest,
     CompletionResponse,
@@ -46,13 +45,6 @@ DEFAULT_BASE_URL = "http://127.0.0.1:11434"
 
 class OllamaProvider(HttpModelProvider):
     """Chat completions from a local Ollama daemon."""
-
-    #: §9.3 block declaration — what this adapter's request/response
-    #: code can genuinely serialise today. Text alone is the honest v1
-    #: declaration; growing this set without the conversion code is a
-    #: capability claim the shared layer refuses on the adapter's behalf.
-    ACCEPTS_INPUT_BLOCKS: frozenset[str] = frozenset({"text"})
-    PRODUCES_OUTPUT_BLOCKS: frozenset[str] = frozenset({"text"})
 
     def __init__(
         self,
@@ -108,9 +100,6 @@ class OllamaProvider(HttpModelProvider):
         return self._model
 
     async def complete(self, request: CompletionRequest) -> CompletionResponse:
-        # §9.2/§9.4(3): refuse undeclared block types before any
-        # credential release or network I/O.
-        validate_request_blocks(request, self)
         body = self._build_body(request)
         started = time.perf_counter()
         payload = await self._post_json("/api/chat", body, request_timeout=request.timeout)

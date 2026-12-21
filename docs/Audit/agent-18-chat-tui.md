@@ -170,7 +170,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Trigger: A provider whose completion exceeds the ceiling, or an operator who assumes the chat budget caps spend.
 - Expected: The budget line the UI advertises ("budget {used}/{ceiling} tokens", src/paa/tui/chat/app.py:677-681) to mean something about the turn's spend.
 - Actual: The gauge reports bundle packing only; output tokens are whatever the provider's fixed 1024 cap yields; no router-level retry/fallback.
-- Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:942-948 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
+- Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:912-918 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
 - Recommended fix: Either honor `budget` in `think` (derive the provider max_tokens from the ceiling) or stop accepting it; state the router bypass in one place.
 - Missing test: A facade test asserting the model call's max_tokens is derived from the ceiling (or that passing budget raises).
 

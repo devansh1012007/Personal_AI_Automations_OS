@@ -8,13 +8,13 @@ read from the current working directory.
 
 **explicit kwargs > environment (`PAA_*`) > `.env` file > defaults**
 (`config.py:7`). `get_settings()` is `lru_cache`d (`config.py:516`); callers
-that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1094`).
+that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1064`).
 
 ## Two-layer .env reading
 
 `.env` is read by **two** layers:
 1. **pydantic-settings** for `PAA_*` settings fields (`config.py:416`).
-2. **`dotenv_value(name)`** (`config.py:1416`) for variables that are *not*
+2. **`dotenv_value(name)`** (`config.py:975`) for variables that are *not*
    settings fields — chiefly each provider's API key, named per registry row
    (`registry.ProviderSpec.api_key_env`). It parses `.env` **without** writing
    to `os.environ` (which would inject every `PAA_*` line into the process,
@@ -66,7 +66,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 
 `_propagate_home` re-roots storage paths when `home` is overridden directly
 (`config.py:468`). `ensure_directories()` creates all state dirs
-(`config.py:942`).
+(`config.py:912`).
 
 ### `StorageSettings`
 
@@ -304,7 +304,7 @@ Provider `api_key_env` tuples are defined per row in `registry.py:_SPECS`
 - `SettingsConfigDict(validate_default=True)` (`config.py:612`) — defaults are
   validated too.
 - `extra="ignore"` — unknown `PAA_*` fields are ignored, not errors
-  (`config.py:945`).
+  (`config.py:915`).
 - A variable defined in `.env.example` but never consumed by the application
   is **not** an active runtime setting.
 

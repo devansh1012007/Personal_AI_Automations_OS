@@ -5,7 +5,7 @@
 Accepted
 
 *Recorded 2026-11-21 for plan item P0.1 of
-[docs/plans/archive/2026-11-21-pipeline-platform-spec.md](../plans/archive/2026-11-21-pipeline-platform-spec.md).
+[docs/plans/2026-11-21-pipeline-platform-spec.md](../plans/2026-11-21-pipeline-platform-spec.md).
 This ADR fixes the resumption semantics, the journal record shape, and the
 divergence and unknown-outcome rules for every pipeline the platform runs.
 It deliberately does not implement the journal — the in-process extraction is

@@ -73,21 +73,12 @@ from collections.abc import AsyncIterator
 from typing import Any, Final, Literal
 
 import structlog
-from pydantic import BaseModel, ConfigDict, Field, model_serializer
+from pydantic import BaseModel, ConfigDict, Field
 
 from paa.core.errors import PaaError
 from paa.core.json_schema import SchemaError, schema_shape_errors
-from paa.models.content import (
-    MAX_BLOCKS_PER_MESSAGE,
-    MAX_ENCODED_BYTES,
-    BlockType,
-    ContentBlock,
-    ContentProvenance,
-)
 
 __all__ = [
-    "MAX_BLOCKS_PER_REQUEST",
-    "MAX_TOTAL_ENCODED_BYTES",
     "CompletionRequest",
     "CompletionResponse",
     "MalformedSchemaError",
@@ -96,15 +87,12 @@ __all__ = [
     "ModelTier",
     "ModelUnavailableError",
     "StructuredOutputError",
-    "ToolCall",
-    "TurnUsage",
     "extract_json_object",
     "minimal_instance_for_schema",
     "redact",
     "redact_detail",
     "refuse_malformed_schema",
     "validate_against_schema",
-    "validate_blocks",
 ]
 
 log = structlog.get_logger(__name__)
@@ -468,219 +456,13 @@ class ModelTier(enum.IntEnum):
     """A hosted model. Reasoning calls leave the machine — see ADR-0015."""
 
 
-#: Most blocks one **whole request** may carry across all its messages
-#: (§9.2, the request-side half of the bounds enforced before provider
-#: invocation). The per-message cap alone —
-#: ``MAX_BLOCKS_PER_MESSAGE * len(messages)`` — is not a bound at all: a
-#: request grows messages freely, so the product grows with it and an
-#: unbounded request rides in through the "one bounded message at a time"
-#: door. The pick: **twice the per-message cap**, independent of message
-#: count. A conversation of a few turns can carry a rich multimodal
-#: payload (32 blocks x 2 = 64, three times what a single full message
-#: holds), while a caller that needs *unbounded* blocks is refusing by
-#: shape, whatever its message count says. The constant lives here rather
-#: than in :mod:`paa.models.content` because the per-*block* bounds are
-#: the frozen contract's, and the per-*request* bound is the request
-#: shape's own.
-MAX_BLOCKS_PER_REQUEST: Final[int] = 2 * MAX_BLOCKS_PER_MESSAGE
-
-#: Most encoded payload bytes one **whole request** may carry, summed
-#: across every block of every message. A per-block cap alone is not
-#: §9.2's "total bytes" bound: 64 blocks at the per-block cap would
-#: ride half a gigabyte through a request that passes every count
-#: check. The pick is one block's worth — a request that needs more
-#: inline bytes is a request asking for a reference, not a payload
-#: (W6r1 P1-2).
-MAX_TOTAL_ENCODED_BYTES: Final[int] = MAX_ENCODED_BYTES
-
-
-def validate_blocks(messages: tuple[Message, ...]) -> None:
-    """Enforce the §9.2 request-side block bounds. Raises, never mutates.
-
-    Runs at :class:`CompletionRequest` construction — the earliest layer
-    a request passes through, ahead of every provider, credential and
-    network path — and is also the check the adapter side calls before
-    handing a request to a provider, so the two layers enforce one rule
-    rather than two copies of it.
-
-    Three checks, in order:
-
-    * **per message**: at most ``MAX_BLOCKS_PER_MESSAGE`` blocks *and*
-      the ``content``/``blocks`` join rule — already refused by
-      :meth:`Message.model_post_init` when each message was built,
-      restated here because ``model_copy`` skips ``model_post_init``,
-      so a message that bypassed that path must not slip past the
-      request boundary (W6r1 P1-1);
-    * **per request**: at most :data:`MAX_BLOCKS_PER_REQUEST` blocks
-      summed across *all* messages — the bound the per-message cap
-      cannot give (see its comment for why the product with the message
-      count was the wrong pick);
-    * **per request, bytes**: at most :data:`MAX_TOTAL_ENCODED_BYTES`
-      summed over every block's ``encoded`` payload — §9.2 bounds
-      *total* bytes, and a per-block cap alone lets a full request
-      carry half a gigabyte (W6r1 P1-2).
-    """
-    total = 0
-    total_bytes = 0
-    for index, message in enumerate(messages):
-        if len(message.blocks) > MAX_BLOCKS_PER_MESSAGE:
-            raise ValueError(
-                f"message {index} carries {len(message.blocks)} blocks; "
-                f"MAX_BLOCKS_PER_MESSAGE={MAX_BLOCKS_PER_MESSAGE}"
-            )
-        total += len(message.blocks)
-        if message.blocks:
-            texts = [
-                block.text
-                for block in message.blocks
-                if block.type == BlockType.TEXT and block.text is not None
-            ]
-            if message.content != "\n".join(texts):
-                raise ValueError(
-                    f"message {index}: content is not the '\\n'-join of "
-                    "its text blocks — the two views must agree at the "
-                    "request boundary"
-                )
-        for block in message.blocks:
-            if block.encoded is not None:
-                # BYTES, measured so: len() on a str counts code points,
-                # and multibyte content inflates the real payload ~3x
-                # over a character count.
-                total_bytes += len(block.encoded.encode("utf-8"))
-    if total > MAX_BLOCKS_PER_REQUEST:
-        raise ValueError(
-            f"request carries {total} blocks across {len(messages)} messages; "
-            f"MAX_BLOCKS_PER_REQUEST={MAX_BLOCKS_PER_REQUEST}"
-        )
-    if total_bytes > MAX_TOTAL_ENCODED_BYTES:
-        raise ValueError(
-            f"request carries {total_bytes} encoded bytes; "
-            f"MAX_TOTAL_ENCODED_BYTES={MAX_TOTAL_ENCODED_BYTES}"
-        )
-
-
 class Message(BaseModel):
-    """One turn of a conversation.
-
-    **Typed content (§9.1), added as a tail so the legacy shape is the
-    default.** ``content`` stays exactly what it always was — the string
-    every provider, ``system_prompt`` and ``conversation`` reads — and a
-    message constructed without ``blocks`` is byte-for-byte the message
-    this class has always produced. ``blocks`` is the *typed view* of the
-    same content: when it is present, ``content`` is required to be the
-    ``"\\n"``-join of the text blocks' text, so a consumer that reads
-    ``content`` (every provider today) and one that reads ``blocks`` (the
-    multimodal adapters Wave 6 adds) see the same conversation rather
-    than two that can drift apart. Media blocks contribute no text, so a
-    media-only message carries ``content=""`` and its substance lives in
-    the blocks — the join rule is a consistency *refusal*, not a
-    convenience: a mismatch is rejected at construction, before any
-    provider or credential path could be reached (§9.2).
-
-    Per-message and per-request block bounds are enforced at
-    construction too (see :func:`validate_blocks`); the empty-``blocks``
-    legacy serialization is pinned by dropping the field from dumps when
-    it is empty, so old fixtures replay byte-identically (§9.4 bullet 1).
-    """
+    """One turn of a conversation."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     role: Role
     content: str
-    blocks: tuple[ContentBlock, ...] = ()
-    """The typed content blocks (§9.1). Empty = the legacy string shape."""
-
-    # -- §9.1/§9.2 request-side invariants, at construction ----------------
-    #
-    # Runs on every construction path (``Message(...)``, ``model_validate``,
-    # round-trips) — the earliest layer there is — and never mutates: it
-    # only refuses. Per-block closed shapes and per-type bounds are
-    # already enforced by :class:`ContentBlock` itself; what belongs here
-    # is the *message-level* shape: how many blocks, and that ``content``
-    # is the honest join of them.
-
-    def model_post_init(self, __context: object) -> None:
-        if not self.blocks:
-            return
-        if len(self.blocks) > MAX_BLOCKS_PER_MESSAGE:
-            raise ValueError(
-                f"message carries {len(self.blocks)} blocks; "
-                f"MAX_BLOCKS_PER_MESSAGE={MAX_BLOCKS_PER_MESSAGE}"
-            )
-        texts = [
-            block.text
-            for block in self.blocks
-            if block.type == BlockType.TEXT and block.text is not None
-        ]
-        joined = "\n".join(texts)
-        if self.content != joined:
-            raise ValueError(
-                "content must be the '\\n'-join of the text blocks' text "
-                f"(got {len(self.content)} content chars vs {len(joined)} "
-                "joined) — a blocks-carrying message must not say one thing "
-                "in content and another in blocks"
-            )
-
-    @model_serializer(mode="wrap")
-    def _omit_empty_blocks(
-        self, handler: Any, info: Any
-    ) -> Any:  # pragma: no cover - trivial delegation
-        """Serialize ``blocks`` only when the message actually has some.
-
-        The legacy string message *is* the shape every existing fixture,
-        provider body and replay file was written against, so a message
-        with no blocks must keep dumping to the bytes it always dumped to
-        (§9.1 "without changing existing provider behavior"). A message
-        that carries blocks serializes them — the field is additive, so
-        old readers that never knew it simply ignore it. ``mode="wrap"``
-        is the one hook that applies to *nested* serialization too: an
-        overridden ``model_dump`` is bypassed by the pydantic core when
-        this model is a field of :class:`CompletionRequest`, which would
-        make a direct dump and a nested dump disagree.
-        """
-        data = handler(self)
-        if isinstance(data, dict) and not data.get("blocks"):
-            data.pop("blocks", None)
-        return data
-
-    @property
-    def text_blocks(self) -> tuple[ContentBlock, ...]:
-        """The text blocks, in order — what ``content`` is the join of.
-
-        The accessor the adapter side (W6b) reads blocks through: it is
-        the honest typed view of the text that *is* in ``content``, with
-        no re-joining and no recomputing.
-        """
-        return tuple(block for block in self.blocks if block.type == BlockType.TEXT)
-
-    def ledger_view(self) -> dict[str, Any]:
-        """What a ledger/journal event may carry about this message (§9.2).
-
-        The untrusted-content boundary's projection: per-block
-        ``block_digest``, type, access class and declared size — the
-        identity facts — and **never** raw media, encoded payloads, or
-        text beyond what the existing string convention already carries
-        (``content`` itself is the caller's decision; this projection
-        adds only block-level facts the ledger needs to name content,
-        which is what ``ContentBlock.block_digest`` exists for).
-
-        Keys are the closed set a ledger consumer can be written
-        against; a blocks-free message returns the empty summary so the
-        two shapes are indistinguishable at this boundary, exactly as
-        they are indistinguishable in serialization.
-        """
-        return {
-            "block_count": len(self.blocks),
-            "blocks": [
-                {
-                    "block_digest": block.block_digest,
-                    "type": block.type,
-                    "access": (block.metadata or {}).get("access"),
-                    "size": (block.metadata or {}).get("size"),
-                }
-                for block in self.blocks
-            ],
-        }
 
     @classmethod
     def system(cls, content: str) -> Message:
@@ -694,22 +476,6 @@ class Message(BaseModel):
     def assistant(cls, content: str) -> Message:
         return cls(role="assistant", content=content)
 
-    @classmethod
-    def with_blocks(cls, role: Role, *blocks: ContentBlock) -> Message:
-        """A message whose content is derived from its blocks.
-
-        The one construction path that cannot get the join rule wrong:
-        the caller supplies the blocks and the content is the honest
-        join, so ``content`` and ``blocks`` cannot disagree by
-        construction. Media blocks contribute no text, so a media-only
-        message reads ``content=""`` here — an honest empty string, not
-        a description nobody asked the model to trust.
-        """
-        texts = [
-            b.text for b in blocks if b.type == BlockType.TEXT and b.text is not None
-        ]
-        return cls(role=role, content="\n".join(texts), blocks=blocks)
-
 
 class CompletionRequest(BaseModel):
     """One inference request, in provider-neutral form.
@@ -719,12 +485,6 @@ class CompletionRequest(BaseModel):
     sampling variance would make a replay diverge from the run it is supposed to
     reproduce. Callers that genuinely want diversity (plan branch expansion)
     raise it deliberately.
-
-    §9.2 bounds are enforced here, at construction — the earliest layer
-    a request passes through and the one that never mutates — via
-    :func:`validate_blocks`, so malformed or over-limit block content is
-    refused before any provider, credential or network path could be
-    reached.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -742,9 +502,6 @@ class CompletionRequest(BaseModel):
     timeout: float | None = None
     """Per-request wall clock. ``None`` defers to the provider's default."""
 
-    def model_post_init(self, __context: object) -> None:
-        validate_blocks(self.messages)
-
     @property
     def system_prompt(self) -> str | None:
         """System messages joined, or ``None``.
@@ -753,18 +510,8 @@ class CompletionRequest(BaseModel):
         takes ``system`` as a *top-level* parameter and rejects ``"system"`` as
         a message role. Doing the split here means every provider agrees on what
         the system prompt is, instead of each one re-deriving it.
-
-        A system turn with empty content — the media-only typed turn —
-        contributes nothing, and a system section with no content at
-        all is ``None``, the omission shape every provider was built
-        against, rather than the empty string Anthropic would send
-        as a prompt (W6r1 P2-1).
         """
-        parts = [
-            m.content
-            for m in self.messages
-            if m.role == "system" and m.content
-        ]
+        parts = [m.content for m in self.messages if m.role == "system"]
         return "\n\n".join(parts) if parts else None
 
     @property
@@ -773,63 +520,10 @@ class CompletionRequest(BaseModel):
         return tuple(m for m in self.messages if m.role != "system")
 
     def with_schema(self, schema: dict[str, Any] | None) -> CompletionRequest:
-        # Rebuilt, not ``model_copy``-ied: the copy path skips
-        # ``model_post_init``, so the block bounds and the join rule
-        # would not re-run. Constructing through ``model_validate``
-        # re-runs every check on the new request (W6r1 P1-1).
-        return self.model_validate(
-            {
-                **self.model_dump(exclude={"json_schema"}),
-                "json_schema": schema,
-            }
-        )
+        return self.model_copy(update={"json_schema": schema})
 
     def with_messages(self, messages: tuple[Message, ...]) -> CompletionRequest:
-        # The same re-validation rule as ``with_schema``: a copy would
-        # skip the block bounds and the join rule (W6r1 P1-1).
-        return self.model_validate(
-            {
-                **self.model_dump(exclude={"messages"}),
-                "messages": [m.model_dump() for m in messages],
-            }
-        )
-
-
-class ToolCall(BaseModel):
-    """One structured tool invocation a provider asked the runtime to run.
-
-    The honest form of what the Anthropic adapter renders as opaque text
-    today (agent-13 F-13-10: a ``tool_use`` block whose input never reaches
-    the caller as data): a typed row the caller can execute or refuse,
-    not a string to parse by eye. ``arguments_json`` is validated to parse
-    at construction — a tool call whose arguments are not JSON is refused
-    by shape here, at the earliest layer, rather than failing in the
-    executor's ``json.loads`` where the row's provenance is gone.
-
-    ``id`` and ``name`` are bounded: an unbounded provider string here is
-    the same unbounded-prompt risk the request side refuses.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    id: str = Field(min_length=1, max_length=128)
-    name: str = Field(min_length=1, max_length=128)
-    arguments_json: str = Field(min_length=2, max_length=65_536)
-
-    def model_post_init(self, __context: object) -> None:
-        try:
-            parsed = json.loads(self.arguments_json)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"tool call {self.name!r}: arguments_json does not parse "
-                f"as JSON ({exc.msg})"
-            ) from exc
-        if not isinstance(parsed, dict):
-            raise ValueError(
-                f"tool call {self.name!r}: arguments_json must be a JSON "
-                f"object, not {type(parsed).__name__} — arguments are a "
-                "named-parameter payload, not any parsed value"
-            )
+        return self.model_copy(update={"messages": messages})
 
 
 class CompletionResponse(BaseModel):
@@ -839,17 +533,6 @@ class CompletionResponse(BaseModel):
     deliberate under-count rather than an estimate: the observability layer sums
     these into a budget, and a fabricated number would be indistinguishable from
     a measured one at the point where it mattered.
-
-    **Typed output (§9.3), added as a tail so the text-only response is
-    the shape every existing consumer was written against.** ``text``
-    stays exactly what it always was; ``output_blocks`` is the typed view
-    of the same content when the provider reports it in parts (media
-    output blocks carry ``provenance=model_generated``), and
-    ``tool_calls`` carries provider-requested tool invocations as data
-    (§9.4 bullet 7: round-trip, never flattened into the text). A
-    response constructed with neither tail serialises byte-identically
-    to the pre-change response — both are omitted when empty, the same
-    way :attr:`Message.blocks` is.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -861,26 +544,7 @@ class CompletionResponse(BaseModel):
     finish_reason: str | None = None
     latency_ms: float = Field(default=0.0, ge=0.0)
     provider: str = "unknown"
-    output_blocks: tuple[ContentBlock, ...] = ()
-    tool_calls: tuple[ToolCall, ...] = ()
 
-    def model_post_init(self, __context: object) -> None:
-        """Output media blocks are model-generated (§9.3).
-
-        The response contract says an output media block's provenance
-        is ``model_generated`` — a block that came from anywhere else
-        is not the model's output wearing the model's name, so it is
-        refused here, at the earliest layer the response has.
-        """
-        for block in self.output_blocks:
-            if block.type == BlockType.TEXT:
-                continue
-            provenance = (block.metadata or {}).get("provenance")
-            if provenance != ContentProvenance.MODEL_GENERATED:
-                raise ValueError(
-                    "output media blocks must carry "
-                    f"provenance=model_generated (got {provenance!r})"
-                )
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens
@@ -895,16 +559,8 @@ class CompletionResponse(BaseModel):
         return self.finish_reason in {"length", "max_tokens", "max_output_tokens"}
 
     def to_payload(self) -> dict[str, Any]:
-        """Ledger-safe summary. Excludes the generated text, which can be large.
-
-        The typed tails contribute **counts and digests only** (§9.4
-        bullet 8): a tool call's ``arguments_json`` is provider-shaped
-        executable content, and an output media block's payload is media
-        — neither belongs in a ledger row, which is queryable surface.
-        The digests are enough to correlate a row with the payload the
-        caller actually received, without carrying it.
-        """
-        payload: dict[str, Any] = {
+        """Ledger-safe summary. Excludes the generated text, which can be large."""
+        return {
             "provider": self.provider,
             "model": self.model,
             "prompt_tokens": self.prompt_tokens,
@@ -912,33 +568,6 @@ class CompletionResponse(BaseModel):
             "finish_reason": self.finish_reason,
             "latency_ms": round(self.latency_ms, 3),
         }
-        if self.tool_calls:
-            payload["tool_call_count"] = len(self.tool_calls)
-            payload["tool_call_names"] = [call.name for call in self.tool_calls]
-        if self.output_blocks:
-            payload["output_block_count"] = len(self.output_blocks)
-            payload["output_block_digests"] = [
-                block.block_digest for block in self.output_blocks
-            ]
-        return payload
-
-    @model_serializer(mode="wrap")
-    def _omit_empty_tails(
-        self, handler: Any, info: Any
-    ) -> Any:  # pragma: no cover - trivial delegation
-        """Serialize the typed tails only when the response carries some.
-
-        The text-only response is the shape every existing fixture and
-        replay was written against, so a response with neither tail must
-        keep dumping to the bytes it always dumped to (§9.4 bullet 1's
-        response-side twin).
-        """
-        data = handler(self)
-        if "output_blocks" in data and not data["output_blocks"]:
-            del data["output_blocks"]
-        if "tool_calls" in data and not data["tool_calls"]:
-            del data["tool_calls"]
-        return data
 
 
 class TurnUsage(BaseModel):

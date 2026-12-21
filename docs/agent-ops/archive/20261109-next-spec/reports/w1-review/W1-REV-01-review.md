@@ -31,7 +31,7 @@ C3 `WorkspaceViolation(message, *, path, workspace_path, reason, **details)`, st
 C4 `resolve_workspace(raw: str) -> Path`, never returns `Workspace` [VERIFIED workspace.py:198; wrapping idiom intact].
 C5 `assert_inside_workspace(ws, target: Path)` is ws-first (reverse of `sandbox.base`) [VERIFIED workspace.py:239; ADR:210-213].
 C6 `is_protected(ws, target) -> str | None`, returns one of the 3 frozen strings or `None` [VERIFIED workspace.py:73-75,279; probes for all 3 + `None`].
-C7 Fresh `PAA_HOME` per call via `get_settings().home`, not cached at import, not `paa_home` [VERIFIED config.py:835,926-933; workspace.py:355. The `paa_home` mis-name caught by IMPL-01 is fixed].
+C7 Fresh `PAA_HOME` per call via `get_settings().home`, not cached at import, not `paa_home` [VERIFIED config.py:805,926-933; workspace.py:355. The `paa_home` mis-name caught by IMPL-01 is fixed].
 C8 Reasons for workspace resolution (does-not-exist / not-a-directory / cannot-be-canonicalised) [RAN probes for all three + blank + UNC + drive-relative + NUL].
 C9 `is_protected` resolves before matching (symlink into a protected subtree is itself protected) [RAN: symlink to `.env` → `protected path: env`; symlink to `.git/HEAD` → `protected path: git`].
 C10 Conventions still green after the docs edits [RAN pytest tests/conventions → 34 passed].

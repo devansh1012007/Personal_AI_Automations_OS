@@ -5,7 +5,7 @@
 Accepted
 
 *Recorded 2026-11-21 for plan item P0.3 of
-[docs/plans/archive/2026-11-21-pipeline-platform-spec.md](../plans/archive/2026-11-21-pipeline-platform-spec.md).
+[docs/plans/2026-11-21-pipeline-platform-spec.md](../plans/2026-11-21-pipeline-platform-spec.md).
 This ADR fixes the manifest's parse contract, the five customisation layers,
 and the tighten-only rule for overlays and hooks. The manifest in the
 Decision below is the exact one `scripts/pipeline_manifest_check.py` parses

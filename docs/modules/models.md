@@ -29,15 +29,15 @@ the provider classes are, and they need only httpx (`AGENTS.md:85`).
   defaults 0.0 for replay determinism (`models/base.py:464`).
 - `ModelProvider` ABC: `complete()`, `healthcheck()` (must never raise,
   `models/base.py:897`), `complete_structured()` with validate-and-repair up to `max_retries`
-  then `StructuredOutputError` (`src/paa/models/base.py:1139`).
+  then `StructuredOutputError` (`src/paa/models/base.py:1052`).
 - `validate_against_schema()` — pure-Python JSON Schema subset; unsupported
   keywords ignored, never guessed (`models/base.py:567`).
 - `redact()` — scrubs `sk-`, Bearer, `api_key=` patterns from errors/logs
   (`models/base.py:256`).
 - `extract_json_object()` — pulls JSON from fenced/markdown-wrapped responses
-  (`models/base.py:898`).
+  (`models/base.py:811`).
 - `minimal_instance_for_schema()` — EchoProvider's offline schema honouring
-  (`models/base.py:762`).
+  (`models/base.py:722`).
 
 ### `registry.py` — provider registry
 `KNOWN_PROVIDERS`: 29 `ProviderSpec` rows (OpenAI family + ollama/anthropic/
@@ -45,7 +45,7 @@ gemini/echo). Each: `name`, `kind`, `default_model`, `default_base_url`,
 `api_key_env` (tuple), `default_tier` (LOCAL/FRONTIER), `is_local`.
 `build_provider()` constructs with lazy imports; `build_local_inference()` for
 localhost backends. `resolved_api_key()`: env first, then `.env` via
-`dotenv_value` — never `os.environ` (`models/registry.py:105`).
+`dotenv_value` — never `os.environ` (`models/registry.py:104`).
 
 ### `router.py` — EscalatingModelRouter
 Policy, in order (`router.py:13`):
@@ -59,7 +59,7 @@ per-router sequence number as the event's `discriminator`, so two escalations
 in one lineage are two events rather than one suppressed duplicate. Escalation
 without a ledger store logs a warning (unaudited, `src/paa/models/router.py:659`).
 
-**Configuration resolution** (`router.py:93`, `resolve_model_settings`): the
+**Configuration resolution** (`router.py:92`, `resolve_model_settings`): the
 router and `get_model_router` accept either a full `Settings` or its `models`
 half, told apart by `isinstance` rather than by a `getattr(settings, "models",
 settings)` fallback — the fallback cannot be type-checked, because the `models`
@@ -106,7 +106,7 @@ resolution; the undocumented tolerance that fallback carried (a
 | `Router` → local/frontier `ModelProvider` | `complete/complete_structured` | Inference + escalation | `src/paa/models/router.py:432`, `:437` |
 | `Router` → `LedgerStore` | `append(MODEL_ESCALATED)` | Audit escalation | `router.py:654` |
 | `Context builders` → embedder | `embed()` | Vector search | `context_agents.py:247` |
-| `Registry` → `dotenv_value` | read provider API key | Credentials without os.environ | `models/registry.py:105` |
+| `Registry` → `dotenv_value` | read provider API key | Credentials without os.environ | `models/registry.py:104` |
 
 ## Runtime behavior
 
@@ -120,12 +120,12 @@ resolution; the undocumented tolerance that fallback carried (a
 ## Failure behavior
 
 - `ModelUnavailableError` — provider could not serve (routable; triggers
-  escalation consideration) (`models/base.py:117`).
+  escalation consideration) (`models/base.py:108`).
 - `StructuredOutputError` — answered but not schema-conformant (carries
-  `schema_errors`, redacted excerpt) (`models/base.py:150`).
+  `schema_errors`, redacted excerpt) (`models/base.py:141`).
 - Healthcheck failures return `False`, never raise (`models/base.py:897`).
 - Provider absent → `UnknownProviderError` lists valid names
-  (`models/registry.py:60`).
+  (`models/registry.py:59`).
 - A `settings` argument that is neither a `Settings` nor a `ModelSettings` →
   `TypeError` at the boundary (`router.py:120`). Deliberate: the alternative
   was the defaults, and the defaults carry the *escalation policy*.
@@ -133,13 +133,13 @@ resolution; the undocumented tolerance that fallback carried (a
 ## Modification impact
 
 - Adding a provider = add a `ProviderSpec` row to `registry.py:_SPECS` (+ a
-  provider class if new `kind`) — data, not code (`models/registry.py:149`).
+  provider class if new `kind`) — data, not code (`models/registry.py:148`).
 - Changing `escalate_at_or_above` changes when escalation occurs
   (`config.py:690`).
 - Changing `canonical_json`/schema validation affects model output parsing
   (`base.py`).
 - Changing how the model configuration is *resolved* (which object counts as
-  the configuration) touches `router.py:93` and every call site that passes
+  the configuration) touches `router.py:92` and every call site that passes
   one — the resolution is deliberately a refusal, not a fallback.
 - Tests: `tests/models/` (135 tests).
 

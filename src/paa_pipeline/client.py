@@ -13,22 +13,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, TextIO
 
 __all__ = [
-    "CALL_AGENT_INTENTS",
     "CANCELLED",
-    "EVIDENCE_MAX_BYTES",
-    "GATE_QUESTION_MAX_BYTES",
-    "IDEMPOTENCY_KEY_MAX_CHARS",
-    "IDENTIFIER_PATTERN",
-    "INTENT_MAX_CHARS",
     "INVALID_PARAMS",
     "METHOD_NOT_FOUND",
-    "PAYLOAD_MAX_BYTES",
     "PROTOCOL_VERSION",
     "TOKENS_ENV",
     "PipelineCtx",
@@ -65,158 +57,6 @@ _SUMMARY_MAX_CHARS = 500
 #: transport ceiling's verdict to name (the host's own fold re-caps its side).
 _METRICS_MAX_ENTRIES = 32
 
-# ---------------------------------------------------------------------------
-# The reshaped method contracts (spec §6.2), copied — not imported
-# ---------------------------------------------------------------------------
-
-# The deliberate no-``paa`` boundary (package docstring) forbids importing
-# ``paa.pipelines.rpc_contracts``, so the closed request shapes of the three
-# reshaped methods are re-stated here, message-for-message: the same
-# constants, the same refusal strings, the same check order as the frozen
-# contract module's ``parse``. A request the client lets onto the wire is
-# therefore one the host's parse cannot refuse on shape — and the copies
-# cannot drift silently, because
-# ``tests/pipelines/test_client_reshaped.py`` pins every validator's
-# refusals equal to the frozen parse's, the same discipline as the
-# ``PROTOCOL_VERSION`` copy above. Unknown fields are structurally
-# impossible to send (the ``ctx`` methods take no ``**kwargs``); the
-# validators still check the closed key sets, because the wire frame is
-# built from a mapping and the refusal must be the host's own if one ever
-# slipped in.
-
-#: Copied from ``paa.pipelines.rpc_contracts`` (pinned equal by test).
-CALL_AGENT_INTENTS: frozenset[str] = frozenset(
-    {"research", "review", "planning", "refactor", "coding"}
-)
-#: Copied bounds (§6.4 request-size limits); pinned equal by test.
-PAYLOAD_MAX_BYTES = 32768
-GATE_QUESTION_MAX_BYTES = 4096
-EVIDENCE_MAX_BYTES = 8192
-IDEMPOTENCY_KEY_MAX_CHARS = 128
-INTENT_MAX_CHARS = 32
-IDENTIFIER_PATTERN = r"[a-z0-9][a-z0-9._-]{0,63}"
-
-_CALL_AGENT_KEYS = frozenset({"target", "intent", "payload", "idempotency_key"})
-_GATE_KEYS = frozenset({"question", "evidence"})
-_POLICY_KEYS = frozenset({"action", "resource"})
-
-
-def _contract_refusal(method: str, reason: str) -> ValueError:
-    """The one ValueError shape both ends raise for a contract refusal."""
-    return ValueError(f"{method}: {reason}")
-
-
-def _closed_params(
-    method: str, params: Mapping[str, Any], allowed: frozenset[str]
-) -> dict[str, Any]:
-    unknown = set(params) - allowed
-    if unknown:
-        raise _contract_refusal(
-            method, f"unknown field(s) {sorted(unknown)}; allowed: {sorted(allowed)}"
-        )
-    missing = allowed - set(params)
-    if missing:
-        raise _contract_refusal(method, f"missing field(s) {sorted(missing)}")
-    return dict(params)
-
-
-def _bounded_text(method: str, key: str, value: Any, max_bytes: int) -> str:
-    if not isinstance(value, str) or not value:
-        raise _contract_refusal(method, f"{key} must be a non-empty string")
-    if len(value.encode("utf-8")) > max_bytes:
-        raise _contract_refusal(method, f"{key} exceeds the {max_bytes}-byte bound")
-    return value
-
-
-def _bounded_payload(
-    method: str, key: str, value: Any, max_bytes: int
-) -> Mapping[str, Any]:
-    if not isinstance(value, dict):
-        raise _contract_refusal(method, f"{key} must be a JSON object")
-    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    if len(encoded) > max_bytes:
-        raise _contract_refusal(method, f"{key} exceeds the {max_bytes}-byte bound")
-    return value
-
-
-def _identifier(method: str, key: str, value: Any) -> str:
-    if not isinstance(value, str) or not re.fullmatch(IDENTIFIER_PATTERN, value):
-        raise _contract_refusal(
-            method, f"{key} is not a valid identifier (pattern {IDENTIFIER_PATTERN})"
-        )
-    return value
-
-
-def _validated_call_agent(params: Mapping[str, Any]) -> dict[str, Any]:
-    """The closed ``ctx.call_agent`` request, validated exactly as the host will.
-
-    The check order matches the frozen contract's ``parse`` field by field,
-    so a multi-fault request is named identically at both ends.
-    """
-    p = _closed_params("ctx.call_agent", params, _CALL_AGENT_KEYS)
-    # Bound the intent BEFORE it is ever quoted (§6.4's bounded-refusal
-    # rule): non-strings and over-long values are refused WITHOUT their
-    # content; only a value inside the length bound is quoted (truncated
-    # to INTENT_MAX_CHARS) by the vocabulary error.
-    intent = p["intent"]
-    if (
-        not isinstance(intent, str)
-        or not intent
-        or len(intent) > INTENT_MAX_CHARS
-    ):
-        raise _contract_refusal(
-            "ctx.call_agent",
-            f"intent must be a 1..{INTENT_MAX_CHARS}-char string from "
-            f"the controlled vocabulary {sorted(CALL_AGENT_INTENTS)}",
-        )
-    if intent not in CALL_AGENT_INTENTS:
-        raise _contract_refusal(
-            "ctx.call_agent",
-            f"intent {intent[:INTENT_MAX_CHARS]!r} is not in the "
-            f"controlled vocabulary {sorted(CALL_AGENT_INTENTS)}",
-        )
-    key = p["idempotency_key"]
-    if not isinstance(key, str) or not key or len(key) > IDEMPOTENCY_KEY_MAX_CHARS:
-        raise _contract_refusal(
-            "ctx.call_agent",
-            f"idempotency_key must be 1..{IDEMPOTENCY_KEY_MAX_CHARS} chars",
-        )
-    # The key is an identifier, not free text (§6.4): it rides journal
-    # rows in clear, so it must match the closed identifier pattern.
-    key = _identifier("ctx.call_agent", "idempotency_key", key)
-    return {
-        "target": _identifier("ctx.call_agent", "target", p["target"]),
-        "intent": intent,
-        "payload": dict(
-            _bounded_payload(
-                "ctx.call_agent", "payload", p["payload"], PAYLOAD_MAX_BYTES
-            )
-        ),
-        "idempotency_key": key,
-    }
-
-
-def _validated_gate(params: Mapping[str, Any]) -> dict[str, Any]:
-    """The closed ``ctx.gate`` request, validated exactly as the host will."""
-    p = _closed_params("ctx.gate", params, _GATE_KEYS)
-    return {
-        "question": _bounded_text(
-            "ctx.gate", "question", p["question"], GATE_QUESTION_MAX_BYTES
-        ),
-        "evidence": dict(
-            _bounded_payload("ctx.gate", "evidence", p["evidence"], EVIDENCE_MAX_BYTES)
-        ),
-    }
-
-
-def _validated_policy_check(params: Mapping[str, Any]) -> dict[str, Any]:
-    """The closed ``ctx.policy.check`` request, validated as the host will."""
-    p = _closed_params("ctx.policy.check", params, _POLICY_KEYS)
-    return {
-        "action": _identifier("ctx.policy.check", "action", p["action"]),
-        "resource": _identifier("ctx.policy.check", "resource", p["resource"]),
-    }
-
 
 class RpcError(Exception):
     """The host refused or failed a call; ``code`` is the wire error code."""
@@ -237,13 +77,6 @@ class PipelineCtx:
     which surfaces here as :class:`RpcError`). ``now``/``random``/``progress``
     need no token: they are the always-served determinism aids and the
     heartbeat, deliberately outside the capability grant set.
-
-    The three §6.2-reshaped methods (:meth:`call_agent`, :meth:`gate`,
-    :meth:`policy_check`) are closed, locally-validated requests that carry
-    the **run-scoped** bearer instead of a per-capability token — set on
-    the context via :meth:`set_token`, the §6.3 channel. They validate
-    against the same closed contracts the host parses, so a malformed
-    request never reaches the wire.
     """
 
     def __init__(
@@ -256,11 +89,6 @@ class PipelineCtx:
     ) -> None:
         self._request = request
         self._tokens = dict(tokens)
-        #: The §6.3 run-scoped bearer, set only through :meth:`set_token`.
-        #: A secret held in memory on this instance and nowhere else — the
-        #: client journals nothing, so there is no durable place for it to
-        #: leak into.
-        self._bearer: str | None = None
         #: How many calls the host says were already journalled — the
         #: resume fact from ``pipeline.initialize``. A replaying pipeline
         #: re-issues its calls in the same order and the host serves the
@@ -289,54 +117,6 @@ class PipelineCtx:
             params["token"] = self._tokens.get(capability)
         return await self._request(method, params)
 
-    # -- the run-scoped bearer (spec §6.3) ------------------------------------
-
-    def set_token(self, bearer: str) -> None:
-        """Carry the host-minted run-scoped token's bearer (§6.3) for the reshaped calls.
-
-        Once set, ``call_agent``/``gate``/``policy_check`` attach it as
-        their ``token`` param — the host verifies the bearer on every
-        request. The bearer is a secret and this class treats it as one:
-        it lives only in this instance's memory, the client keeps no
-        journal for it to reach, and nothing here str()s or logs it. The
-        untouched capability methods (``think``, ``use_skill``, ...) keep
-        their env-delivered per-capability tokens; the reshaped surface
-        deliberately carries only this one authority form so the two forms
-        cannot disagree (§6.3's no-second-authority rule).
-
-        v1 deferral, named: ``serve()`` does not auto-populate this from
-        ``TOKENS_ENV`` — the env mapping's frozen shape is capability
-        name → token string, and how the run-scoped bearer reaches the
-        child process (a reserved env key, an initialize param, or the
-        package's own trusted bootstrap) is the host side's launch-time
-        decision. Until that lands, the bearer is set explicitly through
-        this door.
-        """
-        if not isinstance(bearer, str) or not bearer:
-            raise ValueError("ctx.token: the bearer must be a non-empty string")
-        self._bearer = bearer
-
-    def clear_token(self) -> None:
-        """Drop the run-scoped bearer; subsequent reshaped calls ride tokenless.
-
-        A tokenless reshaped call is an honest shape, not a faked one: the
-        ``token`` param is absent and the host refuses (ungranted or
-        unknown), which is the contract's answer to a run with no authority.
-        """
-        self._bearer = None
-
-    def _with_run_token(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Attach the set bearer to a reshaped call's params, or leave it absent.
-
-        The per-capability env tokens are deliberately **not** a fallback
-        here: they are the legacy channel of the untouched methods, and
-        injecting one into a run-scoped-governed call would be the second
-        authority representation §6.3 forbids.
-        """
-        if self._bearer is not None:
-            params["token"] = self._bearer
-        return params
-
     # -- capabilities (token-carrying) --------------------------------------
 
     async def think(
@@ -355,36 +135,11 @@ class PipelineCtx:
             params["budget"] = budget
         return await self._call("ctx.think", "think", params)
 
-    async def call_agent(
-        self,
-        target: str,
-        intent: str,
-        payload: Mapping[str, Any],
-        idempotency_key: str,
-    ) -> Any:
-        """Request a subagent invocation through the host's dispatcher (§6.2).
-
-        ``target`` is a manifest id or approved agent identity, ``intent``
-        one of the controlled vocabulary, ``payload`` the bounded task
-        content, ``idempotency_key`` the retry key that makes a repeated
-        request resolve to the same invocation instead of double-executing.
-        Everything authority-bearing — sender, parent correlation id,
-        mandate, permission mode, write scope — is the host's to mint from
-        the run: there is no parameter for it, and the closed signature
-        leaves no room to smuggle one in. The shape is validated locally
-        against the same closed contract the host parses (fail fast, with
-        the identical ValueError, before the wire); wire refusals surface
-        as :class:`RpcError`.
-        """
-        params = _validated_call_agent(
-            {
-                "target": target,
-                "intent": intent,
-                "payload": payload,
-                "idempotency_key": idempotency_key,
-            }
+    async def call_agent(self, role: str, message: Mapping[str, Any]) -> Any:
+        """Reuse a built-in agent role."""
+        return await self._call(
+            "ctx.call_agent", "call_agent", {"role": role, "message": dict(message)}
         )
-        return await self._call("ctx.call_agent", None, self._with_run_token(params))
 
     async def use_skill(self, name: str, args: Mapping[str, Any]) -> Any:
         """A skill or tool call; policy, sandbox and validation apply host-side."""
@@ -400,19 +155,9 @@ class PipelineCtx:
         """A memory write, through the host's memory creator."""
         return await self._call("ctx.remember", "remember", {"fact": dict(fact)})
 
-    async def gate(self, question: str, evidence: Mapping[str, Any]) -> Any:
-        """Ask a human: a question plus bounded evidence, nothing else (§6.2).
-
-        The run parks until the operator-facing gate path answers. This
-        request can never mark the gate approved, reject it, fabricate a
-        human identity or clear it — the contract's result is a gate id
-        and its ``parked`` state, and clearing arrives only through the
-        operator path whose journal rows this request does not touch. The
-        shape is validated locally against the same closed contract the
-        host parses; wire refusals surface as :class:`RpcError`.
-        """
-        params = _validated_gate({"question": question, "evidence": evidence})
-        return await self._call("ctx.gate", None, self._with_run_token(params))
+    async def gate(self, payload: Mapping[str, Any]) -> Any:
+        """Ask a human; the run parks until the gate is answered."""
+        return await self._call("ctx.gate", "gate", {"payload": dict(payload)})
 
     async def plan_submit(self, steps: list[Mapping[str, Any]]) -> Any:
         """Offer a plan; the host validates schema and size."""
@@ -420,21 +165,10 @@ class PipelineCtx:
             "ctx.plan.submit", "plan_submit", {"steps": [dict(s) for s in steps]}
         )
 
-    async def policy_check(self, action: str, resource: str) -> Any:
-        """Ask the host policy engine whether a proposed operation is allowed (§6.2).
-
-        ``action`` names the operation from the host's controlled
-        vocabulary and ``resource`` the domain identifier it targets. The
-        policy context — run, manifest, mandate — is derived host-side, and
-        the answer is the same deterministic triple the host's native
-        policy path journals, so the wire answer and the native answer
-        cannot disagree. There is no parameter for a more permissive
-        profile or a self-asserted grant, and the closed signature leaves
-        no room to add one; wire refusals surface as :class:`RpcError`.
-        """
-        params = _validated_policy_check({"action": action, "resource": resource})
+    async def policy_check(self, plan_sha256: str) -> Any:
+        """Request clearance for a plan."""
         return await self._call(
-            "ctx.policy.check", None, self._with_run_token(params)
+            "ctx.policy.check", "policy_check", {"plan_sha256": plan_sha256}
         )
 
     async def commit(self, *, steps_completed: int, tokens_consumed: int) -> Any:

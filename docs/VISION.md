@@ -190,7 +190,7 @@ that is *recorded in the ledger* and *gated by policy*.
 | Models | Runtime → providers | Provider registry and escalation router | Built |
 | Editors and UIs | Client → PAA | ACP server | Built (v1 — ADR-0053, `paa acp serve` + mediated client) |
 | Lifecycle hooks | Around tool calls, commits, gates | Out-of-process commands, JSON in/out | In-process built; out-of-process planned |
-| Agent harnesses | PAA → agents | ACP client under the sandbox | Built, offline-conformant (interop PR #70: mandate-aware §5.3 dispatcher over internal/ACP/command rows with evidence tiers, §10.3 conformance report, §10.4 routing corpus 50/50; §10.5 credential-backed vendor smoke still owed) |
+| Agent harnesses | PAA → agents | ACP client under the sandbox | First cut (eval-harness adapters: claude-code, droid, recorded-fake, scripted-direct) |
 | Front-half systems (event intake, dispatch) | Their executor → PAA | **PAA as an Executor behind a port**: they hand over a ticket and mandate; PAA contains, verifies, and records | Planned; feasibility unverified |
 | Event sources | Source → PAA | Triggers with idempotent identity | Planned, minimal |
 | Event export | Ledger → observers | JSONL, OpenTelemetry | Planned |

@@ -39,8 +39,8 @@ Skip list honoured: no tools, no ADR text edit, frozen API divergence would have
 - [VERIFIED src/paa/validation/patch.py:270] `safe_relative_path(raw, workspace)` blocks the 4
   escape classes but is patch-relative (strips `a/`/`b/`, rejects absolute), raises
   `ValidationError` — not workspace-shaped.
-- [VERIFIED src/paa/config.py:835] `Settings.home` (field name `home`, not `paa_home`);
-  [VERIFIED src/paa/config.py:956] `get_settings()` is lru_cached, so `is_protected` re-reads
+- [VERIFIED src/paa/config.py:805] `Settings.home` (field name `home`, not `paa_home`);
+  [VERIFIED src/paa/config.py:926] `get_settings()` is lru_cached, so `is_protected` re-reads
   it per call and never caches at import.
 - [VERIFIED src/paa/coder/__init__.py:28] no workspace export exists; `workspace.py` absent
   from `src/paa/coder/` listing. N1.1-N1.4 have no jail to import yet — genuine gap.

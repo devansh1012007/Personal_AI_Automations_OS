@@ -32,7 +32,7 @@ All line counts via `wc -l` on the current checkout. LOC = physical lines.
 - `docs/plans/archive/2026-11-09-next-spec.md` — 282 (read in full)
 - `docs/plans/2026-11-21-next-spec-2.md` — 342 (SPEC 2: §0 truth register, §1–2, §4
   W5 close, §6 W7 rows, §8 W9, §9 rules, §12–13 appendices)
-- `docs/plans/archive/2026-11-21-pipeline-platform-spec.md` — 493 (header/§0; ADR-0055
+- `docs/plans/2026-11-21-pipeline-platform-spec.md` — 493 (header/§0; ADR-0055
   cross-checked)
 - `docs/plans/2026-11-27-polish-roadmap.md` — 93
 - `docs/plans/2026-11-27-multi-user-design.md` — 72
@@ -130,7 +130,7 @@ beyond existence.
    `orchestrator.run_allocation` → `context/allocator.py:270` claim on
    `workers:alloc` — no enqueue site exists anywhere in `src` (F-24-12).
 7. **Usage/cost path**: providers parse `usage`
-   (`openai_compatible_provider.py:153-157`) into `ModelResponse`
+   (`openai_compatible_provider.py:142-149`) into `ModelResponse`
    (`models/base.py:511-519`) → grep for consumers outside `models/` returns
    nothing; corroborated by `g1-decision.md:70-74` (F-24-07).
 8. **Status-claim verification**: ROADMAP "Not true yet" vs code; VISION Horizon 0
@@ -148,7 +148,7 @@ beyond existence.
 - Root cause: The section was written against commit `4ac96db` (pre next-spec Wave 2) and was never re-measured or rewritten after Waves 2–9 landed, despite ROADMAP.md:33 telling readers to re-measure and the SPEC 2 §9 rule that a landing commit flips the rows it satisfies.
 - Trigger: Any reader reconciling ROADMAP against the tree.
 - Expected: The status section matches the code (the repo's own pitch is "Honesty over hype", `docs/VISION.md:359-360`; doc-truth item H1.7).
-- Actual: Of the four "Not true yet" bullets, at least three are now false: (a) "The coder loop is not ledger-integrated" — it is (`src/paa/coder/journal.py:1-33`; `tests/coder/test_journal.py`; 20/20 kill drill `docs/operations/2026-11-09-next-spec/s1-report.md:119-138`); (b) "Tasks do not record who requested them or under which policy" — mandate v0 exists (`src/paa/ledger/mandate.py:234-389`; `src/paa/runtime.py:298-347`); (c) "Third-party agents cannot be hosted" — the mediated ACP client and `paa record` host external agents behind the sandbox (`src/paa/acp/client.py`; W7-IMPL-07 report). The "about 52,000 lines of source, 3,145 tests" snapshot (ROADMAP.md:30-33) is superseded by the README's generated block (255 files / 111,338 lines / 5,875 tests, `README.md:320-323`).
+- Actual: Of the four "Not true yet" bullets, at least three are now false: (a) "The coder loop is not ledger-integrated" — it is (`src/paa/coder/journal.py:1-33`; `tests/coder/test_journal.py`; 20/20 kill drill `docs/operations/2026-11-09-next-spec/s1-report.md:119-138`); (b) "Tasks do not record who requested them or under which policy" — mandate v0 exists (`src/paa/ledger/mandate.py:189-234`; `src/paa/runtime.py:298-347`); (c) "Third-party agents cannot be hosted" — the mediated ACP client and `paa record` host external agents behind the sandbox (`src/paa/acp/client.py`; W7-IMPL-07 report). The "about 52,000 lines of source, 3,145 tests" snapshot (ROADMAP.md:30-33) is superseded by the README's generated block (255 files / 111,338 lines / 5,875 tests, `README.md:320-323`).
 - Impact: The roadmap — the document the vision defers to for "delivery detail" — misstates the project's actual position in the first section a decision-maker reads; this is precisely the documentation-drift risk VISION.md:384 names.
 - Recommended fix: Rewrite "Where things stand" against the current tree (or generate it from `scripts/status.py` + the ops ledgers like the README block).
 - Missing test: A conventions test asserting ROADMAP's status claims against the generated status block / work-ledger status lines (analogous to `scripts/status.py --check` for README).
@@ -228,7 +228,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: consistency
 - Component: src/paa/models ↔ budget/ledger
-- Location: `src/paa/models/base.py:511-519` (`ModelResponse.prompt_tokens` / `completion_tokens` / `total_tokens`); `src/paa/models/openai_compatible_provider.py:153-157` (usage parsed from the provider payload); no consumer of usage/token counts exists outside `src/paa/models/` (repo-wide grep); corroborated by `docs/operations/2026-11-09-next-spec/g1-decision.md:70-72` ("This seam writes no token-cost rows to the ledger (`ModelTurn.tokens` is always 0 on the coder path; the router's usage tally lives in-process)")
+- Location: `src/paa/models/base.py:511-519` (`ModelResponse.prompt_tokens` / `completion_tokens` / `total_tokens`); `src/paa/models/openai_compatible_provider.py:142-149` (usage parsed from the provider payload); no consumer of usage/token counts exists outside `src/paa/models/` (repo-wide grep); corroborated by `docs/operations/2026-11-09-next-spec/g1-decision.md:70-72` ("This seam writes no token-cost rows to the ledger (`ModelTurn.tokens` is always 0 on the coder path; the router's usage tally lives in-process)")
 - Root cause: Usage was captured at the transport layer but no budget meter, ledger event, or mandate-scope check was ever wired to read it; the mandate's `scope.budget` field and ROADMAP's cost metrics have no producer.
 - Trigger: Any attempt to enforce a token budget or report spend (H1.3 "record cost", the mandate's budget scope).
 - Expected: Token spend visible to the ledger/budget machinery, per "Deterministic where it matters … anything involving money never depends on a model" (`docs/VISION.md:353-356`) and the mandate scope carrying a budget.
@@ -312,7 +312,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: docs / consistency
 - Component: ROADMAP H3.2 ↔ src/paa/observe + policy modes
-- Location: H3.2 row `docs/ROADMAP.md:118` ("Accept modes per policy: `off`, `observe` … In observe mode a proactive candidate produces a ledger record and no task"); shipped observer `src/paa/cli/observe.py:147` + `src/paa/observe/observer.py` (T1 evidence tier for *arbitrary CLI commands*, per W7-IMPL-01); no `observe` member in `PermissionMode` (`src/paa/core/types.py:532-540`: AUTO/ASK/SUPERVISED/LOCKDOWN/SAFE/HIGH_RISK)
+- Location: H3.2 row `docs/ROADMAP.md:118` ("Accept modes per policy: `off`, `observe` … In observe mode a proactive candidate produces a ledger record and no task"); shipped observer `src/paa/cli/observe.py:147` + `src/paa/observe/observer.py` (T1 evidence tier for *arbitrary CLI commands*, per W7-IMPL-01); no `observe` member in `PermissionMode` (`src/paa/core/types.py:508-516`: AUTO/ASK/SUPERVISED/LOCKDOWN/SAFE/HIGH_RISK)
 - Root cause: SPEC 2 C7.1 mapped H3.2 to the command observer ("H3.2 observer mode, T1 evidence tier"), re-using the word "observe" for a different mechanism; the accept-mode concept (proactive candidates gated by a written rule) has no implementation and cannot have one until a trigger source exists (D-1 deliberately deferred `TRIGGER_RECEIVED`/`ELIGIBILITY_DECIDED`, `docs/plans/archive/2026-11-09-next-spec.md:113`).
 - Trigger: Reading H3.2's done-when against the shipped `paa observe`.
 - Expected: Per-policy accept modes with an observe tier for proactive candidates.
@@ -326,7 +326,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: docs
 - Component: docs/plans
-- Location: `docs/plans/2026-11-21-next-spec-2.md:3` ("Status: PROPOSED-EXECUTED (W4+W5+W6 landed…)") — while W7 artifacts exist with wave reports (`docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-01..07`) and W9 ADRs were recorded 2026-11-27 (ADR-0054/0055 headers); `docs/plans/archive/2026-11-21-pipeline-platform-spec.md` carries no Status line (the rule it inherits, restated in SPEC 2 §9 rule 1, requires one)
+- Location: `docs/plans/2026-11-21-next-spec-2.md:3` ("Status: PROPOSED-EXECUTED (W4+W5+W6 landed…)") — while W7 artifacts exist with wave reports (`docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-01..07`) and W9 ADRs were recorded 2026-11-27 (ADR-0054/0055 headers); `docs/plans/2026-11-21-pipeline-platform-spec.md` carries no Status line (the rule it inherits, restated in SPEC 2 §9 rule 1, requires one)
 - Root cause: Wave-close commits flip ROADMAP/README but the plans' own headers lag; the pipeline spec's status was never added.
 - Trigger: Using plan headers as the authoritative state (SPEC 2 §0 declares the ops ledgers + status.py authoritative, but readers start at headers).
 - Expected: Every plan carries a current status (the repo's own rule).
@@ -431,7 +431,7 @@ beyond existence.
 | H2.7 executor-port spike | not started | No go/no-go artifact (F-24-10) | — | Medium |
 | Horizon 2 exit | not met | — | All of the above | — |
 | H3.1 attested bundle + `paa verify` | implemented+verified | `attest/bundle.py` (6 sections, Ed25519, cold-lake CAS); tamper matrix `tests/attest/test_verify.py:171-245`; offline verify | Real-run bundles (fakes only so far); PR posting unproven | — |
-| H3.2 accept modes (off/observe/auto) | designed-not-implemented (naming collision) | No observe PermissionMode (`core/types.py:532-540`); `paa observe` is a different mechanism (F-24-13) | Trigger source prerequisite (D-1) | Low |
+| H3.2 accept modes (off/observe/auto) | designed-not-implemented (naming collision) | No observe PermissionMode (`core/types.py:508-516`); `paa observe` is a different mechanism (F-24-13) | Trigger source prerequisite (D-1) | Low |
 | H3.3 watchdog v1 (ledger) | not started | Only sandbox resource watchdog | — | Medium |
 | H3.4 attention ledger | not started | No interruption events / report | — | Medium |
 | H3.5 replay-to-regression | not started | — | — | Low |

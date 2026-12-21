@@ -4,7 +4,7 @@
 
 - **Name:** authoring — the kit a pipeline author starts from (the spec's P7)
 - **Path:** `src/paa/pipelines/scaffold.py` (the renderer), `src/paa/cli/pipeline.py` (the door), `examples/` (the worked references)
-- **Main responsibility:** The zero-infrastructure start the pipeline platform's distribution order names first (P7, `docs/plans/archive/2026-11-21-pipeline-platform-spec.md:439`): `paa pipeline new <name>` writes the four files a new pipeline starts from — manifest, entrypoint, README, test skeleton — proven through the closed parser before success is reported, with named refusals for every refusal path; the two worked examples (`examples/tdd-loop/`, `examples/tree-of-thought/`) are complete pipelines in that shape, held to the same six-check standard; and this document carries the protocol compatibility matrix the spec's P7 list asks for.
+- **Main responsibility:** The zero-infrastructure start the pipeline platform's distribution order names first (P7, `docs/plans/2026-11-21-pipeline-platform-spec.md:438`): `paa pipeline new <name>` writes the four files a new pipeline starts from — manifest, entrypoint, README, test skeleton — proven through the closed parser before success is reported, with named refusals for every refusal path; the two worked examples (`examples/tdd-loop/`, `examples/tree-of-thought/`) are complete pipelines in that shape, held to the same six-check standard; and this document carries the protocol compatibility matrix the spec's P7 list asks for.
 - **Architectural layer:** Core / orchestration vocabulary (the renderer lives in `pipelines/`); the door is Edge
 - **Entrypoints:** `scaffold_pipeline()` (`pipelines/scaffold.py:501`); the CLI door `paa pipeline new` (`src/paa/cli/pipeline.py:825`); the worked examples' entrypoints (`examples/tdd-loop/pipeline.py:80`, `examples/tree-of-thought/pipeline.py:99`)
 - **Public interfaces:** `SCAFFOLD_FILES`, `SCAFFOLD_VERSION`, `ScaffoldError`, `ScaffoldReport`, `scaffold_pipeline` (`pipelines/scaffold.py`)
@@ -81,7 +81,7 @@ name in `local_errors`.
 ## The protocol compatibility matrix
 
 The spec's §5 defines the wire protocol `paa-pipeline/1`
-(`docs/plans/archive/2026-11-21-pipeline-platform-spec.md:282`). What a pipeline
+(`docs/plans/2026-11-21-pipeline-platform-spec.md:281`). What a pipeline
 *must answer* depends on which surface of that protocol a host drives —
 and this branch drives one of the two:
 
@@ -112,7 +112,7 @@ own surfaces — the overlay (`-32009`/`-32010`), the registry
 the scaffold itself (`ScaffoldError`, `-32016`, `pipelines/scaffold.py:120`)
 — additive additions the spec's own versioning rule sanctions.
 
-**The additive-only rule** (`docs/plans/archive/2026-11-21-pipeline-platform-spec.md:330`): `protocol` is
+**The additive-only rule** (`docs/plans/2026-11-21-pipeline-platform-spec.md:329`): `protocol` is
 `paa-pipeline/<major>`; changes within a major are additive only, and the
 host refuses a pipeline whose declared `requires_runtime` range excludes
 the facade version (`FACADE_RUNTIME_VERSION`, `pipelines/base.py:79`). The
@@ -198,10 +198,10 @@ into a stage is the RPC transport's row, not an example's.
 - [`pipelines.md`](pipelines.md) — the platform the kit scaffolds into:
   the declaration contract, the registry, the conformance standard, the
   install flow
-- `docs/plans/archive/2026-11-21-pipeline-platform-spec.md` — §4.1 the manifest
-  contract (`docs/plans/archive/2026-11-21-pipeline-platform-spec.md:236`), §5 the
-  wire protocol (`docs/plans/archive/2026-11-21-pipeline-platform-spec.md:282`), P7
-  the authoring kit (`docs/plans/archive/2026-11-21-pipeline-platform-spec.md:439`)
+- `docs/plans/2026-11-21-pipeline-platform-spec.md` — §4.1 the manifest
+  contract (`docs/plans/2026-11-21-pipeline-platform-spec.md:235`), §5 the
+  wire protocol (`docs/plans/2026-11-21-pipeline-platform-spec.md:281`), P7
+  the authoring kit (`docs/plans/2026-11-21-pipeline-platform-spec.md:438`)
 - `docs/adr/0050-pipeline-host-and-call-journal.md` and
   `docs/adr/0052-manifest-slots-overlays-tighten-only.md` — the host and
   the closed declaration contract

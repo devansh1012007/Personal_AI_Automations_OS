@@ -125,47 +125,6 @@ class TestArgvMatchesTheVerifiedFacts:
             _binding("claude-code").command_for(_CONTEXT)
 
 
-class TestTheBindingCarriesTheTaskBrief:
-    """The delegated task rides the trailing prompt slot the rows were
-    verified with (a delegated command child runs the task it was actually
-    delegated); a thread segment — no task brief — keeps the TASK.md
-    one-shot contract, unchanged."""
-
-    def test_a_delegated_task_is_the_trailing_prompt(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(harness_module, "_vendor_bin", lambda name: f"/bin/{name}")
-        delegated = BindingContext(
-            workspace=Path("/tmp/ws"),
-            thread_id="t",
-            segment_id="s",
-            task_prompt="refactor the parser module",
-        )
-        for name in _REAL_ROWS:
-            argv = _binding(name).command_for(delegated)
-            assert argv[-1] == "refactor the parser module"
-
-    def test_a_thread_segment_keeps_the_one_shot_task_md_brief(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(harness_module, "_vendor_bin", lambda name: f"/bin/{name}")
-        for name in _REAL_ROWS:
-            argv = _binding(name).command_for(_CONTEXT)
-            assert argv[-1] == harness_module._ONE_SHOT_PROMPT
-
-    def test_an_oversized_task_brief_refuses_at_the_context(self) -> None:
-        # A brief is a work order, not a transcript: bounded at the context,
-        # so an oversized payload fails at the boundary instead of riding a
-        # vendor argv.
-        with pytest.raises(ThreadError, match="task brief"):
-            BindingContext(
-                workspace=Path("/tmp/ws"),
-                thread_id="t",
-                segment_id="s",
-                task_prompt="x" * 4001,
-            )
-
-
 class TestEnvFacts:
     @pytest.mark.parametrize("name", _REAL_ROWS + _FAKE_ROWS)
     def test_every_row_carries_the_thread_markers(self, name: str) -> None:

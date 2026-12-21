@@ -105,7 +105,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
    never repairs (src/paa/ledger/recovery.py:1173-1183).
 6. **Replay fold**: `_PHASE_MAP` (17 entries) + `_NO_PHASE_CHANGE` (41
    entries) = 58 = the full `EventType` membership (verified by enumeration);
-   `TERMINAL_EVENTS` (types.py:495-504) matches ADR-0010 (no
+   `TERMINAL_EVENTS` (types.py:471-480) matches ADR-0010 (no
    `EXECUTION_COMPLETED`; only `MUTATION_COMMITTED` closes success).
    `apply_event` is pure (`model_copy`, no mutation) and partial-plan
    `EXECUTION_COMPLETED` stays `EXECUTING` (src/paa/ledger/replay.py:228-241).
@@ -239,7 +239,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: confirmed (mechanism; trigger currently latent — the allocator is unwired)
 - Category: correctness
 - Component: paa.ledger.replay, paa.context.allocator
-- Location: src/paa/ledger/replay.py:176-180 (`updates["modality"] = event.execution_mode`, unconditional), src/paa/ledger/events.py:196 (`execution_mode` defaults to `STANDARD`), src/paa/context/allocator.py:313-326 (`ATTENTION_ALLOCATED` built without `execution_mode`), src/paa/agents/orchestrator.py:709-717 (`_context_for` derives budgets from `state.modality`)
+- Location: src/paa/ledger/replay.py:176-180 (`updates["modality"] = event.execution_mode`, unconditional), src/paa/ledger/events.py:196 (`execution_mode` defaults to `STANDARD`), src/paa/context/allocator.py:313-326 (`ATTENTION_ALLOCATED` built without `execution_mode`), src/paa/agents/orchestrator.py:538-546 (`_context_for` derives budgets from `state.modality`)
 - Root cause: the fold takes the *last* event's `execution_mode` as the lineage's modality. Every task-lifecycle emitter passes the correct modality, but any phase-inert row appended to a task lineage without it (today: `ATTENTION_ALLOCATED`; the allocator is the only such emitter and no `src/` code enqueues to `WORKERS_ALLOC`, so the path is currently unreachable) resets the projection to STANDARD. `orchestrator.run` then reads the corrupted modality and stamps it onto every subsequent event, making the downgrade self-perpetuating.
 - Trigger: any phase-inert emitter on a shared task lineage omitting `execution_mode` (latent today; becomes live the moment the allocator is wired in).
 - Expected: audit rows leave task-lineage state alone (the standard every `_NO_PHASE_CHANGE` comment states).

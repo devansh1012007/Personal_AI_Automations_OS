@@ -1,4 +1,3 @@
-> **Status:** ARCHIVED 2026-12-19 — fully implemented and merged as PR #51 (marketplace skill adapter); see src/paa/skills/adapters/marketplace.py.
 # Plan: Marketplace skill adapter — wire the installed-package last mile
 
 - Status: APPROVED (operator instruction: "plan out how to start next section and then do that" — planning + implementation pre-approved; recorded as D0 in §M)

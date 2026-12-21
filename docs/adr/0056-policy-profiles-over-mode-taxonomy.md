@@ -28,7 +28,7 @@ Three facts forced the shape of the decision.
 
 **1. Two permission taxonomies already exist.** The plan-path engine keys
 off `PermissionMode` (AUTO/ASK/SUPERVISED/LOCKDOWN/SAFE/HIGH_RISK,
-`src/paa/core/types.py:532`, `_MODE_GRANTS` beneath it); the
+`src/paa/core/types.py:508`, `_MODE_GRANTS` beneath it); the
 mediated recorder/coder surface keys off its own lowercase modes
 (ask/accept_edits/plan/bypass, `POLICY_MODES` in
 `src/paa/recorder/core.py:88`). A profile that named only one taxonomy
@@ -59,7 +59,7 @@ operator LOCKDOWN would be a widening path.
 the mode taxonomy** — not a new authority system, not a facade-only filter.
 The vocabulary is exactly four names (`read_only`, `workspace_write`,
 `ask_on_sensitive`, `ci_verify_only`), byte-equal to the spec strings,
-never normalized, frozen in `src/paa/core/types.py:1063` (the enum;
+never normalized, frozen in `src/paa/core/types.py:1039` (the enum;
 re-exported unchanged by the profiles module) with the spec
 table at `src/paa/ledger/profiles.py:125`.
 
@@ -74,8 +74,8 @@ table at `src/paa/ledger/profiles.py:125`.
    | `ci_verify_only` | LOCKDOWN (backstop only) | none | nothing runs anyway; the tightest posture if a context ever exists |
 
 2. **`read_only` joins the grant matrix.** A new `PermissionMode.READ_ONLY`
-   member (`src/paa/core/types.py:801`) with the row
-   {SANDBOX_RUN, SECRET_READ} (`src/paa/core/types.py:841`): sandbox
+   member (`src/paa/core/types.py:777`) with the row
+   {SANDBOX_RUN, SECRET_READ} (`src/paa/core/types.py:815`): sandbox
    inspection plus vault reads; every write, egress, delete, DDL,
    escalation and cross-session permission denied. SECRET_READ cannot
    exfiltrate (the sandbox network is default-deny), which keeps the row

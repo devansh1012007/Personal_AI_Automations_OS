@@ -42,10 +42,8 @@ from __future__ import annotations
 import enum
 import hashlib
 import math
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Literal
 
 from paa.config import PolicySettings
@@ -73,40 +71,6 @@ __all__ = [
 #: Bumping it is a change of record: readers branch on ``v``, and the golden
 #: tests pin the v1 shape under it.
 MANDATE_SCHEMA_VERSION: int = 1
-
-#: The shape of a delegated write-domain or capability token (W1, the
-#: delegated-authority scope). Lowercase identifier tokens — the vocabulary
-#: the workspace/coder/sandbox enforcement and the subagent manifests'
-#: ``write_scope`` already speak (``"workspace"``) and the manifest
-#: capability vocabulary already speaks (``"test-fix"``; hyphens are part
-#: of the shipped tokens, so they are allowed here). A validated token is
-#: not free-form text: there is no credential shape for it to carry, which
-#: is why these fields need no scrub through :func:`redact` — unlike
-#: ``workspace`` and the requester strings, which are paths and prose and
-#: get scrubbed at payload time.
-_DELEGATED_TOKEN_RE: re.Pattern[str] = re.compile(r"^[a-z][a-z0-9_-]*$")
-
-#: Where a delegated spend ceiling is enforced (spec §5.1: "PAA,
-#: provider-side or unavailable"). The ledger records the enforcement
-#: *place* because a ceiling whose enforcer cannot see the spend is a wish,
-#: not a limit; ``"unavailable"`` is the honest row for a harness PAA sees
-#: no usage from.
-_SPEND_ENFORCEMENT_AUTHORITIES: frozenset[str] = frozenset(
-    {"paa", "provider_side", "unavailable"}
-)
-
-#: What happens to a delegated child when it is interrupted (W1). The
-#: thread engine's ``RESUME_WORKSPACE_{DRIFTED,UNKNOWN}`` refusals
-#: establish that a resume is never silent — "there is no resume as if
-#: nothing happened", an interrupted stint needs an explicit acknowledge —
-#: and the ledger's park vocabulary (``PARKED_HUMAN``, "parked awaiting
-#: human attestation") is where interrupted work waits. ``"none"`` is the
-#: first half of that honesty (no resume without a fresh explicit grant),
-#: ``"park"`` is the second (park the child for a later explicit resume).
-#: The subagent manifests' ``resume`` field names a different fact — how a
-#: *finished* child's result is recoverable ("ledger-replay",
-#: "vendor-session") — not this interruption policy, so it is not borrowed.
-_RESUME_POLICIES: frozenset[str] = frozenset({"none", "park"})
 
 
 class MandateBasis(str, enum.Enum):
@@ -180,66 +144,9 @@ class Scope:
     run's cumulative *estimated* cost crosses it; the estimate is usage
     tokens at the configured per-token prices, a floor over reported
     usage, never the bill — an external CLI that reports nothing keeps
-    the ceiling from ever tripping, and the record says so).
-
-    The delegated-authority half (W1, the interop completion spec §5.1)
-    describes what the grant may hand *down* to a delegated child. Every
-    field defaults to its neutral value, so a mandate granted before
-    delegation existed reads back delegating nothing:
-
-    - ``delegated_write_domains`` is the tuple of write-domain tokens the
-      child may write through — the same vocabulary the workspace/coder/
-      sandbox enforcement and the subagent manifests' ``write_scope``
-      already speak (e.g. ``"workspace"``). The empty tuple is the
-      back-compat default and means *no* delegated domains: an older
-      mandate must never read back as "delegates everything", and the
-      spec's intersection rule (a child may narrow, never broaden) makes
-      an empty set the safe neutral. Members are validated lowercase
-      identifier tokens, not free-form text.
-    - ``allowed_capabilities`` is the tuple of capability identifier tokens
-      the child may hold (the subagent manifest capability vocabulary,
-      e.g. ``"test-fix"``); same token validation, same empty-means-none
-      default.
-    - ``max_delegated_children`` and ``max_delegation_depth`` bound the
-      child's own fan-out and recursion (each ``>= 1`` when set; ``None``
-      means this field sets no bound — the delegation itself is what gates
-      the authority, and the bounds only matter once it is granted).
-    - ``child_wall_clock_seconds`` and ``child_token_budget`` are the
-      child's wall-clock and token budgets (``>= 1`` when set; ``None``
-      means unbounded by this field).
-    - ``spend_ceiling_usd`` is the child's spend ceiling (``> 0`` when
-      set; the child half of the P2-4 discipline). ``spend_enforcement``
-      names *where* it is enforced — ``"paa"``, ``"provider_side"`` or
-      ``"unavailable"`` — and may only be set when a ceiling is: an
-      enforcement authority without a ceiling enforces nothing, so
-      construction refuses the orphan.
-    - ``spawn_children`` says whether the child may spawn children of its
-      own (default ``False`` — delegation does not beget delegation by
-      default; granting it is a written-down decision, not an omission).
-    - ``max_retries`` is how many retries the child may spend (``>= 0``
-      when set; ``None`` means unbounded by this field).
-    - ``resume_policy`` is what happens to an interrupted child —
-      ``"none"`` (no resume without a fresh explicit grant) or ``"park"``
-      (park it for a later explicit resume). The vocabulary follows the
-      honesty the thread engine already enforces (see
-      ``_RESUME_POLICIES`` for the derivation); only these two values are
-      accepted because a silent auto-resume is exactly what the engine's
-      ``RESUME_WORKSPACE_*`` gate refuses.
-    - ``expires_at`` is an ISO-8601 timezone-aware datetime string after
-      which the grant no longer binds (``None`` when it does not expire);
-      construction refuses a string that does not parse, or parses naive —
-      a wall-clock time with no zone is not an instant and a mandate
-      boundary cannot be one.
-
-    **The additive-only rule.** Every delegated field defaults to empty/
-    ``None``/``False``, the payload version stays ``v=1``, and the
-    payload emits a key only when its field is set — so golden v1
-    payloads are byte-identical before and after this change, payloads
-    written by an older binary read back with the defaults, and the new
-    keys are additive within v1 per ADR-0046's forward-compatibility
-    policy (readers ``.get``; producers never null-widen). Anything
+    the ceiling from ever tripping, and the record says so). Anything
     narrower than the work it describes is a claim the ledger cannot
-    defend — these fields are all of it.
+    defend — these six fields are all of it.
     """
 
     workspace: str | None = None
@@ -248,19 +155,6 @@ class Scope:
     pipelines: tuple[str, ...] | None = None
     tool_call_limit: int | None = None
     cost_ceiling_usd: float | None = None
-    # -- delegated authority (W1, spec §5.1): additive, neutral defaults ---
-    delegated_write_domains: tuple[str, ...] = ()
-    allowed_capabilities: tuple[str, ...] = ()
-    max_delegated_children: int | None = None
-    max_delegation_depth: int | None = None
-    child_wall_clock_seconds: int | None = None
-    child_token_budget: int | None = None
-    spend_ceiling_usd: float | None = None
-    spend_enforcement: str | None = None
-    spawn_children: bool = False
-    max_retries: int | None = None
-    resume_policy: str | None = None
-    expires_at: str | None = None
 
     def __post_init__(self) -> None:
         if self.budget is not None and self.budget < 0:
@@ -289,100 +183,6 @@ class Scope:
             not name.strip() for name in self.pipelines
         ):
             raise ValueError("mandate pipeline scope entries must be non-empty")
-        # -- delegated authority (W1, spec §5.1) ----------------------------
-        # Domains and capabilities are validated tokens, not free-form text:
-        # the enforcement layer's own vocabulary, lowercased, no whitespace,
-        # no path or shell metacharacters. That validation is also what makes
-        # them safe to persist unredacted (see _DELEGATED_TOKEN_RE).
-        if self.delegated_write_domains:
-            bad_domains = [
-                domain
-                for domain in self.delegated_write_domains
-                if not _DELEGATED_TOKEN_RE.fullmatch(domain)
-            ]
-            if bad_domains:
-                raise ValueError(
-                    "mandate delegated_write_domains entries must be lowercase "
-                    "identifier tokens (the workspace/coder/sandbox enforcement "
-                    f"vocabulary), got {bad_domains!r}"
-                )
-        if self.allowed_capabilities:
-            bad_capabilities = [
-                capability
-                for capability in self.allowed_capabilities
-                if not _DELEGATED_TOKEN_RE.fullmatch(capability)
-            ]
-            if bad_capabilities:
-                raise ValueError(
-                    "mandate allowed_capabilities entries must be lowercase "
-                    f"identifier tokens (the manifest capability vocabulary), "
-                    f"got {bad_capabilities!r}"
-                )
-        if self.max_delegated_children is not None and self.max_delegated_children < 1:
-            raise ValueError(
-                "mandate max_delegated_children must be at least 1 when set, "
-                f"got {self.max_delegated_children}"
-            )
-        if self.max_delegation_depth is not None and self.max_delegation_depth < 1:
-            raise ValueError(
-                "mandate max_delegation_depth must be at least 1 when set, "
-                f"got {self.max_delegation_depth}"
-            )
-        if self.child_wall_clock_seconds is not None and self.child_wall_clock_seconds < 1:
-            raise ValueError(
-                "mandate child_wall_clock_seconds must be at least 1 when set, "
-                f"got {self.child_wall_clock_seconds}"
-            )
-        if self.child_token_budget is not None and self.child_token_budget < 1:
-            raise ValueError(
-                "mandate child_token_budget must be at least 1 when set, "
-                f"got {self.child_token_budget}"
-            )
-        if self.spend_ceiling_usd is not None and self.spend_ceiling_usd <= 0:
-            raise ValueError(
-                "mandate spend_ceiling_usd must be positive when set; "
-                f"a zero ceiling grants nothing, got {self.spend_ceiling_usd}"
-            )
-        if self.spend_ceiling_usd is not None and not math.isfinite(self.spend_ceiling_usd):
-            raise ValueError(
-                "mandate spend_ceiling_usd must be a finite number; "
-                f"got {self.spend_ceiling_usd!r}"
-            )
-        if self.spend_enforcement is not None:
-            if self.spend_ceiling_usd is None:
-                raise ValueError(
-                    "mandate spend_enforcement without a spend_ceiling_usd is "
-                    "an enforcement authority for a limit that does not exist; "
-                    "name the ceiling first"
-                )
-            if self.spend_enforcement not in _SPEND_ENFORCEMENT_AUTHORITIES:
-                raise ValueError(
-                    "mandate spend_enforcement must be one of "
-                    f"{sorted(_SPEND_ENFORCEMENT_AUTHORITIES)}, "
-                    f"got {self.spend_enforcement!r}"
-                )
-        if self.max_retries is not None and self.max_retries < 0:
-            raise ValueError(
-                f"mandate max_retries must be non-negative, got {self.max_retries}"
-            )
-        if self.resume_policy is not None and self.resume_policy not in _RESUME_POLICIES:
-            raise ValueError(
-                "mandate resume_policy must be one of "
-                f"{sorted(_RESUME_POLICIES)}, got {self.resume_policy!r}"
-            )
-        if self.expires_at is not None:
-            try:
-                parsed = datetime.fromisoformat(self.expires_at)
-            except ValueError:
-                raise ValueError(
-                    "mandate expires_at must be an ISO-8601 datetime string, "
-                    f"got {self.expires_at!r}"
-                ) from None
-            if parsed.tzinfo is None or parsed.tzinfo.utcoffset(parsed) is None:
-                raise ValueError(
-                    "mandate expires_at must be timezone-aware (an instant, not "
-                    f"a wall-clock time), got {self.expires_at!r}"
-                )
 
 
 def scope_payload(scope: Scope) -> dict[str, Any]:
@@ -392,18 +192,7 @@ def scope_payload(scope: Scope) -> dict[str, Any]:
     byte-for-byte for an unconstrained scope; a pipeline scope adds its
     key only when it exists, so payloads without one — every mandate
     granted before C6.5 — read back unchanged. Readers use ``.get``;
-    writers never widen the golden shape by adding nulls. The delegated
-    authority keys (W1, spec §5.1) follow the same additive discipline,
-    appended after the golden keys in field order, present only when set,
-    ``v`` staying 1 (additive-only within v1 per ADR-0046).
-
-    Redaction: ``workspace`` is a free-form path and the requester strings
-    are prose, so they are scrubbed through :func:`redact`. The delegated
-    domains and capabilities are *not*: they are validated lowercase
-    identifier tokens (:class:`Scope.__post_init__` refuses anything else),
-    and the other delegated fields are closed-vocabulary strings, parsed
-    datetimes or numbers — none of them is free-form text, so there is no
-    credential shape for :func:`redact` to catch and none is scrubbed.
+    writers never widen the golden shape by adding nulls.
     """
     payload: dict[str, Any] = {
         "workspace": redact(scope.workspace) if scope.workspace is not None else None,
@@ -423,38 +212,6 @@ def scope_payload(scope: Scope) -> dict[str, Any]:
         # operator intent, differing only in float noise — stamp as one
         # value and hash to one payload.
         payload["cost_ceiling_usd"] = round(scope.cost_ceiling_usd, 6)
-    if scope.delegated_write_domains:
-        # Delegated authority (W1, spec §5.1), additive like the three keys
-        # above: present when the grant delegated it, absent otherwise,
-        # never a null widening the golden shape.
-        payload["delegated_write_domains"] = list(scope.delegated_write_domains)
-    if scope.allowed_capabilities:
-        payload["allowed_capabilities"] = list(scope.allowed_capabilities)
-    if scope.max_delegated_children is not None:
-        payload["max_delegated_children"] = scope.max_delegated_children
-    if scope.max_delegation_depth is not None:
-        payload["max_delegation_depth"] = scope.max_delegation_depth
-    if scope.child_wall_clock_seconds is not None:
-        payload["child_wall_clock_seconds"] = scope.child_wall_clock_seconds
-    if scope.child_token_budget is not None:
-        payload["child_token_budget"] = scope.child_token_budget
-    if scope.spend_ceiling_usd is not None:
-        # The same stable-precision rounding as ``cost_ceiling_usd`` above:
-        # one operator intent, one hash.
-        payload["spend_ceiling_usd"] = round(scope.spend_ceiling_usd, 6)
-    if scope.spend_enforcement is not None:
-        payload["spend_enforcement"] = scope.spend_enforcement
-    if scope.spawn_children:
-        # ``False`` is the neutral default and the safe back-compat read
-        # (an older mandate never read back as "may spawn"), so only the
-        # affirmative decision rides the payload.
-        payload["spawn_children"] = scope.spawn_children
-    if scope.max_retries is not None:
-        payload["max_retries"] = scope.max_retries
-    if scope.resume_policy is not None:
-        payload["resume_policy"] = scope.resume_policy
-    if scope.expires_at is not None:
-        payload["expires_at"] = scope.expires_at
     return payload
 
 

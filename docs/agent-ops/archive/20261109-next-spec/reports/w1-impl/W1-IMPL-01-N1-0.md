@@ -111,7 +111,7 @@ Windows 8.3 short-name canonicalisation edge: Path.resolve() behavior for 8.3 on
 ## 16. Self-review checklist
 
 - Diff re-read from scratch: ADR + coder-agent.md only, no stray edits, no src changes.
-- Self-review MAJOR (fixed pre-commit): ADR draft cited `get_settings().paa_home` — the real field is `Settings.home` (config.py:835). Fixed to `get_settings().home` in ADR-0045; conventions re-run green. Without the fix N1.0a would AttributeError on first is_protected call.
+- Self-review MAJOR (fixed pre-commit): ADR draft cited `get_settings().paa_home` — the real field is `Settings.home` (config.py:805). Fixed to `get_settings().home` in ADR-0045; conventions re-run green. Without the fix N1.0a would AttributeError on first is_protected call.
 - Self-review MAJOR (fixed pre-commit): ADR code sketch referenced `PaaError` without importing it and omitted the `**details` kwargs the decision text promises. Fixed sketch to import `Any` + `PaaError` and carry `**details: Any`; sketch is now copy-pasteable.
 - ADR contains zero `path:line` citations and zero markdown links (verified by grep), so the docs-reference and markdown-link locks cannot be broken by this file; the one link added (coder-agent.md -> adr/0045-coder-work-tools.md) is covered and passes.
 - Facts tagged [VERIFIED]/[RAN]; no claimed test run without command+outcome.

@@ -32,7 +32,7 @@ Every module logs via `structlog.get_logger(__name__)` (e.g. `runtime.py:55`,
 | Component | Relationship | Why | Source |
 |---|---|---|---|
 | All modules → structlog | `get_logger(__name__)` | Structured logging | pervasive |
-| `Router` → metrics | `token_usage()` | Per-provider counters | `router.py:293` |
+| `Router` → metrics | `token_usage()` | Per-provider counters | `router.py:176` |
 | `Observability runs` → `Database` | run rows | Execution traces | `runs.py:32` |
 
 ## Runtime behavior

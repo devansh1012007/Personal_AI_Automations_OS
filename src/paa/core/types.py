@@ -431,67 +431,6 @@ class EventType(str, enum.Enum):
     SUBAGENT_DISPATCH_ASSIGNED = "SUBAGENT_DISPATCH_ASSIGNED"
     SUBAGENT_DISPATCH_REFUSED = "SUBAGENT_DISPATCH_REFUSED"
 
-    # -- delegated child lifecycle (interop spec §5.4) -----------------------
-    # The child-start/child-finished evidence the external invocation adapters
-    # write around one adapter-mediated child run. Like the dispatch pair
-    # above they are *informational*, never lifecycle: a delegated child runs
-    # on its parent's correlation, moves no task phase, closes nothing, and
-    # all four belong to `_NO_PHASE_CHANGE` in ledger/replay.py — none enters
-    # TERMINAL_EVENTS. The orchestrator journals SUBAGENT_CHILD_STARTED
-    # BEFORE the adapter launches the child (ledger-before-side-effect) and
-    # exactly one terminal row after it — FINISHED, FAILED or
-    # OUTCOME_UNKNOWN; CANCELLED and TIMEOUT are *known* fates and journal as
-    # FAILED with their exit_state, so OUTCOME_UNKNOWN is reserved for the
-    # one case that honestly is unknown (a lost external process). The
-    # OUTCOME_UNKNOWN is reserved for the
-    # one case that honestly is unknown (a lost external process). The
-    # THREAD_* rows a delegated run may also produce are inspected and kept
-    # for what they carry — the harness stint's own fate — but they are not
-    # substitutes: these child-level rows exist because they bind the
-    # invocation and mandate facts (which manifest, which invocation id,
-    # what the child was granted) that a THREAD_SEGMENT_* row does not
-    # carry. The payload contract (v = schema version, currently 1;
-    # identifiers not prose; digests over the adapter's own artifacts or
-    # absent when it genuinely cannot attest — never a placeholder for
-    # unknown):
-    #
-    #   SUBAGENT_CHILD_STARTED          {v, invocation_id, correlation_id,
-    #     parent_task_id, child_task_id, manifest_id, manifest_version,
-    #     binding_id, adapter_kind, granted_capabilities,
-    #     delegated_write_domain_digest, manifest_digest, evidence_tier_cap,
-    #     bypass_paths, budget_reservation_key, timeout_s, started_at}
-    #   SUBAGENT_CHILD_FINISHED         {…the STARTED identity keys…,
-    #     evidence_tier_achieved, result_digest?, worktree_before_digest?,
-    #     worktree_after_digest?, bypass_paths, budget_authority,
-    #     usage_note?, started_at, ended_at, timed_out, cancelled,
-    #     exit_state, detail}
-    #   SUBAGENT_CHILD_FAILED           {…, evidence_tier_achieved?,
-    #     budget_authority, resume_policy, parked, detail}
-    #   SUBAGENT_CHILD_OUTCOME_UNKNOWN  {…, budget_authority, resume_policy,
-    #     parked, detail}
-    #
-    # The §5.4 invocation-record bindings (additive keys over the v1 rows):
-    # granted_capabilities and delegated_write_domain_digest journal the
-    # exercised authority the orchestrator's `_exercised_child_authority`
-    # derived for the ASSIGNED row — one derivation, journaled twice, never
-    # a second set-difference; the domain digest is the repo's inline hex
-    # sha256 over the newline-joined sorted domains; manifest_digest is the
-    # inline hex sha256 over the manifest's canonical JSON (sorted declared
-    # fields, frozensets as sorted lists — recomputable from the registry's
-    # row). The terminal rows repeat the STARTED identity keys and add
-    # budget_authority — the assignment's EnforcementObligations
-    # spend_enforced_by (ADR-0060 §4) — and usage_note when the adapter
-    # reported usage, honest-absent otherwise.
-    #
-    # An unknown external outcome is recorded, never retried: the FAILED and
-    # OUTCOME_UNKNOWN rows carry the grant's ``resume_policy`` (none|park)
-    # and the ``parked`` fact, and no code path automatically re-executes a
-    # parked invocation (spec §5.5).
-    SUBAGENT_CHILD_STARTED = "SUBAGENT_CHILD_STARTED"
-    SUBAGENT_CHILD_FINISHED = "SUBAGENT_CHILD_FINISHED"
-    SUBAGENT_CHILD_FAILED = "SUBAGENT_CHILD_FAILED"
-    SUBAGENT_CHILD_OUTCOME_UNKNOWN = "SUBAGENT_CHILD_OUTCOME_UNKNOWN"
-
     # -- thread control plane (W7 C7.5, ADR-0046 pattern) -------------------
     # Thread events are the audit record of the local-first control plane:
     # one coding thread across harnesses, journalled under the thread id

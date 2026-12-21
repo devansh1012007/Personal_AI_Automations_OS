@@ -1,4 +1,3 @@
-> **Status:** ARCHIVED 2026-12-19 — stale historical PR body (Wave 7 close, 2026-11-25); everything it describes is merged. Kept verbatim for provenance.
 # Wave 7 complete: the evidence moat closed — observe, attest, record, evals, thread, ACP
 
 ## What this PR contains

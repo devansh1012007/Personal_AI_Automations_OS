@@ -72,7 +72,7 @@ the grants column is read from the mode's matrix row, so the digest cannot
 drift from enforcement (`profile_digest()`, `src/paa/ledger/profiles.py:182`;
 the frozen table `src/paa/ledger/profiles.py:125`; precomputed at import,
 `src/paa/ledger/profiles.py:199`). The vocabulary is the four NPS strings
-(the `PolicyProfile` enum, `src/paa/core/types.py:1063`, re-exported by the
+(the `PolicyProfile` enum, `src/paa/core/types.py:1039`, re-exported by the
 profiles module); nothing normalizes a label (NPS:252).
 The golden file is `tests/ledger/test_policy_events.py:53` — a version bump
 updates those rows in the same commit (ADR-0046's rule).
@@ -204,7 +204,7 @@ from that version.
 | `ChiefOrchestrator` | calls `LedgerStore.append` | Emits every state transition | `src/paa/agents/orchestrator.py:272` |
 | `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:781` |
 | `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1069` |
-| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:589` |
+| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:568` |
 | `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:153` |
 | `CLI paa ledger` | calls `read_correlation` + `verify_chain` | Terminal explainability | `cli/main.py:220` |
 | `Database` | used by `LedgerStore` | SQLite persistence | `storage/relational/database.py:111` |

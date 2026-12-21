@@ -19,19 +19,19 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Key behaviors:**
 - `dotenv_value` parses `.env` **without** writing to `os.environ` — provider
   API keys are named per registry row, not stored as settings fields
-  (`config.py:1416`).
+  (`config.py:975`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
   `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:436`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
   (`config.py:454`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:942`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:912`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
 
 **Consumers:** `Runtime.build()` (`runtime.py:575`), `PolicyRiskAgent`
 (`policy.py:141`), `BackpressureController` (`backpressure.py:86`), model router
-(`router.py:146`), and essentially every subsystem.
+(`router.py:144`), and essentially every subsystem.
 
 **Failure behavior:** Settings validation errors (`ValueError` from pydantic)
 surface at `Settings()` construction — e.g. a non-loopback `api_host` without
@@ -342,7 +342,7 @@ subset); `redact` (secret scrubbing); `extract_json_object`; `minimal_instance_f
 
 **Failure behavior:** `healthcheck()` must never raise (`models/base.py:897`).
 `complete_structured` retries up to `max_retries`, then raises
-`StructuredOutputError` with schema errors (`src/paa/models/base.py:1139`).
+`StructuredOutputError` with schema errors (`src/paa/models/base.py:1052`).
 
 ### `models/registry.py` — Provider registry
 **Responsibility:** `ProviderSpec` rows for ~20 providers (OpenAI family +
@@ -355,7 +355,7 @@ via `resolved_api_key()` (env first, then `.env` via `dotenv_value`, never
 `KNOWN_PROVIDERS`, `provider_names`.
 
 **Failure behavior:** `UnknownProviderError` lists valid names on typo
-(`models/registry.py:68`).
+(`models/registry.py:67`).
 
 ### `models/router.py` — EscalatingModelRouter
 **Responsibility:** Local-first, escalates to frontier on failure when policy
