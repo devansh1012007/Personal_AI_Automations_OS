@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from paa.agents.budget import BudgetLedger
 from paa.agents.dispatch import (
     DISPATCH_REFUSALS,
     PACKAGE_DIGEST_MISMATCH,
@@ -26,6 +27,7 @@ from paa.agents.dispatch import (
     DispatchRefusal,
     DispatchTask,
     PackageTrustVerdict,
+    SubagentAssignment,
     dispatch,
 )
 from paa.agents.manifest import SubagentManifest, SubagentRegistry
@@ -275,3 +277,92 @@ class TestMalformedBindings:
         row = _bound_manifest(source_package_version="1.2.0")
         assert row.source_package_digest == _PACKAGE_DIGEST
         assert row.source_package_version == "1.2.0"
+
+
+class TestGateTenAfterTheReserve:
+    """Gate (10) runs after the budget reserve is taken, so every refusal it
+    returns must hand the allowance back — a reservation belongs to an
+    invocation that did not launch, and a leaked one starves sibling
+    dispatches under the same grant (the release-after-reserve rule)."""
+
+    def test_an_unanswered_trust_check_releases_the_reservation(self) -> None:
+        ledger = BudgetLedger(total_steps=5)
+        decision = dispatch(
+            _task(),
+            SubagentRegistry(rows=[_bound_manifest()]),
+            _mandate(),
+            budget_ledger=ledger,
+            invocation_key="t-1",
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == UNTRUSTED_PACKAGE
+        assert ledger.remaining == 5  # released, not leaked
+
+    def test_a_revoked_package_refusal_releases_the_reservation(self) -> None:
+        ledger = BudgetLedger(total_steps=5)
+        decision = dispatch(
+            _task(),
+            SubagentRegistry(rows=[_bound_manifest()]),
+            _mandate(),
+            budget_ledger=ledger,
+            invocation_key="t-1",
+            package_trust=_boundary(
+                PackageTrustVerdict(
+                    known=True, revoked=True, manifest_binding_matches=True
+                )
+            ),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == PACKAGE_REVOKED
+        assert ledger.remaining == 5  # released, not leaked
+
+    def test_a_digest_mismatch_refusal_releases_the_reservation(self) -> None:
+        ledger = BudgetLedger(total_steps=5)
+        decision = dispatch(
+            _task(),
+            SubagentRegistry(rows=[_bound_manifest()]),
+            _mandate(),
+            budget_ledger=ledger,
+            invocation_key="t-1",
+            package_trust=_boundary(
+                PackageTrustVerdict(
+                    known=True, revoked=False, manifest_binding_matches=False
+                )
+            ),
+        )
+        assert isinstance(decision, DispatchRefusal)
+        assert decision.reason == PACKAGE_DIGEST_MISMATCH
+        assert ledger.remaining == 5  # released, not leaked
+
+    def test_the_trusted_counterweight_still_holds_its_reservation(self) -> None:
+        """The release rule must not over-release: a gate-10 PASS keeps the
+        reserve held, because the invocation it was taken for is launching."""
+        ledger = BudgetLedger(total_steps=5)
+        decision = dispatch(
+            _task(),
+            SubagentRegistry(rows=[_bound_manifest()]),
+            _mandate(),
+            budget_ledger=ledger,
+            invocation_key="t-1",
+            package_trust=_boundary(
+                PackageTrustVerdict(
+                    known=True, revoked=False, manifest_binding_matches=True
+                )
+            ),
+        )
+        assert isinstance(decision, SubagentAssignment)
+        assert ledger.remaining == 4  # reserved before launch, held after
+
+
+def _boundary(
+    verdict: PackageTrustVerdict,
+) -> Any:
+    """A one-answer package-trust boundary, for the release-rule tests."""
+
+    class _FixedBoundary:
+        def package_trust(
+            self, package_digest: str, manifest_id: str, manifest_version: str
+        ) -> PackageTrustVerdict:
+            return verdict
+
+    return _FixedBoundary()

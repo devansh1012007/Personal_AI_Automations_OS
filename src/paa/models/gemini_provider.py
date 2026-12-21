@@ -252,9 +252,9 @@ def _to_gemini_schema(schema: object) -> dict[str, Any]:
 
     The argument is typed ``object`` rather than ``dict`` because the runtime
     cannot promise a mapping here. :meth:`~paa.models.base.CompletionRequest.with_schema`
-    copies with ``model_copy(update=...)``, which bypasses pydantic's
-    validation, so a schema that was never validated arrives as whatever the
-    caller passed. A non-mapping degrades to an empty schema — the same
+    rebuilds via ``model_validate`` (re-running the block checks), so a
+    non-mapping that survives typing arrives as whatever the caller passed.
+    A non-mapping degrades to an empty schema — the same
     treatment :func:`~paa.models.base.validate_against_schema` and
     :func:`~paa.models.base.minimal_instance_for_schema` give it — rather than
     raising out of a provider call, where the router's escalation machinery

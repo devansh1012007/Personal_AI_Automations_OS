@@ -34,6 +34,7 @@ from paa.agents.dispatch import (
     DispatchMandate,
     DispatchRefusal,
     DispatchTask,
+    PackageTrustBoundary,
     SubagentAssignment,
 )
 from paa.agents.dispatch import dispatch as dispatch_subagent
@@ -244,6 +245,7 @@ class ChiefOrchestrator:
         max_step_retries: int = 2,
         tracer: Tracer | None = None,
         subagent_registry: SubagentRegistry | None = None,
+        package_trust_boundary: PackageTrustBoundary | None = None,
     ) -> None:
         self._ledger = ledger
         self._queue = queue
@@ -267,6 +269,17 @@ class ChiefOrchestrator:
         # shared for the process lifetime so concurrency reservations cannot
         # drift between separate delegation calls.
         self._subagent_registry = subagent_registry or shipped_registry()
+        # Dispatch's gate (10): the package-trust boundary a package-bound
+        # manifest row is dispatched through. Injected — the boundary that
+        # answers it lives with the specialist installer's registry
+        # (``RegistryPackageTrustBoundary`` over the install records), which
+        # the ambient runtime does not construct today; a host that installs
+        # specialist packages wires the boundary here at its composition
+        # root. ``None`` is the honest fail-closed default: any package-bound
+        # row then refuses ``UNTRUSTED_PACKAGE`` (an unanswerable trust
+        # question is not a pass), while every built-in row — unbound —
+        # dispatches as it always has.
+        self._package_trust_boundary = package_trust_boundary
         self._agent_manifest_ids: dict[str, str] = {}
 
         self._agents: dict[str, Agent] = {}
@@ -853,6 +866,7 @@ class ChiefOrchestrator:
                 mandate,
                 budget_ledger=budget_ledger,
                 invocation_key=str(child_ctx.task_id),
+                package_trust=self._package_trust_boundary,
             )
             if isinstance(decision, DispatchRefusal):
                 await self.emit(

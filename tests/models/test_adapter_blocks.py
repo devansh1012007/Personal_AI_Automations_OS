@@ -156,40 +156,51 @@ def _fake_client() -> object:
 
 
 @pytest.mark.parametrize(
-    "make_adapter",
+    "make_adapter,key_policy",
     [
-        lambda: AnthropicProvider(
+        (lambda: AnthropicProvider(
             client=_fake_client(), api_key_env="PAA_TEST_KEY"
-        ),
-        lambda: OpenAICompatibleProvider(
+        ), "unset"),
+        (lambda: OpenAICompatibleProvider(
             model="m",
             base_url="http://localhost:1",
             client=_fake_client(),
-        ),
-        lambda: GeminiProvider(
+            api_key="canary-must-not-be-read",
+        ), "canary"),
+        (lambda: GeminiProvider(
             client=_fake_client(), api_key_env="PAA_TEST_KEY"
-        ),
-        lambda: OllamaProvider(client=_fake_client()),
-        lambda: EchoProvider(),
+        ), "unset"),
+        (lambda: OllamaProvider(client=_fake_client()), "none"),
+        (lambda: EchoProvider(), "none"),
     ],
     ids=["anthropic", "openai", "gemini", "ollama", "echo"],
 )
 def test_an_undeclared_block_refuses_before_any_io(
-    make_adapter, monkeypatch: pytest.MonkeyPatch, tmp_path
+    make_adapter, key_policy, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     """The §9.2/§9.4(3) pin, per adapter.
 
-    The refusal must fire before credential release (the key env is
-    pointed at a canary nobody must read) and before any HTTP client
-    use. The echo adapter records every request it is handed; the four
-    HTTP adapters hold an untyped fake whose method calls would surface
-    as an error. What is asserted is the typed refusal: its code, its
-    refusal code, and that it is NOT ModelUnavailableError (the router
-    escalates on that class — an escalation here would mis-record a
-    policy refusal as a provider failure).
+    The refusal must fire before credential release and before any HTTP
+    client use. The ordering proof is structural, not asserted after the
+    fact: for anthropic and gemini the key env is deliberately left
+    UNSET, so an adapter that moved its credential read ahead of
+    ``validate_request_blocks`` would answer ``ModelUnavailableError``
+    (missing key) here and FAIL this test, while the correct order
+    answers the typed refusal before any credential lookup at all.
+    openai's credential is a constructor canary: if any refusal path
+    ever quoted it, the leak guard below fails. The echo adapter
+    records every request it is handed; the four HTTP adapters hold an
+    untyped fake whose method calls would surface as an error. What is
+    asserted is the typed refusal: its code, and that it is NOT
+    ``ModelUnavailableError`` (the router escalates on that class — an
+    escalation here would mis-record a policy refusal as a provider
+    failure).
     """
 
-    monkeypatch.setenv("PAA_TEST_KEY", "canary-must-not-be-read")
+    if key_policy == "unset":
+        monkeypatch.delenv("PAA_TEST_KEY", raising=False)
+    elif key_policy == "canary":
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     adapter = make_adapter()
     request = _image_request()
 
@@ -204,6 +215,7 @@ def test_an_undeclared_block_refuses_before_any_io(
     assert not isinstance(info.value, ModelUnavailableError)
     assert info.value.details["refusal_code"] == MODALITY_UNSUPPORTED
     assert info.value.details["provider"]
+    assert "canary-must-not-be-read" not in str(info.value)
     if isinstance(adapter, EchoProvider):
         # The echo adapter's own record proves the request never landed.
         assert adapter.call_count == 0

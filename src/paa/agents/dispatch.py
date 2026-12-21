@@ -1107,12 +1107,17 @@ def _gate_refusal(
             )
         reserved = True
 
+    def _release_unused_reservation() -> None:
+        # A refusal after the reservation must hand the allowance back: it
+        # belongs to an invocation that did not launch. Check (9) inlines
+        # the same rule; the package-trust gates below share this helper so
+        # no post-reserve refusal leaks the grant.
+        if budget_ledger is not None and reserved:
+            budget_ledger.release(invocation_key)
+
     # -- (9) the manifest's concurrency reservation --
     if manifest_registry.live_count(manifest.id) >= manifest.concurrency_cap:
-        if budget_ledger is not None and reserved:
-            # A refusal after a reservation must release the reservation:
-            # the allowance belongs to an invocation that did not launch.
-            budget_ledger.release(invocation_key)
+        _release_unused_reservation()
         return DispatchRefusal(
             task_id=task.task_id,
             reason=CONCURRENCY_EXCEEDED,
@@ -1140,6 +1145,7 @@ def _gate_refusal(
     if manifest.source_package_digest is None:
         return None
     if package_trust is None:
+        _release_unused_reservation()
         return DispatchRefusal(
             task_id=task.task_id,
             reason=UNTRUSTED_PACKAGE,
@@ -1156,6 +1162,7 @@ def _gate_refusal(
         manifest.source_package_digest, manifest.id, manifest.version
     )
     if not verdict.known:
+        _release_unused_reservation()
         return DispatchRefusal(
             task_id=task.task_id,
             reason=UNTRUSTED_PACKAGE,
@@ -1168,6 +1175,7 @@ def _gate_refusal(
             manifest_id=manifest.id,
         )
     if verdict.revoked:
+        _release_unused_reservation()
         return DispatchRefusal(
             task_id=task.task_id,
             reason=PACKAGE_REVOKED,
@@ -1180,6 +1188,7 @@ def _gate_refusal(
             manifest_id=manifest.id,
         )
     if not verdict.manifest_binding_matches:
+        _release_unused_reservation()
         return DispatchRefusal(
             task_id=task.task_id,
             reason=PACKAGE_DIGEST_MISMATCH,

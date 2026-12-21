@@ -543,7 +543,10 @@ def validate_blocks(messages: tuple[Message, ...]) -> None:
                 )
         for block in message.blocks:
             if block.encoded is not None:
-                total_bytes += len(block.encoded)
+                # BYTES, measured so: len() on a str counts code points,
+                # and multibyte content inflates the real payload ~3x
+                # over a character count.
+                total_bytes += len(block.encoded.encode("utf-8"))
     if total > MAX_BLOCKS_PER_REQUEST:
         raise ValueError(
             f"request carries {total} blocks across {len(messages)} messages; "

@@ -49,13 +49,16 @@ _ENCODED_CANARY = "QUJDREVG"
 
 
 def _image_block(*, access: str = ContentAccess.PUBLIC) -> ContentBlock:
+    # One identity, stated twice: the ref names the media by digest and the
+    # metadata carries the SAME digest — the closed shape refuses a block
+    # whose two halves disagree (the ledger journals the metadata half).
     return ContentBlock.image_block(
         digest=_HEX64,
         size="2048",
         pixels="64000",
         provenance=ContentProvenance.OPERATOR_UPLOAD,
         access=access,
-        ref=f"content://{_HEX64_ALT}",
+        ref=f"content://{_HEX64}",
     )
 
 
@@ -287,7 +290,9 @@ def test_ledger_view_carries_facts_never_payloads_or_text() -> None:
     blob = repr(view)
     assert "CANARY_TEXT_TAIL" not in blob
     assert _ENCODED_CANARY not in blob
-    assert _HEX64_ALT not in blob  # the store ref is not ledger identity
+    # The store ref (the content:// URL) is not ledger identity: the view
+    # names media by the digest alone, never by its reference URL.
+    assert "content://" not in blob
     # The identity facts the ledger is allowed to name.
     assert view["blocks"][1]["access"] == ContentAccess.PUBLIC
     assert view["blocks"][1]["size"] == "2048"

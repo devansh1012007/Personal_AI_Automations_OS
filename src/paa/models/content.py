@@ -322,6 +322,17 @@ class ContentBlock(BaseModel):
             raise ValueError(
                 f"{self.type} block: metadata digest must be sha256 hex"
             )
+        if self.ref is not None and self.ref[len("content://"):] != digest:
+            # One identity, stated twice: the reference names the media by
+            # digest and the metadata carries the same digest. A block whose
+            # two halves disagree is two facts, and the ledger journals the
+            # metadata half — the disagreement must be refused here, not
+            # resolved silently in favor of whichever a reader trusts.
+            raise ValueError(
+                f"{self.type} block: metadata digest disagrees with the "
+                "ref's content:// digest — a block carries one identity, "
+                "not two"
+            )
         # -- per-type declared bounds (§9.2) ------------------------------
         if self.type == BlockType.IMAGE:
             pixels = self.metadata.get("pixels")
@@ -367,7 +378,12 @@ class ContentBlock(BaseModel):
                     f"video block: {frames} frames exceeds "
                     f"MAX_VIDEO_FRAMES={MAX_VIDEO_FRAMES}"
                 )
-        if self.encoded is not None and len(self.encoded) > MAX_ENCODED_BYTES:
+        if self.encoded is not None and len(
+            self.encoded.encode("utf-8")
+        ) > MAX_ENCODED_BYTES:
+            # The cap is BYTES, measured so: a str's len() counts code
+            # points, and multibyte content (CJK, emoji) inflates the real
+            # payload ~3x over what a character count reports.
             raise ValueError(
                 f"{self.type} block: encoded payload exceeds "
                 f"MAX_ENCODED_BYTES={MAX_ENCODED_BYTES}"

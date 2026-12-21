@@ -196,6 +196,12 @@ class AcpSubagentAdapter:
     ledger: LedgerStore | None = None
     client_factory: AcpClientFactory | None = None
     clock: Callable[[], float] = _default_clock
+    #: The child process's memory cap, in megabytes. The recorded OpenCode
+    #: evidence (interop spec §10.5, 2026-12-18 thread run) is that 512 MB
+    #: OOM-killed a real task and 2048 MB let it complete, so the default is
+    #: the observed-sufficient figure — a host that knows its agent needs
+    #: less can lower it; nothing here raises it past the sandbox's own limit.
+    memory_mb: int = 2048
 
     async def invoke(self, ctx: InvocationContext) -> InvocationResult:
         """Run the ACP child the host-minted context describes.
@@ -235,7 +241,7 @@ class AcpSubagentAdapter:
                     workspace=workspace,
                     env=dict(ctx.env_release),
                     timeout_seconds=None,
-                    memory_mb=512,
+                    memory_mb=self.memory_mb,
                 ),
                 budget_s,
                 started_at,

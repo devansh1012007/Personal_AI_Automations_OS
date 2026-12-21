@@ -106,13 +106,29 @@ def test_an_image_block_parses_with_its_five_facts() -> None:
         pixels="64000",
         provenance=ContentProvenance.OPERATOR_UPLOAD,
         access=ContentAccess.INTERNAL,
-        ref=f"content://{_HEX64_ALT}",
+        ref=f"content://{_HEX64}",
     )
     assert block.type == BlockType.IMAGE
     assert block.metadata is not None
     assert block.metadata["media_type"] == MediaType.PNG
     assert block.metadata["pixels"] == "64000"
     assert ContentBlock.model_validate(block.model_dump()) == block
+
+
+def test_a_block_whose_ref_and_metadata_disagree_on_the_digest_refuses() -> None:
+    """One identity, stated twice: a block whose ref names one digest while
+    its metadata carries another is two facts — and the ledger journals the
+    metadata half, so the disagreement is refused at construction, not
+    resolved silently in favor of whichever a reader trusts."""
+    with pytest.raises(ValueError, match="disagrees with the"):
+        ContentBlock.image_block(
+            digest=_HEX64,
+            size="1024",
+            pixels="64000",
+            provenance=ContentProvenance.OPERATOR_UPLOAD,
+            access=ContentAccess.INTERNAL,
+            ref=f"content://{_HEX64_ALT}",
+        )
 
 
 def test_a_media_block_refuses_arbitrary_paths_and_urls() -> None:
@@ -218,7 +234,7 @@ def test_the_declared_size_must_be_a_bounded_integer_string() -> None:
 def test_an_image_block_declares_pixels_within_the_bound() -> None:
     with pytest.raises(ValidationError, match="MAX_IMAGE_PIXELS"):
         ContentBlock.image_block(
-            digest=_HEX64,
+            digest=_HEX64_ALT,
             size="1024",
             pixels=str(MAX_IMAGE_PIXELS + 1),
             provenance=ContentProvenance.OPERATOR_UPLOAD,
@@ -324,7 +340,7 @@ def test_block_digest_identifies_text_by_its_text_and_media_by_its_facts() -> No
     assert text_block.block_digest != other_text.block_digest
 
     image = ContentBlock.image_block(
-        digest=_HEX64,
+        digest=_HEX64_ALT,
         size="1024",
         pixels="64000",
         provenance=ContentProvenance.OPERATOR_UPLOAD,
@@ -332,7 +348,7 @@ def test_block_digest_identifies_text_by_its_text_and_media_by_its_facts() -> No
         ref=f"content://{_HEX64_ALT}",
     )
     same_image = ContentBlock.image_block(
-        digest=_HEX64,
+        digest=_HEX64_ALT,
         size="1024",
         pixels="64000",
         provenance=ContentProvenance.OPERATOR_UPLOAD,
@@ -344,7 +360,7 @@ def test_block_digest_identifies_text_by_its_text_and_media_by_its_facts() -> No
     # An access-class change changes the identity: the classification is
     # part of what the ledger names the block by.
     reclassified = ContentBlock.image_block(
-        digest=_HEX64,
+        digest=_HEX64_ALT,
         size="1024",
         pixels="64000",
         provenance=ContentProvenance.OPERATOR_UPLOAD,
@@ -362,8 +378,11 @@ def test_block_digest_identifies_media_by_its_reference_and_facts() -> None:
     reference yet. What never happens is the *payload alone* deciding
     identity for a block the ledger names by reference.
     """
+    # Each block states ONE identity twice (ref digest == metadata digest);
+    # distinct identities come from distinct media, not from a block whose
+    # halves disagree.
     with_ref = ContentBlock.image_block(
-        digest=_HEX64,
+        digest=_HEX64_ALT,
         size="1024",
         pixels="64000",
         provenance=ContentProvenance.OPERATOR_UPLOAD,
@@ -371,7 +390,7 @@ def test_block_digest_identifies_media_by_its_reference_and_facts() -> None:
         ref=f"content://{_HEX64_ALT}",
     )
     same_with_ref = ContentBlock.image_block(
-        digest=_HEX64,
+        digest=_HEX64_ALT,
         size="1024",
         pixels="64000",
         provenance=ContentProvenance.OPERATOR_UPLOAD,

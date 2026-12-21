@@ -859,6 +859,26 @@ class TestBudgetReservation:
             dispatch(_task(), SubagentRegistry(rows=[_manifest()]), _mandate(),
                      budget_ledger=BudgetLedger(total_steps=5))
 
+    def test_a_concurrency_refusal_releases_its_reservation(self) -> None:
+        """Check (9) fires after the reserve; its refusal hands the
+        allowance back so the lineage's budget is not starved by a child
+        that never launched."""
+        ledger = BudgetLedger(total_steps=5)
+        registry = SubagentRegistry(rows=[_manifest()])
+        first = dispatch(
+            _task(), registry, _mandate(),
+            budget_ledger=ledger, invocation_key="t-1",
+        )
+        assert isinstance(first, SubagentAssignment)
+        assert ledger.remaining == 4  # reserved before launch
+        second = dispatch(
+            _task(task_id="t-2"), registry, _mandate(),
+            budget_ledger=ledger, invocation_key="t-2",
+        )
+        assert isinstance(second, DispatchRefusal)
+        assert second.reason == CONCURRENCY_EXCEEDED
+        assert ledger.remaining == 4  # released: the refusal did not leak it
+
 
 class TestIntersectAuthority:
     """The pure §5.1 intersection: a child may narrow, never broaden."""
