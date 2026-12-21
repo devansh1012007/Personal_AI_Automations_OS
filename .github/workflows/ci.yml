@@ -172,6 +172,12 @@ jobs:
       # is the same program, the same version, and the same S3 gateway
       # on 8333 with the same master on 9333; measured against it, the
       # live S3 suite passes unchanged.
+      #
+      # The deployment command itself is run by a plain `docker run`
+      # step below (`seaweedfs-servermode`, issue #54), where no such
+      # schema limit exists: the compose stack's all-in-one shape is
+      # something the suite actually exercises, not something only the
+      # compose file promises.
       # ------------------------------------------------------------------
       seaweedfs:
         image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
@@ -239,14 +245,23 @@ jobs:
       #
       # The S3 endpoints are the LABELLED spelling. The unlabelled
       # `PAA_TEST_S3_ENDPOINT` is the same convention with no label, and
-      # it is the right spelling for ONE server; this job runs TWO, and
-      # the label is what a failing test's id names — which is the whole
-      # reason for running the same body twice.
+      # it is the right spelling for ONE server; this job runs THREE —
+      # the `weed mini` service above, the deployment-shape `server -s3`
+      # container the step below starts, and RustFS — and the label is
+      # what a failing test's id names, which is the whole reason for
+      # running the same body more than once. The `_SERVERMODE` suffix
+      # names the deployment-shape replica of the base label; the live
+      # suite reads it as the same implementation on purpose (two
+      # containers of one image answering identically is the design,
+      # not a collision).
       # ------------------------------------------------------------------
       PAA_TEST_POSTGRES_DSN: postgresql://paa:paa@127.0.0.1:5432/postgres
       PAA_TEST_S3_SEAWEEDFS_ENDPOINT: http://127.0.0.1:8333
       PAA_TEST_S3_SEAWEEDFS_ACCESS_KEY: paa-ci-key
       PAA_TEST_S3_SEAWEEDFS_SECRET_KEY: paa-ci-secret
+      PAA_TEST_S3_SEAWEEDFS_SERVERMODE_ENDPOINT: http://127.0.0.1:8334
+      PAA_TEST_S3_SEAWEEDFS_SERVERMODE_ACCESS_KEY: paa-ci-key
+      PAA_TEST_S3_SEAWEEDFS_SERVERMODE_SECRET_KEY: paa-ci-secret
       PAA_TEST_S3_RUSTFS_ENDPOINT: http://127.0.0.1:9000
       PAA_TEST_S3_RUSTFS_ACCESS_KEY: paa-ci-key
       PAA_TEST_S3_RUSTFS_SECRET_KEY: paa-ci-secret
@@ -544,8 +559,70 @@ jobs:
             .venv/bin/python -m mypy src
           fi
 
+      # ------------------------------------------------------------------
+      # The deployment-shape SeaweedFS (issue #54). The `seaweedfs`
+      # service above runs the image's DEFAULT command, because a
+      # `services:` entry has no `command:` key; the compose stack runs
+      # the all-in-one `server -s3 -dir=/data -ip=0.0.0.0`, and that is
+      # the command a real deployment executes. It is spelled here
+      # character for character, against the same digest the compose
+      # file pins, so the suite exercises the deployment shape itself.
+      #
+      # The image is already in the runner's store — the `seaweedfs`
+      # service above pulled the same digest when the job started — so
+      # this resolves locally and adds no second network transfer; the
+      # service startup is where the pull retry budget was already
+      # spent. The credentials match the env block below for the reason
+      # it gives: a mismatch is an AccessDenied in every S3 test and
+      # nothing else.
+      #
+      # The steps run in every matrix leg, including `minimal`, whose
+      # suite skips the live S3 tests for want of boto3 — the server
+      # costs that leg a few idle seconds, and the steps stay identical
+      # in every leg so the shape is decided in one place.
+      # ------------------------------------------------------------------
+      - name: start the deployment-shape SeaweedFS (server mode)
+        run: |
+          set -eu
+          docker run -d --name seaweedfs-servermode \
+            -e AWS_ACCESS_KEY_ID=paa-ci-key \
+            -e AWS_SECRET_ACCESS_KEY=paa-ci-secret \
+            -p 127.0.0.1:8334:8333 \
+            chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d \
+            server -s3 -dir=/data -ip=0.0.0.0
+
+      # ------------------------------------------------------------------
+      # Readiness. An unsigned request to the S3 root answers 403 once
+      # the gateway is up — the same signal the compose healthcheck's
+      # comment describes — so the ready condition is "any HTTP response
+      # at all": curl without `-f` succeeds on the 403, and a refused
+      # connection keeps the loop going. A timeout dumps the log, so the
+      # failure names its cause instead of just failing.
+      # ------------------------------------------------------------------
+      - name: wait for the deployment-shape SeaweedFS to answer
+        run: |
+          set -eu
+          deadline=$((SECONDS + 60))
+          until curl -s -o /dev/null http://127.0.0.1:8334/; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "the deployment-shape SeaweedFS did not answer within 60s" >&2
+              docker logs --tail 50 seaweedfs-servermode || true
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "seaweedfs-servermode answers on 127.0.0.1:8334"
+
       - name: test (pytest)
         run: .venv/bin/python -m pytest tests/ -o addopts="--strict-markers --strict-config" -o faulthandler_timeout=30 -q
+
+      # The store is the job's own, started above. The runner tears the
+      # job's containers down with the job, but an explicit removal keeps
+      # the log honest about what was started — and `always()` keeps the
+      # cleanup running after a red suite, where it matters most.
+      - name: stop the deployment-shape SeaweedFS
+        if: always()
+        run: docker rm -f seaweedfs-servermode || true
 
   # ------------------------------------------------------------------
   # The documentation-truth job (N0.4, H1.7).
