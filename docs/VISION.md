@@ -192,8 +192,8 @@ that is *recorded in the ledger* and *gated by policy*.
 | Lifecycle hooks | Around tool calls, commits, gates | Out-of-process commands, JSON in/out | In-process built; out-of-process planned |
 | Agent harnesses | PAA → agents | ACP client under the sandbox | Built, offline-conformant (interop PR #70: mandate-aware §5.3 dispatcher over internal/ACP/command rows with evidence tiers, §10.3 conformance report, §10.4 routing corpus 50/50; §10.5 credential-backed vendor smoke still owed) |
 | Front-half systems (event intake, dispatch) | Their executor → PAA | **PAA as an Executor behind a port**: they hand over a ticket and mandate; PAA contains, verifies, and records | Planned; feasibility unverified |
-| Event sources | Source → PAA | Triggers with idempotent identity | Planned, minimal |
-| Event export | Ledger → observers | JSONL, OpenTelemetry | Planned |
+| Event sources | Source → PAA | Triggers with idempotent identity | Built, minimal (PR #46: `TRIGGER_RECEIVED`/`ELIGIBILITY_DECIDED`, the intake guard — ADR-0061; channels config-gated) |
+| Event export | Ledger → observers | JSONL, OpenTelemetry | JSONL built (`paa ledger export`, the `paa-export/1` envelope); OpenTelemetry export still planned |
 | Custom agentic loops | Strategy replacement | `Pipeline` + `RuntimeContext` | Built (pipelines platform, ADR-0050..0052, 0055) |
 
 **Constraints on every extension:**

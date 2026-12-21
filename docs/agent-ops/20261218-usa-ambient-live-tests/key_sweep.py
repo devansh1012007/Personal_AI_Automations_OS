@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bounded single-char deletion sweep for an OpenRouter key, per the PAA repo's
-documented recovery method (docs/plans/2026-12-18-ambient-orchestrator.md §0.6).
+documented recovery method (docs/plans/archive/2026-12-18-ambient-orchestrator.md §0.6).
 
 Tries: the key as-given, delete-one-char-at-each-position, plus a few obvious
 repairs. Prints only whether a candidate authenticates — never key material.
