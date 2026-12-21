@@ -135,7 +135,15 @@ implements it:
   it lives: the Workstream 1 dispatch wiring (the default dispatcher
   refuses by name) and the operator-facing gate-row emission (the
   default sink mints a run-scoped id; ``AWAITING_HUMAN_ATTESTATION`` is
-  the orchestrator's identity to mint). Cross-restart idempotency-key
+  the orchestrator's identity to mint). The gate-row deferral's host
+  *acceptance* has nonetheless landed: the orchestrator-backed sink
+  (``paa.agents.orchestrator.OrchestratorGateSink``, written in its own
+  layer without importing this module) is pinned conformant to the
+  runtime-checkable :class:`GateSink` seam and proven end-to-end over the
+  real serving stack in ``tests/pipelines/test_rpc_gate_wiring.py`` —
+  production emission activates the day a real caller constructs this
+  host with that sink (the facade-adapter run door). Cross-restart
+  idempotency-key
   dedup is closed: the PROPOSED row carries the call id, the driver
   folds an ``IdempotencyView`` from the journal beside the replay view,
   and a new-seq retry of a completed call is served from the record —
@@ -180,7 +188,7 @@ from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 import structlog
 
@@ -713,6 +721,7 @@ class _GrantCeilingPolicyEngine:
         )
 
 
+@runtime_checkable
 class GateSink(Protocol):
     """The gate seam a package's ``ctx.gate`` opens through (spec §6.2).
 
@@ -726,6 +735,19 @@ class GateSink(Protocol):
     gate id the caller may reference. There is deliberately no answer,
     approve or clear method on this seam: the human decision never
     flows back through the wire.
+
+    ``runtime_checkable`` on purpose: the orchestrator-backed
+    implementer (:class:`paa.agents.orchestrator.OrchestratorGateSink`)
+    lives in the agents layer and deliberately does *not* import this
+    module — importing the wire transport into that layer would buy a
+    protocol it already satisfies by shape — so the acceptance that the
+    two shapes cannot drift apart belongs here, at the seam: an
+    ``isinstance`` check pins the out-of-layer class to this protocol,
+    and the end-to-end wiring test
+    (``tests/pipelines/test_rpc_gate_wiring.py``) drives the real host
+    serving stack through it. Runtime checkability checks method
+    presence, not signatures; the signature is the wire contract's own
+    (the same test's end-to-end call is the signature's proof).
     """
 
     async def open_gate(
