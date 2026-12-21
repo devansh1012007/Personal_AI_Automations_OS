@@ -239,6 +239,7 @@ from paa.sandbox.base import (
 )
 
 __all__ = [
+    "BEARER_ENV",
     "CANCEL_GRACE_SECONDS",
     "HANDSHAKE_TIMEOUT_SECONDS",
     "RUN_TIMEOUT_SECONDS",
@@ -297,6 +298,16 @@ _FRAME_OVERFLOW_REASON = (
 #: (``paa_pipeline.TOKENS_ENV``), restated by name because the host must
 #: not import the child SDK: the no-``paa`` boundary runs both directions.
 TOKENS_ENV = "PAA_PIPELINE_TOKENS"
+
+#: The environment variable the §6.3 run-scoped bearer rides (the child
+#: SDK's own ``paa_pipeline.BEARER_ENV``, restated by name for the same
+#: boundary reason). A different credential from ``TOKENS_ENV``: that one
+#: maps capability name → nonce for the legacy methods; this one is the
+#: single bearer the three reshaped methods present. The host does not
+#: mint it — minting is the integration's ``TokenLedger`` work, handed
+#: here as the ``run_bearer`` launch fact — and the value never reaches a
+#: log, a journal row or this module's code paths beyond the launch env.
+BEARER_ENV = "PAA_RUN_BEARER"
 
 #: The pipeline-platform wire code the JSON-RPC reserved table does not
 #: name: a transport-level fault of the RPC host itself (a child that
@@ -1090,6 +1101,7 @@ class RpcPipelineHost:
         gate_sink: GateSink | None = None,
         policy_engine: PolicyCheckEngine | None = None,
         token_verifier: TokenVerifier | None = None,
+        run_bearer: str | None = None,
         call_deadline_s: float | None = CALL_DEADLINE_SECONDS,
         max_result_bytes: int = MAX_RESULT_BYTES,
         clock: Callable[[], float] | None = None,
@@ -1127,6 +1139,19 @@ class RpcPipelineHost:
             else _GrantCeilingPolicyEngine(grants)
         )
         self._token_verifier = token_verifier
+        # The §6.3 bearer the integration minted and asked this host to
+        # deliver: a launch fact, not a host-minted credential (the host
+        # takes a verifier, never a mint). Delivered out-of-band through
+        # ``BEARER_ENV`` beside the capability nonces in ``_launch``; the
+        # child fails the handshake closed when it is absent, which is the
+        # spec §6.3 rule (every installed package process must receive a
+        # host-minted token) enforced at the one place the two sides meet.
+        if run_bearer is not None and (not isinstance(run_bearer, str) or not run_bearer):
+            raise RpcPipelineError(
+                "the run_bearer launch fact must be a non-empty bearer string "
+                "(a blank bearer would fail the child handshake closed)"
+            )
+        self._run_bearer = run_bearer
         self._call_deadline_s = call_deadline_s
         self._max_result_bytes = max_result_bytes
         self._clock: Callable[[], float] = (
@@ -1260,6 +1285,18 @@ class RpcPipelineHost:
             token = self._grants.token_for(capability)
             if token is not None:
                 tokens[capability.value] = token.nonce
+        # Two credentials, two reserved variables, both out-of-band: the
+        # capability nonces for the legacy methods and the §6.3 run-scoped
+        # bearer for the reshaped three. The bearer is omitted only when
+        # the integration minted none — in which case the child fails the
+        # handshake closed with a refusal naming the variable, the
+        # fail-closed posture the spec's "every installed package process
+        # must receive a host-minted token" rule demands.
+        env: dict[str, str] = {
+            TOKENS_ENV: json.dumps(tokens, separators=(",", ":"))
+        }
+        if self._run_bearer is not None:
+            env[BEARER_ENV] = self._run_bearer
         wall = (
             self._limits.max_wall_s
             if self._limits.max_wall_s is not None
@@ -1268,7 +1305,7 @@ class RpcPipelineHost:
         spec = SandboxSpec(
             command=self._command,
             workspace_path=self._workspace,
-            env={TOKENS_ENV: json.dumps(tokens, separators=(",", ":"))},
+            env=env,
             timeout_seconds=wall,
             memory_mb=self._memory_mb,
         )
