@@ -192,7 +192,7 @@ that is *recorded in the ledger* and *gated by policy*.
 | Lifecycle hooks | Around tool calls, commits, gates | Out-of-process commands, JSON in/out | In-process built; out-of-process planned |
 | Agent harnesses | PAA → agents | ACP client under the sandbox | Built, offline-conformant (interop PR #70: mandate-aware §5.3 dispatcher over internal/ACP/command rows with evidence tiers, §10.3 conformance report, §10.4 routing corpus 50/50; §10.5 credential-backed vendor smoke still owed; .paapkg installer not yet wired into Runtime.build — seam at src/paa/agents/orchestrator.py:248, but the build passes no package_trust_boundary, src/paa/runtime.py:936) |
 | Front-half systems (event intake, dispatch) | Their executor → PAA | **PAA as an Executor behind a port**: they hand over a ticket and mandate; PAA contains, verifies, and records | Planned; feasibility unverified |
-| Event sources | Source → PAA | Triggers with idempotent identity | Planned, minimal |
+| Event sources | Source → PAA | Triggers with idempotent identity | Built, minimal (PR #46: `TRIGGER_RECEIVED`/`ELIGIBILITY_DECIDED`, the intake guard — ADR-0061; channels config-gated) |
 | Event export | Ledger → observers | JSONL, OpenTelemetry | JSONL shipped (`paa ledger export`, envelope `paa-export/1` — src/paa/ledger/export.py:9); the OpenTelemetry event channel is planned (OTLP span tracing ships separately — src/paa/observability/tracing.py:11) |
 | Custom agentic loops | Strategy replacement | `Pipeline` + `RuntimeContext` | Built (pipelines platform, ADR-0050..0052, 0055) |
 

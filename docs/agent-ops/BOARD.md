@@ -12,10 +12,12 @@ the archive at the bottom. Keep prose out — this is a register, not a report.
 ### Environment (this development sandbox)
 
 - Repo: `/home/z/my-project/Personal_AI_Automations_OS`, branch `main` @ f4777d7
-  at this snapshot; **current main is 35783ab6 (verified 2026-12-21 — merge of
-  PR #70, the interop platform campaign; evidence, per the 20261221-completion
-  mission's B1 record at docs/agent-ops/20261221-completion/00-mission.md:11:
-  the full `ci` run on main for 35783ab6 completed success 2026-12-21T11:36:44Z,
+  at this snapshot; **current main is 6eb89d0c (PR #72 + PR #77 merged
+  2026-12-21; that head's CI is unverified from this sandbox — the verified
+  statement is for 35783ab6, the PR #70 interop platform campaign merge,
+  verified 2026-12-21: evidence, per the 20261221-completion mission's B1 record
+  at docs/agent-ops/20261221-completion/00-mission.md:11: the full `ci` run on
+  main for 35783ab6 completed success 2026-12-21T11:36:44Z,
   `bundle-verify-required` success on main after the merge (multiple runs,
   latest 12:50:27Z), and PR #70's checks green at final head ec78ab40 — gate
   minimal/dev/all, coverage floor 84, status, packaging, pip-audit, embed
@@ -375,7 +377,8 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 ### Closed campaign: INTEROP-PLATFORM — the interop completion spec, Waves 0–7 (2026-12-18 → 2026-12-21, closed — merged as PR #70)
 
 - Plans: `docs/plans/2026-12-19-paa-master-completion-spec.md` §5 + the sub-spec
-  `docs/plans/2026-12-19-interop-platform-completion-spec.md`; run folder
+  `docs/plans/archive/2026-12-19-interop-platform-completion-spec.md` (archived
+  2026-12-21); run folder
   `docs/agent-ops/20261218-interop-platform-pr/` (PR body + tranche README; the
   00_MASTER_PLAN/PROGRESS trackers lived outside the repo at download/interop-plan/
   and died with the recycled sandbox).
@@ -552,7 +555,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   design-lab PR #23 merged as `f7aaacc4`. Phase 2 (Containment honesty, P2-1..P2-6)
   is the next campaign — plan §4. The PAT-rotation operator item (P0-1/A-001) stays open.
 
-### Active campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, closed — merged as PR #21)
+### Closed campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, merged as PR #21)
 
 - Run dir: `docs/agent-ops/archive/20261215-p0-safety-hygiene/`; adopted plan:
   `docs/plans/2026-12-15-paa-next-phases.md` (P0→P7; this campaign executes Phase 0 only).

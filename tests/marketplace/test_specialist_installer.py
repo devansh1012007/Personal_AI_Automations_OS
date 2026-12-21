@@ -1053,6 +1053,7 @@ class TestTheInstallerRuntimeJoin:
         # not a hand-built stand-in.
         record = installer.install_record(report)
         assert record.package_digest == report.package_digest
+        assert record.package_digest.startswith("v2:")
         assert record.declaration is report.declaration
         assert record.install_root == str(report.staged)
 
@@ -1088,7 +1089,11 @@ class TestTheInstallerRuntimeJoin:
             env_allowlist=frozenset(),
             known_bypass_paths=frozenset(),
             expertise="labelled",
+            source_package_digest=record.package_digest,
+            source_package_version=record.manifest_version,
         )
+        assert manifest.source_package_digest == record.package_digest
+        assert manifest.source_package_version == record.manifest_version
         ctx = InvocationContext(
             invocation_id="inv-join-1",
             correlation_id="corr-join-1",
@@ -1134,3 +1139,100 @@ class TestTheInstallerRuntimeJoin:
             assert "SpecialistInstallRegistry" in str(exc)
         else:  # pragma: no cover
             raise AssertionError("a registry without the surface must refuse")
+
+
+class TestRegistrationRollback:
+    async def _installer(
+        self, tmp_path: Path, db: Database, public_key: str
+    ) -> SpecialistInstaller:
+        await _trust_key(db, public_key)
+        return SpecialistInstaller(
+            db,
+            scanner=AstSecurityScanner(),
+            sandbox=SubprocessSandbox(),
+            home=tmp_path / "home",
+            approver=_human_approver(),
+        )
+
+    @staticmethod
+    def _fail_registry_insert(monkeypatch: Any, db: Database) -> None:
+        original_execute = db.execute
+
+        async def fail_registry_insert(sql: str, params: Any = ()) -> int:
+            if "INSERT INTO marketplace_specialist_packages" in sql:
+                raise RuntimeError("injected registry write failure")
+            return await original_execute(sql, params)
+
+        monkeypatch.setattr(db, "execute", fail_registry_insert)
+
+    async def test_failed_first_registration_removes_the_staged_tree(
+        self, tmp_path: Path, db: Database, monkeypatch: Any
+    ) -> None:
+        kp = generate_keypair()
+        installer = await self._installer(tmp_path, db, kp.public_b64)
+        self._fail_registry_insert(monkeypatch, db)
+
+        report = await installer.install(_package(kp.private_b64, kp.public_b64))
+
+        assert not report.installed
+        assert report.refusal_code is SpecialistRefusal.STAGE_FAILED
+        assert await _row_count(db) == 0
+        parent = tmp_path / "home" / "specialists" / "installed" / _NAME
+        assert not parent.exists() or list(parent.iterdir()) == []
+
+    async def test_failed_reinstall_restores_bytes_and_registry_row(
+        self, tmp_path: Path, db: Database, monkeypatch: Any
+    ) -> None:
+        kp = generate_keypair()
+        installer = await self._installer(tmp_path, db, kp.public_b64)
+        first = await installer.install(_package(kp.private_b64, kp.public_b64))
+        assert first.installed, first.reason
+        incumbent_row = await _row(db)
+        target = installer.staged_dir(_NAME, _VERSION)
+        incumbent_bytes = b"# incumbent installation must survive rollback\n"
+        (target / "impl.py").write_bytes(incumbent_bytes)
+
+        self._fail_registry_insert(monkeypatch, db)
+        failed = await installer.install(_package(kp.private_b64, kp.public_b64))
+
+        assert not failed.installed
+        assert failed.refusal_code is SpecialistRefusal.STAGE_FAILED
+        after = await _row(db)
+        assert after["content_digest"] == incumbent_row["content_digest"]
+        assert after["manifest_digest"] == incumbent_row["manifest_digest"]
+        assert after["declaration"] == incumbent_row["declaration"]
+        assert after["gate_evidence"] == incumbent_row["gate_evidence"]
+        assert after["installed_at"] == incumbent_row["installed_at"]
+        assert (target / "impl.py").read_bytes() == incumbent_bytes
+        siblings = list(target.parent.iterdir())
+        assert target in siblings
+        assert not any(".staging-" in path.name for path in siblings)
+        assert not any(".backup-" in path.name for path in siblings)
+        assert await _row_count(db) == 1
+
+        # A conditional ON CONFLICT update can decline to update the row
+        # (rowcount == 0) without raising. Treat that outcome as a failed
+        # registration too, and restore the same incumbent bytes.
+        original_execute = db.execute
+
+        async def decline_registry_update(sql: str, params: Any = ()) -> int:
+            if "INSERT INTO marketplace_specialist_packages" in sql:
+                return 0
+            return await original_execute(sql, params)
+
+        monkeypatch.setattr(db, "execute", decline_registry_update)
+        declined = await installer.install(_package(kp.private_b64, kp.public_b64))
+
+        assert not declined.installed
+        assert declined.refusal_code is SpecialistRefusal.STAGE_FAILED
+        after_decline = await _row(db)
+        assert after_decline["content_digest"] == incumbent_row["content_digest"]
+        assert after_decline["manifest_digest"] == incumbent_row["manifest_digest"]
+        assert after_decline["installed_at"] == incumbent_row["installed_at"]
+        assert (target / "impl.py").read_bytes() == incumbent_bytes
+        siblings = list(target.parent.iterdir())
+        assert target in siblings
+        assert not any(".staging-" in path.name for path in siblings)
+        assert not any(".backup-" in path.name for path in siblings)
+        assert await _row_count(db) == 1
+

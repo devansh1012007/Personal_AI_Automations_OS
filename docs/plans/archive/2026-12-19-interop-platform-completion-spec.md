@@ -1,3 +1,4 @@
+> **Status:** ARCHIVED 2026-12-21 — fully implemented and merged as PR #70 (merged 2026-12-21, merge commit 35783ab6; wave modules dispatch.py, rpc_host.py, specialist_package/installer/runtime, discovery/negotiation, typed multimodal adapter blocks; harness-conformance report CONFORMANT, routing corpus 50/50). Honestly still owed: the §10.5 vendor OpenCode credential smoke and any operator-gated live evidence; the §16 "no stale documentation anchors" item completes with the 2026-12-21 docs truth sweep. See docs/plans/2026-12-19-paa-master-completion-spec.md.
 # Interoperability Platform Completion Specification
 
 - **Status:** Executed 2026-12-18 → 2026-12-21 as the interop campaign; merged as PR #70 (merge commit 35783ab6, 2026-12-21; final head ec78ab40, CI green). §5–§10 are implemented with the named residual debt; the live vendor evidence items (§10.5/§16.7) remain operator-gated. Completion links live in the master spec §5.1–§5.7.
