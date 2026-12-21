@@ -26,7 +26,7 @@ the mismatch is a corpus bug to fix, not a dispatch bug to paper over.
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -99,13 +99,15 @@ def load_corpus(path: Path | None = None) -> list[RoutingCase]:
     cases: list[RoutingCase] = []
     for entry in raw["cases"]:
         expected = entry["expected"]
-        if expected["outcome"] == "refuse":
-            if expected["reason"] not in DISPATCH_REFUSALS:
-                raise ValueError(
-                    f"{entry['task_id']}: reason {expected['reason']!r} is "
-                    "not in DISPATCH_REFUSALS — a label outside the "
-                    "vocabulary can never honestly match"
-                )
+        if (
+            expected["outcome"] == "refuse"
+            and expected["reason"] not in DISPATCH_REFUSALS
+        ):
+            raise ValueError(
+                f"{entry['task_id']}: reason {expected['reason']!r} is "
+                "not in DISPATCH_REFUSALS — a label outside the "
+                "vocabulary can never honestly match"
+            )
         cases.append(
             RoutingCase(
                 task_id=entry["task_id"],
