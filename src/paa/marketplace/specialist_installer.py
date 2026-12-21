@@ -1397,7 +1397,7 @@ class SpecialistInstaller:
                 backup_moved = True
             staging.replace(target)
             staging_installed = True
-            await self._db.execute(
+            affected_rows = await self._db.execute(
                 # The table name is this module's own constant, spelled out
                 # in the SQL literal: the statement has no interpolated parts.
                 #
@@ -1449,6 +1449,16 @@ class SpecialistInstaller:
                     to_iso(utc_now()),
                 ),
             )
+            if affected_rows != 1:
+                # SQLite's conditional ON CONFLICT update reports zero rows
+                # when another writer has claimed this stable package
+                # identity with different bytes or publisher metadata. It
+                # does not raise, so treat it as a failed registration and
+                # let the filesystem rollback restore the incumbent.
+                raise RuntimeError(
+                    "the registry row changed during registration; "
+                    "the existing package identity was not updated"
+                )
         except Exception as exc:
             shutil.rmtree(staging, ignore_errors=True)
             if staging_installed:
