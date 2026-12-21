@@ -4,7 +4,7 @@
 - **Prepared:** 2026-12-19.
 - **Repository:** devansh1012007/Personal_AI_Automations_OS.
 - **Target branch:** feat/interop-manifest-dispatch-harness-conformance.
-- **Current integration PR:** #49.
+- **Current integration PR:** #49 (merged 2026-12-19); this plan's §5 workstreams were executed by the interop campaign and **merged as PR #70** (merge commit 35783ab6, 2026-12-21; final head ec78ab40, all 10 CI checks green; completion links on §5.1–§5.7).
 - **Baseline references:** main at 836051bee5b0ebd0f20978c17d10828d5aa603b6; PR #49 head before this document at 22f56469ce205ce1b8c39082c2df528227153126.
 - **Detailed sub-spec:** [Interop Platform Completion Specification](2026-12-19-interop-platform-completion-spec.md).
 - **Primary sources reconciled:** docs/VISION.md, docs/ROADMAP.md, docs/agent-ops/BOARD.md, docs/Audit/VISION_GAP_REGISTER.md, docs/plans/2026-12-15-paa-next-phases.md, docs/plans/2026-12-18-ambient-orchestrator.md, PRs #49–#51, and the implementation evidence recorded in the board.
@@ -55,18 +55,18 @@ The following items are treated as delivered based on the current coordination b
 | Evidence runtime | Observe/record, attested bundles, offline verify, report schema, independent review stage, fail-closed trusted CI verification and expected-head binding | Real product-level attested coding run and pilot usage remain open. |
 | Ambient layer | Trigger and eligibility events, injection guard, scheduler/digest/notification policy, Telegram adapter configured off | Single-user and configured-off boundaries remain; outbound side effects are separately gated. |
 | Harnesses | Verified or honestly assumed bindings for Claude Code, Codex, OpenCode and Droid; evidence-tier and bypass declarations | Each provider/harness still needs its own conformance and live evidence. An adapter row is not evidence of full mediation. |
-| Marketplace/package infrastructure | Signed package infrastructure, pipeline package installation, package trust gates, marketplace publishing foundation | Skills marketplace provider/provenance adapter is in PR #51, not yet merged at the audit snapshot. |
+| Marketplace/package infrastructure | Signed package infrastructure, pipeline package installation, package trust gates, marketplace publishing foundation | Skills marketplace provider/provenance adapter merged in PR #51 on 2026-12-19. |
 | Credential broker v0 | File-backed broker, scoped release design, connector manifests that declare broker requirements | Consumers such as ClawHub skills must be wired to broker-mediated secret release; never expose credential values to prompts or the ledger. |
 | Runtime honesty | Usage surfacing where providers report it, cost ceiling, tool-call limit grant path, unattended refusal on the relevant doors, JSONL ledger export, ledger-stall watchdog | Provider-reported usage is not universal spend observability. Ledger import/restore and long-term retention are separate work. |
 | Audit remediation | All 673 recorded audit findings have terminal dispositions; boundary MEDIUM target reached zero; remaining LOWs were dispositioned | Do not reopen the old finding count as an undifferentiated backlog. Reopen a finding only with current reproducible evidence. |
 
 ### 3.1 Open changes already owned by other PRs
 
-- **PR #51 — Marketplace Skill Adapter:** owns the marketplace skill provider and provenance-restamp implementation. It is open and should be reviewed/merged or explicitly rejected before this work is considered complete. Do not implement the same adapter again.
-- **PR #50 — Unified Skill Adapter and ambient live-test report:** contains 67/67 live checks and records remaining integration gaps. It is an evidence/report PR, not the implementation of all those gaps.
-- **PR #49 — Interop integration tranche:** adds internal manifest dispatch, verified harness gating, and the OpenCode ACP entrypoint. Its remaining implementation scope is detailed in the linked interop sub-spec.
+- **PR #51 — Marketplace Skill Adapter:** owns the marketplace skill provider and provenance-restamp implementation. Merged 2026-12-19 10:10Z.
+- **PR #50 — Unified Skill Adapter and ambient live-test report:** contains 67/67 live checks and records remaining integration gaps. It is an evidence/report PR, not the implementation of all those gaps. Merged 2026-12-19 09:03Z.
+- **PR #49 — Interop integration tranche:** adds internal manifest dispatch, verified harness gating, and the OpenCode ACP entrypoint. Its remaining implementation scope was detailed in the linked interop sub-spec. Merged 2026-12-19 05:01Z.
 
-These PRs are independent branches. Before starting work that overlaps them, compare their latest heads with the target branch and reconcile the changes.
+**Merged-state note (2026-12-21):** all three PRs are merged (times above from the 2026-12-21 audit mirror, docs/agent-ops/20261221-completion/audit-mirror.md:17-19), so the branch-reconciliation rule that was here no longer applies. The interop platform completion built on #49's tranche was executed as the interop campaign and merged as **PR #70** (merge commit 35783ab6, 2026-12-21); its residual debt is the 20261221-completion run's C-list C1–C7 (docs/agent-ops/20261221-completion/00-mission.md:34-40), and the operator-gated items are §11's rows. Keep this section as history.
 
 ## 4. P0 — Complete the real product proof
 
@@ -133,6 +133,8 @@ The interop sub-spec is normative for implementation details. This master plan t
 
 **Status:** partially implemented. The current internal dispatcher uses a compatibility bridge from the active policy profile; it does not yet have a complete persisted delegated-write-domain and budget contract.
 
+**Completion (PR #70, merged 35783ab6 2026-12-21):** implemented — ledger delegated-authority scope fields f2524f57; mandate-derived dispatch authority with budget reservation and the intersected envelope 054a1a3c; review closes 64495495/6be14a6d. Residual: the routing-corpus pin coupling only (the corpus's expected values are pinned to dispatcher behavior; CI moves them with the code — PR_BODY.md:129-133).
+
 Deliver:
 
 - versioned delegated write domains and allowed capability IDs on the persisted mandate;
@@ -149,6 +151,8 @@ Deliver:
 ### 5.2 External subagent invocation
 
 **Status:** internal Python dispatch exists; external CLI/ACP subagent execution is not yet integrated end to end through ChiefOrchestrator.
+
+**Completion (PR #70):** implemented — external invocation adapters (ACP + verified command binding) 4c5b62b0; orchestrator adapter registry + external child lifecycle journal 62fdf5a1; exactly one terminal row per invocation, tier honesty. Residual debt (gates — the 20261221-completion run's C-list, Waves 2–3; docs/agent-ops/20261221-completion/00-mission.md:34-40): T3-contained command evidence (T1 only) and the ACP transcript digest beyond the bounded preview → C5; streamed-usage reconciliation for external children → C4.
 
 Deliver adapter-neutral invocation through the existing runtime:
 
@@ -167,6 +171,8 @@ A harness binding is not automatically T2/T3. Actual observability and containme
 ### 5.3 Complete the pipeline RPC authority surface
 
 **Status:** host and protocol exist; the full installed-package capability facade remains incomplete.
+
+**Completion (PR #70):** implemented — TokenLedger run-scoped token authority a3626cb1; call_agent/gate/policy.check served on the real paa-pipeline/1 wire 73c0036a (NOTE: the audit's cited Wave-3 SHA ef3e4d1c does not exist in repo history — 73c0036a is the in-repo anchor). Residual debt (gates — the 20261221-completion run's C-list, Wave 2): operator gate-row emission for human-gate requests → C2; bearer delivery channel + cross-restart idempotency dedup + bearer-indexed token verify → C3.
 
 Implement the missing operations:
 
@@ -190,6 +196,8 @@ Requirements:
 
 **Status:** signed package infrastructure exists; specialist implementation loading and dispatch binding remain incomplete.
 
+**Completion (PR #70):** implemented with one structural gap — frozen specialist package contract 5debe3ab; specialist runtime (exact-digest resolve, artifact verify, declared-adapter start, additive revoke) 41f58ff9; package kind 18c03f1d + installer flow 2058008d; installer↔runtime join with narrowed grants and revocation 8cefbbda. Gap: the installer is NOT wired into Runtime.build — the orchestrator's fail-closed package_trust_boundary seam has no production install registry behind it (the campaign's final-review finding, recorded in the PR body and the 2026-12-21 audit) → gate C1 (20261221-completion Wave 2). Crash-window reconciliation deferred as v1 → C6.
+
 Reuse the existing .paapkg, signature, installer and marketplace trust pipeline. Do not create a second archive, manifest, or signature ecosystem.
 
 Deliver:
@@ -208,6 +216,8 @@ Deliver:
 
 **Status:** static provider registry exists; dynamic discovery/negotiation is not complete.
 
+**Completion (PR #70):** implemented — frozen ProviderDescriptor contract 0664698f; controlled discovery over the static table 241d6c59; config knobs default-off f5c06397; negotiation (RequirementSet/negotiate, bounded refusals, usage-fidelity labels) 59186669; negotiation gate wired before the escalation policy order 4ac713e7. Residual: none named (usage honesty lives in the descriptor/negotiation contracts). (The audit's cited Wave-5 SHA 12088ee9 is actually a storage-test allowlist commit; the discovery anchors are those above.)
+
 Deliver controlled discovery without converting provider discovery into authority:
 
 - versioned provider descriptors with provenance and verified capability facts;
@@ -223,6 +233,8 @@ Deliver controlled discovery without converting provider discovery into authorit
 ### 5.6 Typed multimodal model requests
 
 **Status:** text-oriented request/response abstraction exists; a complete typed multimodal contract is not implemented.
+
+**Completion (PR #70):** implemented — frozen typed content-block contract 6b72c049; Message.blocks request side c87cc9af; §9.3 adapter seam with MODALITY_UNSUPPORTED refusal before credentials 29b7883b; typed response tails + all five adapters wired with ACCEPTS/PRODUCES declarations e9e195eb; review fixes a773de7f. Residual debt (gates): adapters declare honest text-only v1 (growth = extend the pin test); validate_blocks_for_adapter exported but reachable only from tests → C7 (disposition: deferred, gated on a real multimodal use case — the mission's C7 row and the run's D-004 decision); legacy complete() int shape reads missing usage as zero → C4 overlap (PR_BODY.md:125-128).
 
 Deliver backwards-compatible content blocks for text and supported media types, with:
 
@@ -241,6 +253,8 @@ Do not silently drop images/audio/video or stringify them as if the model proces
 ### 5.7 Cross-harness conformance and OpenCode ACP proof
 
 **Status:** pipeline conformance v0 exists; a reusable conformance suite across all supported external harnesses is incomplete. The new OpenCode ACP entrypoint lacks its own live credential-backed ACP proof.
+
+**Completion (PR #70):** implemented offline — cross-provider §9-seam conformance suite + 50-task routing eval 50/50 + live stub-agent ACP smoke 20fa8484; ADR-0059 routing corpus 50/50 CI-enforced 8ecc01b4; §10.3 machine-readable conformance report (2 adapters × 12 tasks, CONFORMANT) e7194f7a. Owed, operator-gated (§11 rows; PR_BODY.md:108-116): the credential-backed vendor OpenCode 1.19.6 §10.5 smoke and §16.7 live evidence — a skipped credentialed check is not a live pass; plus the Droid authenticated continuation (§4.3). Do not record these as done until the operator supplies credentials.
 
 Deliver:
 

@@ -1,5 +1,13 @@
 # Interoperability foundation tranche
 
+> **Status (2026-12-21):** this README describes the PR #49 tranche (merged
+> 2026-12-19). The platform workstreams it lists as remaining were completed
+> and merged as PR #70 (35783ab6, 2026-12-21) — see the master spec's §5.1–§5.7
+> completion links (docs/plans/2026-12-19-paa-master-completion-spec.md) for
+> evidence and residual debt. The "Important boundaries" below are historical;
+> the live remainder is the 20261221-completion run's C-list + operator-gated
+> items.
+
 This PR connects three existing foundations to production entrypoints. It is a
 first integration tranche, not a claim that all six platform workstreams are
 finished.
