@@ -58,7 +58,7 @@ from paa.ledger.mandate import (
 )
 from paa.ledger.recovery import RecoveryEngine, RecoveryReport
 from paa.ledger.store import LedgerStore
-from paa.models.base import redact
+from paa.models.base import TurnUsage, redact
 from paa.observability import (
     ExecutionRunRepository,
     Span,
@@ -75,7 +75,12 @@ if TYPE_CHECKING:
     from paa.ledger.replay import TaskProjection
     from paa.models.router import EscalatingModelRouter
 
-__all__ = ["CriticValidatorAdapter", "RouterModelAdapter", "Runtime"]
+__all__ = [
+    "CriticValidatorAdapter",
+    "RouterModelAdapter",
+    "Runtime",
+    "TurnUsageRecorder",
+]
 
 log = structlog.get_logger(__name__)
 
@@ -164,27 +169,199 @@ class RouterModelAdapter:
         router: EscalatingModelRouter,
         *,
         permission_mode: PermissionMode = PermissionMode.ASK,
+        usage_recorder: TurnUsageRecorder | None = None,
     ) -> None:
         self._router = router
         self._default_mode = permission_mode
+        # The usage feeder (T-309, INV-06 §(c)): ``None`` keeps the
+        # adapter exactly the bridge it was — a hand-wired model seam with
+        # no spend estimate behind it — so every existing construction is
+        # unchanged behaviour.
+        self._usage_recorder = usage_recorder
 
     async def complete_structured(
         self, prompt: str, schema: dict[str, Any], **kwargs: Any
     ) -> dict[str, Any]:
+        """The agents' dict contract, over the usage-surfacing router call.
+
+        The call is the router's ``complete_structured_with_usage`` —
+        routing, escalation and audit behaviour byte-identical to the
+        payload-only method — and the surfaced
+        :class:`~paa.models.base.TurnUsage` is forwarded to the usage
+        recorder exactly once, keyed by the correlation id the caller
+        already threaded here. The returned value stays the bare ``dict``
+        every agent depends on: usage accounting is the adapter's half,
+        never the contract's. A turn whose provider reported nothing
+        forwards the honest unknown (``None``), never a fabricated zero.
+        """
         from paa.models.base import CompletionRequest, Message
 
         request = CompletionRequest(
             messages=(Message.user(prompt),),
             max_tokens=int(kwargs.get("max_tokens", 1024)),
         )
-        return await self._router.complete_structured(
+        correlation_id = kwargs.get("correlation_id")
+        turn = await self._router.complete_structured_with_usage(
             request,
             schema,
             modality=kwargs.get("modality", ComplexityModality.STANDARD),
             permission_mode=kwargs.get("permission_mode", self._default_mode),
-            correlation_id=kwargs.get("correlation_id"),
+            correlation_id=correlation_id,
             reason=kwargs.get("reason"),
         )
+        if self._usage_recorder is not None:
+            # The one production feed of CostEstimator.record_usage (T-309,
+            # INV-06 §(c)): each surfaced turn is fed exactly once, at the
+            # call site that surfaced it — the router's own aggregate is fed
+            # from the same numbers inside the router, so one call site feeds
+            # both consumers of the same ``StructuredTurn`` and no path
+            # re-feeds a turn (the no-double-count rule by construction).
+            self._usage_recorder.record(correlation_id, turn.usage)
+        return turn.payload
+
+
+def _usage_key(correlation_id: uuid.UUID | str | None) -> uuid.UUID | None:
+    """Normalise a correlation id to the usage recorder's key.
+
+    The agents thread either the typed id or its string form; either maps
+    to the one ``uuid.UUID`` the run door attached. ``None`` for an absent
+    id — and for a string that is not a UUID at all, which cannot be
+    attributed to any run and is counted as unattributed rather than
+    crashing the model call over bookkeeping.
+    """
+    if isinstance(correlation_id, uuid.UUID):
+        return correlation_id
+    if isinstance(correlation_id, str):
+        try:
+            return uuid.UUID(correlation_id)
+        except ValueError:
+            return None
+    return None
+
+
+class TurnUsageRecorder:
+    """The runtime's usage feeder — per-run spend estimates keyed by run.
+
+    INV-06 (c)'s missing production piece, landed (T-309): the router
+    surfaces one :class:`~paa.models.base.TurnUsage` per structured call,
+    and the only spend arithmetic is the recorder's
+    :class:`~paa.recorder.spend.CostEstimator` — this observer is the
+    production feeder between the two. The model adapter forwards every
+    surfaced usage here keyed by the correlation id of the run that
+    burned it; the run door (:meth:`Runtime._run_recorded`) attaches one
+    estimator per driven run, logs its honesty block when the run ends,
+    and detaches it — so the recorder's memory holds exactly the
+    in-flight runs, and the estimate a run closes on is that run's own
+    reported usage and nothing else.
+
+    Honesty rules (INV-06 (d)), held by construction:
+
+    * **One call, one feed.** The adapter is the single feeder and feeds
+      each surfaced turn exactly once at the call site that surfaced it;
+      no path re-feeds a turn, so two calls with byte-identical usage
+      numbers (an echo provider's deterministic estimates) are two
+      genuine samples, never a double charge of one — the dedup INV-06
+      wants at the feeder is structural here, not a content digest.
+    * **Unknown stays unknown** (D-009): a turn whose provider reported
+      nothing feeds the ``(None, None)`` sample the estimator itself
+      counts as unreported, never a fabricated zero.
+    * **Unattributed samples are counted, not guessed.** A call with no
+      correlation id — or one whose correlation has no attached run, like
+      the memory creator's extractor, which calls the model outside any
+      driven run — feeds no estimator: usage that cannot be attributed
+      to a run cannot price one, and the counter says so instead of a
+      silent drop.
+    * **A floor, freshly opened per drive.** Each run's estimator starts
+      at the floor with no seeding — the runtime-side twin of the
+      recorder proxy's own rule (no usage-bearing event exists to seed
+      it from) — so a resumed drive's estimate is what THIS drive
+      reported, never a guess at prior drives.
+
+    Lock-free by design: every feed rides the event loop thread (the
+    adapter's async call sites), so the estimator map needs no lock.
+    """
+
+    def __init__(
+        self, *, prompt_usd_per_mtok: float = 0.0, completion_usd_per_mtok: float = 0.0
+    ) -> None:
+        from paa.recorder.spend import CostEstimator
+
+        # Constructing one estimator up front validates the price table
+        # loudly here — a negative or non-finite price is refused at
+        # wiring time, not discovered mid-run (the estimator's own rule).
+        CostEstimator(
+            prompt_usd_per_mtok=prompt_usd_per_mtok,
+            completion_usd_per_mtok=completion_usd_per_mtok,
+        )
+        self._prompt_usd_per_mtok = float(prompt_usd_per_mtok)
+        self._completion_usd_per_mtok = float(completion_usd_per_mtok)
+        self._estimators: dict[uuid.UUID, Any] = {}
+        self._unattributed = 0
+
+    def attach(self, correlation_id: uuid.UUID) -> None:
+        """Open one run's estimate; a second attach mid-run is a no-op.
+
+        The same estimator keeps accumulating — re-opening the estimate
+        mid-run would silently drop everything the run reported before
+        the second attach.
+        """
+        from paa.recorder.spend import CostEstimator
+
+        if correlation_id in self._estimators:
+            return
+        self._estimators[correlation_id] = CostEstimator(
+            prompt_usd_per_mtok=self._prompt_usd_per_mtok,
+            completion_usd_per_mtok=self._completion_usd_per_mtok,
+        )
+
+    def detach(self, correlation_id: uuid.UUID) -> dict[str, Any]:
+        """Close one run's estimate and return its honesty block.
+
+        The block is the estimator's own recordable form (ceiling, prices,
+        estimate, reported/unreported samples) plus the process-wide
+        ``samples_unattributed`` count — the counter has no run of its
+        own to ride on, so it rides every run's block. Detaching is the
+        bound on the recorder's memory: the map holds exactly the
+        in-flight runs.
+        """
+        estimator = self._estimators.pop(correlation_id, None)
+        if estimator is None:
+            return {"samples_unattributed": self._unattributed}
+        return {**estimator.to_json(), "samples_unattributed": self._unattributed}
+
+    @property
+    def unattributed_samples(self) -> int:
+        """How many surfaced samples could not be attributed to any run.
+
+        The counter behind the honesty rule: a sample with no correlation
+        id, or one whose run already closed, is counted here rather than
+        dropped -- the operator-visible form of "usage we saw but could
+        not price".
+        """
+        return self._unattributed
+
+    def record(self, correlation_id: uuid.UUID | str | None, usage: TurnUsage | None) -> None:
+        """Feed one surfaced usage sample to the run that burned it.
+
+        ``usage`` is ``None`` when the provider reported nothing across
+        all attempts of the call — the honest unknown, fed as the
+        ``(None, None)`` sample the estimator counts as unreported.
+        """
+        key = _usage_key(correlation_id)
+        if key is None:
+            self._unattributed += 1
+            return
+        estimator = self._estimators.get(key)
+        if estimator is None:
+            # No run door attached this correlation: the sample cannot
+            # price a run it cannot be attributed to — counted, never
+            # guessed, never silently dropped.
+            self._unattributed += 1
+            return
+        if usage is None:
+            estimator.record_usage(None, None)
+            return
+        estimator.record_usage(usage.prompt_tokens, usage.completion_tokens)
 
 
 @dataclass
@@ -264,6 +441,18 @@ class Runtime:
     package-bound rows fail-closed and everything else is unchanged.
     """
     _boot_report: Any = None
+    usage_recorder: TurnUsageRecorder | None = None
+    """The runtime's per-run usage feeder (T-309, INV-06 §(c)).
+
+    ``None`` on a hand-constructed Runtime, and when :meth:`build` was
+    given an injected ``model_adapter`` — the injector owns its model's
+    usage then. Wired beside the adapter that feeds it: every structured
+    call the adapter bridges forwards the surfaced
+    :class:`~paa.models.base.TurnUsage` here keyed by the correlation id
+    the agents already thread, and the run door opens/closes one
+    :class:`~paa.recorder.spend.CostEstimator` per driven run — the
+    production reachability ``record_usage`` never had before T-309.
+    """
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -531,36 +720,57 @@ class Runtime:
         # re-runs exactly the steps whose outputs it removed. Never fails the
         # run — integrity is degraded, not the task.
         await self._checkpoint_workspace(correlation_id)
+        recorder = self.usage_recorder
+        if recorder is not None:
+            # The usage feeder's run half (T-309, INV-06 §(c)): the run's
+            # estimator opens with the run, so every sample the adapter
+            # forwards for this correlation lands in this run's estimate
+            # and none other. A second attach mid-run is the recorder's own
+            # no-op.
+            recorder.attach(correlation_id)
         try:
-            outcome = await self._dispatch(correlation_id)
-        except BaseException as exc:
-            span.set_attribute("outcome.phase", "FAILED")
-            await self._close_run_row(
-                trace_id, exit_code=1, error_detail=f"{type(exc).__name__}: {exc}"
-            )
-            raise
-        phase = getattr(outcome, "phase", None)
-        status = getattr(outcome, "status", None)
-        if phase is not None:
-            span.set_attribute("outcome.phase", phase.value)
-        elif isinstance(status, PipelineStatus):
-            # A ``PipelineResult`` carries no ``phase``: its terminal word is
-            # the status enum itself.
-            span.set_attribute("outcome.phase", status.value)
-        # ``ok`` is the TaskOutcome's own reading of the ledger's terminal
-        # event (COMMITTED or not). A ``builtin.manager`` composition returns
-        # a ``PipelineResult`` instead, which has no ``ok``: compose returns
-        # FAILED and NEEDS_HUMAN results without raising, so only COMPLETED
-        # closes the row as a success on that door.
-        if hasattr(outcome, "ok"):
-            ok = bool(outcome.ok)
-        elif isinstance(status, PipelineStatus):
-            ok = status is PipelineStatus.COMPLETED
-        else:
-            ok = True
-        exit_code = 0 if ok else 1
-        await self._close_run_row(trace_id, exit_code=exit_code)
-        return outcome
+            try:
+                outcome = await self._dispatch(correlation_id)
+            except BaseException as exc:
+                span.set_attribute("outcome.phase", "FAILED")
+                await self._close_run_row(
+                    trace_id, exit_code=1, error_detail=f"{type(exc).__name__}: {exc}"
+                )
+                raise
+            phase = getattr(outcome, "phase", None)
+            status = getattr(outcome, "status", None)
+            if phase is not None:
+                span.set_attribute("outcome.phase", phase.value)
+            elif isinstance(status, PipelineStatus):
+                # A ``PipelineResult`` carries no ``phase``: its terminal word is
+                # the status enum itself.
+                span.set_attribute("outcome.phase", status.value)
+            # ``ok`` is the TaskOutcome's own reading of the ledger's terminal
+            # event (COMMITTED or not). A ``builtin.manager`` composition returns
+            # a ``PipelineResult`` instead, which has no ``ok``: compose returns
+            # FAILED and NEEDS_HUMAN results without raising, so only COMPLETED
+            # closes the row as a success on that door.
+            if hasattr(outcome, "ok"):
+                ok = bool(outcome.ok)
+            elif isinstance(status, PipelineStatus):
+                ok = status is PipelineStatus.COMPLETED
+            else:
+                ok = True
+            exit_code = 0 if ok else 1
+            await self._close_run_row(trace_id, exit_code=exit_code)
+            return outcome
+        finally:
+            if recorder is not None:
+                # The run's spend honesty block — the runtime-side twin of
+                # the recorder proxy's ``proxy_closed`` block: what the
+                # estimate reached, whether estimation was even active, and
+                # the samples that could not be attributed to any run. It
+                # rides the log line the drive's bind_correlation context
+                # already keys (RFC §10), never fails the run, and the
+                # detach bounds the recorder's memory to the in-flight runs
+                # — including on the failure path, which re-raises.
+                usage_block = recorder.detach(correlation_id)
+                log.info("runtime.usage", **usage_block)
 
     async def _dispatch(self, correlation_id: CorrelationId | uuid.UUID) -> Any:
         """The dispatch itself: read the recorded selection and drive it."""
@@ -865,9 +1075,27 @@ class Runtime:
                     from paa.models import get_model_router
 
                     model_router = get_model_router(settings, ledger_store=ledger)
-                model_adapter = RouterModelAdapter(
-                    model_router, permission_mode=settings.policy.mode
+                # The usage feeder (T-309, INV-06 §(c)): one recorder for
+                # the whole runtime, priced from the operator's own price
+                # table (``settings.cost`` — default zero prices keep
+                # estimation honestly off, exactly the estimator's rule).
+                # The run door attaches one estimator per driven run; the
+                # adapter is the one feeder, so the CostEstimator path is
+                # production-reachable with exactly one feed per call.
+                usage_recorder = TurnUsageRecorder(
+                    prompt_usd_per_mtok=settings.cost.prompt_usd_per_mtok,
+                    completion_usd_per_mtok=settings.cost.completion_usd_per_mtok,
                 )
+                model_adapter = RouterModelAdapter(
+                    model_router,
+                    permission_mode=settings.policy.mode,
+                    usage_recorder=usage_recorder,
+                )
+            else:
+                # An injected model seam owns its own usage story; the run
+                # door then has no recorder to drive, and the injected
+                # adapter's calls are none of this wiring's business.
+                usage_recorder = None
 
             vector_store = graph_store = queue = None
             embedder = None
@@ -1003,6 +1231,7 @@ class Runtime:
                 tracer=tracer,
                 runs=runs,
                 specialist_registry=specialist_registry,
+                usage_recorder=usage_recorder,
             )
 
             if run_recovery:
