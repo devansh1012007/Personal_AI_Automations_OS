@@ -19,6 +19,14 @@ from pathlib import Path
 
 import pytest
 
+# The corpus drives the shipped registry, whose construction pulls the
+# thread package (the external rows validate their bindings at
+# registration) — the same dependency shape the evals suite guards, so a
+# minimal install SKIPS here rather than failing the gate honestly.
+pytest.importorskip(
+    "cryptography", reason="the shipped rows' binding checks need the attest extra"
+)
+
 from paa.evals.routing_corpus import CORPUS_PATH, load_corpus, run_corpus
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
