@@ -1,3 +1,4 @@
+> **Status:** ARCHIVED 2026-12-21 — executed as PR #46 (merged 2026-12-18, merge commit b732d1ee); recorded on the board as "Closed campaign: AMBIENT-ORCHESTRATOR". See docs/agent-ops/BOARD.md and docs/ROADMAP.md.
 # PAA Ambient Orchestrator — execution plan (v1)
 
 - **Status:** ADOPTED as the working plan for the ambient/orchestrator campaign (2026-12-18). Extends `docs/plans/2026-12-15-paa-next-phases.md`; does not replace it.
