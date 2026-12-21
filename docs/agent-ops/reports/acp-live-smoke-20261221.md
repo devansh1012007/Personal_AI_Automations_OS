@@ -13,7 +13,8 @@ No protocol-level fakes anywhere in this run.
 | initialize | handshake pinned v1, capabilities={'loadSession': False} |
 | new_session | sessionId='smoke-session-1' |
 | prompt+stream | turn one stopReason=end_turn, 1 update(s) reached the sink |
-| prompt-again | turn two stopReason='end_turn' |
+| fs-read-allowed | agent's fs/read_text_file INSIDE the workspace was served over the real wire (agent reported 'inside-read:ok:bytes=15') |
+| fs-read-denied | agent's fs/read_text_file OUTSIDE the workspace jail was refused with the typed -32602 (agent reported 'outside-read:refused:code=-32602') |
 | close | teardown ladder completed, exit_code=-15, killed_reason='closed' |
 
 What this attests beyond the protocol-level unit tests: the

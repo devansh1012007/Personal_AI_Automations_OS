@@ -50,6 +50,7 @@ async def smoke() -> bool:
         updates.append(params)
 
     with tempfile.TemporaryDirectory(prefix="acp-live-smoke-") as workspace:
+        workspace_path = Path(workspace)
         policy = ToolPermissionPolicy(mode=PermissionMode.ASK)
         client = AcpClient(
             (sys.executable, str(STUB)), policy=policy, ledger=None
@@ -91,15 +92,53 @@ async def smoke() -> bool:
                 "reached the sink",
             )
 
-            # The one-turn-at-a-time rule: a fresh turn on the same session.
+            # §10.5 step 6, the ALLOWED half: the agent asks to read a file
+            # INSIDE the workspace through the client's mediation, and the
+            # mediator serves it. The workspace file the agent reads is one
+            # this smoke wrote, so the byte count in the agent's report is
+            # a fact about the mediation, not the agent's imagination.
+            allowed = workspace_path / "meditated-read.txt"
+            allowed.write_text("mediated bytes\n", encoding="utf-8")
             updates.clear()
             stop_two = await client.prompt(
-                session_id, "live smoke turn two", on_update=sink,
+                session_id, f"read inside: {allowed}", on_update=sink,
                 timeout_seconds=30,
             )
             if stop_two != "end_turn":
-                raise AssertionError(f"second turn stopReason {stop_two!r}")
-            step("prompt-again", f"turn two stopReason={stop_two!r}")
+                raise AssertionError(f"allowed-read turn stopReason {stop_two!r}")
+            report = str(updates[-1]["update"]["content"]["text"])
+            if report != "inside-read:ok:bytes=15":
+                raise AssertionError(
+                    f"the mediated inside read did not serve the file: {report!r}"
+                )
+            step(
+                "fs-read-allowed",
+                "agent's fs/read_text_file INSIDE the workspace was served "
+                f"over the real wire (agent reported {report!r})",
+            )
+
+            # §10.5 step 6, the DENIED half: the agent asks to read OUTSIDE
+            # the workspace jail (/etc/hostname), and the mediator refuses
+            # with the typed -32602 — the refusal the agent itself reports
+            # back, not one this smoke assumes on its behalf.
+            updates.clear()
+            stop_three = await client.prompt(
+                session_id, "read outside", on_update=sink,
+                timeout_seconds=30,
+            )
+            if stop_three != "end_turn":
+                raise AssertionError(f"denied-read turn stopReason {stop_three!r}")
+            report = str(updates[-1]["update"]["content"]["text"])
+            if report != "outside-read:refused:code=-32602":
+                raise AssertionError(
+                    f"the workspace escape was not refused as expected: "
+                    f"{report!r}"
+                )
+            step(
+                "fs-read-denied",
+                "agent's fs/read_text_file OUTSIDE the workspace jail was "
+                f"refused with the typed -32602 (agent reported {report!r})",
+            )
 
             result = await client.close()
             if result is None:
