@@ -149,7 +149,7 @@ SPECIFICATIONS: dict[str, _Install] = {
         "place_blob", "blobs: crash after the first blob was placed"
     ),
     "ledger-batch-k": _patch_mark_after(
-        lambda phase, value: phase == "ledger-batch-k" and int(value) >= 2,
+        lambda phase, value: phase == "ledger-batch-k" and int(value) >= 1,
         "ledger: crash after batch 1 of 2 committed",
     ),
     "ledger-mid-txn": _patch_ledger_params_mid_transaction(),
