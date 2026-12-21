@@ -55,3 +55,6 @@
 ## Agent roster
 - Wave 0 (10): INV-01..INV-10 (reports/w0-investigation/).
 - Wave 1 (7): IMPL-01..05, RECOVERY-01/02. Wave 2 (9): IMPL-01..04, RECOVERY-03/04, IMPR-01..03, REV-01/02/03+TREV-02. Wave 3 (12): IMPL-01..09, RECOVERY-05/06, IMPR-01/02, REV-01+TREV-02+IMPL-08. Final: FINAL-reviewer, FIN-IMPR-01. ~40 sub-agents total; 5 agent-level tool timeouts occurred — all client-side, zero lost work (recoveries audited every partial diff; one 200-turn ceiling).
+
+## Post-run integration (2026-12-21, final phase)
+Main advanced during the run (PR #72 post-interop marketplace fixes + PR #77 a parallel session's docs truth-sweep). Integration agent INT-01 merged origin/main (6eb89d0c) into this branch (merge 236007cc): 15 conflicts resolved semantically — both sides' behavior survives (PR #72's registry-rollback/declined-registry/pre-launch-refusal tests pass by name next to this run's suites; 1996 collected, 0 failed in the merged area). Full gate re-run post-merge: ruff clean, mypy 315 files, CODE_MAP 0 broken, conventions green, status green, full pytest 4/4 chunks exit 0. Reports: reports/final/INT-01-T-402.md. CI was dispatched on the pre-merge head (run 50903125988, all 9 jobs success) and re-dispatched on the merged head (recorded below at final gate check).
