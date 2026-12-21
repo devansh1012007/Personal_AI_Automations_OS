@@ -2016,6 +2016,16 @@ class ChiefOrchestrator:
                 # Known usage rides when the adapter reported it (the
                 # in-process-style adapters do); honest-absent otherwise.
                 payload["usage_note"] = result.usage_note
+            if result.usage is not None:
+                # T-307 (INV-06 §(c)): the typed attestation's journal
+                # rendering — the per-child usage record with its provenance
+                # label, the authoritative form a roll-up replays. Additive
+                # and honest-absent on rows whose result attested nothing
+                # (a pre-field adapter, a crashed invocation); the note
+                # above stays the legacy rendering, so a row written
+                # before the key replays unchanged (payload-only, no
+                # phase change — the transcript_digest rule).
+                payload["usage"] = _usage_payload(result.usage)
         if event is not EventType.SUBAGENT_CHILD_FINISHED:
             # The park facts are failed/unknown fates' fields: a finished
             # child needs no resume disposition, and its row carries none.
@@ -2163,6 +2173,7 @@ if TYPE_CHECKING:
         AdapterKind,
         InvocationContext,
         InvocationResult,
+        InvocationUsage,
         SubagentAdapter,
     )
     from paa.config import AllocatorSettings
@@ -2708,6 +2719,28 @@ def _internal_agent_result(result: InvocationResult) -> AgentResult[Any]:
             detail=result.detail,
         )
     )
+
+
+def _usage_payload(usage: InvocationUsage) -> dict[str, Any]:
+    """The journal rendering of one typed usage attestation (T-307).
+
+    Verbatim — the three attested counts (``None`` = that side was never
+    attested) and the provenance label, the same counts-and-honesty shape
+    :meth:`paa.models.base.TurnUsage.to_payload` renders at the model seam
+    — never a derived number: the row carries exactly what the adapter
+    attested, and a reader that wants the total applies the same
+    both-sides-known rule the settle's :func:`_attested_usage_steps` does.
+    The no-double-count rule for the roll-up (INV-06 §(c)) is stated by
+    this fidelity: the per-child terminal row is the authoritative
+    per-child record, and nothing re-aggregates a number the row already
+    carries under a second key.
+    """
+    return {
+        "prompt_tokens": usage.prompt_tokens,
+        "completion_tokens": usage.completion_tokens,
+        "total_tokens": usage.total_tokens,
+        "provenance": usage.provenance,
+    }
 
 
 def _attested_usage_steps(
