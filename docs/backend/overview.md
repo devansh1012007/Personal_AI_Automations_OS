@@ -66,7 +66,7 @@ All three converge on `ChiefOrchestrator` (`src/paa/agents/orchestrator.py:172`)
 ## What the backend does NOT do (honest gaps)
 
 - No user authentication or authorization beyond the single permission mode
-  (`PermissionMode`, `core/types.py:466`).
+  (`PermissionMode`, `core/types.py:490`).
 - No multi-user or multi-tenancy.
 - The orchestrator's main task path is model-only; built-in file/shell/git tools run
   through the coder loop, journaled to the ledger (`README.md:256`).

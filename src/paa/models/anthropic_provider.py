@@ -34,6 +34,7 @@ import structlog
 
 from paa.config import dotenv_value
 from paa.models._http import HttpModelProvider
+from paa.models.adapter_blocks import validate_request_blocks
 from paa.models.base import (
     CompletionRequest,
     CompletionResponse,
@@ -64,6 +65,13 @@ _STRUCTURED_TOOL = "emit_result"
 
 class AnthropicProvider(HttpModelProvider):
     """Claude via ``POST /v1/messages``."""
+
+    #: §9.3 block declaration — what this adapter's request/response
+    #: code can genuinely serialise today. Text alone is the honest v1
+    #: declaration; growing this set without the conversion code is a
+    #: capability claim the shared layer refuses on the adapter's behalf.
+    ACCEPTS_INPUT_BLOCKS: frozenset[str] = frozenset({"text"})
+    PRODUCES_OUTPUT_BLOCKS: frozenset[str] = frozenset({"text"})
 
     def __init__(
         self,
@@ -148,6 +156,9 @@ class AnthropicProvider(HttpModelProvider):
     # -- text ---------------------------------------------------------------
 
     async def complete(self, request: CompletionRequest) -> CompletionResponse:
+        # §9.2/§9.4(3): refuse undeclared block types before any
+        # credential release or network I/O.
+        validate_request_blocks(request, self)
         api_key = self._api_key()
         body = self._build_body(request)
         if request.json_schema is not None:
@@ -221,6 +232,10 @@ class AnthropicProvider(HttpModelProvider):
         attempts are spend the caller paid for, exactly as the base class's
         own loop accounts for its repair attempts.
         """
+        # §9.2/§9.4(3): the structured path is the one override that
+        # skips complete(), so it validates blocks itself, before
+        # ``_api_key()`` and before any HTTP send (W6r2 P1).
+        validate_request_blocks(request, self)
         refuse_malformed_schema(schema, provider=self.name)
 
         api_key = self._api_key()

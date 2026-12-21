@@ -25,6 +25,7 @@ from typing import Any
 
 import structlog
 
+from paa.models.adapter_blocks import validate_request_blocks
 from paa.models.base import (
     CompletionRequest,
     CompletionResponse,
@@ -59,6 +60,13 @@ class EchoProvider(ModelProvider):
         opens a socket, so the value is unused here (SPEC DEVIATION
         (docs/adr/0021) lives in :mod:`paa.models._http`).
     """
+
+    #: §9.3 block declaration — what this adapter's request/response
+    #: code can genuinely serialise today. Text alone is the honest v1
+    #: declaration; growing this set without the conversion code is a
+    #: capability claim the shared layer refuses on the adapter's behalf.
+    ACCEPTS_INPUT_BLOCKS: frozenset[str] = frozenset({"text"})
+    PRODUCES_OUTPUT_BLOCKS: frozenset[str] = frozenset({"text"})
 
     def __init__(
         self,
@@ -101,6 +109,9 @@ class EchoProvider(ModelProvider):
         return len(self.calls)
 
     async def complete(self, request: CompletionRequest) -> CompletionResponse:
+        # §9.2/§9.4(3): refuse undeclared block types before any
+        # credential release or network I/O.
+        validate_request_blocks(request, self)
         self.calls.append(request)
 
         if self._remaining_failures > 0:

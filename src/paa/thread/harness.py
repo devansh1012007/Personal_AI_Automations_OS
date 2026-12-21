@@ -59,6 +59,12 @@ __all__ = [
 #: a packaging defect and is refused loudly rather than spawn-checked.
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
+#: The bound on the task brief a binding context may carry. The delegated
+#: task travels the binding's own argv mechanism; it is a work order, not a
+#: transcript — bounded like every other brief in the repo (the
+#: orchestrator's ``_CHILD_PROMPT_CHARS`` carries the same number).
+_MAX_TASK_PROMPT_CHARS = 4000
+
 #: The evidence tiers a binding may declare as its ``evidence_tier_cap``
 #: (ADR-0060): T1 observed, T2 mediated, T3 contained. A cap is the tier
 #: the binding can *prove*; the evals adapter vocabulary names the first
@@ -84,15 +90,28 @@ _VERSION_COMPARATOR_RE = re.compile(r"(>=|<=|==|>|<)\s*(\d+)\.(\d+)\.(\d+)\Z")
 class BindingContext:
     """What a binding may know when it builds one segment's command.
 
-    Deliberately minimal: the workspace the segment runs in, and the thread
-    and segment identities (for env markers the harness can attribute its
-    output to). A binding that needed more than this would be a harness
+    Deliberately minimal: the workspace the segment runs in, the thread and
+    segment identities (for env markers the harness can attribute its
+    output to), and — since delegated command children route through the
+    same registry — the bounded task brief the invocation carries. A thread
+    segment passes none: the workspace's ``TASK.md`` stays the thread's
+    work order. A binding that needed more than this would be a harness
     that is not a harness.
     """
 
     workspace: Path
     thread_id: str
     segment_id: str
+    task_prompt: str = ""
+
+    def __post_init__(self) -> None:
+        if len(self.task_prompt) > _MAX_TASK_PROMPT_CHARS:
+            raise ThreadError(
+                f"the binding task brief exceeds {_MAX_TASK_PROMPT_CHARS} chars "
+                "— a work order is bounded, never a transcript",
+                limit=_MAX_TASK_PROMPT_CHARS,
+                actual=len(self.task_prompt),
+            )
 
 
 def _fixture_script(name: str) -> Path:
@@ -143,7 +162,8 @@ def _marker_env(context: BindingContext) -> dict[str, str]:
     }
 
 
-#: The one-shot brief every vendor row hands its CLI: the workspace's
+#: The one-shot brief a vendor row hands its CLI when the invocation
+#: carries no task of its own (a thread segment): the workspace's
 #: ``TASK.md`` is the work order — the same contract the evals launcher
 #: drives (``evals/harnesses/claude_code.py``). The binding adds no brief
 #: of its own; the handoff packet is already in the workspace.
@@ -151,6 +171,23 @@ _ONE_SHOT_PROMPT = (
     "Read TASK.md in the current directory, complete the task it describes "
     "by editing files in place, then exit."
 )
+
+
+def _brief(context: BindingContext) -> str:
+    """The brief a vendor row's argv ends with.
+
+    The delegated task when the invocation carried one — a command child
+    routed through this registry by the adapter runs the task it was
+    actually delegated, not the thread's TASK.md contract (a delegated
+    child's workspace need not hold a TASK.md at all). A thread segment
+    (no task brief) keeps the one-shot brief above. Either way the brief
+    travels the binding's declared argv mechanism — the trailing prompt
+    slot the row was verified with — and never a command string the
+    adapter assembled.
+    """
+    if context.task_prompt.strip():
+        return context.task_prompt
+    return _ONE_SHOT_PROMPT
 
 
 def _vendor_bin(name: str) -> str:
@@ -187,7 +224,6 @@ def _claude_argv(context: BindingContext) -> tuple[str, ...]:
     record-proxy upgrade belongs to a cooperating run mode, and until it
     is integration-proven this row's cap is T1 and means it.
     """
-    del context  # the workspace is the child's cwd; the brief names TASK.md
     return (
         _vendor_bin("claude"),
         "--print",
@@ -195,7 +231,7 @@ def _claude_argv(context: BindingContext) -> tuple[str, ...]:
         "json",
         "--permission-mode",
         "acceptEdits",
-        _ONE_SHOT_PROMPT,
+        _brief(context),
     )
 
 
@@ -216,7 +252,7 @@ def _codex_argv(context: BindingContext) -> tuple[str, ...]:
         "workspace-write",
         "-C",
         str(context.workspace),
-        _ONE_SHOT_PROMPT,
+        _brief(context),
     )
 
 
@@ -227,8 +263,7 @@ def _opencode_argv(context: BindingContext) -> tuple[str, ...]:
     the segment's; model credentials come from opencode's own provider
     store, so the row needs nothing forwarded from the operator env.
     """
-    del context  # the workspace is the child's cwd; the brief names TASK.md
-    return (_vendor_bin("opencode"), "run", "--format", "json", _ONE_SHOT_PROMPT)
+    return (_vendor_bin("opencode"), "run", "--format", "json", _brief(context))
 
 
 @dataclass(frozen=True, slots=True)

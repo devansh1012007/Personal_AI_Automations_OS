@@ -37,6 +37,7 @@ import structlog
 
 from paa.config import dotenv_value
 from paa.models._http import HttpModelProvider
+from paa.models.adapter_blocks import validate_request_blocks
 from paa.models.base import (
     CompletionRequest,
     CompletionResponse,
@@ -68,6 +69,13 @@ _GEMINI_SCHEMA_KEYS: frozenset[str] = frozenset(
 
 class GeminiProvider(HttpModelProvider):
     """Gemini via ``POST /models/{model}:generateContent``."""
+
+    #: §9.3 block declaration — what this adapter's request/response
+    #: code can genuinely serialise today. Text alone is the honest v1
+    #: declaration; growing this set without the conversion code is a
+    #: capability claim the shared layer refuses on the adapter's behalf.
+    ACCEPTS_INPUT_BLOCKS: frozenset[str] = frozenset({"text"})
+    PRODUCES_OUTPUT_BLOCKS: frozenset[str] = frozenset({"text"})
 
     def __init__(
         self,
@@ -143,6 +151,9 @@ class GeminiProvider(HttpModelProvider):
         )
 
     async def complete(self, request: CompletionRequest) -> CompletionResponse:
+        # §9.2/§9.4(3): refuse undeclared block types before any
+        # credential release or network I/O.
+        validate_request_blocks(request, self)
         api_key = self._api_key()
         started = time.perf_counter()
         payload = await self._post_json(
@@ -241,9 +252,9 @@ def _to_gemini_schema(schema: object) -> dict[str, Any]:
 
     The argument is typed ``object`` rather than ``dict`` because the runtime
     cannot promise a mapping here. :meth:`~paa.models.base.CompletionRequest.with_schema`
-    copies with ``model_copy(update=...)``, which bypasses pydantic's
-    validation, so a schema that was never validated arrives as whatever the
-    caller passed. A non-mapping degrades to an empty schema — the same
+    rebuilds via ``model_validate`` (re-running the block checks), so a
+    non-mapping that survives typing arrives as whatever the caller passed.
+    A non-mapping degrades to an empty schema — the same
     treatment :func:`~paa.models.base.validate_against_schema` and
     :func:`~paa.models.base.minimal_instance_for_schema` give it — rather than
     raising out of a provider call, where the router's escalation machinery

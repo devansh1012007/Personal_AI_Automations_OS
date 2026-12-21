@@ -4,7 +4,7 @@
 
 - **Name:** pipelines — the pipeline platform: declarations, host, journal, registry, conformance, distribution (C8.6), the hosted economy (C9.1) and the authoring kit (C9.5)
 - **Path:** `src/paa/pipelines/`
-- **Main responsibility:** The vocabulary every structured run speaks (SPEC 2's pipeline platform, `docs/plans/2026-11-21-pipeline-platform-spec.md`): a closed declaration contract (ADR-0052), a capability-granting host and facade, a ledger-backed call journal with replay (ADR-0050), a registry of what exists, a six-check conformance standard, the `pipeline` package kind installed from local dirs, pinned git URLs, signed `.paapkg` files and hub listings through the marketplace's five gates (C8.6) — and, since C9.1 lifted the spec's P5 gate by operator order, the hosted half: a publish flow that builds and signs packages into a hub, and hub-source installs that read them back through the same stages; and — since C9.5, the spec's P7 — the authoring kit: `paa pipeline new` scaffolds the four files a new pipeline starts from, proven through the closed parser before success is reported ([`authoring.md`](authoring.md) carries the kit, its worked examples and the protocol compatibility matrix).
+- **Main responsibility:** The vocabulary every structured run speaks (SPEC 2's pipeline platform, `docs/plans/archive/2026-11-21-pipeline-platform-spec.md`): a closed declaration contract (ADR-0052), a capability-granting host and facade, a ledger-backed call journal with replay (ADR-0050), a registry of what exists, a six-check conformance standard, the `pipeline` package kind installed from local dirs, pinned git URLs, signed `.paapkg` files and hub listings through the marketplace's five gates (C8.6) — and, since C9.1 lifted the spec's P5 gate by operator order, the hosted half: a publish flow that builds and signs packages into a hub, and hub-source installs that read them back through the same stages; and — since C9.5, the spec's P7 — the authoring kit: `paa pipeline new` scaffolds the four files a new pipeline starts from, proven through the closed parser before success is reported ([`authoring.md`](authoring.md) carries the kit, its worked examples and the protocol compatibility matrix).
 - **Architectural layer:** Core / orchestration vocabulary
 - **Entrypoints:** `PipelineRegistry.default()` and `select()` (`pipelines/registry.py:427`, `pipelines/registry.py:550`); `declaration_from_manifest()` (`pipelines/registry.py:240`); `SandboxedPipelineRunner` (`pipelines/sandboxed.py:171`); `plan_declared_effects()` (`pipelines/effects_declare.py:286`); `install_pipeline_package()` (`pipelines/packages.py:1383`); `publish_pipeline_package()` (`pipelines/publish.py:309`); the CLI doors `paa pipeline …` (`cli/pipeline.py:48`), `paa pipeline install` (`src/paa/cli/main.py:1327`) and `paa pipeline publish` (`cli/main.py:1426`), `paa pipeline test` (`cli/main.py:1535`) and `paa pipeline new` (`src/paa/cli/pipeline.py:825`)
 - **Public interfaces:** `PipelineDeclaration`, `ParamSpec`, `SlotDeclaration`, `declaration_for` (`slots.py`); `Capability`, `CapabilitySet`, `compute_grants`, `Pipeline`, `CapabilityFacade`, `PipelineResult`, `RunLimits`, `PipelineTask` (`base.py`); `BuiltinPipelineFacade` (`builtin.py`); `SubRunComposer`, `ManagerPipeline`, `run_composition` (`compose.py`); `CallJournal`, `fingerprint`, `read_call_journal` (`journal.py`); `ReplayView`, `ReplayAction` (`replay.py`); `Overlay`, `load_overlay`, `tightened_limits` (`overlay.py`); `PipelineRegistry`, `RegisteredPipeline`, `LocalManifestError` (`registry.py`); `ConformanceCheck`, `ConformanceReport`, `CHECK_NAMES`, `installed_conformance`, `every_builtin_conformance` (`conformance.py`); `SandboxedPipelineRunner`, `PIPELINE_ENTRYPOINT`, `ENTRYPOINT_METHOD` (`sandboxed.py`); `plan_declared_effects`, `parse_declared_effects`, `validate_against_jail`, `mint_declared_effect`, `DeclaredEffect`, `DeclaredEffectRefused`, `MAX_DECLARE_ENTRIES`, `DECLARE_METHOD` (`effects_declare.py`); `PipelinePackageInstaller`, `CapabilityReview`, `ReviewApprover`, `render_review`, `terminal_review_approver`, `refuse_review`, `install_pipeline_package`, `compatibility_refusal`, `registry_for_hub` (`packages.py`); `PublishReport`, `PipelinePublishError`, `load_or_generate_publisher_key`, `publish_pipeline_package` (`publish.py`); `SCAFFOLD_FILES`, `ScaffoldError`, `ScaffoldReport`, `scaffold_pipeline` (`scaffold.py`); `RpcPipelineHost` (`rpc_host.py`)
@@ -188,7 +188,7 @@ point* — the jail is enforced, the claim is not; the manifest layer is the
 cross-check.
 
 ### `pipelines/rpc_host.py` — the streaming step protocol (C9.3, P3)
-`RpcPipelineHost` (`pipelines/rpc_host.py:502`) is the third transport: a
+`RpcPipelineHost` (`pipelines/rpc_host.py:1061`) is the third transport: a
 child process speaking **`paa-pipeline/1`** — NDJSON JSON-RPC 2.0 over the
 child's stdin/stdout on the shared framing kit (`paa/mcp/protocol.py`, the
 same kit ACP rides), the capability **token** delivered out-of-band via an
@@ -208,11 +208,11 @@ within the major from here.
 
 **The declared-effects wire method (P-104, additive per ADR-0055 §2 —
 "new methods may be added").** `ctx.effects.declare`
-(`pipelines/rpc_host.py:369`) is a journalled call with its own seq: the
+(`pipelines/rpc_host.py:763`) is a journalled call with its own seq: the
 child declares `{"effects": [{path, action}]}`, the host validates the
 whole declare through the shared validator against *its* workspace jail,
 mints the effect itself, and rides it on the declare row's own completion
-(`_execute_declare`, `:1218`) — the declare call *is* the owner, so the
+(`_execute_declare`, `:2264`) — the declare call *is* the owner, so the
 journal's owner-must-be-call invariant holds trivially. v1 carries one
 declared effect per declare call (the seq stream is the child's; a run
 declaring K effects pipelines K declare calls) — a larger list refuses the
@@ -367,7 +367,7 @@ codes follow the skills door's contract on both verbs: 0 installed/published,
 ## The hosted economy (C9.1): the loop, end to end
 
 The spec parked the hosted marketplace behind "Do not start it without a
-real author asking" (`docs/plans/2026-11-21-pipeline-platform-spec.md:430`);
+real author asking" (`docs/plans/archive/2026-11-21-pipeline-platform-spec.md:431`);
 the W9 operator order ("make market place and everything that was
 deferred") lifted the gate — the operator is the author asking. What the
 order bought:
@@ -482,7 +482,7 @@ order bought:
   contract this module enforces
 - `docs/adr/0046-coder-event-forward-compatibility.md` — the v-golden event
   discipline the package events follow
-- `docs/plans/2026-11-21-pipeline-platform-spec.md` — the phased plan (P4
+- `docs/plans/archive/2026-11-21-pipeline-platform-spec.md` — the phased plan (P4
   registry, P5 distribution, the gated hosted economy)
 - [`authoring.md`](authoring.md) — the authoring kit (P7): the scaffold,
   the worked examples, the protocol compatibility matrix

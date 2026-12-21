@@ -62,6 +62,7 @@ from paa.models.base import (
     redact,
     redact_detail,
 )
+from paa.models.negotiation import NegotiationGate
 
 if TYPE_CHECKING:
     from paa.ledger.store import LedgerStore
@@ -180,6 +181,7 @@ class EscalatingModelRouter:
         *,
         settings: ModelSettings | Settings | None = None,
         ledger_store: LedgerStore | None = None,
+        negotiation: NegotiationGate | None = None,
     ) -> None:
         # ``settings`` may be the whole runtime configuration or just its
         # ``models`` sub-model, and the two are told apart by their type
@@ -223,6 +225,18 @@ class EscalatingModelRouter:
         self._local = local
         self._frontier = frontier
         self._ledger = ledger_store
+
+        # **The §8.3 negotiation gate, when this router was wired with one.**
+        #
+        # ``None`` — the default — is the pre-negotiation router: every use
+        # of the gate below is guarded on the attribute being present, so
+        # an unwired router's observable behaviour is byte-identical to
+        # before (the §8.5 bullet 1 compatibility pin). When a gate is
+        # wired, capability filtering runs *before* the fixed policy order
+        # below (see :mod:`paa.models.negotiation`): the order is intact,
+        # it is just never handed a candidate that cannot serve the
+        # request.
+        self._negotiation = negotiation
 
         self._semaphore = asyncio.Semaphore(self._settings.max_concurrent_streams)
         self._usage: dict[str, ProviderUsage] = {}
@@ -580,6 +594,21 @@ class EscalatingModelRouter:
         """
         return self._permission_mode if permission_mode is None else permission_mode
 
+    @property
+    def negotiation(self) -> NegotiationGate | None:
+        """The §8.3 negotiation gate this router was wired with, if any.
+
+        Exposed for the same reason :attr:`permission_mode` is: a
+        deployment has to be able to *ask* what governs its routing. The
+        gate — when present — filters candidates by required capability
+        before the escalation policy below is evaluated, and guards the
+        escalation boundary itself; see :mod:`paa.models.negotiation` for
+        the rules it applies. ``None`` is the pre-negotiation router, and
+        the answer a caller can act on: nothing stands between this
+        router's policy order and its providers.
+        """
+        return self._negotiation
+
     # -- routing ------------------------------------------------------------
 
     async def _route(
@@ -594,6 +623,29 @@ class EscalatingModelRouter:
         force_escalate: bool,
         session_id: SessionId | uuid.UUID | None,
     ) -> CompletionResponse | StructuredTurn:
+        # **§8.3 negotiation, before the policy.** When a gate is wired,
+        # capability filtering runs FIRST: the fixed order that follows
+        # picks among the candidates negotiation left eligible, and never
+        # widens the set. A refusal here is a policy answer, not a
+        # provider failure — it must not look like an escalation trigger,
+        # which is exactly why it is not a ``ModelUnavailableError``.
+        #
+        # The schema rides along for the derivation: the structured entry
+        # points carry it as a separate argument, and the gate reads
+        # requirements off the TYPED request, so an unattached schema
+        # would make every structured call look like a plain text call to
+        # the gate — and negotiate the requirement away.
+        gate = self._negotiation
+        gated_request = request
+        if gate is not None:
+            if schema is not None:
+                gated_request = request.with_schema(schema)
+            verdict = gate.check(gated_request)
+            log.info("model.negotiated", **verdict.record.to_payload())
+            if verdict.refused:
+                assert verdict.refusal_error is not None
+                raise verdict.refusal_error
+
         decision = self.evaluate(modality, permission_mode)
 
         if not decision.allowed:
@@ -616,6 +668,20 @@ class EscalatingModelRouter:
             # :meth:`_local_only_error` for why an exception that may hold a
             # credential is never chained.
             raise self._no_frontier_error(trigger, decision, local_error) from None
+
+        if gate is not None:
+            # **§8.3 escalation guard, before the audit write.** Escalation
+            # is a fallback: it is permitted only when the mandate
+            # authorised leaving the machine and only to a candidate that
+            # satisfies the same requirements as the request (no weaker
+            # fallback). Sitting here — not inside the frontier call — is
+            # what keeps a refused escalation from recording a crossing of
+            # the privacy boundary that never happened.
+            egress = gate.escalation_refusal(
+                gated_request, frontier_name=self._frontier.name
+            )
+            if egress is not None:
+                raise egress
 
         await self._record_escalation(
             trigger=trigger,

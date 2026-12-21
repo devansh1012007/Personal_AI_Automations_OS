@@ -118,7 +118,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Category: correctness
 - Component: agents/delegation
 - Location: src/paa/agents/delegation.py:104-113 (`projected = self._node_count + 1` on every propose); 123–129 (`release` removes the edge only); docstring intent at 16–19 and 47–58
-- Root cause: `_node_count` increments on every `propose` and is never decremented by `release`, so the "expanded-node ceiling" (documented as bounding *distinct live nodes* / "wide fan-out") is actually a cumulative delegation budget per correlation. `release` exists specifically to allow sequential fan-out ("a→b, b finishes, a→c…"), but the node budget defeats it: at STANDARD, `max_plan_nodes()` = 3 (core/types.py:593-623 with B=2, D=1), so a fourth sequential delegation in one lineage is refused though at most one node is live.
+- Root cause: `_node_count` increments on every `propose` and is never decremented by `release`, so the "expanded-node ceiling" (documented as bounding *distinct live nodes* / "wide fan-out") is actually a cumulative delegation budget per correlation. `release` exists specifically to allow sequential fan-out ("a→b, b finishes, a→c…"), but the node budget defeats it: at STANDARD, `max_plan_nodes()` = 3 (core/types.py:617-647 with B=2, D=1), so a fourth sequential delegation in one lineage is refused though at most one node is live.
 - Trigger: any agent doing more than `max_plan_nodes()` sequential delegations within one correlation (once delegation gains callers — see below).
 - Expected: ceiling bounds concurrent expanded nodes; released delegations free budget.
 - Actual: budget is consumed permanently, including by re-proposing the same edge after release.

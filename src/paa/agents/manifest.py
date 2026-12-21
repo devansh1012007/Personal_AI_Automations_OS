@@ -85,6 +85,21 @@ class SubagentManifest:
     is enforced at the provider dashboard and recorded here as such. The
     dispatcher surfaces it as an enforcement obligation, never pretends to
     enforce it.
+
+    ``source_package_digest`` / ``source_package_version`` (additive,
+    WS3, interop spec §7.4) bind a registry row to the installed
+    specialist package that shipped it: the exact .paapkg digest the
+    installer registered and the package version it carries. Both default
+    to ``None`` — every built-in row is unbound, and an unbound row
+    dispatches exactly as before (the dispatcher's check (10) stays a
+    documented pass-through for it). A bound row is dispatched only when
+    the dispatch-time trust boundary
+    (:class:`paa.agents.dispatch.PackageTrustBoundary`, implemented by the
+    §7.4 specialist runtime over the install registry) answers that the
+    package is registered, not revoked, and still binds *this* manifest
+    id and version — the digest is the identity, and a manifest bound to
+    a package the registry does not hold is a row that lies about what
+    backs it.
     """
 
     id: str
@@ -102,6 +117,15 @@ class SubagentManifest:
     concurrency_cap: int = 1
     wall_clock_limit_s: int | None = None
     spend_cap: str | None = None
+    source_package_digest: str | None = None
+    """The exact installed package digest backing this row, or ``None``.
+
+    A bare hex sha256 when set (the specialist package contract's digest
+    shape, §7.2); the dispatcher consults the trust boundary over exactly
+    this string, and the §7.4 runtime resolves the specialist by it —
+    never by package name."""
+    source_package_version: str | None = None
+    """The package version ``source_package_digest`` resolves to, or ``None``."""
 
     def __post_init__(self) -> None:
         if not self.id.strip() or not self.version.strip():
@@ -156,6 +180,18 @@ class SubagentManifest:
                 "an external manifest MUST bind a thread-harness row (ADR-0059)",
                 manifest=self.id,
                 harness_kind=self.harness_kind,
+            )
+        if self.source_package_digest is not None and not (
+            len(self.source_package_digest) == 64
+            and all(c in "0123456789abcdef" for c in self.source_package_digest)
+        ):
+            # The digest is the identity dispatch's check (10) consults: a
+            # row bound to a non-sha256 string is a row bound to nothing,
+            # refused at registration rather than at dispatch.
+            raise PaaError(
+                "source_package_digest must be a bare hex sha256 digest when set",
+                manifest=self.id,
+                source_package_digest=f"<{len(self.source_package_digest)} chars>",
             )
 
 

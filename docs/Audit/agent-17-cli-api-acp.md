@@ -70,7 +70,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: correctness / docs
 - Component: cli (doctor) + models wiring (cross-ref wave-1 agent-13 F-13-03 — verified and extended at the CLI surface)
-- Location: src/paa/cli/main.py:661-679 (doctor key check `os.environ.get(name) or dotenv_value(name)`); src/paa/models/anthropic_provider.py:116-130 (`has_credentials`/`_api_key` read `os.environ` only); src/paa/models/gemini_provider.py:125-137 (same); src/paa/models/registry.py:104-118 (`resolved_api_key` env→dotenv) and :388 (dotenv honored **only** on the openai-kind build path); `.env.example:74` ships `ANTHROPIC_API_KEY=`; docs/operations/configuration-and-environment.md:245 documents "`ANTHROPIC_API_KEY` | `dotenv_value` via registry".
+- Location: src/paa/cli/main.py:661-679 (doctor key check `os.environ.get(name) or dotenv_value(name)`); src/paa/models/anthropic_provider.py:130-141 (`has_credentials`/`_api_key` read `os.environ` only); src/paa/models/gemini_provider.py:131-147 (same); src/paa/models/registry.py:105-119 (`resolved_api_key` env→dotenv) and :388 (dotenv honored **only** on the openai-kind build path); `.env.example:74` ships `ANTHROPIC_API_KEY=`; docs/operations/configuration-and-environment.md:245 documents "`ANTHROPIC_API_KEY` | `dotenv_value` via registry".
 - Root cause: `dotenv_value` deliberately never writes `os.environ`; OpenAI-compatible providers resolve the key at build time through `ProviderSpec.resolved_api_key()` (which consults `.env`), but `AnthropicProvider` and `GeminiProvider` re-read the key from `os.environ` at request time, so the promised workflow silently does not apply to them.
 - Trigger: operator puts `ANTHROPIC_API_KEY=…` (or `GEMINI_API_KEY`) in `.env` (the shipped `.env.example` workflow) and sets chat/escalation provider to `anthropic`/`gemini`.
 - Expected: `paa doctor` reports the key per its charter ("never overstates"), and the first turn succeeds.
@@ -99,7 +99,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Category: ux / consistency
 - Component: cli/main.py (doctor et al.) vs serve/init
 - Location: src/paa/cli/main.py:575-576 (`doctor` calls `get_settings()` unguarded), src/paa/cli/main.py:965-984 (`_settings_or_refuse`, the only guard) and init_wizard.py:455-460; also unguarded at chat.py:100 (`_resolved_settings`), chat.py:152 (theme door), acp.py:91 (`Runtime.build`), src/paa/cli/mcp.py:148, eval.py:176, thread.py:126, skills.py:75 (`Runtime.build`).
-- Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:962-976); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
+- Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:992-1006); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
 - Expected: the doctor's own charter — test_doctor.py:125 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
 - Actual: raw pydantic `ValidationError` traceback on stderr, exit 1, from the very command whose job is diagnosing misconfiguration. Same shape for chat/tui/mcp/eval/thread/skills/agent.
@@ -258,7 +258,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: security / ux
 - Component: cli/main.py + api
-- Location: src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:943-958 (escape hatch documented for containers), docs/interfaces/api-reference.md:169-181 ("Authentication: None … by design (single-user, loopback)").
+- Location: src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:973-988 (escape hatch documented for containers), docs/interfaces/api-reference.md:169-181 ("Authentication: None … by design (single-user, loopback)").
 - Trigger: `PAA_ALLOW_NON_LOOPBACK=1 paa serve` (the documented container topology).
 - Expected: the posture is a documented trade-off — but the one state in which the no-auth API is network-reachable deserves an explicit warning line at startup.
 - Actual: the banner prints the same "paa serving on http://…" regardless; nothing notes that every route (submit, run-to-completion, memory write via drain, ledger read) is now unauthenticated.
@@ -332,7 +332,7 @@ The command surface is unusually well-engineered for a project this size: comman
 
 1. **`paa submit`/CLI one-shots against a live `paa serve`** (skill edge case): two `Runtime`s on one SQLite file. Claim-based dispatch and WAL presumably make it safe, but that is storage territory — I traced call sites only. Recommend a storage-agent cross-check of SQLite locking under concurrent writers.
 2. **Double-boot-recovery under F-17-05**: whether concurrent `orchestrator.boot()` sweeps are idempotent is recovery-engine territory (wave-1 recovery owners); my finding only establishes no guard exists.
-3. **`GeminiProvider` build-path nuance**: `build_provider` passes `api_key_env` *names* into the provider (src/paa/models/registry.py:384-396), so the dotenv lookup in `spec.resolved_api_key()` is never used for gemini; F-17-01 covers it, but the router's healthcheck semantics for credential-less frontier providers belong to the models/chat agents (18) to judge.
+3. **`GeminiProvider` build-path nuance**: `build_provider` passes `api_key_env` *names* into the provider (src/paa/models/registry.py:385-397), so the dotenv lookup in `spec.resolved_api_key()` is never used for gemini; F-17-01 covers it, but the router's healthcheck semantics for credential-less frontier providers belong to the models/chat agents (18) to judge.
 4. **`settings.chat.model` composite spellings**: doctor resolves bare provider names ("anthropic"); whether `provider:model` composite spellings exist elsewhere and would be mis-parsed by `resolve_spec` is chat-loop territory (agent 18) — src/paa/chat/loop.py:343/379 suggests `build_provider(settings.model)` handles it; I did not verify the composite grammar.
 5. **uvicorn `--port 0`** silently becomes the settings port (`port or settings.api_port`, main.py:794) — noted in passing; no finding filed as it borders on deliberate.
 6. **ACP real-world conformance** remains the ADR's own stated open item (0053 lines 137–155): this audit can confirm internal consistency, not field-level agreement with agentclientprotocol.com.
