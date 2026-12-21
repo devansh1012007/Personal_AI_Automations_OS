@@ -453,6 +453,14 @@ def export_backup(
     snapshot, a streamed blob copy or a streamed file copy — there is no
     await in the shape, and wrapping them would buy nothing (the CAS's
     own posture, ``ContentAddressedStore``).
+
+    The set is built in a scratch sibling of ``out_dir`` and published
+    by one rename, so a refusal or a crash mid-export never leaves a
+    *manifest-less* directory at ``out_dir`` that looks like a backup:
+    a refused export (a secret-shaped row, a vanished blob) leaves
+    nothing shippable behind, and the worst an interrupted export leaves
+    is a ``paa-backup-export-*`` scratch directory that names itself as
+    scratch.
     """
     _gate_substrate(settings)
     _gate_output_dir(out_dir)
@@ -470,66 +478,84 @@ def export_backup(
     )
     created_at = datetime.now(UTC).isoformat(timespec="seconds")
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    tables_dir = out_dir / "tables"
-    blobs_dir = out_dir / "blobs"
-    files_dir = out_dir / "files"
-    for directory in (tables_dir, blobs_dir, files_dir):
-        directory.mkdir(exist_ok=True)
-
-    scratch = Path(tempfile.mkdtemp(prefix="paa-backup-snapshot-"))
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix="paa-backup-export-", dir=out_dir.parent))
     try:
-        snapshot_path = scratch / "snapshot.db"
-        _snapshot_database(db_path, snapshot_path)
-        conn = sqlite3.connect(f"file:{snapshot_path.as_posix()}?mode=ro", uri=True)
+        tables_dir = staging / "tables"
+        blobs_dir = staging / "blobs"
+        files_dir = staging / "files"
+        for directory in (tables_dir, blobs_dir, files_dir):
+            directory.mkdir(exist_ok=True)
+
+        scratch = Path(tempfile.mkdtemp(prefix="paa-backup-snapshot-"))
         try:
-            boundary = _snapshot_ledger_boundary(conn)
-            workspace_paths, host_paths = _snapshot_provenance(conn)
-            table_entries = {
-                table: _write_table(conn, table, tables_dir) for table in EXPORTED_TABLES
-            }
+            snapshot_path = scratch / "snapshot.db"
+            _snapshot_database(db_path, snapshot_path)
+            conn = sqlite3.connect(f"file:{snapshot_path.as_posix()}?mode=ro", uri=True)
+            try:
+                boundary = _snapshot_ledger_boundary(conn)
+                workspace_paths, host_paths = _snapshot_provenance(conn)
+                table_entries = {
+                    table: _write_table(conn, table, tables_dir)
+                    for table in EXPORTED_TABLES
+                }
+            finally:
+                conn.close()
+
+            blob_entries = [
+                _write_blob(
+                    store, ref.sha256, blobs_dir, zstd_level=settings.storage.zstd_level
+                )
+                for ref in store.iter_blobs()
+            ]
+
+            roots = FILE_TREE_ROOTS + ((WORKSPACE_ROOT,) if include_workspaces else ())
+            file_entries, skipped_symlinks = _write_files_tree(home, files_dir, roots)
         finally:
-            conn.close()
+            shutil.rmtree(scratch, ignore_errors=True)
 
-        blob_entries = [
-            _write_blob(
-                store, ref.sha256, blobs_dir, zstd_level=settings.storage.zstd_level
-            )
-            for ref in store.iter_blobs()
-        ]
+        manifest = {
+            "schema": BACKUP_SCHEMA,
+            "format_version": FORMAT_VERSION,
+            "paa_version": __version__,
+            "created_at": created_at,
+            "schema_version": SCHEMA_VERSION,
+            "substrate": {"relational": "sqlite", "coldlake": "filesystem"},
+            "snapshot": {
+                "method": "sqlite-backup-api",
+                "boundary": boundary,
+                "consistent": True,
+            },
+            "tables": table_entries,
+            "blobs": blob_entries,
+            "files": file_entries,
+            "derived": {
+                "excluded_tables": list(DERIVED_EXCLUDED_TABLES),
+                "rebuild": list(REBUILD_INSTRUCTIONS),
+            },
+            "signing_material": _signing_material(home),
+            "secrets_excluded": list(SECRET_EXCLUDED_PATHS),
+            "provenance": {
+                "workspace_paths": workspace_paths,
+                "absolute_host_paths": host_paths,
+            },
+        }
+        write_manifest(staging, manifest)
 
-        roots = FILE_TREE_ROOTS + ((WORKSPACE_ROOT,) if include_workspaces else ())
-        file_entries, skipped_symlinks = _write_files_tree(home, files_dir, roots)
+        # The publish: one rename, on the same filesystem (the staging
+        # directory is a sibling of the target). POSIX replaces an empty
+        # target directory; a target that appeared non-empty mid-export
+        # refuses the publish rather than merging into it.
+        try:
+            staging.rename(out_dir)
+        except OSError as exc:
+            raise BackupRefusal(
+                f"could not publish the export to {str(out_dir)!r} ({exc}) — the "
+                "target appeared or filled up mid-export; nothing was merged "
+                "into it and the staged set was discarded"
+            ) from exc
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
-
-    manifest = {
-        "schema": BACKUP_SCHEMA,
-        "format_version": FORMAT_VERSION,
-        "paa_version": __version__,
-        "created_at": created_at,
-        "schema_version": SCHEMA_VERSION,
-        "substrate": {"relational": "sqlite", "coldlake": "filesystem"},
-        "snapshot": {
-            "method": "sqlite-backup-api",
-            "boundary": boundary,
-            "consistent": True,
-        },
-        "tables": table_entries,
-        "blobs": blob_entries,
-        "files": file_entries,
-        "derived": {
-            "excluded_tables": list(DERIVED_EXCLUDED_TABLES),
-            "rebuild": list(REBUILD_INSTRUCTIONS),
-        },
-        "signing_material": _signing_material(home),
-        "secrets_excluded": list(SECRET_EXCLUDED_PATHS),
-        "provenance": {
-            "workspace_paths": workspace_paths,
-            "absolute_host_paths": host_paths,
-        },
-    }
-    write_manifest(out_dir, manifest)
+        shutil.rmtree(staging, ignore_errors=True)
 
     result = ExportResult(
         root=out_dir,
