@@ -250,7 +250,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 
 1. Whether `paa/base_worker:v4.1` and `paa/toolbox:v1` currently build at all — no gate or test can answer; needs one operator/CI build (F-22-06).
 2. Whether `runtime._try_queue` silently degrades the compose topology to the sqlite queue when redis is misconfigured (AGENTS.md:105-106: factories "degrade, they never raise") — cross-module with agent-21; if true, the untested backend (F-22-01) is also skippable at runtime in the shipped topology, silently.
-3. The actions/checkout SHA `3d3c42e5…` labelled "v7.0.1" and setup-python `6d4fd22b…` "v7.1.0" (ci.yml:247,254) — the pinning practice is right, but this audit cannot verify offline that the SHAs correspond to the labelled releases (supply-chain assertion, not verifiable here).
+3. The actions/checkout SHA `3d3c42e5…` labelled "v7.0.1" and setup-python `6d4fd22b…` "v7.1.0" (ci.yml:250,257) — the pinning practice is right, but this audit cannot verify offline that the SHAs correspond to the labelled releases (supply-chain assertion, not verifiable here).
 4. Dockerfile.embed installs the tree's current source over whatever local `paa/runtime:4.1` exists; outside CI, a stale local tag yields a derived image mixing old base deps with new source (`pip check` catches dependency inconsistency, not provenance) — flagged for the deployment-docs owner.
 5. `docs/deployment/docker.md` (1,068 LOC) was sampled only at the sections the deployment tests cite; a full read is delegated to whoever owns the deployment-docs slice.
 6. Whether numpy>=1.26 / pydantic>=2.9 etc. actually install on Python 3.11 and 3.13 (F-22-02) cannot be verified offline; it is exactly what the missing matrix job would answer.

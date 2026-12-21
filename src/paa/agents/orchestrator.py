@@ -1799,7 +1799,7 @@ class ChiefOrchestrator:
                 budget_authority=budget_authority,
                 resume_policy=mandate.resume_policy,
                 parked=False,
-                detail=_child_detail(exc.message, exc.details.get("reason")),
+                detail=_abandon_child_failure(self, child_ctx, exc),
             )
             return AgentResult.failure(exc)
         except Exception as exc:
@@ -1833,7 +1833,7 @@ class ChiefOrchestrator:
                     detail=_child_detail(f"{type(exc).__name__}: {exc}", None),
                 )
             )
-        event, exit_state, timed_out, cancelled = _child_terminal_fate(result)
+        event, exit_state, timed_out, cancelled = _spawn_fate(self, child_ctx, result)
         parked = (mandate.resume_policy or "park") == "park"
         await self._emit_child_terminal(
             ctx,
@@ -2583,4 +2583,26 @@ def _internal_agent_result(result: InvocationResult) -> AgentResult[Any]:
             detail=result.detail,
         )
     )
+
+
+def _abandon_child_budget(orchestrator: Any, child_ctx: Any) -> None:
+    """Release the lineage reservation when the adapter proves no spawn occurred."""
+    ledger = orchestrator._budget_ledgers.get(child_ctx.correlation_id)
+    if ledger is not None:
+        ledger.abandon(str(child_ctx.task_id))
+
+
+def _abandon_child_failure(orchestrator: Any, child_ctx: Any, exc: PaaError) -> str:
+    """Record the same bounded refusal detail after abandoning pre-launch spend."""
+    _abandon_child_budget(orchestrator, child_ctx)
+    return _child_detail(exc.message, exc.details.get("reason"))
+
+
+def _spawn_fate(
+    orchestrator: Any, child_ctx: Any, result: Any
+) -> tuple[EventType, str | None, bool, bool]:
+    """Map an adapter result, abandoning only an explicit no-spawn outcome."""
+    if result.exit_state == "spawn_refused":
+        _abandon_child_budget(orchestrator, child_ctx)
+    return _child_terminal_fate(result)
 
