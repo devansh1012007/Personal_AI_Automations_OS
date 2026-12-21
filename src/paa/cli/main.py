@@ -32,6 +32,7 @@ from paa import __version__
 from paa.cli.acp import app as acp_app
 from paa.cli.attest import attest_app
 from paa.cli.attest import verify as verify_command
+from paa.cli.backup import backup_app
 from paa.cli.chat import app as chat_app
 from paa.cli.chat import resolve_theme_option
 from paa.cli.coder import register_agent
@@ -1863,6 +1864,17 @@ app.add_typer(profile_app, name="profile")
 # whole ledger. Defined beside the other commands, registered here with
 # the rest of the groups.
 app.add_typer(ledger_app, name="ledger")
+
+# ``paa backup`` is a group because portability (spec §6.1) is three verbs
+# over one directory format (``paa-backup/1``, INV-09): ``export`` writes
+# the set (snapshot-cut tables + blobs + files, secrets excluded by path
+# and by shape), ``import`` restores it into an empty install idempotently
+# at every durable boundary (fault class 10), and ``verify`` checks a set
+# against its own manifest offline. The ledger's own JSONL consumer-view
+# door (``paa ledger export``) is deliberately separate: two doors, two
+# contracts — the consumer view carries stored digests; the backup set
+# carries the full rows a restore re-seals from.
+app.add_typer(backup_app, name="backup")
 
 
 # ---------------------------------------------------------------------------
