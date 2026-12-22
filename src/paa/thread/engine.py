@@ -1080,6 +1080,14 @@ class ThreadEngine:
                 thread_id=thread_id,
             )
         get_binding(harness)
+        # Validate the Codex-only approval option before journaling a swap.
+        # A rejected option must not leave a transition row for a segment
+        # that will never start.
+        if approve_for_me and harness != "codex":
+            raise ThreadError(
+                "--approve-for-me is supported only by the codex harness",
+                harness=harness,
+            )
         last = thread.segments[-1]
         from_harness = last.harness
         await self._close_dangling(thread)
