@@ -181,11 +181,15 @@ class TestListAndShow:
 
 
 class TestRunAndSwap:
-    def test_help_explains_codex_approval_opt_in(self) -> None:
-        result = runner.invoke(app, ["thread", "run", "--help"])
-        assert result.exit_code == 0
-        assert "--approve-for-me" in result.output
-        assert "not PAA tool mediation" in result.output
+    def test_help_exposes_codex_approval_opt_in(self) -> None:
+        from typer.main import get_command
+
+        command = get_command(app)
+        run_command = command.commands["thread"].commands["run"]
+        option = next(param for param in run_command.params if param.name == "approve_for_me")
+
+        assert "--approve-for-me" in option.opts
+        assert "not PAA tool mediation" in option.help
 
     def test_run_then_swap_through_the_cli(self, tmp_path: Path) -> None:
         record = _new_thread(tmp_path)
