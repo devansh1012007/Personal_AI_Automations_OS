@@ -73,6 +73,11 @@ ROLE_SYSTEM: Final = "system"
 #: the glyph-first role signifier; colour is not involved.
 LABEL_WIDTH: Final = 11
 
+#: The pending-state line the empty live block renders while the model has
+#: been called but no delta has landed (issue #53) — never the word
+#: "streaming": until a delta arrives, nothing is streaming.
+_WAITING_TEXT: Final = "waiting for the model"
+
 
 def _truncate_cells(value: str, width: int) -> str:
     """Truncate at terminal-cell boundaries, reserving one cell for an ellipsis."""
@@ -183,13 +188,16 @@ class _Block:
     Markdown eagerly — their line *count* is the render's line count. Plain
     blocks (users, systems, resumed history) keep only the count until the
     scroll actually touches them, which is what makes a resumed 10k-turn
-    transcript cheap to load and to scroll.
+    transcript cheap to load and to scroll. A ``streaming`` block starts
+    ``waiting`` (sent to the model, no delta yet) and stays waiting until
+    the first delta or a terminal outcome clears it.
     """
 
     role: str
     text: str
     width: int = 0
     streaming: bool = False
+    waiting: bool = False
     markdown: bool = False
     strips: list[Strip] | None = None
 
@@ -235,11 +243,17 @@ class MessageStream(ScrollView):
         self._invalidate_all()
 
     def append_message(self, role: str, text: str, *, streaming: bool = False) -> None:
-        """Append one message block. ``streaming`` marks the live assistant block."""
+        """Append one message block. ``streaming`` marks the live assistant block.
+
+        The live block starts in the waiting state — sent to the model,
+        nothing back yet — so the empty line says what it is doing instead
+        of looking hung (issue #53).
+        """
         block = _Block(
             role=role,
             text=sanitize(text),
             streaming=streaming,
+            waiting=streaming,
             # Stream as plain text; parse Markdown once when the turn completes.
             markdown=role == ROLE_ASSISTANT and not streaming,
         )
@@ -261,6 +275,8 @@ class MessageStream(ScrollView):
         if block is None:
             return
         block.text = sanitize(text)
+        # The first delta landed: the waiting line gives way to the text.
+        block.waiting = False
         self._refresh_block(block)
 
     def finalize_streaming(self, text: str) -> None:
@@ -270,6 +286,7 @@ class MessageStream(ScrollView):
             return
         block.text = sanitize(text)
         block.streaming = False
+        block.waiting = False
         block.markdown = block.role == ROLE_ASSISTANT
         self._refresh_block(block)
 
@@ -279,6 +296,7 @@ class MessageStream(ScrollView):
         if block is None:
             return
         block.streaming = False
+        block.waiting = False
         self._refresh_block(block)
 
     def system_line(self, text: str) -> None:
@@ -304,6 +322,14 @@ class MessageStream(ScrollView):
     def total_lines(self) -> int:
         """Total rendered line count (the virtual height). For tests."""
         return self._total
+
+    @property
+    def is_awaiting_first_delta(self) -> bool:
+        """True while the live block has been sent to the model but no delta
+        has landed yet — the pending state the empty block renders. Exposed
+        for tests (and honest callers); the render itself reads the block."""
+        block = self._active_block()
+        return block is not None and block.waiting
 
     # -- internals -------------------------------------------------------------
 
@@ -474,9 +500,29 @@ class MessageStream(ScrollView):
 
         if not block.text.strip():
             # An empty block still occupies one line (the caret while live),
-            # matching _wrap_lines' own [""] for empty text.
-            caret = Segment("▌", self._caret_style()) if block.streaming else Segment("", _NO_STYLE)
-            strips = [Strip([caret])]
+            # matching _wrap_lines' own [""] for empty text. While the model
+            # has been called but nothing has come back, that one line names
+            # the wait (issue #53) instead of a bare caret: static text,
+            # ellipsised to the body column exactly like the system line, so
+            # the count (1, from _plain_count) and this strip still agree.
+            if block.streaming and block.waiting:
+                line = Text(_WAITING_TEXT)
+                line.truncate(wrap_width, overflow="ellipsis")
+                strips = [
+                    Strip(
+                        [
+                            Segment(line.plain, label_style),
+                            Segment("▌", self._caret_style()),
+                        ]
+                    )
+                ]
+            else:
+                caret = (
+                    Segment("▌", self._caret_style())
+                    if block.streaming
+                    else Segment("", _NO_STYLE)
+                )
+                strips = [Strip([caret])]
             for _ in range(self._gap()):
                 strips.append(Strip.blank(width, _NO_STYLE))
             return strips
