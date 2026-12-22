@@ -154,7 +154,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-22-05 | Medium | dependency compatibility / reproducibili | pyproject + CI + Dockerfile wheelhouse | pyproject.toml:20-33 (core deps: `pydantic>=2.9`, `pydantic-settings>=2.6`, `aio | confirmed | not individually verified | OPEN |
 | F-22-06 | Medium | testing / deployment | deploy/worker, deploy/toolbox, CI | .github/workflows/ci.yml:581-622 (embed-image job builds only `Dockerfile` and ` | confirmed | not individually verified | OPEN |
 | F-22-07 | Medium | testing | tests/deployment + CI | tests/deployment/test_compose_config.py:15-18 ("No YAML parser is needed — and n | confirmed | not individually verified | OPEN |
-| F-23-02 | Medium | docs (staleness/consistency) | docs/ROADMAP.md | docs/ROADMAP.md:30-33 (measured at `4ac96db`: "about 52,000 lines of source, 3,1 | confirmed | not individually verified | OPEN |
+| F-23-02 | Medium | docs (staleness/consistency) | docs/ROADMAP.md | docs/ROADMAP.md:30-35 (measured at `4ac96db`: "about 52,000 lines of source, 3,1 | confirmed | not individually verified | OPEN |
 | F-23-03 | Medium | docs (consistency) | README.md / docs/README.md | README.md:331 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doct | confirmed | not individually verified | OPEN |
 | F-23-04 | Medium | docs (consistency/links) | docs/adr/README.md, AGENTS.md, docs/READ | docs/adr/README.md:22-39 (links to 0001–0007, 0009, 0011–0014, 0016–0018 bodies  | confirmed | not individually verified | OPEN |
 | F-23-05 | Medium | docs (duplication/hygiene) | docs/plans, docs/plans and audits | docs/plans/archive/w3-w5.md == "docs/plans/archive/w3-w5.md" (901 LOC, byte-identical | confirmed | not individually verified | OPEN |
@@ -163,7 +163,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-23-08 | Medium | docs (contradiction) | docs/runtime/background-jobs-and-events. | docs/runtime/background-jobs-and-events.md:20 (table row: "Maintenance | 6h | `D | confirmed | not individually verified | OPEN |
 | F-23-10 | Medium | docs (dated-proposal reads as current) | docs/plans/2026-11-27-polish-roadmap.md | docs/plans/2026-11-27-polish-roadmap.md:3 ("Status: DESIGN. No production code." | confirmed | not individually verified | OPEN |
 | F-23-11 | Medium | docs (config completeness) | docs/operations/configuration-and-enviro | src/paa/config.py:411-412 (`require_explicit_mandate: bool = False`, comment nam | confirmed | not individually verified | OPEN |
-| F-24-01 | Medium | docs | docs/ROADMAP.md | `docs/ROADMAP.md:41-53` (the "Not true yet" list), stale snapshot at `docs/ROADM | confirmed | not individually verified | OPEN |
+| F-24-01 | Medium | docs | docs/ROADMAP.md | `docs/ROADMAP.md:43-57` (the "Not true yet" list), stale snapshot at `docs/ROADM | confirmed | not individually verified | OPEN |
 | F-24-02 | Medium | docs | docs/VISION.md Horizon 0 | `docs/VISION.md:231` ("…a router-backed coder loop; an experimental ACP server." | confirmed | not individually verified | OPEN |
 | F-24-03 | Medium | docs | README.md | `README.md:263` ("No ACP server or client exists … ACP v1 is planned for W7"), ` | confirmed | not individually verified | OPEN |
 | F-24-07 | Medium | consistency | src/paa/models ↔ budget/ledger | `src/paa/models/base.py:511-519` (`ModelResponse.prompt_tokens` / `completion_to | confirmed | not individually verified | OPEN |
@@ -313,9 +313,9 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-24-04 | Low | docs | docs/plans/2026-11-27-polish-roadmap.md  | `docs/plans/2026-11-27-polish-roadmap.md:3-4` ("Status: DESIGN. No production co | confirmed | not individually verified | OPEN |
 | F-24-11 | Low | docs / roadmap | docs/plans/2026-11-21-next-spec-2.md ↔ H | `docs/plans/2026-11-21-next-spec-2.md:36` (gap 9 "Closed by **W7**" lists "no ob | confirmed | not individually verified | OPEN |
 | F-24-12 | Low | consistency | src/paa/context/allocator.py ↔ queue pro | `src/paa/context/allocator.py:270` (the only `queue.claim(StreamName.WORKERS_ALL | confirmed | not individually verified | OPEN |
-| F-24-13 | Low | docs / consistency | ROADMAP H3.2 ↔ src/paa/observe + policy  | H3.2 row `docs/ROADMAP.md:118` ("Accept modes per policy: `off`, `observe` … In  | confirmed | not individually verified | OPEN |
+| F-24-13 | Low | docs / consistency | ROADMAP H3.2 ↔ src/paa/observe + policy  | H3.2 row `docs/ROADMAP.md:123` ("Accept modes per policy: `off`, `observe` … In  | confirmed | not individually verified | OPEN |
 | F-24-14 | Low | docs | docs/plans | `docs/plans/2026-11-21-next-spec-2.md:3` ("Status: PROPOSED-EXECUTED (W4+W5+W6 l | confirmed | not individually verified | OPEN |
-| F-24-15 | Low | docs / roadmap | Horizon 1 H1.1 ↔ coder work tools | H1.1 row `docs/ROADMAP.md:77` ("…run through the sandbox … the tools work under  | confirmed | not individually verified | OPEN |
+| F-24-15 | Low | docs / roadmap | Horizon 1 H1.1 ↔ coder work tools | H1.1 row `docs/ROADMAP.md:82` ("…run through the sandbox … the tools work under  | confirmed | not individually verified | OPEN |
 | F-25-11 | Low | robustness | validation/schema_validator + engine | src/paa/validation/schema_validator.py:212-218, 221-400 and | confirmed | not individually verified | OPEN |
 | F-25-12 | Low | observability / testing | validation/test_runner | src/paa/validation/test_runner.py:203-287 (`parse` reads `exit_code`, `stdout`, | confirmed | not individually verified | OPEN |
 | F-25-13 | Low | security (latent) | validation/workspace | src/paa/validation/workspace.py:354-375 (`backup / relative`, `root / relative` | confirmed | not individually verified | OPEN |
@@ -388,7 +388,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-11-02 | Roadmap gap | roadmap/correctness | `paa.memory.creator` / `paa.storage.graph` | `src/paa/runtime.py:676,793-801,907-918` (creator built without `graph_store`; s | confirmed | not individually verified | OPEN |
 | F-24-05 | Roadmap gap | testing / roadmap | src/paa/evals | `src/paa/evals/harnesses.py:22-26` ("the two adapters shipped here are **scripte | confirmed | not individually verified | OPEN |
 | F-24-06 | Roadmap gap | roadmap | Horizon 1 exit / gate G1 | `docs/operations/2026-11-09-next-spec/g1-decision.md:3` ("Status: PENDING — oper | confirmed | not individually verified | OPEN |
-| F-24-10 | Roadmap gap | roadmap | Horizon 2 / decision gate G2 / belief B3 | H2.6 done-when `docs/ROADMAP.md:103` ("A written measurement: what share of the  | confirmed | not individually verified | OPEN |
+| F-24-10 | Roadmap gap | roadmap | Horizon 2 / decision gate G2 / belief B3 | H2.6 done-when `docs/ROADMAP.md:108` ("A written measurement: what share of the  | confirmed | not individually verified | OPEN |
 | F-24-16 | Roadmap gap | roadmap | VISION validation & kill criteria ↔ meas | Belief table `docs/VISION.md:119-127`; validation test `docs/VISION.md:317-337`; | confirmed | not individually verified | OPEN |
 | F-24-17 | Roadmap gap | roadmap | src/paa/effects ↔ VISION composability a | Implemented slice: `src/paa/effects/registry.py:1-30` ("effects as ledger rows … | confirmed | not individually verified | OPEN |
 | F-25-22 | Roadmap gap | consistency / docs | attest/verify (Scenario J) | src/paa/attest/verify.py:597-639 (`observed == 0` → warning only; `ok` at :627 i | confirmed | not individually verified | OPEN |

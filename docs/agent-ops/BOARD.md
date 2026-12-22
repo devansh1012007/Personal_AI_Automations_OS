@@ -12,7 +12,7 @@ the archive at the bottom. Keep prose out — this is a register, not a report.
 ### Environment (this development sandbox)
 
 - Repo: `/home/z/my-project/Personal_AI_Automations_OS`, branch `main` @ f4777d7
-  at this snapshot; **current main is d7e1781 (verified 2026-12-18)** — the rows
+  at this snapshot; **current main is 35783ab6 (PR #70 merged 2026-12-21)** — the rows
   below were captured at the PR #18 campaign close-out merge and later closes
   (PRs #19–#45) are recorded in the archive sections and in
   `docs/audit/remediation/progress.md`. The sandbox was
@@ -334,7 +334,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Closed campaign: AMBIENT-ORCHESTRATOR — the ambient orchestrator spec + the docs-truth sweep (2026-12-18, merged as the feat/ambient-orchestrator-v1 PR)
 
-- Plan: `docs/plans/2026-12-18-ambient-orchestrator.md`; ADRs 0059-0062; campaign
+- Plan: `docs/plans/archive/2026-12-18-ambient-orchestrator.md`; ADRs 0059-0062; campaign
   summary `docs/agent-ops/20261218-ambient-orchestrator/SUMMARY.md`.
 - Landed: shell protected-path enforcement + adversarial suite (flag True);
   thread crash truth + the worktree merge gate; SubagentManifest + the
@@ -501,7 +501,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   design-lab PR #23 merged as `f7aaacc4`. Phase 2 (Containment honesty, P2-1..P2-6)
   is the next campaign — plan §4. The PAT-rotation operator item (P0-1/A-001) stays open.
 
-### Active campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, closed — merged as PR #21)
+### Closed campaign: P0-SAFETY-HYGIENE — the next-phases spec, Phase 0 (2026-12-15, merged as PR #21)
 
 - Run dir: `docs/agent-ops/archive/20261215-p0-safety-hygiene/`; adopted plan:
   `docs/plans/2026-12-15-paa-next-phases.md` (P0→P7; this campaign executes Phase 0 only).

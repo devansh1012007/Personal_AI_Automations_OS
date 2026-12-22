@@ -9,4 +9,4 @@
   4. **Enablement gate for the code scope:** the adversarial protected-path suite (file tools, shell, git, symlink — 100% refusal) live in CI, `paa rollback` proven against a config-engineer change, and operator review of this ADR's deny list. Config scope is live now; code scope flips only when all three hold.
   5. **Credentials never touch the engineer:** the broker (ROADMAP H2.5, v0 landed) releases scoped secrets to connector processes by allowlist; the config file holds no secrets and the engineer's proposals cannot read credential material.
 - **Consequences:** harness customisation starts without self-modification risk; the deny list is testable (a suite asserting every protected write is refused); the code-scope flip is a recorded operator decision, not a silent default.
-- **References:** `docs/plans/2026-12-18-ambient-orchestrator.md` §1 item 6; ADR-0059, ADR-0061.
+- **References:** `docs/plans/archive/2026-12-18-ambient-orchestrator.md` §1 item 6; ADR-0059, ADR-0061.
