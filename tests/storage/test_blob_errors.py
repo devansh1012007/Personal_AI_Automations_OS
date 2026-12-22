@@ -49,6 +49,7 @@ import io
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 import zstandard
@@ -73,6 +74,8 @@ from paa.storage.coldlake.minio_backend import (
     _S3_REFUSED_CODES,
     _S3_RETRYABLE_CODES,
     _S3_UNREACHABLE_CLASS_NAMES,
+    S3BlobStore,
+    _head_bucket_refusal_message,
     _translate_s3_error,
 )
 
@@ -795,3 +798,119 @@ def test_a_paa_error_is_never_a_blob_error() -> None:
     """
     assert issubclass(BlobError, PaaError)
     assert not issubclass(PaaError, BlobError)
+
+
+# ---------------------------------------------------------------------------
+# The head_bucket refusal carries its remediation (issue #54)
+# ---------------------------------------------------------------------------
+
+
+class _RefusingHeadStubClient:
+    """A client whose ``head_bucket`` refuses — the issue-#54 shape.
+
+    SeaweedFS answers a HEAD on a bucket with no body, so botocore reports
+    the HTTP status as the code: ``403``. ``create_bucket`` records its call
+    so a test can prove a refusal is never taken for an absence.
+    """
+
+    def __init__(self, code: str = "403", *, status: int | None = 403) -> None:
+        self.refusal = ClientError(code, status=status)
+        self.calls: list[str] = []
+
+    def head_bucket(self, *, Bucket: str) -> dict[str, Any]:
+        self.calls.append("head_bucket")
+        raise self.refusal
+
+    def create_bucket(self, **_kwargs: Any) -> dict[str, Any]:
+        self.calls.append("create_bucket")
+        return {}
+
+
+class TestTheHeadBucketRefusal:
+    """The boot-time probe reports a refusal as the fix, not just the fact.
+
+    ``_ensure_bucket`` used to raise ``AccessDenied("the substrate refused
+    the request")`` — true, and useless: an operator staring at a degraded
+    boot had nothing to compare. The refusal now carries the bucket, the
+    endpoint, the credential env-var NAMES and the one compose-specific trap
+    (recreate, don't restart), and it is never followed by ``create_bucket``:
+    an auth refusal is not an absence, and a retry would fail identically.
+    """
+
+    def test_the_raised_refusal_names_the_fix(self) -> None:
+        client = _RefusingHeadStubClient()
+        with pytest.raises(AccessDenied) as excinfo:
+            S3BlobStore(
+                "paa-cold-lake",
+                client=client,
+                endpoint_url="http://seaweedfs:8333",
+                credential_env=("PAA_S3_ACCESS_KEY", "PAA_S3_SECRET_KEY"),
+                ensure_bucket=True,
+            )
+
+        message = excinfo.value.message
+        assert "paa-cold-lake" in message
+        assert "http://seaweedfs:8333" in message
+        assert "PAA_S3_ACCESS_KEY" in message
+        assert "PAA_S3_SECRET_KEY" in message
+        assert "403" in message
+        assert "recreate" in message
+        # The identifiers travel with the error, as before the re-raise.
+        assert excinfo.value.details["s3_code"] == "403"
+        assert excinfo.value.details["op"] == "head_bucket"
+        assert excinfo.value.details["bucket"] == "paa-cold-lake"
+        assert excinfo.value.__cause__ is client.refusal
+
+    def test_the_refusal_is_never_taken_for_an_absence(self) -> None:
+        """A refusal must not reach ``create_bucket`` — 403 is not 404."""
+        client = _RefusingHeadStubClient()
+        with pytest.raises(AccessDenied):
+            S3BlobStore("paa-cold-lake", client=client, ensure_bucket=True)
+
+        assert client.calls == ["head_bucket"]
+
+    def test_a_retryable_head_failure_keeps_the_plain_translation(self) -> None:
+        """Only refusals gain the remediation; a 503 stays ``Unreachable``.
+
+        The remediation is about identity, and identity does not change on a
+        retry — but the retry advice the vocabulary already carries must not
+        be drowned in it either.
+        """
+        client = _RefusingHeadStubClient("503", status=503)
+        with pytest.raises(Unreachable) as excinfo:
+            S3BlobStore("paa-cold-lake", client=client, ensure_bucket=True)
+
+        assert "recreate" not in excinfo.value.message
+
+    def test_a_missing_bucket_still_reaches_create_bucket(self) -> None:
+        """The 403-means-refused branch must not disturb 404-means-absent."""
+        client = _RefusingHeadStubClient("404", status=404)
+        S3BlobStore("paa-cold-lake", client=client, ensure_bucket=True)
+
+        assert client.calls == ["head_bucket", "create_bucket"]
+
+    def test_the_message_helper_spells_the_whole_remediation(self) -> None:
+        """The pure helper is the single source of the message text."""
+        message = _head_bucket_refusal_message(
+            bucket="paa-cold-lake",
+            endpoint="http://seaweedfs:8333",
+            credential_env=("PAA_S3_ACCESS_KEY", "PAA_S3_SECRET_KEY"),
+            s3_code="403",
+        )
+
+        assert "paa-cold-lake" in message
+        assert "http://seaweedfs:8333" in message
+        assert "PAA_S3_ACCESS_KEY" in message
+        assert "PAA_S3_SECRET_KEY" in message
+        assert "403" in message
+        assert "404" in message  # the contrast that makes the reading actionable
+        assert "does NOT re-read .env" in message
+
+    def test_the_helper_degrades_without_the_env_names(self) -> None:
+        """A store built without the env names still reports, minus the names."""
+        message = _head_bucket_refusal_message(
+            bucket="paa-cold-lake", endpoint=None, credential_env=None, s3_code=None
+        )
+
+        assert "paa-cold-lake" in message
+        assert "PAA_S3" not in message

@@ -554,6 +554,49 @@ def _content_length(
         ) from exc
 
 
+def _head_bucket_refusal_message(
+    *,
+    bucket: str,
+    endpoint: str | None,
+    credential_env: tuple[str, str] | None,
+    s3_code: str | None,
+) -> str:
+    """The ``head_bucket`` refusal message, with the remediation spelled out.
+
+    A refusal on ``head_bucket`` is the issue-#54 failure: an S3 server —
+    SeaweedFS in the compose stack — answers 403 when the credentials the
+    client signs with do not match the identity the server loaded, while an
+    **absent** bucket answers 404. The shape of the answer itself therefore
+    says "wrong identity", not "wrong address", and the message says so,
+    with everything the operator needs to act in one reading: the bucket and
+    endpoint that were refused, the driver's code, the env-var **names** the
+    credentials were read from, and the one compose-specific trap — editing
+    ``.env`` does not change a running container's environment, so the
+    containers must be recreated, not restarted.
+
+    Only identifiers go in. The credential values are not available to this
+    function and must never become so: the message reaches the ledger
+    through ``PaaError.to_payload()``.
+    """
+    env_names = (
+        f" The client reads its credentials from {credential_env[0]} and "
+        f"{credential_env[1]}."
+        if credential_env
+        else ""
+    )
+    code = f", s3_code={s3_code!r}" if s3_code else ""
+    place = f"at endpoint {endpoint!r} " if endpoint else ""
+    return (
+        f"the substrate refused head_bucket for bucket {bucket!r} {place}"
+        "(this is a credential/identity refusal, not a missing bucket — an "
+        f"absent bucket answers 404){code}: compare the credentials the "
+        f"client signs with against the identity the server loaded.{env_names} "
+        "After editing .env, recreate the compose containers "
+        "(`docker compose up -d --force-recreate`) — `docker compose restart` "
+        "does NOT re-read .env."
+    )
+
+
 class S3BlobStore:
     """Immutable, compressed, deduplicating blob storage over S3.
 
@@ -576,6 +619,7 @@ class S3BlobStore:
         zstd_level: int = 3,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         ensure_bucket: bool = False,
+        credential_env: tuple[str, str] | None = None,
     ) -> None:
         self._bucket = bucket
         self._prefix = prefix.strip("/")
@@ -584,6 +628,14 @@ class S3BlobStore:
         # Kept for _ensure_bucket: AWS S3 refuses create_bucket outside
         # us-east-1 without a LocationConstraint naming the region.
         self._region = region
+        # Kept for the head_bucket refusal message: the endpoint names *where*
+        # the identity mismatch lives, which is the fact an operator acts on.
+        self._endpoint_url = endpoint_url
+        # The env-var NAMES the credentials were read from — never their
+        # values, which are not available here and must never become so. The
+        # refusal message can then point the operator at the two names to
+        # compare across the client/server boundary (issue #54).
+        self._credential_env = credential_env
         self._owns_client = client is None
 
         if client is not None:
@@ -824,6 +876,31 @@ class S3BlobStore:
             translated = _translate_s3_error(
                 exc, substrate=_SUBSTRATE, bucket=self._bucket, op="head_bucket"
             )
+            if isinstance(translated, AccessDenied):
+                # A refusal is not an absence and is not transient: the same
+                # credentials fail identically however often the request is
+                # repeated, so neither create_bucket nor a retry may follow.
+                # The 403-means-possibly-exists ambiguity rule of
+                # _namespace_is_absent is untouched — this branch runs on a
+                # translated *refusal* only, never on the ambiguous 404. The
+                # message carries the remediation (issue #54); the details
+                # stay exactly what the plain translation carried, so ledger
+                # payloads and callers see no difference but the text.
+                code = translated.details.get("s3_code")
+                raise AccessDenied(
+                    _head_bucket_refusal_message(
+                        bucket=self._bucket,
+                        endpoint=self._endpoint_url,
+                        credential_env=self._credential_env,
+                        s3_code=code if isinstance(code, str) else None,
+                    ),
+                    substrate=_SUBSTRATE,
+                    **{
+                        key: value
+                        for key, value in translated.details.items()
+                        if key != "substrate"
+                    },
+                ) from exc
             if not isinstance(translated, NotFound):
                 raise_blob_error(
                     exc,
@@ -1269,4 +1346,7 @@ def _blob_store_from_settings(settings: Any) -> S3BlobStore:
         secure=settings.s3_secure,
         zstd_level=settings.zstd_level,
         ensure_bucket=True,
+        # The NAMES, so the head_bucket refusal message can point the
+        # operator at the two variables to compare — never the values.
+        credential_env=(settings.s3_access_key_env, settings.s3_secret_key_env),
     )

@@ -785,6 +785,15 @@ def doctor() -> None:
             table.add_row("vector", type(rt.vector_store).__name__ if rt.vector_store else "none")
             table.add_row("graph", type(rt.graph_store).__name__ if rt.graph_store else "none")
             table.add_row("queue", type(rt.queue).__name__ if rt.queue else "none")
+            # The cold-lake row (issue #54): the runtime degrades a broken
+            # blob store to ``None`` at boot (``runtime.blob_store_unavailable``)
+            # — recovery fidelity only, by design — so a SeaweedFS deployment
+            # whose credentials drifted used to boot "healthy" with nothing on
+            # this table saying why the lake was gone. The row builds through
+            # the same factory the boot sweep and the repositories use, so it
+            # reports what a write would actually meet, and a refusal prints
+            # the error's own details plus the remediation.
+            table.add_row("cold lake", _cold_lake_status(settings.storage))
             table.add_row(
                 "model router",
                 type(rt.model_router).__name__ if rt.model_router else "none",
@@ -995,6 +1004,62 @@ async def _sandbox_facts(sandbox: Any) -> dict[str, Any]:
     two surfaces is how they *draw* the facts, not how they obtain them.
     """
     return await collect_sandbox_facts(sandbox)
+
+
+def _cold_lake_status(storage: Any) -> str:
+    """Probe the cold-lake store through the runtime's own factory.
+
+    ``paa.storage.coldlake.get_blob_store`` is the one seam every consumer
+    goes through (the boot sweep, the signal and artifact repositories), so
+    the doctor asks it directly: what it answers is what a write would meet.
+    An S3 construction is the boot-time probe itself — ``ensure_bucket`` is
+    part of the store's construction — so a credential drift surfaces here
+    as the same refusal the boot degraded to ``None``, and the row renders
+    the refusal instead of hiding it. The factory is imported lazily, the
+    same way its callers import it, so a laptop install without the ``s3``
+    extra keeps working.
+    """
+    from paa.storage.coldlake import get_blob_store
+
+    try:
+        store = get_blob_store(storage)
+    except Exception as exc:
+        return _cold_lake_failure_status(exc, storage)
+    close = getattr(store, "close", None)
+    if close is not None:
+        close()
+    if storage.backend_coldlake in ("s3", "minio"):
+        return (
+            f"ok — {type(store).__name__} "
+            f"(bucket={storage.s3_bucket}, endpoint={storage.s3_endpoint})"
+        )
+    return f"ok — {type(store).__name__} ({storage.cold_lake_path})"
+
+
+def _cold_lake_failure_status(exc: Exception, storage: Any) -> str:
+    """Render a failed cold-lake construction as the doctor's honest row.
+
+    A refusal (``AccessDenied``) is the issue-#54 shape: the env-var NAMES
+    are named — from the settings, never the values — beside the error's own
+    details (``str(PaaError)`` carries the bucket, the op, the s3_code) and
+    the identity-mismatch reading, so the row is the fix and not just the
+    fact. Everything else keeps the doctor's existing tone: the error, named.
+    """
+    from paa.core.errors import PaaError
+    from paa.storage.coldlake.errors import AccessDenied
+
+    if isinstance(exc, AccessDenied):
+        return (
+            f"refused — {exc}; credential env names "
+            f"{storage.s3_access_key_env}/{storage.s3_secret_key_env} "
+            "(values are never printed) — compare the credentials the client "
+            "signs with against the identity the server loaded; after editing "
+            ".env recreate the compose containers (restart does not re-read .env)"
+        )
+    if isinstance(exc, PaaError):
+        return f"unavailable — {exc}"
+    return f"failed — {type(exc).__name__}: {exc}"
+
 
 
 def _sandbox_adapter_status(sandbox: Any, facts: Mapping[str, Any]) -> str:

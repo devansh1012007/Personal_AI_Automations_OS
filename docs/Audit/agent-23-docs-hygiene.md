@@ -60,7 +60,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Actual: ACP v1 exists: `paa acp serve`/`paa acp client` (src/paa/cli/acp.py:84,132), full implementation src/paa/acp/ (1,596 LOC), ADR-0053 Accepted ("Recorded 2026-11-25 by Wave 7 task C7.6"), tests/acp/ (7 files), docs/agent-ops/BOARD.md:115 (the W7-C7.6 "ACP v1 … done" row; the audit-time pointer quoted "C7.6 ACP v1 … done in Wave 7" but had already drifted to the H3.1 bullet — wrong-without-broken; re-anchored by reading at the 2026-12-15 board move, re-pointed again at the 2026-12-21 board edit). VISION.md Horizon 0 (~line 229) and ROADMAP.md:38 say an ACP server exists — three top-level docs, three positions, README's is the false one.
 - Impact: README is the doc most readers trust first; this inverts reality for a headline feature and undermines the README's own "honest status" contract.
 - Recommended fix: rewrite the three README lines to reflect ACP v1 shipped (ADR-0053), keep the honest note that gVisor duplex containment for MCP/ACP sessions remains open; align VISION/ROADMAP wording to one position.
-- Missing test: a conventions test asserting that every "X does not exist / is planned" claim in README's status sections names no registered CLI group that exists (`paa acp` is registered at main.py:1847) — a semantic claim lock, which the mechanical path:line lock cannot provide.
+- Missing test: a conventions test asserting that every "X does not exist / is planned" claim in README's status sections names no registered CLI group that exists (`paa acp` is registered at main.py:1912) — a semantic claim lock, which the mechanical path:line lock cannot provide.
 
 ### [F-23-02] ROADMAP "Where things stand" is three waves stale and contradicts the current tree
 - Severity: Medium
@@ -83,7 +83,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Component: README.md / docs/README.md
 - Location: README.md:331 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doctor/serve/mode/tui/agent/memory/chat/mcp`") vs docs/README.md:40 ("`paa submit/run/status/ledger/recover/doctor/serve/agent/mode/tui/memory/chat/mcp/pipeline/observe/attest/verify/rollback`") vs actual registry (src/paa/cli/main.py:128-1541)
 - Root cause: hand-maintained lists; Wave 7/8/9 registrations (observe, attest, verify, record, eval, thread, acp, skills, improve, pipeline, init, rollback) never fully propagated.
-- Trigger: any reader checking CLI surface; the README's Quick start itself (README.md:56-74) uses `paa observe`, `paa record`, `paa attest`, `paa verify` — none of which README.md:331 lists, and `paa acp` (a whole top-level group, main.py:1847) is absent from both lists.
+- Trigger: any reader checking CLI surface; the README's Quick start itself (README.md:56-74) uses `paa observe`, `paa record`, `paa attest`, `paa verify` — none of which README.md:331 lists, and `paa acp` (a whole top-level group, main.py:1912) is absent from both lists.
 - Expected: one accurate inventory, or a generated one.
 - Actual: two contradictory partial lists; real surface is 18 commands/groups including init (main.py:1940) and rollback (main.py:314).
 - Impact: low per-instance but it is the first touchpoint for every new user/agent; also feeds F-23-01's confusion.
