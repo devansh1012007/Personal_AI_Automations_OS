@@ -6,6 +6,14 @@ The drill is the spec's own exit line made executable, so the seed is the
 events, a content-addressed blob written through the CAS, raw rows in the
 user-data tables the STRICT schema validates, and user-data files on disk.
 Nothing is faked at a boundary the backup crosses.
+
+The seed also carries a **superseded fact** — the incumbent created, the
+challenger written through the production :class:`~paa.memory.facts.FactStore`
+door, the incumbent's ``superseded_by`` pointer set by that store's own
+``supersede`` — because production supersession points old→new and the
+exporter dumps rows in rowid order, so the incumbent line always references
+a later line. An import that cannot restore that shape is an import that
+cannot restore any install that ever resolved a memory contradiction.
 """
 
 from __future__ import annotations
@@ -26,6 +34,7 @@ from paa.config import get_settings
 from paa.core.types import EventType
 from paa.ledger.events import LedgerEvent
 from paa.ledger.store import LedgerStore
+from paa.memory.facts import FactRepository
 from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.relational.database import Database, to_iso
 
@@ -47,6 +56,8 @@ class SeededHome:
     correlation_ids: list[uuid.UUID]
     signal_id: str
     entity_id: str
+    incumbent_fact_id: str
+    challenger_fact_id: str
     thread_file: Path
     vault_file: Path
 
@@ -122,8 +133,14 @@ async def _seed_events(ledger: LedgerStore) -> tuple[list[LedgerEvent], list[uui
     return events, correlation_ids
 
 
-async def _seed_user_data(db: Database, store: ContentAddressedStore) -> tuple[str, str]:
-    """One blob-backed signal, one artifact, one entity + one indexed fact."""
+async def _seed_user_data(
+    db: Database, store: ContentAddressedStore
+) -> tuple[str, str, str, str]:
+    """One blob-backed signal, one artifact, one entity, one superseded fact
+    pair — the incumbent written raw (indexed, as a drained install holds it),
+    the challenger and the supersession pointer through the production
+    ``FactStore`` door so the row the export carries is the row production
+    writes."""
     signal_id = str(uuid.uuid4())
     entity_id = str(uuid.uuid4())
     ref = store.put(BLOB_BYTES)
@@ -184,13 +201,14 @@ async def _seed_user_data(db: Database, store: ContentAddressedStore) -> tuple[s
             _now_iso(),
         ),
     )
+    incumbent_fact_id = str(uuid.uuid4())
     await db.execute(
         "INSERT INTO hot_serving_active_facts (id, entity_id, predicate, object_value, "
         "memory_domain, memory_scope, initial_confidence, importance, source_signal_id, "
         "provenance, embedding_status, created_at, last_queried_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
-            str(uuid.uuid4()),
+            incumbent_fact_id,
             entity_id,
             "seeded_by",
             "backup-suite",
@@ -207,7 +225,20 @@ async def _seed_user_data(db: Database, store: ContentAddressedStore) -> tuple[s
             _now_iso(),
         ),
     )
-    return signal_id, entity_id
+    # The production supersession shape: the challenger is *materialized*
+    # after the incumbent (a later rowid, a later JSONL line), and the
+    # incumbent's forward pointer names it — the exact row set a backup of
+    # any install that resolved a contradiction carries.
+    facts = FactRepository(db)
+    challenger_fact_id = await facts.add_fact(
+        entity_id,
+        "seeded_by",
+        "backup-suite-resolved",
+        confidence=0.95,
+        source_signal_id=signal_id,
+    )
+    await facts.supersede(incumbent_fact_id, challenger_fact_id)
+    return signal_id, entity_id, incumbent_fact_id, challenger_fact_id
 
 
 @pytest.fixture
@@ -221,7 +252,7 @@ async def seeded_home(paa_home: Path) -> AsyncIterator[SeededHome]:
         ledger = LedgerStore(db)
         events, correlation_ids = await _seed_events(ledger)
         store = ContentAddressedStore(settings.storage.cold_lake_path)
-        signal_id, entity_id = await _seed_user_data(db, store)
+        signal_id, entity_id, incumbent, challenger = await _seed_user_data(db, store)
         await db.execute(
             "INSERT INTO marketplace_trusted_keys (key_id, public_key, owner, added_at) "
             "VALUES (?, ?, ?, ?)",
@@ -246,6 +277,8 @@ async def seeded_home(paa_home: Path) -> AsyncIterator[SeededHome]:
         correlation_ids=correlation_ids,
         signal_id=signal_id,
         entity_id=entity_id,
+        incumbent_fact_id=incumbent,
+        challenger_fact_id=challenger,
         thread_file=thread_file,
         vault_file=vault_file,
     )

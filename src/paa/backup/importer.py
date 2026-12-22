@@ -759,9 +759,13 @@ async def _restore_tables(
 ) -> dict[str, int]:
     """Restore every non-ledger table, in FK-dependency order.
 
-    Per table: one transaction, so each table is an all-or-nothing unit
-    at its own durable boundary; per row: primary-key existence with the
-    field-for-field equality check (idempotent re-run), else insert.
+    Per table: rows are read, their shape validated against the target's
+    own column contract, and one transaction — so each table is an
+    all-or-nothing unit at its own durable boundary; per row:
+    primary-key existence with the field-for-field equality check
+    (idempotent re-run), else insert. A table that references *itself*
+    (an intra-table forward reference) has SQLite's own deferral armed
+    inside that transaction — see :func:`_table_references_itself`.
     Unknown tables (a newer manifest carried one) are reported, never
     imported — this build does not know their shape.
     """
@@ -774,7 +778,33 @@ async def _restore_tables(
             continue
         rows = read_jsonl_rows(backup_root / entry.file, where=f"table {table}")
         columns = await _table_columns(db, table, entry)
+        _refuse_rows_missing_columns(table, columns, rows)
+        self_referential = await _table_references_itself(db, table)
         async with db.transaction() as conn:
+            if self_referential:
+                # The exporter dumps rows in rowid order and production
+                # supersession points old→new, so the parent row of the
+                # self-reference — the incumbent's ``superseded_by`` — is
+                # always the LATER JSONL line: the incumbent row names a row
+                # the export writes after it. Immediate FK enforcement, which
+                # every ``Database`` connection arms, refused the incumbent's
+                # insert mid-transaction — a backup of any install that ever
+                # resolved a memory contradiction was permanently
+                # unrestorable, and every re-run failed identically.
+                # ``defer_foreign_keys`` is SQLite's own mechanism for exactly
+                # this shape: enforcement moves to COMMIT, where every row of
+                # the table exists. It is safe here because the deferral is
+                # scoped — the pragma resets at COMMIT/ROLLBACK, so it never
+                # leaks into a later table's restore — and because the
+                # table's *other* foreign keys target tables restored EARLIER
+                # in ``EXPORTED_TABLES``'s FK-dependency order, so for them the
+                # deferral is a no-op on satisfied rows and the same refusal
+                # on a dangling one. The alternative (land ``superseded_by``
+                # NULL and backfill) was rejected: a second write path and a
+                # second rewrite the idempotent re-run equality check would
+                # have to reason about, against SQLite's one-statement
+                # mechanism.
+                await conn.execute("PRAGMA defer_foreign_keys=ON")
             for row in rows:
                 await insert_row_if_absent(conn, table, columns, row)
         journal.mark(f"table:{table}")
@@ -783,6 +813,47 @@ async def _restore_tables(
     for table in manifest.unknown_tables:
         log.warning("backup.unknown_table_carried_not_imported", table=table)
     return counts
+
+
+def _refuse_rows_missing_columns(
+    table: str, columns: tuple[str, ...], rows: list[dict[str, Any]]
+) -> None:
+    """Refuse a JSONL row whose keys do not cover the table's columns.
+
+    The manifest pins each file's *bytes*, and the ledger rows already
+    have their shape refusal (``verify_ledger_rows`` records a row missing
+    columns as a chain problem, refusing before anything is written); the
+    table rows had no equivalent, so a row that survived the digest check
+    minus one column reached the insert's ``_row_values`` as a raw
+    ``KeyError`` mid-transaction. The contract checked here is the one the
+    INSERT actually indexes — the target's own column tuple, which
+    ``_table_columns`` has already proved agrees with the manifest's
+    pinned list whenever the manifest carries one — and the refusal lands
+    before the table's transaction opens, so a short row costs no writes.
+    """
+    for index, row in enumerate(rows):
+        missing = [column for column in columns if column not in row]
+        if missing:
+            raise BackupVerificationError(
+                f"table {table} row {index} is missing columns {missing} — the "
+                "manifest pins the file's bytes, not each row's shape; "
+                "refusing rather than writing a short row"
+            )
+
+
+async def _table_references_itself(db: Database, table: str) -> bool:
+    """Whether ``table`` carries a foreign key that targets the table itself.
+
+    Read through the target's live schema
+    (``PRAGMA foreign_key_list``) rather than a hardcoded name: the one
+    self-FK the exported set holds today is ``hot_serving_active_facts.superseded_by``
+    (its other FKs — ``entity_id``, ``source_signal_id`` — target
+    earlier-restored tables, which is what makes the deferral safe), and
+    the next self-FK someone adds to an exported table gets the same
+    restore treatment without this module learning its name.
+    """
+    parents = await db.fetch_all(f"PRAGMA foreign_key_list({table})")
+    return any(str(row["table"]) == table for row in parents)
 
 
 async def _table_columns(db: Database, table: str, entry: TableEntry) -> tuple[str, ...]:
