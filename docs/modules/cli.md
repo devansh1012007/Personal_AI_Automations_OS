@@ -114,3 +114,13 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - [`modules/coder.md`](coder.md) — `paa agent`.
 - [`interfaces/mcp-server.md`](../interfaces/mcp-server.md) — `paa mcp serve` spawn config and tools.
 - [`operations/deployment-and-runtime.md`](../operations/deployment-and-runtime.md) — `paa serve`.
+
+
+### Task counts and audit history
+
+The ledger retains non-terminal chat, coder, pipeline, thread and extension
+histories for inspection. These audit-only lineages are not runnable tasks:
+`paa doctor`, `/health`, the dashboard task table and the stall watchdog
+exclude them from task counts. A lineage that mixes task lifecycle events
+with audit events remains a task. Unknown, empty or unreadable histories are
+kept visible rather than silently hidden.
