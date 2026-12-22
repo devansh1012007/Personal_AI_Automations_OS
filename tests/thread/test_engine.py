@@ -131,6 +131,29 @@ class TestTheSwapAcceptance:
         reread_thread = engine.load(record.id)
         assert reread_thread == second.thread
 
+    async def test_codex_approval_flag_refuses_non_codex_swap_before_journaling(
+        self,
+        engine: ThreadEngine,
+        ledger: LedgerStore,
+        workspace: Path,
+        policy: PolicySettings,
+    ) -> None:
+        record = await engine.create_thread(
+            title="refuse a mismatched approval override",
+            workspace=workspace,
+            policy=policy,
+            default_harness="fake-alpha",
+        )
+        await engine.run_segment(record.id)
+        before = await ledger.read_correlation(record.correlation_id())
+
+        with pytest.raises(ThreadError, match="supported only by the codex harness"):
+            await engine.swap(record.id, harness="fake-beta", approve_for_me=True)
+
+        after = await ledger.read_correlation(record.correlation_id())
+        assert [row.event_type for row in after] == [row.event_type for row in before]
+        assert engine.load(record.id).segments[-1].harness == "fake-alpha"
+
     async def test_swap_to_the_same_harness_is_a_fresh_stint(
         self, engine: ThreadEngine, workspace: Path, policy: PolicySettings
     ) -> None:
