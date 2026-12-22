@@ -154,6 +154,24 @@ class TestRefusals:
             await import_backup(get_settings(), backup_of_seeded)
         assert not (paa_home / JOURNAL_PATH).exists()
 
+    async def test_a_manifest_that_drops_a_canonical_table_refuses(
+        self, paa_home: Path, backup_of_seeded: Path
+    ) -> None:
+        """The import door holds the same line as verify: a set whose
+        manifest dropped a canonical table would restore a partial home
+        and exit 0 (the per-table loop silently skips the missing entry),
+        so it is refused before the journal — or anything — is written."""
+        await _reset_to_booted_empty(paa_home)
+        dropped = "hot_serving_sessions"
+        manifest_path = backup_of_seeded / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        del manifest["tables"][dropped]
+        (backup_of_seeded / "tables" / f"{dropped}.jsonl").unlink()
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+        with pytest.raises(BackupVerificationError, match=dropped):
+            await import_backup(get_settings(), backup_of_seeded)
+        assert not (paa_home / JOURNAL_PATH).exists()
+
     async def test_an_oversized_manifest_line_refuses_at_the_bounded_reader(
         self, paa_home: Path, backup_of_seeded: Path
     ) -> None:

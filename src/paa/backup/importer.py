@@ -95,6 +95,7 @@ from paa.backup.manifest import (
 )
 from paa.backup.verifier import (
     _key_availability,
+    _require_canonical_tables,
     _sha256_file,
     _verify_blobs,
     _verify_files,
@@ -590,6 +591,11 @@ async def import_backup(
             f"manifest has no {LEDGER_TABLE} table — a backup without the "
             "ledger is not a paa-backup/1 set this build can restore"
         )
+    # The verify door's own rule, held on the restore side too: a manifest
+    # that dropped a canonical table would verify green and restore a
+    # partial home (the per-table loop skips the missing entry), so it is
+    # refused here — before the journal, the lock, or any write exists.
+    _require_canonical_tables(manifest)
     settings.ensure_directories()
 
     db = Database(settings.storage.sqlite_path)
