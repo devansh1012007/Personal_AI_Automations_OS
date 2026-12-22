@@ -185,10 +185,10 @@ callable`.
 ## Natural-language assertions and contradictions
 
 The sentence extractor recognises a closed predicate lexicon and assigns direct,
-non-hedged assertions confidence 0.80. Two materially divergent values for the
-same entity and predicate therefore pass through the ordinary contradiction
-scorer and are quarantined for a human decision; memory never silently keeps
-both as active facts.
+non-hedged assertions confidence 0.60. Two materially divergent values for the
+same entity and predicate are scored against a special-cased 0.50 pair
+threshold (below the ordinary 0.75 contradiction threshold) and quarantined
+for a human decision; memory never silently keeps both as active facts.
 
 The current fact model stores positive subject/predicate/object assertions.
 Explicit negative prose (for example, "Atlas does not depend on Borealis") is
