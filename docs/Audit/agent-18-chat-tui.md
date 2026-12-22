@@ -170,7 +170,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Trigger: A provider whose completion exceeds the ceiling, or an operator who assumes the chat budget caps spend.
 - Expected: The budget line the UI advertises ("budget {used}/{ceiling} tokens", src/paa/tui/chat/app.py:677-681) to mean something about the turn's spend.
 - Actual: The gauge reports bundle packing only; output tokens are whatever the provider's fixed 1024 cap yields; no router-level retry/fallback.
-- Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:942-948 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
+- Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:1274-1284 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
 - Recommended fix: Either honor `budget` in `think` (derive the provider max_tokens from the ceiling) or stop accepting it; state the router bypass in one place.
 - Missing test: A facade test asserting the model call's max_tokens is derived from the ceiling (or that passing budget raises).
 
@@ -305,7 +305,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: performance
 - Component: paa.tui.chat.app / widgets
-- Location: src/paa/tui/chat/app.py:701-714 (`_stream_buf` is never cleared on flush; each flush re-joins the whole buffer), widgets.py:284-292 + 348-361 (update_streaming re-sanitizes and re-measures the full text; markdown blocks re-render via `_render_markdown`, src/paa/tui/chat/widgets.py:489-514)
+- Location: src/paa/tui/chat/app.py:701-714 (`_stream_buf` is never cleared on flush; each flush re-joins the whole buffer), widgets.py:284-292 + 348-361 (update_streaming re-sanitizes and re-measures the full text; markdown blocks re-render via `_render_markdown`, src/paa/tui/chat/widgets.py:493-520)
 - Root cause: Flush-by-replace with an ever-growing buffer.
 - Trigger: A long streaming reply from a real provider (echo's 12-char chunks make it visible too for very long replies).
 - Expected: Append-only text updates, or render only the tail.
@@ -361,7 +361,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux
 - Component: paa.tui.chat.errors
-- Location: src/paa/tui/chat/errors.py:109-115 (MODEL_RETRYABLE text: "model error, retrying — ..."), src/paa/tui/chat/resilience.py:151-157 (the final attempt raises without retrying), src/paa/tui/chat/app.py:656-669 (renders this text plus "failures so far: N (circuit opens at 3)")
+- Location: src/paa/tui/chat/errors.py:109-115 (MODEL_RETRYABLE text: "model error, retrying — ..."), src/paa/tui/chat/resilience.py:151-157 (the final attempt raises without retrying), src/paa/tui/chat/app.py:657-678 (renders this text plus "failures so far: N (circuit opens at 3)")
 - Root cause: One microcopy string serves both mid-retry and final-failure paths.
 - Trigger: Third consecutive model failure.
 - Expected: "gave up after 3 attempts; circuit opens" phrasing on the final failure.
