@@ -336,6 +336,7 @@ def _extension_surface(runtime: Runtime) -> ChatExtensionSurface | None:
             scanner=AstSecurityScanner(),
             permission_mode=runtime.settings.policy.mode,
             allow_unverified=False,
+            always_gate_risk_profile=runtime.settings.policy.always_gate_risk_profile,
         )
     except Exception as exc:
         log.warning("chat_tui.extension_surface_unavailable", error=str(exc))

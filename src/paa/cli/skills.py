@@ -66,6 +66,7 @@ def _surface(runtime: Runtime, *, allow_unverified: bool) -> ChatExtensionSurfac
         scanner=AstSecurityScanner(),
         permission_mode=runtime.settings.policy.mode,
         allow_unverified=allow_unverified,
+        always_gate_risk_profile=runtime.settings.policy.always_gate_risk_profile,
     )
 
 
