@@ -48,7 +48,7 @@ Transactional apply with in-memory rollback journal (`PatchApplier.apply`,
 ### `schema_validator.py` — SchemaValidator
 Pure-Python JSON Schema subset; `$ref`/`if`/`then`/`else` always rejected;
 unsupported keywords ignored unless `strict_keywords` (`:340`). Used for skill
-output validation by the USA (`skills/usa.py:48`).
+output validation by the USA (`skills/usa.py:55`).
 
 ### `test_runner.py` — PytestRunner
 Runs `<interpreter> -m pytest` inside a sandbox; `ok` requires positive

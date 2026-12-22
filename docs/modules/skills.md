@@ -17,6 +17,7 @@ execution. The Unified Skill Adapter (`usa.py`) dispatch pipeline:
 1. Discover/resolve contract.
 2. Compile intent (input_schema validation).
 3. Authorize: `required_permissions ⊆` mode grants, **before** sandbox boots.
+3.5. Always-gate risk threshold: the *effective* risk (declared value raised by the permission/provider floors of `risk_gate.py` — metadata cannot lower it) is compared against `always_gate_risk_profile`; at or above it dispatch pauses for the bound approval callback or refuses, still before sandbox boots.
 4. Sandbox-mount + invoke via adapter.
 5. Bound secret proxy (skill never receives the secret).
 6. Validate output against `output_schema`.
@@ -43,7 +44,10 @@ Jaccard re-rank; corrupt rows tolerated (logged, returned None) (`skills/registr
 ### `usa.py` — UnifiedSkillAdapter
 `dispatch(skill_name, arguments, mode, sandbox, secret_broker, ...)` →
 `SkillResult`. Raises `SkillContractError` (unknown/inactive skill, no adapter)
-or `PermissionDeniedError` (missing permissions) before execution (`:168`).
+or `PermissionDeniedError` before execution (`:168`) — now for missing
+permissions *and* the deterministic risk gate: an effective risk at or above
+`always_gate_risk_profile` (floors from `risk_gate.py`) is refused unless the
+optional `gate_callback` approves.
 `_BoundSecretProxy` delegates to broker with bound grants — adapter cannot
 widen permissions (`:70`). `_finalise()` validates output via `SchemaValidator`
 and nudges reliability (`:239`).
@@ -85,8 +89,8 @@ invalidates handle on exit (`skills/secrets.py:522`). Audit log of accesses/deni
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `USA` → `SkillRegistry` | `discover()` | Find contract | `usa.py:132` |
-| `USA` → adapter | `invoke()` | Run skill | `usa.py:168` |
+| `USA` → `SkillRegistry` | `discover()` | Find contract | `usa.py:193` |
+| `USA` → adapter | `invoke()` | Run skill | `usa.py:203` |
 | `USA` → `SecretBroker` | bound proxy | Skills never get secrets | `usa.py:168` |
 | `USA` → `SchemaValidator` | `validate_tool_output()` | Validate skill output | `src/paa/skills/usa.py:239` |
 | `ClawHubAdapter` → `Sandbox` | `run(spec)` | Contained skill entrypoint | `claw_hub.py:435` |
