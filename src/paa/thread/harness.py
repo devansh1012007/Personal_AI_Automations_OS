@@ -107,6 +107,8 @@ class BindingContext:
     thread_id: str
     segment_id: str
     task_prompt: str = ""
+    approve_for_me: bool = False
+    """Opt into Codex's automatic approval review for this one segment."""
 
     def __post_init__(self) -> None:
         if len(self.task_prompt) > _MAX_TASK_PROMPT_CHARS:
@@ -247,17 +249,21 @@ def _codex_argv(context: BindingContext) -> tuple[str, ...]:
     ``-s workspace-write`` (codex's own sandbox posture for the work) and
     ``-C`` pinning its working root to the segment's workspace.
     """
-    return (
+    argv = [
         _vendor_bin("codex"),
         "exec",
         "--json",
         "--skip-git-repo-check",
-        "-s",
-        "workspace-write",
-        "-C",
-        str(context.workspace),
-        _brief(context),
-    )
+    ]
+    if context.approve_for_me:
+        # Codex's supported automatic-review preset combines on-request
+        # approval review with workspace-write. It conflicts with an explicit
+        # --sandbox flag, so do not also pass -s workspace-write here.
+        argv.append("--approve-for-me")
+    else:
+        argv.extend(["-s", "workspace-write"])
+    argv.extend(["-C", str(context.workspace), _brief(context)])
+    return tuple(argv)
 
 
 def _opencode_argv(context: BindingContext) -> tuple[str, ...]:
