@@ -826,7 +826,12 @@ def doctor() -> None:
                 "capture cap",
                 f"{settings.effects.max_capture_bytes} bytes per prior state",
             )
-            table.add_row("open tasks", str(len(await rt.ledger.open_correlations())))
+            from paa.ledger.recovery import open_task_correlations
+
+            table.add_row(
+                "open tasks",
+                str(len(await open_task_correlations(rt.ledger, limit=None))),
+            )
             # Mandate basis counts (N2.4, D-8): three separate facts, never
             # folded into one coverage percentage — an implicit mandate is
             # evidence that no authority was recorded, not evidence of one.
