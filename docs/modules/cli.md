@@ -114,3 +114,22 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - [`modules/coder.md`](coder.md) — `paa agent`.
 - [`interfaces/mcp-server.md`](../interfaces/mcp-server.md) — `paa mcp serve` spawn config and tools.
 - [`operations/deployment-and-runtime.md`](../operations/deployment-and-runtime.md) — `paa serve`.
+
+
+### External thread task-completion and Codex approval
+
+A successful thread segment currently proves that the **harness process** exited
+cleanly. It does not prove that the task's requested files or other deliverables
+were produced. The human summary therefore labels the process result as
+`harness_exit` and says `task_completion=unverified`; the JSON result adds the
+same explicit `task_completion` status and explanation. Inspect the workspace
+and segment evidence before treating the requested work as complete.
+
+For Codex segments, `paa thread run --approve-for-me` (or the same option on
+`paa thread swap`) opts into Codex's automatic approval review with its
+`workspace-write` sandbox. It is deliberately opt-in and uses Codex's supported
+preset instead of the dangerous sandbox-and-approval bypass. The flag is Codex-
+only, does not enable PAA mediation of Codex's native tools, and does not raise
+the binding's T1 evidence cap. Without it, PAA preserves the existing explicit
+workspace-write sandbox argument and the operator's configured approval
+behaviour.
