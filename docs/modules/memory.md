@@ -182,6 +182,24 @@ callable`.
   `tests/storage/test_entity_parity.py` (the same corpus through both
   substrates — `requires_postgres`, skipped without `PAA_TEST_POSTGRES_DSN`).
 
+## Natural-language assertions and contradictions
+
+The sentence extractor recognises a closed predicate lexicon and assigns direct,
+non-hedged assertions confidence 0.80. Two materially divergent values for the
+same entity and predicate therefore pass through the ordinary contradiction
+scorer and are quarantined for a human decision; memory never silently keeps
+both as active facts.
+
+The current fact model stores positive subject/predicate/object assertions.
+Explicit negative prose (for example, "Atlas does not depend on Borealis") is
+not interpreted as a deletion or as a negative fact. The creator refuses the
+whole signal before extraction, returns an `ignored` result with an
+`unsupported explicit negation` error, writes no facts from that signal, and
+persists the explanation in the cold-lake row's `error_detail`. MCP
+`memory_remember` returns that error to its caller. Use the human memory
+conflict workflow to resolve or retract an existing assertion; do not assume
+that a negative sentence automatically retracts it.
+
 ## Known gaps
 
 - `MemorySettings.prune_confidence_floor` (0.15) is an explicit-set-only
