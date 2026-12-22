@@ -39,7 +39,19 @@ from paa.core.errors import PolicyViolation, StorageError
 from paa.models.base import ModelUnavailableError
 from paa.pipelines.base import CapabilityNotGrantedError
 
-__all__ = ["ErrorKind", "classify", "microcopy"]
+__all__ = ["ECHO_NOTICE", "ErrorKind", "classify", "microcopy"]
+
+#: Boot microcopy for the declared default (issue #53): ``paa chat`` with no
+#: model named boots the offline deterministic echo, and nothing used to say
+#: so — the surface looked exactly like a hung real model. One shared
+#: constant so both surfaces (TUI and plain) announce it identically, in the
+#: house what-happened + why + next-action shape.
+ECHO_NOTICE = (
+    "echo model — chat is running the offline deterministic echo model: "
+    "replies are echoes of your message, not a real model's answer. Next: "
+    "/model <name> to switch now, --model <name> at launch, or set "
+    "PAA_CHAT__MODEL in .env"
+)
 
 
 class ErrorKind(str, enum.Enum):
