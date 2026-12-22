@@ -481,8 +481,9 @@ _NEGATED_VERB_ALTERNATION = "|".join(
     re.escape(verb) for verb in sorted(_NEGATED_VERBS, key=len, reverse=True)
 )
 _NEGATED_ASSERTION_RE = re.compile(
-    rf"^.{2,80}?\\s+(?:(?:does\\s+not|do\\s+not|did\\s+not|doesn't|don't|didn't)"
-    rf"\\s+(?:{_NEGATED_VERB_ALTERNATION})\\s+.{2,200}|"
+    rf"^.{2,80}?\s+(?:(?:does\s+not|do\s+not|did\s+not|doesn't|don't|didn't)"
+    rf"\s+(?:{_NEGATED_VERB_ALTERNATION})\s+.{2,200}|"
+    rf"never\s+(?:{_NEGATED_VERB_ALTERNATION})\s+.{2,200}|"
     r"(?:is\s+not|are\s+not|was\s+not|were\s+not|isn't|aren't|wasn't|weren't)"
     r"\s+.{2,200})$",
     re.IGNORECASE,
