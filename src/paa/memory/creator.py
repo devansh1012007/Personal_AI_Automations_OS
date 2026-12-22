@@ -153,6 +153,14 @@ class MalformedSignalError(PaaError):
         self.signal_id = signal_id
 
 
+class UnsupportedAssertionError(Exception):
+    """A clear assertion form the current memory model cannot represent."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class _CommitConflict(Exception):
     """A conflict re-detected inside the commit transaction.
 
@@ -458,6 +466,16 @@ _MEMORY_IMPERATIVE_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: Explicit negative prose cannot be represented by the current positive-only
+#: subject/predicate/object schema. Refuse it before either the rule-based or
+#: optional LLM extractor can silently turn it into an empty candidate set.
+_NEGATED_ASSERTION_RE = re.compile(
+    r"^.{2,120}\s+(?:does\s+not|do\s+not|did\s+not|doesn't|don't|didn't|"
+    r"is\s+not|are\s+not|was\s+not|were\s+not|isn't|aren't|wasn't|weren't|"
+    r"never)\s+.{2,240}$",
+    re.IGNORECASE,
+)
+
 _SENTENCE_RE = re.compile(
     r"^(?P<subject>.{2,80}?)\s+"
     rf"(?P<predicate>{_PREDICATE_ALTERNATION})"
@@ -514,15 +532,16 @@ _HEDGE_RE = re.compile(
 _LEADING_ARTICLE_RE = re.compile(r"^(the|a|an|our|their|its|his|her)\s+", re.IGNORECASE)
 
 #: Extraction confidence by rule, ordered by how much interpretation each does.
-#: An explicit triple states its own structure; a sentence match is a guess made
-#: by thirty regex alternatives. Encoding that difference here is what lets the
-#: contradiction score mean something — a shaky sentence extraction should lose
-#: to a structured one without a human ever being asked.
+#: An explicit triple states its own structure. The sentence path uses a closed
+#: predicate lexicon and rejects questions and hedges, so a direct assertion is
+#: still meaningful evidence. Keep it below structured/key-value facts, but
+#: above the contradiction threshold so two clearly divergent direct statements
+#: reach human quarantine instead of silently coexisting.
 _CONFIDENCE_TRIPLE = 0.95
 _CONFIDENCE_STRUCTURED = 0.90
 _CONFIDENCE_KEY_VALUE = 0.85
 _CONFIDENCE_METADATA = 0.80
-_CONFIDENCE_SENTENCE = 0.60
+_CONFIDENCE_SENTENCE = 0.80
 
 
 class RuleBasedExtractor:
@@ -1267,7 +1286,32 @@ class MemoryCreator:
 
         try:
             _reject_offloaded(envelope)
+            unsupported = _unsupported_negation(envelope.payload)
+            if unsupported is not None:
+                raise UnsupportedAssertionError(
+                    "unsupported explicit negation: the memory store currently "
+                    "supports positive assertions only; no facts were written. "
+                    "Resolve or retract the existing fact through the human "
+                    "memory-conflict workflow."
+                )
             candidates = await self._extractor.extract(envelope)
+        except UnsupportedAssertionError as exc:
+            # Preserve the original signal for audit, but do not pretend that
+            # unsupported polarity was ordinary conversational noise.
+            await self._set_status(
+                envelope, "processed", now=now, error_detail=exc.reason
+            )
+            log.warning(
+                "memory.signal_unsupported_assertion",
+                signal_id=envelope.id,
+                reason=exc.reason,
+            )
+            return ProcessingResult(
+                envelope.id,
+                ProcessingOutcome.IGNORED,
+                error=exc.reason,
+                drop_counts=_snapshot_drop_counts(self._extractor),
+            )
         except MalformedSignalError as exc:
             await self._quarantine_malformed(envelope, str(exc))
             return ProcessingResult(
@@ -1992,15 +2036,21 @@ class MemoryCreator:
         )
 
     async def _set_status(
-        self, envelope: SignalEnvelope, status: str, *, now: datetime | None = None
+        self,
+        envelope: SignalEnvelope,
+        status: str,
+        *,
+        now: datetime | None = None,
+        error_detail: str | None = None,
     ) -> None:
         from paa.storage.relational.database import to_iso, utc_now
 
         if not envelope.persisted:
             return
         await self._db.execute(
-            "UPDATE cold_lake_signals SET sync_status = ?, processed_at = ? WHERE id = ?",
-            (status, to_iso(now or utc_now()), envelope.id),
+            "UPDATE cold_lake_signals SET sync_status = ?, processed_at = ?, "
+            "error_detail = ? WHERE id = ?",
+            (status, to_iso(now or utc_now()), error_detail, envelope.id),
         )
 
     async def _quarantine_malformed(self, envelope: SignalEnvelope, reason: str) -> None:
@@ -2101,6 +2151,29 @@ def _log_drops(envelope: SignalEnvelope, counts: ExtractionDropCounts) -> None:
             dropped=counts.total,
             **counts.as_dict(),
         )
+
+
+def _unsupported_negation(payload: Any) -> str | None:
+    """Find explicit negative prose the positive-only fact schema cannot store.
+
+    Inspect the free-form text/statement fields used by chat and MCP, plus a
+    bare string payload. Structured triples are not rewritten or interpreted
+    here. The returned sentence is diagnostic only and never stored as fact.
+    """
+    candidates: list[str] = []
+    if isinstance(payload, str):
+        candidates.append(payload)
+    elif isinstance(payload, Mapping):
+        for key in ("text", "statement"):
+            value = payload.get(key)
+            if isinstance(value, str):
+                candidates.append(value)
+    for raw in candidates:
+        for chunk in _SENTENCE_SPLIT.split(raw):
+            sentence = chunk.strip().rstrip(".!")
+            if sentence and _NEGATED_ASSERTION_RE.fullmatch(sentence):
+                return sentence
+    return None
 
 
 def _is_storable(candidate: CandidateFact) -> bool:
