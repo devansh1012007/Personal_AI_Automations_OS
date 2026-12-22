@@ -194,8 +194,71 @@ class TestEnvFacts:
         credentials ride its own provider store."""
         assert _binding("claude-code").env_allowlist == ("ANTHROPIC_API_KEY",)
         assert _binding("codex").env_allowlist == ("OPENAI_API_KEY", "CODEX_HOME")
-        assert _binding("opencode").env_allowlist == ()
+        assert _binding("opencode").env_allowlist == (
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+        )
         assert _binding("fake-alpha").env_allowlist == ()
+
+    def test_codex_env_forwards_only_declared_host_values(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        codex_home = tmp_path / "codex-profile"
+        monkeypatch.setenv("CODEX_HOME", str(codex_home))
+        monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+        monkeypatch.setenv("GITHUB_TOKEN", "must-not-cross")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "must-not-cross")
+
+        env = _binding("codex").env_for(_CONTEXT)
+
+        assert env["CODEX_HOME"] == str(codex_home)
+        assert env["OPENAI_API_KEY"] == "test-openai-key"
+        assert "GITHUB_TOKEN" not in env
+        assert "AWS_SECRET_ACCESS_KEY" not in env
+        assert "HOME" not in env
+        assert "PATH" not in env
+
+    def test_codex_home_defaults_to_the_operator_profile(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        monkeypatch.delenv("CODEX_HOME", raising=False)
+
+        env = _binding("codex").env_for(_CONTEXT)
+
+        assert env["CODEX_HOME"] == str(tmp_path / ".codex")
+
+    def test_opencode_gets_the_host_xdg_roots_without_ambient_inheritance(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        config_home = tmp_path / "custom-config"
+        data_home = tmp_path / "custom-data"
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+        monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+        monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+        monkeypatch.setenv("GITHUB_TOKEN", "must-not-cross")
+
+        env = _binding("opencode").env_for(_CONTEXT)
+
+        assert env["XDG_CONFIG_HOME"] == str(config_home)
+        assert env["XDG_DATA_HOME"] == str(data_home)
+        assert env["XDG_STATE_HOME"] == str(tmp_path / ".local" / "state")
+        assert env["XDG_CACHE_HOME"] == str(tmp_path / ".cache")
+        assert "GITHUB_TOKEN" not in env
+        assert "HOME" not in env
+        assert "PATH" not in env
+
+    def test_relative_vendor_state_roots_refuse_instead_of_resolving_in_workspace(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CODEX_HOME", "relative/.codex")
+
+        with pytest.raises(ThreadError, match="must be an absolute path"):
+            _binding("codex").env_for(_CONTEXT)
 
     @pytest.mark.parametrize("name", _REAL_ROWS + _FAKE_ROWS)
     def test_allowlist_entries_are_bare_names_outside_the_reserved_set(
