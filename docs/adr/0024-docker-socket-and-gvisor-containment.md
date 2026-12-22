@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted; amended 2026-12-22 after issue #52 exposed the daemon's gVisor DNS incompatibility.
 
 ## Context
 
@@ -31,9 +31,13 @@ protocol to it. That needs three things the deployment did not have: a container
 that can host an MCP server, a container runtime the daemon can ask for, and a daemon
 that can reach the Docker daemon at all.
 
-The user chose, explicitly: the socket in the `paa` container (simple, effectively host
-root), the daemon itself under `runsc`, the official gVisor release, and HTTP-transport
-MCP alongside stdio.
+The initial choice was explicit: the socket in the `paa` container (simple, effectively
+host root), the daemon itself under `runsc`, the official gVisor release, and HTTP-transport
+MCP alongside stdio. Issue #52 later superseded the daemon-runtime part of that choice:
+the pinned gVisor sandbox network stack cannot reach Docker's embedded DNS on the
+user-defined Compose network, so putting the daemon under `runsc` prevents it from
+resolving its backing services. Socket placement, the official release, and MCP transport
+choices remain unchanged.
 
 ## Decision
 
@@ -195,9 +199,19 @@ choice.
 **The socket is the weakest link in the chain.** It is a deliberate, recorded, and
 reversible decision, but it is real: a compromise of the `paa` daemon is a compromise of
 the host. The path to removing it is the executor sidecar, in which the daemon talks to a
-service that owns the socket over the loopback API and never holds it itself. Until then,
-the daemon should run under `runsc` as well (the `docker-compose.gvisor.yml` override
-does), so the daemon's own syscall surface is bounded.
+service that owns the socket over the loopback API and never holds it itself.
+
+**Issue #52 narrows the original gVisor decision.** On the pinned `release-20261012.0`
+with its default sandbox network stack, a container cannot reach Docker's embedded DNS
+at `127.0.0.11` on the user-defined `paa_net` bridge. Running the daemon under `runsc`
+therefore prevents it from resolving Postgres, Redis, Qdrant and SeaweedFS and causes a
+boot crash-loop. The Compose override leaves the daemon on Docker's default runtime and
+continues to request `runsc` for the worker containers through
+`PAA_SANDBOX__CONTAINER_RUNTIME`. This is a documented containment trade-off: worker
+executions remain behind gVisor, but the daemon's own syscall surface is not bounded by
+gVisor while it holds the Docker socket. Revisit the daemon runtime only when a supported
+runsc network mode can resolve Compose service names, or when the executor sidecar removes
+the daemon's direct socket access. See `docs/deployment/docker.md` and issue #52.
 
 **gVisor strengthens the syscall boundary, and does not weaken the resource
 ceiling.** Docker's `--memory` and `--cpus` are *daemon*-level limits: the daemon
