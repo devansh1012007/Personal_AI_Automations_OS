@@ -18,27 +18,21 @@
 #     skips says nothing about the thing it was written for, and it says
 #     it quietly — which is the quietest way to not test something.
 #
-#   * `python-is-python3`. The sandbox builds its child environment
-#     from scratch with `PATH=/usr/local/bin:/usr/bin:/bin`
+#   * The sandbox's `/usr/bin/python` compatibility alias. The sandbox
+#     builds its child environment from scratch with
+#     `PATH=/usr/local/bin:/usr/bin:/bin`
 #     (`src/paa/sandbox/base.py::build_child_env`) — deliberately not
-#     the host's `PATH`, because the host's `PATH` leaks the
-#     developer's toolchain and can put an attacker-writable
-#     directory ahead of the system ones. `actions/setup-python`'s
-#     interpreter lives in the runner's tool cache and is not on that
-#     PATH. The step below does NOT make the six COMMITTED assertions
-#     pass — they pass without it: the plan step's default command is
-#     `python3 -c ...` (`src/paa/agents/reasoning.py::WorkerCell`, chosen
-#     over `python` for exactly the PEP 394 reason that `python` is not
-#     guaranteed on modern Linux), and the scripted step the assertions
-#     execute is `python3` too (tests/integration/conftest.py), so the
-#     sandbox's minimal PATH finds what it needs on any runner. The
-#     package is kept as belt-and-braces: a plan step MAY carry an
-#     explicitly-`python` command — the name the production worker image
-#     itself runs under (`FROM python:3.12-slim`, deploy/worker) — and
-#     the package is what puts `/usr/bin/python` on the one directory
-#     that PATH can see. **Never widen the sandbox's PATH to work
-#     around this** — that is the security property.
-#
+#     the host's `PATH`, because the host's `PATH` leaks the developer's
+#     toolchain and can put an attacker-writable directory ahead of the
+#     system ones. `actions/setup-python`'s interpreter lives in the
+#     runner's tool cache and is not on that PATH. Most committed plans
+#     use `python3`, but an explicitly-`python` plan needs the PEP 394
+#     alias in `/usr/bin`. Create that alias from the runner's existing
+#     `/usr/bin/python3` directly; do not run apt-get just to install a
+#     symlink, because unrelated third-party apt feeds can make an
+#     otherwise healthy test matrix fail before pytest starts. **Never
+#     widen the sandbox's PATH to work around this** — that is the
+#     security property.#
 #   * the network-fragility convention. A build that dies because one
 #     connection dropped says nothing about the code, so every
 #     network operation retries: pip's own budget (`PIP_RETRIES`,
@@ -369,28 +363,17 @@ jobs:
       # controls, and a build that dies on a dropped connection is
       # indistinguishable from a build that died on a real error.
       # ------------------------------------------------------------------
-      - name: install python-is-python3
+      - name: expose /usr/bin/python alias
         run: |
           set -eu
-          retry() {
-            attempt=0;
-            until "$@"; do
-              attempt=$((attempt + 1));
-              if [ "$attempt" -ge 5 ]; then
-                echo "giving up after $attempt attempts: $*" >&2;
-                return 1;
-              fi;
-              echo "attempt $attempt failed: $* — retrying in $((attempt * 10))s" >&2;
-              sleep $((attempt * 10));
-            done;
-          }
-          retry sudo apt-get -o Acquire::Retries=10 update
-          retry sudo apt-get -o Acquire::Retries=10 install -y --no-install-recommends python-is-python3
-          # The claim, checked rather than asserted. `command -v python`
-          # would find the runner's own tool-cache interpreter and prove
-          # nothing: what matters is the interpreter the SANDBOX can find,
-          # and the sandbox's PATH is /usr/local/bin:/usr/bin:/bin.
+          test -x /usr/bin/python3
+          if [ -e /usr/bin/python ] && [ ! -L /usr/bin/python ]; then
+            echo "::error::refusing to replace a non-symlink /usr/bin/python" >&2
+            exit 1
+          fi
+          sudo ln -sfnT /usr/bin/python3 /usr/bin/python
           test -x /usr/bin/python
+          test "$(readlink -f /usr/bin/python)" = "$(readlink -f /usr/bin/python3)"
           ls -l /usr/bin/python
           /usr/bin/python -c "import sys; print('the interpreter the sandbox will find:', sys.executable)"
 
@@ -1072,12 +1055,17 @@ jobs:
       - name: check the lockfile is fresh
         run: uv lock --check
 
-      - name: install python-is-python3
+      - name: expose /usr/bin/python alias
         run: |
           set -eu
-          sudo apt-get -o Acquire::Retries=10 update
-          sudo apt-get -o Acquire::Retries=10 install -y --no-install-recommends python-is-python3
+          test -x /usr/bin/python3
+          if [ -e /usr/bin/python ] && [ ! -L /usr/bin/python ]; then
+            echo "::error::refusing to replace a non-symlink /usr/bin/python" >&2
+            exit 1
+          fi
+          sudo ln -sfnT /usr/bin/python3 /usr/bin/python
           test -x /usr/bin/python
+          test "$(readlink -f /usr/bin/python)" = "$(readlink -f /usr/bin/python3)"
 
       - name: create the virtualenv
         run: |
