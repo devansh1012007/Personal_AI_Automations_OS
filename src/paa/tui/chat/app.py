@@ -439,24 +439,32 @@ class ChatApp(App[None]):
         chat = self.chat_screen
         if chat is None:
             return
-        if self._session_id is None:
-            sid = await self._wiring.service.create_session()
-            self._session_id = sid
-            self.journal.log("chat.session_created", session_id=str(sid))
-        else:
-            try:
-                await self._wiring.service.resume_session(self._session_id)
-                self.journal.log(
-                    "chat.session_resumed", session_id=str(self._session_id)
-                )
-            except SessionNotFoundError as exc:
-                # A bad --resume id must not brick the app: say what happened,
-                # start fresh. The microcopy names the next action.
-                self._session_id = await self._wiring.service.create_session()
-                self.system_line(
-                    f"could not resume — {exc.message}. Started a new session "
-                    "instead; check the id with /sessions."
-                )
+        try:
+            if self._session_id is None:
+                sid = await self._wiring.service.create_session()
+                self._session_id = sid
+                self.journal.log("chat.session_created", session_id=str(sid))
+            else:
+                try:
+                    await self._wiring.service.resume_session(self._session_id)
+                    self.journal.log(
+                        "chat.session_resumed", session_id=str(self._session_id)
+                    )
+                except SessionNotFoundError as exc:
+                    # A bad --resume id must not brick the app: say what happened,
+                    # start fresh. The microcopy names the next action.
+                    self._session_id = await self._wiring.service.create_session()
+                    self.system_line(
+                        f"could not resume — {exc.message}. Started a new session "
+                        "instead; check the id with /sessions."
+                    )
+        except Exception as exc:
+            # Setup is substrate work (ledger appends, folds); a startup
+            # failure must degrade like the plain surface's does — one
+            # microcopy line, one journal row — not kill the TUI before the
+            # first prompt. The steps below are session-None-safe, so the
+            # app comes up honestly empty and /new can retry.
+            self.report_substrate_error(exc, where="setup")
 
         transcript = await self._load_transcript()
         if transcript:
@@ -571,8 +579,11 @@ class ChatApp(App[None]):
         await self._stop_turn()
         try:
             await self._wiring.service.resume_session(session_id)
-        except SessionNotFoundError as exc:
-            self._report_error(exc)
+        except Exception as exc:
+            # Resume is a fold over the session's lineage — every substrate
+            # failure (not only the unknown id) degrades to microcopy; the
+            # live session stays exactly what it was.
+            self.report_substrate_error(exc, where="switch")
             return
         self._session_id = session_id
         self._last_result = None
@@ -590,12 +601,20 @@ class ChatApp(App[None]):
 
     async def archive_session(self, record: Any) -> None:
         """Archive = CHAT_SESSION_ENDED with the fold's own counters (service API)."""
-        await self._wiring.service.end_session(record.session_id, stopped_reason="archived")
-        self.system_line(
-            f"archived session {str(record.session_id)[:8]} — CHAT_SESSION_ENDED "
-            "recorded; resume still works (it is a re-read)"
-        )
-        self.journal.log("chat.session_archived", session_id=str(record.session_id))
+        try:
+            await self._wiring.service.end_session(
+                record.session_id, stopped_reason="archived"
+            )
+            self.system_line(
+                f"archived session {str(record.session_id)[:8]} — CHAT_SESSION_ENDED "
+                "recorded; resume still works (it is a re-read)"
+            )
+            self.journal.log("chat.session_archived", session_id=str(record.session_id))
+        except Exception as exc:
+            # The ENDED append is a ledger fold: a failed archive is
+            # microcopy, and the session stays live (the refresh below
+            # re-renders that truth). Never a traceback out of the `a` key.
+            self.report_substrate_error(exc, where="archive")
         if isinstance(self.screen, SessionsScreen):
             await self.screen.refresh_sessions()
 
@@ -763,6 +782,37 @@ class ChatApp(App[None]):
                 f"{self._wiring.resilient.consecutive_failures} (circuit opens at "
                 "3) — /doctor resets it"
             )
+
+    def report_substrate_error(self, exc: BaseException, *, where: str) -> str:
+        """Classify → microcopy → journal → chat system note. Never raises.
+
+        The plain surface's degrade (``plain.py``'s setup/slash handlers) as
+        one shared call: any substrate failure on a non-turn path — session
+        setup, switch, archive, a screen refresh, a console worker — lands
+        as one microcopy line, one journal row, and the app keeps running.
+        Raw tracebacks never reach the screen, on this path either.
+
+        Returns the microcopy so screens can also render it in place (the
+        console's status line / a modal note) in addition to the chat
+        system note — the double render is intended: the chat stream must
+        carry the note even while a utility screen is on top, and the
+        console must say so where the operator is looking.
+
+        Sync, never async, and total: call sites wrap substrate I/O in
+        ``except Exception`` — on Python 3.12 ``CancelledError`` inherits
+        ``BaseException``, so worker/screen cancellation still passes
+        through untouched.
+        """
+        kind = classify(exc)
+        note = microcopy(kind, exc)
+        self.system_line(f"{where} — {note}")
+        self.journal.log(
+            "ui.substrate_error",
+            where=where,
+            kind=kind.value,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return note
 
     def _announce(self, title: str, message: str) -> None:
         """Turn-level notification (completion, not per token).

@@ -38,7 +38,6 @@ from textual.widgets import (
 from textual.widgets.data_table import CellDoesNotExist
 
 from paa.chat.loop import CHAT_CAPABILITIES
-from paa.core.errors import PaaError
 from paa.pipelines.conformance import ConformanceReport, render_reports
 from paa.pipelines.registry import RegisteredPipeline
 from paa.tui.chat.console import (
@@ -348,12 +347,20 @@ class SessionsScreen(Screen[None]):
         self.query_one("#session-list", ListView).focus()
 
     async def refresh_sessions(self) -> None:
-        """Fold every session from the ledger and render one card each."""
-        listing = self.query_one("#session-list", ListView)
-        await listing.clear()
-        records = await _chat_app(self).service.list_sessions()
-        for record in records:
-            await listing.append(SessionCard(record))
+        """Fold every session from the ledger and render one card each.
+
+        The read is substrate work guarded in here — every caller (the
+        mount, the ``r`` key, the app's post-archive refresh) inherits the
+        degrade, and a failure leaves the previous cards in place.
+        """
+        try:
+            listing = self.query_one("#session-list", ListView)
+            await listing.clear()
+            records = await _chat_app(self).service.list_sessions()
+            for record in records:
+                await listing.append(SessionCard(record))
+        except Exception as exc:
+            _chat_app(self).report_substrate_error(exc, where="sessions")
 
     async def action_refresh(self) -> None:
         await self.refresh_sessions()
@@ -422,31 +429,39 @@ class MemoryScreen(Screen[None]):
         await self.refresh_memory()
 
     async def refresh_memory(self) -> None:
-        """Pull the real numbers from the substrate — never invented ones."""
-        table = self.query_one("#fact-table", DataTable)
-        kpis, funnel, curator, facts = await _chat_app(self).memory_snapshot()
-        self.query_one("#memory-kpis", Static).update(kpis)
-        self.query_one("#memory-funnel", Static).update(funnel)
-        self.query_one("#memory-curator", Static).update(curator)
-        table.clear()
-        self._facts.clear()
-        for fact in facts:
-            # Cells carry their native values, not display strings: the
-            # table sorts raw cell values, and a stringified count would
-            # rank "9" above "10+" while a %m-%d string inverts across a
-            # year boundary ("never" would rank newest). Rich renders ints
-            # and floats, and _ServedAt renders the short form.
-            table.add_row(
-                fact.id[:12],
-                Text(fact.statement),
-                fact.confidence,
-                fact.use_count,
-                _ServedAt(fact.last_queried_at),
-                fact.domain,
-                key=fact.id,
-            )
-            self._facts[fact.id] = fact
-        self._apply_sort()
+        """Pull the real numbers from the substrate — never invented ones.
+
+        Guarded in here so the mount, the ``r`` key and every post-action
+        refresh inherit the degrade; a failure leaves the previous table
+        rows untouched (stale-but-true beats blank).
+        """
+        try:
+            table = self.query_one("#fact-table", DataTable)
+            kpis, funnel, curator, facts = await _chat_app(self).memory_snapshot()
+            self.query_one("#memory-kpis", Static).update(kpis)
+            self.query_one("#memory-funnel", Static).update(funnel)
+            self.query_one("#memory-curator", Static).update(curator)
+            table.clear()
+            self._facts.clear()
+            for fact in facts:
+                # Cells carry their native values, not display strings: the
+                # table sorts raw cell values, and a stringified count would
+                # rank "9" above "10+" while a %m-%d string inverts across a
+                # year boundary ("never" would rank newest). Rich renders ints
+                # and floats, and _ServedAt renders the short form.
+                table.add_row(
+                    fact.id[:12],
+                    Text(fact.statement),
+                    fact.confidence,
+                    fact.use_count,
+                    _ServedAt(fact.last_queried_at),
+                    fact.domain,
+                    key=fact.id,
+                )
+                self._facts[fact.id] = fact
+            self._apply_sort()
+        except Exception as exc:
+            _chat_app(self).report_substrate_error(exc, where="memory")
 
     def _apply_sort(self) -> None:
         _, key = self.SORT_COLUMNS[self._sort_index % len(self.SORT_COLUMNS)]
@@ -509,7 +524,13 @@ class LedgerScreen(Screen[None]):
         self.query_one("#ledger-filter", Input).focus()
 
     async def refresh_ledger(self) -> None:
-        """Read and verify once; typing filters this cached snapshot only."""
+        """Read and verify once; typing filters this cached snapshot only.
+
+        The substrate reads are guarded in here (the pre-setup branch above
+        needs no guard — it touches no substrate), so the mount, the ``r``
+        key and external awaits all degrade; a failure leaves the previous
+        cache rendered.
+        """
         app = _chat_app(self)
         if app.session_id_or_none is None:
             self.query_one("#chain-badge", Static).update(
@@ -520,12 +541,15 @@ class LedgerScreen(Screen[None]):
             self._verification_cache = (True, [])
             self._ledger_loaded = True
             return
-        events = await app.session_events()
-        ok, problems = await app.verify_chain()
-        self._events_cache = list(events)
-        self._verification_cache = (ok, list(problems))
-        self._ledger_loaded = True
-        self._render_filtered_events()
+        try:
+            events = await app.session_events()
+            ok, problems = await app.verify_chain()
+            self._events_cache = list(events)
+            self._verification_cache = (ok, list(problems))
+            self._ledger_loaded = True
+            self._render_filtered_events()
+        except Exception as exc:
+            app.report_substrate_error(exc, where="ledger")
 
     def _render_filtered_events(self) -> None:
         """Apply the current filter to cached, already-verified events."""
@@ -606,45 +630,50 @@ class PolicyScreen(Screen[None]):
             )
             self.query_one("#denial-table", DataTable).clear()
             return
-        record: ChatSessionRecord | None = await app.service.session_record(
-            app.session_id
-        )
-        grants = ", ".join(sorted(capability.value for capability in CHAT_CAPABILITIES))
-        fence = "isolated" if app.isolated else "cross-session episodic ON"
-        mandate = (
-            record.mandate_ref
-            if record and record.mandate_ref
-            else "implicit (none recorded)"
-        )
-        scope = record.scope if record else "personal"
-        self.query_one("#policy-grants", Static).update(
-            Text(
-                "GRANTS IN EFFECT\n"
-                f" capabilities: {grants}  (minted per turn by the chat host, ADR-0051)\n"
-                f" permission mode: {app.policy_mode} · session fence: {fence}\n"
-                f" scope: {scope} · mandate: {mandate}",
+        try:
+            record: ChatSessionRecord | None = await app.service.session_record(
+                app.session_id
             )
-        )
-        self.query_one("#policy-denials-title", Static).update(
-            Text("DENIAL LOG — the rule that fired, from the ledger", style="bold")
-        )
-        table = self.query_one("#denial-table", DataTable)
-        table.clear()
-        denials: list[LedgerEvent] = await app.denial_log()
-        if not denials:
-            table.add_row("—", Text("no denials recorded for this session"))
-        for event in denials:
-            table.add_row(
-                event.recorded_at.strftime("%m-%d %H:%M:%S"),
-                Text(app.denial_reason(event)),
+            grants = ", ".join(sorted(capability.value for capability in CHAT_CAPABILITIES))
+            fence = "isolated" if app.isolated else "cross-session episodic ON"
+            mandate = (
+                record.mandate_ref
+                if record and record.mandate_ref
+                else "implicit (none recorded)"
             )
-        self.query_one("#policy-clearance-note", Static).update(
-            Text(
-                "pending clearances: not exposed by the chat service in this build — "
-                "refusals are ledger rows (above); clearance actions land with the "
-                "service work (W4-D)."
+            scope = record.scope if record else "personal"
+            self.query_one("#policy-grants", Static).update(
+                Text(
+                    "GRANTS IN EFFECT\n"
+                    f" capabilities: {grants}  (minted per turn by the chat host, ADR-0051)\n"
+                    f" permission mode: {app.policy_mode} · session fence: {fence}\n"
+                    f" scope: {scope} · mandate: {mandate}",
+                )
             )
-        )
+            self.query_one("#policy-denials-title", Static).update(
+                Text("DENIAL LOG — the rule that fired, from the ledger", style="bold")
+            )
+            table = self.query_one("#denial-table", DataTable)
+            table.clear()
+            denials: list[LedgerEvent] = await app.denial_log()
+            if not denials:
+                table.add_row("—", Text("no denials recorded for this session"))
+            for event in denials:
+                table.add_row(
+                    event.recorded_at.strftime("%m-%d %H:%M:%S"),
+                    Text(app.denial_reason(event)),
+                )
+            self.query_one("#policy-clearance-note", Static).update(
+                Text(
+                    "pending clearances: not exposed by the chat service in this build — "
+                    "refusals are ledger rows (above); clearance actions land with the "
+                    "service work (W4-D)."
+                )
+            )
+        except Exception as exc:
+            # The session read and the denial walk are substrate reads; the
+            # mount, the ``r`` key and external awaits all degrade here.
+            app.report_substrate_error(exc, where="policy")
 
     async def action_refresh(self) -> None:
         await self.refresh_policy()
@@ -972,64 +1001,72 @@ class ConsoleScreen(Screen[None]):
         return _chat_app(self).console_service
 
     async def refresh_console(self) -> None:
-        """Pull the real rows from the real registries — never invented ones."""
-        service = self.service
-        pipelines = self.query_one("#console-pipelines", DataTable)
-        pipelines.clear()
-        self._pipeline_rows = {}
-        for row in service.pipeline_rows():
-            if row.name in self._pipeline_rows:
-                # The registry lists one name from every source it scans
-                # (builtin, local, installed) and resolves ``get()`` to the
-                # first match, so the panel shows that same first row and
-                # drops the shadowed duplicate — a bare-name row key would
-                # raise DuplicateKey mid-refresh and exit the app.
-                continue
-            pipelines.add_row(
-                Text(row.name),
-                row.version,
-                row.trust,
-                f"[{row.declaration.evidence_tier}]",
-                "yes" if row.runnable else "no (P3)",
-                Text(row.declaration.description),
-                key=row.name,
-            )
-            self._pipeline_rows[row.name] = row
-        skills = self.query_one("#console-skills", DataTable)
-        skills.clear()
-        self._skill_rows = {}
-        for skill in await service.skill_rows():
-            # The service keys rows by (name, version) — two versions of
-            # one skill are a supported, reachable state (the installer
-            # upserts on (package_name, version)), so the row key carries
-            # the version too and the actions resolve the name through
-            # ``_skill_rows`` instead of through a bare-name key that a
-            # second install would collide with.
-            key = f"{skill.name}/{skill.version}"
-            self._skill_rows[key] = skill
-            skills.add_row(
-                Text(skill.name),
-                skill.version,
-                skill.provider,
-                skill.signature,
-                "live" if skill.active else "staged",
-                key=key,
-            )
-        forks = service.fork_rows()
-        lines = ["PIPELINE FORKS — personal overlays (tighten-only, load-checked)"]
-        if forks:
-            lines.extend(
-                f" {fork.name} ← {fork.source} ({fork.note}) — {fork.path}"
-                for fork in forks
-            )
-        else:
-            lines.append(
-                " none — f on a pipeline seeds one under "
-                "PAA_HOME/pipelines/overlays/"
-            )
-        for name, reason in service.local_manifest_errors().items():
-            lines.append(f" ✗ off-contract local manifest: {name} — {reason}")
-        self.query_one("#console-forks", Static).update(Text("\n".join(lines)))
+        """Pull the real rows from the real registries — never invented ones.
+
+        Guarded in here so the mount, the ``r`` key and the post-action
+        refreshes all inherit the degrade; a failure leaves the previous
+        panel rows rendered (stale-but-true beats blank).
+        """
+        try:
+            service = self.service
+            pipelines = self.query_one("#console-pipelines", DataTable)
+            pipelines.clear()
+            self._pipeline_rows = {}
+            for row in service.pipeline_rows():
+                if row.name in self._pipeline_rows:
+                    # The registry lists one name from every source it scans
+                    # (builtin, local, installed) and resolves ``get()`` to the
+                    # first match, so the panel shows that same first row and
+                    # drops the shadowed duplicate — a bare-name row key would
+                    # raise DuplicateKey mid-refresh and exit the app.
+                    continue
+                pipelines.add_row(
+                    Text(row.name),
+                    row.version,
+                    row.trust,
+                    f"[{row.declaration.evidence_tier}]",
+                    "yes" if row.runnable else "no (P3)",
+                    Text(row.declaration.description),
+                    key=row.name,
+                )
+                self._pipeline_rows[row.name] = row
+            skills = self.query_one("#console-skills", DataTable)
+            skills.clear()
+            self._skill_rows = {}
+            for skill in await service.skill_rows():
+                # The service keys rows by (name, version) — two versions of
+                # one skill are a supported, reachable state (the installer
+                # upserts on (package_name, version)), so the row key carries
+                # the version too and the actions resolve the name through
+                # ``_skill_rows`` instead of through a bare-name key that a
+                # second install would collide with.
+                key = f"{skill.name}/{skill.version}"
+                self._skill_rows[key] = skill
+                skills.add_row(
+                    Text(skill.name),
+                    skill.version,
+                    skill.provider,
+                    skill.signature,
+                    "live" if skill.active else "staged",
+                    key=key,
+                )
+            forks = service.fork_rows()
+            lines = ["PIPELINE FORKS — personal overlays (tighten-only, load-checked)"]
+            if forks:
+                lines.extend(
+                    f" {fork.name} ← {fork.source} ({fork.note}) — {fork.path}"
+                    for fork in forks
+                )
+            else:
+                lines.append(
+                    " none — f on a pipeline seeds one under "
+                    "PAA_HOME/pipelines/overlays/"
+                )
+            for name, reason in service.local_manifest_errors().items():
+                lines.append(f" ✗ off-contract local manifest: {name} — {reason}")
+            self.query_one("#console-forks", Static).update(Text("\n".join(lines)))
+        except Exception as exc:
+            _chat_app(self).report_substrate_error(exc, where="console")
 
     def _status(self, text: str, *, ok: bool = True) -> None:
         """One outcome line — the glyph names the outcome, colour never does."""
@@ -1092,8 +1129,15 @@ class ConsoleScreen(Screen[None]):
     async def _conformance(self, pipeline: str) -> None:
         try:
             report = await self.service.run_conformance(pipeline)
-        except PaaError as exc:
-            self._status(exc.message, ok=False)
+        except Exception as exc:
+            # The scratch-ledger run is substrate I/O (registry scan,
+            # scratch dir, unknown-name check) — any failure degrades to
+            # microcopy on the status line, never a traceback out of the
+            # worker and into the app.
+            self._status(
+                _chat_app(self).report_substrate_error(exc, where="conformance"),
+                ok=False,
+            )
             return
         _chat_app(self).journal.log(
             "console.conformance", pipeline=pipeline, green=report.passed
@@ -1125,8 +1169,11 @@ class ConsoleScreen(Screen[None]):
             return
         try:
             target = self.service.fork_skill(skill.name)
-        except PaaError as exc:
-            self._status(exc.message, ok=False)
+        except Exception as exc:
+            self._status(
+                _chat_app(self).report_substrate_error(exc, where="fork_skill"),
+                ok=False,
+            )
             return
         _chat_app(self).journal.log("console.fork_skill", skill=skill.name)
         self._status(
@@ -1140,8 +1187,11 @@ class ConsoleScreen(Screen[None]):
     async def _fork_pipeline(self, modal: ForkNameModal, name: str) -> None:
         try:
             path = self.service.fork_pipeline(modal.pipeline, name)
-        except PaaError as exc:
-            modal.note(exc.message)
+        except Exception as exc:
+            # The fold that writes the overlay is substrate work; a failure
+            # renders in the modal that asked for the name, which stays
+            # open so the operator can retry it.
+            modal.note(_chat_app(self).report_substrate_error(exc, where="fork"))
             return
         modal.dismiss()
         _chat_app(self).journal.log(
@@ -1183,8 +1233,10 @@ class ConsoleScreen(Screen[None]):
             discovered = await self.service.discover(
                 None if personal else text, personal=personal
             )
-        except PaaError as exc:
-            modal.note(exc.message)
+        except Exception as exc:
+            modal.note(
+                _chat_app(self).report_substrate_error(exc, where="discover")
+            )
             return
         self._discovered = list(discovered)
         if not discovered:
@@ -1264,6 +1316,11 @@ class ConsoleScreen(Screen[None]):
     async def _install(self, modal: InstallSourceModal, index: int) -> None:
         try:
             await self._install_gated(modal, index)
+        except Exception as exc:
+            # The gated flow handles its own named failures; whatever else
+            # escapes must degrade too — not escape this wrapper *after*
+            # the flags reset and kill the app out of the install worker.
+            _chat_app(self).report_substrate_error(exc, where="install")
         finally:
             # Whatever the outcome — installed, refused, or raised — the next
             # Enter must be able to start a new install.
@@ -1277,12 +1334,14 @@ class ConsoleScreen(Screen[None]):
         skill = self._discovered[index]
         try:
             report = await self.service.install(skill, allow_unverified=True)
-        except PaaError as exc:
+        except Exception as exc:
             # The gates' own refusals arrive as reports (below); this is
             # the flow's own named failure (e.g. PAA_HOME vanished) and
             # renders in place too, never as a crash out of the console.
             modal.clear_review()
-            modal.note(exc.message)
+            modal.note(
+                _chat_app(self).report_substrate_error(exc, where="install")
+            )
             return
         _chat_app(self).journal.log(
             "console.install",
@@ -1338,8 +1397,11 @@ class ConsoleScreen(Screen[None]):
     async def _activate(self, name: str) -> None:
         try:
             activation = await self.service.activate(name)
-        except PaaError as exc:
-            self._status(exc.message, ok=False)
+        except Exception as exc:
+            self._status(
+                _chat_app(self).report_substrate_error(exc, where="activate"),
+                ok=False,
+            )
             return
         _chat_app(self).journal.log("console.activate", skill=name)
         await self.refresh_console()

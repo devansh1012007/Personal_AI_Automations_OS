@@ -35,7 +35,7 @@ import asyncio
 import enum
 
 from paa.chat.session import SessionNotFoundError
-from paa.core.errors import PolicyViolation, StorageError
+from paa.core.errors import PaaError, PolicyViolation, StorageError
 from paa.models.base import ModelUnavailableError
 from paa.pipelines.base import CapabilityNotGrantedError
 
@@ -78,6 +78,15 @@ def classify(exc: BaseException) -> ErrorKind:
             return ErrorKind.MODEL_RETRYABLE
     if isinstance(exc, TimeoutError):
         return ErrorKind.MODEL_RETRYABLE
+    # The substrate's own remaining vocabulary (LedgerError, OverlayError,
+    # a plain PaaError) is storage-shaped to the operator: these all come
+    # from the same appends/folds the STORAGE class covers, and the copy's
+    # next action (/doctor, check the backend) is the honest one — better
+    # than the UNKNOWN line's "unexpected error". Named above, not here:
+    # ModelUnavailableError and PolicyViolation are PaaErrors too, and
+    # their kinds win.
+    if isinstance(exc, PaaError):
+        return ErrorKind.STORAGE
     return ErrorKind.UNKNOWN
 
 
