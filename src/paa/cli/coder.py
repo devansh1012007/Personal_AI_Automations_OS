@@ -51,10 +51,10 @@ from paa.core.errors import PaaError
 from paa.core.types import ComplexityModality
 
 _ARTIFACT_TARGET_RE = re.compile(
-    r"\\b(?:create|write|save|generate|produce|make|add|update|edit)\\s+"
-    r"(?:(?:a|an|the|new|file|named|called)\\s+|[`'\\"“])*"
+    r"\b(?:create|write|save|generate|produce|make|add|update|edit)\s+"
+    r"(?:(?:a|an|the|new|file|named|called)\s+|[\x60'\"“])*"
     r"(?P<path>(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+"
-    r"\\.[A-Za-z0-9][A-Za-z0-9_-]{0,15})",
+    r"\.[A-Za-z0-9][A-Za-z0-9_-]{0,15})",
     re.IGNORECASE,
 )
 
@@ -78,15 +78,17 @@ def verify_requested_artifacts(
 ) -> ArtifactVerification | None:
     """Check clearly named file targets without guessing semantic completion.
 
-    Only file paths that immediately follow an explicit creation/mutation verb
-    are considered. Content quality, non-file deliverables and implied goals
-    are not inferred. Paths are resolved through the workspace jail before
+    Only paths immediately following an explicit creation/mutation verb are
+    considered. Content quality, non-file deliverables and implied goals are
+    not inferred. Paths are resolved through the workspace jail before
     checking regular-file presence.
     """
-    requested = tuple(dict.fromkeys(
-        match.group("path").rstrip("`'\\"”.,;:!?")
-        for match in _ARTIFACT_TARGET_RE.finditer(prompt)
-    ))
+    requested = tuple(
+        dict.fromkeys(
+            match.group("path").rstrip("\x60'\"“”.,;:!?")
+            for match in _ARTIFACT_TARGET_RE.finditer(prompt)
+        )
+    )
     if not requested:
         return None
     if workspace is None:
@@ -98,6 +100,7 @@ def verify_requested_artifacts(
         )
 
     from pathlib import PurePosixPath
+
     from paa.coder.workspace import WorkspaceViolation, assert_inside_workspace
 
     present: list[str] = []
@@ -137,15 +140,15 @@ def _print_transcript(session: Any) -> None:
         role = getattr(turn.role, "value", str(turn.role))
         if role == "tool_call":
             detail = json.dumps(turn.tool_arguments, sort_keys=True, ensure_ascii=False)
-            label = f"tool → {turn.tool_name or 'unknown'}"
+            label = f"tool -> {turn.tool_name or 'unknown'}"
         elif role == "tool_result":
             detail = turn.content
-            label = f"tool ← {turn.tool_name or 'unknown'}"
+            label = f"tool <- {turn.tool_name or 'unknown'}"
         else:
             detail = turn.content
             label = role
         if len(detail) > 2_000:
-            detail = detail[:2_000] + "… [truncated]"
+            detail = detail[:2_000] + "... [truncated]"
         console.print(f"[cyan]{escape(label)}[/cyan] {escape(detail)}")
 
 
