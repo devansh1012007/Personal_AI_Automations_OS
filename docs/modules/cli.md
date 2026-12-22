@@ -126,10 +126,14 @@ same explicit `task_completion` status and explanation. Inspect the workspace
 and segment evidence before treating the requested work as complete.
 
 For Codex segments, `paa thread run --approve-for-me` (or the same option on
-`paa thread swap`) opts into Codex's automatic approval review with its
-`workspace-write` sandbox. It is deliberately opt-in and uses Codex's supported
-preset instead of the dangerous sandbox-and-approval bypass. The flag is Codex-
-only, does not enable PAA mediation of Codex's native tools, and does not raise
-the binding's T1 evidence cap. Without it, PAA preserves the existing explicit
-workspace-write sandbox argument and the operator's configured approval
-behaviour.
+`paa thread swap`) opts into the Codex approval-review preset: the argv passes
+`--approve-for-me` and drops the explicit `-s workspace-write` argument, since
+the preset itself is the sandbox-and-approval posture. It is deliberately
+opt-in, is Codex-only, does not enable PAA mediation of Codex's native tools,
+and does not raise the binding's T1 evidence cap. Without it, PAA passes the
+explicit workspace-write sandbox argument the 2026-12-18 probe verified.
+Honesty note (ADR-0060): the preset flag's presence in the pinned codex-cli
+0.179.0 help is pending re-verification — the binding row's fact comment
+carries the dated record. The opt-in itself is a recorded fact on the evidence
+chain: the segment's `THREAD_SEGMENT_STARTED` row carries an additive
+`approve_for_me` key and the thread record's segment is stamped with it.

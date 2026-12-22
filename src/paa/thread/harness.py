@@ -241,12 +241,26 @@ def _claude_argv(context: BindingContext) -> tuple[str, ...]:
 
 
 def _codex_argv(context: BindingContext) -> tuple[str, ...]:
-    """Codex's non-interactive segment command, per the installed 0.179.0 help.
+    """Codex's non-interactive segment command — two postures, one shape.
 
+    The shape both branches share, per the installed 0.179.0 help:
     ``exec`` with ``--json`` (JSONL events on stdout),
     ``--skip-git-repo-check`` (a thread workspace need not be a repo),
-    ``-s workspace-write`` (codex's own sandbox posture for the work) and
-    ``-C`` pinning its working root to the segment's workspace.
+    ``-C`` pinning its working root to the segment's workspace, and the
+    brief as the trailing prompt. The branches differ on the sandbox
+    posture:
+
+    * the default — ``-s workspace-write``, codex's own sandbox posture
+      for the work, the flag the 2026-12-18 probe verified;
+    * the opt-in — ``context.approve_for_me`` passes ``--approve-for-me``
+      (the approval-review preset) *instead of* the explicit sandbox flag:
+      the preset is itself a sandbox posture, so an explicit ``-s``
+      beside it would be two instructions for one slot.
+
+    Honesty note (ADR-0060): ``--approve-for-me``'s presence in the
+    installed 0.179.0 help has NOT been re-verified — the branch was
+    added 2026-12-23 in an environment with no ``codex`` binary to
+    probe. The row's fact comment carries the dated record.
     """
     argv = [
         _vendor_bin("codex"),
@@ -255,9 +269,10 @@ def _codex_argv(context: BindingContext) -> tuple[str, ...]:
         "--skip-git-repo-check",
     ]
     if context.approve_for_me:
-        # Codex's supported automatic-review preset combines on-request
-        # approval review with workspace-write. It conflicts with an explicit
-        # --sandbox flag, so do not also pass -s workspace-write here.
+        # The opt-in preset replaces the explicit sandbox posture rather
+        # than riding beside it — the preset itself is the sandbox-and-
+        # approval posture, and the flag's presence in the installed
+        # 0.179.0 help is pending re-verification (row fact comment).
         argv.append("--approve-for-me")
     else:
         argv.extend(["-s", "workspace-write"])
@@ -580,6 +595,18 @@ CLAUDE_CODE = HarnessBinding(
 #: --help`` and the ``exec`` config docs: ``OPENAI_API_KEY`` (the
 #: ``--with-api-key`` example reads it via ``printenv``) and
 #: ``CODEX_HOME``.
+#:
+#: 2026-12-23 addendum, per ADR-0060 §5 (facts are verified per installed
+#: version, and this comment is the verification record): ``_codex_argv``
+#: grew an opt-in branch — a context with ``approve_for_me`` passes
+#: ``--approve-for-me`` (the approval-review preset) and drops the
+#: explicit ``-s workspace-write``. That flag's presence in the installed
+#: codex-cli 0.179.0 help has NOT been re-verified: the environment that
+#: made the change has no ``codex`` binary on PATH (probed with ``which
+#: codex`` → not found, so no ``codex exec --help`` could be read). The
+#: unconditional flags, the version pin and the env allowlist remain the
+#: 2026-12-18 probe's facts; re-verify the preset flag against an
+#: installed 0.179.0 before relying on the opt-in branch.
 CODEX = HarnessBinding(
     name="codex",
     description=(
