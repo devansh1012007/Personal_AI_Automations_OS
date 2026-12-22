@@ -85,7 +85,18 @@ async def _gather_rows(
     rows: list[CorrelationRow] = []
     failures = errors if errors is not None else []
     try:
-        heads = await rt.ledger.open_correlations()
+        if hasattr(rt.ledger, "read_correlation"):
+            from paa.ledger.recovery import open_task_correlations
+
+            heads = await open_task_correlations(
+                rt.ledger, limit=_PANEL_SCAN_LIMIT, newest_first=True
+            )
+            # Select the freshest N task lineages, then preserve the table's
+            # previous oldest-to-newest display order.
+            heads.reverse()
+        else:
+            # Minimal test doubles expose only the old head-list contract.
+            heads = await rt.ledger.open_correlations()
     except Exception as exc:  # pragma: no cover - defensive
         log.warning("tui.rows_failed", error=str(exc))
         failures.append(f"ledger read failed ({type(exc).__name__})")
@@ -153,10 +164,13 @@ async def _build_info(
     # info dict feeds the dashboard "open tasks" row and the ``/health``
     # mirror, which consume id strings.
     try:
-        open_tasks = [
-            str(_correlation_id_of(head))
-            for head in await rt.ledger.open_correlations()
-        ]
+        if hasattr(rt.ledger, "read_correlation"):
+            from paa.ledger.recovery import open_task_correlations
+
+            heads = await open_task_correlations(rt.ledger, limit=None)
+        else:
+            heads = await rt.ledger.open_correlations()
+        open_tasks = [str(_correlation_id_of(head)) for head in heads]
     except Exception as exc:  # pragma: no cover - defensive
         log.warning("tui.open_tasks_failed", error=str(exc))
         open_tasks = []
