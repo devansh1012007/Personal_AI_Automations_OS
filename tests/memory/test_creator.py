@@ -138,6 +138,14 @@ class TestContradictionQuarantine:
             "SELECT COUNT(*) FROM hot_serving_unresolved_buffer WHERE resolved_at IS NULL"
         ) == 1
 
+    async def test_non_assertive_negative_phrase_is_not_misreported_as_fact_negation(
+        self, creator: MemoryCreator
+    ) -> None:
+        result = await creator.process_signal(_row("We do not know yet."))
+
+        assert result.outcome is ProcessingOutcome.IGNORED
+        assert result.error is None
+
     async def test_explicit_negation_is_reported_and_writes_nothing(
         self, creator: MemoryCreator, db: Database
     ) -> None:
