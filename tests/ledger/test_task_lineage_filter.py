@@ -44,10 +44,10 @@ class TestOpenTaskCorrelations:
         self, ledger: LedgerStore
     ) -> None:
         chat_id = uuid.uuid4()
-        coder_id = uuid.uuid4()
+        second_chat_id = uuid.uuid4()
         task_id = uuid.uuid4()
         await ledger.append(_event(chat_id, EventType.CHAT_SESSION_STARTED))
-        await ledger.append(_event(coder_id, EventType.CODER_SESSION_STARTED))
+        await ledger.append(_event(second_chat_id, EventType.CHAT_SESSION_STARTED))
         await ledger.append(_event(task_id, EventType.TASK_REQUESTED))
 
         heads = await open_task_correlations(ledger, limit=1, page_size=1)
