@@ -47,3 +47,75 @@ The recurring defect class is **stale status text, not missing engineering**: RE
 ## Sequencing recommendation (input to final roadmaps)
 
 Do not add surfaces until: (1) recovery trio fixed (snapshotter, sweep lock, attempt counter); (2) policy-gate seams closed; (3) one live-model attested task through verify; (4) status text regenerated from code. Then ACP measurement spike, credential broker design, event export.
+
+---
+
+## 2026-12-21 addendum — post-PR-#70 reconciliation (new state only)
+
+The register above is the 2026-12-19 audit's dated snapshot; its rows and the
+"Overall judgment" carry terminal dispositions and stay closed. This addendum
+records only the new state after the interop campaign merged as PR #70
+(merge `35783ab6`, 2026-12-21). Every SHA cited here is an in-repo commit
+verified to be an ancestor of HEAD (`git merge-base --is-ancestor <sha> HEAD`
+→ true for all); the 2026-12-21 audit's session-local wave SHAs
+(`44ffe564`, `eff14b40`, `ef3e4d1c`, `e13e8878`) do not resolve in this repo
+and are deliberately not cited.
+
+### Master-spec §5.1–§5.7 (authority-safe interoperability) — delivered in PR #70
+
+| Master-spec item | State after PR #70 | In-repo anchors |
+|---|---|---|
+| §5.1 persisted mandate scope + delegated budgets | delivered | `6308d045`, `054a1a3c` (W1) |
+| §5.2 external subagent invocation (internal/ACP/command adapters) | delivered | `4c5b62b0`, `62fdf5a1` (W2) |
+| §5.3 pipeline RPC authority surface (`call_agent`/`gate`/`policy.check` served) | delivered; host has no production caller yet | `73c0036a` (W3), `src/paa/pipelines/rpc_host.py:68` |
+| §5.4 signed specialist implementation packages | delivered, production wiring debt named C1 | `2058008d`, `bcad1a9b`, `8cefbbda` (W4) |
+| §5.5 controlled provider discovery + capability negotiation | delivered | `241d6c59`, `0664698f`, `59186669` (W5) |
+| §5.6 typed multimodal model requests | delivered (adapters declare text-only v1) | `6b72c049`, `e9e195eb` (W6) |
+| §5.7 cross-harness conformance + OpenCode ACP proof | delivered; §10.5 vendor smoke owed | `8ecc01b4`, `e7194f7a`, `20fa8484` (W7) |
+
+Conformance evidence in-repo: `docs/agent-ops/reports/harness-conformance-20261221.md`
+(CONFORMANT), `docs/agent-ops/reports/routing-corpus-20261221.md` (50/50),
+`docs/agent-ops/reports/routing-eval-20261221.md` (50/50), and
+`docs/agent-ops/reports/acp-live-smoke-20261221.md` (PASS — a scripted-agent
+smoke; the credential-backed vendor run stays owed per
+`docs/agent-ops/20261218-interop-platform-pr/PR_BODY.md:108`).
+
+### Register rows this changes (historical rows above stay untouched)
+
+- **"Event export / versioned envelope — Not started"** → half-resolved by the
+  ambient campaign (PR #46, `b732d1ee`, 2026-12-18): JSONL export shipped under
+  the versioned envelope `paa-export/1` (`src/paa/ledger/export.py:9`, CLI
+  `paa ledger export`); import/restore remains the portability gap below.
+- **"Task-scoped composition / pipelines — production doors stubbed
+  (F-15-01)"** → the RPC authority surface is now served (`73c0036a`), but the
+  compose delegation stub stays stub-marked (`src/paa/pipelines/compose.py:819`)
+  — F-15-01 is not claimed resolved.
+- **"Credential broker (Horizon 2) — Not started"** → broker v0 shipped in the
+  ambient campaign (`src/paa/credentials/broker.py:1`,
+  `docs/agent-ops/BOARD.md:370`); the broker canary and connector release
+  policies remain open.
+- **"Real-model end-to-end task (Horizon 1 exit)"** → a real-model, real-harness
+  session ran 2026-12-18 (flint via `paa thread run`, journaled, $0 —
+  `docs/agent-ops/BOARD.md:373`); the scored frontier/product proof of the
+  master spec §4.1 remains owed.
+- Capabilities this register never had — discovery/negotiation (§5.5), typed
+  content blocks (§5.6), specialist packages (§5.4), cross-harness conformance
+  (§5.7) — now exist in-repo as tabled above.
+
+### Still true after PR #70 (do not re-audit the rows above)
+
+Retention/compaction; data portability/backup/DR; attention metrics; the scored
+real-model proof; and the named interop acceptance debt: the installer-to-Runtime
+wiring (C1 — the orchestrator seam exists at `src/paa/agents/orchestrator.py:248`,
+but `Runtime.build` constructs `ChiefOrchestrator` with no `package_trust_boundary`
+at `src/paa/runtime.py:936`), the §10.5 vendor smoke, and the C2–C7 residuals,
+all tracked in `docs/plans/2026-12-19-paa-master-completion-spec.md`.
+
+### Same-date documentation reconciliation
+
+The fully-implemented plan docs `docs/plans/archive/2026-12-18-ambient-orchestrator.md`
+(the ambient campaign, PR #46 `b732d1ee`) and `docs/plans/archive/2026-11-08-user-guide.md`
+(delivered as `docs/user_guide.md`, indexed `README.md:41` and
+`docs/README.md:64`) were archived to `docs/plans/archive/` on 2026-12-21 under
+the archive convention (verbatim move + status banner). Live guidance remains
+`docs/plans/2026-12-19-paa-master-completion-spec.md` and `docs/ROADMAP.md`.

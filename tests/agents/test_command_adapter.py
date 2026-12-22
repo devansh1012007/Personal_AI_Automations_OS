@@ -13,6 +13,7 @@ a stepped fake; no test sleeps.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -337,6 +338,29 @@ async def test_a_sandbox_that_cannot_start_maps_to_failed_spawn_refused(
 
     assert result.outcome is InvocationOutcome.FAILED
     assert result.exit_state == "spawn_refused"
+
+
+class TestThePreviewCap:
+    async def test_the_stdout_preview_is_capped_at_4000_chars(self, tmp_path) -> None:
+        # INV-07 finding: nothing pinned the 4000-char preview. The digest
+        # is over the FULL captured stdout; the ledger keeps the bounded
+        # head, never a transcript — both facts pinned here.
+        full = "x" * 9000
+        sandbox = _FakeSandbox(stdout=full)
+        result = await _adapter(sandbox).invoke(_ctx(tmp_path))
+
+        assert len(result.result_text) == 4000
+        assert result.result_text == full[:4000]
+        assert result.result_digest == hashlib.sha256(full.encode("utf-8")).hexdigest()
+        assert result.result_digest != hashlib.sha256(
+            result.result_text.encode("utf-8")
+        ).hexdigest()
+
+    async def test_a_short_stdout_is_kept_whole(self, tmp_path) -> None:
+        sandbox = _FakeSandbox(stdout="done")
+        result = await _adapter(sandbox).invoke(_ctx(tmp_path))
+
+        assert result.result_text == "done"
 
 
 class TestRefusalsBeforeSpawn:

@@ -78,6 +78,16 @@ MEDIATION_MODES: tuple[str, ...] = ("mediated", "observed")
 #: later adapters, and the eval runner's two wrappers are ObserverCore
 #: (T1) and RecorderCore (T2) — so the eval vocabulary is exactly these
 #: two today.
+#:
+#: TAXONOMY DRIFT (2026-12-21, C5/T-204, ORCH decision D-010 — left for a
+#: future operator ruling, deliberately not reconciled this wave):
+#: ADR-0060 is the authority and places a RecorderCore run *inside the
+#: SandboxSession under the recorder* at **T3** ("contained"), which is
+#: what the subagent adapters now attest for recorder-mediated command
+#: children (``paa.agents.command_adapter``); this vocabulary still calls
+#: the same RecorderCore wrapper "mediated" = T2. One of the two names for
+#: the same run is due to change — until the ruling, read a RecorderCore
+#: run as T3 wherever the two vocabularies disagree.
 EVIDENCE_TIERS: tuple[str, ...] = ("T1", "T2")
 
 #: An ``env_allowlist`` entry must be a plain environment-variable NAME:

@@ -35,6 +35,26 @@ The persisted form is the ADR-0046 v1 payload (``MANDATE_GRANTED`` /
 payload so the schema-parity lock is not engaged and the record is
 hash-chained like every other event. Every mandate payload carries ``v=1``
 per ADR-0046's forward-compatibility policy.
+
+**Retry after a policy change (spec §6.3 class 3).** A grant is pinned at
+submit and replay-safe: the head event's bytes are the authority trail, and
+they never rewrite — a resumed or redelivered lineage continues under the
+grant it was minted with, bounded by the grant's own scope (delegated
+authority, budget, pipeline selection — re-read from the ledger on every
+dispatch and only ever narrowed by the current profile ceiling). No code
+path re-validates ``policy_version`` at resume or redelivery: that refusal
+belongs to the submit door alone (``reason=policy_changed``), because
+re-refusing a grant the OLD policy already authorised would rewrite the
+authority decision mid-flight. The CURRENT effective policy still governs
+every per-call check on the resumed run — an effect the live policy denies
+is refused at the enforcement boundary (``POLICY_BLOCKED``), never silently
+re-authorised under the stale grant. The reverse bound holds at the run
+context mint: a lineage whose live policy is LOOSER than its grant's
+recorded ``permission_mode`` still runs at the stricter-of the two postures
+(``ChiefOrchestrator._context_for`` mints it via ``_grant_bounded_mode``,
+T-309), so the grant's recorded posture is a ceiling, never widened by a
+later loosening — the promoted class-3 pin for it lives in
+``tests/ledger/test_mandate.py``.
 """
 
 from __future__ import annotations

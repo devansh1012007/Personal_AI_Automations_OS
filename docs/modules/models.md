@@ -101,7 +101,7 @@ resolution; the undocumented tolerance that fallback carried (a
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `RouterModelAdapter` → `EscalatingModelRouter` | `complete_structured()` | Bridge agents' ModelLike to router | `src/paa/runtime.py:156` |
+| `RouterModelAdapter` → `EscalatingModelRouter` | `complete_structured()` | Bridge agents' ModelLike to router | `src/paa/runtime.py:148` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:26` |
 | `Router` → local/frontier `ModelProvider` | `complete/complete_structured` | Inference + escalation | `src/paa/models/router.py:432`, `:437` |
 | `Router` → `LedgerStore` | `append(MODEL_ESCALATED)` | Audit escalation | `router.py:654` |
@@ -115,7 +115,7 @@ resolution; the undocumented tolerance that fallback carried (a
 - `max_concurrent_streams=2` — prevents swap on 3.5 GB machines
   (`router.py:29`).
 - Escalation only when policy permits; local failure under LOCKDOWN raises
-  (air-gap promise kept) (`router.py:541`).
+  (air-gap promise kept) (`router.py:721`).
 
 ## Failure behavior
 

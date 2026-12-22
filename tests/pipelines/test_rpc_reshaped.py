@@ -54,7 +54,7 @@ from paa.ledger.events import canonical_json
 from paa.ledger.store import LedgerStore
 from paa.pipelines.base import Capability, CapabilitySet, RunLimits
 from paa.pipelines.journal import CallJournal, CallOutcome, read_call_journal
-from paa.pipelines.replay import ReplayView
+from paa.pipelines.replay import IdempotencyView, ReplayView
 from paa.pipelines.rpc_contracts import (
     CallAgentRequest,
     CallAgentResult,
@@ -74,6 +74,7 @@ from paa.pipelines.rpc_host import (
     TokenAuthUnavailableError,
     TokenRefusedError,
     _redacted_reshaped_params,
+    _reshaped_call_id_from_params,
 )
 from paa.pipelines.slots import PipelineDeclaration
 from paa.sandbox.subprocess_backend import SubprocessSandbox
@@ -1227,6 +1228,276 @@ class TestJournalAndLimits:
         )
         assert reply["result"]["allowed"] is True
         assert engine.calls == []  # served from the record, not re-checked
+
+
+class TestCrossRestartDedup:
+    """C3b: the idempotency registry rebuilt from the journal fold.
+
+    A restart kills the in-memory registry; a new-seq retry of a call id
+    the prior process already completed must be served from the fold (or
+    diverged, for a same-id/different-request retry) — never
+    double-executed through the dispatcher or the gate sink.
+    """
+
+    async def test_a_new_seq_retry_after_a_host_restart_is_served_not_reexecuted(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """The C3b fail-first scenario: restart + new-seq retry, one dispatch."""
+        run_id = uuid.uuid4()
+        dispatcher = _FakeDispatcher()
+        _h, client, _session, _rid = _host(
+            ledger,
+            tmp_path,
+            run_id=run_id,
+            verifier=_FakeVerifier(run_id),
+            dispatcher=dispatcher,
+        )
+        request = {
+            "target": "specialist.research",
+            "intent": "research",
+            "payload": {"brief": "the delegation"},
+            "idempotency_key": "restart-key",
+        }
+        first = await client.call(
+            "ctx.call_agent", {"seq": 1, "token": _BEARER, **request}
+        )
+        assert len(dispatcher.calls) == 1  # the one real execution
+
+        # The restart: a fresh host instance over the same run's journal,
+        # wired exactly the way the driver wires a resumed run — both fold
+        # views from one read.
+        records = await _records(ledger, run_id)
+        restarted = _FakeDispatcher()
+        _h2, client2, _session2, _rid2 = _host(
+            ledger,
+            tmp_path,
+            run_id=run_id,
+            verifier=_FakeVerifier(run_id),
+            dispatcher=restarted,
+        )
+        _h2._replay = ReplayView({record.seq: record for record in records})
+        _h2._idempotency = IdempotencyView.from_call_records(records)
+        # A resumed child re-issues its stream from seq 1 (the recorded_calls
+        # resume fact); the replay view serves that redelivery, and the
+        # *new* seq behind it is the retry under test.
+        redelivered = await client2.call(
+            "ctx.call_agent", {"seq": 1, "token": _BEARER, **request}
+        )
+        second = await client2.call(
+            "ctx.call_agent", {"seq": 2, "token": _BEARER, **request}
+        )
+        assert redelivered["result"] == first["result"]
+        assert second["result"] == first["result"]
+        assert restarted.calls == []  # the retry never re-executed the delegation
+        records = await _records(ledger, run_id)
+        assert [(r.seq, r.outcome) for r in records] == [
+            (1, CallOutcome.COMPLETED),
+            (2, CallOutcome.COMPLETED),
+        ]
+        assert records[1].result == records[0].result  # the served outcome is the record
+        # The retry's own row carries the same call id — the registry key
+        # the fold reads back.
+        assert records[0].call_id == records[1].call_id == "call_agent:restart-key"
+
+    async def test_a_same_id_different_request_retry_after_restart_diverges(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """The divergence halt, now spanning restarts: same id, different
+        payload → the recorded fingerprint cannot speak for the retry."""
+        run_id = uuid.uuid4()
+        dispatcher = _FakeDispatcher()
+        _h, client, _session, _rid = _host(
+            ledger,
+            tmp_path,
+            run_id=run_id,
+            verifier=_FakeVerifier(run_id),
+            dispatcher=dispatcher,
+        )
+        request = {
+            "target": "specialist.research",
+            "intent": "research",
+            "payload": {"brief": "v1"},
+            "idempotency_key": "same-key",
+        }
+        first = await client.call(
+            "ctx.call_agent", {"seq": 1, "token": _BEARER, **request}
+        )
+        assert first["result"]["state"] == "dispatched"
+
+        records = await _records(ledger, run_id)
+        restarted = _FakeDispatcher()
+        host2, client2, _session2, _rid2 = _host(
+            ledger,
+            tmp_path,
+            run_id=run_id,
+            verifier=_FakeVerifier(run_id),
+            dispatcher=restarted,
+        )
+        host2._replay = ReplayView({record.seq: record for record in records})
+        host2._idempotency = IdempotencyView.from_call_records(records)
+        await client2.call("ctx.call_agent", {"seq": 1, "token": _BEARER, **request})
+        second = await client2.call(
+            "ctx.call_agent",
+            {
+                "seq": 2,
+                "token": _BEARER,
+                "target": "specialist.research",
+                "intent": "research",
+                "payload": {"brief": "v2"},  # same id, different request
+                "idempotency_key": "same-key",
+            },
+        )
+        assert second["error"]["code"] == DivergentRepeatError.wire_code
+        assert len(dispatcher.calls) == 1
+        assert restarted.calls == []  # the divergence fired before any execution
+        events = await _events(ledger, run_id)
+        assert any(e.event_type is EventType.PIPELINE_RUN_DIVERGED for e in events)
+        assert host2._closed is True  # the halt stopped the restarted run
+
+    async def test_a_gate_retry_after_a_restart_does_not_reopen_the_gate(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """The gate twin: the question-digest call id, served from the fold,
+        the sink never re-opened — the cross-restart form of the in-run pin."""
+        run_id = uuid.uuid4()
+        sink = _FakeGateSink()
+        _h, client, _session, _rid = _host(
+            ledger, tmp_path, run_id=run_id, verifier=_FakeVerifier(run_id), gate_sink=sink
+        )
+        first = await client.call(
+            "ctx.gate",
+            {
+                "seq": 1,
+                "token": _BEARER,
+                "question": "shall we proceed?",
+                "evidence": {"n": 1},
+            },
+        )
+        records = await _records(ledger, run_id)
+        restarted_sink = _FakeGateSink()
+        _h2, client2, _session2, _rid2 = _host(
+            ledger,
+            tmp_path,
+            run_id=run_id,
+            verifier=_FakeVerifier(run_id),
+            gate_sink=restarted_sink,
+        )
+        _h2._replay = ReplayView({record.seq: record for record in records})
+        _h2._idempotency = IdempotencyView.from_call_records(records)
+        await client2.call(
+            "ctx.gate",
+            {
+                "seq": 1,
+                "token": _BEARER,
+                "question": "shall we proceed?",
+                "evidence": {"n": 1},
+            },
+        )
+        second = await client2.call(
+            "ctx.gate",
+            {
+                "seq": 2,
+                "token": _BEARER,
+                "question": "shall we proceed?",
+                "evidence": {"n": 1},
+            },
+        )
+        assert second["result"] == first["result"] == {
+            "gate_id": "gate:operator-1",
+            "state": "parked",
+        }
+        assert len(sink.calls) == 1
+        assert restarted_sink.calls == []  # the gate was not re-opened post-restart
+
+    async def test_rows_without_a_call_id_leave_the_retry_executing(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """Fail-open to today's behavior: a journal the pre-fold host wrote
+        (no call ids on rows) deduplicates nothing — the retry executes."""
+        run_id = uuid.uuid4()
+        params = {
+            "target": "specialist.research",
+            "intent": "research",
+            "payload": {"brief": "legacy"},
+            "idempotency_key": "legacy-key",
+        }
+        journal = CallJournal(ledger, run_id)
+        await journal.call_proposed(
+            1, "call_agent", _redacted_reshaped_params("ctx.call_agent", params)
+        )
+        await journal.call_completed(
+            1, "call_agent", {"state": "dispatched", "child_task_id": "child-1"}
+        )
+        records = await _records(ledger, run_id)
+        assert all(record.call_id is None for record in records)
+
+        restarted = _FakeDispatcher()
+        _h, client, _session, _rid = _host(
+            ledger,
+            tmp_path,
+            run_id=run_id,
+            verifier=_FakeVerifier(run_id),
+            dispatcher=restarted,
+        )
+        _h._replay = ReplayView({record.seq: record for record in records})
+        _h._idempotency = IdempotencyView.from_call_records(records)
+        await client.call("ctx.call_agent", {"seq": 1, "token": _BEARER, **params})
+        reply = await client.call(
+            "ctx.call_agent", {"seq": 2, "token": _BEARER, **params}
+        )
+        assert reply["result"]["state"] == "dispatched"
+        assert len(restarted.calls) == 1  # no id on the row → the retry executed
+
+    @pytest.mark.parametrize(
+        ("wire_method", "params"),
+        [
+            (
+                "ctx.call_agent",
+                {
+                    "target": "specialist.research",
+                    "intent": "research",
+                    "payload": {"brief": "x"},
+                    "idempotency_key": "drift-pin",
+                },
+            ),
+            ("ctx.gate", {"question": "the question?", "evidence": {"v": 1}}),
+            ("ctx.policy.check", {"action": "fs.read", "resource": "doc.2"}),
+        ],
+        ids=["call_agent", "gate", "policy_check"],
+    )
+    async def test_the_row_call_id_agrees_with_the_parse_derived_id(
+        self, tmp_path: Path, ledger: LedgerStore, wire_method: str, params: dict[str, Any]
+    ) -> None:
+        """The drift pin: the pre-parse derivation the row carries is the
+        id the closed-contract parse derives (per method), so the fold's
+        registry key and the live registry's key are one computation."""
+        run_id = uuid.uuid4()
+        _h, client, _session, _rid = _host(
+            ledger, tmp_path, run_id=run_id, verifier=_FakeVerifier(run_id)
+        )
+        seq = 1
+        await client.call(wire_method, {"seq": seq, "token": _BEARER, **params})
+        (record,) = await _records(ledger, run_id)
+        derived = _reshaped_call_id_from_params(wire_method, params)
+        assert derived is not None
+        assert record.call_id == derived
+        if wire_method == "ctx.call_agent":
+            parsed: Any = CallAgentRequest.parse(params)
+            canonical = {
+                "target": parsed.target,
+                "intent": parsed.intent,
+                "payload": dict(parsed.payload),
+                "idempotency_key": parsed.idempotency_key,
+            }
+        elif wire_method == "ctx.gate":
+            parsed = GateRequest.parse(params)
+            canonical = {"question": parsed.question, "evidence": dict(parsed.evidence)}
+        else:
+            parsed = PolicyCheckRequest.parse(params)
+            canonical = {"action": parsed.action, "resource": parsed.resource}
+        method = _RESHAPED_WIRE_METHODS[wire_method].method
+        parse_id, _ = RpcPipelineHost._reshaped_call_id(method, parsed, canonical)
+        assert parse_id == derived
 
 # ---------------------------------------------------------------------------
 # regression wave: bounded contract refusals, flood defence (§6.4)

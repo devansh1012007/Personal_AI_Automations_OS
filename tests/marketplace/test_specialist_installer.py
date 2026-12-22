@@ -48,6 +48,7 @@ from paa.marketplace.specialist_installer import (
     SpecialistInstallOutcome,
     SpecialistRefusal,
     SpecialistReviewApprover,
+    _bare_digest,
     _payload_digest,
 )
 from paa.marketplace.specialist_package import (
@@ -261,6 +262,11 @@ class TestTheHappyPath:
 
         row = await _row(db)
         assert row is not None
+        # The C1 digest column: the row persists the .paapkg digest — the
+        # resolution/revocation/gate-10 key — in the bare shape the manifest
+        # layer consults with, not the framed ``v2:`` spelling.
+        assert row["package_digest"] == _bare_digest(report.package_digest)
+        assert len(row["package_digest"]) == 64
         declaration = SpecialistDeclaration.parse(
             json.loads(row["declaration"])
         )
