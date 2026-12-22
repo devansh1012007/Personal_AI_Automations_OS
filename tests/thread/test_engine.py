@@ -171,6 +171,87 @@ class TestTheSwapAcceptance:
         ]
 
 
+class TestTheApprovalOptInIsOnTheEvidenceChain:
+    """The ``--approve-for-me`` posture decision is a recorded fact: the
+    STARTED row carries it as an additive key and the segment is stamped
+    with it — the ``resume_acknowledged`` precedent, applied to the
+    approval posture.
+
+    The codex row is stubbed with the offline fake fixture's argv (and no
+    version range to probe): this environment has no ``codex`` binary, so
+    the pin is the engine's wiring, not the vendor's behaviour.
+    """
+
+    @staticmethod
+    def _codex_row_stubbed_to_the_fake_fixture(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import dataclasses
+
+        from paa.thread import harness as harness_module
+
+        stub = dataclasses.replace(
+            harness_module.CODEX,
+            argv_factory=lambda context: harness_module._fake_argv("fake-alpha"),
+            version_range="",  # nothing to probe: no codex binary here
+        )
+        monkeypatch.setitem(harness_module._REGISTRY, stub.name, stub)
+
+    async def test_the_opt_in_rides_the_started_row_and_the_segment(
+        self,
+        engine: ThreadEngine,
+        ledger: LedgerStore,
+        workspace: Path,
+        policy: PolicySettings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._codex_row_stubbed_to_the_fake_fixture(monkeypatch)
+        record = await engine.create_thread(
+            title="the approval posture is journalled",
+            workspace=workspace,
+            policy=policy,
+            default_harness="codex",
+        )
+
+        outcome = await engine.run_segment(record.id, approve_for_me=True)
+
+        assert outcome.exit_code == 0
+        assert outcome.segment.approve_for_me is True
+        events = await ledger.read_correlation(record.correlation_id())
+        started = next(
+            row for row in events if row.event_type is EventType.THREAD_SEGMENT_STARTED
+        )
+        assert started.payload["approve_for_me"] is True
+        # The fast handle agrees with the chain after the reload.
+        assert engine.load(record.id).segments[0].approve_for_me is True
+
+    async def test_without_the_opt_in_neither_row_nor_segment_carries_it(
+        self,
+        engine: ThreadEngine,
+        ledger: LedgerStore,
+        workspace: Path,
+        policy: PolicySettings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._codex_row_stubbed_to_the_fake_fixture(monkeypatch)
+        record = await engine.create_thread(
+            title="the default posture is journalled by its absence",
+            workspace=workspace,
+            policy=policy,
+            default_harness="codex",
+        )
+
+        outcome = await engine.run_segment(record.id)
+
+        assert outcome.exit_code == 0
+        assert outcome.segment.approve_for_me is False
+        events = await ledger.read_correlation(record.correlation_id())
+        started = next(
+            row for row in events if row.event_type is EventType.THREAD_SEGMENT_STARTED
+        )
+        assert "approve_for_me" not in started.payload
+
+
 class TestLedgerBeforeEffect:
     async def test_create_journals_the_grant_and_birth_before_the_file(
         self, engine: ThreadEngine, ledger: LedgerStore, paa_home: Path,

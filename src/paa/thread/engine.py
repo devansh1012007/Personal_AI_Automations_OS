@@ -847,6 +847,11 @@ class ThreadEngine:
         refused without it — and with it, the acknowledged verdict is
         journaled on this stint's STARTED row and stamped on the segment,
         so the decision is a recorded fact, never free-text optimism.
+
+        ``approve_for_me`` (the Codex approval-preset opt-in) follows the
+        same rule: the STARTED row carries it as an additive key and the
+        segment is stamped with it, so the operator's posture decision is
+        on the evidence chain, not only in the argv that took it.
         """
         thread = self.load(thread_id)
         self._refuse_closed(thread)
@@ -938,6 +943,7 @@ class ThreadEngine:
             workspace=thread.workspace,
             workspace_manifest=start_state,
             resume_acknowledged=acknowledged,
+            approve_for_me=approve_for_me,
         )
         segment = Segment(
             segment_id=segment_id,
@@ -948,6 +954,7 @@ class ThreadEngine:
             owner_pid=os.getpid(),
             workspace_state={"start": start_state},
             resume_acknowledged_workspace=acknowledged,
+            approve_for_me=approve_for_me,
         )
         thread.open_segment(segment)
         save_thread(self._home, thread)
