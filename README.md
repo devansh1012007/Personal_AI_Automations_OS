@@ -314,7 +314,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Chat TUI + dashboard + themes (`paa.tui`) | Tested | 222 |
 | MCP server (`paa mcp serve` — stdio, token, six tools) | Tested | 60 |
 | FastAPI ingestion + daemon + CLI | Tested | 416 (api 81, daemon 19, cli 316) |
-| Docker deployment + Postgres/S3 backends | Built; the pass harness ships (`scripts/live_server_pass.py`) — the operator's pass run pending | Parity + backend (deployment suite, 176) |
+| Docker deployment + Postgres/S3 backends | Built; the pass harness ships (`scripts/live_server_pass.py`) — the operator's pass run pending | Parity + backend (deployment suite, 185) |
 | Observability (metrics, tracing, runs, logging) | Tested — golden + behavioural + the ledger-anchored correspondence and the OTLP wire proof (tests/observability) | 203; the wire proof runs where `paa[otel]` is installed (CI gate (all)) |
 | Pipelines (plan-execute-critique facade, compose, RPC host `paa-pipeline/1`, acp-client, authoring kit, conformance) | Tested | 486 |
 | Evidence runtime (policy profiles, verifier, review stage, `paa-report/1`, repo policy, the GitHub Action's steps) | Tested | 281 (review 87 + report 36 + ci 158; profiles/repo-policy inside tests/ledger) |
