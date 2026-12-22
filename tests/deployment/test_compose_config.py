@@ -793,9 +793,15 @@ def test_the_gvisor_override_still_puts_the_worker_containers_under_runsc() -> N
         f"{_rendered(runtime)!r}, not runsc"
     )
     backend = environment.get("PAA_SANDBOX__BACKEND")
-    assert backend is not None and "docker" in backend, (
-        "the gvisor override no longer pins PAA_SANDBOX__BACKEND to docker — "
-        "an 'auto' probe could silently degrade to host-process execution"
+    assert backend is not None and "${" in backend, (
+        "the gvisor override no longer declares an interpolated "
+        "PAA_SANDBOX__BACKEND value — the operator's explicit backend "
+        "selection must remain available"
+    )
+    assert _rendered(backend) == "docker", (
+        "the gvisor override no longer defaults PAA_SANDBOX__BACKEND to "
+        f"'docker' — it defaults to {_rendered(backend)!r}, so an 'auto' "
+        "probe could silently degrade to host-process execution"
     )
 
 
