@@ -29,6 +29,7 @@ import pytest
 from typer.testing import CliRunner
 
 from paa.cli.main import app
+from paa.storage.coldlake.errors import AccessDenied
 
 runner = CliRunner()
 
@@ -70,12 +71,28 @@ def _invoke(monkeypatch: pytest.MonkeyPatch, *, textual: bool) -> str:
             # The doctor only asks "is it there?", so a truthy sentinel is
             # enough — the spec object itself is never touched.
             return object() if textual else None
-        return real_find_spec(name, *args, **kwargs)  # type: ignore[arg-type,misc]
+        return real_find_spec(name, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0, result.output
     return result.stdout
+
+
+def _row_line(out: str, name: str) -> str:
+    """The named row's line, from the table the doctor rendered.
+
+    The autouse fixture pins ``COLUMNS`` wide enough that each cell renders
+    on one line, so a row IS one line — and an assertion about one row
+    reads that row's own line, never the whole table: other rows'
+    statuses legitimately carry the same words (the gate's "mandate
+    refused" has nothing to do with the cold lake).
+    """
+    for line in out.splitlines():
+        cells = line.split("│")
+        if len(cells) >= 3 and cells[1].strip() == name:
+            return line
+    raise AssertionError(f"no {name!r} row in the doctor's table:\n{out}")
 
 
 @pytest.mark.slow
@@ -258,7 +275,7 @@ class TestCaptureTierRow:
         def fake_find_spec(name: str, *args: object, **kwargs: object) -> object:
             if name == "paa.recorder.proxy":
                 return object() if proxy else None
-            return real_find_spec(name, *args, **kwargs)  # type: ignore[arg-type,misc]
+            return real_find_spec(name, *args, **kwargs)  # type: ignore[arg-type]
 
         monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
         result = runner.invoke(app, ["doctor"])
@@ -339,3 +356,124 @@ class TestInvalidConfigurationRefusal:
 
         assert result.exit_code == 1
         assert "invalid configuration" in result.stdout
+
+
+@pytest.mark.slow
+class TestColdLakeRow:
+    """The cold-lake row (issue #54): the substrate the boot degraded silently.
+
+    ``Runtime._try_blob_store`` degrades a broken blob store to ``None`` at
+    boot, so a SeaweedFS deployment whose credentials drifted used to answer
+    "healthy" on every row of this table while the lake was simply gone. The
+    row builds through the same factory (``paa.storage.coldlake.get_blob_store``,
+    monkeypatched here on the exact seam the doctor imports it through), so it
+    reports what a write would actually meet: the store type on success, the
+    refusal's details plus the credential env-var NAMES and the remediation on
+    a 403 — and never a secret value.
+    """
+
+    def _set_s3_storage(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Point the cold lake at S3, with fake secret values in the env.
+
+        The values are set on purpose: the row must name the env-var NAMES and
+        must never render the values, and a test that never set them would
+        prove nothing.
+        """
+        monkeypatch.setenv("PAA_STORAGE__BACKEND_COLDLAKE", "s3")
+        monkeypatch.setenv("PAA_STORAGE__S3_ENDPOINT", "http://seaweedfs:8333")
+        monkeypatch.setenv("PAA_S3_ACCESS_KEY", "fake-access-value")
+        monkeypatch.setenv("PAA_S3_SECRET_KEY", "fake-secret-value")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+    def test_a_refused_head_bucket_prints_the_details_and_the_fix(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._set_s3_storage(monkeypatch)
+
+        def fake_get_blob_store(_settings: object) -> object:
+            raise AccessDenied(
+                "the substrate refused the request",
+                substrate="s3",
+                bucket="paa-cold-lake",
+                op="head_bucket",
+                s3_code="403",
+                http_status=403,
+                driver_error="ClientError",
+            )
+
+        monkeypatch.setattr(
+            "paa.storage.coldlake.get_blob_store", fake_get_blob_store
+        )
+
+        out = _invoke(monkeypatch, textual=True)
+
+        assert "cold lake" in out
+        assert "refused" in out
+        assert "head_bucket" in out
+        assert "paa-cold-lake" in out
+        assert "403" in out
+        assert "PAA_S3_ACCESS_KEY" in out
+        assert "PAA_S3_SECRET_KEY" in out
+        assert "compare" in out
+        assert "recreate" in out
+        # The charter: the names are reportable, the values never are.
+        assert "fake-access-value" not in out
+        assert "fake-secret-value" not in out
+
+    def test_a_working_s3_store_reports_the_type_and_the_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._set_s3_storage(monkeypatch)
+
+        class _FakeS3Store:
+            def close(self) -> None:
+                return None
+
+        monkeypatch.setattr(
+            "paa.storage.coldlake.get_blob_store", lambda _settings: _FakeS3Store()
+        )
+
+        out = _invoke(monkeypatch, textual=True)
+
+        # The row, not the whole table: the doctor's row reads
+        # "ok — <type> (bucket=…, endpoint=…)", and other rows' wording is
+        # none of this test's business.
+        row = _row_line(out, "cold lake")
+        assert "ok — _FakeS3Store" in row
+        assert "bucket=paa-cold-lake" in row
+        assert "endpoint=http://seaweedfs:8333" in row
+
+    def test_the_filesystem_default_reports_the_store_and_the_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out = _invoke(monkeypatch, textual=True)
+
+        row = _row_line(out, "cold lake")
+        assert "ContentAddressedStore" in row
+        assert "ok" in row
+        # The absence is the row's own: other rows say "refused" about
+        # themselves (the gate's "mandate refused"), and a whole-table
+        # search would fail on words this row never said.
+        assert "refused" not in row
+
+    def test_an_s3_backend_without_an_endpoint_is_reported_not_crashed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``s3`` selected with no endpoint is the factory's own refusal.
+
+        ``NotSupported`` is raised before any network call, so the row renders
+        the refusal the boot degraded away — the doctor still exits 0.
+        """
+        monkeypatch.setenv("PAA_STORAGE__BACKEND_COLDLAKE", "s3")
+        monkeypatch.delenv("PAA_STORAGE__S3_ENDPOINT", raising=False)
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        out = _invoke(monkeypatch, textual=True)
+
+        assert "cold lake" in out
+        assert "unavailable" in out
+        assert "s3_endpoint" in out
