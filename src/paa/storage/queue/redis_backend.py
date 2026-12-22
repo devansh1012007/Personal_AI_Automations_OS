@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 import structlog
 
@@ -58,6 +58,14 @@ _MAX_ERROR_CHARS = 2000
 #: promotion) so a cold-path scan cannot ask the server for one unbounded
 #: reply.
 _SCAN_BATCH = 128
+
+#: Seconds a requeue admission marker outlives the enqueue it guards. The
+#: marker is the atomic step that closes the check-then-act window between
+#: the live-handle scan and the publish, so its TTL only has to cover a
+#: racing requeue's arrival — and the price of a crash between the marker and
+#: the publish is that rivals are suppressed for the TTL, never longer,
+#: exactly the trade the sweep lease's TTL makes for a crashed sweeper.
+_ADMISSION_TTL_SECONDS: Final[int] = 30
 
 #: Separator between the stream name and the backend entry id inside a
 #: ``QueueMessage.id``. XACK needs the stream key, and the interface only hands
@@ -142,6 +150,9 @@ class _RedisKeys:
 
     def dead(self, stream: StreamName) -> str:
         return f"{self.namespace}:{stream.value}:dead"
+
+    def requeue_admission(self, stream: StreamName, correlation_id: uuid.UUID) -> str:
+        return f"{self.namespace}:{stream.value}:requeue:{correlation_id}"
 
     def lock(self, key: str) -> str:
         return f"{self.namespace}:lock:{key}"
@@ -649,6 +660,14 @@ class RedisMessageQueue(MessageQueue):
         a nack's successor path, which republishes the successor *before*
         retiring the old entry) is not live; the successor is, and the scan
         finds it. Dead letters never count as live.
+
+        The scan alone is check-then-act: two concurrent requeues can both
+        scan before either publishes. The admission marker closes that
+        window — ``SET key value NX EX`` on a per-lineage key, one key and
+        one command, so it is cluster-safe and needs no Lua. A requeuer
+        that dies between the marker and the publish suppresses rivals
+        only for the marker's TTL, which bounds the crash case the same
+        way the sweep lease's TTL bounds a crashed sweeper.
         """
         if correlation_id is None:
             return await self.enqueue(
@@ -666,6 +685,21 @@ class RedisMessageQueue(MessageQueue):
                 stream=stream.value,
                 correlation_id=str(correlation_id),
                 backend="redis",
+            )
+            return None
+        admitted = await self.client.set(
+            self._keys.requeue_admission(stream, correlation_id),
+            str(correlation_id),
+            nx=True,
+            ex=_ADMISSION_TTL_SECONDS,
+        )
+        if not admitted:
+            log.info(
+                "queue.requeue_suppressed",
+                stream=stream.value,
+                correlation_id=str(correlation_id),
+                backend="redis",
+                reason="a concurrent requeue holds the admission marker",
             )
             return None
         return await self.enqueue(
@@ -690,9 +724,12 @@ class RedisMessageQueue(MessageQueue):
         the old entry was retired) is present and found. Dead-letter entries
         live on a different key and never count.
 
-        Paginated by entry id so a long stream costs bounded pages, not one
-        unbounded ``XRANGE``; the inclusive ``min`` makes the first item of
-        page N a repeat of page N-1's last, which the loop skips.
+        Both legs are paginated so a cold-path scan costs bounded pages, not
+        one unbounded reply: the stream leg by entry id (the inclusive
+        ``min`` makes the first item of page N a repeat of page N-1's last,
+        which the loop skips), the delayed leg by zset offset — ``ZRANGE``'s
+        stop is inclusive, so a page spans ``offset`` through
+        ``offset + _SCAN_BATCH - 1``.
         """
         target = str(correlation_id)
         key = self._keys.stream(stream)
@@ -710,11 +747,21 @@ class RedisMessageQueue(MessageQueue):
             cursor = entries[-1][0]
             if len(entries) < _SCAN_BATCH:
                 break
-        for nonce in await self.client.zrange(self._keys.delayed(stream), 0, -1):
-            raw = await self.client.hget(self._keys.delayed_body(stream), nonce)
-            envelope = loads(raw, {}) or {}
-            if envelope.get("correlation_id") == target:
-                return f"{stream.value}{_ID_SEP}{_DELAYED_PREFIX}{nonce}"
+        offset = 0
+        while True:
+            page = await self.client.zrange(
+                self._keys.delayed(stream), offset, offset + _SCAN_BATCH - 1
+            )
+            if not page:
+                break
+            for nonce in page:
+                raw = await self.client.hget(self._keys.delayed_body(stream), nonce)
+                envelope = loads(raw, {}) or {}
+                if envelope.get("correlation_id") == target:
+                    return f"{stream.value}{_ID_SEP}{_DELAYED_PREFIX}{nonce}"
+            if len(page) < _SCAN_BATCH:
+                break
+            offset += _SCAN_BATCH
         return None
 
     async def close(self) -> None:

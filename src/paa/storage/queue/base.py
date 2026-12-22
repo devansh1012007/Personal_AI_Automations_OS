@@ -311,11 +311,14 @@ class MessageQueue(abc.ABC):
         would silently drop real messages. Only an explicit caller — the
         recovery requeue — wants the guarded form.
 
-        Check-then-act, like every enqueue gate short of a unique index: a
-        concurrent enqueuer between the check and the insert can still
-        produce two copies; the sweep's single-flight lease is what excludes
-        concurrent *sweeps*, this method is what makes repeated *boots*
-        idempotent.
+        Admission is atomic on both substrates, not check-then-act: the
+        SQLite backend runs the live-check and the insert inside one
+        ``BEGIN IMMEDIATE`` transaction, and the Redis backend admits
+        through a ``SET NX EX`` marker before the enqueue (one key, one
+        command — cluster-safe, no Lua), so two concurrent requeues for
+        one lineage cannot both be admitted. The redis marker is
+        TTL-bounded: a requeuer that dies between the marker and the
+        enqueue suppresses rivals for the marker's TTL, never longer.
         """
 
     @abc.abstractmethod

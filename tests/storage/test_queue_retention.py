@@ -12,7 +12,9 @@ produce deterministically.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -20,7 +22,10 @@ import pytest
 
 from paa.config import QueueSettings
 from paa.storage.queue.base import StreamName
-from paa.storage.queue.sqlite_backend import SqliteMessageQueue
+from paa.storage.queue.sqlite_backend import (
+    _SELECT_LIVE_FOR_CORRELATION_SQL,
+    SqliteMessageQueue,
+)
 from paa.storage.relational.database import Database, dumps, to_iso
 
 WORKERS = StreamName.WORKERS_ALLOC
@@ -218,6 +223,68 @@ async def test_requeue_if_absent_is_scoped_to_the_named_stream(db: Database) -> 
     assert requeued is not None  # the WORKERS row guards WORKERS, not ORCHESTRATOR
 
 
+async def test_concurrent_requeues_admit_exactly_one_live_row(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live-check and the insert are one transaction (fault class 6).
+
+    Two requeues for the same lineage that both run their live-count before
+    either inserts both observe "no live row" and both enqueue — the task
+    driven twice. The rendezvous hooks ``db.fetch_value`` on the live-count
+    SQL — the read API only an unguarded check-then-act shape uses — and
+    makes the first two arrivals each wait for the other, so any regression
+    to that shape is forced into the interleave deterministically (a plain
+    gather would leave it to the read pool's timing). With the fix, the
+    count runs inside the write transaction and never touches that API:
+    the rendezvous never fires, the write lock serialises the two calls,
+    and the second requeue's count sees the first's row — exactly one live
+    message, one ``None``.
+    """
+    correlation_id = uuid.uuid4()
+    queue = SqliteMessageQueue(db, QueueSettings())
+
+    arrived = 0
+    both_live_checks_are_in = asyncio.Event()
+    real_fetch_value = db.fetch_value
+
+    async def overlapping_live_checks(sql: str, params: Sequence[Any] = ()) -> Any:
+        nonlocal arrived
+        # The gate applies to the guarded requeue's live-count only, and
+        # only to the first two arrivals: later probes (this test's own
+        # assertions) pass straight through.
+        if sql == _SELECT_LIVE_FOR_CORRELATION_SQL and arrived < 2:
+            arrived += 1
+            if arrived == 2:
+                both_live_checks_are_in.set()
+            await both_live_checks_are_in.wait()
+        return await real_fetch_value(sql, params)
+
+    monkeypatch.setattr(db, "fetch_value", overlapping_live_checks)
+
+    first, second = await asyncio.gather(
+        queue.requeue_if_absent(
+            ORCHESTRATOR, {"correlation_id": str(correlation_id), "recovered": True},
+            correlation_id=correlation_id,
+        ),
+        queue.requeue_if_absent(
+            ORCHESTRATOR, {"correlation_id": str(correlation_id), "recovered": True},
+            correlation_id=correlation_id,
+        ),
+    )
+
+    live = int(
+        await db.fetch_value(
+            "SELECT COUNT(*) FROM queue_messages "
+            "WHERE stream = ? AND correlation_id = ? "
+            "AND status IN ('ready', 'claimed')",
+            (ORCHESTRATOR.value, str(correlation_id)),
+        )
+        or 0
+    )
+    assert live == 1, "two concurrent requeues must not both enqueue the lineage"
+    assert (first is None) != (second is None), "exactly one requeue is the admitted one"
+
+
 # -- redis backend, against the recording fake client ----------------------
 
 
@@ -233,6 +300,12 @@ class _RecordingRedisClient:
         self.hashes: dict[str, dict[str, str]] = {}
         #: Sorted-set members, keyed by key.
         self.zsets: dict[str, list[str]] = {}
+        #: Plain string keys (the admission markers), with their values.
+        self.strings: dict[str, str] = {}
+        #: When set, ``xrange`` answers nothing: the caller under test is
+        #: inside the racing window where the winner's ``XADD`` has not
+        #: landed yet, and no scan — however faithful — could see it.
+        self.blind_scans = False
         self._next_id = 0
 
     def _entry(self, key: str, fields: dict[str, str]) -> tuple[str, dict[str, str]]:
@@ -249,6 +322,8 @@ class _RecordingRedisClient:
         self, key: str, min: str = "-", max: str = "+", count: int | None = None
     ) -> list[tuple[str, dict[str, str]]]:
         self.calls.append(f"xrange:{key}")
+        if self.blind_scans:
+            return []
         entries = list(self.streams.get(key, []))
         if max != "+":
             # A server answers the bounded range; the fake must too, or a
@@ -274,8 +349,22 @@ class _RecordingRedisClient:
         return 1
 
     async def zrange(self, key: str, start: int, stop: int) -> list[str]:
-        self.calls.append(f"zrange:{key}")
-        return list(self.zsets.get(key, []))
+        # The requested bounds are part of the record: the paginated scan
+        # must ask for bounded pages, never one ``zrange(key, 0, -1)``.
+        self.calls.append(f"zrange:{key}:{start}:{stop}")
+        members = list(self.zsets.get(key, []))
+        if stop == -1:
+            return members
+        return members[start : stop + 1]  # a server's stop is inclusive
+
+    async def set(
+        self, key: str, value: str, nx: bool = False, ex: int | None = None
+    ) -> bool | None:
+        self.calls.append(f"set:{key}")
+        if nx and key in self.strings:
+            return None  # a real server's NX answer when the key is held
+        self.strings[key] = value
+        return True
 
     async def hget(self, key: str, member: str) -> str | None:
         self.calls.append(f"hget:{key}")
@@ -332,6 +421,70 @@ async def test_redis_requeue_if_absent_suppresses_on_a_live_stream_entry() -> No
     assert suppressed is None
     # exactly one xadd — the original enqueue, never a second copy
     assert client.calls.count("xadd:paa:test:orchestrator:core") == 1
+
+
+async def test_redis_concurrent_requeues_admit_exactly_one() -> None:
+    """The admission marker closes the window the scan cannot see (class 6).
+
+    Two requeues race inside the window where the winner's ``XADD`` has
+    not landed for the racer's scan — forced with a blind scan, the
+    deterministic stand-in for "the scan ran before the publish". The
+    only thing then standing between the racer and a second copy is the
+    admission marker: ``SET key value NX EX`` on a per-lineage key — one
+    key, one command, so cluster-safe with no Lua. Before the marker
+    both requeues published: the lineage driven twice.
+    """
+    client = _RecordingRedisClient()
+    client.blind_scans = True
+    queue = _redis_queue(client)
+    correlation_id = uuid.uuid4()
+
+    first, second = await asyncio.gather(
+        queue.requeue_if_absent(
+            ORCHESTRATOR, {"correlation_id": str(correlation_id), "recovered": True},
+            correlation_id=correlation_id,
+        ),
+        queue.requeue_if_absent(
+            ORCHESTRATOR, {"correlation_id": str(correlation_id), "recovered": True},
+            correlation_id=correlation_id,
+        ),
+    )
+
+    assert client.calls.count("xadd:paa:test:orchestrator:core") == 1, (
+        "two concurrent requeues must not both publish the lineage"
+    )
+    assert (first is None) != (second is None), "exactly one requeue is the admitted one"
+
+
+async def test_redis_find_live_handle_pages_the_delayed_leg() -> None:
+    """The delayed-side scan asks for bounded pages, never one unbounded ZRANGE.
+
+    The stream leg was already paginated by entry id; the delayed leg
+    used to ask for the whole zset in one reply (``zrange(key, 0, -1)``),
+    which is exactly the unbounded-reply shape the package's page-size
+    discipline exists to prevent. The lineage in flight here sits beyond
+    the first page: finding it is itself the proof that every page was
+    walked, and the recorded bounds are the proof each page was bounded.
+    """
+    client = _RecordingRedisClient()
+    queue = _redis_queue(client)
+    correlation_id = uuid.uuid4()
+    delayed_zset = "paa:test:workers:alloc:delayed"
+    delayed_body = "paa:test:workers:alloc:delayed:body"
+    beyond_one_page = 300  # > 2 x _SCAN_BATCH (128): the target sits on page 3
+    client.zsets[delayed_zset] = [f"nonce-{i}" for i in range(beyond_one_page)]
+    client.hashes[delayed_body] = {
+        **{f"nonce-{i}": dumps(_envelope()) for i in range(0, 260)},
+        "nonce-260": dumps(_envelope(str(correlation_id))),
+    }
+
+    handle = await queue._find_live_handle(WORKERS, correlation_id)
+
+    assert handle == f"{WORKERS.value}#delayed:nonce-260"
+    pages = [c for c in client.calls if c.startswith(f"zrange:{delayed_zset}")]
+    assert len(pages) >= 2, "the delayed leg must be walked in pages, not one reply"
+    assert pages[0] == f"zrange:{delayed_zset}:0:127", "the first page is one batch, bounded"
+    assert all(":-1:" not in page for page in pages), "no page may ask for the whole zset"
 
 
 async def test_redis_requeue_if_absent_enqueues_when_the_lineage_is_retired() -> None:

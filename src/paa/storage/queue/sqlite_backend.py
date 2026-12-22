@@ -528,26 +528,80 @@ class SqliteMessageQueue(MessageQueue):
         engine does not need its own read-only probe against our table (the
         shape it hand-rolled in ``_lineage_has_live_message``), and so the
         same guarantee is one door for every caller.
+
+        The check and the insert share one ``BEGIN IMMEDIATE`` transaction —
+        the same guarantee :meth:`claim` rests on — so two requeues racing
+        on one lineage cannot both observe "no live row": the loser's count
+        sees the winner's insert and suppresses. Written as a count outside
+        the write transaction and an insert after it, that interleave is
+        the double-enqueue of fault class 6 — the module docstring's
+        "silently wrong under concurrency" case, arriving from concurrent
+        sweeps instead of concurrent claims.
         """
-        if correlation_id is not None:
-            live = await self._db.fetch_value(
-                _SELECT_LIVE_FOR_CORRELATION_SQL, (stream.value, str(correlation_id))
+        if correlation_id is None:
+            return await self.enqueue(
+                stream,
+                payload,
+                correlation_id=None,
+                session_id=session_id,
+                delay_seconds=delay_seconds,
+                max_attempts=max_attempts,
             )
-            if int(live or 0) > 0:
+        now = utc_now()
+        visible_after = now + timedelta(seconds=max(0.0, delay_seconds))
+        # Mirrors ``enqueue``'s construction exactly — the ``is not None``
+        # max_attempts contract included — rather than calling it, because
+        # enqueue self-transacts and the guarded form must hold the write
+        # transaction across the check *and* the insert.
+        message = QueueMessage(
+            id=str(uuid.uuid4()),
+            stream=stream,
+            correlation_id=correlation_id,
+            session_id=session_id,
+            priority=DEFAULT_PRIORITY,
+            payload=dict(payload),
+            attempts=0,
+            max_attempts=(
+                max_attempts if max_attempts is not None else self._settings.max_delivery_attempts
+            ),
+            enqueued_at=now,
+            visible_after=visible_after,
+        )
+        async with self._db.transaction() as conn:
+            async with conn.execute(
+                _SELECT_LIVE_FOR_CORRELATION_SQL, (stream.value, str(correlation_id))
+            ) as cur:
+                row = await cur.fetchone()
+            if row is not None and int(row[0] or 0) > 0:
                 log.info(
                     "queue.requeue_suppressed",
                     stream=stream.value,
                     correlation_id=str(correlation_id),
                 )
                 return None
-        return await self.enqueue(
-            stream,
-            payload,
-            correlation_id=correlation_id,
-            session_id=session_id,
+            await conn.execute(
+                _INSERT_SQL,
+                (
+                    message.id,
+                    message.stream.value,
+                    str(correlation_id) if correlation_id else None,
+                    str(session_id) if session_id else None,
+                    message.priority,
+                    dumps(message.payload),
+                    message.max_attempts,
+                    to_iso(visible_after),
+                    to_iso(now),
+                ),
+            )
+        log.debug(
+            "queue.enqueued",
+            message_id=message.id,
+            stream=stream.value,
+            priority=message.priority,
             delay_seconds=delay_seconds,
-            max_attempts=max_attempts,
+            correlation_id=str(correlation_id),
         )
+        return message
 
     async def close(self) -> None:
         """No-op: the :class:`Database` belongs to the caller, not to us.
