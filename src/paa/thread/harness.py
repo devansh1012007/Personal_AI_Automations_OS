@@ -455,10 +455,13 @@ class HarnessBinding:
             ) from exc
         if not supported:
             raise ThreadError(
-                "installed harness version is outside the verified range",
+                f"installed {self.name!r} harness version is outside the verified "
+                f"range {self.version_range}; update the CLI to a version in that "
+                "range and retry",
                 harness=self.name,
                 version_range=self.version_range,
                 actual=output[:160],
+                hint=f"required version range: {self.version_range}",
             )
         return output
 
@@ -498,10 +501,13 @@ class HarnessBinding:
             f"the {self.name!r} harness runs from the host install, which the "
             f"{sandbox.name!r} sandbox ({sandbox.isolation_level.name} isolation) "
             "cannot see: its argv names host paths and the child would fail "
-            "to start inside that filesystem view",
+            "to start inside that filesystem view; select the process backend "
+            "with PAA_SANDBOX__BACKEND=subprocess or use a container-visible "
+            "harness binding",
             harness=self.name,
             sandbox=sandbox.name,
             isolation_level=sandbox.isolation_level.name,
+            hint="PAA_SANDBOX__BACKEND=subprocess",
         )
 
 
