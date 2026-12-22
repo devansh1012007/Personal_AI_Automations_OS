@@ -154,15 +154,6 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     _auth = [Depends(_require_bearer_token)]
 
-    async def _require_task_lineage(cid: uuid.UUID) -> None:
-        """Reject audit-only ledger histories from task-control endpoints."""
-        if await runtime.ledger.head(cid) is None:
-            raise HTTPException(status_code=404, detail="no such task")
-        from paa.ledger.recovery import is_task_lineage
-
-        events = await runtime.ledger.read_correlation(cid)
-        if not is_task_lineage(cid, events):
-            raise HTTPException(status_code=404, detail="no such task")
 
     # -- health --------------------------------------------------------
     @app.get("/health", response_model=HealthResponse)
@@ -476,6 +467,17 @@ def create_app(runtime: Runtime) -> FastAPI:
         return BatchReportView(**report.summary())
 
     log.info("api.app_created", version=__version__)
+
+    async def _require_task_lineage(cid: uuid.UUID) -> None:
+        """Reject audit-only ledger histories from task-control endpoints."""
+        if await runtime.ledger.head(cid) is None:
+            raise HTTPException(status_code=404, detail="no such task")
+        from paa.ledger.recovery import is_task_lineage
+
+        events = await runtime.ledger.read_correlation(cid)
+        if not is_task_lineage(cid, events):
+            raise HTTPException(status_code=404, detail="no such task")
+
     return app
 
 
