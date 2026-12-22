@@ -993,7 +993,12 @@ async def open_task_correlations(
         raise ValueError(f"page_size must be positive, got {page_size}")
 
     task_heads: list[CorrelationHead] = []
-    after: tuple[str, str] | None = None
+    # Seed the keyset cursor beyond/before the complete timestamp range.
+    # That marks page one as a continuation too, suppressing the store's
+    # single-window truncation warning while retaining its stable ordering.
+    after: tuple[str, str] | None = (
+        ("\\uffff", "\\uffff") if newest_first else ("", "")
+    )
     seen: set[str] = set()
     while True:
         page = await store.open_correlations(
