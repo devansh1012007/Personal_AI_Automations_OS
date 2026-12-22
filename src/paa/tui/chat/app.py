@@ -63,7 +63,7 @@ from paa.memory.facts import Fact, FactRepository
 from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.console import ConsoleService
-from paa.tui.chat.errors import ErrorKind, classify, microcopy
+from paa.tui.chat.errors import ECHO_NOTICE, ErrorKind, classify, microcopy
 from paa.tui.chat.journal import Journal, journal_for_home
 from paa.tui.chat.render import sanitize
 from paa.tui.chat.screens import (
@@ -462,6 +462,13 @@ class ChatApp(App[None]):
         if transcript:
             chat.stream.load_history(transcript)
         self._refresh_header()
+        # Issue #53: the declared default boots on the offline echo and used
+        # to say nothing about it. on_mount's own system_line would no-op
+        # (chat_screen is still None there), so the announcement lives here —
+        # the mount worker's reliable point, covering fresh and resumed boots
+        # alike. The guard reads the wiring's chat settings, not the seam.
+        if self._wiring.settings.model == "echo":
+            self.system_line(ECHO_NOTICE)
         self._restore_draft()
         chat.stream.scroll_to_end()
         chat.prompt.focus()

@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+import time
 import uuid
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
@@ -48,7 +49,7 @@ from paa.core.errors import PaaError
 from paa.memory.facts import FactRepository
 from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
-from paa.tui.chat.errors import ErrorKind, classify, microcopy
+from paa.tui.chat.errors import ECHO_NOTICE, ErrorKind, classify, microcopy
 from paa.tui.chat.journal import Journal, journal_for_home
 from paa.tui.chat.render import TerminalSanitizer, fmt_tokens, sanitize
 from paa.tui.chat.wiring import ChatWiring
@@ -90,6 +91,14 @@ _RAIL_STATEMENT_WIDTH: Final[int] = 34
 
 #: readline history bound, when the platform provides readline.
 _HISTORY_LINES: Final[int] = 500
+
+#: Silence a provider call may own before the reply line says it is waiting:
+#: a first delta inside the window (the offline echo, a warm provider) keeps
+#: the line clean; past it, the wait is owned on the same line (issue #53).
+_THINKING_AFTER_SECONDS: Final[float] = 0.3
+
+#: The one-shot prefix written before the first delta when the call ran long.
+_THINKING_PREFIX: Final = "thinking… "
 
 
 def _prime_readline() -> bool:
@@ -164,6 +173,10 @@ class PlainChat:
                     error=f"{type(exc).__name__}: {exc}",
                 )
             self._print_header(readline_active)
+            # Issue #53: the header names the model but not what "echo"
+            # means; one note says so and gives the ways out.
+            if self._wiring.settings.model == "echo":
+                self._note(ECHO_NOTICE)
             while not self._stop:
                 try:
                     line = input(_PROMPT)
@@ -378,8 +391,19 @@ class PlainChat:
             raise PaaError("no session yet — setup has not run")
         self._write_raw(_REPLY_LABEL)
         sanitizer = TerminalSanitizer()
+        started = time.monotonic()
+        first_delta_seen = False
 
         async def sink(delta: str) -> None:
+            # First delta only: if the provider call outlasted
+            # _THINKING_AFTER_SECONDS, own the silence on the reply line
+            # itself — same line, no flicker; a fast model never sees the
+            # prefix. Never the word "streaming": nothing is streaming yet.
+            nonlocal first_delta_seen
+            if not first_delta_seen:
+                first_delta_seen = True
+                if time.monotonic() - started > _THINKING_AFTER_SECONDS:
+                    self._write_raw(_THINKING_PREFIX)
             self._write_raw(sanitizer.feed(delta))
 
         try:
