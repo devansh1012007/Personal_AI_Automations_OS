@@ -42,10 +42,13 @@ async def test_version_probe_refuses_a_binary_outside_its_declared_range() -> No
         verified=True,
     )
 
-    with pytest.raises(ThreadError, match="outside the verified range"):
+    with pytest.raises(ThreadError, match="outside the verified range") as excinfo:
         await binding.verify_installed_version(
             SubprocessSandbox(), binary=sys.executable, env={}
         )
+
+    assert "==0.0.0" in str(excinfo.value)
+    assert "update the CLI" in str(excinfo.value)
 
 
 def test_version_probe_args_must_be_a_nonempty_argv_tuple() -> None:
