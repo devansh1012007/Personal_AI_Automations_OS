@@ -13,6 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from structlog.testing import capture_logs
+
 from paa.agents.base import AgentContext, AgentMessage, MessageType
 from paa.agents.reasoning import CriticReviewer, StrategicPlanner, TaskRouter, WorkerCell
 from paa.core.types import ComplexityModality, Permission, PermissionMode
@@ -158,6 +160,61 @@ class TestPlannerNormalisation:
         result = await planner.run(_msg(MessageType.PLAN_PROPOSAL, {"goal": "x"}), _ctx())
 
         assert all(step["mutates"] is True for step in result.value["execution_steps"])
+
+
+class TestPlannerPassthroughAllowlist:
+    """Issue #103: the passthrough is {command, path, tool}, nothing else."""
+
+    async def test_known_keys_pass_through(self) -> None:
+        model = ScriptedModel(
+            {
+                "execution_steps": [
+                    {
+                        "index": 0,
+                        "action": "run",
+                        "command": ["ls", "src"],
+                        "path": "/tmp/work",
+                        "tool": "grep",
+                    }
+                ],
+                "step_requirements": {},
+            }
+        )
+        planner = StrategicPlanner(model=model)
+        result = await planner.run(_msg(MessageType.PLAN_PROPOSAL, {"goal": "x"}), _ctx())
+
+        step = result.value["execution_steps"][0]
+        assert step["command"] == ["ls", "src"]
+        assert step["path"] == "/tmp/work"
+        assert step["tool"] == "grep"
+
+    async def test_unknown_keys_are_dropped_with_a_warning(self) -> None:
+        model = ScriptedModel(
+            {
+                "execution_steps": [
+                    {
+                        "index": 0,
+                        "action": "run",
+                        "command": ["ls"],
+                        "secret_extra": "model-authored",
+                        "owner": "not-the-gate",
+                    }
+                ],
+                "step_requirements": {},
+            }
+        )
+        planner = StrategicPlanner(model=model)
+        with capture_logs() as logs:
+            result = await planner.run(
+                _msg(MessageType.PLAN_PROPOSAL, {"goal": "x"}), _ctx()
+            )
+
+        step = result.value["execution_steps"][0]
+        assert "secret_extra" not in step, "off-allowlist key must not survive"
+        assert "owner" not in step, "off-allowlist key must not survive"
+        dropped = [e for e in logs if e["event"] == "planner.step_unknown_key_dropped"]
+        assert len(dropped) == 2, logs
+        assert {e["key"] for e in dropped} == {"secret_extra", "owner"}
 
 
 class TestPlannerBounds:

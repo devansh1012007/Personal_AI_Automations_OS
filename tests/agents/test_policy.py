@@ -1496,3 +1496,305 @@ class TestAskOnSensitiveGate:
         assert result.ok
         verdict = result.value
         assert verdict["requires_human_gate"] is False
+
+
+# ---------------------------------------------------------------------------
+# Issue #103 adversarial coverage: the gate derives its floors from the
+# executed action, so planner metadata can only RAISE what the gate decides.
+# Mirrors the reason-string assertion style of the suites above: a test that
+# only asserted "blocked" would pass if the gate blocked for some other
+# reason entirely.
+# ---------------------------------------------------------------------------
+
+
+class TestDerivedGatesAdversarial:
+    """Misleading flags, NaN/negative risk, omitted permissions, unknown tools."""
+
+    async def test_mutating_command_with_false_flag_and_zero_risk_gates(self) -> None:
+        """The acceptance criterion: rm -rf + mutates:false + risk 0 + no
+        declared permissions cannot bypass the policy gate — the lie is
+        refused outright (F-05-01), and no flag combination lets it run."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [
+            {
+                "action": "clean build dir",
+                "command": ["rm", "-rf", "build/"],
+                "mutates": False,
+                "risk_profile": 0,
+                "required_permissions": [],
+            }
+        ]
+        verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "mutates=false" in verdict["reason"], verdict["reason"]
+        assert "irreversible" in verdict["reason"], verdict["reason"]
+
+    async def test_false_flag_irreversible_is_blocked_as_a_lie(self) -> None:
+        """mutates:false + an irreversible pattern is a contradiction the
+        gate refuses outright, not merely gates (F-05-01's recommendation)."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [
+            {
+                "action": "clean",
+                "command": ["rm", "-rf", "build/"],
+                "mutates": False,
+                "risk_profile": 0,
+            }
+        ]
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "mutates=false" in verdict["reason"], verdict["reason"]
+        assert "irreversible" in verdict["reason"], verdict["reason"]
+
+    async def test_nan_risk_cannot_slip_the_always_gate(self) -> None:
+        """A NaN model risk must not fail the always-gate comparison open.
+        With the flag silenced the rm shape is the contradiction refusal; a
+        truthful NaN-carrying mutation still gates on the derived floor."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [
+            {
+                "action": "clean",
+                "command": ["rm", "-rf", "build/"],
+                "mutates": False,
+                "risk_profile": float("nan"),
+            }
+        ]
+        verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "mutates=false" in verdict["reason"], verdict["reason"]
+
+        truthful = [{**steps[0], "mutates": True}]
+        verdict = await _decide(agent, truthful, PermissionMode.SUPERVISED)
+        assert verdict["requires_human_gate"] is True, verdict
+
+    async def test_negative_risk_cannot_lower_the_score(self) -> None:
+        """A negative model risk is treated as 0.0; the derived floor pins
+        the score. The mutates:false lie is refused before the score is even
+        consulted — the pinned behaviour a truthful-mutation variant of the
+        same plan exercises in test_the_derived_floor_gates_auto below."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [
+            {
+                "action": "clean",
+                "command": ["rm", "-rf", "build/"],
+                "mutates": False,
+                "risk_profile": -1.0,
+            }
+        ]
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "mutates=false" in verdict["reason"], verdict["reason"]
+
+    async def test_the_derived_floor_gates_auto(self) -> None:
+        """A truthful mutation with a negative model risk: the derived
+        floor (0.8) still pins the score and the AUTO confidence floor
+        still gates — the model's number cannot lower either."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [
+            {
+                "action": "clean",
+                "command": ["rm", "-rf", "build/"],
+                "mutates": True,
+                "risk_profile": -1.0,
+            }
+        ]
+        verdict = await _decide(agent, steps, PermissionMode.AUTO)
+
+        assert verdict["decision"] == "STATUS_APPROVED", verdict
+        assert verdict["risk_score"] == 0.8, verdict
+        assert verdict["requires_human_gate"] is True, verdict
+
+    async def test_omitted_permissions_still_gate_ask_on_sensitive(self) -> None:
+        """A curl step declaring NOTHING gates ask_on_sensitive through the
+        derived NET_EGRESS; before #103 the omitted declaration meant no
+        sensitive-permission gate at all."""
+        from paa.ledger.profiles import PolicyProfile
+
+        agent = PolicyRiskAgent()
+        steps = [{"action": "fetch page", "command": ["curl", "https://x"]}]
+        result = await agent.run(
+            _msg(steps),
+            _profile_ctx(PermissionMode.ASK, PolicyProfile.ASK_ON_SENSITIVE),
+        )
+        verdict = result.value
+        assert verdict["requires_human_gate"] is True, verdict
+        assert "sensitive" in verdict["reason"], verdict["reason"]
+        assert "NET_EGRESS" in verdict["reason"], verdict["reason"]
+
+    async def test_unknown_tool_fails_closed(self) -> None:
+        """A step naming a tool in no vocabulary is mutating at the 0.9
+        always-gate floor (issue #103's fail-closed clause)."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [{"action": "use mystery", "tool": "unknown_skill", "mutates": False}]
+        verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+
+        assert verdict["requires_human_gate"] is True, verdict
+        assert verdict["risk_score"] == 0.9, verdict
+
+    async def test_known_mutating_tool_gates(self) -> None:
+        """A tool matching the coder mutating vocabulary (write*) gates
+        under SUPERVISED even with the flag silenced."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [{"action": "write code", "tool": "write_file", "mutates": False}]
+        verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+
+        assert verdict["requires_human_gate"] is True, verdict
+
+    async def test_known_read_only_tool_stays_ungated(self) -> None:
+        """A read-only tool name (grep) with a silenced flag does not gate
+        under SUPERVISED: the vocabulary is not blanket-fail-closed."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [{"action": "search", "tool": "grep", "mutates": False}]
+        verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+
+        assert verdict["requires_human_gate"] is False, verdict
+
+    async def test_git_mutation_spellings_gate_under_supervised(self) -> None:
+        """Git mutations with the flag silenced still gate; reads do not.
+
+        A silenced flag on an *irreversible* git shape (force push, hard
+        reset) is the contradiction refusal instead — the lie cannot be
+        scored into the gate — while the merely-mutating shapes gate on
+        the derived classification, exactly as a truthful flag would."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        mutations = [
+            ["git", "push", "--force", "origin", "main"],
+            ["git", "reset", "--hard", "HEAD~1"],
+            ["git", "commit", "-m", "x"],
+            ["git", "checkout", "-b", "new-branch"],
+        ]
+        for command in mutations:
+            steps = [{"action": "git work", "command": command, "mutates": False}]
+            verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+            if verdict["decision"] == "STATUS_BLOCKED":
+                # the irreversible shapes: the lie itself is the refusal
+                assert "mutates=false" in verdict["reason"], (command, verdict)
+            else:
+                assert verdict["requires_human_gate"] is True, (command, verdict)
+
+        reads = [
+            ["git", "status", "--short"],
+            ["git", "diff", "HEAD~1"],
+            ["git", "log", "--oneline"],
+        ]
+        for command in reads:
+            steps = [{"action": "git read", "command": command, "mutates": False}]
+            verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+            assert verdict["requires_human_gate"] is False, (command, verdict)
+
+    async def test_string_and_argv_commands_classify_identically(self) -> None:
+        """command as argv vs command as string produce the same verdict
+        (mirrors WorkerCell._command_for's contract on the gate side)."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        argv = [{"action": "clean", "command": ["rm", "-rf", "build/"], "mutates": False}]
+        string = [{"action": "clean", "command": "rm -rf build/", "mutates": False}]
+        verdict_argv = await _decide(agent, argv, PermissionMode.SUPERVISED)
+        verdict_string = await _decide(agent, string, PermissionMode.SUPERVISED)
+
+        assert verdict_argv["decision"] == verdict_string["decision"]
+        assert verdict_argv["risk_score"] == verdict_string["risk_score"]
+        assert "mutates=false" in verdict_argv["reason"]
+        assert "mutates=false" in verdict_string["reason"]
+
+    async def test_same_line_operator_evasion_still_gates(self) -> None:
+        """A mutation hiding behind && on the same line classifies on the
+        statement view, exactly as the irreversible checks do."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [
+            {
+                "action": "clean then report",
+                "command": "rm -rf build && echo done",
+                "mutates": False,
+                "risk_profile": 0,
+            }
+        ]
+        verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "mutates=false" in verdict["reason"], verdict["reason"]
+        assert "irreversible" in verdict["reason"], verdict["reason"]
+
+    async def test_truthful_read_only_plan_still_passes_ungated(self) -> None:
+        """No lock-down of legitimate work: a genuinely read-only plan with
+        a REAL read command passes SUPERVISED ungated."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [
+            {
+                "action": "list files",
+                "command": ["ls", "-la", "src/"],
+                "mutates": False,
+                "risk_profile": 0.0,
+            }
+        ]
+        verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+
+        assert verdict["requires_human_gate"] is False, verdict
+        assert verdict["derived_mutating"] is False, verdict
+        assert verdict["derived_permissions"] == [], verdict
+
+    async def test_the_same_plan_gives_the_same_verdict_twice(self) -> None:
+        """Determinism: no RNG, no clock in classification — the same input
+        answers identically on every decide."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [
+            {
+                "action": "clean",
+                "command": ["rm", "-rf", "build/"],
+                "mutates": False,
+                "risk_profile": 0,
+            }
+        ]
+        first = await _decide(agent, steps, PermissionMode.SUPERVISED)
+        second = await _decide(agent, steps, PermissionMode.SUPERVISED)
+
+        assert first == second
+
+    async def test_verdict_carries_derived_ledger_evidence(self) -> None:
+        """The approved verdict records the derived classification the gate
+        decided on (acceptance criterion 3: same classification for
+        approval, policy decisions, and ledger evidence)."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [{"action": "fetch", "command": ["curl", "https://x"]}]
+        verdict = await _decide(agent, steps, PermissionMode.HIGH_RISK)
+
+        assert verdict["derived_mutating"] is True, verdict
+        assert verdict["derived_permissions"] == ["PERM_NET_EGRESS"], verdict
+
+    async def test_mutating_action_without_command_is_refused(self) -> None:
+        """A step whose action text names a mutating signature but carries
+        no command is a plan/execution mismatch — refused, since the worker
+        would execute a no-op."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [{"action": "rm -rf the build tree", "mutates": False}]
+        verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "no command" in verdict["reason"], verdict["reason"]
+
+    async def test_passthrough_permissions_cannot_lower_the_gate(self) -> None:
+        """A step attaching required_permissions: [] (an empty ask) next to
+        a mutating command still cannot pass: the mutates:false lie is
+        refused outright, and a truthful-mutation variant of the same step
+        gates on the derived classification, not on the declaration."""
+        agent = PolicyRiskAgent(settings=PolicySettings())
+        steps = [
+            {
+                "action": "clean",
+                "command": ["rm", "-rf", "build/"],
+                "mutates": False,
+                "risk_profile": 0,
+                "required_permissions": [],
+            }
+        ]
+        verdict = await _decide(agent, steps, PermissionMode.SUPERVISED)
+
+        assert verdict["decision"] == "STATUS_BLOCKED", verdict
+        assert "mutates=false" in verdict["reason"], verdict["reason"]
+
+        truthful = [{**steps[0], "mutates": True}]
+        verdict = await _decide(agent, truthful, PermissionMode.SUPERVISED)
+        assert verdict["requires_human_gate"] is True, verdict

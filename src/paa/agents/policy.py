@@ -327,23 +327,39 @@ class PolicyRiskAgent(Agent):
         deterministic policy decides": the planner's flags and prose are
         checked against what will actually execute.
 
-        * A step whose planner flag says ``mutates: false`` while the action
-          matches an irreversible pattern is a **lie to the gate** — lying is
-          itself a violation, so the plan is refused, not merely gated.
         * A step with no ``command`` runs the worker's no-op, so its *action*
-          text naming a mutating signature is a plan/execution mismatch — the
-          plan claims work nothing will perform.
+          text naming a mutating signature is a plan/execution mismatch —
+          the plan claims work nothing will perform. Checked first: the
+          mismatch is real whatever the flag says.
+        * A step whose planner flag says ``mutates: false`` while the action
+          matches an irreversible pattern is a **lie to the gate** — lying
+          is itself a violation, so the plan is refused, not merely gated
+          (F-05-01's recommendation). The refusal is uniform across modes:
+          the SUPERVISED human still sees every *truthful* mutation via
+          :meth:`_needs_gate`, and the derived-permission exemption in
+          :meth:`_check_permissions` — a hidden mutation raises the gate
+          rather than a block — applies to classification floors, never to
+          an outright contradiction.
         """
         for step, classification in zip(steps, derived, strict=True):
-            if step.get("mutates") is False and classification.irreversible:
-                return PolicyVerdict.blocked(
-                    "step declares mutates=false but matches an irreversible "
-                    f"operation: {classification.signature}"
-                )
             if not step.get("command") and classification.signature:
                 return PolicyVerdict.blocked(
                     "mutating plan step carries no command; the worker would "
                     f"execute a no-op: {classification.signature}"
+                )
+            # The mutates:false lie is a contradiction only when the planner
+            # asserted the flag — a step that never stated ``mutates`` at
+            # all (the SIMPLE-bypass shape, the orchestrator's synthesized
+            # steps) is gated by the derived classification instead, not
+            # refused for "lying" about a flag it never wrote.
+            if (
+                "mutates" in step
+                and step.get("mutates") is False
+                and classification.irreversible
+            ):
+                return PolicyVerdict.blocked(
+                    "step declares mutates=false but matches an irreversible "
+                    f"operation: {classification.signature}"
                 )
         return None
 
@@ -364,12 +380,21 @@ class PolicyRiskAgent(Agent):
         names widen further (an explicit SECRET_READ ask is honoured the
         same as before) — only the floor is enforced.
 
-        READ_ONLY and SAFE are exempt from the *derived* leg: those modes
-        answer undeclared mutating shapes with their own dedicated scans —
-        ``_check_read_only``'s "mutating operation under READ_ONLY:
-        <label>" and the irreversible refusal — and this check must not
-        shadow the mode's own, already-pinned reason with the generic
-        permissions bookkeeping message.
+        READ_ONLY, SAFE, SUPERVISED and LOCKDOWN are exempt from the *derived*
+        leg: READ_ONLY and SAFE answer undeclared mutating shapes with their
+        own dedicated scans — ``_check_read_only``'s "mutating operation under
+        READ_ONLY: <label>" and the irreversible refusal — and this check
+        must not shadow the mode's own, already-pinned reason with the
+        generic permissions bookkeeping message. SUPERVISED's contract is
+        the opposite edge of the same rule: the mode exists to put a human
+        in front of mutations, so a server-derived mutation raises the
+        SUPERVISED gate (:meth:`_needs_gate`) rather than a block here —
+        blocking would remove the human from exactly the plans the mode
+        promises to surface, and the floor's enforcement is the human, not
+        the grant matrix. LOCKDOWN is exempt for the same reason its gate
+        branch exists at all (:meth:`_needs_gate`): its confidence floor
+        gates a destructive plan for the human, and a bookkeeping block
+        here would pre-empt that pinned gate verdict.
         """
         required: set[Permission] = set()
         for step in steps:
@@ -384,6 +409,8 @@ class PolicyRiskAgent(Agent):
         if derived is not None and ctx.permission_mode not in (
             PermissionMode.READ_ONLY,
             PermissionMode.SAFE,
+            PermissionMode.SUPERVISED,
+            PermissionMode.LOCKDOWN,
         ):
             required |= {p for c in derived for p in c.derived_permissions}
 

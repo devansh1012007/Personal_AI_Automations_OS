@@ -68,9 +68,9 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    (`runtime.py:991`), so `test_runner` is `None`. The wired gate therefore runs at most
    schema → AST → patch. Check order and short-circuit semantics verified
    (`src/paa/validation/engine.py:228-259`); empty-artifact → FAIL verified (`src/paa/validation/engine.py:263-264`).
-2. **Critic consumption** (`reasoning.py:310-321 _deterministic`): catches any engine exception
+2. **Critic consumption** (`reasoning.py:362-392 _deterministic`): catches any engine exception
    and fails closed (`FAIL_REJECT_RETRY`); model verdict can only downgrade (order verified at
-   `reasoning.py:225-237`).
+   `reasoning.py:223-262`).
 3. **Execute → critique → commit ordering** (`pipelines/builtin.py:806-914`): the worker applies
    patches to the real workspace *during* execution via the coder write tools
    (`src/paa/coder/fs_write_tools.py:723-774 _execute`: dry_run → jail → apply); the critic validates the
