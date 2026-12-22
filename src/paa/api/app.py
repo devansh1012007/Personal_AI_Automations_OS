@@ -157,24 +157,11 @@ def create_app(runtime: Runtime) -> FastAPI:
     # -- health --------------------------------------------------------
     @app.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
-        # The open-lineage count is exact: the store's keyset cursor pages
-        # the head projection (after=(updated_at, correlation_id) — the
-        # `to_iso` cursor the recovery sweep pages by) and the pages are
-        # summed, so there is no silent 10k cap. The first page passes the
-        # empty cursor deliberately, so every page (page one included) is
-        # tiebreak-ordered and a mid-tie cut cannot strand heads.
-        from paa.storage.relational.database import to_iso
+        # Count actual open tasks. Chat, coder, pipeline and extension audit
+        # lineages remain in the append-only ledger but are not runnable work.
+        from paa.ledger.recovery import open_task_correlations
 
-        page_limit = 10_000
-        after: tuple[str, str] | None = None
-        open_tasks = 0
-        while True:
-            page = await runtime.ledger.open_correlations(limit=page_limit, after=after)
-            open_tasks += len(page)
-            if len(page) < page_limit:
-                break
-            last = page[-1]
-            after = (to_iso(last.updated_at), str(last.correlation_id))
+        open_tasks = len(await open_task_correlations(runtime.ledger, limit=None))
         # PLAN:integration-fix:P006 — additive panel fields from the one
         # shared builder the TUI uses (tui.runner.build_panel_fields), so
         # both surfaces read the same runtime fact the same way. Imported
