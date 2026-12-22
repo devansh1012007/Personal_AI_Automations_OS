@@ -122,6 +122,7 @@ async def test_call_rows_are_the_golden_shape(
     assert proposed.payload["fingerprint"] == fingerprint("think", {"prompt": "hello"})
     assert proposed.payload["params_shape"] == params_shape({"prompt": "hello"})
     assert "hello" not in proposed.payload["params_shape"]
+    assert "call_id" not in proposed.payload  # the untouched shape stays untouched
     assert proposed.discriminator == "call:1:PROPOSED"
 
     result = {"text": "done", "tokens": 3}
@@ -137,6 +138,37 @@ async def test_call_rows_are_the_golden_shape(
     assert failed.payload["reason"] == "no such memory"
     assert "result_sha256" not in failed.payload
     assert "result_json" not in failed.payload
+
+
+async def test_a_call_id_rides_the_proposed_row_and_folds_back(
+    journal: CallJournal, run_id: uuid.UUID, ledger: LedgerStore
+) -> None:
+    """The §6.4 idempotency identity: optional payload field, folded record.
+
+    The reshaped RPC calls write it so a restarted host's fold can rebuild
+    the cross-restart idempotency registry; the COMPLETED row never
+    carries it — the fold inherits the PROPOSED row's value, the same
+    inheritance ``method`` and ``fingerprint`` already use.
+    """
+    proposed = await journal.call_proposed(
+        1, "call_agent", {"idempotency_key": "k"}, call_id="call_agent:k"
+    )
+    assert proposed.payload["call_id"] == "call_agent:k"
+    await journal.call_completed(1, "call_agent", {"state": "dispatched"})
+
+    (record,) = await read_call_journal(ledger, run_id)
+    assert record.call_id == "call_agent:k"
+    assert record.outcome is CallOutcome.COMPLETED
+    assert dict(record.result) == {"state": "dispatched"}
+
+    # The no-kwargs call sites fold to None — the view simply does not
+    # register them, which is today's behavior preserved for legacy rows.
+    await journal.call_proposed(2, "think", {"prompt": "hi"})
+    await journal.call_failed(2, "think", "nope")
+    records = await read_call_journal(ledger, run_id)
+    assert records[0].call_id == "call_agent:k"
+    assert records[1].call_id is None
+    assert records[1].outcome is CallOutcome.FAILED
 
 
 async def test_divergence_row_names_the_offending_call(journal: CallJournal) -> None:

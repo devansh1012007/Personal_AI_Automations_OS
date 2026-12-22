@@ -169,6 +169,7 @@ _SPECIALIST_REGISTRY_DDL = (
     " id TEXT PRIMARY KEY,"
     " package_name TEXT NOT NULL,"
     " version TEXT NOT NULL,"
+    " package_digest TEXT,"
     " content_digest TEXT NOT NULL,"
     " manifest_digest TEXT NOT NULL,"
     " publisher_key_id TEXT NOT NULL,"
@@ -1409,12 +1410,13 @@ class SpecialistInstaller:
                 # skips the gate, can re-attest a stable identity in place).
                 # On any mismatch the row is left exactly as it was.
                 "INSERT INTO marketplace_specialist_packages "
-                "(id, package_name, version, content_digest, manifest_digest, "
-                " publisher_key_id, publisher_key, signature, signature_state, "
-                " routing_status, declaration, gate_evidence, install_evidence, "
-                " installed_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "(id, package_name, version, package_digest, content_digest, "
+                " manifest_digest, publisher_key_id, publisher_key, signature, "
+                " signature_state, routing_status, declaration, gate_evidence, "
+                " install_evidence, installed_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(package_name, version) DO UPDATE SET "
+                "  package_digest = excluded.package_digest, "
                 "  content_digest = excluded.content_digest, "
                 "  manifest_digest = excluded.manifest_digest, "
                 "  publisher_key_id = excluded.publisher_key_id, "
@@ -1436,6 +1438,7 @@ class SpecialistInstaller:
                     str(uuid.uuid4()),
                     declaration.package_name,
                     declaration.package_version,
+                    _bare_digest(report.package_digest),
                     declaration.content_digest,
                     report.manifest_digest,
                     declaration.publisher_key_id,
@@ -1500,6 +1503,21 @@ def _payload_digest(files: dict[str, bytes]) -> str:
     digest = SkillPackage.hash_files(files)
     _, _, bare = digest.partition(":")
     return bare or digest
+
+
+def _bare_digest(package_digest: str) -> str:
+    """The .paapkg content hash with its framing prefix stripped.
+
+    ``hash_files`` carries its framing version as a ``v2:`` prefix; the
+    manifest layer's ``source_package_digest`` is validated to the bare
+    ``[0-9a-f]{64}`` §7.2 shape, and that bare string is the consultation
+    key dispatch gate 10 and the revocation store share — so the evidence
+    row persists the digest in the one spelling the read side consults
+    with. An archive hashed under the prefix-less v1 framing is already
+    bare and passes through.
+    """
+    _, _, bare = package_digest.partition(":")
+    return bare or package_digest
 
 
 def _monotonic() -> float:

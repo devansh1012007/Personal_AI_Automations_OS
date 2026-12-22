@@ -45,7 +45,7 @@ Provider keys are **not** `Settings` fields; they are named per registry row
 - Semaphore caps `max_concurrent_streams` (default 2) — a memory bound, not a
   politeness setting (`router.py:30`).
 - Every escalation writes a `MODEL_ESCALATED` ledger event **before** the
-  frontier call (`router.py:417`), with `leaves_machine = frontier.tier >=
+  frontier call (`router.py:703`), with `leaves_machine = frontier.tier >=
   FRONTIER`.
 - A concurrency semaphore sized from `max_concurrent_streams`.
 
@@ -80,7 +80,7 @@ the ingestion API on `127.0.0.1:8787` (`AGENTS.md:217`).
 
 S3 credentials: `s3_access_key_env` / `s3_secret_key_env` store env-var
 **names** (default `PAA_S3_ACCESS_KEY` / `PAA_S3_SECRET_KEY`), never
-values (`config.py:111`–`:113`).
+values (`config.py:129`–`:131`).
 
 ## 3. Internal (in-process) communication
 

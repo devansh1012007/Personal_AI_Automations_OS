@@ -39,8 +39,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import logging
 import uuid
-from typing import TYPE_CHECKING
+from logging.handlers import RotatingFileHandler
+from typing import TYPE_CHECKING, Final
 
 import typer
 from rich.console import Console
@@ -55,6 +57,62 @@ if TYPE_CHECKING:
 __all__ = ["app"]
 
 console = Console()
+
+#: Rotation bounds for the TUI's runtime log (INV-10 F-4): the redirect was
+#: a plain append-open, so a long-lived chat session grew ``runtime.log``
+#: without bound. v1 ships fixed constants rather than knobs — the
+#: ``RetentionSettings`` knobs the retention work documented as "no knob
+#: in v1" belong to the config owner — but the bound itself must not wait
+#: on them: 10 MB per file, five files, a 60 MB ceiling in total.
+_RUNTIME_LOG_MAX_BYTES: Final[int] = 10 * 1024 * 1024
+_RUNTIME_LOG_BACKUP_COUNT: Final[int] = 5
+
+
+class _RotatingRuntimeLog:
+    """A file-like facade over a :class:`RotatingFileHandler` (INV-10 F-4).
+
+    Both halves of the logging stack need a *stream* — structlog's
+    ``PrintLoggerFactory(file=...)`` and stdlib's ``StreamHandler(stream=...)``
+    — while size-based rotation is a ``logging.Handler`` behaviour. This
+    facade gives both halves the one object: every ``write`` routes through
+    the handler's ``handle`` (rollover check included), so the file the TUI's
+    F12 drawer reads is always the current log and the older ones roll to
+    ``runtime.log.1`` .. ``runtime.log.N``, capped at the backup count. The
+    handler's terminator is emptied — the writers being adapted already
+    supply their own newlines (structlog's renderer output and stdlib's
+    ``StreamHandler`` terminator), and a second one would double-space the
+    file — so bytes pass through exactly as written.
+    """
+
+    def __init__(self, path: Path, *, max_bytes: int, backup_count: int) -> None:
+        self._handler = RotatingFileHandler(
+            path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8"
+        )
+        self._handler.setFormatter(logging.Formatter("%(message)s"))
+        self._handler.terminator = ""
+
+    def write(self, text: str) -> int:
+        record = logging.LogRecord(
+            name="paa.cli.chat",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=0,
+            msg=text,
+            args=None,
+            exc_info=None,
+        )
+        self._handler.handle(record)
+        return len(text)
+
+    def flush(self) -> None:
+        self._handler.flush()
+
+    def isatty(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        self._handler.close()
+
 
 #: Holds the TUI's runtime-log file handle open for the process lifetime —
 #: structlog writes to whatever stream it was last configured with, and a
@@ -206,6 +264,9 @@ def _redirect_runtime_logs_to_file(home: Path | None) -> None:
     into the middle of the painted screen. The file keeps the trace the F12
     drawer promises (the journal stays the chat surface's own event stream;
     this file is the substrate's) without touching the operator's terminal.
+    The stream is the rotating facade (INV-10 F-4): the trace is bounded
+    (``_RUNTIME_LOG_MAX_BYTES`` x backup count), not an append-only file
+    that grows for as long as the daemon-lived session runs.
 
     Boot diagnostics printed *before* this redirect already went to stderr —
     visible, honest, and finished before the first paint. No home means no
@@ -219,7 +280,11 @@ def _redirect_runtime_logs_to_file(home: Path | None) -> None:
     try:
         logs = home / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        _log_handle = (logs / "runtime.log").open("a", encoding="utf-8")
+        _log_handle = _RotatingRuntimeLog(
+            logs / "runtime.log",
+            max_bytes=_RUNTIME_LOG_MAX_BYTES,
+            backup_count=_RUNTIME_LOG_BACKUP_COUNT,
+        )
     except OSError:
         return  # unwritable home: stderr stays, the turn must not pay for it
     configure_logging(stream=_log_handle)

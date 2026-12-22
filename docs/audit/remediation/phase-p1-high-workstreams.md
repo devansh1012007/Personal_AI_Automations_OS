@@ -185,7 +185,7 @@ Effort: 1 day.
 | `src/paa/docssite/links.py:601` | markdown link to an absolute or root-escaping destination crashes the render with unhandled ValueError (and diverges from the markdown-li... | - |
 | `src/paa/improvement/meta.py:66` | incremental prototype update is not a running mean; diverges from `fit()` on identical data | - |
 | `src/paa/pipelines/registry.py:497` | `_scan_installed` silently collapses multiple installed versions; lexicographic sort can register the OLDER one | - |
-| `src/paa/runtime.py:260` | `Runtime.close()` never releases the model layer's HTTP sessions: `EscalatingModelRouter` has no `aclose`, so the teardown entry is a per... | - |
+| `src/paa/runtime.py:276` | `Runtime.close()` never releases the model layer's HTTP sessions: `EscalatingModelRouter` has no `aclose`, so the teardown entry is a per... | - |
 
 1. `src/paa/pipelines/registry.py:497` - register all installed versions or select by explicit rule
    (highest semver). Test: two installed versions.
@@ -195,7 +195,7 @@ Effort: 1 day.
    warnings, not unhandled ValueError. Test: root-escaping destination.
 4. `improvement/meta.py:66` - true running mean, equivalent to `fit()` on identical data.
    Equivalence test.
-5. `runtime.py:260` - `EscalatingModelRouter.aclose()` called from `Runtime.close()`.
+5. `runtime.py:276` - `EscalatingModelRouter.aclose()` called from `Runtime.close()`.
    Leak test asserts sessions closed.
 6. `scripts/test-env.sh:32` - keep the redislite server alive beyond the heredoc
    (background process, trap-based cleanup) so "redis: up" is real. Script-level test.

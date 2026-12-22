@@ -372,6 +372,100 @@ class TestReadSemantics:
 
 
 # ---------------------------------------------------------------------------
+# The kill label's honesty — "closed" must mean a kill happened
+# ---------------------------------------------------------------------------
+
+
+class TestCloseLabelsAKilledSession:
+    """The label is decided from the exit *observation*, not its absence.
+
+    The production recorder posture (``RecorderCore.record`` drains
+    stdout to EOF and then calls ``close()`` —
+    src/paa/recorder/core.py:400-420) decides the label from
+    ``proc.returncode`` while the watcher's delivery of that code is still
+    in flight: the exit arrives as a loop callback that can land *after*
+    the EOF the drain already consumed, so an exit-0 child could be
+    journalled ``killed_reason="closed"`` — a kill claim its own observe
+    bundle contradicts with ``exit_code: 0``. The first test makes the
+    delivery timing a fact the test owns instead of a scheduler race
+    (the deterministic gate); the second keeps the un-instrumented posture
+    as the documented invariant.
+    """
+
+    #: How long the deterministic gate holds the exit delivery open —
+    #: comfortably past ``_EXIT_POLL_SECONDS`` (the poll that resolves the
+    #: exit future once the code lands) and well under the bounded
+    #: observation ``close()`` itself performs.
+    _DELIVERED_EXIT_DELAY_SECONDS = 0.05
+
+    async def test_a_deferred_exit_delivery_is_not_labeled_a_kill(
+        self, tmp_path: Path
+    ) -> None:
+        session = await SubprocessSandbox().open(
+            # The child outlives the shim installation by a wide margin,
+            # then exits cleanly: printed bytes, exit 0.
+            session_spec(tmp_path, "import time; time.sleep(0.5); print('x')")
+        )
+        try:
+            transport = session._proc._transport
+            real_exited = transport._process_exited
+            loop = asyncio.get_running_loop()
+            delivered: list[int] = []
+
+            def _defer_exited(returncode: int) -> None:
+                # The watcher has handed the exit to the transport's own
+                # delivery point; hold the record of it for a delay this
+                # test owns — the exact shape of the recorder posture when
+                # the watcher's callback lands after the drain's EOF. Both
+                # watcher kinds (threaded and pidfd) deliver through this
+                # one method, so the shim owns the interleaving either way.
+                delivered.append(returncode)
+                loop.call_later(
+                    self._DELIVERED_EXIT_DELAY_SECONDS, real_exited, returncode
+                )
+
+            transport._process_exited = _defer_exited
+
+            # The recorder posture verbatim: drain stdout to EOF, close.
+            while await session.read(timeout=10.0):
+                pass
+            result = await session.close()
+
+            # The delivery was deferred by the test and the child still
+            # exited 0 — the close may not claim a kill that never happened.
+            assert delivered == [0]
+            assert result.exit_code == 0
+            assert result.killed_reason is None
+            assert result.timed_out is False
+        finally:
+            await _close_regardless(session)
+
+    async def test_the_uninstrumented_drain_to_eof_posture_is_not_a_kill(
+        self, tmp_path: Path
+    ) -> None:
+        """The same posture with the host's own delivery timing.
+
+        Pre-fix this is the environment-dependent half — a watcher that
+        delivers through a thread loses it almost always; an in-loop
+        pidfd watcher can win it — which is why the deferred-delivery
+        test is the gate. Post-fix it is deterministic either way: the
+        bounded observation inside ``close()`` owns the wait.
+        """
+        session = await SubprocessSandbox().open(
+            session_spec(tmp_path, "print('bye bye')")
+        )
+        try:
+            while await session.read(timeout=10.0):
+                pass
+            result = await session.close()
+            assert result.exit_code == 0
+            assert result.killed_reason is None
+            assert result.timed_out is False
+        finally:
+            await _close_regardless(session)
+
+
+# ---------------------------------------------------------------------------
 # Tree kills — the containment the session exists to hold
 # ---------------------------------------------------------------------------
 

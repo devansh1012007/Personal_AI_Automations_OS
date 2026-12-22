@@ -106,6 +106,13 @@ _NOT_RUNTIME_TABLES: Final[dict[str, str]] = {
     # the runtime statements against it are decided here, not by the
     # schema parser.
     "marketplace_specialist_packages": "module-owned specialist evidence table",
+    # The specialist revocation store (interop §7.4, C1): the second table
+    # the specialist marketplace owns, beside the evidence table — additive
+    # revocation events, DDL beside the registry that reads them
+    # (specialist_registry.py, SPECIALIST_REVOCATIONS_TABLE), not in the
+    # shared schema files, so the runtime statements against it are decided
+    # here the same way the evidence table's are.
+    "marketplace_specialist_revocations": "module-owned specialist revocation table",
 }
 
 

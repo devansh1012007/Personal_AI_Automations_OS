@@ -24,10 +24,14 @@ async methods are the facade's capability calls, each carrying its
 always-served calls, :meth:`PipelineCtx.now` and
 :meth:`PipelineCtx.random`: outside them the pipeline must not read the
 clock or entropy, because the call journal (the checkpoint) can only
-replay what went through it.
+replay what went through it. The two launch-time environment variables
+— :data:`TOKENS_ENV` for the per-capability nonces and
+:data:`BEARER_ENV` for the §6.3 run-scoped bearer — are read at
+``pipeline.initialize`` and never appear on the wire.
 """
 
 from paa_pipeline.client import (
+    BEARER_ENV,
     PROTOCOL_VERSION,
     TOKENS_ENV,
     PipelineCtx,
@@ -36,6 +40,7 @@ from paa_pipeline.client import (
 )
 
 __all__ = [
+    "BEARER_ENV",
     "PROTOCOL_VERSION",
     "TOKENS_ENV",
     "PipelineCtx",

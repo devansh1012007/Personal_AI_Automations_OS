@@ -83,9 +83,17 @@ v1 deferrals, named
   cancellation at the await boundary *is* the teardown, and the child
   holds no process to reap. The protocol's reaping rule bites the
   external adapters.
-* Usage is visible in-process (tokens, latency, model), so the usage note
-  reports what the child actually reported; a timed-out or cancelled run
-  reports ``None`` — usage unknown is recorded, never invented.
+* Usage is visible in-process (tokens, latency, model), so the note
+  reports what the child actually reported and the same count rides the
+  typed attestation (C4, INV-06 §(a)1): a positive ``tokens_consumed``
+  attests as ``total_tokens`` — the settle consumes it without parsing
+  the string — while the legacy default-0 attests the explicit
+  ``unavailable`` claim instead, because the int seam's documented
+  under-count (INV-06 §(b)) cannot distinguish an attested zero from an
+  unattested one and a "0 reported" claim would release the child's
+  reservation for free (the settle gates release-on-zero on this field).
+  A timed-out or cancelled run reports ``None`` — usage unknown is
+  recorded, never invented.
 """
 
 from __future__ import annotations
@@ -103,6 +111,7 @@ from paa.agents.invocation import (
     InvocationContext,
     InvocationOutcome,
     InvocationResult,
+    InvocationUsage,
 )
 
 __all__ = ["InternalPythonAgentAdapter"]
@@ -303,7 +312,13 @@ class InternalPythonAgentAdapter:
     def _result_from(
         self, ctx: InvocationContext, result: AgentResult[Any], started: float
     ) -> InvocationResult:
-        """The structured child result, normalized into the protocol's shape."""
+        """The structured child result, normalized into the protocol's shape.
+
+        The typed usage attestation (C4) rides both arms — ok and error
+        alike: the settle consumes it without parsing the note, and the
+        note stays the journal's byte-identical legacy rendering (the two
+        read the same ``AgentResult`` count, so they cannot disagree).
+        """
         if result.ok:
             result_text = "" if result.value is None else str(result.value)
             return InvocationResult(
@@ -315,6 +330,7 @@ class InternalPythonAgentAdapter:
                 result_text=result_text,
                 bypass_paths=frozenset(ctx.manifest.known_bypass_paths),
                 exit_state="ok",
+                usage=self._attested_usage(result),
                 usage_note=self._usage_note(result),
                 started_at=started,
                 ended_at=time.time(),
@@ -326,6 +342,7 @@ class InternalPythonAgentAdapter:
             evidence_tier_achieved=_achieved_tier(ctx.manifest.evidence_tier),
             bypass_paths=frozenset(ctx.manifest.known_bypass_paths),
             exit_state="error",
+            usage=self._attested_usage(result),
             usage_note=self._usage_note(result),
             started_at=started,
             ended_at=time.time(),
@@ -341,6 +358,26 @@ class InternalPythonAgentAdapter:
             # ``agent.run`` path this adapter mirrors delivered it.
             child_error=dict(error) if error else None,
         )
+
+    @staticmethod
+    def _attested_usage(result: AgentResult[Any]) -> InvocationUsage:
+        """The child's token count as the typed attestation the settle reads.
+
+        C4's honesty rule (INV-06 §(b)): ``AgentResult.tokens_consumed`` is
+        an int that defaults to 0 — the legacy seam's documented
+        under-count — so a positive count is a report the child actually
+        made, while the 0 is indistinguishable from "never attested" at
+        this seam. The typed fill attests exactly that: a positive count
+        rides as ``total_tokens`` (provenance "reported"), and the legacy
+        zero becomes the explicit ``unavailable`` claim — never a "0
+        reported" fabrication, which the settle would read as a genuine
+        zero and release the reservation for free (the worker cell's
+        default, the most common internal child, would settle free and
+        the grant would stop drawing down — R-W2-002).
+        """
+        if result.tokens_consumed == 0:
+            return InvocationUsage(provenance="unavailable")
+        return InvocationUsage(total_tokens=result.tokens_consumed)
 
     @staticmethod
     def _usage_note(result: AgentResult[Any]) -> str:

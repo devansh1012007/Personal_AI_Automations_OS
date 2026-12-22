@@ -2,10 +2,11 @@
 
 What is pinned here
 -------------------
-* the registry holds the three real rows beside the two fakes, and every
-  real row carries its verification marker (``verified``/``verified_at``),
-  its version range in the evals grammar, its tier cap and non-empty
-  bypass paths;
+* the registry holds the three real rows beside the three fakes (two
+  offline fixtures plus ``fake-recorded``, the suite's T3-capped row whose
+  proof is the recorder integration test), and every real row carries its
+  verification marker (``verified``/``verified_at``), its version range in
+  the evals grammar, its tier cap and non-empty bypass paths;
 * each row's argv is exactly the flags its verified facts declare, and its
   env allowlist is names-only, reserved-free, and exactly the names the
   installed CLI's help documents;
@@ -43,7 +44,7 @@ _CONTEXT = BindingContext(
 )
 
 _REAL_ROWS = ("claude-code", "codex", "opencode")
-_FAKE_ROWS = ("fake-alpha", "fake-beta")
+_FAKE_ROWS = ("fake-alpha", "fake-beta", "fake-recorded")
 
 
 def _stub_argv(context: BindingContext) -> tuple[str, ...]:
@@ -57,6 +58,20 @@ def _binding(name: str) -> HarnessBinding:
 class TestTheRealRowsExist:
     def test_the_registry_holds_three_real_rows_beside_the_fakes(self) -> None:
         assert set(known_harnesses()) == set(_REAL_ROWS + _FAKE_ROWS)
+
+    def test_the_recorded_row_is_the_one_cap_above_t1(self) -> None:
+        # The repo-owned T3 row (INV-07, ADR-0060 §5): its cap is backed by
+        # the adapter's recorder integration test
+        # (tests/agents/test_command_adapter_recorder.py), which re-proves
+        # it every run of the suite — every other shipped row caps at T1.
+        recorded = _binding("fake-recorded")
+        assert recorded.evidence_tier_cap == "T3"
+        assert recorded.verified is True  # repo-owned facts, suite-verified
+        assert recorded.verified_at is None  # the verification is continuous
+        for name in _REAL_ROWS:
+            assert _binding(name).evidence_tier_cap == "T1"
+        for name in ("fake-alpha", "fake-beta"):
+            assert _binding(name).evidence_tier_cap == "T1"
 
     def test_a_genuinely_unknown_name_still_refuses_naming_everything(self) -> None:
         with pytest.raises(ThreadError, match="unknown harness") as excinfo:
@@ -269,6 +284,7 @@ class TestTheFakesStillWork:
     def test_the_fakes_pass_the_verification_gate(self) -> None:
         get_binding("fake-alpha", require_verified=True)
         get_binding("fake-beta", require_verified=True)
+        get_binding("fake-recorded", require_verified=True)
 
     def test_the_fakes_declare_no_bypasses_and_no_env_needs(self) -> None:
         """Offline fixtures: no network surface, nothing to forward."""

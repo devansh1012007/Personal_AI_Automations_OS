@@ -89,7 +89,7 @@ ADR-0025.
 Ingests unprocessed signals into hot-serving facts/entities. Called by daemon
 ingestion loop (`src/paa/memory/creator.py:1293`). Also owns the
 pending-embedding backlog drain (`src/paa/memory/creator.py:1558`),
-called after each ingestion batch (`src/paa/daemon.py:188`). The creator is
+called after each ingestion batch (`src/paa/daemon.py:254`). The creator is
 deterministic and replay-stable — every field is a pure function of the
 signal payload — so re-running it over a persisted signal recreates the
 fact (`src/paa/memory/creator.py:196`).
@@ -138,7 +138,7 @@ callable`.
 |---|---|---|---|
 | `FactRepository` → `Database` | SQL INSERT/SELECT | Persist entities/facts | `facts.py` |
 | `DecaySweeper` → `Database`, `domains` | decay policy + SQL DELETE | Evict stale facts | `decay.py` |
-| `MemoryCreator` → `SignalRepository`, `FactRepository` | claim signals → facts | Ingest signals | `creator.py`, `daemon.py:173` |
+| `MemoryCreator` → `SignalRepository`, `FactRepository` | claim signals → facts | Ingest signals | `creator.py`, `daemon.py:239` |
 | `Context builders` → `Database` | hand-rolled `LIKE` over the fact tables | Read context | `context_agents.py:190` |
 | `PolicyRiskAgent` → anti-goals (vault) | read `anti_goals.md` | Semantic block | `runtime.py:930`, `policy.py:280` |
 
