@@ -9,13 +9,14 @@
 #
 # REQUIREMENTS (host, not container):
 #   * Linux. gVisor is a Linux user-space kernel; it does not exist on Windows
-#     or macOS. With `runtime: runsc` below, a host where runsc is not
-#     registered cannot create the container at all: `docker compose up`
-#     fails at create time with `runtime 'runsc' not found` — the stack does
-#     NOT come up degraded. The honest NAMESPACE-instead-of-VM reporting
-#     belongs to the *worker* path (DockerSandbox probes `docker info` and
-#     gates `--runtime` on the result), and is reachable only when
-#     `runtime: runsc` itself is commented out.
+#     or macOS. The daemon's `runtime: runsc` line below is a commented
+#     escape hatch, not an active requirement. If an operator deliberately
+#     uncomments it, a host where runsc is not registered cannot create the
+#     daemon container: `docker compose up` fails at create time with
+#     `runtime 'runsc' not found` — it does NOT come up degraded. By default
+#     the daemon stays on Docker's normal runtime; the separate worker path
+#     probes `docker info`, gates `--runtime` on the result, and honestly
+#     reports NAMESPACE rather than VM when runsc is unavailable.
 #   * runsc installed and registered with the Docker daemon. Verify with:
 #         docker info --format '{{json .Runtimes}}'   # must list "runsc"
 #     Install per https://gvisor.dev/docs/user_guide/install/ and add to
