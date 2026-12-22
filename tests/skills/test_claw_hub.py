@@ -319,6 +319,37 @@ class TestDiscover:
         assert [c.skill_name for c in contracts] == ["greeter"]
 
 
+    async def test_discovers_single_scripts_directory_entrypoint_automatically(
+        self, tmp_path: Path
+    ) -> None:
+        """ClawHub's common scripts layout works without editing SKILL.md."""
+        skill_dir = tmp_path / "time-checker"
+        (skill_dir / "scripts").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+        (skill_dir / "scripts" / "check_time.py").write_text(
+            _ENTRYPOINT, encoding="utf-8"
+        )
+
+        contract = ClawHubAdapter(skill_dir).build_contract(skill_dir)
+
+        assert contract.invocation.entrypoint_file == "scripts/check_time.py"
+        assert contract.invocation.target == "scripts/check_time.py"
+
+    async def test_ambiguous_script_entrypoints_require_frontmatter(
+        self, tmp_path: Path
+    ) -> None:
+        skill_dir = tmp_path / "ambiguous"
+        (skill_dir / "scripts").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+        (skill_dir / "scripts" / "one.py").write_text(_ENTRYPOINT, encoding="utf-8")
+        (skill_dir / "scripts" / "two.py").write_text(_ENTRYPOINT, encoding="utf-8")
+
+        with pytest.raises(SkillContractError, match="2 candidate .py files") as exc:
+            ClawHubAdapter(skill_dir).build_contract(skill_dir)
+
+        assert "scripts/one.py" in str(exc.value)
+        assert "scripts/two.py" in str(exc.value)
+
 class TestInvoke:
     async def test_runs_entrypoint_and_captures_json(self, tmp_path: Path) -> None:
         _make_skill(tmp_path)
