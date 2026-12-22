@@ -181,6 +181,12 @@ class TestListAndShow:
 
 
 class TestRunAndSwap:
+    def test_help_explains_codex_approval_opt_in(self) -> None:
+        result = runner.invoke(app, ["thread", "run", "--help"])
+        assert result.exit_code == 0
+        assert "--approve-for-me" in result.output
+        assert "not PAA tool mediation" in result.output
+
     def test_run_then_swap_through_the_cli(self, tmp_path: Path) -> None:
         record = _new_thread(tmp_path)
         workspace = tmp_path / "ws"
@@ -192,6 +198,8 @@ class TestRunAndSwap:
         segment = _json_of(run)
         assert segment["harness"] == "fake-alpha"
         assert segment["exit_code"] == 0
+        assert segment["task_completion"] == "unverified"
+        assert "does not independently verify" in segment["completion_note"]
 
         swap = runner.invoke(
             app,
