@@ -8,8 +8,10 @@ What is pinned here
   verification marker (``verified``/``verified_at``), its version range in
   the evals grammar, its tier cap and non-empty bypass paths;
 * each row's argv is exactly the flags its verified facts declare, and its
-  env allowlist is names-only, reserved-free, and exactly the names the
-  installed CLI's help documents;
+  env allowlist is names-only, reserved-free, and exactly the declared
+  names — CLI-help-documented for claude-code and codex, and for opencode
+  the four OS-convention XDG vendor state roots the row deliberately
+  forwards;
 * ``require_verified=True`` refuses an unverified row with the named
   refusal ``HARNESS_FACTS_UNVERIFIED`` — and the fakes, whose facts are
   repo-owned, pass the same gate;
@@ -190,8 +192,10 @@ class TestEnvFacts:
 
     def test_the_allowlists_are_exactly_the_verified_names(self) -> None:
         """Names-only, per row: the one auth var claude's help names; the
-        pair codex's login help names; nothing for opencode, whose model
-        credentials ride its own provider store."""
+        pair codex's login help names; for opencode the four XDG state
+        roots — the OS-convention vendor state directories the row
+        deliberately allowlists, not names the CLI's help documents —
+        whose model credentials still ride its own provider store."""
         assert _binding("claude-code").env_allowlist == ("ANTHROPIC_API_KEY",)
         assert _binding("codex").env_allowlist == ("OPENAI_API_KEY", "CODEX_HOME")
         assert _binding("opencode").env_allowlist == (

@@ -22,7 +22,8 @@ cap above T1 is backed by a test rather than a vendor docstring.
 The real rows exist too: ``claude-code``, ``codex`` and ``opencode`` — one
 row each, carrying the vendor facts that were verified against the
 installed CLI (ADR-0060 §5): the argv and the names-only ``env_allowlist``
-the installed help provably documents, the ``version_range`` those facts
+— CLI-help names where the installed help documents them, OS-convention
+vendor state roots where it does not — the ``version_range`` those facts
 were checked against, the ``evidence_tier_cap`` the binding can prove (T1
 observed for command bindings — PAA holds the manifest and the worktree
 diff; T2 only where ACP or record-proxy mediation is integration-proven,
@@ -300,7 +301,9 @@ def _opencode_argv(context: BindingContext) -> tuple[str, ...]:
 
     ``run`` with ``--format json`` (raw JSON events). The workspace cwd is
     the segment's; model credentials come from opencode's own provider
-    store, so the row needs nothing forwarded from the operator env.
+    store, reached through the XDG state roots the row's allowlist
+    forwards — the store is opencode's own state, not a named operator
+    env var.
     """
     return (_vendor_bin("opencode"), "run", "--format", "json", _brief(context))
 
@@ -651,11 +654,17 @@ CODEX = HarnessBinding(
 #: mediation against it is not integration-proven, and ADR-0060 §5 asks
 #: for the field names checked against the live spec *and* the installed
 #: CLI before any T2 claim — so the row stays a command binding capped at
-#: T1, with the ``acp`` surface as the named upgrade path. Env: the help's
-#: only env names are the attach-time basic-auth pair
-#: (``OPENCODE_SERVER_USERNAME``/``OPENCODE_SERVER_PASSWORD``); model
-#: credentials ride opencode's own provider store (``opencode
-#: providers``), so the allowlist is honestly empty.
+#: T1, with the ``acp`` surface as the named upgrade path. Env: the
+#: help's only env names are the attach-time basic-auth pair
+#: (``OPENCODE_SERVER_USERNAME``/``OPENCODE_SERVER_PASSWORD``), names
+#: this command binding does not need; the allowlist instead carries
+#: the four XDG state-root names (``XDG_CONFIG_HOME``/``XDG_DATA_HOME``/
+#: ``XDG_STATE_HOME``/``XDG_CACHE_HOME``) — not names the CLI's help
+#: documents, but the OS-convention vendor state directories opencode
+#: keeps its config, auth and cache under, deliberately allowlisted so
+#: a host-installed CLI reuses its own login without inheriting the
+#: operator's entire home or ambient environment. Model credentials
+#: still ride opencode's own provider store (``opencode providers``).
 OPENCODE = HarnessBinding(
     name="opencode",
     description=(
