@@ -51,6 +51,7 @@ _NESTED_ENV_LINE = "OPENAI_API_KEY=sk-" + "nested" + "envbody000000"
 #: marker bytes are what the test then catches).
 _NESTED_CREDENTIAL_MARKER = "NOSECRETS-NESTED-CREDENTIALS-BODY"
 _NESTED_TOKEN_MARKER = "NOSECRETS-NESTED-API-TOKEN-BODY"
+_NESTED_KEY_MARKER = '{"private_b64": "TOP-SECRET-KEY-MATERIAL"}'
 #: Ordinary nested files that must still travel (no over-blocking).
 _NESTED_NOTES_BODY = "nested-workspace-notes-body"
 
@@ -144,6 +145,10 @@ async def test_nested_secret_files_under_walked_trees_never_travel(
     token = paa_home / "workspaces" / "x" / "api-token"
     token.parent.mkdir(parents=True, exist_ok=True)
     token.write_text(_NESTED_TOKEN_MARKER, encoding="utf-8")
+    # A copy of the real signing key dropped inside a walked tree ships the
+    # same secret as a root key would: the name entry excludes it too.
+    key = paa_home / "workspaces" / "task-1" / "attest-key.json"
+    key.write_text(_NESTED_KEY_MARKER, encoding="utf-8")
     notes = paa_home / "workspaces" / "task-1" / "notes.md"
     notes.write_text(_NESTED_NOTES_BODY, encoding="utf-8")
     adjacent = paa_home / "workspaces" / "task-1" / "api-token-notes.md"
@@ -157,6 +162,7 @@ async def test_nested_secret_files_under_walked_trees_never_travel(
     assert "workspaces/task-1/.env" not in bundled
     assert "skills/personal/x/credentials/key.pem" not in bundled
     assert "workspaces/x/api-token" not in bundled
+    assert "workspaces/task-1/attest-key.json" not in bundled
     assert "workspaces/task-1/notes.md" in bundled
     assert "workspaces/task-1/api-token-notes.md" in bundled
 
@@ -166,6 +172,7 @@ async def test_nested_secret_files_under_walked_trees_never_travel(
         _NESTED_ENV_LINE.encode(),
         _NESTED_CREDENTIAL_MARKER.encode(),
         _NESTED_TOKEN_MARKER.encode(),
+        _NESTED_KEY_MARKER.encode(),
     ]
     files = [p for p in backup_dir.rglob("*") if p.is_file()]
     assert files, "the backup set has files to scan"

@@ -206,7 +206,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-04-09 | Low | consistency | ledger.recovery, coder.journal | `src/paa/ledger/recovery.py:675-690` (`_payload_text(payload, "session_id")` on  | confirmed | not individually verified | OPEN |
 | F-04-10 | Low | consistency / roadmap gap | ledger.replay, ledger.recovery, memory.t | `src/paa/ledger/replay.py:375-446` (`apply_tier_event` — consumers are tests onl | confirmed | not individually verified | OPEN |
 | F-04-11 | Low | performance | ledger.recovery, memory.tier | `src/paa/ledger/recovery.py:1098` (`project()` reads the whole tier lineage), `1 | confirmed | not individually verified | OPEN |
-| F-04-12 | Low | correctness | ledger.recovery | `src/paa/ledger/recovery.py:1395` (`"restored_step_index": min(projection.comple | confirmed | not individually verified | OPEN |
+| F-04-12 | Low | correctness | ledger.recovery | `src/paa/ledger/recovery.py:1926` (`"restored_step_index": min(projection.comple | confirmed | not individually verified | OPEN |
 | F-05-09 | Low | consistency | coder/runtime_tools.py + memory/touch.py | src/paa/coder/runtime_tools.py:86-97 (`recall_facts` in `READ_ONLY_TOOLS`) and : | confirmed | not individually verified | OPEN |
 | F-05-10 | Low | security | agents/policy.py + core/types.py | src/paa/core/types.py:570-571 (SAFE excludes FILE_DELETE/SCHEMA_MIGRATE/EXTERNAL | confirmed | not individually verified | OPEN |
 | F-05-11 (merged alias — see canonical) | Low | correctness/robustness | agents/policy.py | src/paa/agents/policy.py:208 (`_rule_cache`), 267-278 (`_load_rules` returns the | confirmed | not individually verified | OPEN |

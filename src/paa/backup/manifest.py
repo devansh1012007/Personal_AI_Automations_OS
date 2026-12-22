@@ -193,6 +193,7 @@ REBUILD_INSTRUCTIONS: tuple[str, ...] = (
 #: see the boundary was deliberate, not an omission.
 SECRET_EXCLUDED_PATHS: tuple[str, ...] = (
     "attest/attest-key.json",
+    "attest-key.json",
     "credentials/",
     "api-token",
     ".env",
@@ -200,9 +201,9 @@ SECRET_EXCLUDED_PATHS: tuple[str, ...] = (
 )
 
 #: User-data file trees that travel under ``files/`` (home-relative).
-#: ``attest`` is listed *without* its key: the walk skips exactly
-#: ``attest/attest-key.json`` (in :data:`SECRET_EXCLUDED_PATHS`) and carries
-#: the signed evidence bundles only. ``specialists/installed`` is the
+#: ``attest`` is listed *without* its key: the walk skips ``attest-key.json``
+#: wherever it appears (in :data:`SECRET_EXCLUDED_PATHS`) and carries the
+#: signed evidence bundles only. ``specialists/installed`` is the
 #: installer's digest-bound payload tree — the precise sub-root the layout's
 #: own constant names [VERIFIED src/paa/marketplace/specialist_installer.py:227]
 #: — mirroring ``skills/installed``: the rows above resolve into it, so a
@@ -372,15 +373,18 @@ def is_secret_excluded_path(rel: str) -> bool:
     * A *rooted* entry (``attest/attest-key.json``, the restore-backup
       tree under ``state/``) anchors at the home root: an exact match,
       or a prefix for a directory entry.
-    * A *single-name* entry (``.env``, ``api-token``, ``credentials/``)
-      declares a *component* name, not a rooted position: the file walk
-      excludes the name wherever it appears — a file *named* ``.env`` or
-      ``api-token`` at any depth, and a file lying under *any*
-      ``credentials`` component — because untrusted work (plan-step
-      commands, git clones) drops credentials exactly there, inside the
-      walked trees, where a root-anchored-only read would carry them
-      byte-exact. The root-anchored matches are the subset where the
-      component happens to sit at the root.
+    * A *single-name* entry (``.env``, ``api-token``, ``attest-key.json``,
+      ``credentials/``) declares a *component* name, not a rooted position:
+      the file walk excludes the name wherever it appears — a file *named*
+      ``.env``, ``api-token`` or ``attest-key.json`` at any depth, and a
+      file lying under *any* ``credentials`` component — because untrusted
+      work (plan-step commands, git clones) drops credentials exactly
+      there, inside the walked trees, where a root-anchored-only read would
+      carry them byte-exact. ``attest-key.json`` is a name entry *and* a
+      rooted entry: the real signing key (``private_b64`` included) copied
+      into a walked tree ships the same secret as a root key would, so it
+      is excluded from either position. The root-anchored matches are the
+      subset where the component happens to sit at the root.
     """
     parts = rel.split("/")
     parent_parts = parts[:-1]

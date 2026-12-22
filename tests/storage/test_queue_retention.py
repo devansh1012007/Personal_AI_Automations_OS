@@ -513,7 +513,8 @@ async def test_redis_find_live_handle_pages_the_delayed_leg() -> None:
     pages = [c for c in client.calls if c.startswith(f"zrange:{delayed_zset}")]
     assert len(pages) >= 2, "the delayed leg must be walked in pages, not one reply"
     assert pages[0] == f"zrange:{delayed_zset}:0:127", "the first page is one batch, bounded"
-    assert all(":-1:" not in page for page in pages), "no page may ask for the whole zset"
+    whole = f"zrange:{delayed_zset}:0:-1"
+    assert whole not in pages, "no page may ask for the whole zset"
 
 
 async def test_redis_requeue_if_absent_enqueues_when_the_lineage_is_retired() -> None:

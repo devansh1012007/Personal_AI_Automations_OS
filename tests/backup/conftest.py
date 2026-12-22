@@ -8,7 +8,7 @@ user-data tables the STRICT schema validates, and user-data files on disk.
 Nothing is faked at a boundary the backup crosses.
 
 The seed also carries a **superseded fact** — the incumbent created, the
-challenger written through the production :class:`~paa.memory.facts.FactStore`
+challenger written through the production :class:`~paa.memory.facts.FactRepository`
 door, the incumbent's ``superseded_by`` pointer set by that store's own
 ``supersede`` — because production supersession points old→new and the
 exporter dumps rows in rowid order, so the incumbent line always references
@@ -139,7 +139,7 @@ async def _seed_user_data(
     """One blob-backed signal, one artifact, one entity, one superseded fact
     pair — the incumbent written raw (indexed, as a drained install holds it),
     the challenger and the supersession pointer through the production
-    ``FactStore`` door so the row the export carries is the row production
+    ``FactRepository`` door so the row the export carries is the row production
     writes."""
     signal_id = str(uuid.uuid4())
     entity_id = str(uuid.uuid4())

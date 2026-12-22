@@ -556,7 +556,12 @@ class SqliteMessageQueue(MessageQueue):
         the write transaction and an insert after it, that interleave is
         the double-enqueue of fault class 6 — the module docstring's
         "silently wrong under concurrency" case, arriving from concurrent
-        sweeps instead of concurrent claims.
+        sweeps instead of concurrent claims. Scope: that atomicity is the
+        SQLite relational backend's write lock; the same queue wired over
+        a PostgreSQL relational backend has no unique index on
+        ``(stream, correlation_id)`` and no application-side lock, so the
+        interleave remains possible there (the documented server-topology
+        caveat; the default sqlite topology is closed).
         """
         if correlation_id is None:
             return await self.enqueue(

@@ -760,7 +760,14 @@ class RedisMessageQueue(MessageQueue):
         ``min`` makes the first item of page N a repeat of page N-1's last,
         which the loop skips), the delayed leg by zset offset — ``ZRANGE``'s
         stop is inclusive, so a page spans ``offset`` through
-        ``offset + _SCAN_BATCH - 1``.
+        ``offset + _SCAN_BATCH - 1``. The offset pages are not stable under
+        mutation: a ``ZREM`` below the cursor's rank (claim-driven
+        promotions run exactly there at boot) shifts later members down and
+        can skip the member at the frontier, so this liveness probe can miss
+        a live member during concurrent promotion — accepted skew for a
+        probe whose consumer (``requeue_if_absent``) is one dedup layer
+        among several (ledger idempotency, the admission marker); at-least-once
+        consumers tolerate the resulting rare duplicate.
         """
         target = str(correlation_id)
         key = self._keys.stream(stream)

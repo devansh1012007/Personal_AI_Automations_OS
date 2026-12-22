@@ -258,6 +258,37 @@ class TestHostileSortKeys:
             for problem in problems
         )
 
+    def test_a_boolean_state_version_is_a_named_refusal_not_a_silent_pass(
+        self, backup_dir: Path
+    ) -> None:
+        """``True`` is an ``int`` subclass, so it survives the naive
+        ``isinstance(version, int)`` check, sorts beside ``1``, and —
+        because ``int(True) == 1`` — recomputes to the SAME digest as the
+        row's original integer: the row verifies green. The explicit
+        ``bool`` rejection is load-bearing; this pins it."""
+        path = backup_dir / "tables" / f"{LEDGER_TABLE}.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[0]["state_version"] = True
+        path.write_text(
+            "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows), encoding="utf-8"
+        )
+        manifest_path = backup_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        import hashlib
+
+        manifest["tables"][LEDGER_TABLE]["sha256"] = hashlib.sha256(
+            path.read_bytes()
+        ).hexdigest()
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+
+        report = verify_backup(backup_dir)
+        assert not report.ok
+        assert any(
+            "state_version" in problem
+            for problems in report.chain_problems.values()
+            for problem in problems
+        )
+
 
 def _ledger_rows(backup_dir: Path) -> list[dict]:
     path = backup_dir / "tables" / f"{LEDGER_TABLE}.jsonl"

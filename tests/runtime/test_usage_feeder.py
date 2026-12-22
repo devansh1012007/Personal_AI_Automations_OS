@@ -93,6 +93,7 @@ class TestSubagentChildUsageLateMember:
         ]
         projection = replay(events)
         assert projection.phase is not None  # a late usage row moves no phase
+        assert projection.unknown_events == []  # the member is _NO_PHASE_CHANGE-claimed
 
 
 # ---------------------------------------------------------------------------

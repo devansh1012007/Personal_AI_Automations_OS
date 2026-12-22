@@ -294,7 +294,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
 - **Coverage: PINNED.** Wave 0 marked this MISSING (no import machinery existed; the class
   was owned by the D2 dependency). Wave 3 landed the whole door (task T-305, recovery
   agent): the importer with its journal and lock (`src/paa/backup/importer.py:573` journal
-  open; lock path constant at `src/paa/backup/importer.py:118`), and the fault-class-10
+  open; lock path constant at `src/paa/backup/importer.py:127`), and the fault-class-10
   matrix — `tests/backup/test_interrupted_import.py:256` — twelve cuts, each crashing *after*
   a boundary's durable write (manifest, blobs, blobs-mid, ledger-batch-k, ledger-mid-txn,
   tables, tables-mid, files, files-mid, rebuild, verify), then converging to exactly the
