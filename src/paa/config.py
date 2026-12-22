@@ -10,7 +10,10 @@ Configuration precedence: explicit kwargs > environment (``PAA_*``) >
 
 from __future__ import annotations
 
+import contextlib
 import os
+import stat
+import tempfile
 import warnings
 from functools import lru_cache
 from pathlib import Path
@@ -1287,6 +1290,12 @@ class ChatSettings(BaseModel):
     #: network (SPEC 2 §3.2 "Offline-first").
     model: str = "echo"
 
+    #: Whether ``/model save`` may persist the current model into the CWD
+    #: ``.env`` as ``PAA_CHAT__MODEL``. Default off: rewriting a config file
+    #: is the operator's word, not a side effect of a slash command — flip it
+    #: on deliberately (env or ``.env``) and the save door stops refusing.
+    save_model_choice: bool = False
+
     #: Hard token ceiling for the chat context bundle (C4.3). ``None`` (the
     #: default) resolves from the context engine's existing planner ceiling
     #: (:attr:`ContextSettings.token_ceiling`) at use time, so the chat
@@ -1560,6 +1569,169 @@ def reset_dotenv_cache() -> None:
     """Forget the parsed ``.env``. Tests use this after changing directory."""
     global _DOTENV_CACHE
     _DOTENV_CACHE = None
+
+
+# ---------------------------------------------------------------------------
+# Chat-model resolution (issue #56): one documented precedence, one truth
+# ---------------------------------------------------------------------------
+
+#: The ``.env`` key ``/model save`` persists the chat model under.
+CHAT_MODEL_ENV_KEY = "PAA_CHAT__MODEL"
+
+#: Where the effective chat model came from. ``"cli-flag"`` is ``paa chat
+#: --model``; ``"chat-env"`` is an explicitly configured ``PAA_CHAT__MODEL``
+#: (or an explicitly constructed ``ChatSettings(model=...)``);
+#: ``"models-local-provider"`` is the runtime layer's provider, adopted
+#: because chat itself was left at its default; ``"default-echo"`` is the
+#: offline fallback nobody configured away.
+ChatModelSource = Literal[
+    "cli-flag", "chat-env", "models-local-provider", "default-echo"
+]
+
+
+def resolve_chat_model(
+    cli_model: str | None,
+    chat: ChatSettings,
+    models: ModelSettings,
+) -> tuple[str, ChatModelSource]:
+    """Resolve the effective chat model and *which* configuration chose it.
+
+    Issue #56: chat used to read only :attr:`ChatSettings.model` while the
+    ``paa init`` wizard writes ``PAA_MODELS__LOCAL_PROVIDER`` — an operator's
+    provider choice silently never reached chat. The documented precedence
+    (highest first):
+
+    1. ``cli_model`` — the ``paa chat --model`` flag wins over everything.
+    2. An explicitly configured ``chat.model`` — detected via
+       ``model_fields_set``, so an explicit ``PAA_CHAT__MODEL=echo`` keeps
+       echo rather than being mistaken for "not configured".
+    3. ``models.local_provider`` when it names a known, non-echo registry
+       row — chat *adopts* the provider the wizard already configured.
+    4. The ``"echo"`` default.
+
+    Pure: no I/O, no mutation. The one warning case — an adopted
+    ``local_provider`` the registry does not know — falls back to echo
+    loudly (a :class:`UserWarning`, never a crash): boot must survive a
+    typo in the runtime layer's slot, and the doctor / ``/model`` rows tell
+    the same story to humans.
+    """
+    if cli_model is not None:
+        return cli_model, "cli-flag"
+    if chat.model != "echo" or "model" in chat.model_fields_set:
+        return chat.model, "chat-env"
+    provider = models.local_provider
+    if provider == "echo":
+        return "echo", "default-echo"
+    from paa.models.registry import UnknownProviderError, resolve_spec
+
+    try:
+        resolve_spec(provider)
+    except UnknownProviderError:
+        warnings.warn(
+            f"chat fell back to the offline echo model: "
+            f"PAA_MODELS__LOCAL_PROVIDER names {provider!r}, which the model "
+            "registry does not know. Fix that value, or pick a chat model "
+            "with `paa chat --model` / PAA_CHAT__MODEL.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return "echo", "default-echo"
+    return provider, "models-local-provider"
+
+
+def chat_model_source_label(source: str | None) -> str:
+    """Human attribution for a chat-model source, for ``/model`` and doctor.
+
+    ``None`` (a wiring built without source tracking) renders as ``""`` —
+    the surfaces omit the parenthetical rather than invent an attribution.
+    """
+    if source is None:
+        return ""
+    return {
+        "cli-flag": "from --model",
+        "chat-env": "from PAA_CHAT__MODEL",
+        "models-local-provider": "from PAA_MODELS__LOCAL_PROVIDER",
+        "default-echo": "default; configure with paa init or --model",
+        "in-session": "set in-session via /model",
+    }.get(source, "")
+
+
+def _format_env_line(key: str, value: str) -> str:
+    """One ``KEY=value`` line, quoted exactly when dotenv would misread it.
+
+    The same rule the init wizard applies: python-dotenv starts an inline
+    comment at an unquoted `` #`` and ends the value at the newline, so a
+    value carrying quotes, whitespace or ``#`` must be quoted (and escaped)
+    to survive the round trip.
+    """
+    if any(ch in value for ch in ('"', "#", " ", "'")):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'{key}="{escaped}"'
+    return f"{key}={value}"
+
+
+def set_env_key(path: Path, key: str, value: str) -> None:
+    """Set ``KEY=value`` in the dotenv file at ``path`` — update or append.
+
+    ``/model save``'s writer (issue #56). The minimal honest contract: only
+    ``key`` is touched, every other line (comments included) survives
+    byte-for-byte, the write is atomic (a temp file in the same directory
+    + :func:`os.replace`, so a crash mid-write cannot truncate the
+    operator's ``.env``), and a file that does not exist yet is created
+    with a one-line provenance comment.
+
+    :raises ValueError: when ``key`` is not a plausible dotenv key.
+    :raises OSError: when the file (or its directory) is not writable.
+    """
+    if not key or key.strip() != key or "=" in key or "\n" in key:
+        raise ValueError(f"not a dotenv key: {key!r}")
+    line = _format_env_line(key, value)
+    if path.is_file():
+        body = path.read_text(encoding="utf-8")
+        out: list[str] = []
+        replaced = False
+        for existing in body.splitlines():
+            stripped = existing.strip()
+            if (
+                not replaced
+                and stripped
+                and not stripped.startswith("#")
+                and stripped.split("=", 1)[0].strip() == key
+            ):
+                out.append(line)
+                replaced = True
+            else:
+                out.append(existing)
+        if not replaced:
+            out.append("")
+            out.append("# written by `paa chat` (/model save)")
+            out.append(line)
+        text = "\n".join(out)
+        if not text.endswith("\n"):
+            text += "\n"
+    else:
+        text = f"# written by `paa chat` (/model save)\n{line}\n"
+    # A fresh .env contains credentials as well as the model choice: keep
+    # it owner-only by default, and preserve a deliberately stricter or
+    # broader mode on an existing operator-managed file.
+    mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    tmp = Path(tmp_name)
+    try:
+        os.chmod(tmp, mode)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            fd = -1  # ownership transferred to the file object
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
 
 
 # ---------------------------------------------------------------------------

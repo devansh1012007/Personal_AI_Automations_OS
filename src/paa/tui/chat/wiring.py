@@ -30,7 +30,11 @@ import structlog
 
 from paa.chat.loop import build_chat_model
 from paa.chat.service import ChatService
-from paa.config import ChatSettings, ContextSettings
+from paa.config import (
+    ChatSettings,
+    ContextSettings,
+    resolve_chat_model,
+)
 from paa.core.errors import PaaError
 from paa.core.types import PermissionMode
 from paa.ledger.store import LedgerStore
@@ -89,6 +93,11 @@ class ChatWiring:
     #: swapping the ceiling to the process-wide settings: the switch changes
     #: the model, nothing else.
     context_settings: ContextSettings | None = None
+    #: Where the current model choice came from — the resolution source
+    #: (``paa.config.resolve_chat_model``) or ``"in-session"`` after a
+    #: ``/model`` switch. ``None`` (the from_parts default) means "not
+    #: tracked": the surfaces omit the attribution rather than invent one.
+    model_source: str | None = None
 
     @classmethod
     def from_runtime(
@@ -98,6 +107,7 @@ class ChatWiring:
         settings: ChatSettings | None = None,
         attempts: int = DEFAULT_ATTEMPTS,
         backoff: tuple[float, ...] = DEFAULT_BACKOFF,
+        model_source: str | None = None,
     ) -> ChatWiring:
         """Wire the chat surface off a built runtime (the CLI path).
 
@@ -108,6 +118,19 @@ class ChatWiring:
         """
         signals = _build_signals(runtime)
         resolved = settings if settings is not None else runtime.settings.chat
+        if model_source is None:
+            # Issue #56: derive the attribution the caller did not state. A
+            # CLI path passes its resolver's source explicitly; a bare
+            # from_runtime call resolves honestly from the runtime's own
+            # two slots (chat settings + the models layer).
+            effective_model, model_source = resolve_chat_model(
+                None, resolved, runtime.settings.models
+            )
+            if effective_model != resolved.model:
+                # Attribution and the actual model must describe the same
+                # choice. This path is used by non-CLI hosts that build
+                # directly from a Runtime rather than passing CLI resolution.
+                resolved = resolved.model_copy(update={"model": effective_model})
         creator = runtime.memory_creator
         if creator is None:
             raise PaaError("chat requires a MemoryCreator; build the runtime with one")
@@ -139,6 +162,7 @@ class ChatWiring:
             sandbox=runtime.sandbox,
             extensions=extensions,
             context_settings=runtime.settings.context,
+            model_source=model_source,
         )
 
     @classmethod
@@ -158,6 +182,7 @@ class ChatWiring:
         sandbox: Sandbox | None = None,
         extensions: ChatExtensionSurface | None = None,
         context_settings: ContextSettings | None = None,
+        model_source: str | None = None,
     ) -> ChatWiring:
         """Wire from explicit pieces (tests, or a hand-assembled host).
 
@@ -191,6 +216,7 @@ class ChatWiring:
             sandbox=sandbox,
             extensions=extensions,
             context_settings=context_settings,
+            model_source=model_source,
         )
 
     def with_model(self, name: str) -> ChatWiring:
@@ -229,6 +255,9 @@ class ChatWiring:
             # ``None`` here and hand the new service the process-wide
             # settings instead of the runtime's.
             context_settings=self.context_settings,
+            # The switch's provenance: an operator's in-session choice, not
+            # any boot-time slot — ``/model`` says so when it reports.
+            model_source="in-session",
         )
 
     # -- read-only substrate views --------------------------------------------

@@ -100,11 +100,28 @@ class TestChatModelRow:
     """The chat model row: echo declared, registry resolution, key by name."""
 
     def test_the_echo_default_is_the_declared_offline_fallback(self) -> None:
+        # Issue #56: the row now names the *source* of the choice. The
+        # fixture's PAA_MODELS__LOCAL_PROVIDER=echo leaves chat at its
+        # default, so the row points at the doors that configure a model.
         result = runner.invoke(app, ["doctor"])
         assert result.exit_code == 0
-        assert "echo (offline fallback declared" in result.stdout
-        # The offline-first claim is about the whole product: no network, no key.
-        assert "no network" in result.stdout
+        assert "echo (default; configure with paa init or --model)" in result.stdout
+
+    def test_an_adopted_local_provider_is_attributed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """PAA_MODELS__LOCAL_PROVIDER reaches chat when chat is unset (#56)."""
+        monkeypatch.setenv("PAA_MODELS__LOCAL_PROVIDER", "ollama")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+
+        out = _invoke(monkeypatch, textual=True)
+
+        assert (
+            "ollama ok (local row; no key env; from PAA_MODELS__LOCAL_PROVIDER)"
+            in out
+        )
 
     def test_a_known_hosted_model_reports_a_set_key_by_name_only(
         self, monkeypatch: pytest.MonkeyPatch

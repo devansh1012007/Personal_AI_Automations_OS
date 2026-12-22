@@ -159,17 +159,29 @@ class ChatHeader(Static):
         model: str,
         policy_mode: str,
         scope: str = "personal",
+        model_source: str | None = None,
     ) -> None:
-        """Re-render the bar. Text first: the id, the fence state, the model."""
+        """Re-render the bar. Text first: the id, the fence state, the model.
+
+        ``model_source`` is the attribution :func:`paa.config.chat_model_source_label`
+        renders (issue #56); ``None``/unknown omits the parenthetical rather than
+        inventing one — the same honesty the ``/model`` row applies.
+        """
         short = str(session_id)[:8]
         fence = "isolated" if isolated else f"cross-session · scope {scope}"
+        from paa.config import chat_model_source_label
+
+        label = chat_model_source_label(model_source)
+        model_bit = f"model:{model}"
+        if label:
+            model_bit += f" ({label})"
         # A rich Text, never a markup string: the ids and modes here are
         # config-shaped today, but Static.update(str) parses Textual markup,
         # and one stray bracket pair in any interpolated value would crash
         # the render or silently swallow text. Text cannot carry markup.
         self.update(
             Text(
-                f"paa chat ─ session {short} · {fence} · model:{model} · "
+                f"paa chat ─ session {short} · {fence} · {model_bit} · "
                 f"policy:{policy_mode}"
             )
         )

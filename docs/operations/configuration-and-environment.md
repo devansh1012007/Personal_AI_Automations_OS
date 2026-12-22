@@ -304,7 +304,7 @@ Provider `api_key_env` tuples are defined per row in `registry.py:_SPECS`
 - `SettingsConfigDict(validate_default=True)` (`config.py:1331`) — defaults are
   validated too.
 - `extra="ignore"` — unknown `PAA_*` fields are ignored, not errors
-  (`config.py:1330`).
+  (`config.py:1334-1341`).
 - A variable defined in `.env.example` but never consumed by the application
   is **not** an active runtime setting.
 

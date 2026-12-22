@@ -163,18 +163,19 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Recommended fix: apply `_journal_args`-style capping plus `redact()` to `argv` in `tool_result`, and build attested command rows from the redacted rendering (the row needs tool/exit/state; the raw argv adds transport risk).
 - Missing test: a proxy test asserting a token-shaped argv string does not survive into `record.jsonl` or the attested bundle's command rows (would fail today).
 
-### [F-19-09] Declared retention is unenforced and logs are unbounded: `trace_retention_days`/`purge_older_than` have no scheduler, and the chat surface's `runtime.log` grows forever
+### [F-19-09] Trace retention is unenforced; chat runtime logs are now size-rotated
 - Severity: Low
 - Confidence: confirmed
 - Category: operations / log growth
 - Component: src/paa/observability/runs.py; src/paa/config.py; src/paa/cli/chat.py
-- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:711 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:205-216 (`runtime.log` opened append-mode, no rotation; `configure_logging` writes every INFO line incl. per-turn `memory.signal_processed`, creator.py:1239-1251); no rotation machinery anywhere in src (rg verified)
-- Root cause: retention and rotation were specified as settings but no daemon loop, CLI command, or maintenance tick was wired to them.
+- Status: Partially resolved on the current branch: chat `runtime.log` is size-rotated; trace retention and purge scheduling remain unwired.
+- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:866 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:270-290 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1239-1251)
+- Root cause: trace retention was specified but no daemon loop, CLI command, or maintenance tick schedules `purge_older_than`; the chat runtime log now rotates by size.
 - Trigger: a long-lived chat deployment (the process is explicitly designed "to run for weeks", src/paa/observability/metrics.py:19-20).
-- Expected: the retention sweep the config documents; bounded log files.
-- Actual: run rows accumulate forever (except the deliberate IN_FLIGHT exemption), `runtime.log` grows unbounded.
-- Impact: slow disk growth; no correctness risk. The daemon maintenance loop (daemon.py:193-210) is the natural host for the purge and does not have it.
-- Recommended fix: schedule `purge_older_than` in the daemon maintenance tick and add size-triggered rotation for `runtime.log`.
+- Expected: the configured trace-retention sweep; bounded chat log files.
+- Actual: run rows still accumulate (except the deliberate IN_FLIGHT exemption); chat log files rotate within their configured size/backup bounds.
+- Impact: database growth remains unbounded; log rotation addresses the separate runtime-log disk-growth path. The daemon maintenance loop (daemon.py:193-210) is the natural host for the purge and does not have it.
+- Recommended fix: schedule `purge_older_than` in the daemon maintenance tick.
 - Missing test: a daemon-tick test asserting rows older than the retention window are purged while IN_FLIGHT rows survive.
 
 ### [F-19-10] The observe bundle's large-output story is half-capped: transcript and git diff are capped, but the manifest diff, git status (by lines, not bytes) and commit list are not; the workspace walk is synchronous
