@@ -120,6 +120,40 @@ class TestContradictionQuarantine:
         values = {r["object_value"] for r in live}
         assert "red" not in values
 
+    async def test_divergent_sentence_assertions_are_quarantined(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        first = await creator.process_signal(_row("Atlas depends on Borealis."))
+        second = await creator.process_signal(_row("Atlas depends on Delta."))
+
+        assert first.outcome is ProcessingOutcome.PROCESSED
+        assert second.outcome is ProcessingOutcome.QUARANTINED
+        assert second.requires_human_attestation
+        live = await db.fetch_all(
+            "SELECT object_value FROM hot_serving_active_facts "
+            "WHERE superseded_by IS NULL"
+        )
+        assert [row["object_value"] for row in live] == ["Borealis"]
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_unresolved_buffer WHERE resolved_at IS NULL"
+        ) == 1
+
+    async def test_explicit_negation_is_reported_and_writes_nothing(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        # A mixed statement must fail closed as a whole: its positive clause
+        # cannot be committed while the negative clause is silently discarded.
+        result = await creator.process_signal(
+            _row("Atlas depends on Borealis. Atlas does not depend on Borealis.")
+        )
+
+        assert result.outcome is ProcessingOutcome.IGNORED
+        assert result.error is not None
+        assert "unsupported explicit negation" in result.error
+        assert "positive assertions only" in result.error
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_active_facts") == 0
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_unresolved_buffer") == 0
+
     async def test_a_conflict_committed_between_detection_and_commit_is_caught_at_commit(
         self, creator: MemoryCreator, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
