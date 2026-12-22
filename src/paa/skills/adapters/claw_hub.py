@@ -475,11 +475,14 @@ class ClawHubAdapter(SkillAdapter):
             if p.name != "__init__.py" and p.is_file() and not p.is_symlink()
         ]
         scripts_dir = skill_dir / "scripts"
+        # The same package-marker exclusion as the root glob: scripts/__init__.py
+        # marks scripts/ as an importable package, not an executable, and counting
+        # it refused skills that had exactly one real entrypoint.
         script_py = (
             [
                 p
                 for p in scripts_dir.glob("*.py")
-                if p.is_file() and not p.is_symlink()
+                if p.name != "__init__.py" and p.is_file() and not p.is_symlink()
             ]
             if scripts_dir.is_dir() and not scripts_dir.is_symlink()
             else []
