@@ -481,11 +481,11 @@ _NEGATED_VERB_ALTERNATION = "|".join(
     re.escape(verb) for verb in sorted(_NEGATED_VERBS, key=len, reverse=True)
 )
 _NEGATED_ASSERTION_RE = re.compile(
-    rf"^.{2,80}?\s+(?:(?:does\s+not|do\s+not|did\s+not|doesn't|don't|didn't)"
-    rf"\s+(?:{_NEGATED_VERB_ALTERNATION})\s+.{2,200}|"
-    rf"never\s+(?:{_NEGATED_VERB_ALTERNATION})\s+.{2,200}|"
-    r"(?:is\s+not|are\s+not|was\s+not|were\s+not|isn't|aren't|wasn't|weren't)"
-    r"\s+.{2,200})$",
+    r"^.{2,80}?\\s+(?:(?:does\\s+not|do\\s+not|did\\s+not|doesn't|don't|didn't)"
+    r"\\s+(?:" + _NEGATED_VERB_ALTERNATION + r")\\s+.{2,200}|"
+    r"never\\s+(?:" + _NEGATED_VERB_ALTERNATION + r")\\s+.{2,200}|"
+    r"(?:is\\s+not|are\\s+not|was\\s+not|were\\s+not|isn't|aren't|wasn't|weren't)"
+    r"\\s+.{2,200})$",
     re.IGNORECASE,
 )
 
@@ -554,7 +554,7 @@ _CONFIDENCE_TRIPLE = 0.95
 _CONFIDENCE_STRUCTURED = 0.90
 _CONFIDENCE_KEY_VALUE = 0.85
 _CONFIDENCE_METADATA = 0.80
-_CONFIDENCE_SENTENCE = 0.80
+_CONFIDENCE_SENTENCE = 0.60
 
 
 class RuleBasedExtractor:
@@ -1696,11 +1696,20 @@ class MemoryCreator:
         divergence = 1.0 - self._similarity(
             str(incumbent.get("object_value", "")), candidate.object_value
         )
+        # Rule-based sentence assertions retain their calibrated 0.60
+        # confidence in storage and recall. For this direct-assertion path,
+        # a highly divergent conflicting value should still reach a human:
+        # lower the pair threshold rather than inflating every sentence fact.
+        direct_sentence = (
+            candidate.provenance.get("extractor") == "rule_based"
+            and candidate.provenance.get("rule") == "sentence"
+        )
         return self._detector.assess(
             incumbent,
             _challenger_of(candidate, entity_id),
             similarity=1.0,
             value_divergence=divergence,
+            threshold=0.55 if direct_sentence else None,
         )
 
     async def _commit_with_retry(
