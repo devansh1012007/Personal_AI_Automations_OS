@@ -24,7 +24,7 @@ from typing import Any
 from rich.text import Text
 from textual.widgets import Static
 
-from paa.chat.loop import EchoChatModel
+from paa.chat.loop import ChatReply, EchoChatModel
 from paa.chat.session import CHAT_CHANNEL, CHAT_EVENT_TYPES
 from paa.config import ChatSettings
 from paa.core.types import PermissionMode
@@ -34,6 +34,7 @@ from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
 from paa.tui.chat.app import ChatApp
+from paa.tui.chat.errors import ECHO_NOTICE
 from paa.tui.chat.screens import ChatScreen, LedgerScreen, MemoryScreen, PolicyScreen
 from paa.tui.chat.wiring import ChatWiring
 
@@ -350,3 +351,158 @@ async def test_unmount_cancels_and_awaits_an_active_turn(
 
     assert task.done()
     assert task.cancelled()
+
+
+# ---------------------------------------------------------------------------
+# Issue #53: the echo fallback announces itself, and the empty live block
+# names what it is waiting for instead of looking hung.
+# ---------------------------------------------------------------------------
+
+
+class _ParkedModel:
+    """A model seam fake whose reply parks before the first delta."""
+
+    def __init__(self, delay: float) -> None:
+        self._delay = delay
+
+    async def reply(self, prompt: str, *, on_delta: Any) -> ChatReply:
+        await asyncio.sleep(self._delay)
+        text = "the parked reply arrived"
+        await on_delta(text)
+        return ChatReply(text=text, tokens_used=7)
+
+
+class _FirstDeltaThenParkModel:
+    """Streams one flush-sized delta fast, then parks before completing."""
+
+    def __init__(self, park: float) -> None:
+        self._park = park
+
+    async def reply(self, prompt: str, *, on_delta: Any) -> ChatReply:
+        await asyncio.sleep(0.05)
+        head = "first delta lands " * 6
+        await on_delta(head)  # >64 chars: the app's sink flushes it at once
+        await asyncio.sleep(self._park)
+        return ChatReply(text=head, tokens_used=7)
+
+
+async def test_echo_boot_announces_itself(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """A fresh boot on the declared default says it is running the echo."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test():
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        assert ("system", ECHO_NOTICE) in chat.stream.messages()
+
+
+async def test_no_echo_announcement_on_a_non_echo_model(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The guard is the wiring's chat settings model, not the model seam.
+
+    The seam here still resolves to a fake (no registry row is built from
+    the settings), which is exactly the point: the notice rides the
+    declared model name, so a real-model wiring stays silent even when the
+    seam object itself would answer.
+    """
+    wiring = ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(model="ollama/qwen3:8b"),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=EchoChatModel(),
+    )
+    app = ChatApp(wiring)
+    async with app.run_test():
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        assert all(ECHO_NOTICE not in text for _, text in chat.stream.messages())
+
+
+async def test_pending_indicator_appears_and_the_first_delta_clears_it(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """While the model has not answered, the empty block says what it waits for."""
+    wiring = ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=_FirstDeltaThenParkModel(park=0.5),
+    )
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+
+        await app.send_turn("hello pending")
+        assert chat.stream.is_awaiting_first_delta
+
+        # The user-visible form: the live block's one rendered line names
+        # the wait instead of showing a bare caret on empty text.
+        block = chat.stream._blocks[-1]
+        strips = chat.stream._render_plain(block, chat.stream._content_width())
+        assert "waiting for the model" in strips[0].text
+
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if not chat.stream.is_awaiting_first_delta:
+                break
+        assert not chat.stream.is_awaiting_first_delta
+
+        turn_task = app._turn_task
+        assert turn_task is not None
+        await asyncio.wait_for(turn_task, timeout=_TURN_TIMEOUT_SECONDS)
+        assert ("assistant", "first delta lands " * 6) in chat.stream.messages()
+
+
+async def test_escape_clears_the_pending_indicator(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Esc during the wait stops the turn; the block stops claiming a wait."""
+    wiring = ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=_ParkedModel(delay=30.0),
+    )
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+
+        await app.send_turn("hello cancel")
+        assert chat.stream.is_awaiting_first_delta
+
+        await pilot.press("escape")
+        turn_task = app._turn_task
+        assert turn_task is not None
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if turn_task.done():
+                break
+        assert turn_task.done()
+        assert not chat.stream.is_awaiting_first_delta
+        assert any(
+            "stopped" in text
+            for role, text in chat.stream.messages()
+            if role == "system"
+        )
