@@ -2062,6 +2062,23 @@ def _session_uuid(projection: TaskProjection) -> uuid.UUID | None:
     return uuid.UUID(projection.session_id) if projection.session_id else None
 
 
+_TASK_AUDIT_CANDIDATE_TYPES = (
+    _CODER_EVENT_TYPES
+    | _CHAT_EVENT_TYPES
+    | _PIPELINE_EVENT_TYPES
+    | _THREAD_EVENT_TYPES
+    | _EXTENSION_EVENT_TYPES
+    | _PIPELINE_PACKAGE_EVENT_TYPES
+    | _CODER_NEUTRAL_TYPES
+    | _CHAT_NEUTRAL_TYPES
+    | _PIPELINE_NEUTRAL_TYPES
+    | _THREAD_NEUTRAL_TYPES
+    | _EXTENSION_NEUTRAL_TYPES
+    | _PIPELINE_PACKAGE_NEUTRAL_TYPES
+    | {EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED}
+)
+
+
 def is_task_lineage(correlation_id: uuid.UUID, events: list[LedgerEvent]) -> bool:
     """Return whether an open lineage represents task work.
 
@@ -2086,13 +2103,12 @@ def is_task_lineage(correlation_id: uuid.UUID, events: list[LedgerEvent]) -> boo
     # not exempt a near-match or a lineage reused for ordinary task work.
     from paa.memory.tier import TIER_SWEEPER_CORRELATION_ID
 
-    return not (
-        correlation_id == TIER_SWEEPER_CORRELATION_ID
-        and all(
-            event.event_type in (EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED)
-            for event in events
-        )
-    )
+    if correlation_id == TIER_SWEEPER_CORRELATION_ID and all(
+        event.event_type in (EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED)
+        for event in events
+    ):
+        return False
+    return True
 
 
 async def open_task_correlations(
@@ -2146,22 +2162,7 @@ async def open_task_correlations(
                 task_heads.append(head)
             else:
                 latest_kind = getattr(latest, "value", latest)
-                audit_candidates = (
-                    _CODER_EVENT_TYPES
-                    | _CHAT_EVENT_TYPES
-                    | _PIPELINE_EVENT_TYPES
-                    | _THREAD_EVENT_TYPES
-                    | _EXTENSION_EVENT_TYPES
-                    | _PIPELINE_PACKAGE_EVENT_TYPES
-                    | _CODER_NEUTRAL_TYPES
-                    | _CHAT_NEUTRAL_TYPES
-                    | _PIPELINE_NEUTRAL_TYPES
-                    | _THREAD_NEUTRAL_TYPES
-                    | _EXTENSION_NEUTRAL_TYPES
-                    | _PIPELINE_PACKAGE_NEUTRAL_TYPES
-                    | {EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED}
-                )
-                if latest_kind not in audit_candidates:
+                if latest_kind not in _TASK_AUDIT_CANDIDATE_TYPES:
                     task_heads.append(head)
                 else:
                     try:
