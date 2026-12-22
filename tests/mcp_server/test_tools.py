@@ -82,6 +82,34 @@ class TestMemoryRemember:
         assert fact is not None
         assert fact.statement == FACT_STATEMENT
 
+    async def test_conflicts_quarantine_and_explicit_negation_is_reported(self, mcp) -> None:
+        h = mcp()
+        await h.initialize()
+        sid = await h.service.create_session(scope="mcp")
+
+        async def remember(statement: str) -> dict:
+            response = await h.call(
+                "tools/call",
+                {
+                    "name": "memory_remember",
+                    "arguments": {"statement": statement, "session_id": str(sid)},
+                },
+            )
+            return structured(response["result"])
+
+        first = await remember("Atlas depends on Borealis.")
+        second = await remember("Atlas depends on Delta.")
+        negative = await remember("Atlas does not depend on Borealis.")
+
+        assert first["outcome"] == "processed"
+        assert second["outcome"] == "quarantined"
+        assert negative["outcome"] == "ignored"
+        assert negative["facts_written"] == []
+        assert "unsupported explicit negation" in negative["error"]
+        assert await h.db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_unresolved_buffer WHERE resolved_at IS NULL"
+        ) == 1
+
     async def test_remember_requires_a_session(self, mcp) -> None:
         h = mcp()
         await h.initialize()
