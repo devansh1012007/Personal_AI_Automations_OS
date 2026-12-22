@@ -92,6 +92,7 @@ async def _gather_rows(
                 rt.ledger,
                 limit=_PANEL_SCAN_LIMIT,
                 newest_first=True,
+                page_size=1_000,
                 max_scanned=1_000,
             )
             # Select the freshest N tasks within a 1,000-lineage scan budget,
