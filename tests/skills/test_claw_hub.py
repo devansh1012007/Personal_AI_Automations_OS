@@ -344,7 +344,7 @@ class TestDiscover:
         (skill_dir / "scripts" / "one.py").write_text(_ENTRYPOINT, encoding="utf-8")
         (skill_dir / "scripts" / "two.py").write_text(_ENTRYPOINT, encoding="utf-8")
 
-        with pytest.raises(SkillContractError, match="2 candidate .py files") as exc:
+        with pytest.raises(SkillContractError, match=r"2 candidate \.py files") as exc:
             ClawHubAdapter(skill_dir).build_contract(skill_dir)
 
         assert "scripts/one.py" in str(exc.value)
