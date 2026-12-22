@@ -72,6 +72,12 @@ if TYPE_CHECKING:
     from paa.skills.registry import SkillRegistry, SkillVectorStore
     from paa.skills.secrets import SecretBroker, SecretValue
 
+    #: The approval seam a host may bind: called only when a contract's
+    #: effective risk reaches the always-gate threshold, awaited to a boolean
+    #: decision. ``None`` (the default) means refuse — the ledger records the
+    #: refusal.
+    GateCallback = Callable[[SkillContract, RiskGateVerdict], Awaitable[bool]]
+
 __all__ = ["UnifiedSkillAdapter"]
 
 log = structlog.get_logger(__name__)
@@ -88,11 +94,6 @@ _RELIABILITY_DOWN = 0.10
 #: settings pass the configured value through the constructor (the chat
 #: extension surface threads it); the default keeps a bare USA honest.
 _DEFAULT_ALWAYS_GATE_RISK_PROFILE = 0.90
-
-#: The approval seam a host may bind: called only when a contract's effective
-#: risk reaches the always-gate threshold, awaited to a boolean decision.
-#: ``None`` (the default) means refuse — the ledger records the refusal.
-GateCallback = Callable[[SkillContract, RiskGateVerdict], Awaitable[bool]]
 
 
 class _BoundSecretProxy:
