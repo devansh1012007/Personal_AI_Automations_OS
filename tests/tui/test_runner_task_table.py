@@ -89,8 +89,8 @@ async def test_open_tasks_info_lists_uuid_strings_from_a_real_ledger(
     await ledger.append(
         LedgerEvent.create(
             audit_cid,
-            EventType.CODER_SESSION_STARTED,
-            payload={"v": 1, "session_id": "audit-only", "workspace": None},
+            EventType.CHAT_SESSION_STARTED,
+            payload={"v": 1, "session_id": str(audit_cid), "scope": "personal"},
         )
     )
 
