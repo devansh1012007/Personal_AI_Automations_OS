@@ -1310,8 +1310,12 @@ def _render_fact_table(rows: list[Fact], title: str) -> None:
 
 memory_app = typer.Typer(
     name="memory",
-    help="Read and query the memory subsystem (facts, search, signals, drain, world-model).",
+    help="Read and query memory (facts, search, signals, drain, world-model, conflicts).",
 )
+
+from paa.cli.memory_conflicts import app as memory_conflicts_app  # noqa: E402
+
+memory_app.add_typer(memory_conflicts_app, name="conflicts")
 
 
 @memory_app.command("facts")

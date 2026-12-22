@@ -172,6 +172,7 @@ TYPE_CHECKING_CLASSES: dict[str, str] = {
     "paa.cli.acp": "C",
     "paa.cli.attest": "E",
     "paa.cli.chat": "E",
+    "paa.cli.memory_conflicts": "C",
     "paa.cli.observe": "E",
     "paa.cli.skills": "C",
     "paa.cli.thread": "C",
@@ -277,6 +278,12 @@ TYPE_CHECKING_NOTES: dict[str, str] = {
         "paa.attest module is imported at CLI module scope"
     ),
     "paa.cli.chat": "names paa.config.Settings, loaded by every CLI path already: ~0 ms",
+    "paa.cli.memory_conflicts": (
+        "names paa.runtime.Runtime for the operator command bodies' parameter "
+        "annotation; runtime boots the full store stack, so the CLI's --help "
+        "path pays nothing: +0.4 ms (runtime is inert types on its own; the "
+        "cost sits in what its callers load)"
+    ),
     "paa.cli.acp": (
         "names paa.chat.extensions (the extension surface) and paa.runtime "
         "(the runtime boot), same rule as paa.cli.main: the CLI's --help path "
