@@ -469,10 +469,22 @@ _MEMORY_IMPERATIVE_RE = re.compile(
 #: Explicit negative prose cannot be represented by the current positive-only
 #: subject/predicate/object schema. Refuse it before either the rule-based or
 #: optional LLM extractor can silently turn it into an empty candidate set.
+_NEGATED_VERBS = (
+    "depend on", "depends on", "belong to", "belongs to", "report to", "reports to",
+    "work with", "works with", "work for", "works for", "work at", "works at",
+    "work on", "works on", "live in", "lives in", "own", "owns", "use", "uses",
+    "have", "has", "require", "requires", "contain", "contains", "support",
+    "supports", "manage", "manages", "block", "blocks", "cause", "causes",
+    "produce", "produces", "maintain", "maintains", "freeze", "freezes",
+)
+_NEGATED_VERB_ALTERNATION = "|".join(
+    re.escape(verb) for verb in sorted(_NEGATED_VERBS, key=len, reverse=True)
+)
 _NEGATED_ASSERTION_RE = re.compile(
-    r"^.{2,120}\s+(?:does\s+not|do\s+not|did\s+not|doesn't|don't|didn't|"
-    r"is\s+not|are\s+not|was\s+not|were\s+not|isn't|aren't|wasn't|weren't|"
-    r"never)\s+.{2,240}$",
+    rf"^.{2,80}?\\s+(?:(?:does\\s+not|do\\s+not|did\\s+not|doesn't|don't|didn't)"
+    rf"\\s+(?:{_NEGATED_VERB_ALTERNATION})\\s+.{2,200}|"
+    r"(?:is\s+not|are\s+not|was\s+not|were\s+not|isn't|aren't|wasn't|weren't)"
+    r"\s+.{2,200})$",
     re.IGNORECASE,
 )
 
