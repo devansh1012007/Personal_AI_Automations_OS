@@ -837,6 +837,7 @@ class ThreadEngine:
         memory_mb: int = 512,
         quiet: bool = False,
         acknowledge_workspace: bool = False,
+        approve_for_me: bool = False,
     ) -> SegmentOutcome:
         """Open a segment, hand off, run the harness, close the segment.
 
@@ -851,6 +852,11 @@ class ThreadEngine:
         self._refuse_closed(thread)
         harness_name = self._resolve_harness(thread, harness)
         binding = get_binding(harness_name, require_verified=True)
+        if approve_for_me and harness_name != "codex":
+            raise ThreadError(
+                "--approve-for-me is supported only by the codex harness",
+                harness=harness_name,
+            )
         binding.ensure_backend_can_run(self._sandbox)
         # The orphan-worktree sweep rides the resume door (fault class 2's
         # thread half): before the dangling close, degrade-never-raise — the
@@ -875,7 +881,10 @@ class ThreadEngine:
         segment_id = uuid.uuid4().hex
         workspace = Path(thread.workspace)
         context = BindingContext(
-            workspace=workspace, thread_id=thread.id, segment_id=segment_id
+            workspace=workspace,
+            thread_id=thread.id,
+            segment_id=segment_id,
+            approve_for_me=approve_for_me,
         )
         argv = binding.command_for(context)
         env = binding.env_for(context)
@@ -1048,6 +1057,7 @@ class ThreadEngine:
         memory_mb: int = 512,
         quiet: bool = False,
         acknowledge_workspace: bool = False,
+        approve_for_me: bool = False,
     ) -> SegmentOutcome:
         """Sugar for the demo verb: record the transition, then run.
 
@@ -1087,6 +1097,7 @@ class ThreadEngine:
             memory_mb=memory_mb,
             quiet=quiet,
             acknowledge_workspace=acknowledge_workspace,
+            approve_for_me=approve_for_me,
         )
 
     # -- internals ----------------------------------------------------------
