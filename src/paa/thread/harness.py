@@ -182,7 +182,8 @@ def _default_allowlisted_env_value(name: str) -> str | None:
     fallback = defaults.get(name)
     if fallback is not None:
         return _operator_state_directory(name, fallback)
-    return os.environ.get(name)
+    value = os.environ.get(name)
+    return value if value is not None and value.strip() else None
 
 
 def _marker_env(context: BindingContext) -> dict[str, str]:
