@@ -195,7 +195,11 @@ class ContradictionDetector:
         similarity: float,
         *,
         value_divergence: float | None = None,
+        threshold: float | None = None,
     ) -> ConflictAssessment:
+        effective_threshold = self._threshold if threshold is None else float(threshold)
+        if not 0.0 <= effective_threshold <= 1.0:
+            raise ValueError("threshold must be between 0 and 1")
         score = conflict_score(
             similarity,
             float(incumbent.get("confidence", incumbent.get("initial_confidence", 1.0))),
@@ -203,11 +207,11 @@ class ContradictionDetector:
             value_divergence=value_divergence if self._use_divergence else None,
         )
         return ConflictAssessment(
-            is_conflict=score >= self._threshold,
+            is_conflict=score >= effective_threshold,
             score=score,
             incumbent=incumbent,
             challenger=challenger,
-            threshold=self._threshold,
+            threshold=effective_threshold,
         )
 
     async def quarantine(
