@@ -91,8 +91,6 @@ __all__ = [
     "find_interrupted_calls_for_session",
     "find_interrupted_chat_turns",
     "find_interrupted_pipeline_calls",
-    "is_task_lineage",
-    "open_task_correlations",
 ]
 
 log = structlog.get_logger(__name__)
@@ -940,108 +938,6 @@ def _is_pipeline_package_only_lineage(events: list[LedgerEvent]) -> bool:
     """
     kinds = {e.event_type for e in events} - _PIPELINE_PACKAGE_NEUTRAL_TYPES
     return bool(kinds) and kinds <= _PIPELINE_PACKAGE_EVENT_TYPES
-
-
-def is_task_lineage(correlation_id: uuid.UUID, events: list[LedgerEvent]) -> bool:
-    """Return whether an open lineage represents task work.
-
-    Only the audit-only vocabularies already used by the recovery sweep are
-    exempted. Mixed histories and unknown future event types remain visible
-    as tasks (fail closed against hiding real work). Empty histories also
-    remain visible because a stale/corrupt head is not proof of audit.
-    """
-    if not events:
-        return True
-    if (
-        _is_coder_only_lineage(events)
-        or _is_chat_only_lineage(events)
-        or _is_pipeline_only_lineage(events)
-        or _is_thread_only_lineage(events)
-        or _is_extension_only_lineage(events)
-        or _is_pipeline_package_only_lineage(events)
-    ):
-        return False
-
-    # The tier sweeper has one stable UUID and a TIER-only vocabulary. Do
-    # not exempt a near-match or a lineage reused for ordinary task work.
-    from paa.memory.tier import TIER_SWEEPER_CORRELATION_ID
-
-    if correlation_id == TIER_SWEEPER_CORRELATION_ID and all(
-        event.event_type in (EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED)
-        for event in events
-    ):
-        return False
-    return True
-
-
-async def open_task_correlations(
-    store: LedgerStore,
-    *,
-    limit: int | None = None,
-    newest_first: bool = False,
-    page_size: int = 1000,
-    max_scanned: int | None = None,
-) -> list[CorrelationHead]:
-    """Page non-terminal heads and return only actual task lineages.
-
-    Audit-only histories remain in the append-only ledger for inspection, but
-    are excluded from task dashboards and watchdogs. ``limit`` applies to
-    returned tasks rather than scanned heads, so thousands of old audit rows
-    cannot hide newer real tasks.
-
-    Unknown, mixed, empty or unreadable histories are retained in the result.
-    A classification failure must never hide potentially real task work.
-    """
-    if limit is not None and limit <= 0:
-        return []
-    if page_size <= 0:
-        raise ValueError(f"page_size must be positive, got {page_size}")
-    if max_scanned is not None and max_scanned <= 0:
-        return []
-
-    task_heads: list[CorrelationHead] = []
-    scanned = 0
-    # Seed the keyset cursor beyond/before the complete timestamp range.
-    # That marks page one as a continuation too, suppressing the store's
-    # single-window truncation warning while retaining its stable ordering.
-    after: tuple[str, str] | None = (
-        ("\\uffff", "\\uffff") if newest_first else ("", "")
-    )
-    seen: set[str] = set()
-    while True:
-        page = await store.open_correlations(
-            limit=page_size, newest_first=newest_first, after=after
-        )
-        if not page:
-            break
-        for head in page:
-            if max_scanned is not None and scanned >= max_scanned:
-                return task_heads
-            scanned += 1
-            cid = head.correlation_id
-            key = str(cid)
-            if key in seen:
-                continue
-            seen.add(key)
-            try:
-                events = await store.read_correlation(cid)
-            except Exception as exc:  # fail open: keep uncertain lineages visible
-                log.warning(
-                    "recovery.task_lineage_classification_failed",
-                    correlation_id=key,
-                    error=type(exc).__name__,
-                )
-                task_heads.append(head)
-            else:
-                if is_task_lineage(cid, events):
-                    task_heads.append(head)
-            if limit is not None and len(task_heads) >= limit:
-                return task_heads
-        last = page[-1]
-        after = (to_iso(last.updated_at), str(last.correlation_id))
-        if len(page) < page_size:
-            break
-    return task_heads
 
 
 def _discriminator_call_seq(event: LedgerEvent) -> int | None:
@@ -2164,3 +2060,126 @@ def _session_uuid(projection: TaskProjection) -> uuid.UUID | None:
     the same class of mistake.
     """
     return uuid.UUID(projection.session_id) if projection.session_id else None
+
+
+def is_task_lineage(correlation_id: uuid.UUID, events: list[LedgerEvent]) -> bool:
+    """Return whether an open lineage represents task work.
+
+    Only the audit-only vocabularies already used by the recovery sweep are
+    exempted. Mixed histories and unknown future event types remain visible
+    as tasks (fail closed against hiding real work). Empty histories also
+    remain visible because a stale/corrupt head is not proof of audit.
+    """
+    if not events:
+        return True
+    if (
+        _is_coder_only_lineage(events)
+        or _is_chat_only_lineage(events)
+        or _is_pipeline_only_lineage(events)
+        or _is_thread_only_lineage(events)
+        or _is_extension_only_lineage(events)
+        or _is_pipeline_package_only_lineage(events)
+    ):
+        return False
+
+    # The tier sweeper has one stable UUID and a TIER-only vocabulary. Do
+    # not exempt a near-match or a lineage reused for ordinary task work.
+    from paa.memory.tier import TIER_SWEEPER_CORRELATION_ID
+
+    return not (
+        correlation_id == TIER_SWEEPER_CORRELATION_ID
+        and all(
+            event.event_type in (EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED)
+            for event in events
+        )
+    )
+
+
+async def open_task_correlations(
+    store: LedgerStore,
+    *,
+    limit: int | None = None,
+    newest_first: bool = False,
+    page_size: int = 10_000,
+    max_scanned: int | None = None,
+) -> list[CorrelationHead]:
+    """Page non-terminal heads and return only actual task lineages.
+
+    Audit-only histories remain in the append-only ledger for inspection, but
+    are excluded from task dashboards and watchdogs. ``limit`` applies to
+    returned tasks rather than scanned heads, so thousands of old audit rows
+    cannot hide newer real tasks.
+
+    Unknown, mixed, empty or unreadable histories are retained in the result.
+    A classification failure must never hide potentially real task work.
+    """
+    if limit is not None and limit <= 0:
+        return []
+    if page_size <= 0:
+        raise ValueError(f"page_size must be positive, got {page_size}")
+    if max_scanned is not None and max_scanned <= 0:
+        return []
+
+    task_heads: list[CorrelationHead] = []
+    scanned = 0
+    after: tuple[str, str] | None = None
+    seen: set[str] = set()
+    while True:
+        page = await store.open_correlations(
+            limit=page_size, newest_first=newest_first, after=after
+        )
+        if not page:
+            break
+        for head in page:
+            if max_scanned is not None and scanned >= max_scanned:
+                return task_heads
+            scanned += 1
+            cid = head.correlation_id
+            key = str(cid)
+            if key in seen:
+                continue
+            seen.add(key)
+            latest = getattr(head, "latest_event_type", None)
+            if latest is None:
+                # Older projections and unknown head shapes are uncertain;
+                # keep them visible rather than hiding task work.
+                task_heads.append(head)
+            else:
+                latest_kind = getattr(latest, "value", latest)
+                audit_candidates = (
+                    _CODER_EVENT_TYPES
+                    | _CHAT_EVENT_TYPES
+                    | _PIPELINE_EVENT_TYPES
+                    | _THREAD_EVENT_TYPES
+                    | _EXTENSION_EVENT_TYPES
+                    | _PIPELINE_PACKAGE_EVENT_TYPES
+                    | _CODER_NEUTRAL_TYPES
+                    | _CHAT_NEUTRAL_TYPES
+                    | _PIPELINE_NEUTRAL_TYPES
+                    | _THREAD_NEUTRAL_TYPES
+                    | _EXTENSION_NEUTRAL_TYPES
+                    | _PIPELINE_PACKAGE_NEUTRAL_TYPES
+                    | {EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED}
+                )
+                if latest_kind not in audit_candidates:
+                    task_heads.append(head)
+                else:
+                    try:
+                        events = await store.read_correlation(cid)
+                    except Exception as exc:  # keep uncertain lineages visible
+                        log.warning(
+                            "recovery.task_lineage_classification_failed",
+                            correlation_id=key,
+                            error=type(exc).__name__,
+                        )
+                        task_heads.append(head)
+                    else:
+                        if is_task_lineage(cid, events):
+                            task_heads.append(head)
+            if limit is not None and len(task_heads) >= limit:
+                return task_heads
+        last = page[-1]
+        after = (to_iso(last.updated_at), str(last.correlation_id))
+        if len(page) < page_size:
+            break
+    return task_heads
