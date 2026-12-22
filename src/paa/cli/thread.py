@@ -318,7 +318,7 @@ def thread_run(
     approve_for_me: bool = typer.Option(
         False,
         "--approve-for-me",
-        help="Codex only: use its automatic approval review with the workspace-write sandbox; this is not PAA tool mediation.",
+        help="Codex-only automatic review with workspace-write; not PAA tool mediation.",
     ),
     unattended: bool = typer.Option(
         False,
@@ -381,7 +381,7 @@ def thread_swap(
     approve_for_me: bool = typer.Option(
         False,
         "--approve-for-me",
-        help="Codex only: use its automatic approval review with the workspace-write sandbox; this is not PAA tool mediation.",
+        help="Codex-only automatic review with workspace-write; not PAA tool mediation.",
     ),
     unattended: bool = typer.Option(
         False,
