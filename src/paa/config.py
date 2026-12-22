@@ -988,8 +988,11 @@ class RetentionSettings(BaseModel):
     #: one for bookkeeping is exactly what ADR-0008 warns against.
     vacuum_interval_hours: int = Field(default=24, ge=1)
 
-    #: Cold-lake blob GC posture. ``off``: no census, no deletion (v1
-    #: default). ``dry-run``: census + report, no deletion. ``on``: census,
+    #: Cold-lake blob GC posture. ``off``: no blob census, no blob deletion
+    #: (v1 default) — the crash-orphan staging ``.part`` sweep still runs on
+    #: wet ticks (``clear_staging`` runs before this knob is consulted; the
+    #: junk it removes is by definition abandoned, not policy-relevant).
+    #: ``dry-run``: census + report, no deletion. ``on``: census,
     #: double-checked reference gate, deletion. Enumeration is
     #: filesystem-CAS only (``iter_blobs``); an S3 cold lake reports
     #: unsupported and skips rather than pretending.

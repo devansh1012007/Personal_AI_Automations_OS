@@ -640,6 +640,37 @@ class RedisMessageQueue(MessageQueue):
             log.info("queue.retention_swept", status="dead", removed=removed, backend="redis")
         return removed
 
+    async def count_dead_older_than(self, cutoff: datetime) -> int:
+        """The dead-letter census — entries the purge's boundary would take.
+
+        The same walk over every stream's dead key and the same
+        ``cutoff``-millis id boundary :meth:`purge_dead_older_than` lists and
+        deletes by, counted instead of deleted. Redis Streams have no
+        range-count command, so the count pages ``XRANGE`` over the ids —
+        the inclusive-``min`` discipline of :meth:`_find_live_handle`: page
+        N's first entry repeats page N-1's last and is not counted, so a
+        long dead key costs bounded pages, never one unbounded reply. What
+        the census counts is exactly the ids a looping purge of this cutoff
+        would retire — never a table the purge does not act on.
+        """
+        cutoff_ms = f"{int(cutoff.timestamp() * 1000)}-0"
+        count = 0
+        for stream in StreamName:
+            key = self._keys.dead(stream)
+            cursor = "-"
+            while True:
+                entries = await self.client.xrange(
+                    key, min=cursor, max=cutoff_ms, count=_SCAN_BATCH
+                )
+                if not entries:
+                    break
+                # The inclusive ``min`` repeats the previous page's last entry.
+                count += len(entries) - (1 if entries[0][0] == cursor else 0)
+                cursor = entries[-1][0]
+                if len(entries) < _SCAN_BATCH:
+                    break
+        return count
+
     async def requeue_if_absent(
         self,
         stream: StreamName,

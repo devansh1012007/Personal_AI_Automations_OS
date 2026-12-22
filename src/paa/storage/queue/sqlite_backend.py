@@ -158,6 +158,15 @@ ORDER BY completed_at ASC, id ASC
 LIMIT ?
 """
 
+# The dry-run half of the dead-letter sweep: the same status/cutoff
+# predicates :meth:`purge_dead_older_than` deletes by, counted rather than
+# deleted (and with no LIMIT — the census owes the whole backlog the looping
+# purge retires, not one batch's worth).
+_COUNT_DEAD_EXPIRED_SQL = """
+SELECT COUNT(*) FROM queue_messages
+WHERE status = 'dead' AND completed_at < ?
+"""
+
 _SELECT_LIVE_FOR_CORRELATION_SQL = """
 SELECT COUNT(*) FROM queue_messages
 WHERE stream = ? AND correlation_id = ? AND status IN ('ready', 'claimed')
@@ -511,6 +520,17 @@ class SqliteMessageQueue(MessageQueue):
         )
         log.info("queue.retention_swept", status="dead", removed=removed)
         return removed
+
+    async def count_dead_older_than(self, cutoff: datetime) -> int:
+        """The dead-letter census — rows the purge's predicate would take.
+
+        The same ``status = 'dead' AND completed_at < cutoff`` predicate
+        :meth:`purge_dead_older_than` selects and deletes by, so the count
+        is exactly what a looping purge of this cutoff retires — the
+        sweeper's dry-run preview reads this and nothing else.
+        """
+        value = await self._db.fetch_value(_COUNT_DEAD_EXPIRED_SQL, (to_iso(cutoff),))
+        return int(value or 0)
 
     async def requeue_if_absent(
         self,

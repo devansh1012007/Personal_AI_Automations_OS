@@ -34,6 +34,12 @@ ORCHESTRATOR = StreamName.ORCHESTRATOR_CORE
 NOW = datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC)
 
 
+def _stream_id(entry_id: str) -> tuple[int, int]:
+    """A stream id as its ``(millis, sequence)`` pair — ids compare pairwise."""
+    ms, _, seq = entry_id.partition("-")
+    return (int(ms), int(seq))
+
+
 async def _done_row(
     db: Database, *, days_old: float, status: str = "done"
 ) -> str:
@@ -128,6 +134,26 @@ async def test_dead_purge_keeps_young_letters(db: Database) -> None:
     removed = await queue.purge_dead_older_than(NOW - timedelta(days=30))
 
     assert removed == 0
+    assert int(await db.fetch_value("SELECT COUNT(*) FROM queue_messages") or 0) == 1
+
+
+async def test_dead_census_counts_exactly_what_the_purge_retires(db: Database) -> None:
+    """The dry-run half of the dead sweep: the purge's own predicate, counted.
+
+    The census is what retention's preview reads, so it must name exactly
+    the rows the looping purge retires — the same status and cutoff, no
+    ``LIMIT``, and the young letter in neither the count nor the delete.
+    """
+    queue = SqliteMessageQueue(db, QueueSettings())
+    await _done_row(db, days_old=40, status="dead")
+    await _done_row(db, days_old=40, status="dead")
+    await _done_row(db, days_old=10, status="dead")  # younger than the cutoff
+
+    counted = await queue.count_dead_older_than(NOW - timedelta(days=30))
+    removed = await queue.purge_dead_older_than(NOW - timedelta(days=30))
+
+    assert counted == 2
+    assert removed == 2  # dry == wet: the census previewed the exact delete
     assert int(await db.fetch_value("SELECT COUNT(*) FROM queue_messages") or 0) == 1
 
 
@@ -325,15 +351,18 @@ class _RecordingRedisClient:
         if self.blind_scans:
             return []
         entries = list(self.streams.get(key, []))
+        # A server answers the bounded range on *both* ends, inclusively:
+        # the max half, or a purge under test would see entries the cutoff
+        # excludes; the min half, or a paged scan (the retention census,
+        # ``_find_live_handle``) would re-read page one forever instead of
+        # advancing past the repeated first entry the inclusive ``min``
+        # hands it.
+        if min != "-":
+            floor = _stream_id(min)
+            entries = [e for e in entries if _stream_id(e[0]) >= floor]
         if max != "+":
-            # A server answers the bounded range; the fake must too, or a
-            # purge under test would see entries the cutoff excludes.
-            boundary = int(max.split("-", 1)[0])
-            entries = [
-                (entry_id, fields)
-                for entry_id, fields in entries
-                if int(entry_id.split("-", 1)[0]) <= boundary
-            ]
+            ceiling = _stream_id(max)
+            entries = [e for e in entries if _stream_id(e[0]) <= ceiling]
         if count is not None:
             entries = entries[:count]
         return entries
@@ -587,3 +616,34 @@ async def test_redis_dead_purge_walks_every_streams_dead_key() -> None:
     assert removed == 2
     assert client.calls.count("xdel:paa:test:heartbeat:ping:dead:1-1") == 1
     assert client.calls.count("xdel:paa:test:dead_letter:poison:dead:2-1") == 1
+
+
+async def test_redis_dead_census_pages_a_key_longer_than_one_scan_batch() -> None:
+    """The census pages ``XRANGE`` — a long dead key is counted exactly once.
+
+    Redis Streams expose no range-count command, so the census walks the
+    ids in bounded pages; the inclusive ``min`` makes page N's first entry
+    a repeat of page N-1's last, and the discipline is to count it once.
+    The count is the whole backlog a looping purge of the same cutoff
+    retires — the preview an operator reads before flipping ``dry_run``.
+    """
+    from paa.storage.queue.redis_backend import _SCAN_BATCH
+
+    client = _RecordingRedisClient()
+    queue = _redis_queue(client)
+    dead_key = "paa:test:workers:alloc:dead"
+    base = int((NOW - timedelta(days=40)).timestamp() * 1000)
+    # One page and a bit of expired letters, then one younger than the cutoff.
+    entries = [
+        (f"{base + i}-1", {"d": dumps(_envelope())}) for i in range(_SCAN_BATCH + 7)
+    ]
+    young = f"{int(NOW.timestamp() * 1000)}-1"
+    entries.append((young, {"d": dumps(_envelope())}))
+    client.streams[dead_key] = entries
+
+    counted = await queue.count_dead_older_than(NOW - timedelta(days=30))
+    removed = await queue.purge_dead_older_than(NOW - timedelta(days=30))
+
+    assert counted == _SCAN_BATCH + 7
+    assert removed == _SCAN_BATCH + 7  # dry == wet, past one page
+    assert [entry_id for entry_id, _ in client.streams[dead_key]] == [young]

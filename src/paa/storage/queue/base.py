@@ -284,6 +284,20 @@ class MessageQueue(abc.ABC):
         """
 
     @abc.abstractmethod
+    async def count_dead_older_than(self, cutoff: datetime) -> int:
+        """Count the dead letters :meth:`purge_dead_older_than` would delete.
+
+        Retention's dry-run census: the *same* predicate the purge deletes
+        by, with no ``limit``, so the count is the whole backlog a looping
+        purge retires rather than one bounded batch. A backend whose dead
+        letters do not live in the relational ``queue_messages`` table (the
+        Redis topology keeps them on per-stream keys and never writes that
+        table) answers from its own substrate — the census must see what the
+        purge acts on, never a table the purge does not act on, or a dry-run
+        preview reports a false zero beside real wet deletions.
+        """
+
+    @abc.abstractmethod
     async def requeue_if_absent(
         self,
         stream: StreamName,
