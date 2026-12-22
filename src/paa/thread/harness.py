@@ -96,11 +96,10 @@ class BindingContext:
 
     Deliberately minimal: the workspace the segment runs in, the thread and
     segment identities (for env markers the harness can attribute its
-    output to), and — since delegated command children route through the
-    same registry — the bounded task brief the invocation carries. A thread
-    segment passes none: the workspace's ``TASK.md`` stays the thread's
-    work order. A binding that needed more than this would be a harness
-    that is not a harness.
+    output to), the bounded task brief delegated command children carry,
+    and the one explicit Codex approval preset opt-in. A thread segment
+    passes no task brief: the workspace's ``TASK.md`` stays the work order.
+    A binding that needed more than this would not be a harness.
     """
 
     workspace: Path
