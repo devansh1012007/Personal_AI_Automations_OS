@@ -50,7 +50,11 @@ tables and skips them — exactly the path its parser was built with), and
 the tree is new file paths, which no reader rejects.
 
 Secrets never travel: :data:`SECRET_EXCLUDED_PATHS` is the exclusion list
-the manifest states (and the exporter enforces); the attest key's *identity*
+the manifest states (and the exporter enforces through
+:func:`is_secret_excluded_path`, the one place the vocabulary is applied —
+single-name entries match as path *components* at any depth, so a nested
+``workspaces/<task>/.env`` is excluded exactly as a root ``.env`` is);
+the attest key's *identity*
 (``key_id`` — a SHA-256 over the public half's base64 text, an identifier,
 not secret material [VERIFIED src/paa/attest/bundle.py:166-168]) travels in
 ``signing_material`` so a restored install can report whether its key can
@@ -98,6 +102,7 @@ __all__ = [
     "WORKSPACE_ROOT",
     "Manifest",
     "is_hex64_digest",
+    "is_secret_excluded_path",
     "load_manifest",
     "manifest_bytes",
     "parse_manifest",
@@ -181,8 +186,11 @@ REBUILD_INSTRUCTIONS: tuple[str, ...] = (
 )
 
 #: Secret material never bundled. The exporter's file walk skips these
-#: paths outright; the manifest states the list so a reader can see the
-#: boundary was deliberate, not an omission.
+#: paths outright — single-name entries (``.env``, ``api-token``,
+#: ``credentials/``) as *components* at any depth, rooted entries anchored
+#: at the home root (see :func:`is_secret_excluded_path`, the one place
+#: the list is applied) — and the manifest states the list so a reader can
+#: see the boundary was deliberate, not an omission.
 SECRET_EXCLUDED_PATHS: tuple[str, ...] = (
     "attest/attest-key.json",
     "credentials/",
@@ -352,6 +360,44 @@ def is_hex64_digest(value: str) -> bool:
     manifest's own ``sha256`` validators enforce, stated once.
     """
     return _HEX64.match(value) is not None
+
+
+def is_secret_excluded_path(rel: str) -> bool:
+    """Whether a home-relative path is secret material the set must not carry.
+
+    The one place :data:`SECRET_EXCLUDED_PATHS` is applied, so the export
+    walk and any future reader resolve the vocabulary the same way. Two
+    shapes of entry, both honored:
+
+    * A *rooted* entry (``attest/attest-key.json``, the restore-backup
+      tree under ``state/``) anchors at the home root: an exact match,
+      or a prefix for a directory entry.
+    * A *single-name* entry (``.env``, ``api-token``, ``credentials/``)
+      declares a *component* name, not a rooted position: the file walk
+      excludes the name wherever it appears — a file *named* ``.env`` or
+      ``api-token`` at any depth, and a file lying under *any*
+      ``credentials`` component — because untrusted work (plan-step
+      commands, git clones) drops credentials exactly there, inside the
+      walked trees, where a root-anchored-only read would carry them
+      byte-exact. The root-anchored matches are the subset where the
+      component happens to sit at the root.
+    """
+    parts = rel.split("/")
+    parent_parts = parts[:-1]
+    for entry in SECRET_EXCLUDED_PATHS:
+        if len(entry.rstrip("/").split("/")) > 1:
+            # A rooted path: anchored at the home root only.
+            if rel == entry or (entry.endswith("/") and rel.startswith(entry)):
+                return True
+        elif entry.endswith("/"):
+            # A directory name: the file lies under a component so named.
+            if entry.rstrip("/") in parent_parts:
+                return True
+        elif entry in parts:
+            # A file name: any component so named — the file's own name,
+            # or a parent directory the file sits under.
+            return True
+    return False
 
 
 def _int_at_least(value: Any, minimum: int, where: str) -> int:

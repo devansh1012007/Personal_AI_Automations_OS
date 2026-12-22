@@ -42,6 +42,18 @@ _ENV_MARKER = "NOSECRETS-DOTENV-BODY"
 #: A marker in a tree that DOES travel — proves the scan detects.
 _VAULT_MARKER = b"vault-strategic-memory-marker"
 
+#: A nested ``.env`` line with a real OpenAI-key shape, assembled at
+#: runtime from halves so no secret-shaped literal ever sits in this
+#: file's own bytes (the same discipline ``_AWS_KEY_SHAPE`` applies).
+_NESTED_ENV_LINE = "OPENAI_API_KEY=sk-" + "nested" + "envbody000000"
+#: Markers for the nested secret files (no secret-shape regex matches
+#: them, so an export that wrongly bundles them *succeeds* — and the
+#: marker bytes are what the test then catches).
+_NESTED_CREDENTIAL_MARKER = "NOSECRETS-NESTED-CREDENTIALS-BODY"
+_NESTED_TOKEN_MARKER = "NOSECRETS-NESTED-API-TOKEN-BODY"
+#: Ordinary nested files that must still travel (no over-blocking).
+_NESTED_NOTES_BODY = "nested-workspace-notes-body"
+
 
 def _seed_secrets(paa_home: Path) -> None:
     (paa_home / "attest").mkdir(parents=True, exist_ok=True)
@@ -109,6 +121,88 @@ async def test_secret_files_never_travel_and_included_trees_do(
     assert manifest["signing_material"]["attest_key_id"] == hashlib.sha256(
         b"c2VlZC1wdWJsaWMtaGFsZg=="
     ).hexdigest()
+
+
+async def test_nested_secret_files_under_walked_trees_never_travel(
+    paa_home: Path, seeded_home, tmp_path: Path
+) -> None:
+    """Component exclusion: a secret-shaped *name* nested inside a walked
+    tree is excluded exactly as its root-anchored sibling is.
+
+    ``workspaces/<task>/.env``, a ``credentials/`` directory under a skills
+    root and ``workspaces/<x>/api-token`` are the shapes untrusted plan-step
+    commands and git clones drop exactly there — a root-anchored-only read
+    of the exclusion list carries them byte-exact. Ordinary nested files
+    (including one whose *name merely contains* the token name) must still
+    travel: the component rule matches names, not substrings."""
+    env = paa_home / "workspaces" / "task-1" / ".env"
+    env.parent.mkdir(parents=True, exist_ok=True)
+    env.write_text(f"{_NESTED_ENV_LINE}\n", encoding="utf-8")
+    creds = paa_home / "skills" / "personal" / "x" / "credentials" / "key.pem"
+    creds.parent.mkdir(parents=True, exist_ok=True)
+    creds.write_text(_NESTED_CREDENTIAL_MARKER, encoding="utf-8")
+    token = paa_home / "workspaces" / "x" / "api-token"
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text(_NESTED_TOKEN_MARKER, encoding="utf-8")
+    notes = paa_home / "workspaces" / "task-1" / "notes.md"
+    notes.write_text(_NESTED_NOTES_BODY, encoding="utf-8")
+    adjacent = paa_home / "workspaces" / "task-1" / "api-token-notes.md"
+    adjacent.write_text(_NESTED_NOTES_BODY, encoding="utf-8")
+
+    backup_dir = tmp_path / "nested-no-secrets-backup"
+    export_backup(get_settings(), backup_dir)
+
+    manifest = json.loads((backup_dir / "manifest.json").read_text(encoding="utf-8"))
+    bundled = {entry["path"] for entry in manifest["files"]}
+    assert "workspaces/task-1/.env" not in bundled
+    assert "skills/personal/x/credentials/key.pem" not in bundled
+    assert "workspaces/x/api-token" not in bundled
+    assert "workspaces/task-1/notes.md" in bundled
+    assert "workspaces/task-1/api-token-notes.md" in bundled
+
+    # The markers are absent from every byte of the set, while the
+    # ordinary nested files travel byte-exact (no over-blocking).
+    markers = [
+        _NESTED_ENV_LINE.encode(),
+        _NESTED_CREDENTIAL_MARKER.encode(),
+        _NESTED_TOKEN_MARKER.encode(),
+    ]
+    files = [p for p in backup_dir.rglob("*") if p.is_file()]
+    assert files, "the backup set has files to scan"
+    for path in files:
+        raw = path.read_bytes()
+        for marker in markers:
+            assert marker not in raw, f"{marker!r} leaked into {path}"
+    notes_copy = backup_dir / "files" / "workspaces" / "task-1" / "notes.md"
+    assert notes_copy.read_bytes() == notes.read_bytes()
+
+
+async def test_a_key_file_with_non_ascii_public_b64_refuses_by_name(
+    paa_home: Path, seeded_home, tmp_path: Path
+) -> None:
+    """A hostile key file is a named refusal, never a traceback: the
+    signing-material identity is the digest of base64 *text*, which is
+    ASCII by definition, so a non-ASCII ``public_b64`` refuses the export
+    with the door's own refusal vocabulary."""
+    key = paa_home / "attest" / "attest-key.json"
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text(
+        json.dumps(
+            {
+                "algorithm": "hmac-dev-fallback",
+                "public_b64": "público-não-ascii-ε",
+                "private_b64": _ATTEST_KEY_PRIVATE,
+                "secure": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    backup_dir = tmp_path / "non-ascii-key-backup"
+    with pytest.raises(BackupRefusal, match="non-ASCII public_b64"):
+        export_backup(get_settings(), backup_dir)
+    # Nothing shippable was left behind — the refusal discards the staging.
+    assert not backup_dir.exists() or not any(backup_dir.iterdir())
 
 
 async def test_a_row_with_secret_shaped_material_refuses_the_export(
