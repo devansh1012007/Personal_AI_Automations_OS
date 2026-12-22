@@ -469,6 +469,16 @@ _MEMORY_IMPERATIVE_RE = re.compile(
 #: Explicit negative prose cannot be represented by the current positive-only
 #: subject/predicate/object schema. Refuse it before either the rule-based or
 #: optional LLM extractor can silently turn it into an empty candidate set.
+#:
+#: The two verb branches match a closed negated-verb lexicon, so a match is
+#: already an assertion about a world entity. The ``copular`` branch has no
+#: lexicon — ``<subject> is not <anything>`` accepts any complement — so it
+#: alone also catches the hedged chat ("We are not sure it will last.") and
+#: the non-first-person pronoun aside ("It is not working.") that the
+#: extractor *refuses to store at all* (hedge drop / pronoun drop). Those
+#: sentences are drops, not unsupported negations of storable facts, so
+#: ``_unsupported_negation`` re-applies the extractor's guards before a
+#: copular-branch match is accepted — see ``_copular_match_is_assertion``.
 _NEGATED_VERBS = (
     "depend on", "depends on", "belong to", "belongs to", "report to", "reports to",
     "work with", "works with", "work for", "works for", "work at", "works at",
@@ -480,12 +490,14 @@ _NEGATED_VERBS = (
 _NEGATED_VERB_ALTERNATION = "|".join(
     re.escape(verb) for verb in sorted(_NEGATED_VERBS, key=len, reverse=True)
 )
+#: ``subject`` and ``copular`` are captured so the classifier can tell which
+#: alternative matched and re-run the extractor's subject guards on it.
 _NEGATED_ASSERTION_RE = re.compile(
-    r"^.{2,80}?\s+(?:(?:does\s+not|do\s+not|did\s+not|doesn't|don't|didn't)"
+    r"^(?P<subject>.{2,80}?)\s+(?:(?:does\s+not|do\s+not|did\s+not|doesn't|don't|didn't)"
     r"\s+(?:" + _NEGATED_VERB_ALTERNATION + r")\s+.{2,200}|"
     r"never\s+(?:" + _NEGATED_VERB_ALTERNATION + r")\s+.{2,200}|"
-    r"(?:is\s+not|are\s+not|was\s+not|were\s+not|isn't|aren't|wasn't|weren't)"
-    r"\s+.{2,200})$",
+    r"(?P<copular>(?:is\s+not|are\s+not|was\s+not|were\s+not|isn't|aren't|wasn't|weren't)"
+    r"\s+.{2,200}))$",
     re.IGNORECASE,
 )
 
@@ -2197,9 +2209,53 @@ def _unsupported_negation(payload: Any) -> str | None:
             # assertion. Leave it to the extractor's question/noise handling.
             if sentence.endswith("?"):
                 continue
-            if sentence and _NEGATED_ASSERTION_RE.fullmatch(sentence):
-                return sentence
+            match = _NEGATED_ASSERTION_RE.fullmatch(sentence)
+            if match is None:
+                continue
+            # The copular branch is the one without a lexicon, so it is the
+            # one that needs the extractor's guards re-applied; the verb
+            # branches matched a closed lexicon and need none of them.
+            if match.group("copular") is not None and not _copular_match_is_assertion(
+                sentence, match.group("subject")
+            ):
+                continue
+            return sentence
     return None
+
+
+def _copular_match_is_assertion(sentence: str, subject: str) -> bool:
+    """Whether a copular-negation match asserts something the schema could store.
+
+    The verb branches match a closed negated-verb lexicon, so a match is
+    already an assertion about a world entity. The copular branch accepts
+    any complement, and that complement includes the sentences the
+    extractor *refuses to store at all* — a hedge makes a sentence an
+    opinion rather than an assertion, and a pronoun subject the extractor
+    would drop resolves to no entity. Either of those is a drop, not an
+    unsupported negation of a storable fact, and classifying it as one
+    refused the whole signal fail-closed, discarding the storable facts in
+    the same message. The extractor's own guards are therefore re-applied
+    here, on the same sentence, in the same posture:
+
+    * ``_HEDGE_RE`` anywhere in the sentence — the extractor searches the
+      whole line, not just the complement;
+    * a subject that is a pronoun the extractor would drop — but never one
+      it maps to ``user``: the positive form of "we are X" is storable, so
+      its negation is a real unsupported negation and still refuses.
+
+    No noise guard is needed: a whole-line noise match cannot also carry
+    the copular branch's two-plus-character complement.
+    """
+    if _HEDGE_RE.search(sentence):
+        return False
+    stripped = _strip_article(subject)
+    # A pronoun subject the extractor would drop — never the first-person
+    # one it maps to ``user``: the positive form of "we are X" is storable,
+    # so its negation is a real unsupported negation and still refuses.
+    dropped_pronoun = (
+        stripped.lower() in _PRONOUN_SUBJECTS and _first_person_mapping(stripped) is None
+    )
+    return not dropped_pronoun
 
 
 def _is_storable(candidate: CandidateFact) -> bool:
