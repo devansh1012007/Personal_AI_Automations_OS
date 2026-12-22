@@ -89,10 +89,13 @@ async def _gather_rows(
             from paa.ledger.recovery import open_task_correlations
 
             heads = await open_task_correlations(
-                rt.ledger, limit=_PANEL_SCAN_LIMIT, newest_first=True
+                rt.ledger,
+                limit=_PANEL_SCAN_LIMIT,
+                newest_first=True,
+                max_scanned=1_000,
             )
-            # Select the freshest N task lineages, then preserve the table's
-            # previous oldest-to-newest display order.
+            # Select the freshest N tasks within a 1,000-lineage scan budget,
+            # then preserve the table's previous oldest-to-newest display order.
             heads.reverse()
         else:
             # Minimal test doubles expose only the old head-list contract.
