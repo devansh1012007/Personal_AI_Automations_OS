@@ -416,9 +416,12 @@ re-implement it. It implements the subset the repository's compose files use:
 
 The `build:` rule is what makes the gVisor override work at all. The override's `paa`
 service declares a runtime and an environment block and no image and no build, so the
-merged `paa` is the base file's built image with the override's runtime on top. A
-merge that dropped the earlier `build:` would plan `paa` as a **pull** of an image
-that is not on any registry.
+merged `paa` is the base file's built image with the override's runtime on top. (Amended
+2026-12-21: the override's `paa` service declares no `runtime:` any more — the daemon is
+deliberately off runsc for its DNS, issue #52; see ADR-0024's Amendment — so what rides
+on top of the base's built image is the override's environment block alone, and the
+`build:` rule argued here is unchanged.) A merge that dropped the earlier `build:` would
+plan `paa` as a **pull** of an image that is not on any registry.
 
 This subset was checked against the real thing — `docker compose config`, v5.6.0 —
 on every shape the repository's files use: the base file's `build:` survives an
