@@ -220,6 +220,15 @@ class TestEnvFacts:
         assert "HOME" not in env
         assert "PATH" not in env
 
+    def test_blank_allowlisted_secrets_are_not_forwarded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "   ")
+
+        env = _binding("codex").env_for(_CONTEXT)
+
+        assert "OPENAI_API_KEY" not in env
+
     def test_codex_home_defaults_to_the_operator_profile(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
