@@ -286,6 +286,34 @@ class TestTierHonesty:
         assert result.evidence_tier_achieved == "T1"
         assert result.record_bundle_digest is None
 
+    async def test_an_unreadable_observe_bundle_is_honest_absent(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # The read of a landed bundle races the disk, not the run: a bundle
+        # that exists but cannot be read (vanished or unreadable between
+        # the is_file() check and read_bytes) must leave the T3 fields
+        # honest-absent — invoke()'s total-result contract holds, the tier
+        # falls back to T1, and a raw OSError never escapes the adapter
+        # (the same guard _workspace_digest gives its own walk).
+        recorder = _FakeRecorder(tmp_path)
+        adapter = CommandSubagentAdapter(
+            sandbox=_FakeSandbox(), clock=SteppedClock(), recorder=recorder
+        )
+        observe = tmp_path / "record" / "fake-run" / "observe-bundle.json"
+        real_read_bytes = Path.read_bytes
+
+        def _vanishing(self: Path) -> bytes:
+            if self == observe:
+                raise OSError("the observe bundle vanished before its read")
+            return real_read_bytes(self)
+
+        monkeypatch.setattr(Path, "read_bytes", _vanishing)
+        result = await adapter.invoke(_ctx(tmp_path))
+
+        assert result.outcome is InvocationOutcome.COMPLETED
+        assert result.record_bundle_digest is None
+        assert result.evidence_tier_achieved == "T1"
+
     async def test_no_seam_leaves_the_record_fields_absent(self, tmp_path) -> None:
         adapter = CommandSubagentAdapter(
             sandbox=_FakeSandbox(), clock=SteppedClock()
@@ -334,16 +362,15 @@ class TestTheIntegrationProof:
         ctx = _ctx(workspace, timeout_s=60)
         result = await adapter.invoke(ctx)
 
-        # NOT asserted here: result.outcome. The session's close() can
-        # claim "killed:closed" for a fast-exiting child that the exit
-        # observer had not reaped yet (a pre-existing platform race this
-        # test exposed — see the T-204 report's findings section for the
-        # repro and the observe-bundle evidence that the child itself
-        # exits 0). The C5 claims this test pins are the tier, the
-        # artifacts, and their digests — none of which depend on the
-        # race — while the outcome mapping is pinned deterministically by
-        # the fake-sandbox tests above.
+        # The outcome is deterministic now: close() observes the exit,
+        # bounded by the session's _EXIT_OBSERVE_SECONDS probe
+        # (subprocess_backend), before it would label a kill — a
+        # fast-exiting child is reported by its own exit code, and the
+        # "killed:closed" race this test used to expose is closed by that
+        # same probe. The C5 claims this test pins are the tier, the
+        # artifacts, and their digests; the outcome rides them.
         assert result.evidence_tier_achieved == "T3"
+        assert result.outcome is InvocationOutcome.COMPLETED
 
         # The artifacts the tier names are real, on disk, and cited.
         run_dir = Path(result.record_run_dir or "")
@@ -355,14 +382,15 @@ class TestTheIntegrationProof:
             observe.read_bytes()
         ).hexdigest()
 
-        # The SandboxSession facts ride the observe bundle's child block,
-        # and the child's own exit is recorded by its artifacts (exit 0 —
-        # the racy "killed:closed" claim, when it fires, is the finding,
-        # not this test's subject). NOT asserted: killed_reason.
+        # The SandboxSession facts ride the observe bundle's child block:
+        # the child exited 0, no kill is claimed — the exit-observe probe
+        # makes close() report the exit, never a phantom "killed:closed"
+        # for a fast-exiting child.
         bundle = json.loads(observe.read_text(encoding="utf-8"))
         assert bundle["child"]["backend"] == "subprocess"
         assert bundle["child"]["isolation_level"]
         assert bundle["child"]["exit_code"] == 0
+        assert bundle["child"]["killed_reason"] is None
         assert bundle["run"]["command"] == [
             *get_binding("fake-recorded").command_for(
                 BindingContext(

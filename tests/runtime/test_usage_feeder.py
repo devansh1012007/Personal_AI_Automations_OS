@@ -53,11 +53,13 @@ class TestSubagentChildUsageLateMember:
         assert EventType.SUBAGENT_CHILD_USAGE_LATE not in TERMINAL_EVENTS
 
     def test_replay_never_aborts_on_a_late_usage_row(self) -> None:
-        """The forward-compatibility path carries it until the fold claims it.
+        """The fold claims the member via `_NO_PHASE_CHANGE`, so the row rides
+        no forward-compatibility path.
 
         The row journals on a parent lineage (a delegated child runs on its
-        parent's correlation); the fold must project that lineage's task
-        state without aborting, whatever it does with the row itself.
+        parent's correlation); the fold must project that lineage's task state
+        without aborting — and, the member being claimed, without an
+        unknown_events entry or a per-row warning either.
         """
         cid = uuid.uuid4()
         events = [
