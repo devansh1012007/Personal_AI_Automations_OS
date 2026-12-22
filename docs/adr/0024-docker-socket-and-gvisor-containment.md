@@ -2,7 +2,13 @@
 
 ## Status
 
-Accepted
+Accepted; amended 2026-12-22 after issue #52 exposed the daemon's gVisor DNS incompatibility.
+
+*Amended 2026-12-21 by the issue #52 fix (`fix(52): keep the gvisor sandbox posture
+— daemon off runsc, workers pinned; docs+tests`, riding PR #76). One accepted
+consequence below stated that the `docker-compose.gvisor.yml` override runs the
+daemon under `runsc`; it does not any more. The amendment at the end of this
+record restates that consequence and its reason; everything else stands.*
 
 ## Context
 
@@ -31,9 +37,13 @@ protocol to it. That needs three things the deployment did not have: a container
 that can host an MCP server, a container runtime the daemon can ask for, and a daemon
 that can reach the Docker daemon at all.
 
-The user chose, explicitly: the socket in the `paa` container (simple, effectively host
-root), the daemon itself under `runsc`, the official gVisor release, and HTTP-transport
-MCP alongside stdio.
+The initial choice was explicit: the socket in the `paa` container (simple, effectively
+host root), the daemon itself under `runsc`, the official gVisor release, and HTTP-transport
+MCP alongside stdio. Issue #52 later superseded the daemon-runtime part of that choice:
+the pinned gVisor sandbox network stack cannot reach Docker's embedded DNS on the
+user-defined Compose network, so putting the daemon under `runsc` prevents it from
+resolving its backing services. Socket placement, the official release, and MCP transport
+choices remain unchanged.
 
 ## Decision
 
@@ -195,9 +205,25 @@ choice.
 **The socket is the weakest link in the chain.** It is a deliberate, recorded, and
 reversible decision, but it is real: a compromise of the `paa` daemon is a compromise of
 the host. The path to removing it is the executor sidecar, in which the daemon talks to a
-service that owns the socket over the loopback API and never holds it itself. Until then,
-the daemon should run under `runsc` as well (the `docker-compose.gvisor.yml` override
-does), so the daemon's own syscall surface is bounded.
+service that owns the socket over the loopback API and never holds it itself.
+
+**Issue #52 narrows the original gVisor decision.** On the pinned `release-20261012.0`
+with its default sandbox network stack, a container cannot reach Docker's embedded DNS
+at `127.0.0.11` on the user-defined `paa_net` bridge. Running the daemon under `runsc`
+therefore prevents it from resolving Postgres, Redis, Qdrant and SeaweedFS and causes a
+boot crash-loop. The Compose override leaves the daemon on Docker's default runtime and
+continues to request `runsc` for the worker containers through
+`PAA_SANDBOX__CONTAINER_RUNTIME`. This is a documented containment trade-off: worker
+executions remain behind gVisor, but the daemon's own syscall surface is not bounded by
+gVisor while it holds the Docker socket. Revisit the daemon runtime only when a supported
+runsc network mode can resolve Compose service names, or when the executor sidecar removes
+the daemon's direct socket access. See `docs/deployment/docker.md` and issue #52.
+
+> **Amended.** The parenthetical was true when this record was written and is not true
+> now: the override deliberately does **not** run the daemon under `runsc` — under
+> gVisor's sandbox netstack the daemon cannot resolve its backing services (issue #52) —
+> so the daemon's syscall surface is bounded by the container boundary alone. See the
+> Amendment at the end of this record.
 
 **gVisor strengthens the syscall boundary, and does not weaken the resource
 ceiling.** Docker's `--memory` and `--cpus` are *daemon*-level limits: the daemon
@@ -272,3 +298,58 @@ honestly on every backend, not only on the one this ADR is about.
 deployment that decides the socket is too much can remove the mount and fall back to the
 subprocess backend, and the runtime will report the weaker containment truthfully rather
 than pretending.
+
+---
+
+## Amendment — the daemon is off runsc, and the override pins only the workers
+
+*Amended 2026-12-21, by the issue #52 fix (commit `fix(52): keep the gvisor sandbox
+posture — daemon off runsc, workers pinned; docs+tests`, riding PR #76). Everything
+above still stands: the socket mount, the `group_add`, the static Docker client, the
+`--host-uds=all` registration and its spelling, the `--user` invariant, the two images,
+the networks, and the cgroup measurement. This amendment changes one consequence — the
+daemon does **not** run under `runsc`, and the override no longer says it does.*
+
+### What changed
+
+`docker-compose.gvisor.yml` no longer sets `runtime: runsc` on the `paa` service — the
+line is present but commented out, with the reason beside it. What the override pins
+instead is `PAA_SANDBOX__CONTAINER_RUNTIME=runsc`, so the **sandboxed worker containers**
+the daemon launches request runsc. The daemon container itself runs on the host's default
+runtime, and `tests/deployment/test_compose_config.py` pins the override to this shape, so
+the daemon going back under runsc is a deliberate, reviewed act rather than a line that
+drifts in.
+
+### Why
+
+gVisor's default sandbox network stack cannot reach Docker's embedded DNS resolver at
+`127.0.0.11` — the only server that answers container *names* on a user-defined bridge.
+A daemon under runsc therefore cannot resolve `postgres`, `redis`, `qdrant` or
+`seaweedfs`, and crash-loops at boot (issue #52, measured on `release-20261012.0`):
+
+```text
+error connecting in 'pool-1': failed to resolve host 'postgres':
+[Errno -3] Temporary failure in name resolution
+```
+
+A `dns:` entry does not substitute: on a user-defined network the container's
+`resolv.conf` points at `127.0.0.11` regardless of `dns:` (the entry only sets what the
+embedded resolver forwards *external* queries to), and no upstream DNS server knows
+Docker's service names. On the same network a `runc` container resolves the same names
+fine — routing is not the problem, the embedded resolver is. The boundary the RFC §13
+containment is actually about — the untrusted **worker** containers — is therefore still
+runsc's job, and the daemon keeps its namespace isolation and, with it, its DNS.
+`docs/deployment/docker.md` ("Why the daemon container is not under runsc") carries the
+full measurement, and if a future runsc reaches the embedded resolver under its sandbox
+netstack, re-enabling `runtime: runsc` on the `paa` service (with the seccomp option) is
+the documented, deliberate change.
+
+### The consequence that changed
+
+This record's accepted consequence said the daemon should run under `runsc` as well
+"so the daemon's own syscall surface is bounded". That consequence is withdrawn: the
+daemon's syscall surface is now bounded by the **container boundary alone** — the
+namespaces, the non-root user with no capabilities of its own — and not by runsc. The
+socket-is-host-root cost is unchanged and still accepted, and the `--host-uds=all`
+registration stays exactly as recorded above, because the docker socket mount still needs
+it under gVisor the moment the daemon is put back under runsc.
