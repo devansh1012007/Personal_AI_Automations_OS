@@ -150,7 +150,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: likely
 - Category: performance / docs
 - Component: models/_http
-- Location: `src/paa/models/_http.py:277-282` (single float `timeout=min(effective_timeout, remaining)` — httpx applies it independently to connect/read/write/pool), `:248` (deadline `timeout * max_attempts`); `docs/adr/0021-transport-retry.md:59-68` ("the worst case is `request_timeout_seconds * (max_transport_retries + 1)`"); interaction with `router.py:896` (semaphore wraps the whole call incl. retries)
+- Location: `src/paa/models/_http.py:277-282` (single float `timeout=min(effective_timeout, remaining)` — httpx applies it independently to connect/read/write/pool), `:248` (deadline `timeout * max_attempts`); `docs/adr/0021-transport-retry.md:59-68` ("the worst case is `request_timeout_seconds * (max_transport_retries + 1)`"); interaction with `router.py:913` (semaphore wraps the whole call incl. retries)
 - Root cause: httpx's single-value timeout bounds each phase separately, so one attempt can take up to ~4x the nominal per-attempt timeout (slow connect *and* slow read); the deadline is only checked between attempts, never within one. Connect and read timeouts are not distinguished (no separate connect budget), and there is no read-stall watchdog — none is needed today because no provider implements incremental streaming (the only `stream` is the base non-streaming default, `src/paa/models/base.py:1275-1293`), but nothing documents that reliance.
 - Trigger: a server that accepts connections slowly and then stalls.
 - Expected: ADR-0021's stated worst case (360 s with defaults).
@@ -164,7 +164,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness
 - Component: models/base
-- Location: `src/paa/models/base.py:1079-1083` (`if schema.get("additionalProperties") is False:`)
+- Location: `src/paa/models/base.py:1274` (`if schema.get("additionalProperties") is False:`)
 - Root cause: the guard on `properties` means `{"type": "object", "additionalProperties": false}` (no declared properties — "no properties allowed" in JSON Schema) validates as if unconstrained, since the per-name loop is what reports unexpected properties.
 - Trigger: a schema forbidding all extra properties without declaring any; e.g. an output contract "object with nothing but these fields" written the minimal way.
 - Expected: any property present is unexpected.

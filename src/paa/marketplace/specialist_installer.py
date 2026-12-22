@@ -169,6 +169,7 @@ _SPECIALIST_REGISTRY_DDL = (
     " id TEXT PRIMARY KEY,"
     " package_name TEXT NOT NULL,"
     " version TEXT NOT NULL,"
+    " package_digest TEXT,"
     " content_digest TEXT NOT NULL,"
     " manifest_digest TEXT NOT NULL,"
     " publisher_key_id TEXT NOT NULL,"
@@ -1342,19 +1343,21 @@ class SpecialistInstaller:
         report: SpecialistInstallReport,
         decision: HumanDecision,
     ) -> tuple[Path | None, str]:
-        """Stage the gated bytes and write the one evidence row.
+        """Stage the gated bytes, atomically swap them in, then write the evidence row.
 
-        Returns ``(staged_path, "")`` on success or ``(None, reason)`` on
-        failure. Registration is the LAST thing that happens: the row is
-        written once, after every gate passed and the bytes are on disk.
-        A failure in staging or in the insert removes what this attempt
-        created, so a failed install leaves no active row and no orphaned
-        executable. (The cleanup is exception-driven: the crash window
-        where the process dies between the staged write and the commit is
-        a named v1 deferral — see the module docstring.)
+        The live directory is never used as a build directory. A unique
+        sibling staging tree is completed first; an incumbent is renamed
+        to a backup before the staged tree is moved into place. If the
+        registry write fails, the new tree is removed and the incumbent
+        backup is restored. This keeps the filesystem and registry aligned
+        for ordinary exceptions (a process crash between the swap and DB
+        commit remains the documented v1 crash-window deferral).
         """
         target = self.staged_dir(declaration.package_name, declaration.package_version)
-        created = not target.exists()
+        staging = target.with_name(f".{target.name}.staging-{uuid.uuid4().hex}")
+        backup = target.with_name(f".{target.name}.backup-{uuid.uuid4().hex}")
+        backup_moved = False
+        staging_installed = False
         # The row's evidence list includes the registration record itself,
         # so the persisted artifact is the complete flow, not a prefix of it.
         register_evidence = InstallGateEvidence(
@@ -1374,25 +1377,28 @@ class SpecialistInstaller:
             "review": report.review.to_json(decision) if report.review else {},
             "gate_evidence": persisted_evidence,
         }
+        import shutil
+
         try:
             from paa.storage.relational.database import to_iso, utc_now
 
             target.parent.mkdir(parents=True, exist_ok=True)
-            if not created:
-                import shutil
-
-                shutil.rmtree(target)
-            target.mkdir(parents=True)
+            staging.mkdir()
             for name, data in package.files.items():
-                member = target / name
+                member = staging / name
                 member.parent.mkdir(parents=True, exist_ok=True)
                 member.write_bytes(data)
-            (target / REVIEW_ARTIFACT_NAME).write_text(
+            (staging / REVIEW_ARTIFACT_NAME).write_text(
                 json.dumps(install_evidence, indent=2, sort_keys=True),
                 encoding="utf-8",
             )
             await self._ensure_registry_table()
-            await self._db.execute(
+            if target.exists():
+                target.replace(backup)
+                backup_moved = True
+            staging.replace(target)
+            staging_installed = True
+            affected_rows = await self._db.execute(
                 # The table name is this module's own constant, spelled out
                 # in the SQL literal: the statement has no interpolated parts.
                 #
@@ -1404,12 +1410,13 @@ class SpecialistInstaller:
                 # skips the gate, can re-attest a stable identity in place).
                 # On any mismatch the row is left exactly as it was.
                 "INSERT INTO marketplace_specialist_packages "
-                "(id, package_name, version, content_digest, manifest_digest, "
-                " publisher_key_id, publisher_key, signature, signature_state, "
-                " routing_status, declaration, gate_evidence, install_evidence, "
-                " installed_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "(id, package_name, version, package_digest, content_digest, "
+                " manifest_digest, publisher_key_id, publisher_key, signature, "
+                " signature_state, routing_status, declaration, gate_evidence, "
+                " install_evidence, installed_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(package_name, version) DO UPDATE SET "
+                "  package_digest = excluded.package_digest, "
                 "  content_digest = excluded.content_digest, "
                 "  manifest_digest = excluded.manifest_digest, "
                 "  publisher_key_id = excluded.publisher_key_id, "
@@ -1431,6 +1438,7 @@ class SpecialistInstaller:
                     str(uuid.uuid4()),
                     declaration.package_name,
                     declaration.package_version,
+                    _bare_digest(report.package_digest),
                     declaration.content_digest,
                     report.manifest_digest,
                     declaration.publisher_key_id,
@@ -1444,19 +1452,37 @@ class SpecialistInstaller:
                     to_iso(utc_now()),
                 ),
             )
+            if affected_rows != 1:
+                # SQLite's conditional ON CONFLICT update reports zero rows
+                # when another writer has claimed this stable package
+                # identity with different bytes or publisher metadata. It
+                # does not raise, so treat it as a failed registration and
+                # let the filesystem rollback restore the incumbent.
+                raise RuntimeError(
+                    "the registry row changed during registration; "
+                    "the existing package identity was not updated"
+                )
         except Exception as exc:
-            # Zero trace: whatever this attempt staged, this attempt removes
-            # — an incumbent staging (a reinstall) is left whole, exactly as
-            # the pipeline flow treats an incumbent row.
-            if not created:
-                import shutil
-
+            shutil.rmtree(staging, ignore_errors=True)
+            if staging_installed:
                 shutil.rmtree(target, ignore_errors=True)
+            if backup_moved and backup.exists():
+                try:
+                    backup.replace(target)
+                except OSError as rollback_exc:
+                    return (
+                        None,
+                        f"registration failed ({type(exc).__name__}); the previous "
+                        f"install is preserved at {backup.name}, but automatic "
+                        f"restore failed ({type(rollback_exc).__name__})",
+                    )
             return (
                 None,
-                f"registration failed ({type(exc).__name__}); the attempt "
-                "left no row and no staged bytes",
+                f"registration failed ({type(exc).__name__}); the attempt left "
+                "no staged executable and any incumbent was restored",
             )
+        if backup_moved:
+            shutil.rmtree(backup, ignore_errors=True)
         report.gate_evidence.append(register_evidence)
         return target, ""
 
@@ -1477,6 +1503,21 @@ def _payload_digest(files: dict[str, bytes]) -> str:
     digest = SkillPackage.hash_files(files)
     _, _, bare = digest.partition(":")
     return bare or digest
+
+
+def _bare_digest(package_digest: str) -> str:
+    """The .paapkg content hash with its framing prefix stripped.
+
+    ``hash_files`` carries its framing version as a ``v2:`` prefix; the
+    manifest layer's ``source_package_digest`` is validated to the bare
+    ``[0-9a-f]{64}`` §7.2 shape, and that bare string is the consultation
+    key dispatch gate 10 and the revocation store share — so the evidence
+    row persists the digest in the one spelling the read side consults
+    with. An archive hashed under the prefix-less v1 framing is already
+    bare and passes through.
+    """
+    _, _, bare = package_digest.partition(":")
+    return bare or package_digest
 
 
 def _monotonic() -> float:

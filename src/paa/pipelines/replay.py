@@ -49,6 +49,14 @@ answering from the folded record and touching the ledger only for new
 calls, so the replay's zero-re-execution property is visible in the
 journal itself: the record's row count does not grow while calls are
 served.
+
+The same fold powers one more rebuilt view: :class:`IdempotencyView`,
+the §6.4 idempotency registry a restarted RPC host deduplicates
+reshaped retries by (call id → journalled fingerprint + recorded
+outcome). It is the companion to :class:`ReplayView` — the seq-stream
+view answers same-seq redelivery, the idempotency view answers
+new-seq retries of an id the prior process already completed — and a
+driver folds both from one ``read_call_journal`` pass.
 """
 
 from __future__ import annotations
@@ -56,7 +64,7 @@ from __future__ import annotations
 import enum
 import hashlib
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -72,6 +80,8 @@ from paa.pipelines.journal import (
 __all__ = [
     "INTERRUPTED_REASON",
     "PURE_METHODS",
+    "IdempotencyView",
+    "RecordedOutcome",
     "ReplayAction",
     "ReplayDecision",
     "ReplayView",
@@ -234,6 +244,77 @@ async def load_replay_view(
 ) -> ReplayView:
     """Convenience awaitable (:meth:`ReplayView.load`)."""
     return await ReplayView.load(ledger, run_id, blob_store=blob_store)
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedOutcome:
+    """One reshaped call's recorded outcome: the journal fingerprint and result.
+
+    ``fingerprint`` is the *journalled* identity — the row's own digest
+    over the redacted params, the computation both record time and retry
+    time derive from the same request through the host's redaction, so a
+    cross-restart comparison cannot drift with the in-run digest's
+    canonical form. ``result`` is the recorded wire outcome the retry is
+    served.
+    """
+
+    fingerprint: str
+    result: Mapping[str, Any]
+
+
+class IdempotencyView:
+    """The §6.4 idempotency registry, rebuilt from the journal fold.
+
+    The RPC host's in-memory ``_reshaped_outcomes`` dies with the
+    process, so a restart followed by a *new-seq* retry of the same call
+    id re-entered execution — the exact double-execution of a mutating
+    delegation the idempotency key exists to prevent. This view is the
+    rebuilt registry: the same fold a driver already makes for
+    :class:`ReplayView` also yields, per COMPLETED reshaped row that
+    carries a ``call_id``, the pair ``(journal fingerprint, recorded
+    result)`` — and the host consults it exactly where the in-memory
+    registry is consulted, so the serve/diverge decision spans restarts.
+
+    Total over imperfect rows, never weaker than the pre-fold state: a
+    row without a ``call_id`` (legacy journals, the untouched capability
+    methods), a FAILED or PROPOSED row (an unfinished or refused call — a
+    retry re-executes, the D-6 pipeline-decides rule), or a result that
+    does not decode to a mapping is skipped, and the retry executes as
+    it always did. The map is immutable once built, like :class:`ReplayView`:
+    serving from it appends to the journal, and the next crash's next fold
+    builds a fresh view.
+    """
+
+    def __init__(self, outcomes: Mapping[str, RecordedOutcome]) -> None:
+        self._outcomes = dict(outcomes)
+
+    @classmethod
+    def from_call_records(cls, records: Iterable[CallRecord]) -> IdempotencyView:
+        """Fold a run's call records into the idempotency view.
+
+        One entry per COMPLETED reshaped row that carries a ``call_id``;
+        the last row for a repeated id wins (the in-run duplicate path
+        journals its own row with the identical fingerprint, so there is
+        nothing for the overwrite to disagree with).
+        """
+        outcomes: dict[str, RecordedOutcome] = {}
+        for record in records:
+            if record.outcome is not CallOutcome.COMPLETED or not record.call_id:
+                continue
+            if not isinstance(record.result, Mapping):
+                continue  # unserveable: skipped, fail-open to today's behavior
+            outcomes[record.call_id] = RecordedOutcome(
+                fingerprint=record.fingerprint,
+                result=dict(record.result),
+            )
+        return cls(outcomes)
+
+    def __len__(self) -> int:
+        return len(self._outcomes)
+
+    def get(self, call_id: str) -> RecordedOutcome | None:
+        """The recorded outcome for ``call_id``, or ``None`` (execute path)."""
+        return self._outcomes.get(call_id)
 
 
 def serve_or_execute(

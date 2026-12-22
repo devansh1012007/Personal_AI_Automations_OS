@@ -34,6 +34,15 @@ segment is *closed as interrupted*; the workspace it half-wrote is the
 operator's to inspect with the ledger and the recorder's artifacts, not
 something this engine quietly reverts.
 
+**Orphan worktrees** (fault class 2, INV-08): a crash between the
+worktree's creation and the thread file's write leaves a tree no
+registration vouches for, and nothing anywhere pruned it.
+:meth:`ThreadEngine.prune_orphan_worktrees` — woven into the resume door,
+degrade-never-raise — reclaims only the *provably* orphaned tree (no
+record, and the ledger positively never recorded it) and parks the rest
+with a log, never deleting on a guess (the decision the T-303 report
+documents for T-308).
+
 **Crash truth** (ambient-orchestrator spec §1 item 2): the interrupted
 close now also records the workspace manifest truth. Every segment start
 captures the workspace's deterministic content manifest (the same
@@ -55,12 +64,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
+
+import structlog
 
 from paa.config import PolicySettings
 from paa.context.gatherer import BoundedContextGatherer, ContextElement
@@ -79,8 +91,11 @@ from paa.thread.record import (
     list_threads,
     load_thread,
     save_thread,
+    thread_path,
 )
 from paa.validation.workspace import WorkspaceSnapshot
+
+log = structlog.get_logger(__name__)
 
 __all__ = [
     "DRIFT_NAME_CAP",
@@ -203,7 +218,11 @@ async def create_worktree(target: Path, *, branch: str, path: Path) -> Path:
     ``OSError``), and a git that answers nothing within the wall-clock
     bound (killed, reaped, refused). No partial-state cleanup is
     attempted — a failed ``worktree add`` leaves nothing this function
-    promised.
+    promised. A git killed *mid-add* can still leave a partial tree and
+    repo-side ``.git/worktrees`` metadata on disk: that crash window is
+    :meth:`ThreadEngine.prune_orphan_worktrees`'s business (fault class 2),
+    which parks a lineage-recorded leftover for the operator rather than
+    deleting on a guess.
     """
     try:
         probe = await asyncio.create_subprocess_exec(
@@ -271,6 +290,29 @@ async def create_worktree(target: Path, *, branch: str, path: Path) -> Path:
             stderr=err.decode("utf-8", errors="replace")[-400:],
         )
     return path
+
+
+# ---------------------------------------------------------------------------
+# Orphan-worktree sweep — fault class 2's thread half (INV-08)
+# ---------------------------------------------------------------------------
+
+#: Where every ``--worktree`` thread's tree lives: ``<home>/threads/worktrees``
+#: — one directory per thread, named by the thread id (a uuid). The sweep's
+#: reach ends at this directory: it enumerates the layout's own children and
+#: never resolves, follows or removes through anything else.
+def _worktrees_root(home: Path) -> Path:
+    return Path(home) / "threads" / "worktrees"
+
+
+#: The parked-orphan log reason when a lineage exists but no record does: the
+#: crash window's rows are a birth, and v1 has no terminal state that marks a
+#: thread's workspace disposable (``ThreadStatus.CLOSED`` exists but no verb
+#: sets it; the journal vocabulary has no THREAD terminal event type).
+_PARK_REASON_RECORDED = (
+    "a ledger lineage exists but no thread record does — the birth rows never "
+    "became a registration, and no v1 terminal state marks the workspace "
+    "disposable; the operator decides (git worktree remove + delete the dir)"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -553,6 +595,143 @@ class ThreadEngine:
         """
         return list_threads(self._home)
 
+    # -- the orphan sweep (fault class 2, INV-08) -------------------------
+
+    async def prune_orphan_worktrees(self) -> int:
+        """Remove worktree directories no thread vouches for; return the count.
+
+        The crash window the engine's own sequencing leaves open
+        (``create_thread`` writes the ledger rows, then the worktree, then
+        the record file — so a death between the last two steps leaves a
+        tree on disk nothing registered), plus anything a foreign hand
+        planted under the layout's directory, is reclaimed here with the
+        discipline the C6 specialist sweep established (§7.3's deferral,
+        mirrored for the control plane):
+
+        * only directories that are direct children of
+          ``<home>/threads/worktrees`` and carry a thread id's own shape (a
+          UUID) — the layout's own product — are examined; files, symlinks
+          and non-uuid names are not, and the sweep never follows or removes
+          through a symlink;
+        * a worktree whose thread **record** exists is never touched: the
+          record is the registration, and whatever its tree's state, that
+          is the thread's business, not the sweep's;
+        * a uuid-shaped directory with no record is deleted only when it is
+          *provably* an orphan: the ledger never recorded the name — the
+          lineage read comes back empty (a ledger correlation id is a uuid,
+          so an empty lineage is the ledger's own positive answer that no
+          row ever existed for this tree);
+        * everything else is parked and logged, never deleted: a lineage
+          that exists without a record is the crash window's own shape —
+          birth rows on the chain, registration lost — and v1 has no
+          terminal state that marks a workspace disposable, so the deletion
+          is the operator's call, surfaced by the log, not a guess here.
+          A ledger read that cannot answer parks the same way: unknown is
+          not "no row", and deleting on an unreadable ledger could delete a
+          lineage-recorded tree;
+        * a removal that fails (permissions, a hostile tree) is a warning
+          and a survivor — the next sweep retries, so an interrupted
+          cleanup simply re-runs;
+        * idempotent by construction: the second sweep finds nothing to
+          remove, and nothing here ever raises — a sweep woven into the
+          resume path must never refuse a segment.
+
+        Wired at :meth:`run_segment` (the resume door both ``run`` and
+        ``swap`` reach), not at creation: a fresh uuid per thread means an
+        orphan can never collide with a new create, and creation is not
+        the crash-recovery path. Public on purpose — it is the operator
+        door for exactly the question "what is rotting under
+        ``threads/worktrees``" (the report file for T-303 documents the
+        decision; T-308 registers it).
+        """
+        root = _worktrees_root(self._home)
+        try:
+            if not root.is_dir():
+                return 0
+            entries = sorted(root.iterdir())
+        except OSError as exc:
+            # The enumerate itself refused (hostile permissions on the root):
+            # one warning, zero deletions, never a raise out of a boot-time sweep.
+            log.warning(
+                "thread_engine.worktree_sweep_enumerate_failed",
+                root=str(root),
+                error=str(exc),
+            )
+            return 0
+        removed = 0
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_dir():
+                # A symlink is never followed and never removed through; a
+                # stray file is not the layout's product. The sweep's reach
+                # ends at the layout's own directories.
+                continue
+            try:
+                if thread_path(self._home, entry.name).is_file():
+                    # The registration exists: a live (or hand-paused)
+                    # thread's workspace — never the sweep's to touch.
+                    continue
+            except ThreadError:
+                # A name the record store's own builder refuses cannot name
+                # a record file: parked and logged, never guessed at.
+                log.warning(
+                    "thread_engine.worktree_orphan_parked",
+                    name=entry.name,
+                    reason="the name cannot name a thread record file",
+                )
+                continue
+            try:
+                lineage_key = uuid.UUID(entry.name)
+            except ValueError:
+                # Not a thread id's shape: the engine names worktrees by the
+                # thread id, and a ledger correlation id is a uuid — a
+                # non-uuid name is not the layout's own product, and the
+                # sweep deletes only what the layout minted.
+                continue
+            try:
+                events = await self._ledger.read_correlation(lineage_key)
+            except Exception as exc:  # the store's own failure shape, parked
+                log.warning(
+                    "thread_engine.worktree_sweep_read_failed",
+                    name=entry.name,
+                    error=str(exc),
+                )
+                continue
+            if events:
+                log.warning(
+                    "thread_engine.worktree_orphan_parked",
+                    name=entry.name,
+                    events=len(events),
+                    reason=_PARK_REASON_RECORDED,
+                )
+                continue
+            # No record and an empty lineage: the ledger never recorded it —
+            # the provable orphan, the one shape deleted.
+            removed += self._remove_orphan(entry)
+        return removed
+
+    @staticmethod
+    def _remove_orphan(entry: Path) -> int:
+        """Remove one provable orphan's directory; 1 if it went, 0 if not.
+
+        Removal failures (permissions, a tree that fights back) are a
+        warning and a survivor: the sweep never raises, and the next sweep
+        retries — an interrupted cleanup re-runs cleanly.
+        """
+        try:
+            shutil.rmtree(entry)
+        except OSError as exc:
+            log.warning(
+                "thread_engine.worktree_removal_failed",
+                path=str(entry),
+                error=str(exc),
+            )
+            return 0
+        log.info(
+            "thread_engine.worktree_orphan_removed",
+            name=entry.name,
+        )
+        return 1
+
     # -- create -----------------------------------------------------------
 
     async def create_thread(
@@ -673,6 +852,17 @@ class ThreadEngine:
         harness_name = self._resolve_harness(thread, harness)
         binding = get_binding(harness_name, require_verified=True)
         binding.ensure_backend_can_run(self._sandbox)
+        # The orphan-worktree sweep rides the resume door (fault class 2's
+        # thread half): before the dangling close, degrade-never-raise — the
+        # same belt ``Runtime.build`` gives the C6 specialist sweep, because
+        # a cleanup must never be able to refuse the segment it serves.
+        try:
+            await self.prune_orphan_worktrees()
+        except Exception as exc:  # never blocks the resume; logged, not raised
+            log.warning(
+                "thread_engine.worktree_prune_failed",
+                error=str(exc),
+            )
         await self._close_dangling(thread)
 
         # Auto-resume honesty: the stint this call opens resumes the thread,

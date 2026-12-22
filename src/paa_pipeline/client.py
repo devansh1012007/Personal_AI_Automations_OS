@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, TextIO
 
 __all__ = [
+    "BEARER_ENV",
     "CALL_AGENT_INTENTS",
     "CANCELLED",
     "EVIDENCE_MAX_BYTES",
@@ -46,6 +47,22 @@ PROTOCOL_VERSION = "paa-pipeline/1"
 #: tokens are this run's and no one else's; treat them as secrets that
 #: must never reach a log, a result or a summary.
 TOKENS_ENV = "PAA_PIPELINE_TOKENS"
+
+#: The environment variable the host delivers the run-scoped bearer in
+#: (spec §6.3): the §6.3 token's secret, out-of-band like the capability
+#: nonces and unlike them bound to the run rather than to a capability.
+#: The two variables are different credentials and never interchangeable:
+#: ``TOKENS_ENV`` maps capability name → nonce for the legacy methods;
+#: this one carries the single bearer the three reshaped methods present
+#: as their ``token`` param. It is a secret with the same hygiene rules —
+#: never in a log, a result or a summary. ``pipeline.initialize`` refuses
+#: to complete when the variable is absent or blank: a host that mints no
+#: §6.3 token is a launch contract violation the child names at the
+#: handshake, not a run that silently starts without authority (every
+#: reshaped call would then be refused ``unknown`` with nothing to point
+#: at). Deliberately **not** an initialize param: the bearer rides the
+#: environment, off the wire, where no frame logger can capture it.
+BEARER_ENV = "PAA_RUN_BEARER"
 
 #: The pipeline-platform error codes this side can emit or recognise.
 METHOD_NOT_FOUND = -32601
@@ -304,13 +321,15 @@ class PipelineCtx:
         deliberately carries only this one authority form so the two forms
         cannot disagree (§6.3's no-second-authority rule).
 
-        v1 deferral, named: ``serve()`` does not auto-populate this from
-        ``TOKENS_ENV`` — the env mapping's frozen shape is capability
-        name → token string, and how the run-scoped bearer reaches the
-        child process (a reserved env key, an initialize param, or the
-        package's own trusted bootstrap) is the host side's launch-time
-        decision. Until that lands, the bearer is set explicitly through
-        this door.
+        Delivery (wave-2): ``serve()`` reads the reserved ``BEARER_ENV``
+        variable once at ``pipeline.initialize`` and feeds the value
+        through this door, so the host's ``_launch`` env delivery and the
+        child's bearer are one channel — out-of-band like the capability
+        nonces, never an initialize param a frame logger could capture.
+        The door itself stays: a child may legitimately replace the
+        bearer in its own bootstrap, and a tokenless run (the door
+        cleared) is an honest shape the contract answers with refusals,
+        not a faked one.
         """
         if not isinstance(bearer, str) or not bearer:
             raise ValueError("ctx.token: the bearer must be a non-empty string")
@@ -762,6 +781,29 @@ async def serve(
                         }
                     )
                     continue
+                # The §6.3 bearer: read once, out-of-band, at the handshake.
+                # Absent or blank is a launch contract violation — a host
+                # that minted no run-scoped token — and the child names it
+                # here rather than starting a run whose every reshaped call
+                # would be refused ``unknown`` with nothing to point at.
+                bearer = os.environ.get(BEARER_ENV)
+                if not bearer:
+                    reply(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "error": {
+                                "code": -32600,
+                                "message": (
+                                    "the launcher delivered no run-scoped "
+                                    f"bearer through the reserved {BEARER_ENV} "
+                                    "variable; this SDK refuses to initialize "
+                                    "a run whose host minted no §6.3 token"
+                                ),
+                            },
+                        }
+                    )
+                    continue
                 try:
                     parsed_tokens: Any = json.loads(
                         os.environ.get(TOKENS_ENV, "{}")
@@ -796,6 +838,11 @@ async def serve(
                         params.get("params"), Mapping
                     ) else None,
                 )
+                # The bearer rides the env, not a param; here it crosses
+                # into the in-memory door the reshaped calls read. Nothing
+                # between the env read and this assignment logs, copies or
+                # serialises it.
+                ctx.set_token(bearer)
                 reply(
                     {
                         "jsonrpc": "2.0",

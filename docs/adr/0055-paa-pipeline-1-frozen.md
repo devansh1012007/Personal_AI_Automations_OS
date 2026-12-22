@@ -78,7 +78,7 @@ exists at all.
    (`ctx.call_agent`, `ctx.gate`, `ctx.policy.check`) were absent, not
    removed — making one servable is an addition and is permitted by this
    freeze; they have since been added additively within the same major
-   (`_RESHAPED_WIRE_METHODS`, `src/paa/pipelines/rpc_host.py:776`, the
+   (`_RESHAPED_WIRE_METHODS`, `src/paa/pipelines/rpc_host.py:817`, the
    interop spec's §6.2 work), which is exactly the rule this paragraph
    grants.
 
@@ -98,7 +98,7 @@ exists at all.
    importing `paa` is the one thing a child SDK must not do — the coupling
    the wire exists to remove would come back as an import. The two copies
    are held equal by test
-   (`tests/pipelines/test_rpc_host.py:420`), which is the strongest
+   (`tests/pipelines/test_rpc_host.py:447`), which is the strongest
    mechanism available offline. The freeze makes that pin cheap: the
    string cannot drift within the major, so the test is a tripwire against
    accident, not a synchronisation burden. A third implementation (a

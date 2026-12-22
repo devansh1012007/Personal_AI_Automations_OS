@@ -1,3 +1,4 @@
+> **Status:** ARCHIVED 2026-12-21 — fully implemented: the ambient campaign merged as PR #46 (b732d1ee, 2026-12-18), all §1 items 1–11 landed and Gate 1's real harness session run 2026-12-18. Evidence: docs/agent-ops/20261218-ambient-orchestrator/SUMMARY.md, docs/agent-ops/BOARD.md:358 (closed AMBIENT-ORCHESTRATOR campaign row). Operator-gated remainders (P6/P7 pilot, multi-user tenancy) live in docs/plans/2026-12-15-paa-next-phases.md and the master completion spec. Reference only.
 # PAA Ambient Orchestrator — execution plan (v1)
 
 - **Status:** ADOPTED as the working plan for the ambient/orchestrator campaign (2026-12-18). Extends `docs/plans/2026-12-15-paa-next-phases.md`; does not replace it.

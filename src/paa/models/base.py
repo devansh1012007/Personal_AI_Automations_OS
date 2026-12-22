@@ -838,7 +838,15 @@ class CompletionResponse(BaseModel):
     Token counts are ``0`` when a provider does not report them. That is a
     deliberate under-count rather than an estimate: the observability layer sums
     these into a budget, and a fabricated number would be indistinguishable from
-    a measured one at the point where it mattered.
+    a measured one at the point where it mattered. The under-count is *the
+    wire shape's* honesty bound, not the layer's last word on truth:
+    :attr:`usage_reported` distinguishes "the provider said nothing" from a
+    measured count without changing this contract's shape, and the honest
+    unknown itself lives one seam up — :meth:`TurnUsage.from_response`
+    (and :meth:`ModelProvider.complete_structured_with_usage`, which carries
+    it) maps the ``0``/``0`` pair to ``None``/``None``, an unknown, so the
+    accounting surfaces that must not sum a default as though it were data
+    consume usage through those instead.
 
     **Typed output (§9.3), added as a tail so the text-only response is
     the shape every existing consumer was written against.** ``text``
@@ -884,6 +892,22 @@ class CompletionResponse(BaseModel):
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens
+
+    @property
+    def usage_reported(self) -> bool:
+        """Whether the provider reported any token usage for this response.
+
+        The legacy ``complete()`` path's zero-fidelity seam (INV-06 §(b),
+        T-307): the ``0``/``0`` pair *together* is this layer's documented
+        under-count default — indistinguishable from a measured zero here —
+        so any accounting surface that reads the int counts must ask this
+        first: a response that reported nothing contributes **unknown
+        usage, never a zero**, to whatever it feeds. A zero beside a
+        positive count is a real report (``from_response`` keeps it
+        verbatim). This is the read-side twin of the write-side rule the
+        router's aggregate enforces with ``ProviderUsage.unreported_calls``.
+        """
+        return self.prompt_tokens > 0 or self.completion_tokens > 0
 
     @property
     def truncated(self) -> bool:

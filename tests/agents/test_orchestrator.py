@@ -1437,3 +1437,67 @@ class TestProfileAdmission:
         cid = await orch.submit(TaskRequest(goal="inspect only"))
         outcome = await orch.run(cid)
         assert outcome.phase is TaskPhase.COMMITTED
+
+
+class TestExternalPrelaunchBudgetRelease:
+    def test_adapter_refusal_abandons_budget_before_final_reconcile(self) -> None:
+        import uuid
+        from types import SimpleNamespace
+
+        from paa.agents.budget import ABANDONED, BudgetLedger
+        from paa.agents.orchestrator import _abandon_child_failure
+        from paa.core.errors import PaaError
+
+        correlation_id = uuid.uuid4()
+        ledger = BudgetLedger(total_steps=5)
+        ledger.reserve("child-refused", 3)
+        orchestrator = SimpleNamespace(_budget_ledgers={correlation_id: ledger})
+        child_ctx = SimpleNamespace(
+            correlation_id=correlation_id, task_id="child-refused"
+        )
+        exc = PaaError("adapter refused before spawn", reason="ADAPTER_NO_WORKSPACE")
+
+        detail = _abandon_child_failure(orchestrator, child_ctx, exc)
+        settled = ledger.reconcile("child-refused", None)
+
+        # The refusal reason is retained in the bounded diagnostic detail.
+        assert detail == "adapter refused before spawn (ADAPTER_NO_WORKSPACE)"
+        assert settled.status == ABANDONED
+        assert settled.charged_steps == 0
+        assert ledger.remaining == 5
+        assert ledger.unknown_usage == 0
+
+    def test_explicit_spawn_refused_result_abandons_the_reservation(self) -> None:
+        import uuid
+        from types import SimpleNamespace
+
+        from paa.agents.budget import ABANDONED, BudgetLedger
+        from paa.agents.invocation import InvocationOutcome, InvocationResult
+        from paa.agents.orchestrator import _spawn_fate
+
+        correlation_id = uuid.uuid4()
+        ledger = BudgetLedger(total_steps=5)
+        ledger.reserve("child-spawn-refused", 2)
+        orchestrator = SimpleNamespace(_budget_ledgers={correlation_id: ledger})
+        child_ctx = SimpleNamespace(
+            correlation_id=correlation_id, task_id="child-spawn-refused"
+        )
+        result = InvocationResult(
+            outcome=InvocationOutcome.FAILED,
+            evidence_tier_achieved="T1",
+            exit_state="spawn_refused",
+        )
+
+        event, exit_state, timed_out, cancelled = _spawn_fate(
+            orchestrator, child_ctx, result
+        )
+        settled = ledger.reconcile("child-spawn-refused", None)
+
+        assert event is EventType.SUBAGENT_CHILD_FAILED
+        assert exit_state == "spawn_refused"
+        assert timed_out is False
+        assert cancelled is False
+        assert settled.status == ABANDONED
+        assert settled.charged_steps == 0
+        assert ledger.remaining == 5
+

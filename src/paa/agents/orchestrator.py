@@ -641,7 +641,7 @@ class ChiefOrchestrator:
             state = await project(self._ledger, correlation_id)
             return TaskOutcome(uuid.UUID(str(correlation_id)), state.phase, state)
 
-        agent_ctx = self._context_for(state)
+        agent_ctx = await self._context_for(state)
         task = PipelineTask(
             correlation_id=agent_ctx.correlation_id,
             session_id=agent_ctx.session_id,
@@ -706,7 +706,7 @@ class ChiefOrchestrator:
         """Mint the capability facade for one run — the host grants (ADR-0051)."""
         return BuiltinPipelineFacade(self, self._pipeline.stages, agent_ctx)
 
-    def _context_for(self, state: TaskProjection) -> AgentContext:
+    async def _context_for(self, state: TaskProjection) -> AgentContext:
         profile = MODALITY_PROFILES[state.modality]
         metadata: dict[str, Any] = {}
         if state.workspace_path:
@@ -726,11 +726,42 @@ class ChiefOrchestrator:
             correlation_id=uuid.UUID(state.correlation_id),
             session_id=uuid.UUID(state.session_id) if state.session_id else None,
             modality=state.modality,
-            permission_mode=self._mode,
+            permission_mode=await self._grant_bounded_mode(state),
             policy_profile=self._policy_profile,
             tokens_budget=profile.token_ceiling,
             metadata=metadata,
         )
+
+    async def _grant_bounded_mode(self, state: TaskProjection) -> PermissionMode:
+        """The live mode, bounded by the persisted grant's recorded posture.
+
+        Spec §6.3 class 3's one missing guarantee (T-304's decision,
+        landed as T-309): a resumed or redelivered lineage continues under
+        its ORIGINAL grant, so a posture the grant's recorded
+        ``scope.permission_mode`` denies stays denied even when the live
+        policy now allows it — the run context mint is the seam that
+        owns the bound (the gate's verdicts key off
+        ``ctx.permission_mode``, and the dispatch view of the grant is the
+        ledger's own truth, re-read here through the same
+        ``_dispatch_mandate_seed`` every delegated dispatch reads).
+
+        The bound is a grant-row ceiling, not an invented strictness
+        order: when the live mode's grant-matrix row is covered by the
+        recorded posture's row (``live.granted ⊆ recorded.granted``)
+        the live mode wins — the CURRENT policy governs per-call
+        enforcement, so a tightened live posture keeps refusing effects
+        the old grant allowed (class 3's (b) leg) and an equal row (AUTO
+        and ASK share theirs) is the same authority under a different
+        gate policy. When the live row grants anything the recorded row
+        does not, the recorded posture is minted — the run stays
+        inside its original mandate, never wider. A grant without a
+        recorded posture (pre-mandate lineage, absent key) leaves the live
+        mode unchanged, the legacy shape.
+        """
+        seed = await self._dispatch_mandate_seed(uuid.UUID(state.correlation_id))
+        if seed is None or seed.permission_mode is None:
+            return self._mode
+        return _grant_bounded_mode(self._mode, seed.permission_mode)
 
     def message(
         self, state: TaskProjection, ctx: AgentContext, intent: MessageType, payload: dict[str, Any]
@@ -826,6 +857,17 @@ class ChiefOrchestrator:
         decision: SubagentAssignment | DispatchRefusal | None = None
         budget_ledger: BudgetLedger | None = None
         slot_reserved = False
+        # The reservation size the dispatcher will reserve for this child
+        # (DispatchTask's default — a dispatch that cannot say what it costs
+        # assumes the least it can defend), captured before the try so the
+        # settle in the finally can convert an attested usage to the
+        # ledger's unit on every exit path, including the ones that never
+        # reach the dispatch call.
+        steps_needed = 1
+        # The single-slot collector the invocation path appends its
+        # InvocationResult to, so the settle in the finally can read the
+        # adapter's attested usage (C4 — see _attested_usage_steps).
+        attestation: list[InvocationResult] = []
         try:
             manifest_id = self._delegation_manifest_id(target, agent)
             if manifest_id is None:
@@ -859,6 +901,7 @@ class ChiefOrchestrator:
                     task_id=str(child_ctx.task_id),
                     required_capabilities=required,
                     preferred_manifest_id=manifest_id,
+                    steps_needed=steps_needed,
                     delegation_depth=child_ctx.recursion_depth,
                     delegated_children_so_far=live_before,
                 ),
@@ -942,20 +985,32 @@ class ChiefOrchestrator:
                 return await self._invoke_external_child(
                     ctx=ctx, child_ctx=child_ctx, decision=decision,
                     manifest=winning, mandate=mandate, payload=payload, exercised=exercised,
+                    attestation=attestation,
                 )
             return await self._invoke_internal_child(
                 ctx=ctx, child_ctx=child_ctx, decision=decision, manifest=winning, mandate=mandate,
                 payload=payload, agent=agent, sender=sender, target=target, intent=intent,
+                attestation=attestation,
             )
         finally:
             if isinstance(decision, SubagentAssignment):
                 self._subagent_registry.release(decision.manifest_id)
                 if budget_ledger is not None:
-                    # v1: an in-process child does not report step counts,
-                    # so the completion is reconciled with unknown usage —
-                    # the reservation the child actually launched under is
-                    # the charge (paa.agents.budget's unknown-usage rule).
-                    budget_ledger.reconcile(str(child_ctx.task_id), None)
+                    # C4 (INV-06 §(a)2/§(a)5): the settle consumes the
+                    # adapter's attested usage when it attested one —
+                    # converted to the ledger's unit by the
+                    # attested-usage-settles-known-at-the-bound-v1 rule in
+                    # _attested_usage_steps, never a raw token count (the
+                    # ledger is a steps ledger; a token attestation is
+                    # journal material). A child without an attestation —
+                    # every external child today, and any invocation that
+                    # never returned a result — settles as unknown usage:
+                    # the reservation it launched under remains the charge
+                    # (paa.agents.budget's unknown-usage rule).
+                    budget_ledger.reconcile(
+                        str(child_ctx.task_id),
+                        _attested_usage_steps(attestation, steps_needed),
+                    )
             # The fan-out slot is released on every terminal path — refusal,
             # failure and completion alike — but only when this call
             # reserved one: an exit before the increment (the missing
@@ -985,9 +1040,33 @@ class ChiefOrchestrator:
 
         The event is written before the caller returns, and the projection it
         returns is the parked one — the caller does not have to re-read the
-        lineage to learn that the task is now waiting for a human.
+        lineage to learn that the task is now waiting for a human. The
+        minting itself lives one door deeper — :meth:`open_gate_with_id` —
+        so the orchestrator-backed :class:`OrchestratorGateSink` enters
+        through the same single place and receives the discriminator the
+        operator path answers, instead of a look-alike id minted at the
+        seam (INV-05 §C2).
+        """
+        _, projection = await self.open_gate_with_id(ctx, role, payload)
+        return projection
+
+    async def open_gate_with_id(
+        self, ctx: AgentContext, role: AgentRole, payload: dict[str, Any]
+    ) -> tuple[str, TaskProjection]:
+        """Open the gate and return the discriminator minted for its row.
+
+        The one place a gate is opened — :meth:`open_gate` delegates here
+        and :class:`OrchestratorGateSink` enters through this door, so
+        every question's identity is minted here and nowhere else. The
+        discriminator is computed before the emit from the answered-ordinal
+        scheme (ADR-0034) and returned with the parked projection: a
+        redelivery of an unanswered question re-mints the same
+        discriminator, the ledger's idempotency key suppresses the
+        duplicate row, and the caller that asked twice receives the same
+        id.
         """
         questions = await self.gate_history(ctx.correlation_id)
+        discriminator = self._gate_discriminator(questions, role)
         await self.emit(
             ctx.correlation_id,
             EventType.AWAITING_HUMAN_ATTESTATION,
@@ -995,9 +1074,9 @@ class ChiefOrchestrator:
             payload=payload,
             modality=ctx.modality,
             role=role,
-            discriminator=self._gate_discriminator(questions, role),
+            discriminator=discriminator,
         )
-        return await project(self._ledger, ctx.correlation_id)
+        return discriminator, await project(self._ledger, ctx.correlation_id)
 
     #: The private name the gate-identity tests call directly; the pipeline
     #: host protocol reaches for the public one (P1.2).
@@ -1511,11 +1590,18 @@ class ChiefOrchestrator:
         factory (its permission policy is the fail-closed default posture:
         unattended asks are denials, and operator allow-rules are a later
         wave's configuration seam), COMMAND through the sandbox the factory
-        selects. The sandbox is built lazily on the first external child, so
-        a host that never dispatches externally never pays for a backend
-        probe; a backend that cannot be established leaves the external
-        slots on the refusing placeholder (``ADAPTER_NOT_REGISTERED``) —
-        fail-closed, never a weaker fallback.
+        selects, executing recorder-mediated: the slot's adapter carries a
+        :class:`~paa.recorder.core.RecorderCore` built over that same
+        sandbox with the runtime's home as its record root (the T3 wiring
+        W2-IMPL-04's recorder seam was built for — every delegated command
+        child runs under the live SandboxSession with the flight record and
+        observe bundle behind it, and the binding's own evidence cap stays
+        the authority on what tier a row may attest). The sandbox is built
+        lazily on the first external child, so a host that never dispatches
+        externally never pays for a backend probe; a backend that cannot
+        be established leaves the external slots on the refusing
+        placeholder (``ADAPTER_NOT_REGISTERED``) — fail-closed, never a
+        weaker fallback.
 
         INTERNAL holds no instance slot: its adapter is per-invocation by
         design (constructed around one agent, one child context, one
@@ -1551,7 +1637,24 @@ class ChiefOrchestrator:
             ledger=self._ledger,
             client_factory=make_acp_client_factory(policy, self._ledger),
         )
-        registry[AdapterKind.COMMAND] = CommandSubagentAdapter(sandbox=sandbox)
+        # The T3 wiring (INV-07; the CONTRACT line W2-IMPL-04 posted): the
+        # command slot's recorder is built over the very sandbox this
+        # registry selected — one containment backend, no second instance
+        # with its own isolation facts — with the runtime's home as the
+        # record root. ``get_settings()`` is the runtime's own default
+        # settings source (Runtime.build resolves ``settings or
+        # get_settings()``); a composition root that hands Runtime a
+        # different Settings object owns forwarding it here — the same
+        # settings-source discipline runtime.py's F13 records. The adapter
+        # keeps tier honesty: the recorder-mediated execution raises the
+        # evidence ceiling for a capped binding, never the attestation.
+        from paa.config import get_settings
+        from paa.recorder.core import RecorderCore
+
+        registry[AdapterKind.COMMAND] = CommandSubagentAdapter(
+            sandbox=sandbox,
+            recorder=RecorderCore(sandbox, home=get_settings().home),
+        )
         return registry
 
     async def _adapter_for(self, kind: AdapterKind) -> SubagentAdapter:
@@ -1639,6 +1742,7 @@ class ChiefOrchestrator:
         mandate: DispatchMandate,
         payload: dict[str, Any],
         exercised: DelegatedAuthority,
+        attestation: list[InvocationResult],
     ) -> AgentResult[Any]:
         """Execute one admitted external child through the adapter registry.
 
@@ -1649,6 +1753,13 @@ class ChiefOrchestrator:
         derivation instead of recomputing it (spec §5.4's invocation-record
         bindings; one source, documented on the payload contract in
         ``paa.core.types``).
+
+        ``attestation`` is the single-slot collector the caller's settle
+        reads (C4): the adapter's normalized result is appended here when
+        one was produced, so :meth:`mediate_delegation`'s finally can convert
+        an attested usage to the ledger's unit; every path that never
+        returned a result — a refusal, a crash, a cancellation — leaves the
+        collector empty and the settle settles unknown usage.
 
         Journal order is the invariant (ledger before side effect, and
         exactly one terminal row per child):
@@ -1676,8 +1787,9 @@ class ChiefOrchestrator:
 
         Every release still runs in :meth:`mediate_delegation`'s own
         finally — the manifest's concurrency slot, the budget reservation
-        (reconciled with unknown usage: external children report no step
-        counts, so the bound the child launched under is the charge) and
+        (reconciled with the adapter's attested usage when it attested one,
+        else unknown usage — external children report no step counts today,
+        so the bound the child launched under is the charge) and
         the delegation graph edge — on normal completion, on a refusal
         raised before any spawn, on a timeout, on a cancellation and on a
         parent cancellation alike. The ledger's idempotency keys and the
@@ -1757,6 +1869,10 @@ class ChiefOrchestrator:
         try:
             adapter = await self._adapter_for(adapter_kind)
             result = await adapter.invoke(invocation)
+            # The attested facts reach the caller's settle through the
+            # collector — the terminal row below journals the same result's
+            # evidence; the settle consumes its usage attestation.
+            attestation.append(result)
         except asyncio.CancelledError:
             # Parent cancellation: the adapter has already killed and reaped
             # the child (its own contract); the terminal fact is recorded
@@ -1799,7 +1915,7 @@ class ChiefOrchestrator:
                 budget_authority=budget_authority,
                 resume_policy=mandate.resume_policy,
                 parked=False,
-                detail=_child_detail(exc.message, exc.details.get("reason")),
+                detail=_abandon_child_failure(self, child_ctx, exc),
             )
             return AgentResult.failure(exc)
         except Exception as exc:
@@ -1833,7 +1949,7 @@ class ChiefOrchestrator:
                     detail=_child_detail(f"{type(exc).__name__}: {exc}", None),
                 )
             )
-        event, exit_state, timed_out, cancelled = _child_terminal_fate(result)
+        event, exit_state, timed_out, cancelled = _spawn_fate(self, child_ctx, result)
         parked = (mandate.resume_policy or "park") == "park"
         await self._emit_child_terminal(
             ctx,
@@ -1898,6 +2014,31 @@ class ChiefOrchestrator:
             payload["bypass_paths"] = sorted(result.bypass_paths)
             if result.result_digest is not None:
                 payload["result_digest"] = result.result_digest
+            if result.transcript_digest is not None:
+                # C5 (INV-07 Option A): the adapter's streaming sha256 over
+                # every observed session/update frame, kept or skipped by the
+                # preview collector — additive and honest-absent when the
+                # adapter observed nothing. Timeout and OUTCOME_UNKNOWN rows
+                # carry it too when frames were observed: the digest attests
+                # what the host actually saw before the fate arrived, and a
+                # row written without the key replays unchanged (the fold
+                # treats SUBAGENT_CHILD_* as payload-only, no phase change).
+                payload["transcript_digest"] = result.transcript_digest
+            if result.record_run_dir is not None:
+                # T3 (ADR-0060): the recorder-mediated run's own evidence —
+                # the run directory the flight record and observe bundle
+                # live in — additive and honest-absent, the same
+                # result-shaped rule transcript_digest follows: any
+                # terminal row whose result attests it carries it (a FAILED
+                # command run recorded its bundle too), and a row written
+                # without the key replays unchanged (payload-only, no
+                # phase change).
+                payload["record_run_dir"] = result.record_run_dir
+            if result.record_bundle_digest is not None:
+                # T3's second half: the sha256 over the observe bundle's
+                # bytes — the digest that makes the run directory's
+                # evidence verifiable, the same additive rule as above.
+                payload["record_bundle_digest"] = result.record_bundle_digest
             if result.worktree_before_digest is not None:
                 payload["worktree_before_digest"] = result.worktree_before_digest
             if result.worktree_after_digest is not None:
@@ -1906,6 +2047,16 @@ class ChiefOrchestrator:
                 # Known usage rides when the adapter reported it (the
                 # in-process-style adapters do); honest-absent otherwise.
                 payload["usage_note"] = result.usage_note
+            if result.usage is not None:
+                # T-307 (INV-06 §(c)): the typed attestation's journal
+                # rendering — the per-child usage record with its provenance
+                # label, the authoritative form a roll-up replays. Additive
+                # and honest-absent on rows whose result attested nothing
+                # (a pre-field adapter, a crashed invocation); the note
+                # above stays the legacy rendering, so a row written
+                # before the key replays unchanged (payload-only, no
+                # phase change — the transcript_digest rule).
+                payload["usage"] = _usage_payload(result.usage)
         if event is not EventType.SUBAGENT_CHILD_FINISHED:
             # The park facts are failed/unknown fates' fields: a finished
             # child needs no resume disposition, and its row carries none.
@@ -1936,6 +2087,7 @@ class ChiefOrchestrator:
         sender: str,
         target: str,
         intent: MessageType,
+        attestation: list[InvocationResult],
     ) -> AgentResult[Any]:
         """Execute one admitted internal child through the adapter registry.
 
@@ -1962,6 +2114,15 @@ class ChiefOrchestrator:
         received — the duplicated in-process tail this method replaces
         minted the message and called ``agent.run`` by hand, the exact
         shape the adapter performs field for field.
+
+        ``attestation`` is the single-slot collector the caller's settle
+        reads (C4): the internal adapter's normalized result is appended
+        here when one was produced — the internal adapter attests the
+        child's usage (``tokens_consumed=N latency_ms=M model_used=K``) on
+        the paths where the child reported — so :meth:`mediate_delegation`'s
+        finally can convert the attestation to the ledger's unit; a
+        timed-out, cancelled or never-run child leaves the collector empty
+        and the settle settles unknown usage.
         """
         import asyncio
 
@@ -2006,6 +2167,10 @@ class ChiefOrchestrator:
         )
         try:
             result = await adapter.invoke(invocation)
+            # The internal adapter's attested usage reaches the caller's
+            # settle through the collector (C4); the delegating caller gets
+            # the same facts as telemetry in the returned AgentResult.
+            attestation.append(result)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -2030,7 +2195,7 @@ class ChiefOrchestrator:
 # docs-references lock pins every cited line non-blank — adding an import
 # to the block at the top would shift every citation below it.
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
     from datetime import datetime
 
     from paa.agents.budget import BudgetLedger
@@ -2039,10 +2204,12 @@ if TYPE_CHECKING:
         AdapterKind,
         InvocationContext,
         InvocationResult,
+        InvocationUsage,
         SubagentAdapter,
     )
     from paa.config import AllocatorSettings
     from paa.ledger.store import LedgerStore
+    from paa.pipelines.rpc_contracts import GateRequest
     from paa.sandbox.base import Sandbox
 
 
@@ -2061,6 +2228,13 @@ class _PersistedMandate:
     """The dispatch view of one lineage's ``MANDATE_GRANTED`` payload."""
 
     budget: int | None
+    permission_mode: str | None
+    """The grant's recorded ``scope.permission_mode`` (T-304/T-309): the
+    posture the grant was minted under, read by the run-context mint's
+    grant-posture bound (``_grant_bounded_mode``). ``None`` when the
+    payload carries no readable posture — pre-mandate lineages and
+    grants recorded without one — which leaves the live mode
+    unbounded, the legacy shape."""
     delegated_write_domains: tuple[str, ...]
     delegated_write_domains_expressed: bool
     """The payload carried ``delegated_write_domains`` as a list at all —
@@ -2219,6 +2393,8 @@ def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | 
     scope = payload.get("scope")
     if not isinstance(scope, dict):
         return None
+    permission_mode = scope.get("permission_mode")
+    recorded_mode = permission_mode if isinstance(permission_mode, str) else None
     domains = scope.get("delegated_write_domains")
     domains_expressed = isinstance(domains, list)
     capabilities = scope.get("allowed_capabilities")
@@ -2250,6 +2426,7 @@ def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | 
         raw_budget = None
     return _PersistedMandate(
         budget=raw_budget,
+        permission_mode=recorded_mode,
         delegated_write_domains=(
             tuple(str(domain) for domain in domains)
             if isinstance(domains, list)
@@ -2275,6 +2452,39 @@ def _persisted_dispatch_mandate(payload: dict[str, Any]) -> _PersistedMandate | 
         expires_at=expires_at,
         session_id=session_id if isinstance(session_id, str) else None,
     )
+
+
+def _grant_bounded_mode(live: PermissionMode, recorded: str | None) -> PermissionMode:
+    """The grant-row ceiling over the permission-mode matrix (T-309).
+
+    Pure on purpose — the same discipline as
+    :func:`paa.agents.dispatch.intersect_authority`: the bound is
+    decidable without I/O, so it is stated where it can be read and
+    tested alone, and the reading of the grant stays where the ledger is.
+
+    ``recorded`` is the grant's ``scope.permission_mode`` string; a value
+    outside the closed vocabulary (an unparseable posture) reads as no
+    bound — the tolerant-parse discipline ``_persisted_dispatch_mandate``
+    applies to every payload field, so a shape this binary does not
+    recognise degrades to the neutral value rather than crashing the run
+    door.
+    """
+    if recorded is None:
+        return live
+    known = {mode.value for mode in PermissionMode}
+    if recorded not in known:
+        return live
+    recorded_mode = PermissionMode(recorded)
+    if live.granted <= recorded_mode.granted:
+        # The live posture is at or below the grant's row: the CURRENT
+        # policy governs per-call enforcement (class 3's (b) leg — a
+        # tightened live posture keeps refusing what the old grant
+        # allowed; the grant never loosens the gate).
+        return live
+    # The live policy would grant permissions the recorded posture does
+    # not: the resumed run stays inside its original mandate — the
+    # recorded posture is minted, never wider than the grant.
+    return recorded_mode
 
 
 # ---------------------------------------------------------------------------
@@ -2584,3 +2794,245 @@ def _internal_agent_result(result: InvocationResult) -> AgentResult[Any]:
         )
     )
 
+
+def _usage_payload(usage: InvocationUsage) -> dict[str, Any]:
+    """The journal rendering of one typed usage attestation (T-307).
+
+    Verbatim — the three attested counts (``None`` = that side was never
+    attested) and the provenance label, the same counts-and-honesty shape
+    :meth:`paa.models.base.TurnUsage.to_payload` renders at the model seam
+    — never a derived number: the row carries exactly what the adapter
+    attested, and a reader that wants the total applies the same
+    both-sides-known rule the settle's :func:`_attested_usage_steps` does.
+    The no-double-count rule for the roll-up (INV-06 §(c)) is stated by
+    this fidelity: the per-child terminal row is the authoritative
+    per-child record, and nothing re-aggregates a number the row already
+    carries under a second key.
+    """
+    return {
+        "prompt_tokens": usage.prompt_tokens,
+        "completion_tokens": usage.completion_tokens,
+        "total_tokens": usage.total_tokens,
+        "provenance": usage.provenance,
+    }
+
+
+def _attested_usage_steps(
+    attestation: list[InvocationResult], reserved: int
+) -> int | None:
+    """The child's attested usage, expressed in the ledger's unit (C4).
+
+    The settle's unit rule (INV-06 §(a)2/§(a)5): the BudgetLedger is a
+    *steps* ledger — the grant's budget and the reservation are steps —
+    while the only usage attestation any adapter makes today is the token
+    count rendered into ``usage_note``. No token→step rate exists anywhere
+    in the platform, and two rules forbid inventing one: paa.agents.budget's
+    "PAA does not invent a step count it did not observe", and INV-06
+    §(a)5's "token/cost usage rides the journal, NOT the steps ledger — do
+    not bolt tokens onto the steps ledger, that changes the grant semantics"
+    (a child attesting 12 tokens against a 5-step grant would otherwise
+    charge the whole grant through the ledger's known-actual cap).
+
+    The conversion chosen is therefore the rule
+    ``attested-usage-settles-known-at-the-bound-v1``:
+
+    * a child whose *typed* attestation attests **zero** usage settles
+      zero — zero is zero in every unit, so a child that demonstrably
+      consumed nothing releases its reservation instead of charging the
+      bound it never spent. The release is gated on the typed field
+      (R-W2-002): the legacy note bridge's "0" is the int seam's
+      documented default-0 (INV-06 §(b) — missing usage reads as zero), an
+      under-count that cannot distinguish attested-zero from
+      unattested-zero, so the bridge's zero converts to unknown usage
+      and charges the bound, never a free release — the production
+      worker cell builds results without a count and would otherwise
+      settle free, the grant never drawing down;
+    * a child that attests **positive** usage settles at the bound it
+      launched under — the same charge the unknown-usage rule takes, but
+      recorded as *known* usage: the token count is not a step count and
+      no rate converts it, so the bound — never the raw number — is what
+      the ledger keeps, and the charge never exceeds the reservation by
+      construction.
+
+    The token attestation itself still rides the journal — the terminal
+    row's ``usage_note`` (external children) and the delegating caller's
+    telemetry (internal children) — exactly §(a)5's disposition.
+
+    The attestation arrives in two shapes, and the structured one is
+    authoritative: ``result.usage`` (the typed
+    :class:`~paa.agents.invocation.InvocationUsage` INV-06 §(a)1 names) is
+    read first — a known total (the split's sum, or the directly attested
+    ``total_tokens`` an in-process child reports) converts under the same
+    bound rule (zero → zero, positive → the bound), an ``unavailable``
+    provenance or an attestation that leaves the total unknown is
+    honest-unknown. The internal adapter fills the structured field, so
+    the legacy bridge below serves the external children (ACP and
+    command — their adoption is deferred to T-307): the internal
+    adapter's fixed ``tokens_consumed=N latency_ms=M model_used=K``
+    note (the first field) no longer reaches the bridge, because its
+    result carries the typed field. The bridge's parse is strict, not a
+    regex: a note whose first field is not ``tokens_consumed=<ASCII
+    digits>`` — a different rendering, a negative, a float, a
+    non-ASCII digit, garbage — converts to ``None`` (unknown usage),
+    never a guessed or coerced number, and its zero converts to unknown
+    too (the gate above). When the external adapters adopt the
+    structured field the bridge retires entirely.
+    """
+    if not attestation:
+        # No result ever returned — a refusal, a crash, a cancellation, or
+        # a child that never started: usage genuinely unknown.
+        return None
+    result = attestation[0]
+    if result.usage is not None:
+        # INV-06 §(a)1's typed attestation is the authority: no string
+        # parsing, and the provenance label decides honesty (an
+        # "unavailable" attestation is the explicit unknown, never a
+        # zero; an attestation without a known total — a one-sided split
+        # with no total — leaves the total unknown).
+        usage = result.usage
+        if usage.provenance == "unavailable":
+            return None
+        tokens = usage.tokens_consumed
+        if tokens is None:
+            return None
+        return 0 if tokens == 0 else reserved
+    note = result.usage_note
+    if note is None:
+        # The adapter attested no usage (a timed-out or cancelled child):
+        # unknown, never invented.
+        return None
+    head, _, _rest = note.partition(" ")
+    key, _, value = head.partition("=")
+    if key != "tokens_consumed" or not value.isascii() or not value.isdigit():
+        # A shape this settle does not recognise — a different rendering,
+        # a negative, a float, garbage, or a non-ASCII digit
+        # (``str.isdigit`` alone admits those: ``int`` refuses some and
+        # silently folds others, so the check is ASCII-exact) — is
+        # honest-unknown, never a coerced count (the malformed-usage rule
+        # INV-06 §(d) states).
+        return None
+    if int(value) == 0:
+        # R-W2-002's gate: the bridge's zero is the legacy int seam's
+        # default-0 (INV-06 §(b) — missing usage reads as zero), an
+        # under-count not an observation, indistinguishable from "never
+        # attested" in a string. Release-on-zero is the typed
+        # attestation's rule above; the bridge's zero stays an
+        # unknown-usage charge so a worker cell that attests nothing
+        # cannot settle free.
+        return None
+    return reserved
+
+
+#: The role a package-created gate question is keyed under at v1 (INV-05
+#: §C2's design, option (a)): a package is not a stage, so keying the
+#: question per stage vocabulary would be a lie; the honest v1 options were
+#: a fixed role or a vocabulary change, and the vocabulary stays frozen —
+#: every package gate asks as the serving run's worker role, and the
+#: payload's ``origin`` (``kind: package`` with the run/seq/package facts)
+#: is what distinguishes it in the operator path.
+_PACKAGE_GATE_ROLE = AgentRole.WORKER
+
+
+class OrchestratorGateSink:
+    """The pipelines ``GateSink`` backed by the orchestrator's own gate.
+
+    INV-05 §C2's design: a package's ``ctx.gate`` request — parsed on the
+    wire by :class:`paa.pipelines.rpc_contracts.GateRequest` — parks today
+    as a journalled call row with a run-scoped id the default sink minted
+    (``_RunScopedGateSink`` in ``paa.pipelines.rpc_host``), invisible to
+    every operator surface. This sink routes the request through
+    :meth:`ChiefOrchestrator.open_gate_with_id` — the one place a gate is
+    opened — so the serving lineage gains the
+    ``AWAITING_HUMAN_ATTESTATION`` row every operator surface reads (the
+    CLI status table's awaiting row, the TUI panel, the API projection,
+    recovery's parked-on-human-gate handling), and the id handed back to
+    the package is the discriminator the operator path answers
+    (:meth:`ChiefOrchestrator.clear_human_gate`) — minted by the
+    orchestrator, never self-minted here: a second gate authority is
+    exactly what the spec forbids.
+
+    The class matches the ``GateSink`` protocol (``paa.pipelines.rpc_host``)
+    structurally, without importing it: the RPC host module is the wire
+    transport's own, and pulling it into the agents layer for a protocol
+    this class satisfies by shape would buy nothing but the import — the
+    sink's ``open_gate(request, *, origin) -> str`` is the protocol's shape.
+
+    The payload carries the full question text — the operator row is the
+    one surface whose point is readability (the pipeline call journal keeps
+    the question only as a digest, §6.4's redaction) — plus the request's
+    evidence refs and the origin facts the seam supplies, copied verbatim
+    into ``payload["origin"]`` (``kind: package``, the run id, the seq, the
+    package and its version): the origin is the only thing that
+    distinguishes a package-created gate in the operator path.
+
+    Replay safety is the gate machinery's own (ADR-0034's answered-ordinal
+    discriminators): a redelivery of an unanswered question re-mints the
+    same discriminator, the ledger's idempotency key
+    (correlation | event_type | attempt | discriminator) suppresses the
+    duplicate row, and this sink returns the same id; a genuinely new
+    question can only be asked after the previous one was answered, so its
+    ordinal — and its id — differ. Only a real caller (CLI/TUI/API)
+    clears: nothing in the automated path can, which is what makes the
+    row meaningful.
+    """
+
+    def __init__(
+        self, orchestrator: ChiefOrchestrator, agent_ctx: AgentContext
+    ) -> None:
+        self._orchestrator = orchestrator
+        self._ctx = agent_ctx
+
+    async def open_gate(
+        self, request: GateRequest, *, origin: Mapping[str, Any]
+    ) -> str:
+        """Open the gate for one package request and return its id.
+
+        ``origin`` is the seam's host-derived fact mapping (``kind``,
+        ``run_id``, ``seq``, ``package``, ``package_version``) — the
+        host's own facts, never caller-supplied on the wire — copied
+        verbatim: an unexpected key rides along rather than being dropped,
+        and a missing one rides as its honest absence.
+        """
+        from paa.pipelines.rpc_contracts import GATE_QUESTION_MAX_BYTES
+
+        question_bytes = len(request.question.encode("utf-8"))
+        if question_bytes > GATE_QUESTION_MAX_BYTES:
+            # The wire's own parse bounds the question; a request built
+            # directly bypassed it, and the operator row is not the surface
+            # an unbounded question lands on. A host-contract breach
+            # raises — this is not a child outcome to normalize.
+            raise ValueError(
+                "a gate question may not exceed "
+                f"{GATE_QUESTION_MAX_BYTES} bytes, got {question_bytes}"
+            )
+        payload: dict[str, Any] = {
+            "question": request.question,
+            "evidence": dict(request.evidence),
+            "origin": dict(origin),
+        }
+        discriminator, _projection = await self._orchestrator.open_gate_with_id(
+            self._ctx, _PACKAGE_GATE_ROLE, payload
+        )
+        return discriminator
+
+
+def _abandon_child_budget(orchestrator: Any, child_ctx: Any) -> None:
+    """Release the lineage reservation when the adapter proves no spawn occurred."""
+    ledger = orchestrator._budget_ledgers.get(child_ctx.correlation_id)
+    if ledger is not None:
+        ledger.abandon(str(child_ctx.task_id))
+
+
+def _abandon_child_failure(orchestrator: Any, child_ctx: Any, exc: PaaError) -> str:
+    """Record the same bounded refusal detail after abandoning pre-launch spend."""
+    _abandon_child_budget(orchestrator, child_ctx)
+    return _child_detail(exc.message, exc.details.get("reason"))
+
+
+def _spawn_fate(
+    orchestrator: Any, child_ctx: Any, result: Any
+) -> tuple[EventType, str | None, bool, bool]:
+    """Map an adapter result, abandoning only an explicit no-spawn outcome."""
+    if result.exit_state == "spawn_refused":
+        _abandon_child_budget(orchestrator, child_ctx)
+    return _child_terminal_fate(result)

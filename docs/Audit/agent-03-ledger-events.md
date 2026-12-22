@@ -115,7 +115,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
    lineage exemption, interrupted-call closes, human-gate parking, attempts
    ceiling → abandon, workspace reconcile → rollback, requeue, sweep audit
    event with the "latest event is already a sweep event" suppression rule
-   (recovery.py:1270-1310).
+   (recovery.py:1446-1732).
 8. **All 18 emit sites checked** for (a) ADR-0008 key discipline, (b)
    terminal classification, (c) replay mapping, (d) ledger-before-side-effect:
    - ledger-before-effect holds at: `submit` (TASK_QUEUED before queue
@@ -123,7 +123,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
      (STATE_ROLLBACK_TRIGGERED before failure return, orchestrator.py:614-637),
      tier sweeper (event before row UPDATE, tier.py:216-246), allocator
      (ATTENTION_ALLOCATED before notify, allocator.py:313-350), thread engine
-     (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:298-318), coder
+     (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:798-825), coder
      journal `before` (PROPOSED before permission decision and execution,
      src/paa/pipelines/journal.py:434-468), MCP `tools/call` (PROPOSED → gate → execute →
      outcome, src/paa/mcp/server.py:716-773), pipeline `call_proposed` (src/paa/pipelines/journal.py:338-349),

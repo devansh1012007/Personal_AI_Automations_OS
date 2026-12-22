@@ -30,6 +30,7 @@ from paa.agents.invocation import (
     InvocationContext,
     InvocationOutcome,
     InvocationResult,
+    InvocationUsage,
     SubagentAdapter,
 )
 from paa.agents.manifest import SubagentManifest
@@ -220,6 +221,43 @@ class TestTheMirroredPath:
         assert result.bypass_paths == frozenset(
             {"bypass: none beyond the declared surface"}
         )
+
+
+class TestTheTypedUsage:
+    """C4 (INV-06 §(a)1): the structured field the settle reads."""
+
+    async def test_a_positive_count_attests_a_reported_total(self) -> None:
+        # Fail-first: without the adapter's fill, `usage` is None and the
+        # settle falls back to parsing the note string.
+        _, child, ctx = _host_pair()
+        agent = _FakeAgent(result=AgentResult.success({"done": True}, tokens_consumed=42))
+        result = await _adapter(agent, child).invoke(ctx)
+        assert result.usage == InvocationUsage(total_tokens=42)
+        assert result.usage_note is not None
+        assert "tokens_consumed=42" in result.usage_note  # the legacy rendering
+
+    async def test_the_legacy_default_zero_attests_unavailable_not_zero(self) -> None:
+        # R-W2-002: ``AgentResult.tokens_consumed`` defaults to 0 — the int
+        # seam's documented under-count (INV-06 §(b)) — so the honest typed
+        # fill is the explicit no-attestation claim, never a "0 reported"
+        # fabrication the settle would read as a genuine zero and release
+        # the child's reservation for free.
+        _, child, ctx = _host_pair()
+        agent = _FakeAgent(result=AgentResult.success({"ran": True}))
+        result = await _adapter(agent, child).invoke(ctx)
+        assert result.usage == InvocationUsage(provenance="unavailable")
+
+    async def test_the_error_arm_carries_the_attestation_too(self) -> None:
+        # The settle runs in mediate_delegation's finally whatever the
+        # fate, so a failing child that attested usage settles its count
+        # on the same typed arm as a completing one.
+        _, child, ctx = _host_pair()
+        agent = _FakeAgent(
+            result=AgentResult.failure("the step failed", tokens_consumed=9)
+        )
+        result = await _adapter(agent, child).invoke(ctx)
+        assert result.outcome is InvocationOutcome.FAILED
+        assert result.usage == InvocationUsage(total_tokens=9)
 
 
 class TestTheHonestTier:

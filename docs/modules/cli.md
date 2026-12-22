@@ -40,7 +40,7 @@ the command is inherently long-running):
 
 | Command | Home | Behavior |
 |---|---|---|
-| `paa memory <sub>` | `memory_app` (`cli/main.py:1186`) | `facts`/`search`/`signals`/`drain`/`world-model` reads over the memory subsystem |
+| `paa memory <sub>` | `memory_app` (`cli/main.py:1376`) | `facts`/`search`/`signals`/`drain`/`world-model` plus `conflicts list|resolve` for human contradiction review |
 | `paa observe -- <cmd>` | `cli/observe.py:136` | The T1 observer: run one CLI in a workspace, leave a `paa-observe-bundle/1` with the manifest diff, git changes and transcript (SPEC 2 W7) |
 | `paa record run -- <cmd>` | `cli/record.py:83` | The flight recorder (SPEC 2 W7 C7.3): the harness under a real SandboxSession, tool calls through the MCP policy proxy, the attested bundle at close |
 | `paa record verify <run-dir>` | `cli/record.py:322` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
@@ -83,7 +83,7 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 
 - `submit` default `run=True` (`cli/main.py:152`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
-  construction (`config.py:1354`).
+  construction (`config.py:1454`).
 - Every command closes the `Runtime` in `finally` (`cli/main.py:209`, `:230`, etc.).
 
 ## Failure behavior

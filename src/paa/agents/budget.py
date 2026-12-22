@@ -58,6 +58,7 @@ from dataclasses import dataclass
 from typing import Final
 
 __all__ = [
+    "ABANDONED",
     "RECONCILED",
     "RELEASED",
     "RESERVED",
@@ -68,12 +69,13 @@ __all__ = [
 ]
 
 #: The lifecycle status of one invocation's record. ``reserved`` holds an
-#: active allowance; ``released`` gave it back (a refusal after reserving);
-#: ``reconciled`` settled the charge at completion. ``unreserved`` is the
-#: status of a completion reported for an invocation this ledger never
-#: reserved — recorded as unknown usage, charged nothing.
+#: active allowance; ``released`` returns it for dispatch-gate retries;
+#: ``abandoned`` records a proven no-launch refusal and is terminal;
+#: ``reconciled`` settles launched work. ``unreserved`` is a completion
+#: reported for an invocation this ledger never reserved.
 RESERVED: Final = "reserved"
 RELEASED: Final = "released"
+ABANDONED: Final = "abandoned"
 RECONCILED: Final = "reconciled"
 UNRESERVED: Final = "unreserved"
 
@@ -199,7 +201,7 @@ class BudgetLedger:
 
         Idempotent per key: an active reservation is returned as-is (same
         key, same steps, never a second spend); a released reservation is
-        re-taken if it still fits; a reconciled invocation is refused —
+        re-taken if it still fits; a reconciled or abandoned invocation is refused —
         its budget was already settled, and re-reserving it would spend
         the same invocation twice. A new reservation is granted only when
         it fits the remaining view, which is what makes the remaining
@@ -218,7 +220,7 @@ class BudgetLedger:
                         granted=True,
                         remaining_after=self._remaining_locked(),
                     )
-                if existing.status == RECONCILED:
+                if existing.status in (RECONCILED, ABANDONED):
                     return Reservation(
                         invocation_key=invocation_key,
                         steps=existing.steps,
@@ -275,6 +277,21 @@ class BudgetLedger:
             existing.status = RELEASED
             return True
 
+    def abandon(self, invocation_key: str) -> bool:
+        """Settle a reservation for a child proven not to have launched.
+
+        Unlike ``release()``, abandonment is terminal for this invocation
+        key: a later unknown-usage reconciliation is a zero-charge no-op,
+        and the same key cannot be re-reserved. A retry must mint a new
+        invocation key so a stale completion cannot settle a newer launch.
+        """
+        with self._lock:
+            existing = self._invocations.get(invocation_key)
+            if existing is None or existing.status != RESERVED:
+                return False
+            existing.status = ABANDONED
+            return True
+
     def reconcile(
         self, invocation_key: str, actual_steps: int | None = None
     ) -> Reconciliation:
@@ -310,6 +327,14 @@ class BudgetLedger:
                     usage_steps=existing.usage_steps,
                     charged_steps=existing.charged_steps,
                     status=RECONCILED,
+                )
+            if existing.status == ABANDONED:
+                return Reconciliation(
+                    invocation_key=invocation_key,
+                    reserved_steps=existing.steps,
+                    usage_steps=None,
+                    charged_steps=0,
+                    status=ABANDONED,
                 )
             reserved = existing.steps
             was_active = existing.status == RESERVED

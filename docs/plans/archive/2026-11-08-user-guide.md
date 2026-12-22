@@ -1,3 +1,4 @@
+> **Status:** ARCHIVED 2026-12-21 — delivered: the plan's single task T-01 executed as docs/user_guide.md, indexed from README.md:41 and docs/README.md:64 (written by the 2026-12-18 ambient campaign's docs-truth wave; docs/agent-ops/BOARD.md:372). Reference only.
 # Plan — user_guide.md dummy-proof guide (run 20261108)
 
 **Status:** ready for dispatch (investigation done).

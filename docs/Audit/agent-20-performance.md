@@ -163,7 +163,7 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Confidence: confirmed
 - Category: consistency / performance (orphan accumulation)
 - Component: storage.coldlake.signals / memory.creator / daemon
-- Location: `src/paa/storage/coldlake/signals.py:106-112` (module-claimed contract: "a worker that dies mid-claim leaves its rows in `processing` with nothing to time them out against … Recovering those is the queue layer's job"), `src/paa/memory/creator.py:1365-1393` (`_claim` selects `WHERE sync_status = 'unprocessed'` only and flips to `'processing'` in the same txn), `src/paa/daemon.py:173-191` (ingestion loop has no recovery for stranded claims), grep-confirmed: the only `'processing'` reset is the coder tool's `release()` on a caught exception (coder/runtime_tools.py:635-641); a process kill releases nothing.
+- Location: `src/paa/storage/coldlake/signals.py:106-112` (module-claimed contract: "a worker that dies mid-claim leaves its rows in `processing` with nothing to time them out against … Recovering those is the queue layer's job"), `src/paa/memory/creator.py:1365-1393` (`_claim` selects `WHERE sync_status = 'unprocessed'` only and flips to `'processing'` in the same txn), `src/paa/daemon.py:239-257` (ingestion loop has no recovery for stranded claims), grep-confirmed: the only `'processing'` reset is the coder tool's `release()` on a caught exception (coder/runtime_tools.py:635-641); a process kill releases nothing.
 - Root cause: the claim is a state transition with no lease/expiry and no reaper; the module's own docstring delegates recovery to the queue layer, but the queue's visibility timeout governs `queue_messages`, not `cold_lake_signals`.
 - Trigger: daemon crash (or OOM kill) between `_claim` and `mark_complete`/`mark_malformed`/`release`.
 - Expected: unacked work is eventually redelivered — the same at-least-once guarantee the queue backend provides (src/paa/storage/queue/sqlite_backend.py:341-381 `reclaim_expired`).
@@ -205,7 +205,7 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Confidence: confirmed
 - Category: performance
 - Component: daemon / storage.queue / storage.relational
-- Location: `src/paa/daemon.py:164-168` (`_dispatch_loop` → `_claim_and_run` every 0.5 s; `claim` at src/paa/storage/queue/sqlite_backend.py:236-244 always opens `self._db.transaction()` → `BEGIN IMMEDIATE` at database.py:398), `daemon.py:173-191` (ingestion loop every 1.0 s: `run_batch` claim txn at src/paa/memory/creator.py:1379-1395, plus `drain_pending_embeddings` reads even when nothing is pending), allocator tick every 60 s gated off (daemon.py:266-277).
+- Location: `src/paa/daemon.py:174-178` (`_dispatch_loop` → `_claim_and_run` every 0.5 s; `claim` at src/paa/storage/queue/sqlite_backend.py:236-244 always opens `self._db.transaction()` → `BEGIN IMMEDIATE` at database.py:398), `daemon.py:239-257` (ingestion loop every 1.0 s: `run_batch` claim txn at src/paa/memory/creator.py:1379-1395, plus `drain_pending_embeddings` reads even when nothing is pending), allocator tick every 60 s gated off (daemon.py:342-353).
 - Root cause: the claim implementations acquire the write connection (and SQLite's writer) before knowing whether any row qualifies.
 - Trigger: idle daemon.
 - Expected: an idle poll is one cheap indexed read (the partial index `idx_queue_dispatch` answers the SELECT); taking `BEGIN IMMEDIATE` serialises the poll behind every other writer in the process and appends a no-op commit to the WAL.

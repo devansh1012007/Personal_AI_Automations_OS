@@ -13,7 +13,11 @@ Two fake bindings ship in this module — ``fake-alpha`` and ``fake-beta`` —
 each bound to one of the scripts in :mod:`paa.thread.fixtures`. They exist
 so the swap demo is real *offline and deterministically*: two distinct
 command lines, two distinct harness identities, one shared workspace, no
-network, no vendor CLI.
+network, no vendor CLI. A third repo-owned row, ``fake-recorded``, carries
+the suite's only T3 cap: its contained runs under the recorder are
+integration-proven (the adapter's recorder-seam test), so a manifest routed
+through it may honestly claim T3 — the one binding in the registry whose
+cap above T1 is backed by a test rather than a vendor docstring.
 
 The real rows exist too: ``claude-code``, ``codex`` and ``opencode`` — one
 row each, carrying the vendor facts that were verified against the
@@ -628,12 +632,39 @@ OPENCODE = HarnessBinding(
     verified_at="2026-12-18",
 )
 
+#: ``fake-recorded``: the offline fake harness whose contained runs are
+#: proven under the recorder — the repo-owned T3 row (INV-07, ADR-0060 §5).
+#: Its argv is deliberately the ``fake-alpha`` fixture (offline,
+#: deterministic, host-interpreter): the row's distinguishing fact is not
+#: the script's behaviour but the evidence claim — runs of this argv
+#: through the live SandboxSession under ``RecorderCore`` (flight record +
+#: observe bundle) are integration-proven to attest T3, and the proof is
+#: the test that runs them
+#: (``tests/agents/test_command_adapter_recorder.py``), which re-verifies
+#: the row's facts on every run of the suite the way the other fakes'
+#: repo-owned facts are re-verified. A cap is the tier the binding can
+#: *prove*; this row's proof exists, the T1-capped rows' does not.
+FAKE_RECORDED = HarnessBinding(
+    name="fake-recorded",
+    description=(
+        "offline fake harness: the recorder-contained run — the fake-alpha "
+        "fixture under the live SandboxSession + flight record + observe "
+        "bundle, integration-proven; command binding, tier cap T3"
+    ),
+    argv_factory=lambda context: _fake_argv("fake-alpha"),
+    env_factory=_marker_env,
+    host_path_argv=True,
+    evidence_tier_cap="T3",
+    verified=True,  # repo-owned facts: the recorder integration test re-proves them
+)
+
 #: The registry itself. Grow-by-one-row: adding a real harness is a named
 #: binding here plus whatever facts its row can verify — nothing else in
 #: the control plane changes.
 _REGISTRY: dict[str, HarnessBinding] = {
     FAKE_ALPHA.name: FAKE_ALPHA,
     FAKE_BETA.name: FAKE_BETA,
+    FAKE_RECORDED.name: FAKE_RECORDED,
     CLAUDE_CODE.name: CLAUDE_CODE,
     CODEX.name: CODEX,
     OPENCODE.name: OPENCODE,

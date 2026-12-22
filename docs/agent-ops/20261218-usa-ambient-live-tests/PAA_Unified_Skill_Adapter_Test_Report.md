@@ -28,7 +28,7 @@
 
 ## 2. OpenRouter key — recovery and validation
 
-The supplied key body was 65 hex characters; OpenRouter keys are 64. Both the as-given key and a naive truncation returned `401 {"error":{"message":"User not found."}}`. The repo's own plan doc (`docs/plans/2026-12-18-ambient-orchestrator.md` §0.6) documents **the same 65-char key with the same failure** and the recovery method: a bounded single-character deletion sweep. Running that sweep against the key-info endpoint found exactly one working candidate — **delete the character at position 64 (the last hex digit)** — matching the repo's recorded recovery. The recovered key:
+The supplied key body was 65 hex characters; OpenRouter keys are 64. Both the as-given key and a naive truncation returned `401 {"error":{"message":"User not found."}}`. The repo's own plan doc (`docs/plans/archive/2026-12-18-ambient-orchestrator.md` §0.6) documents **the same 65-char key with the same failure** and the recovery method: a bounded single-character deletion sweep. Running that sweep against the key-info endpoint found exactly one working candidate — **delete the character at position 64 (the last hex digit)** — matching the repo's recorded recovery. The recovered key:
 
 - authenticates (`/api/v1/key` → workspace budget **$1.00**, $0.9995 remaining at probe time),
 - reaches the free-model catalogue, and
@@ -125,7 +125,7 @@ Live-verified with a two-sender allowlist, per-sender rules, and multiple channe
 This is the honest boundary, and it is deliberate:
 
 - `TriggerPayload` has no user/tenant/operator field — the intake vocabulary is (channel, sender, content). Multiple *senders* are multiple inputs, not multiple users: they all feed one operator's task queue under one mandate policy.
-- The repo records this explicitly: "ambient layer v1 is **single-user multi-input**" (`docs/plans/2026-12-18-ambient-orchestrator.md`), and `docs/plans/2026-11-27-multi-user-design.md` is a **design-only** doc (status: DESIGN, "no production code") gated behind "no team features before single-user daily use is proven". Its namespace inventory (per-user ledger, per-user homes — "a user IS a home") is thoughtful but none of it is implemented.
+- The repo records this explicitly: "ambient layer v1 is **single-user multi-input**" (`docs/plans/archive/2026-12-18-ambient-orchestrator.md`), and `docs/plans/2026-11-27-multi-user-design.md` is a **design-only** doc (status: DESIGN, "no production code") gated behind "no team features before single-user daily use is proven". Its namespace inventory (per-user ledger, per-user homes — "a user IS a home") is thoughtful but none of it is implemented.
 - Consequence for teams: you cannot run two operators' inboxes into one PAA instance today. Multi-tenant deployment = one PAA_HOME per user.
 
 ## 7. Top-20 skills / MCP / plugins via the universal adapter — what works, what's missing

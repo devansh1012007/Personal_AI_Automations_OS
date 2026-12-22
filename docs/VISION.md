@@ -2,7 +2,7 @@
 
 **Authority and evidence for autonomous agents.**
 
-*Last reviewed: 2026-12-18 · Applies to PAA 4.1 · Status: working draft for validation*
+*Last reviewed: 2026-12-21 · Applies to PAA 4.2.0 · Status: working draft for validation*
 
 This document says what PAA is for, what it deliberately is not, how it is meant to
 grow, and what would make us stop. It supersedes the earlier ten-phase vision
@@ -187,13 +187,13 @@ that is *recorded in the ledger* and *gated by policy*.
 | Seam | Direction | Interface | State |
 |---|---|---|---|
 | Tools and skills | Runtime → tools | MCP, Claw Hub (Unified Skill Adapter) | Built |
-| Models | Runtime → providers | Provider registry and escalation router | Built |
+| Models | Runtime → providers | Provider registry and escalation router | Built (plus controlled provider discovery, default-off — src/paa/models/discovery.py:339) |
 | Editors and UIs | Client → PAA | ACP server | Built (v1 — ADR-0053, `paa acp serve` + mediated client) |
 | Lifecycle hooks | Around tool calls, commits, gates | Out-of-process commands, JSON in/out | In-process built; out-of-process planned |
-| Agent harnesses | PAA → agents | ACP client under the sandbox | Built, offline-conformant (interop PR #70: mandate-aware §5.3 dispatcher over internal/ACP/command rows with evidence tiers, §10.3 conformance report, §10.4 routing corpus 50/50; §10.5 credential-backed vendor smoke still owed) |
+| Agent harnesses | PAA → agents | ACP client under the sandbox | Built, offline-conformant (interop PR #70: mandate-aware §5.3 dispatcher over internal/ACP/command rows with evidence tiers, §10.3 conformance report, §10.4 routing corpus 50/50; §10.5 credential-backed vendor smoke still owed; .paapkg installer not yet wired into Runtime.build — seam at src/paa/agents/orchestrator.py:248, but the build passes no package_trust_boundary, src/paa/runtime.py:936) |
 | Front-half systems (event intake, dispatch) | Their executor → PAA | **PAA as an Executor behind a port**: they hand over a ticket and mandate; PAA contains, verifies, and records | Planned; feasibility unverified |
-| Event sources | Source → PAA | Triggers with idempotent identity | Planned, minimal |
-| Event export | Ledger → observers | JSONL, OpenTelemetry | Planned |
+| Event sources | Source → PAA | Triggers with idempotent identity | Built, minimal (PR #46: `TRIGGER_RECEIVED`/`ELIGIBILITY_DECIDED`, the intake guard — ADR-0061; channels config-gated) |
+| Event export | Ledger → observers | JSONL, OpenTelemetry | JSONL shipped (`paa ledger export`, envelope `paa-export/1` — src/paa/ledger/export.py:9); the OpenTelemetry event channel is planned (OTLP span tracing ships separately — src/paa/observability/tracing.py:11) |
 | Custom agentic loops | Strategy replacement | `Pipeline` + `RuntimeContext` | Built (pipelines platform, ADR-0050..0052, 0055) |
 
 **Constraints on every extension:**
@@ -227,8 +227,8 @@ exit tests, and provenance of each idea are in the [ROADMAP](ROADMAP.md).
 Event-sourced ledger, replay, and crash recovery; bounded context engine; polyglot
 storage with pluggable backends; sandbox backends; deterministic validation; policy;
 memory subsystem; model providers with an escalation router; Unified Skill Adapter;
-signed-package marketplace (metadata path); API, daemon, and CLI; a router-backed
-coder loop; ACP v1 (Wave 7).
+signed-package marketplace (metadata path, plus specialist .paapkg installs with a
+gated runtime — interop PR #70; production Runtime wiring pending); API, daemon, and CLI; a router-backed coder loop; ACP v1 (Wave 7).
 
 ### Horizon 1: Hands, authority, and honesty
 
@@ -240,8 +240,8 @@ trustworthy.*
   recoverable.
 - **Mandate events**: `MANDATE_GRANTED` / `MANDATE_REFUSED` (with policy version) are
   done — every task records *why it was allowed* (`ledger/mandate.py`, ADR-0046).
-  `TRIGGER_RECEIVED` and `ELIGIBILITY_DECIDED` (with strength and matched rules) land
-  in the 2026-12-18 ambient-orchestrator campaign (ADR-0061).
+  `TRIGGER_RECEIVED` and `ELIGIBILITY_DECIDED` (with strength and matched rules)
+  landed with the 2026-12-18 campaign (ADR-0061 — src/paa/core/types.py:577-578).
 - Asynchronous tool calls with cancellation: done (`coder/loop.py` stops running work
   and writes the cancellation event); accepting new input mid-run is still open.
 - Drive a task with a real frontier model end to end.
@@ -256,7 +256,7 @@ its mandate are in the ledger and survive `kill -9`.
 
 - Harden the ACP server (streaming, cancellation, editor context).
 - Event envelope v1 with a compatibility policy.
-- Out-of-process hooks; event export as JSONL and OpenTelemetry.
+- Out-of-process hooks; the JSONL event export shipped with the 2026-12-18 campaign; the envelope compatibility policy and the OpenTelemetry channel remain open.
 - **First external integration, run inside the sandbox**, recording every file
   operation, command, and permission request. Measure what the agent does *outside*
   any observable boundary before designing anything general.
@@ -279,9 +279,9 @@ crash restores the workspace to the last checkpoint.
   shipped — it records what a command did without starting proactive work; the
   accept-mode policy layer on top stays open.
 - **Watchdog**: the resource watchdog is shipped (`sandbox/watchdog.py`, enforced by
-  the subprocess backend); the ledger-stall
-  watchdog (no progress events, repeated identical calls, spend without change) lands
-  in the 2026-12-18 ambient-orchestrator campaign; model-based drift judgement later.
+  the subprocess backend); the ledger-stall watchdog (no progress events, repeated
+  identical calls, spend without change) landed with the 2026-12-18 campaign
+  (`src/paa/ledger/watchdog.py:100`); model-based drift judgement later.
 - **Attention ledger**: record every human interruption as an event and report
   attention per accepted change, making B6 measurable.
 - Replay to regression test; the evaluation harness that compares agents on your own

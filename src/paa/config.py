@@ -40,6 +40,7 @@ __all__ = [
     "ModelSettings",
     "PolicySettings",
     "ReflectionSettings",
+    "RetentionSettings",
     "SandboxSettings",
     "Settings",
     "SpecialistsSettings",
@@ -897,6 +898,104 @@ class TierSettings(BaseModel):
     dry_run: bool = True
 
 
+class RetentionSettings(BaseModel):
+    """Data retention / compaction policy v1 (spec §6.2; INV-10's design).
+
+    The one rule that out ranks every knob below: **the ledger is never
+    pruned.** ``system_state_ledger`` is the source of truth and stays
+    append-only — the tick reports a ledger census (events, bytes, oldest
+    event) and deletes nothing. Every other domain is bounded by a knob here
+    and swept by :class:`paa.retention.sweeper.RetentionSweeper` on the
+    daemon's maintenance loop (after curation, outside its lock — retention
+    never touches ``hot_serving_active_facts``).
+
+    Per-domain defaults, stated once (the spec §6.2 exit criterion):
+
+    * **ledger** — never deleted (above); archival is ``paa ledger export``
+      plus INV-09's backup/restore, an operator action, not a sweep.
+    * **cold-lake blobs** — GC is gated by a reference census and ships
+      ``off``; a blob referenced by ``cold_lake_signals``,
+      ``cold_lake_artifacts_archive`` (either ``blob_uri`` or
+      ``sha256_checksum`` — the digest *is* the address) or a blobbed ledger
+      payload stub is never a candidate. The census is a superset of what
+      ``paa backup import`` verifies, so a GC pass cannot leave a future
+      backup unrestorable.
+    * **indexes** (vector/graph) — the curator's floors and ``retain_only``
+      own them; no knob here duplicates theirs.
+    * **queues + leases** — done/dead row retention below; lease reaping
+      stays where it is (every dispatch cycle + boot).
+    * **WAL / DB** — ``vacuum_interval_hours`` schedules
+      ``integrity_check`` *then* ``vacuum`` (never inside a transaction;
+      a failed integrity check blocks the vacuum, fail-closed).
+    * **TUI / local state** — v1 decision: no knob. ``runtime.log``
+      rotation needs ``cli/chat.py`` (outside this wave's write-set);
+      shipping an unwired knob would repeat the dead-knob finding
+      ``trace_retention_days`` already is (INV-10 F-4).
+    * **workspace / thread artifacts** — v1 decision: no knob, no deletion.
+      Workspaces can be the operator's only copy of results (INV-10 F-8);
+      only the drift-mirror GC (M9) runs, unchanged.
+    * **evidence bundles / CI artifacts** — content-addressed and
+      operator-pathed; no in-repo accumulation to bound (INV-10 M14).
+
+    The tick's first run in a daemon's lifetime is a dry-run preview even
+    when ``dry_run`` is off (the curator's first-tick discipline); this
+    class-level ``dry_run`` keeps the whole feature report-only until the
+    operator opts in.
+    """
+
+    #: Master switch. ``False`` (or a daemon that never runs a maintenance
+    #: tick) is exactly today's behaviour: nothing is archived, deleted or
+    #: vacuumed by this subsystem.
+    enabled: bool = True
+
+    #: Report-only until flipped. The default is deliberately the safe
+    #: direction (INV-10: "off = today's behaviour, exactly"); a deployment
+    #: that wants its done-queue rows actually deleted says so once, in env
+    #: (``PAA_RETENTION__DRY_RUN=0``), after reading a dry-run report.
+    dry_run: bool = True
+
+    #: Finished execution-run traces (``hot_serving_execution_runs``) older
+    #: than this are purged by the sweep (unfinished runs are never purged —
+    #: an ancient in-flight row is evidence of an unresolved crash; enforced
+    #: inside ``RunsStore.purge_older_than``). This knob is the enforcer the
+    #: pre-existing ``ObservabilitySettings.trace_retention_days`` never had
+    #: (INV-10 F-4's dead-knob finding); the value matches its default.
+    execution_runs_retention_days: int = Field(default=30, ge=1)
+
+    #: ``queue_messages`` rows in ``done`` state older than this are deleted
+    #: by the sweep, in bounded batches with one observable log line per
+    #: sweep. Done rows are invisible to ``depth()``/backpressure, so
+    #: deleting them changes no dispatch behaviour — only the unbounded
+    #: growth (INV-10 F-1).
+    queue_done_retention_days: int = Field(default=7, ge=1)
+
+    #: Dead-letter rows are evidence of work the runtime gave up on, so they
+    #: outlive done rows; each removed id is logged at WARNING before the
+    #: delete (the log line is the audit trail — INV-10's rule).
+    queue_dead_retention_days: int = Field(default=30, ge=1)
+
+    #: Recovery marks per *terminal* lineage to keep (newest K by
+    #: ``state_version``). Marks of open lineages are live restore material
+    #: and are never touched; a terminal lineage's older marks are dead
+    #: weight (INV-10 F-3).
+    recovery_marks_retention_per_correlation: int = Field(default=3, ge=1)
+
+    #: Hours between ``integrity_check`` + ``VACUUM`` passes. The check runs
+    #: first and a failed check blocks the vacuum (fail-closed: reclaiming
+    #: space in a corrupt file destroys the evidence). The cadence is stamped
+    #: in ``<PAA_HOME>/retention_vacuum.json`` — file-based like the
+    #: reflection marker, because no retention EventType exists and inventing
+    #: one for bookkeeping is exactly what ADR-0008 warns against.
+    vacuum_interval_hours: int = Field(default=24, ge=1)
+
+    #: Cold-lake blob GC posture. ``off``: no census, no deletion (v1
+    #: default). ``dry-run``: census + report, no deletion. ``on``: census,
+    #: double-checked reference gate, deletion. Enumeration is
+    #: filesystem-CAS only (``iter_blobs``); an S3 cold lake reports
+    #: unsupported and skips rather than pretending.
+    cold_lake_gc: Literal["off", "dry-run", "on"] = "off"
+
+
 class CostGateSettings(BaseModel):
     """Advisory memory-cost gate. PLAN:integration-fix:P08, ADR-0040.
 
@@ -1245,6 +1344,7 @@ class Settings(BaseSettings):
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
     allocator: AllocatorSettings = Field(default_factory=AllocatorSettings)
     tier: TierSettings = Field(default_factory=TierSettings)
+    retention: RetentionSettings = Field(default_factory=RetentionSettings)
     cost_gate: CostGateSettings = Field(default_factory=CostGateSettings)
 
     #: The recorder's spend-ceiling price table (P2-4): per-million-token
