@@ -238,6 +238,11 @@ def create_app(runtime: Runtime) -> FastAPI:
         head = await runtime.ledger.head(cid)
         if head is None:
             raise HTTPException(status_code=404, detail="no such task")
+        from paa.ledger.recovery import is_task_lineage
+
+        events = await runtime.ledger.read_correlation(cid)
+        if not is_task_lineage(cid, events):
+            raise HTTPException(status_code=404, detail="no such task")
         p = await runtime.project(cid)
         return TaskStatusResponse(
             correlation_id=p.correlation_id,
