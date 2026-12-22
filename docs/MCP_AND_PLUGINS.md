@@ -18,7 +18,7 @@ yet.
 | # | Decision |
 |---|---|
 | 1 | A new first-class `src/paa/tools/` layer (not the skill registry). |
-| 2 | The `paa` daemon container gets `/var/run/docker.sock` + the docker CLI, and the daemon itself runs under `runtime: runsc`. Accepted cost: the socket is host root. See §3.14. |
+| 2 | The `paa` daemon container gets `/var/run/docker.sock` + the docker CLI. The daemon itself ran under `runtime: runsc` when this decision was taken; it does not any more — under gVisor's sandbox netstack it cannot resolve its backing services, so the override keeps the daemon on the default runtime and only the sandboxed workers on runsc (issue #52, §3.14). Accepted cost: the socket is host root. |
 | 3 | Tool invocations go on the **ledger** (`TOOL_INVOKED` / `TOOL_COMPLETED` / `TOOL_FAILED`), including a recovery rule for an unresolved invocation. |
 | 4 | In-process Python plugins are **allowed**, with a **rollback model** designed up front (§3.12). |
 | 5 | Network egress is a **per-plugin opt-in**, confirmed at install time. |
@@ -62,7 +62,7 @@ Everything else in this document is plumbing around those two.
 | The tool provider layer, the registry, the manifest, the two-axis permission model | §3.1–§3.11 |
 | In-process plugins and the rollback model | §3.12 |
 | HTTP-transport MCP and its different containment model | §3.13 |
-| The daemon under gVisor, holding the Docker socket | §3.14 |
+| The daemon holding the Docker socket — on the host runtime, not gVisor (issue #52) | §3.14 |
 | The phased delivery plan | §4 |
 | Decisions taken and still open | §7 |
 
@@ -284,8 +284,11 @@ of concurrently live MCP sessions.
 
 - **The PAA daemon process itself** is not inside the container in the dev topology. If the
   daemon is compromised, the attacker has the ledger, the DB, and the model keys. Mitigation:
-  also run the daemon under runsc (the `docker-compose.gvisor.yml` override already offers
-  this), and never hand a plugin a live runtime object.
+  running the daemon under runsc as well was the plan here; it is not available — under
+  gVisor's sandbox netstack the daemon cannot resolve its backing services at all (issue #52,
+  §3.14) — so the daemon keeps its namespace-only containment, and the remaining mitigations
+  are never handing a plugin a live runtime object and the executor-sidecar design that
+  removes the socket.
 - **gVisor itself** is a large, complex attack surface. A gVisor escape is a full host
   compromise. Mitigations: pin the runsc version, minimal images, `--read-only`, no docker
   socket, all caps dropped, no egress.
@@ -953,11 +956,17 @@ The network names come from `PAA_PLUGINS__TOOLS_NETWORK` and
 
 ---
 
-### 3.14 The daemon under gVisor, holding the Docker socket
+### 3.14 The daemon holding the Docker socket — on the host runtime, not gVisor
 
 **Decision 2: the `paa` container gets `/var/run/docker.sock` mounted and the docker CLI
-installed, and the `paa` service itself runs under `runtime: runsc`** (the existing
-`docker-compose.gvisor.yml` override).
+installed** (the existing `docker-compose.gvisor.yml` override). When the decision was
+taken, the `paa` service itself also ran under `runtime: runsc`; it does not any more:
+under gVisor's sandbox netstack the daemon cannot reach Docker's embedded DNS resolver, so
+it cannot resolve `postgres`/`redis`/`qdrant`/`seaweedfs` and crash-loops at boot (issue
+#52). The override now leaves the daemon on the host's default runtime and pins the
+**sandboxed worker containers** to runsc — the boundary this containment is actually
+about. `docs/deployment/docker.md` ("Why the daemon container is not under runsc") has
+the measurement and the reasoning.
 
 Four consequences that must land in the compose file, the image, and the docs.
 
@@ -979,10 +988,14 @@ into it. The daemon's runtime registration must carry the passthrough:
 }
 ```
 
-Without it, `docker` inside the `paa` container fails with a permission error that reads
-like a socket-permission problem and not like a gVisor problem. **This is the single most
-likely first-hour failure of the whole design**, so it gets a Phase 0 verification step
-and a `paa doctor` check.
+Without it, `docker` inside a container that runs under runsc fails with a permission error
+that reads like a socket-permission problem and not like a gVisor problem. The `paa` daemon
+container is on the host runtime now (see the Decision 2 note above), so the flag is dormant
+for it — the registration keeps `--host-uds=all` (in step across
+`deploy/docker/daemon.json`, `docker-compose.gvisor.yml` and the docs) so that putting the
+daemon back under runsc does not half-work. **This was the single most likely first-hour
+failure of the whole design while the daemon was under gVisor**, so it gets a Phase 0
+verification step and a `paa doctor` check.
 
 ### 2 — The docker CLI has to be in the image
 
@@ -1000,17 +1013,19 @@ keeps it.
 ### 3 — The socket is host root, and that is accepted
 
 Whoever can talk to the docker socket can start a privileged container on the host. The
-daemon is the only holder, the daemon is under gVisor, and the daemon's own exposure is a
-loopback API. This is the price of the simple topology, and it is exactly what the
-socket-proxy alternative would have bought. **The choice is recorded here so that a future
-reader knows it was a decision, not an oversight.**
+daemon is the only holder, and the daemon's own exposure is a loopback API — the daemon is
+no longer under gVisor (issue #52), so its syscall surface is bounded by the container
+boundary alone, not by runsc. This is the price of the simple topology, and it is exactly
+what the socket-proxy alternative would have bought. **The choice is recorded here so
+that a future reader knows it was a decision, not an oversight.**
 
 ### 4 — There is no nesting
 
-The `paa` daemon runs under runsc, but the **worker** containers are created by the *host's*
-dockerd, which starts them directly under the *host's* runsc. The daemon never runs runsc
-inside runsc; it only speaks to the host daemon over the socket. Nesting would occur only
-if the docker daemon itself ran inside the container, which it does not.
+The `paa` daemon runs on the host's default runtime (it came off runsc — issue #52), and
+the **worker** containers are created by the *host's* dockerd, which starts them directly
+under the *host's* runsc. The daemon never runs runsc inside runsc; it only speaks to the
+host daemon over the socket. Nesting would occur only if the docker daemon itself ran
+inside the container, which it does not.
 
 ### 5 — `--security-opt seccomp=unconfined` may be required for the `paa` service
 
@@ -1064,8 +1079,8 @@ socket flag's spelling and the ledger's memory-enforcement string — and
   the authoritative source for a current version.) `runsc --version` reports
   `runsc version release-20261012.0`.
 * Register with Docker in `/etc/docker/daemon.json`, **including the `--host-uds`
-  passthrough the `paa` container needs** (§3.14.1). A ready-to-copy file is in
-  `deploy/docker/daemon.json`:
+  passthrough the docker socket mount needs under gVisor** (§3.14.1). A ready-to-copy
+  file is in `deploy/docker/daemon.json`:
   ```json
   { "runtimes": { "runsc": {
       "path": "/usr/local/bin/runsc",
@@ -1683,8 +1698,8 @@ the baseline is red — *do not expand the count* is the gate, not "make it zero
 | Risk | Handling |
 |---|---|
 | gVisor is not installed / not registered | Phase 0 makes it a hard prerequisite; `DockerSandbox` already reports `NAMESPACE` honestly when `runsc` is absent, and the plugin loader **refuses to start a container** whose isolation level is below what the plugin's risk profile demands. |
-| The `paa` container cannot reach the Docker socket (gVisor blocks host Unix sockets by default) | §3.14.1 — `--host-uds=all` in the daemon's runtime registration, verified in Phase 0 from *inside* a runsc-hosted container. This is the most likely first-hour failure, so it is verified first. |
-| The docker socket is host root | Accepted deliberately (Decision 2). Recorded in §3.14.3 so it reads as a decision, not an oversight. The daemon is the only holder; it runs under gVisor; its own exposure is a loopback API. |
+| The `paa` container cannot reach the Docker socket (gVisor blocks host Unix sockets by default — a risk only if the `paa` service is put back under runsc; on the default runtime the mount opens normally) | §3.14.1 — `--host-uds=all` in the daemon's runtime registration, verified in Phase 0 from *inside* a runsc-hosted container. This is the most likely first-hour failure, so it is verified first. |
+| The docker socket is host root | Accepted deliberately (Decision 2). Recorded in §3.14.3 so it reads as a decision, not an oversight. The daemon is the only holder; it runs on the host runtime — not under gVisor (issue #52, §3.14) — and its own exposure is a loopback API. |
 | A plugin escapes the container | gVisor's syscall boundary is the answer. Residual risk: a gVisor escape. Mitigated by minimal images, `--read-only`, no socket *inside* the tool container, all caps dropped, no egress by default. |
 | A plugin silently becomes read-only because its name matches no glob | The declared-mutating union, fail-closed default, and `mutating_tools=(*DEFAULT_MUTATING_TOOLS, *MUTATING_RUNTIME_TOOLS, *runtime.tools.mutating_names())`. |
 | A plugin prompts for a secret and gets the host's DB DSN | `SecretBroker` gates on `PERM_SECRET_READ` and returns a redacting `SecretValue`; the launch env is an explicit allowlist built from empty. |
@@ -1705,7 +1720,7 @@ the baseline is red — *do not expand the count* is the gate, not "make it zero
 | # | Decision | Where it is specified |
 |---|---|---|
 | 1 | A new first-class `src/paa/tools/` layer, reusing the MCP protocol client. The skill registry is left alone for now and the duplication is written down as debt. | §3, §3.1 |
-| 2 | The `paa` daemon container gets `/var/run/docker.sock` + the docker CLI, and the daemon itself runs under `runtime: runsc`. The socket is host root; that is accepted deliberately. | §3.14 |
+| 2 | The `paa` daemon container gets `/var/run/docker.sock` + the docker CLI. The daemon ran under `runtime: runsc` when the decision was taken and does not any more — gVisor's netstack breaks its DNS (issue #52); the override keeps only the sandboxed workers on runsc. The socket is host root; that is accepted deliberately. | §3.14 |
 | 3 | Tool invocations go on the **ledger**: `TOOL_INVOKED` (before the side effect), `TOOL_COMPLETED`, `TOOL_FAILED`, plus `TOOL_COMPENSATION_REQUIRED`, `PLUGIN_DISABLED`, `PLUGIN_ROLLED_BACK`, `PLUGIN_REGISTERED`. | §3.11, §3.12 R4, Phase 6 |
 | 4 | In-process Python plugins are **allowed** (`trust = "trusted"` only), with the six-mechanism rollback model. | §3.12 |
 | 5 | Network egress is a **per-plugin opt-in**, confirmed at install time. | Phase 6b, §3.13 H1 |
