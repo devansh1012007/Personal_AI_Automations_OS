@@ -20,7 +20,9 @@ def _filesystem_key(path: str) -> str:
     return unicodedata.normalize("NFD", path.replace("\\", "/")).casefold()
 
 
-def find_case_insensitive_collisions(paths: Iterable[str]) -> list[tuple[str, tuple[str, ...]]]:
+def find_case_insensitive_collisions(
+    paths: Iterable[str],
+) -> list[tuple[str, tuple[str, ...]]]:
     """Return case/normalization collisions, including directory prefixes.
 
     Comparing only full file paths misses the important case where sibling
