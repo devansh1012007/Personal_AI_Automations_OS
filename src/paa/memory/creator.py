@@ -1709,7 +1709,7 @@ class MemoryCreator:
             _challenger_of(candidate, entity_id),
             similarity=1.0,
             value_divergence=divergence,
-            threshold=0.55 if direct_sentence else None,
+            threshold=0.50 if direct_sentence else None,
         )
 
     async def _commit_with_retry(
