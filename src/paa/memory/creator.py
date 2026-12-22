@@ -2171,6 +2171,10 @@ def _unsupported_negation(payload: Any) -> str | None:
     for raw in candidates:
         for chunk in _SENTENCE_SPLIT.split(raw):
             sentence = chunk.strip().rstrip(".!")
+            # A negative question is still a question, not an attempted
+            # assertion. Leave it to the extractor's question/noise handling.
+            if sentence.endswith("?"):
+                continue
             if sentence and _NEGATED_ASSERTION_RE.fullmatch(sentence):
                 return sentence
     return None
