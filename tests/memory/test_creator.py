@@ -138,6 +138,38 @@ class TestContradictionQuarantine:
             "SELECT COUNT(*) FROM hot_serving_unresolved_buffer WHERE resolved_at IS NULL"
         ) == 1
 
+    async def test_divergent_sentence_incumbent_and_triple_challenger_are_quarantined(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        """The lowered sentence-pair threshold keys on EITHER side of the pair.
+
+        The sentence fact may be the *incumbent*: written first at its
+        calibrated 0.60, then challenged by a 0.95 structured triple with a
+        materially divergent value. The pair used to be scored against the
+        ordinary 0.75 threshold (only the challenger's provenance was read,
+        and a triple is not a sentence), so both values silently coexisted
+        as live facts -- the direction the sentence arrived in decided
+        whether the pair quarantined. ``find_incumbents`` now fetches the
+        incumbent's provenance, and either side being a rule-based sentence
+        fact lowers the pair threshold.
+        """
+        first = await creator.process_signal(_row("Atlas depends on Borealis."))
+        second = await creator.process_signal(
+            _row({"facts": [{"subject": "Atlas", "predicate": "depends on", "object": "Delta"}]})
+        )
+
+        assert first.outcome is ProcessingOutcome.PROCESSED
+        assert second.outcome is ProcessingOutcome.QUARANTINED
+        assert second.requires_human_attestation
+        live = await db.fetch_all(
+            "SELECT object_value FROM hot_serving_active_facts "
+            "WHERE superseded_by IS NULL"
+        )
+        assert [row["object_value"] for row in live] == ["Borealis"]
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_unresolved_buffer WHERE resolved_at IS NULL"
+        ) == 1
+
     async def test_non_assertive_negative_phrase_is_not_misreported_as_fact_negation(
         self, creator: MemoryCreator
     ) -> None:

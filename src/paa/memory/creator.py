@@ -1712,9 +1712,13 @@ class MemoryCreator:
         # confidence in storage and recall. For this direct-assertion path,
         # a highly divergent conflicting value should still reach a human:
         # lower the pair threshold rather than inflating every sentence fact.
-        direct_sentence = (
-            candidate.provenance.get("extractor") == "rule_based"
-            and candidate.provenance.get("rule") == "sentence"
+        # EITHER side of the pair counts: the sentence fact may be the
+        # incumbent (written first at 0.60, then challenged by a 0.95
+        # triple), and the direction the sentence arrived in must not
+        # decide whether a materially divergent pair quarantines — which is
+        # why find_incumbents fetches the incumbent's provenance at all.
+        direct_sentence = _is_sentence_fact(candidate.provenance) or _is_sentence_fact(
+            incumbent.get("provenance")
         )
         return self._detector.assess(
             incumbent,
@@ -2394,6 +2398,24 @@ def _provenance(env: SignalEnvelope, rule: str) -> dict[str, Any]:
         "channel": env.channel,
         "signal_id": env.id,
     }
+
+
+def _is_sentence_fact(provenance: Any) -> bool:
+    """Whether a fact came from the rule-based sentence extractor.
+
+    Takes the two shapes a conflicting pair's two halves carry: the
+    challenger's in-memory provenance mapping and the incumbent's column
+    value, parsed by ``find_incumbents``. Anything else — another
+    extractor's rule, a repository-written fact with no provenance, a
+    malformed column — is not a sentence fact, and its pairs are scored at
+    the ordinary threshold.
+    """
+    if not isinstance(provenance, Mapping):
+        return False
+    return (
+        provenance.get("extractor") == "rule_based"
+        and provenance.get("rule") == "sentence"
+    )
 
 
 def _challenger_of(candidate: CandidateFact, entity_id: str) -> dict[str, Any]:
