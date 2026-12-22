@@ -975,7 +975,12 @@ def is_task_lineage(correlation_id: uuid.UUID, events: list[LedgerEvent]) -> boo
 
 
 async def open_task_correlations(
-    store: LedgerStore, *, limit: int | None = None, newest_first: bool = False, page_size: int = 1000
+    store: LedgerStore,
+    *,
+    limit: int | None = None,
+    newest_first: bool = False,
+    page_size: int = 1000,
+    max_scanned: int | None = None,
 ) -> list[CorrelationHead]:
     """Page non-terminal heads and return only actual task lineages.
 
@@ -991,8 +996,11 @@ async def open_task_correlations(
         return []
     if page_size <= 0:
         raise ValueError(f"page_size must be positive, got {page_size}")
+    if max_scanned is not None and max_scanned <= 0:
+        return []
 
     task_heads: list[CorrelationHead] = []
+    scanned = 0
     # Seed the keyset cursor beyond/before the complete timestamp range.
     # That marks page one as a continuation too, suppressing the store's
     # single-window truncation warning while retaining its stable ordering.
@@ -1007,6 +1015,9 @@ async def open_task_correlations(
         if not page:
             break
         for head in page:
+            if max_scanned is not None and scanned >= max_scanned:
+                return task_heads
+            scanned += 1
             cid = head.correlation_id
             key = str(cid)
             if key in seen:
@@ -1031,6 +1042,7 @@ async def open_task_correlations(
         if len(page) < page_size:
             break
     return task_heads
+
 
 def _discriminator_call_seq(event: LedgerEvent) -> int | None:
     """A call row's ``seq`` from its sealed ADR-0008 discriminator.
