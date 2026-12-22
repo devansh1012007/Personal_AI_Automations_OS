@@ -174,10 +174,18 @@ class StrategicPlanner(Agent):
         )
 
     #: Step keys the normaliser coerces to a known type. Everything else on a
-    #: step is passed through untouched (see below).
+    #: step is filtered by ``_PASSTHROUGH_KEYS`` (see below).
     _COERCED_KEYS = frozenset(
         {"index", "action", "agent", "requires", "mutates", "risk_profile"}
     )
+
+    #: The passthrough allowlist (issue #103): the keys the policy gate and
+    #: the worker genuinely consume — the canonical argv, a declared
+    #: workspace path, and a named tool. Every other key the model attaches
+    #: is dropped with a named warning; ``required_permissions`` and
+    #: ``always_human_gate`` in particular no longer reach the gate as
+    #: model-authored facts.
+    _PASSTHROUGH_KEYS = frozenset({"command", "path", "tool"})
 
     @staticmethod
     def _requires_list(value: Any) -> list[str]:
@@ -213,14 +221,24 @@ class StrategicPlanner(Agent):
         return value
 
     def _normalise(self, steps: list[Any]) -> list[dict[str, Any]]:
-        """Coerce the known fields to their types, and **preserve everything else**.
+        """Coerce the known fields to their types; pass an **allowlist** through.
 
-        Passing extra keys through is a security requirement, not a nicety. A
-        step's ``command`` / ``required_permissions`` / ``path`` are exactly
-        what the policy agent scans and the worker executes; dropping unknown
-        keys here (as an earlier version did) meant a dangerous ``command``
-        never reached the policy gate *or* the sandbox — the plan looked benign
-        because the teeth had been filed off between planning and review.
+        Passing ``command`` / ``path`` / ``tool`` through is a security
+        requirement, not a nicety: those keys are exactly what the policy
+        agent scans and the worker executes, and dropping them (as an
+        earlier version did) meant a dangerous ``command`` never reached the
+        policy gate *or* the sandbox — the plan looked benign because the
+        teeth had been filed off between planning and review.
+
+        The passthrough is an allowlist now (issue #103), not "everything
+        else": the model authors step metadata, and an open passthrough let
+        it attach arbitrary keys — ``required_permissions``,
+        ``always_human_gate`` — that reach the policy gate verbatim and
+        pose as plan ground truth the gate is meant to derive itself.
+        Offallowlist keys are dropped with a named warning so the lie is at
+        least audible; the policy gate now derives mutation/risk/permission
+        floors from the executed action, so the dropped keys cannot lower
+        what the gate decides.
 
         ``requires`` and ``mutates`` are **validated**, not coerced: the
         model emits them into policy-gate and context-builder semantics, and
@@ -231,7 +249,14 @@ class StrategicPlanner(Agent):
         for i, step in enumerate(steps):
             if not isinstance(step, dict) or not step.get("action"):
                 continue
-            passthrough = {k: v for k, v in step.items() if k not in self._COERCED_KEYS}
+            passthrough: dict[str, Any] = {}
+            for k, v in step.items():
+                if k in self._PASSTHROUGH_KEYS:
+                    passthrough[k] = v
+                elif k not in self._COERCED_KEYS:
+                    log.warning(
+                        "planner.step_unknown_key_dropped", key=k, step_index=i
+                    )
             out.append(
                 {
                     **passthrough,
