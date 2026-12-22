@@ -237,7 +237,7 @@ provided by ledger idempotency, not the queue.
 `.env` is read from CWD at construction; provider API keys resolved via
 `dotenv_value` without touching `os.environ` (`config.py:1416`). `PAA_HOME`
 changes require `reset_settings_cache()`. `ensure_directories()` creates all
-state directories (`config.py:942`).
+state directories (`config.py:1515-1519`).
 
 ## 8. Summary of persistence boundaries
 

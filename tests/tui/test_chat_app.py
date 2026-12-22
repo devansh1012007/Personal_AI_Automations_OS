@@ -21,12 +21,13 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from dotenv import dotenv_values
 from rich.text import Text
 from textual.widgets import Static
 
 from paa.chat.loop import ChatReply, EchoChatModel
 from paa.chat.session import CHAT_CHANNEL, CHAT_EVENT_TYPES
-from paa.config import ChatSettings
+from paa.config import CHAT_MODEL_ENV_KEY, ChatSettings
 from paa.core.types import PermissionMode
 from paa.ledger.store import LedgerStore
 from paa.memory.creator import MemoryCreator
@@ -351,6 +352,124 @@ async def test_unmount_cancels_and_awaits_an_active_turn(
 
     assert task.done()
     assert task.cancelled()
+
+
+# ---------------------------------------------------------------------------
+# /model attribution and persistence (issue #56): the TUI's /model names the
+# source that chose the model, the header carries the same attribution, and
+# /model save writes the CWD .env only when the operator opted in.
+# ---------------------------------------------------------------------------
+
+
+def _system_messages(chat: ChatScreen) -> list[str]:
+    return [text for role, text in chat.stream.messages() if role == "system"]
+
+
+async def test_bare_model_shows_the_source_attribution(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    wiring = dataclasses.replace(_wiring(ledger, db, paa_home, tmp_path), model_source="chat-env")
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/model")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any(
+            "model: echo" in note and "(from PAA_CHAT__MODEL)" in note
+            for note in notes
+        )
+        await _wait_for_setup(app)
+
+
+async def test_header_shows_the_model_with_its_source(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    wiring = dataclasses.replace(_wiring(ledger, db, paa_home, tmp_path), model_source="cli-flag")
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        header = _static_text(chat.header)
+        assert "model:echo" in header
+        assert "(from --model)" in header
+        await _wait_for_setup(app)
+
+
+async def test_header_omits_the_parenthetical_without_a_source(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """An untracked wiring invents no attribution (the /model rule)."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        header = _static_text(chat.header)
+        assert "model:echo" in header
+        assert "(from" not in header
+        await _wait_for_setup(app)
+
+
+async def test_model_save_with_opt_in_persists_the_choice(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """/model save writes PAA_CHAT__MODEL to the CWD .env and confirms.
+
+    The write goes through :func:`paa.config.set_env_key`; the confirmation
+    names the exact file, and the journal records the save.
+    """
+    monkeypatch.chdir(tmp_path)
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    settings = wiring.settings.model_copy(
+        update={"save_model_choice": True, "model": "ollama"}
+    )
+    app = ChatApp(dataclasses.replace(wiring, settings=settings))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/model save")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any(
+            "saved model ollama" in note and f"{CHAT_MODEL_ENV_KEY}" in note
+            for note in notes
+        )
+        assert any(
+            event.get("event") == "ui.model_saved"
+            for event in app.journal.ring
+        )
+        await _wait_for_setup(app)
+
+    env = tmp_path / ".env"
+    assert env.is_file(), "the opt-in save must write the CWD .env"
+    assert dotenv_values(env)[CHAT_MODEL_ENV_KEY] == "ollama"
+
+
+async def test_model_save_without_opt_in_writes_nothing(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Default off: the door refuses by name and touches no file."""
+    monkeypatch.chdir(tmp_path)
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/model save")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any("opt-in" in note and "Nothing was written." in note for note in notes)
+        assert not any(event.get("event") == "ui.model_saved" for event in app.journal.ring)
+        await _wait_for_setup(app)
+
+    assert not (tmp_path / ".env").exists()
 
 
 # ---------------------------------------------------------------------------

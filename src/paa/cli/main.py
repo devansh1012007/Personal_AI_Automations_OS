@@ -880,15 +880,26 @@ def doctor() -> None:
             import importlib.util
             import os
 
-            from paa.config import dotenv_value
+            from paa.config import (
+                chat_model_source_label,
+                dotenv_value,
+                resolve_chat_model,
+            )
             from paa.models.registry import UnknownProviderError, resolve_spec
 
-            chat_model = settings.chat.model
+            effective_model, model_source = resolve_chat_model(
+                None, settings.chat, settings.models
+            )
+            source_note = chat_model_source_label(model_source)
+            chat_model = effective_model
             if chat_model == "echo":
-                table.add_row(
-                    "chat model",
-                    "echo (offline fallback declared; no network, no key)",
-                )
+                if source_note:
+                    table.add_row("chat model", f"echo ({source_note})")
+                else:
+                    table.add_row(
+                        "chat model",
+                        "echo (offline fallback declared; no network, no key)",
+                    )
             else:
                 try:
                     spec = resolve_spec(chat_model)
@@ -904,14 +915,23 @@ def doctor() -> None:
                         None,
                     )
                     if key_row is not None:
-                        table.add_row("chat model", f"{spec.name} ok ({key_row} set)")
+                        table.add_row(
+                            "chat model",
+                            f"{spec.name} ok ({key_row} set; {source_note})",
+                        )
                     elif spec.api_key_env:
                         table.add_row(
                             "chat model",
-                            f"{spec.name} ok (key env {'/'.join(spec.api_key_env)} unset)",
+                            f"{spec.name} ok "
+                            f"(key env {'/'.join(spec.api_key_env)} unset; "
+                            f"{source_note})",
                         )
                     else:
-                        table.add_row("chat model", f"{spec.name} ok (local row; no key env)")
+                        table.add_row(
+                            "chat model",
+                            f"{spec.name} ok "
+                            f"(local row; no key env; {source_note})",
+                        )
             mcp_token_env = settings.mcp.token_env
             if os.environ.get(mcp_token_env) or dotenv_value(mcp_token_env):
                 table.add_row(
