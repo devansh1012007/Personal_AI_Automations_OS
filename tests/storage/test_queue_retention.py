@@ -324,13 +324,16 @@ class _RecordingRedisClient:
         self.streams: dict[str, list[tuple[str, dict[str, str]]]] = {}
         #: Hash members (the delayed bodies), keyed by key.
         self.hashes: dict[str, dict[str, str]] = {}
-        #: Sorted-set members, keyed by key.
-        self.zsets: dict[str, list[str]] = {}
+        #: Sorted-set members with their scores, keyed by key. A real server
+        #: keeps the member→score mapping and answers range reads in the
+        #: set's own ``(score, member)`` order — never insertion order.
+        self.zsets: dict[str, dict[str, float]] = {}
         #: Plain string keys (the admission markers), with their values.
         self.strings: dict[str, str] = {}
-        #: When set, ``xrange`` answers nothing: the caller under test is
-        #: inside the racing window where the winner's ``XADD`` has not
-        #: landed yet, and no scan — however faithful — could see it.
+        #: When set, ``xrange`` and ``zrangebyscore`` answer nothing: the
+        #: caller under test is inside the racing window where the winner's
+        #: ``XADD`` has not landed yet, and no scan — however faithful —
+        #: could see it.
         self.blind_scans = False
         self._next_id = 0
 
@@ -377,14 +380,54 @@ class _RecordingRedisClient:
         self.calls.append(f"xack:{key}:{entry_id}")
         return 1
 
-    async def zrange(self, key: str, start: int, stop: int) -> list[str]:
-        # The requested bounds are part of the record: the paginated scan
-        # must ask for bounded pages, never one ``zrange(key, 0, -1)``.
-        self.calls.append(f"zrange:{key}:{start}:{stop}")
-        members = list(self.zsets.get(key, []))
-        if stop == -1:
-            return members
-        return members[start : stop + 1]  # a server's stop is inclusive
+    async def zrangebyscore(
+        self,
+        key: str,
+        min: str | float,
+        max: str | float,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: bool = False,
+    ) -> list[Any]:
+        # The requested bounds are part of the record: the keyset scan must
+        # ask for bounded pages (``LIMIT start num``), never one unlimited
+        # reply, and the cursor each page advances by is the ``min`` the
+        # next page asks for. A server answers the range on both ends,
+        # inclusively, unless the bound is ``(``-prefixed (exclusive).
+        self.calls.append(f"zrangebyscore:{key}:{min}:{max}:{start}:{num}")
+        if self.blind_scans:
+            return []
+
+        def bound(value: str | float) -> tuple[float, bool]:
+            text = str(value)
+            if text.startswith("("):
+                return float(text[1:]), True
+            if text in ("-inf", "-infinity"):
+                return float("-inf"), False
+            if text in ("+inf", "+infinity"):
+                return float("inf"), False
+            return float(text), False
+
+        lower, lower_exclusive = bound(min)
+        upper, _ = bound(max)
+        ordered = sorted(self.zsets.get(key, {}).items(), key=lambda item: (item[1], item[0]))
+        selected = [
+            (member, score)
+            for member, score in ordered
+            if (score > lower if lower_exclusive else score >= lower) and score <= upper
+        ]
+        # ``LIMIT`` comes as the pair a real server requires: skip ``start``
+        # members, return ``num``. No pair, no limit — the whole range, which
+        # is exactly the unbounded reply the scan's discipline forbids.
+        if start is not None and num is not None:
+            selected = selected[start : start + num]
+        return selected if withscores else [member for member, _ in selected]
+
+    async def zrem(self, key: str, member: str) -> int:
+        # A real server answers with the number actually removed.
+        self.calls.append(f"zrem:{key}:{member}")
+        removed = self.zsets.get(key, {}).pop(member, None)
+        return 1 if removed is not None else 0
 
     async def set(
         self, key: str, value: str, nx: bool = False, ex: int | None = None
@@ -400,7 +443,7 @@ class _RecordingRedisClient:
         return self.hashes.get(key, {}).get(member)
 
     async def zcard(self, key: str) -> int:
-        return len(self.zsets.get(key, []))
+        return len(self.zsets.get(key, {}))
 
     async def xlen(self, key: str) -> int:
         return len(self.streams.get(key, []))
@@ -485,15 +528,16 @@ async def test_redis_concurrent_requeues_admit_exactly_one() -> None:
     assert (first is None) != (second is None), "exactly one requeue is the admitted one"
 
 
-async def test_redis_find_live_handle_pages_the_delayed_leg() -> None:
-    """The delayed-side scan asks for bounded pages, never one unbounded ZRANGE.
+async def test_redis_find_live_handle_keyset_pages_the_delayed_leg() -> None:
+    """The delayed-side scan pages by keyset: bounded ``ZRANGEBYSCORE`` pages.
 
     The stream leg was already paginated by entry id; the delayed leg
     used to ask for the whole zset in one reply (``zrange(key, 0, -1)``),
     which is exactly the unbounded-reply shape the package's page-size
     discipline exists to prevent. The lineage in flight here sits beyond
     the first page: finding it is itself the proof that every page was
-    walked, and the recorded bounds are the proof each page was bounded.
+    walked, and the recorded bounds are the proof each page was bounded
+    and started where the last one ended — a score cursor, not an offset.
     """
     client = _RecordingRedisClient()
     queue = _redis_queue(client)
@@ -501,7 +545,7 @@ async def test_redis_find_live_handle_pages_the_delayed_leg() -> None:
     delayed_zset = "paa:test:workers:alloc:delayed"
     delayed_body = "paa:test:workers:alloc:delayed:body"
     beyond_one_page = 300  # > 2 x _SCAN_BATCH (128): the target sits on page 3
-    client.zsets[delayed_zset] = [f"nonce-{i}" for i in range(beyond_one_page)]
+    client.zsets[delayed_zset] = {f"nonce-{i}": float(i) for i in range(beyond_one_page)}
     client.hashes[delayed_body] = {
         **{f"nonce-{i}": dumps(_envelope()) for i in range(0, 260)},
         "nonce-260": dumps(_envelope(str(correlation_id))),
@@ -510,11 +554,160 @@ async def test_redis_find_live_handle_pages_the_delayed_leg() -> None:
     handle = await queue._find_live_handle(WORKERS, correlation_id)
 
     assert handle == f"{WORKERS.value}#delayed:nonce-260"
-    pages = [c for c in client.calls if c.startswith(f"zrange:{delayed_zset}")]
+    pages = [c for c in client.calls if c.startswith(f"zrangebyscore:{delayed_zset}")]
     assert len(pages) >= 2, "the delayed leg must be walked in pages, not one reply"
-    assert pages[0] == f"zrange:{delayed_zset}:0:127", "the first page is one batch, bounded"
-    whole = f"zrange:{delayed_zset}:0:-1"
-    assert whole not in pages, "no page may ask for the whole zset"
+    assert pages[0] == f"zrangebyscore:{delayed_zset}:-inf:+inf:0:128", (
+        "the first page starts at the bottom and is one batch, bounded"
+    )
+    assert pages[1] == f"zrangebyscore:{delayed_zset}:127.0:+inf:0:128", (
+        "page two's min is page one's last score — a keyset cursor, not an offset"
+    )
+    assert all(page.endswith(":0:128") for page in pages), "no page may ask for the whole zset"
+
+
+class _ZremBetweenPagesClient(_RecordingRedisClient):
+    """Answers the delayed leg's second page only after a promotion's ``ZREM``.
+
+    A claim-driven promotion empties the delayed zset from the bottom while
+    a recovery boot's liveness probe is walking the same table. The fake
+    cannot race on its own, so the interleave is pinned to the boundary: the
+    removal lands after page one has been answered and before page two is
+    — exactly where a real server would apply it between the scan's
+    commands.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._pages_answered = 0
+
+    async def zrangebyscore(
+        self,
+        key: str,
+        min: str | float,
+        max: str | float,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: bool = False,
+    ) -> list[Any]:
+        if self._pages_answered == 1:
+            await self.zrem(key, "nonce-0")  # the concurrent promotion's removal
+        page = await super().zrangebyscore(
+            key, min, max, start=start, num=num, withscores=withscores
+        )
+        self._pages_answered += 1
+        return page
+
+
+async def test_redis_find_live_handle_does_not_skip_the_frontier_member_under_zrem() -> None:
+    """W3-REV-07: a ``ZREM`` between pages cannot skip the frontier member.
+
+    Offset pagination is not stable under mutation: a concurrent ``ZREM``
+    below the cursor's rank — claim-driven promotion runs exactly there at
+    boot — shifts later members down, so the member at the page frontier
+    is never returned, the probe misses a live member, and
+    ``requeue_if_absent`` publishes a second driver for a lineage that
+    already has one. Keyset pagination answers the interleave the
+    re-review demonstrated: page two starts from page one's last score,
+    an absolute bound a removal below the cursor cannot shift, so the
+    frontier member is still inside the window and is probed.
+    """
+    client = _ZremBetweenPagesClient()
+    queue = _redis_queue(client)
+    correlation_id = uuid.uuid4()
+    delayed_zset = "paa:test:workers:alloc:delayed"
+    delayed_body = "paa:test:workers:alloc:delayed:body"
+    # One page of members, then the frontier member the offset page two
+    # used to ask for — the first member past the boundary, and the one a
+    # below-the-cursor removal used to shift out of the window.
+    client.zsets[delayed_zset] = {f"nonce-{i}": float(i) for i in range(300)}
+    client.hashes[delayed_body] = {"nonce-128": dumps(_envelope(str(correlation_id)))}
+
+    handle = await queue._find_live_handle(WORKERS, correlation_id)
+
+    assert handle == f"{WORKERS.value}#delayed:nonce-128", (
+        "the frontier member is live and must be found despite the removal"
+    )
+    calls = client.calls
+    first_page = calls.index(f"zrangebyscore:{delayed_zset}:-inf:+inf:0:128")
+    second_page = calls.index(f"zrangebyscore:{delayed_zset}:127.0:+inf:0:128")
+    zrem = calls.index(f"zrem:{delayed_zset}:nonce-0")
+    assert first_page < zrem < second_page, (
+        "the interleave must be the demonstrated one: a ZREM between the pages"
+    )
+
+
+async def test_redis_find_live_handle_never_jumps_members_sharing_a_deadline() -> None:
+    """Ties at the cursor's score are re-returned and skipped to the member.
+
+    Delayed members can share a deadline, and a score-only *exclusive*
+    cursor — the naive keyset — would jump every member past the first one
+    at the frontier score: page two would start strictly above the score
+    and the rest of the tie group would never be probed. The cursor is the
+    last (score, member) pair, so page two re-reads the tie prefix at the
+    same score and skips only up to the cursor's member — the tie members
+    beyond it are probed on page two, and the group's last one is found.
+    """
+    client = _RecordingRedisClient()
+    queue = _redis_queue(client)
+    correlation_id = uuid.uuid4()
+    delayed_zset = "paa:test:workers:alloc:delayed"
+    delayed_body = "paa:test:workers:alloc:delayed:body"
+    members: dict[str, float] = {f"solo-{i:03d}": float(i) for i in range(124)}
+    # A 30-member tie group sharing one deadline, straddling the page
+    # frontier: page one ends mid-group, page two must walk the rest.
+    members.update({f"tied-{i:02d}": 200.0 for i in range(30)})
+    members["later-0"] = 900.0
+    client.zsets[delayed_zset] = members
+    client.hashes[delayed_body] = {"tied-29": dumps(_envelope(str(correlation_id)))}
+
+    handle = await queue._find_live_handle(WORKERS, correlation_id)
+
+    assert handle == f"{WORKERS.value}#delayed:tied-29"
+    pages = [c for c in client.calls if c.startswith(f"zrangebyscore:{delayed_zset}")]
+    assert pages[1] == f"zrangebyscore:{delayed_zset}:200.0:+inf:0:128", (
+        "page two starts at the tie group's score, inclusive — not above it"
+    )
+
+
+async def test_redis_find_live_handle_steps_past_a_page_wide_tie_group() -> None:
+    """A tie group a whole page wide is stepped past loudly, not looped on.
+
+    A score-only bound cannot see past the head of a tie group that fills
+    an entire page: every page from that score re-returns the same head,
+    so the cursor would never advance and the scan would never end. The
+    discipline degrades honestly: ``queue.live_scan_tie_overflow`` names
+    the score stepped past, an exclusive bound continues with everything
+    beyond it, and the members in that one score's unseen tail go
+    unprobed — a bounded, observed degradation, never a hang. (A page of
+    identical float deadlines cannot come out of this backend's
+    µs-stamped enqueues; the boundary is pinned so the degraded mode
+    stays deliberate.)
+    """
+    import structlog
+
+    client = _RecordingRedisClient()
+    queue = _redis_queue(client)
+    correlation_id = uuid.uuid4()
+    delayed_zset = "paa:test:workers:alloc:delayed"
+    delayed_body = "paa:test:workers:alloc:delayed:body"
+    members: dict[str, float] = {f"tied-{i:03d}": 5.0 for i in range(130)}
+    members["later-0"] = 6.0
+    client.zsets[delayed_zset] = members
+    client.hashes[delayed_body] = {"later-0": dumps(_envelope(str(correlation_id)))}
+
+    with structlog.testing.capture_logs() as captured:
+        handle = await queue._find_live_handle(WORKERS, correlation_id)
+
+    assert handle == f"{WORKERS.value}#delayed:later-0", (
+        "the member beyond the page-wide tie group is still probed"
+    )
+    overflow = [entry for entry in captured if entry.get("event") == "queue.live_scan_tie_overflow"]
+    assert len(overflow) == 1
+    assert overflow[0].get("score") == 5.0
+    pages = [c for c in client.calls if c.startswith(f"zrangebyscore:{delayed_zset}")]
+    assert pages[2] == f"zrangebyscore:{delayed_zset}:(5.0:+inf:0:128", (
+        "the step past the group is an exclusive bound on that score"
+    )
 
 
 async def test_redis_requeue_if_absent_enqueues_when_the_lineage_is_retired() -> None:
@@ -543,7 +736,7 @@ async def test_redis_requeue_if_absent_finds_a_delayed_parked_message() -> None:
     delayed_body = "paa:test:workers:alloc:delayed:body"
     delayed_zset = "paa:test:workers:alloc:delayed"
     client.hashes[delayed_body] = {"nonce-1": dumps(_envelope(str(correlation_id)))}
-    client.zsets[delayed_zset] = ["nonce-1"]
+    client.zsets[delayed_zset] = {"nonce-1": 1.0}
 
     suppressed = await queue.requeue_if_absent(
         WORKERS, {"task": "again"}, correlation_id=correlation_id

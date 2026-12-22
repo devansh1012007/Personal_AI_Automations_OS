@@ -755,19 +755,27 @@ class RedisMessageQueue(MessageQueue):
         the old entry was retired) is present and found. Dead-letter entries
         live on a different key and never count.
 
-        Both legs are paginated so a cold-path scan costs bounded pages, not
-        one unbounded reply: the stream leg by entry id (the inclusive
-        ``min`` makes the first item of page N a repeat of page N-1's last,
-        which the loop skips), the delayed leg by zset offset — ``ZRANGE``'s
-        stop is inclusive, so a page spans ``offset`` through
-        ``offset + _SCAN_BATCH - 1``. The offset pages are not stable under
-        mutation: a ``ZREM`` below the cursor's rank (claim-driven
-        promotions run exactly there at boot) shifts later members down and
-        can skip the member at the frontier, so this liveness probe can miss
-        a live member during concurrent promotion — accepted skew for a
-        probe whose consumer (``requeue_if_absent``) is one dedup layer
-        among several (ledger idempotency, the admission marker); at-least-once
-        consumers tolerate the resulting rare duplicate.
+        Both legs are paginated by keyset, so a cold-path scan costs bounded
+        pages, not one unbounded reply. The stream leg pages by entry id: the
+        inclusive ``min`` makes the first item of page N a repeat of page N-1's
+        last, which the loop skips. The delayed leg pages by the zset's own
+        ``(score, member)`` order: the cursor is the last pair probed, and
+        page N is a ``ZRANGEBYSCORE`` from the cursor's score — again an
+        inclusive bound, whose repeated tie prefix the loop skips the same
+        way, so members sharing the cursor's deadline are never jumped past.
+        A score bound is absolute: a ``ZREM`` below the cursor (claim-driven
+        promotions run exactly there at boot) shifts ranks, not scores, so
+        the frontier member stays inside the page that follows and the
+        probe does not miss it — the offset pagination this replaced could,
+        and documented the miss as accepted skew at the price of a duplicate
+        driver. The one shape a score-only bound cannot express is a tie
+        group a whole page wide: no bound starting at the group's score can
+        see past its head, so the scan logs ``queue.live_scan_tie_overflow``
+        and steps past that score on an exclusive bound — the unseen tail of
+        that one score goes unprobed, a bounded and observed degradation
+        that this backend's own enqueues cannot produce (each delayed score
+        is stamped to the microsecond, and a page of 128 identical floats
+        would need 128 enqueues inside one microsecond).
         """
         target = str(correlation_id)
         key = self._keys.stream(stream)
@@ -785,21 +793,58 @@ class RedisMessageQueue(MessageQueue):
             cursor = entries[-1][0]
             if len(entries) < _SCAN_BATCH:
                 break
-        offset = 0
+        # Keyset state: ``floor`` is the score bound the next page starts
+        # from, ``seen`` the last (score, member) probed — the cursor. The
+        # fetch bound is the score alone because that is all a zset range
+        # command can express; the member half of the cursor is enforced by
+        # the skip below, which is what keeps the tie group at the frontier
+        # score inside the window instead of jumped past it.
+        floor = "-inf"
+        seen: tuple[float, str] | None = None
         while True:
-            page = await self.client.zrange(
-                self._keys.delayed(stream), offset, offset + _SCAN_BATCH - 1
+            page = await self.client.zrangebyscore(
+                self._keys.delayed(stream),
+                floor,
+                "+inf",
+                start=0,
+                num=_SCAN_BATCH,
+                withscores=True,
             )
             if not page:
                 break
-            for nonce in page:
-                raw = await self.client.hget(self._keys.delayed_body(stream), nonce)
+            advanced = False
+            for member, score in page:
+                pair = (float(score), member)
+                if seen is not None and pair <= seen:
+                    # The inclusive floor re-returns the tie prefix at the
+                    # frontier score; only pairs past the cursor are new.
+                    continue
+                raw = await self.client.hget(self._keys.delayed_body(stream), member)
                 envelope = loads(raw, {}) or {}
                 if envelope.get("correlation_id") == target:
-                    return f"{stream.value}{_ID_SEP}{_DELAYED_PREFIX}{nonce}"
+                    return f"{stream.value}{_ID_SEP}{_DELAYED_PREFIX}{member}"
+                seen = pair
+                advanced = True
             if len(page) < _SCAN_BATCH:
                 break
-            offset += _SCAN_BATCH
+            if not advanced:
+                # A full page of repeats means one score's tie group fills
+                # the whole page: every page from that score re-returns the
+                # same head, so the only alternatives are looping on it
+                # forever or stepping past the score. Step, and say so —
+                # the unseen tail of that one score is the single shape
+                # keyset pagination over a zset cannot reach.
+                frontier_score = float(page[-1][1])
+                log.warning(
+                    "queue.live_scan_tie_overflow",
+                    stream=stream.value,
+                    score=frontier_score,
+                    batch=_SCAN_BATCH,
+                    backend="redis",
+                )
+                floor = f"({frontier_score}"
+                continue
+            floor = str(float(page[-1][1]))
         return None
 
     async def close(self) -> None:
