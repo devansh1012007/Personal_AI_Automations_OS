@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +49,105 @@ from paa.coder.permissions import PermissionMode
 from paa.coder.shell_tools import BASH_TOOL_NAME
 from paa.core.errors import PaaError
 from paa.core.types import ComplexityModality
+
+_ARTIFACT_TARGET_RE = re.compile(
+    r"\\b(?:create|write|save|generate|produce|make|add|update|edit)\\s+"
+    r"(?:(?:a|an|the|new|file|named|called)\\s+|[`'\\"“])*"
+    r"(?P<path>(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+"
+    r"\\.[A-Za-z0-9][A-Za-z0-9_-]{0,15})",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactVerification:
+    """Presence-only check for explicitly named file deliverables."""
+
+    requested: tuple[str, ...]
+    present: tuple[str, ...]
+    missing: tuple[str, ...]
+    workspace_unavailable: bool = False
+
+    @property
+    def complete(self) -> bool:
+        return not self.missing and not self.workspace_unavailable
+
+
+def verify_requested_artifacts(
+    prompt: str, workspace: Workspace | None
+) -> ArtifactVerification | None:
+    """Check clearly named file targets without guessing semantic completion.
+
+    Only file paths that immediately follow an explicit creation/mutation verb
+    are considered. Content quality, non-file deliverables and implied goals
+    are not inferred. Paths are resolved through the workspace jail before
+    checking regular-file presence.
+    """
+    requested = tuple(dict.fromkeys(
+        match.group("path").rstrip("`'\\"”.,;:!?")
+        for match in _ARTIFACT_TARGET_RE.finditer(prompt)
+    ))
+    if not requested:
+        return None
+    if workspace is None:
+        return ArtifactVerification(
+            requested=requested,
+            present=(),
+            missing=requested,
+            workspace_unavailable=True,
+        )
+
+    from pathlib import PurePosixPath
+    from paa.coder.workspace import WorkspaceViolation, assert_inside_workspace
+
+    present: list[str] = []
+    missing: list[str] = []
+    for raw_path in requested:
+        relative = PurePosixPath(raw_path)
+        if (
+            relative.is_absolute()
+            or not relative.parts
+            or any(part in ("", ".", "..") for part in relative.parts)
+            or (len(raw_path) >= 2 and raw_path[1] == ":")
+            or "\\" in raw_path
+        ):
+            missing.append(raw_path)
+            continue
+        try:
+            target = assert_inside_workspace(
+                workspace, workspace.root.joinpath(*relative.parts)
+            )
+            if target.is_file():
+                present.append(raw_path)
+            else:
+                missing.append(raw_path)
+        except (WorkspaceViolation, OSError, ValueError):
+            missing.append(raw_path)
+    return ArtifactVerification(
+        requested=requested,
+        present=tuple(present),
+        missing=tuple(missing),
+    )
+
+
+def _print_transcript(session: Any) -> None:
+    """Render the durable, post-hook transcript as a compact step trace."""
+    console.print("[bold]session transcript[/bold]")
+    for turn in session.turns:
+        role = getattr(turn.role, "value", str(turn.role))
+        if role == "tool_call":
+            detail = json.dumps(turn.tool_arguments, sort_keys=True, ensure_ascii=False)
+            label = f"tool → {turn.tool_name or 'unknown'}"
+        elif role == "tool_result":
+            detail = turn.content
+            label = f"tool ← {turn.tool_name or 'unknown'}"
+        else:
+            detail = turn.content
+            label = role
+        if len(detail) > 2_000:
+            detail = detail[:2_000] + "… [truncated]"
+        console.print(f"[cyan]{escape(label)}[/cyan] {escape(detail)}")
+
 
 __all__ = ["register_agent"]
 
@@ -101,6 +202,9 @@ def register_agent(app: typer.Typer) -> None:
             help="Auto-approve every ASK. Without this the agent stops and waits.",
         ),
         max_steps: int = typer.Option(25, "--max-steps", help="Cap on think→act cycles."),
+        verbose: bool = typer.Option(
+            False, "--verbose", help="Print the post-hook per-step session transcript."
+        ),
         allow: list[str] = typer.Option(
             None, "--allow", help="Pre-allow a rule, e.g. `read_ledger`."
         ),
@@ -284,16 +388,50 @@ def register_agent(app: typer.Typer) -> None:
                 )
 
                 result = await built.ask(prompt or "")
+                if verbose:
+                    _print_transcript(built.session)
                 console.print()
-                # The model's final text is data: escaped so a stray
-                # bracketed fragment in the answer cannot MarkupError-crash
-                # the CLI after the run's tokens were spent (escape("") is
-                # "", so the no-text fallback below is unchanged).
+                # A model final turn is a loop stop reason, not a proof that
+                # explicit file deliverables exist. Check only unambiguous
+                # requested paths; never infer content correctness.
+                verification = verify_requested_artifacts(
+                    prompt or "", resolved_workspace
+                )
+                incomplete = verification is not None and not verification.complete
+                if verification is not None:
+                    if verification.workspace_unavailable:
+                        console.print(
+                            "[red]deliverables unverifiable[/red]: "
+                            "named file targets require --workspace"
+                        )
+                    else:
+                        console.print(
+                            f"[{'yellow' if incomplete else 'green'}]deliverables: "
+                            f"{len(verification.present)}/{len(verification.requested)} "
+                            "requested files present[/]"
+                        )
+                        if verification.missing:
+                            missing = ", ".join(verification.missing)
+                            console.print(
+                                f"[yellow]missing: {escape(missing)}[/yellow]"
+                            )
+                        else:
+                            console.print(
+                                "[dim]file presence checked; content and semantic "
+                                "correctness are not independently verified[/dim]"
+                            )
+                # The model's final text is data: escape it before Rich renders.
                 console.print(escape(result.final_text) or "[dim](no final text)[/dim]")
                 console.print(
                     f"[dim]{result.steps} steps, {result.tool_calls} tool calls, "
                     f"{result.denied_calls} denied, stopped: {result.stopped_reason}[/dim]"
                 )
+                if incomplete:
+                    console.print(
+                        "[red]incomplete request: one or more explicit file "
+                        "deliverables are missing; resume the session to continue[/red]"
+                    )
+                    raise typer.Exit(1)
             except PaaError as exc:
                 # A model failure (timeout, provider down, modality blocked) must be
                 # reported cleanly rather than dumped as a traceback. The agent's
