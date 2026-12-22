@@ -107,16 +107,7 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - `paa doctor` isolation level reflects the backend's own declaration
   (`isolation_level`, never aspirational — `sandbox/base.py:782`).
 
-## Related documents
-
-- [`architecture/overview.md`](../architecture/overview.md) — entry points.
-- [`backend/overview.md`](../backend/overview.md) — CLI command table.
-- [`modules/coder.md`](coder.md) — `paa agent`.
-- [`interfaces/mcp-server.md`](../interfaces/mcp-server.md) — `paa mcp serve` spawn config and tools.
-- [`operations/deployment-and-runtime.md`](../operations/deployment-and-runtime.md) — `paa serve`.
-
-
-### External harness state directories
+## External harness state directories
 
 Thread harness bindings pass only the environment variables named in their
 per-harness allowlist. They do not inherit the full operator environment.
@@ -137,3 +128,11 @@ The external CLI still runs under its own vendor permissions and PAA's
 declared evidence cap; forwarding its app-state path is not a claim that PAA
 mediates the CLI's native tools. Do not use a process-isolated vendor harness
 for untrusted packages.
+
+## Related documents
+
+- [`architecture/overview.md`](../architecture/overview.md) — entry points.
+- [`backend/overview.md`](../backend/overview.md) — CLI command table.
+- [`modules/coder.md`](coder.md) — `paa agent`.
+- [`interfaces/mcp-server.md`](../interfaces/mcp-server.md) — `paa mcp serve` spawn config and tools.
+- [`operations/deployment-and-runtime.md`](../operations/deployment-and-runtime.md) — `paa serve`.
