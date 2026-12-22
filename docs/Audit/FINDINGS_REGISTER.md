@@ -23,7 +23,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-12-01 | High | correctness / consistency | storage.queue (sqlite_backend + wiring) | src/paa/storage/queue/sqlite_backend.py:341-381 (implementation); src/paa/daemon | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-12-02 | High | correctness / ops | storage.coldlake (minio_backend factory) | src/paa/storage/coldlake/minio_backend.py:589-598 (`boto3.client(...)` — no `reg | likely | CONFIRMED, conditional (agent-27; retitle) | OPEN |
 | F-13-01 | High | correctness | models/anthropic_provider | `src/paa/models/anthropic_provider.py:251-252` (`if request.temperature: body["t | confirmed | CONFIRMED (agent-27) | OPEN |
-| F-14-01 | High | security / docs | skills (usa, contracts) + config | src/paa/config.py:398-400; src/paa/skills/contracts.py:578-580; src/paa/skills/u | confirmed | CONFIRMED (agent-27) | OPEN |
+| F-14-01 | High | security / docs | skills (usa, contracts) + config | src/paa/config.py:477-479; src/paa/skills/contracts.py:578-580; src/paa/skills/u | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-15-01 | High | consistency / honesty | pipelines.compose / cli / runtime | src/paa/pipelines/compose.py:755-779 (stub runner); src/paa/cli/pipeline.py:749  | confirmed | CONFIRMED (agent-27; code comment acknowledges interim state) | OPEN |
 | F-15-02 | High | correctness / replay-integrity | pipelines.rpc_host | src/paa/pipelines/rpc_host.py:270 (`"ctx.use_skill": _WireMethod("use_skill", Ca | confirmed | CONFIRMED, dormant (agent-27; downgrade proposed to Medium) | OPEN |
 | F-15-03 | High | consistency / audit-integrity | pipelines.builtin | src/paa/pipelines/builtin.py:855-861 (emission has `discriminator=f"step-{index} | confirmed | CONFIRMED (agent-27) | OPEN |
@@ -115,7 +115,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-14-05 | Medium | robustness | skills/adapters/mcp (client) | src/paa/skills/adapters/mcp.py:344 (`self._buffer += chunk`, no cap); 358–412 (` | confirmed | not individually verified | OPEN |
 | F-14-06 | Medium | correctness / security | skills/usa + chat/extensions (render) | src/paa/skills/usa.py:289-301 (returns `ok=True`, `output_valid=False`, output c | confirmed | not individually verified | OPEN |
 | F-14-07 | Medium | docs / consistency | skills/secrets vs skills/adapters/mcp | src/paa/skills/secrets.py:18-23 ("The sandbox is never given the secret … never  | confirmed | not individually verified | OPEN |
-| F-15-05 | Medium | security / policy | pipelines.compose / runtime | src/paa/runtime.py:493-498 (`run_composition(...)` without `allowed=`); contrast | confirmed | not individually verified | OPEN |
+| F-15-05 | Medium | security / policy | pipelines.compose / runtime | src/paa/runtime.py:825-831 (`run_composition(...)` without `allowed=`); contrast | confirmed | not individually verified | OPEN |
 | F-15-06 | Medium | reliability | pipelines.packages + registry | src/paa/pipelines/packages.py:1308-1327 (`_stage`: `shutil.rmtree(target)` → `mk | confirmed | not individually verified | OPEN |
 | F-15-07 | Medium | security / policy | pipelines.builtin / rpc_host | src/paa/pipelines/builtin.py:494-521 (commit = grant check + MUTATION_COMMITTED  | confirmed | not individually verified | OPEN |
 | F-15-08 | Medium | correctness / resource-limits | pipelines.base / builtin / compose | src/paa/pipelines/base.py:328-343 (`RunLimits` docstring claims "the facade's bu | confirmed | not individually verified | OPEN |
@@ -323,7 +323,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-25-15 | Low | correctness | validation/patch | src/paa/validation/patch.py:692-699 (`_locate`: `if not needle: return | confirmed | not individually verified | OPEN |
 | F-25-16 | Low | correctness | validation/patch | src/paa/validation/patch.py:535-550 (DELETE branch checks only | confirmed | not individually verified | OPEN |
 | F-25-17 | Low | security (defense-in-depth) | validation/test_runner + engine | src/paa/validation/test_runner.py:178-179 (`command.extend(extra_args); | confirmed | not individually verified | OPEN |
-| F-25-18 | Low | security (fail-open posture) | runtime | src/paa/runtime.py:940-950 (`except Exception: log.warning("runtime.validator_un | confirmed | not individually verified | OPEN |
+| F-25-18 | Low | security (fail-open posture) | runtime | src/paa/runtime.py:1628-1629 (`except Exception: log.warning("runtime.validator_un | confirmed | not individually verified | OPEN |
 | F-26-17 | Low | correctness / robustness | ledger/events + ledger/store | src/paa/ledger/events.py:172 (`recorded_at` caller-supplied, only tz-checked), s | confirmed | not individually verified | OPEN |
 | F-26-18 | Low | correctness | ledger/replay | src/paa/ledger/replay.py:262-265 (`TaskPhase(payload.get("resume_phase", ...))`  | confirmed | not individually verified | OPEN |
 | F-26-19 | Low | roadmap gap / security | ledger/mandate | src/paa/ledger/mandate.py:161-162 (`Scope`: workspace/permission_mode/budget/pip | confirmed | not individually verified | OPEN |
@@ -367,7 +367,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-25-20 | Nit | robustness | validation/patch | src/paa/validation/patch.py:827-852 (`os.fsync(stream.fileno())` at :844; | confirmed | not individually verified | OPEN |
 | F-25-21 | Nit | correctness (cosmetic) | validation/patch | src/paa/validation/patch.py:567-568, 610 (`newline = "\r\n" if "\r\n" in text el | confirmed | not individually verified | OPEN |
 | F-01-07 | Improvement | architecture | src/paa/api, src/paa/tui | src/paa/api/app.py:74-81 (function-local `from paa.tui.runner import build_panel | confirmed | not individually verified | OPEN |
-| F-01-09 | Improvement | robustness | src/paa/runtime.py | src/paa/runtime.py:760-790 (`except Exception` at :768, :778, :788; intent state | confirmed | not individually verified | OPEN |
+| F-01-09 | Improvement | robustness | src/paa/runtime.py | src/paa/runtime.py:1020-1052 (`except Exception` at :1028, :1038, :1048; intent state | confirmed | not individually verified | OPEN |
 | F-03-09 | Improvement | security / docs | storage schema, paa.ledger.store | src/paa/storage/relational/schema_sqlite.sql:36-74 and src/paa/storage/relationa | confirmed | not individually verified | OPEN |
 | F-04-14 | Improvement | correctness (defense-in-depth) | coder.agent vs pipelines.replay | `src/paa/coder/agent.py:378-384` (guidance strings "do not re-run" injected as a | likely | not individually verified | OPEN |
 | F-06-11 | Improvement | security / diagnostics | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:668-689 (`_detect_runtime` = membership in `do | confirmed | not individually verified | OPEN |

@@ -12,4 +12,4 @@
   4. Budget honesty: PAA sees no token counts from external CLIs, so spend caps for those segments are enforced at the provider dashboard and recorded as such; wall-clock and concurrency are enforced in PAA.
   5. Vendor facts are verified per installed version before a row loses its ASSUMED marking; unverified facts carry `verified=false` and the row says what is assumed. ACP field names are checked against the current ACP spec and each installed CLI before any T2 claim (ADR-0053's wire format was written without the live spec).
 - **Consequences:** docs and reports stop claiming control they do not have; the boundary becomes legible per segment; the gate for upgrading a tier is an integration test, not a docstring.
-- **References:** `docs/plans/archive/2026-12-18-ambient-orchestrator.md` §2.1; ADR-0053, ADR-0059.
+- **References:** `docs/plans/archive/2026-12-18-ambient-orchestrator.md` §2.1 (archived 2026-12-21); ADR-0053, ADR-0059.

@@ -2,6 +2,12 @@
 
 Branch: `feat/interop-manifest-dispatch-harness-conformance` → `main`
 
+> **CLOSED — merged as PR #70** (merge commit 35783ab6, 2026-12-21T11:36Z).
+> Final head ec78ab40, all 10 CI checks green; CI on main post-merge success
+> 2026-12-21T11:36:44Z. Residual debt is tracked as the 20261221-completion
+> run's C-list C1–C7; operator-gated items unchanged (§10.5 vendor smoke,
+> §16.7 live evidence, Droid continuation, ADR-0058 confirmations).
+
 ## What this PR delivers (per wave)
 
 - **Wave 0-1 (recon + ledger/replay/journal core)**: canonical event vocabulary,
@@ -83,7 +89,10 @@ Branch: `feat/interop-manifest-dispatch-harness-conformance` → `main`
 - `mypy src` — clean (305 files).
 - `pytest tests/models tests/agents tests/storage tests/conventions` — green
   (incl. the 9-test conformance suite and the 4-test routing-corpus suite).
-- `scripts/verify_code_map_refs.py` — every reference verifies.
+- `scripts/verify_code_map_refs.py` — **did NOT verify at the final head**: 15
+  CODE_MAP.md anchors went stale when review-fix insertions shifted lines
+  (commit 886cee83 records it; re-run 2026-12-21: "15 broken reference(s)");
+  re-pinned in-run by W1-IMPL-01 (8dbe7443; verifier now exits 0).
 - Conventions doc-lock tests — green.
 
 ## Known deferrals (recorded, not silent)

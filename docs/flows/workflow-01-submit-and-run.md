@@ -9,7 +9,7 @@ to `MUTATION_COMMITTED`. All paths verified against `src/paa/agents/orchestrator
 |---|---|---|
 | CLI | `paa submit "fix the login bug"` | `cli/main.py:143` → `Runtime.submit()` |
 | API | `POST /tasks?run=true` | `api/app.py:107` → `Runtime.submit()` + `Runtime.run()` |
-| Programmatic | `rt.submit_and_run("...")` | `runtime.py:564` |
+| Programmatic | `rt.submit_and_run("...")` | `runtime.py:752` |
 
 ## Step-by-step execution
 

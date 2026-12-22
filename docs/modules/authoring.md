@@ -99,7 +99,7 @@ docstring says so, `pipelines/base.py:130`):
 | -32001 | `BudgetExceeded` | `BudgetExceededError` (`core/errors.py:130`) |
 | -32002 | `PermissionDenied` | `PermissionDeniedError` (`core/errors.py:198`) |
 | -32003 | `GateRejected` | `GateRejectedError` (`pipelines/base.py:143`) |
-| -32004 | `Diverged` | `PipelineDivergedError` (`:148`); `ToolSequenceDivergedError` (`pipelines/replay.py:224`) on the tool path |
+| -32004 | `Diverged` | `PipelineDivergedError` (`pipelines/base.py:149`); `ToolSequenceDivergedError` (`pipelines/replay.py:343`) on the tool path |
 | -32005 | `Cancelled` | `PipelineCancelledError` (`pipelines/base.py:168`) |
 | -32006 | `CapabilityNotGranted` | `CapabilityNotGrantedError` (:174) |
 | -32007 | `InvalidParams` | `InvalidCallParamsError` (:174) |

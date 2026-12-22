@@ -552,16 +552,23 @@ _NO_PHASE_CHANGE = frozenset(
         EventType.PIPELINE_PACKAGE_REFUSED,
         EventType.SUBAGENT_DISPATCH_ASSIGNED,
         EventType.SUBAGENT_DISPATCH_REFUSED,
-        # W2 (interop spec §5.4) — the four delegated-child lifecycle events
-        # live here for the same reason the dispatch pair above does: a
-        # delegated child runs on its parent's correlation, moves no task
-        # phase, closes nothing, and is never terminal. The child's own fate
-        # is the event payload; the parent lineage's phase belongs to the
-        # parent's own events.
+        # W2 (interop spec §5.4) — the five delegated-child events live here
+        # for the same reason the dispatch pair above does: a delegated
+        # child runs on its parent's correlation, moves no task phase,
+        # closes nothing, and is never terminal. The child's own fate is
+        # the event payload; the parent lineage's phase belongs to the
+        # parent's own events. The fifth member, USAGE_LATE (T-307's
+        # design, landed by T-309), is the same reasoning with one more
+        # clause: a late-usage correction row is *evidence only* — the
+        # settle never re-opens (its own pin), so claiming it here is
+        # exactly what keeps a journaled row off the unknown_events path
+        # and its per-row warning; until an emitter lands, the member is
+        # contract-only (types.py's doc rows carry the payload contract).
         EventType.SUBAGENT_CHILD_STARTED,
         EventType.SUBAGENT_CHILD_FINISHED,
         EventType.SUBAGENT_CHILD_FAILED,
         EventType.SUBAGENT_CHILD_OUTCOME_UNKNOWN,
+        EventType.SUBAGENT_CHILD_USAGE_LATE,
     }
 )
 

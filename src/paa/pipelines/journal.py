@@ -132,6 +132,13 @@ class CallRecord:
     never recorded one (FAILED, PROPOSED) or when the blobbed original
     was not resolvable at fold time. ``result_sha256`` is the attested
     digest when the row carries one; an unresolved blob carries none.
+    ``call_id`` is the §6.4 idempotency key the RPC host derived for a
+    reshaped call (``call_agent:{key}`` / ``gate:{digest}`` /
+    ``policy_check:{action}:{resource}``), carried on the PROPOSED row so
+    a restarted host's fold can rebuild the cross-run idempotency
+    registry; ``None`` on rows written without one (legacy rows, the
+    untouched capability methods) — those simply do not participate in
+    that registry.
     """
 
     seq: int
@@ -143,6 +150,7 @@ class CallRecord:
     result_sha256: str | None = None
     result: Any = None
     error: str | None = None
+    call_id: str | None = None
     state_version: int | None = field(default=None)
 
 
@@ -336,7 +344,12 @@ class CallJournal:
     # -- calls ---------------------------------------------------------------
 
     async def call_proposed(
-        self, seq: int, method: str, params: Mapping[str, Any]
+        self,
+        seq: int,
+        method: str,
+        params: Mapping[str, Any],
+        *,
+        call_id: str | None = None,
     ) -> LedgerEvent:
         """Append PIPELINE_CALL_PROPOSED — the ledger-before-effect point.
 
@@ -344,6 +357,14 @@ class CallJournal:
         already wrote is a driver bug (the replay path answers from the
         record instead of re-proposing), and a non-positive seq cannot be
         monotonic. Both are refused before anything is appended.
+
+        ``call_id`` is the §6.4 idempotency identity a reshaped RPC call is
+        deduplicated by across restarts: the host derives it before this
+        row lands so the row itself carries the registry key, and a fold
+        of these rows can rebuild the registry without re-parsing the
+        call. It is an additive, optional payload field — rows written
+        without one (the untouched capability methods, older journals)
+        simply carry none, and the fold reads ``None`` for them.
         """
         if seq < 1:
             raise ValueError(f"CallJournal seq must be >= 1, got {seq}")
@@ -359,6 +380,8 @@ class CallJournal:
             "params_sha256": params_sha,
             "params_shape": params_shape(params),
         }
+        if call_id is not None:
+            payload["call_id"] = call_id
         return await self._append(
             EventType.PIPELINE_CALL_PROPOSED, payload, f"call:{seq}:PROPOSED"
         )
@@ -550,6 +573,8 @@ def fold_call_journal(
                 or (prior.params_sha256 if prior else None),
                 params_shape=_safe_str(payload.get("params_shape"))
                 or (prior.params_shape if prior else None),
+                call_id=_safe_str(payload.get("call_id"))
+                or (prior.call_id if prior else None),
                 state_version=version,
             )
         elif etype is EventType.PIPELINE_CALL_COMPLETED:
@@ -562,6 +587,7 @@ def fold_call_journal(
                 params_shape=(prior.params_shape if prior else None),
                 result_sha256=_safe_str(payload.get("result_sha256")),
                 result=_decode_result(payload),
+                call_id=(prior.call_id if prior else None),
                 state_version=version,
             )
         else:
@@ -573,6 +599,7 @@ def fold_call_journal(
                 params_sha256=(prior.params_sha256 if prior else None),
                 params_shape=(prior.params_shape if prior else None),
                 error=_safe_str(payload.get("reason")),
+                call_id=(prior.call_id if prior else None),
                 state_version=version,
             )
         if prior is None or _precedence[candidate.outcome] >= _precedence[prior.outcome]:

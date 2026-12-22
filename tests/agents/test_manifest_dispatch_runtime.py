@@ -221,7 +221,10 @@ class TestMandateDerivedDispatch:
         assert len(assigned) == 1
         # The reservation was taken before launch (post-reservation view
         # journaled) and the completion reconciled with unknown usage —
-        # the bound the child launched under is the charge.
+        # the bound the child launched under is the charge. The default
+        # worker attests no usage (its int seam's 0 is the legacy
+        # under-count, typed `unavailable` — see the delegated-budget-
+        # settle suite), so the unknown-usage rule applies.
         assert assigned[0].payload["budget_remaining_steps"] == 4
         ledger_view = orchestrator._budget_ledgers[cid]
         assert ledger_view.committed == 1
