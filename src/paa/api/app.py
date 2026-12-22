@@ -154,6 +154,16 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     _auth = [Depends(_require_bearer_token)]
 
+    async def _require_task_lineage(cid: uuid.UUID) -> None:
+        """Reject audit-only ledger histories from task-control endpoints."""
+        if await runtime.ledger.head(cid) is None:
+            raise HTTPException(status_code=404, detail="no such task")
+        from paa.ledger.recovery import is_task_lineage
+
+        events = await runtime.ledger.read_correlation(cid)
+        if not is_task_lineage(cid, events):
+            raise HTTPException(status_code=404, detail="no such task")
+
     # -- health --------------------------------------------------------
     @app.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -235,14 +245,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     @app.get("/tasks/{correlation_id}", response_model=TaskStatusResponse)
     async def task_status(correlation_id: str) -> TaskStatusResponse:
         cid = _parse_uuid(correlation_id)
-        head = await runtime.ledger.head(cid)
-        if head is None:
-            raise HTTPException(status_code=404, detail="no such task")
-        from paa.ledger.recovery import is_task_lineage
-
-        events = await runtime.ledger.read_correlation(cid)
-        if not is_task_lineage(cid, events):
-            raise HTTPException(status_code=404, detail="no such task")
+        await _require_task_lineage(cid)
         p = await runtime.project(cid)
         return TaskStatusResponse(
             correlation_id=p.correlation_id,
@@ -263,6 +266,7 @@ def create_app(runtime: Runtime) -> FastAPI:
            dependencies=_auth)
     async def clear_gate(correlation_id: str, body: GateRequest) -> TaskStatusResponse:
         cid = _parse_uuid(correlation_id)
+        await _require_task_lineage(cid)
         from paa.core.errors import PaaError
 
         try:
@@ -287,8 +291,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         ``ledger.head``, like ``task_status``.
         """
         cid = _parse_uuid(correlation_id)
-        if await runtime.ledger.head(cid) is None:
-            raise HTTPException(status_code=404, detail="no such task")
+        await _require_task_lineage(cid)
         correction = body.get("correction")
         if not isinstance(correction, str) or not correction:
             raise HTTPException(
