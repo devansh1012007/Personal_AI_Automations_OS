@@ -101,7 +101,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Location: src/paa/cli/main.py:575-576 (`doctor` calls `get_settings()` unguarded), src/paa/cli/main.py:965-984 (`_settings_or_refuse`, the only guard) and init_wizard.py:455-460; also unguarded at chat.py:100 (`_resolved_settings`), chat.py:322 (theme door), acp.py:91 (`Runtime.build`), src/paa/cli/mcp.py:148, eval.py:176, thread.py:126, skills.py:75 (`Runtime.build`).
 - Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:992-1006); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
-- Expected: the doctor's own charter — test_doctor.py:125 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
+- Expected: the doctor's own charter — test_doctor.py:126-140 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
 - Actual: raw pydantic `ValidationError` traceback on stderr, exit 1, from the very command whose job is diagnosing misconfiguration. Same shape for chat/tui/mcp/eval/thread/skills/agent.
 - Impact: first-run users meeting a bad `.env` (the file `paa init` taught them to hand-edit) get a wall of Python instead of the actionable message.
 - Recommended fix: route every command's settings acquisition through `_settings_or_refuse` (or a CLI callback guard).
@@ -207,7 +207,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: docs / ux
 - Component: README + cli/main.py
-- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:1260 (`entity: str = typer.Argument(...)`).
+- Location: README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:1407-1410 (`entity: str = typer.Argument(...)`).
 - Trigger: a new user pastes the README line.
 - Expected: either the README shows `paa memory facts <entity>` or the command lists something useful with no argument.
 - Actual: typer usage error, exit 2.

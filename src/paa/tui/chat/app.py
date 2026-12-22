@@ -127,7 +127,7 @@ SLASH_COMMANDS: Final[dict[str, str]] = {
     "/compact": "toggle compact density",
     "/fork": "branch a session from a turn (not yet in this build)",
     "/export": "write the transcript to a markdown file",
-    "/model": "show or set the model (echo is the offline default)",
+    "/model": "show or set the model; save persists it (opt-in)",
     "/doctor": "chat-surface checks",
     "/help": "list the slash commands",
     "/quit": "leave paa chat",
@@ -615,6 +615,7 @@ class ChatApp(App[None]):
             isolated=self.isolated,
             model=self._wiring.settings.model,
             policy_mode=self.policy_mode,
+            model_source=getattr(self._wiring, "model_source", None),
         )
 
     # -- turns -------------------------------------------------------------------
@@ -992,15 +993,24 @@ class ChatApp(App[None]):
             self.system_line(microcopy(ErrorKind.STORAGE, exc))
 
     async def model_command(self, argument: str) -> None:
-        """/model — show the model (echo first) or set it for subsequent turns."""
+        """/model — show the model (with its source) or set it for later turns."""
+        if argument == "save":
+            self._save_model_choice()
+            return
         if not argument:
             note = (
                 "  (offline, deterministic)"
                 if self._wiring.settings.model == "echo"
                 else ""
             )
+            from paa.config import chat_model_source_label
+
+            label = chat_model_source_label(
+                getattr(self._wiring, "model_source", None)
+            )
             self.system_line(
-                f"model: {self._wiring.settings.model}{note} — set with /model "
+                f"model: {self._wiring.settings.model}{note}"
+                f"{f' ({label})' if label else ''} — set with /model "
                 "<name> (e.g. /model echo); the change applies from the next "
                 "turn, session and memory unchanged"
             )
@@ -1022,6 +1032,40 @@ class ChatApp(App[None]):
             "it. The session, its facts and the ledger are unchanged."
         )
         self.journal.log("ui.model_set", model=argument)
+
+    def _save_model_choice(self) -> None:
+        """/model save — persist the current model as PAA_CHAT__MODEL (opt-in).
+
+        The write goes through :func:`paa.config.set_env_key` (one key,
+        atomic, nothing else in the file touched) and the confirmation names
+        the exact file written — the CWD ``.env``, the same file config
+        itself reads on the next boot.
+        """
+        if not getattr(self._wiring.settings, "save_model_choice", False):
+            self.system_line(
+                "model persistence is opt-in: set PAA_CHAT__SAVE_MODEL_CHOICE=1 "
+                "(env or .env) and retry. Nothing was written."
+            )
+            return
+        from pathlib import Path
+
+        from paa.config import CHAT_MODEL_ENV_KEY, set_env_key
+
+        path = Path.cwd() / ".env"
+        try:
+            set_env_key(path, CHAT_MODEL_ENV_KEY, self._wiring.settings.model)
+        except OSError as exc:
+            self.system_line(microcopy(ErrorKind.STORAGE, exc))
+            return
+        self.system_line(
+            f"saved model {self._wiring.settings.model} to {path} as "
+            f"{CHAT_MODEL_ENV_KEY} — the next `paa chat` boots with it"
+        )
+        self.journal.log(
+            "ui.model_saved",
+            model=self._wiring.settings.model,
+            path=str(path),
+        )
 
     async def show_doctor(self) -> None:
         """/doctor — the checks this surface can actually run, honestly labelled."""

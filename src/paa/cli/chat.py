@@ -150,20 +150,30 @@ def _parse_session_id(value: str | None) -> uuid.UUID | None:
         raise typer.Exit(1) from None
 
 
-def _resolved_settings(model: str | None) -> Settings:
-    """Process settings with the ``--model`` override applied to the chat slot.
+def _resolved_settings(model: str | None) -> tuple[Settings, str]:
+    """Process settings with the chat-model resolution applied (issue #56).
+
+    Returns the settings *and* the source that chose the chat model. The
+    documented precedence lives in :func:`paa.config.resolve_chat_model`
+    (``--model`` > ``PAA_CHAT__MODEL`` > ``PAA_MODELS__LOCAL_PROVIDER`` >
+    the echo default), so the attribution printed here and carried into the
+    wiring cannot drift apart.
 
     The copy is detached from the cached settings (``get_settings`` is
     ``lru_cache``d and its return value is shared) so a one-shot command can
     carry an override without writing anything back into the cache.
     """
-    from paa.config import get_settings
+    from paa.config import get_settings, resolve_chat_model
 
     base = get_settings()
-    if model is None or model == base.chat.model:
-        return base
-    return base.model_copy(
-        update={"chat": base.chat.model_copy(update={"model": model})}
+    effective, source = resolve_chat_model(model, base.chat, base.models)
+    if effective == base.chat.model:
+        return base, source
+    return (
+        base.model_copy(
+            update={"chat": base.chat.model_copy(update={"model": effective})}
+        ),
+        source,
     )
 
 
@@ -228,6 +238,7 @@ async def _run_tui(
     *,
     start_on_console: bool = False,
     theme: Theme | None = None,
+    model_source: str | None = None,
 ) -> None:
     """Build the runtime, wire the chat surface, run the Textual app.
 
@@ -241,7 +252,9 @@ async def _run_tui(
 
     runtime = await Runtime.build(settings)
     try:
-        wiring = ChatWiring.from_runtime(runtime, settings=settings.chat)
+        wiring = ChatWiring.from_runtime(
+            runtime, settings=settings.chat, model_source=model_source
+        )
         _redirect_runtime_logs_to_file(wiring.home)
         chat_app = ChatApp(
             wiring,
@@ -309,8 +322,8 @@ def chat(
     model: str | None = typer.Option(
         None,
         "--model",
-        help="Registry model name backing the turns. Default: PAA_CHAT__MODEL, "
-        "which is 'echo' (offline, deterministic).",
+        help="Registry model name backing the turns. Precedence: this flag > "
+        "PAA_CHAT__MODEL > PAA_MODELS__LOCAL_PROVIDER > 'echo' (offline).",
     ),
     open_console: bool = typer.Option(
         False,
@@ -351,13 +364,15 @@ def chat(
         raise typer.Exit(2)
 
     parsed_session = _parse_session_id(session)
-    settings = _resolved_settings(model)
+    settings, model_source = _resolved_settings(model)
     _check_model(settings)
 
     if plain:
         from paa.tui.chat.plain import run_plain_session
 
-        run_plain_session(settings, session_id=parsed_session)
+        run_plain_session(
+            settings, session_id=parsed_session, model_source=model_source
+        )
         return
 
     # The theme resolves on the TUI path only, after the plain early-return
@@ -384,6 +399,7 @@ def chat(
                 parsed_session,
                 start_on_console=open_console,
                 theme=selected_theme,
+                model_source=model_source,
             )
         )
     except KeyboardInterrupt:  # pragma: no cover — the TUI handles Ctrl+C itself

@@ -30,12 +30,19 @@ from paa.tui.chat.wiring import ChatWiring
 
 
 def _runtime(ledger: LedgerStore, db: Database, home: Path, **extra: Any) -> Any:
-    """The runtime surface ``from_runtime`` composes from (the CLI shape)."""
+    """The runtime surface ``from_runtime`` composes from (the CLI shape).
+
+    ``chat`` and ``models`` ride along since issue #56: a bare
+    ``from_runtime`` derives the model attribution from exactly those two
+    slots, so the fake must carry them the way a real ``Runtime`` does.
+    """
     settings = SimpleNamespace(
         home=home,
         policy=SimpleNamespace(mode=PermissionMode.ASK),
         context=None,
         storage=None,
+        chat=ChatSettings(),
+        models=SimpleNamespace(local_provider="echo"),
     )
     for key, value in extra.items():
         setattr(settings, key, value)
@@ -252,3 +259,108 @@ class TestCuratorDegradeRedaction:
         error = str(logged[0].get("error", ""))
         assert "sk-abcdef123456" not in error
         assert "***REDACTED***" in error
+
+
+class TestModelSourceAttribution:
+    """The wiring carries *where the model choice came from* (issue #56).
+
+    ``/model`` and the headers attribute the current model to a source
+    instead of showing a bare name; the wiring is the value those surfaces
+    read, so its three construction paths pin the attribution contract.
+    """
+
+    async def test_from_runtime_derives_the_default_echo_source(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """Nothing configured anywhere: the wiring says so honestly."""
+        wiring = ChatWiring.from_runtime(
+            _runtime(ledger, db, paa_home), settings=ChatSettings()
+        )
+        assert wiring.model_source == "default-echo"
+
+    async def test_from_runtime_derives_an_adopted_provider(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """Chat untouched + a configured models layer: chat adopted it."""
+        runtime = _runtime(ledger, db, paa_home)
+        runtime.settings.models = SimpleNamespace(local_provider="ollama")
+        wiring = ChatWiring.from_runtime(runtime, settings=ChatSettings())
+        assert wiring.model_source == "models-local-provider"
+        assert wiring.settings.model == "ollama"
+
+    async def test_from_runtime_passes_an_explicit_source_through(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """The CLI path states the resolver's source; no re-derivation."""
+        runtime = _runtime(ledger, db, paa_home)
+        # A models layer that would derive something *else* proves the
+        # explicit value wins without a re-resolve.
+        runtime.settings.models = SimpleNamespace(local_provider="ollama")
+        wiring = ChatWiring.from_runtime(
+            runtime, settings=ChatSettings(), model_source="cli-flag"
+        )
+        assert wiring.model_source == "cli-flag"
+
+    async def test_from_parts_defaults_to_untracked(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """``None`` (the from_parts default) means "not tracked"."""
+        wiring = ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            model=EchoChatModel(),
+        )
+        assert wiring.model_source is None
+
+    async def test_from_parts_accepts_an_explicit_source(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        wiring = ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            model=EchoChatModel(),
+            model_source="chat-env",
+        )
+        assert wiring.model_source == "chat-env"
+
+    async def test_with_model_stamps_in_session(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """A /model switch is the operator's in-session choice.
+
+        The stamp must overwrite whatever boot-time source the wiring
+        carried — the switch *changed* the provenance — and survive a
+        second switch unchanged.
+        """
+        wiring = ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            model=EchoChatModel(),
+            model_source="cli-flag",
+        )
+        switched = wiring.with_model("echo")
+        assert switched.model_source == "in-session"
+
+        twice = switched.with_model("echo")
+        assert twice.model_source == "in-session"
+
+    async def test_with_model_stamps_in_session_over_an_untracked_wiring(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """A /model switch is tracked even on a wiring built without one."""
+        wiring = ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            model=EchoChatModel(),
+        )
+        assert wiring.model_source is None
+        switched = wiring.with_model("echo")
+        assert switched.model_source == "in-session"
