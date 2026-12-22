@@ -54,6 +54,21 @@ class TestOpenTaskCorrelations:
 
         assert [str(head.correlation_id) for head in heads] == [str(task_id)]
 
+    async def test_scan_budget_bounds_audit_only_history_walk(
+        self, ledger: LedgerStore
+    ) -> None:
+        audit_ids = [uuid.uuid4() for _ in range(3)]
+        task_id = uuid.uuid4()
+        for cid in audit_ids:
+            await ledger.append(_event(cid, EventType.CHAT_SESSION_STARTED))
+        await ledger.append(_event(task_id, EventType.TASK_REQUESTED))
+
+        heads = await open_task_correlations(
+            ledger, limit=1, page_size=1, max_scanned=2
+        )
+
+        assert heads == []
+
     async def test_mixed_histories_stay_in_the_task_list(
         self, ledger: LedgerStore
     ) -> None:
