@@ -105,7 +105,14 @@ class TestMemoryRemember:
         assert second["outcome"] == "quarantined"
         assert negative["outcome"] == "ignored"
         assert negative["facts_written"] == []
+        assert negative["signal_id"]
         assert "unsupported explicit negation" in negative["error"]
+        stored = await h.db.fetch_one(
+            "SELECT sync_status, error_detail FROM cold_lake_signals WHERE id = ?",
+            (negative["signal_id"],),
+        )
+        assert stored["sync_status"] == "processed"
+        assert stored["error_detail"] == negative["error"]
         assert await h.db.fetch_value(
             "SELECT COUNT(*) FROM hot_serving_unresolved_buffer WHERE resolved_at IS NULL"
         ) == 1
