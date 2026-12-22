@@ -20,10 +20,12 @@ import threading
 import time
 import uuid
 from io import StringIO
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from dotenv import dotenv_values
 from rich.console import Console
 
 from paa.core.errors import StorageError
@@ -50,10 +52,15 @@ class _FakeWiring:
 
     def __init__(self, service: Any) -> None:
         self.service = service
-        self.settings = SimpleNamespace(model="echo", cross_session_episodic=False)
+        self.settings = SimpleNamespace(
+            model="echo",
+            cross_session_episodic=False,
+            save_model_choice=False,
+        )
         self.permission_mode = SimpleNamespace(value="ask")
         self.home = None
         self.db = None
+        self.model_source: str | None = None
         self.resilient = SimpleNamespace(breaker_open=False, reset=lambda: None)
 
 
@@ -330,3 +337,136 @@ def test_terminal_sanitizer_bounds_the_whole_stream() -> None:
     assert len(sanitizer.feed("a" * 60_000)) == 60_000
     assert len(sanitizer.feed("b" * 60_000)) == 40_000
     assert sanitizer.feed("overflow") == ""
+
+
+# ---------------------------------------------------------------------------
+# /model attribution and persistence (issue #56): a bare /model says where
+# the model choice came from, and /model save persists it only when the
+# operator opted in.
+# ---------------------------------------------------------------------------
+
+
+class TestModelAttribution:
+    def _run(
+        self,
+        loop_thread: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        lines: list[str],
+        *,
+        model_source: str | None = None,
+        model: str = "echo",
+        save_model_choice: bool = False,
+    ) -> str:
+        chat = _chat(loop_thread, _FoldingService())
+        chat._wiring.model_source = model_source
+        chat._wiring.settings.model = model
+        chat._wiring.settings.save_model_choice = save_model_choice
+        monkeypatch.chdir(tmp_path)
+        _feed(monkeypatch, [*lines, "/quit"])
+        chat.run()
+        return chat._console.file.getvalue()  # type: ignore[attr-defined]
+
+    def test_a_bare_model_shows_the_source_attribution(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """/model renders "(from …)" — the wiring's model_source, verbatim."""
+        out = self._run(
+            loop_thread, monkeypatch, tmp_path, ["/model"], model_source="chat-env"
+        )
+        assert "model: echo" in out
+        assert "(from PAA_CHAT__MODEL)" in out
+
+    def test_a_bare_model_names_the_adoption_source(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        out = self._run(
+            loop_thread,
+            monkeypatch,
+            tmp_path,
+            ["/model"],
+            model="ollama",
+            model_source="models-local-provider",
+        )
+        assert "model: ollama (from PAA_MODELS__LOCAL_PROVIDER)" in out
+
+    def test_an_untracked_wiring_omits_the_parenthetical(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """``model_source=None`` invents no attribution."""
+        out = self._run(
+            loop_thread, monkeypatch, tmp_path, ["/model"], model_source=None
+        )
+        assert "model: echo" in out
+        assert "(from" not in out
+
+    def test_the_header_shows_the_model_with_its_source(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        out = self._run(
+            loop_thread,
+            monkeypatch,
+            tmp_path,
+            [],
+            model="ollama",
+            model_source="cli-flag",
+        )
+        assert "model:ollama (from --model)" in out
+
+
+class TestModelSave:
+    def test_save_with_opt_in_writes_paa_chat_model_and_confirms(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """/model save persists to the CWD .env through set_env_key."""
+        chat = _chat(loop_thread, _FoldingService())
+        chat._wiring.settings.model = "ollama"
+        chat._wiring.settings.save_model_choice = True
+        monkeypatch.chdir(tmp_path)
+        _feed(monkeypatch, ["/model save", "/quit"])
+        chat.run()
+
+        env = tmp_path / ".env"
+        assert env.is_file(), "the opt-in save must write the CWD .env"
+        assert dotenv_values(env)["PAA_CHAT__MODEL"] == "ollama"
+        out = chat._console.file.getvalue()  # type: ignore[attr-defined]
+        assert "saved model ollama" in out
+        assert str(env) in out
+        assert "ui.model_saved" in _events(chat)
+
+    def test_save_updates_an_existing_env_file_in_place(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A second save moves the key, never duplicates it."""
+        chat = _chat(loop_thread, _FoldingService())
+        chat._wiring.settings.save_model_choice = True
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".env").write_text(
+            "# operator's own comment\nPAA_HOME=/tmp/one\n", encoding="utf-8"
+        )
+        _feed(monkeypatch, ["/model save", "/quit"])
+        chat.run()
+
+        body = (tmp_path / ".env").read_text(encoding="utf-8")
+        assert body.count("PAA_CHAT__MODEL=") == 1
+        assert "# operator's own comment" in body
+
+    def test_save_without_opt_in_writes_nothing(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Default off: the door refuses by name and touches no file.
+
+        Rewriting the operator's config is their word, not a slash
+        command's side effect — the refusal says exactly how to opt in.
+        """
+        chat = _chat(loop_thread, _FoldingService())
+        chat._wiring.settings.save_model_choice = False
+        monkeypatch.chdir(tmp_path)
+        _feed(monkeypatch, ["/model save", "/quit"])
+        chat.run()
+
+        assert not (tmp_path / ".env").exists()
+        out = chat._console.file.getvalue()  # type: ignore[attr-defined]
+        assert "opt-in" in out
+        assert "Nothing was written." in out
+        assert "ui.model_saved" not in _events(chat)

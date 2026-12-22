@@ -137,7 +137,7 @@ correlations (`delegation.py:167`).
   call; `SecretValue.__str__`/`__repr__` return `"***"` (`secrets.py:106`).
 - `SecretBroker.lease()` invalidates the handle on exit
   (`secrets.py:541`).
-- Config stores secret *names*, never values (`config.py:116`).
+- Config stores secret *names*, never values (`config.py:126-132`).
 
 ### 13. Sandbox output capture cap
 
