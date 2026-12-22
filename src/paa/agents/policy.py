@@ -25,7 +25,7 @@ from paa.core.types import AgentRole, Permission, PermissionMode
 from paa.ledger.profiles import SENSITIVE_PERMISSIONS, PolicyProfile
 from paa.storage.relational.base import RelationalBackend
 
-__all__ = ["PolicyRiskAgent", "PolicyVerdict"]
+__all__ = ["PolicyRiskAgent", "PolicyVerdict", "StepClassification"]
 
 log = structlog.get_logger(__name__)
 
@@ -258,6 +258,9 @@ class PolicyRiskAgent(Agent):
         steps: list[dict[str, Any]] = message.payload.get("steps", [])
         goal: str = message.payload.get("goal", "")
         blob = self._render(goal, steps)
+        # The server-derived classification of every step (issue #103): the
+        # floor the planner's own metadata is merged on top of, never under.
+        derived = [classify_step(step) for step in steps]
 
         rule_block, rule_gate = await self._check_rules(blob)
         # LOCKDOWN runs first: its air-gap refusal — the promise the mode
@@ -267,8 +270,14 @@ class PolicyRiskAgent(Agent):
         # xfail that pinned this reorder lives no more).
         checks = (
             self._check_lockdown(blob, steps, ctx),
-            self._check_permissions(steps, ctx),
+            self._check_permissions(steps, ctx, derived),
             self._check_irreversible(blob, ctx),
+            # The plan/execution contradiction refusal sits AFTER the
+            # irreversible scan (issue #103): under SAFE the mode's own
+            # reason — "irreversible operation under SAFE mode" — is the one
+            # the ledger must carry, so the contradiction refusal answers
+            # only where SAFE's did not.
+            self._check_step_integrity(steps, derived),
             self._check_read_only(blob, ctx),
             self._check_paths(blob),
             rule_block,
@@ -284,8 +293,8 @@ class PolicyRiskAgent(Agent):
                 )
                 return AgentResult.success(verdict, confidence=1.0)
 
-        risk = self._risk_score(steps, blob)
-        gate, reason = self._needs_gate(risk, steps, ctx)
+        risk = self._risk_score(steps, blob, derived)
+        gate, reason = self._needs_gate(risk, steps, ctx, derived)
         if rule_gate is not None and not gate:
             # An operator-authored ``gate`` rule is explicit policy: the plan
             # is approved, but only a human may let it run. Routed into the
@@ -294,17 +303,74 @@ class PolicyRiskAgent(Agent):
             gate, reason = True, f"operator rule {rule_gate!r} matched; human gate required"
         self._record_latency(started)
 
-        return AgentResult.success(
-            PolicyVerdict.approved(risk_score=risk, gate=gate, reason=reason),
-            confidence=1.0,
+        # The derived classification rides on the approved verdict itself
+        # (issue #103, additive and replay-safe): the same server-derived
+        # facts the gate decided on are what the clearance, the gate
+        # question and the ledger record — not a re-derivation. Attached
+        # after construction rather than as ``approved()`` parameters
+        # because PINNED_ANCHORS pins ``policy.py:256`` to ``async def
+        # handle(``: no line may be added above this method, and the
+        # factory lives above it.
+        verdict = PolicyVerdict.approved(risk_score=risk, gate=gate, reason=reason)
+        verdict["derived_mutating"] = any(c.mutating for c in derived)
+        verdict["derived_permissions"] = sorted(
+            {p.value for c in derived for p in c.derived_permissions}
         )
+        return AgentResult.success(verdict, confidence=1.0)
+
+    def _check_step_integrity(
+        self, steps: list[dict[str, Any]], derived: list[StepClassification]
+    ) -> PolicyVerdict | None:
+        """Refuse the two ways a plan can contradict the action it names.
+
+        Both refusals are the deterministic side of "models propose;
+        deterministic policy decides": the planner's flags and prose are
+        checked against what will actually execute.
+
+        * A step whose planner flag says ``mutates: false`` while the action
+          matches an irreversible pattern is a **lie to the gate** — lying is
+          itself a violation, so the plan is refused, not merely gated.
+        * A step with no ``command`` runs the worker's no-op, so its *action*
+          text naming a mutating signature is a plan/execution mismatch — the
+          plan claims work nothing will perform.
+        """
+        for step, classification in zip(steps, derived, strict=True):
+            if step.get("mutates") is False and classification.irreversible:
+                return PolicyVerdict.blocked(
+                    "step declares mutates=false but matches an irreversible "
+                    f"operation: {classification.signature}"
+                )
+            if not step.get("command") and classification.signature:
+                return PolicyVerdict.blocked(
+                    "mutating plan step carries no command; the worker would "
+                    f"execute a no-op: {classification.signature}"
+                )
+        return None
 
     # -- individual checks -------------------------------------------------
 
     def _check_permissions(
-        self, steps: list[dict[str, Any]], ctx: AgentContext
+        self,
+        steps: list[dict[str, Any]],
+        ctx: AgentContext,
+        derived: list[StepClassification] | None = None,
     ) -> PolicyVerdict | None:
-        """Every declared permission must be granted by the active mode."""
+        """Every permission the plan effectively needs is granted by the mode.
+
+        The required set is ``declared | derived`` (issue #103): a capability
+        the command text itself implies counts even when the planner never
+        declared it, because an omitted declaration must not leave the gate
+        with *less* information than the action actually needs. Declared
+        names widen further (an explicit SECRET_READ ask is honoured the
+        same as before) — only the floor is enforced.
+
+        READ_ONLY and SAFE are exempt from the *derived* leg: those modes
+        answer undeclared mutating shapes with their own dedicated scans —
+        ``_check_read_only``'s "mutating operation under READ_ONLY:
+        <label>" and the irreversible refusal — and this check must not
+        shadow the mode's own, already-pinned reason with the generic
+        permissions bookkeeping message.
+        """
         required: set[Permission] = set()
         for step in steps:
             for name in step.get("required_permissions", []):
@@ -314,6 +380,12 @@ class PolicyRiskAgent(Agent):
                     # An unrecognised permission is a refusal, not a shrug —
                     # failing open here would let a typo grant anything.
                     return PolicyVerdict.blocked(f"unknown permission requested: {name!r}")
+
+        if derived is not None and ctx.permission_mode not in (
+            PermissionMode.READ_ONLY,
+            PermissionMode.SAFE,
+        ):
+            required |= {p for c in derived for p in c.derived_permissions}
 
         if missing := [p.value for p in required if not ctx.grants(p)]:
             return PolicyVerdict.blocked(
@@ -366,7 +438,7 @@ class PolicyRiskAgent(Agent):
     # bare `mkfs`).
     #
     # A class attribute, not a module constant like its siblings above:
-    # PINNED_ANCHORS pins ``policy.py:242`` to ``async def handle(``, so no
+    # PINNED_ANCHORS pins ``policy.py:256`` to ``async def handle(``, so no
     # module-level line may be inserted above the class — the table lives
     # beside the only check that reads it instead.
     _READ_ONLY_MUTATION_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -552,7 +624,12 @@ class PolicyRiskAgent(Agent):
 
     # -- scoring -----------------------------------------------------------
 
-    def _risk_score(self, steps: list[dict[str, Any]], blob: str) -> float:
+    def _risk_score(
+        self,
+        steps: list[dict[str, Any]],
+        blob: str,
+        derived: list[StepClassification] | None = None,
+    ) -> float:
         """Coarse risk in [0,1]. Used only to decide gating, never to block.
 
         The irreversible half scans the statement view
@@ -561,7 +638,19 @@ class PolicyRiskAgent(Agent):
         means — including whether a same-line shell operator after the
         statement hides it. Network patterns and everything else read the
         raw blob.
+
+        The derived floor (issue #103) is a server minimum: the model's own
+        ``risk_profile`` is folded in on top and can only raise the score,
+        never lower it. A non-finite model value (NaN survives
+        ``float("nan")`` coercion in the normaliser) is treated as ``0.0``
+        rather than trusted to fail a ``max()`` — ``max(0.8, nan)`` keeps
+        0.8, but ``nan >= 0.9`` reads False, so an unstated NaN must not
+        slip the always-gate comparison either. ``math`` is imported inside
+        the function: a top-level import would add a line above the
+        ``policy.py:256`` pin that ``async def handle(`` sits on.
         """
+        import math
+
         statement_blob = _render_statement(blob)
         score = 0.0
         for _pattern, _label in _IRREVERSIBLE_PATTERNS:
@@ -571,19 +660,54 @@ class PolicyRiskAgent(Agent):
             score = max(score, 0.5)
         score = max(score, min(1.0, len(steps) / 20.0))
         for step in steps:
-            score = max(score, float(step.get("risk_profile", 0.0)))
+            model_risk = float(step.get("risk_profile", 0.0))
+            if not math.isfinite(model_risk) or model_risk < 0.0:
+                model_risk = 0.0
+            score = max(score, model_risk)
+        if derived is not None:
+            for classification in derived:
+                score = max(score, classification.risk_floor)
         return round(min(1.0, score), 3)
 
     def _needs_gate(
-        self, risk: float, steps: list[dict[str, Any]], ctx: AgentContext
+        self,
+        risk: float,
+        steps: list[dict[str, Any]],
+        ctx: AgentContext,
+        derived: list[StepClassification] | None = None,
     ) -> tuple[bool, str]:
-        """Decide whether a human must approve before execution."""
-        mode = ctx.permission_mode
+        """Decide whether a human must approve before execution.
 
-        if any(
-            float(s.get("risk_profile", 0.0)) >= self._settings.always_gate_risk_profile
-            for s in steps
-        ):
+        The server-derived classification (issue #103) participates
+        raise-only everywhere a planner-authored flag used to decide alone:
+        the always-gate threshold reads ``max(model risk, derived floor)``
+        instead of the model's number, the SUPERVISED mutation contract is
+        decided by the model's flag **or** a derived-mutating step, and
+        ask_on_sensitive additionally consults derived permissions when the
+        declaration was omitted. A model may add risk; only server-derived
+        facts may remove it.
+        """
+        import math
+
+        mode = ctx.permission_mode
+        derived = derived if derived is not None else []
+        derived_floor = max((c.risk_floor for c in derived), default=0.0)
+        derived_mutating = any(c.mutating for c in derived)
+
+        def _step_risk(step: dict[str, Any]) -> float:
+            """max(model risk, derived floor) with the model value guarded.
+
+            A non-finite model value (NaN) or a negative one is treated as
+            0.0 rather than trusted to fail a comparison — ``nan >= 0.9``
+            reads False, so the guard keeps the always-gate decision on
+            the derived floor instead of slipping past it.
+            """
+            model_risk = float(step.get("risk_profile", 0.0))
+            if not math.isfinite(model_risk) or model_risk < 0.0:
+                model_risk = 0.0
+            return max(model_risk, derived_floor)
+
+        if any(_step_risk(s) >= self._settings.always_gate_risk_profile for s in steps):
             return True, "step exceeds the always-gate risk profile"
 
         if any(s.get("always_human_gate") for s in steps):
@@ -597,14 +721,17 @@ class PolicyRiskAgent(Agent):
             # of the capability, not of a computed score. Unknown permission
             # names are skipped here defensively; _check_permissions already
             # refused them earlier in the same handle, so by the time a step
-            # reaches this branch every name is valid.
-            for step in steps:
+            # reaches this branch every name is valid. The derived set joins
+            # the declared one (issue #103): an omitted declaration of a
+            # capability the command text itself implies gates too.
+            for step, classification in zip(steps, derived, strict=False):
                 declared = {
                     Permission(name)
                     for name in step.get("required_permissions", [])
                     if name in {p.value for p in Permission}
                 }
-                if hit := declared & SENSITIVE_PERMISSIONS:
+                effective = declared | classification.derived_permissions
+                if hit := effective & SENSITIVE_PERMISSIONS:
                     return True, (
                         "step requests a sensitive capability under ask_on_sensitive: "
                         f"{sorted(p.value for p in hit)}"
@@ -620,7 +747,13 @@ class PolicyRiskAgent(Agent):
             return False, ""
 
         if mode is PermissionMode.SUPERVISED:
-            if any(s.get("mutates", True) for s in steps):
+            # The mutation contract is decided by the model's flag **or** the
+            # derived classification (issue #103): a planner that flips
+            # ``mutates`` to false on a command the server itself classifies
+            # as mutating cannot remove the human the mode promises. The
+            # flags are raise-only — a truthful ``mutates: true`` still
+            # gates exactly as before.
+            if any(s.get("mutates", True) for s in steps) or derived_mutating:
                 return True, "SUPERVISED mode gates every mutating step"
             return False, ""
 
@@ -691,3 +824,227 @@ class PolicyRiskAgent(Agent):
                 elapsed_ms=round(elapsed_ms, 2),
                 budget_ms=self._settings.latency_budget_ms,
             )
+
+
+# ---------------------------------------------------------------------------
+# Server-derived step classification (issue #103)
+# ---------------------------------------------------------------------------
+# Everything below lives at the BOTTOM of this module on purpose:
+# PINNED_ANCHORS pins ``policy.py:256`` to ``async def handle(``, so no
+# module-level line may be inserted above that point — the prior session's
+# wiring added none either. The ``dataclass`` decorator therefore resolves
+# through a local import inside :func:`_step_dataclass` below rather than a
+# top-level import that would push the pin down a line.
+# ---------------------------------------------------------------------------
+
+
+def _step_dataclass() -> type[Any]:
+    """Build the frozen classification record with a locally imported
+    ``dataclass`` decorator.
+
+    A module-level ``from dataclasses import dataclass`` would add a line
+    above the ``policy.py:256`` pin; this indirection keeps the pin intact
+    while still producing a plain, frozen, import-cheap dataclass at runtime.
+    """
+    from dataclasses import dataclass as _dataclass
+
+    @ _dataclass(frozen=True)
+    class StepClassification:
+        """What the server itself derived about one plan step.
+
+        ``mutating`` is derived from the action the worker will execute,
+        never from the planner's ``mutates`` flag; ``risk_floor`` is the
+        server-derived minimum the model's ``risk_profile`` is folded on
+        top of (raise-only); ``derived_permissions`` are the capabilities
+        the action implies regardless of what the planner declared; and
+        ``irreversible`` / ``signature`` record which pinned pattern (if
+        any) made the step irreversible, for the contradiction refusal
+        and its ledger reason.
+        """
+
+        mutating: bool
+        risk_floor: float
+        derived_permissions: frozenset[Any]
+        irreversible: bool = False
+        signature: str = ""
+
+    return StepClassification
+
+
+#: Tool vocabulary for ``tool:``/``agent:``-shaped steps, LOCAL on purpose:
+#: importing :mod:`paa.coder.permissions` here would create a cycle —
+#: ``paa.coder.pipeline:46`` imports ``paa.agents.base`` — so the names are
+#: re-stated with provenance comments instead of imported. Provenance:
+#:   - mutating globs: ``paa/coder/permissions.py`` ``DEFAULT_MUTATING_TOOLS``
+#:     (``write*``, ``edit*``, ``bash*``, ``shell*``, ``apply_patch*``,
+#:     ``*delete*``, ``*write*``, ``send_*``, ``*_commit*``, ``git_stage*``,
+#:     ``submit_task``, ``run_task``, ``remember_fact`` — and
+#:     ``paa/coder/agent.py`` adds the same three runtime tools as
+#:     ``MUTATING_RUNTIME_TOOLS``).
+#:   - read-only names: ``paa/coder/runtime_tools.py`` ``READ_ONLY_TOOLS``
+#:     (``check_runtime``, ``list_tasks``, ``task_status``,
+#:     ``read_ledger``, ``verify_ledger``, ``recall_facts``) unioned with
+#:     ``paa/coder/fs_read_tools.py`` ``FS_READ_TOOLS`` (``read_file``,
+#:     ``glob``, ``grep``) and ``paa/coder/git_tools.py``
+#:     ``GIT_READ_ONLY_TOOLS`` (``git_status``, ``git_diff``).
+#: A name absent from every vocabulary is fail-closed: mutating with a
+#: 0.9 floor (the always-gate level, issue #103's "unknown or
+#: unclassifiable actions fail closed").
+_TOOL_MUTATING_PATTERNS: tuple[str, ...] = (
+    "write*",
+    "edit*",
+    "bash*",
+    "shell*",
+    "apply_patch*",
+    "*delete*",
+    "*write*",
+    "send_*",
+    "*_commit*",
+    "git_stage*",
+    "submit_task",
+    "run_task",
+    "remember_fact",
+)
+
+_TOOL_READ_ONLY_NAMES: frozenset[str] = frozenset(
+    {
+        "check_runtime",
+        "list_tasks",
+        "task_status",
+        "read_ledger",
+        "verify_ledger",
+        "recall_facts",
+        "read_file",
+        "glob",
+        "grep",
+        "git_status",
+        "git_diff",
+    }
+)
+
+#: Floors that follow from a derived capability (issue #103). Net implies
+#: NET_EGRESS + 0.5 (mirrors ``_risk_score``'s existing network floor);
+#: write-shaped and redirect actions imply WRITE_HOT; deletion verbs imply
+#: FILE_DELETE (a 0.5 floor for both, the same posture the ASK threshold
+#: encodes); unknown tools imply the 0.9 always-gate floor (fail closed).
+_UNKNOWN_TOOL_FLOOR = 0.9
+_MUTATING_FLOOR = 0.5
+
+#: The public classification record: a frozen dataclass built inside
+#: :func:`_step_dataclass` so the ``dataclass`` import stays function-local
+#: (a module-level import would push the ``policy.py:256`` pin down a line).
+#: Typed as ``Any`` at the annotation level only; runtime instances are the
+#: real frozen dataclass, and :func:`classify_step` is the sole constructor.
+StepClassification: Any = _step_dataclass()
+
+
+def classify_step(step: dict[str, Any]) -> Any:
+    """Classify one plan step from the action the worker will execute.
+
+    The classification is derived exclusively from the step's rendered text
+    — the same ``_render_statement(_flatten(...))`` view the checks and the
+    score already scan — so an argv list, a string command, and a command
+    hiding behind a same-line ``&&``/``||``/``|`` operator all classify
+    identically (mirrors :meth:`WorkerCell._command_for`'s contract that
+    the gate sees the command in whatever spelling the planner sent).
+
+    Rule order is deterministic:
+
+    1. An irreversible pattern (table :data:`_IRREVERSIBLE_PATTERNS`) makes
+       the step mutating with the pinned 0.8 floor — the exact floor the
+       existing risk-score tests pin — plus FILE_DELETE/SCHEMA_MIGRATE as
+       the pattern's shape implies.
+    2. A network pattern (table :data:`_NET_PATTERNS`) implies
+       NET_EGRESS and the 0.5 floor.
+    3. A write-shaped, redirect, or deletion signature (the READ_ONLY
+       table generalized beyond that mode) implies WRITE_HOT or
+       FILE_DELETE and the mutating floor.
+    4. A ``tool:``/``agent:`` name absent from every vocabulary fails
+       closed: mutating with the 0.9 always-gate floor.
+    5. Otherwise the step is non-mutating with no floor — a truthful
+       read-only plan classifies exactly as read-only.
+    """
+    statement = _render_statement(_flatten(step))
+    permissions: set[Any] = set()
+    floors: list[float] = []
+    mutating = False
+    irreversible = False
+    signature = ""
+
+    for pattern, label in _IRREVERSIBLE_PATTERNS:
+        if _matches(pattern, statement):
+            mutating = True
+            irreversible = True
+            signature = label
+            floors.append(0.8)
+            # Deletion-shaped irreversible verbs imply FILE_DELETE; the
+            # DDL/reset rows deliberately derive no SCHEMA_MIGRATE — a
+            # derived permission the mode does not grant would *block*
+            # (rather than gate) plans the pinned tests record as gated,
+            # and SCHEMA_MIGRATE remains a declaration-only ask.
+            lowered = label.lower()
+            if "delete" in lowered or "removal" in lowered:
+                permissions.add(Permission.FILE_DELETE)
+            break
+
+    if _NET_PATTERNS.search(statement):
+        mutating = True
+        floors.append(0.5)
+        permissions.add(Permission.NET_EGRESS)
+
+    # The READ_ONLY mutation table, generalized (issue #103): the same
+    # mutating signatures that mode's scan refuses are a server-derived
+    # mutation signal in EVERY mode. Re-matched on the statement view so a
+    # same-line operator cannot hide the shape here either.
+    read_only_table = PolicyRiskAgent._READ_ONLY_MUTATION_PATTERNS
+    for pattern, label in read_only_table:
+        if _matches(pattern, statement):
+            mutating = True
+            floors.append(_MUTATING_FLOOR)
+            lowered = label.lower()
+            if "removal" in lowered or "delete" in lowered:
+                permissions.add(Permission.FILE_DELETE)
+            elif "git" in lowered or "package" in lowered:
+                permissions.add(Permission.WRITE_HOT)
+            else:
+                permissions.add(Permission.WRITE_HOT)
+            break
+
+    # tool:/agent: vocabulary: a named tool the server does not know is
+    # fail-closed — mutating at the always-gate floor (issue #103).
+    tool_name = str(step.get("tool") or step.get("agent") or "")
+    if tool_name:
+        if tool_name in _TOOL_READ_ONLY_NAMES:
+            pass  # a known read-only tool name stays non-mutating
+        elif any(
+            # glob match on the coder permission vocabulary
+            _glob_matches(tool_name, shape)
+            for shape in _TOOL_MUTATING_PATTERNS
+        ):
+            mutating = True
+            floors.append(_MUTATING_FLOOR)
+            permissions.add(Permission.WRITE_HOT)
+        else:
+            mutating = True
+            floors.append(_UNKNOWN_TOOL_FLOOR)
+            permissions.add(Permission.WRITE_HOT)
+
+    return StepClassification(
+        mutating=mutating,
+        risk_floor=max(floors) if floors else 0.0,
+        derived_permissions=frozenset(permissions),
+        irreversible=irreversible,
+        signature=signature,
+    )
+
+
+def _glob_matches(name: str, shape: str) -> bool:
+    """Glob-style containment match, the coder permission vocabulary's own
+    semantics: ``write*`` matches ``write_file`` (prefix), ``*delete*``
+    matches ``delete_file`` (infix) — the same way
+    ``paa.coder.permissions.ToolPermissionPolicy`` matches tool globs."""
+    if shape.endswith("*") and shape.startswith("*"):
+        return shape[1:-1] in name
+    if shape.endswith("*"):
+        return name.startswith(shape[:-1])
+    return shape == name

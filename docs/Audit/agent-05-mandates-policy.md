@@ -86,7 +86,7 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 - Confidence: confirmed
 - Category: security
 - Component: agents/policy.py (gate) + agents/reasoning.py (planner schema)
-- Location: src/paa/agents/policy.py:351-354 (`if any(s.get("mutates", True) for s in steps)`); src/paa/agents/reasoning.py:72, 155-178 (schema declares `mutates` as a model-writable boolean and the normaliser passes it through untouched); src/paa/core/types.py:548-550.
+- Location: src/paa/agents/policy.py:753-757 (`if any(s.get("mutates", True) for s in steps)`); src/paa/agents/reasoning.py:72, 155-178 (schema declares `mutates` as a model-writable boolean and the normaliser passes it through untouched); src/paa/core/types.py:548-550.
 - Root cause: the SUPERVISED branch of `_needs_gate` consults only the step's declared `mutates` field and never consults the *computed* risk score, even though `_risk_score` (src/paa/agents/policy.py:356-367) already derived a deterministic floor (0.8 for irreversible patterns, 0.5 for net patterns) from the same blob. `mutates` is a model-authored plan field.
 - Trigger: under `PermissionMode.SUPERVISED`, a plan step such as `{"action": "rm -rf /data", "mutates": false}` (or any mutating step declared `mutates: false`) — the gate returns `(False, "")` and the plan is approved with no human gate. ADR-0034's hard-won "the gate is a gate" property is bypassed at the plan-check stage by the model's own declaration.
 - Expected: "Models propose; deterministic policy decides." Mutation-ness under SUPERVISED should be decided deterministically — e.g. gate when any step declares `mutates`, **or** the computed risk exceeds a floor, **or** the blob matches a mutating signature — never solely on a model-supplied boolean.
@@ -240,7 +240,7 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 - Confidence: confirmed
 - Category: consistency
 - Component: core/types.py
-- Location: src/paa/core/types.py:547-550 (property: "every mutating call needs explicit human confirmation" for SUPERVISED and ASK); no callers anywhere in src (grep over src confirms the single definition); actual gates: ASK gates at risk >= 0.5 (policy.py:356-359), SUPERVISED at the `mutates` flag (policy.py:351-354, see F-05-01).
+- Location: src/paa/core/types.py:547-550 (property: "every mutating call needs explicit human confirmation" for SUPERVISED and ASK); no callers anywhere in src (grep over src confirms the single definition); actual gates: ASK gates at risk >= 0.5 (policy.py:356-359), SUPERVISED at the `mutates` flag (policy.py:753-757, see F-05-01).
 - Root cause: the permission-matrix prose and the gate's implementation drifted; nothing consumes the property, so nothing reconciles them.
 - Trigger: reading the mode matrix to predict gate behaviour.
 - Expected: either the property drives the gate or the docstring reflects the actual rule.

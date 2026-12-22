@@ -74,21 +74,35 @@ class TestPlannerNormalisation:
         step = result.value["execution_steps"][0]
         assert step["command"] == ["rm", "-rf", "/"], "command was stripped in normalisation"
 
-    async def test_required_permissions_survive_normalisation(self) -> None:
+    async def test_required_permissions_is_dropped_by_the_allowlist(self) -> None:
+        """The passthrough is an allowlist (issue #103), not "everything else".
+
+        ``required_permissions`` was model-authored plan metadata the gate
+        consumed as ground truth; the allowlist drops it (with a named
+        warning) so the policy gate derives permission floors from the
+        executed action instead. The same is true of ``always_human_gate``.
+        """
         model = ScriptedModel(
             {
                 "execution_steps": [
                     {
                         "index": 0,
                         "action": "call api",
+                        "command": ["curl", "https://x"],
                         "required_permissions": ["PERM_NET_EGRESS"],
+                        "always_human_gate": True,
                     }
-                ]
+                ],
+                "step_requirements": {},
             }
         )
         planner = StrategicPlanner(model=model)
         result = await planner.run(_msg(MessageType.PLAN_PROPOSAL, {"goal": "x"}), _ctx())
-        assert result.value["execution_steps"][0]["required_permissions"] == ["PERM_NET_EGRESS"]
+
+        step = result.value["execution_steps"][0]
+        assert "required_permissions" not in step, "the allowlist dropped it"
+        assert "always_human_gate" not in step, "the allowlist dropped it too"
+        assert step["command"] == ["curl", "https://x"], "the canonical argv survives"
 
     async def test_known_fields_are_coerced(self) -> None:
         model = ScriptedModel(
