@@ -39,6 +39,7 @@ it has not marked is a registry that lies about what it can run.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sys
@@ -149,6 +150,39 @@ def _fake_argv(script_name: str) -> tuple[str, ...]:
     bindings stay honest about where they can and cannot run.
     """
     return (sys.executable, str(_fixture_script(script_name)))
+
+
+def _operator_state_directory(name: str, fallback: Path) -> str:
+    """Resolve one explicitly allowlisted vendor state root on the host.
+
+    The sandbox-owned HOME still points at the workspace. App-specific roots
+    let a trusted, host-installed vendor CLI reuse its login/config without
+    inheriting the operator's entire home or ambient environment.
+    """
+    raw = os.environ.get(name)
+    path = fallback if raw is None or not raw.strip() else Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ThreadError(
+            f"the {name} environment variable must be an absolute path",
+            env_var=name,
+        )
+    return str(path)
+
+
+def _default_allowlisted_env_value(name: str) -> str | None:
+    """Build documented host-state defaults for shipped vendor CLIs."""
+    home = Path.home()
+    defaults = {
+        "CODEX_HOME": home / ".codex",
+        "XDG_CONFIG_HOME": home / ".config",
+        "XDG_DATA_HOME": home / ".local" / "share",
+        "XDG_STATE_HOME": home / ".local" / "state",
+        "XDG_CACHE_HOME": home / ".cache",
+    }
+    fallback = defaults.get(name)
+    if fallback is not None:
+        return _operator_state_directory(name, fallback)
+    return os.environ.get(name)
 
 
 def _marker_env(context: BindingContext) -> dict[str, str]:
@@ -402,7 +436,18 @@ class HarnessBinding:
         return self.argv_factory(context)
 
     def env_for(self, context: BindingContext) -> dict[str, str]:
-        return dict(self.env_factory(context)) if self.env_factory is not None else {}
+        """Build thread markers plus values named by this binding's allowlist.
+
+        Ambient inheritance is deliberately not supported: only the row's
+        declared names cross the sandbox boundary. App-state roots use their
+        vendor defaults when the operator has not supplied an override.
+        """
+        env = dict(self.env_factory(context)) if self.env_factory is not None else {}
+        for name in self.env_allowlist:
+            value = _default_allowlisted_env_value(name)
+            if value is not None:
+                env[name] = value
+        return env
 
     async def verify_installed_version(
         self,
@@ -620,7 +665,12 @@ OPENCODE = HarnessBinding(
     argv_factory=_opencode_argv,
     env_factory=_marker_env,
     host_path_argv=True,
-    env_allowlist=(),
+    env_allowlist=(
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ),
     version_range="==1.19.6",
     evidence_tier_cap="T1",
     known_bypass_paths=(
