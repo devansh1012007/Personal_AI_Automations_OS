@@ -178,6 +178,11 @@ def _print_outcome(outcome: SegmentOutcome, *, as_json: bool, verb: str) -> None
                     "packet_path": str(outcome.packet_path),
                     "exit_code": outcome.exit_code,
                     "timed_out": outcome.timed_out,
+                    "task_completion": "unverified",
+                    "completion_note": (
+                        "the harness process result is recorded; PAA does not "
+                        "independently verify that requested deliverables exist"
+                    ),
                     "duration_ms": round(outcome.duration_ms, 3),
                     "record_run_dir": (
                         str(outcome.record_run_dir) if outcome.record_run_dir else None
@@ -194,13 +199,19 @@ def _print_outcome(outcome: SegmentOutcome, *, as_json: bool, verb: str) -> None
         console.print(_tail(outcome.stdout).rstrip(), markup=False)
     if outcome.stderr:
         console.print(_tail(outcome.stderr).rstrip(), style="dim", markup=False)
-    colour = "green" if outcome.exit_code == 0 and not outcome.timed_out else "yellow"
-    state = "timed_out" if outcome.timed_out else f"exit={outcome.exit_code}"
+    # Process success is not semantic task completion. Keep the process
+    # result visible, but never render an external harness's exit=0 as a
+    # verified claim that the requested work was completed.
+    colour = "yellow"
+    state = "timed_out" if outcome.timed_out else f"harness_exit={outcome.exit_code}"
     if verb == "swap":
-        head = f"swapped to {outcome.segment.harness}, segment {state}"
+        head = f"swapped to {outcome.segment.harness}, {state}"
     else:
         head = f"segment {state} harness={outcome.segment.harness}"
-    console.print(f"[{colour}]{head}[/{colour}] {outcome.duration_ms:.0f} ms")
+    console.print(
+        f"[{colour}]{head}[/{colour}] {outcome.duration_ms:.0f} ms "
+        "[dim]task_completion=unverified[/dim]"
+    )
     console.print(
         f"[dim]packet: {_short(outcome.segment.packet_sha256)}… "
         f"({outcome.packet_path})[/dim]"
@@ -304,6 +315,11 @@ def thread_run(
         512, "--memory-mb", help="Memory ceiling for the harness tree (MB)."
     ),
     as_json: bool = typer.Option(False, "--json", help="Print the segment as JSON."),
+    approve_for_me: bool = typer.Option(
+        False,
+        "--approve-for-me",
+        help="Codex only: use its automatic approval review with the workspace-write sandbox; this is not PAA tool mediation.",
+    ),
     unattended: bool = typer.Option(
         False,
         "--unattended",
@@ -326,6 +342,7 @@ def thread_run(
                 record=record,
                 timeout_s=float(timeout_s),
                 memory_mb=memory_mb,
+                approve_for_me=approve_for_me,
                 # ``--json`` is a machine door: the recorder's live relay
                 # would corrupt the payload, and the artifacts carry the
                 # full transcript either way (the record CLI's own rule).
@@ -361,6 +378,11 @@ def thread_swap(
         512, "--memory-mb", help="Memory ceiling for the harness tree (MB)."
     ),
     as_json: bool = typer.Option(False, "--json", help="Print the segment as JSON."),
+    approve_for_me: bool = typer.Option(
+        False,
+        "--approve-for-me",
+        help="Codex only: use its automatic approval review with the workspace-write sandbox; this is not PAA tool mediation.",
+    ),
     unattended: bool = typer.Option(
         False,
         "--unattended",
@@ -384,6 +406,7 @@ def thread_swap(
                 timeout_s=float(timeout_s),
                 memory_mb=memory_mb,
                 quiet=as_json,
+                approve_for_me=approve_for_me,
             )
         finally:
             await rt.close()
