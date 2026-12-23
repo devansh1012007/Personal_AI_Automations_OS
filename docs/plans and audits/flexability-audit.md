@@ -109,7 +109,7 @@ The design document correctly identifies the need for a `RuntimeContext`, but th
 
 > Closed. `TaskRequest` carries `pipeline`, `Runtime.submit` validates the
 > selection through `registry.select` before any event, and `Runtime.run`
-> dispatches on the recorded choice (`src/paa/runtime.py:637`, `:598-602`). The
+> dispatches on the recorded choice (`src/paa/runtime.py:637`, `:691-695`). The
 > original finding follows.
 
 `TaskRequest`/`Runtime.submit()` carry task data but no pipeline identifier. `Runtime.run()` always dispatches to the built-in orchestrator. There is no explicit selection, session default, global default, `can_handle()` scoring, confidence threshold, activation state, or compatibility check.
