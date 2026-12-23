@@ -42,9 +42,17 @@ async def test_the_task_table_is_populated_from_a_real_ledger(
             payload={"request": {"goal": "ship the widget"}},
         )
     )
+    audit_cid = new_correlation_id()
+    await ledger.append(
+        LedgerEvent.create(
+            audit_cid,
+            EventType.CHAT_SESSION_STARTED,
+            payload={"v": 1, "session_id": str(audit_cid), "scope": "personal"},
+        )
+    )
 
     heads = await ledger.open_correlations()
-    assert len(heads) == 1
+    assert len(heads) == 2
     # Guard the shape the fix has to translate: the real store returns head
     # objects (the smoke-suite fakes return plain id strings).
     assert heads[0].correlation_id == uuid.UUID(str(cid))
@@ -77,9 +85,17 @@ async def test_open_tasks_info_lists_uuid_strings_from_a_real_ledger(
             payload={"request": {"goal": "publish the dashboard"}},
         )
     )
+    audit_cid = new_correlation_id()
+    await ledger.append(
+        LedgerEvent.create(
+            audit_cid,
+            EventType.CHAT_SESSION_STARTED,
+            payload={"v": 1, "session_id": str(audit_cid), "scope": "personal"},
+        )
+    )
 
     heads = await ledger.open_correlations()
-    assert len(heads) == 1
+    assert len(heads) == 2
     # Guard the shape the fix has to translate: the real store returns head
     # objects (the smoke-suite fakes return plain id strings).
     assert heads[0].correlation_id == uuid.UUID(str(cid))
