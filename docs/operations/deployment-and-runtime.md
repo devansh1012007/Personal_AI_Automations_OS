@@ -145,7 +145,8 @@ All state under `PAA_HOME` (default `~/.paa`, outside the repo):
 - `GET /health` returns backend type names and open task count
   (`api/app.py:71`).
 - `src/paa/observability/` (logging, metrics, tracing, runs) is wired into
-  the runtime's run door (`runtime.py:1472` builds the tracer) and tested —
+  the runtime's run door (`runtime.py:1472` builds the tracer), queryable with
+  `paa runs list/show`, and tested —
   the SPAN-to-EVENT correspondence asserted against the ledger's own rows,
   runtime telemetry persistence, and the OTLP egress bridge over a real wire
   (extra-gated on `paa[otel]`).
