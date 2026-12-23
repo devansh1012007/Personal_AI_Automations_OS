@@ -47,7 +47,7 @@ note=None)` (`src/paa/agents/orchestrator.py:1038`):
 — a crash is never interpreted as consent (`ledger/replay.py:62`).
 
 Callers:
-- CLI `paa gate <id> --approve/--reject` (`cli/main.py:271`)
+- CLI `paa gate <id> --approve/--reject` (`cli/main.py:274`)
 - API `POST /tasks/{id}/gate` (`api/app.py:153`)
 
 ## Replay semantics
