@@ -15,8 +15,10 @@ What is pinned here
   reports it as the fact element's ``relevance`` instead of 1.0, and the
   on-path link ranks above the unrelated fact.
 * The bounds of the hop expansion: one round only (a hop fact never seeds
-  another hop), at most ``k`` seeds, a per-entity fetch limit of ``k``, and
-  the served set still cut to ``k``.
+  another hop), at most ``k`` seeds, at most ``k`` object resolutions and at
+  most ``k`` pool joins per seed, and the served set still cut to ``k`` — and
+  under hub load the tier's structural discrimination keeps the chain link
+  above the entity's freshest chatter.
 * Determinism: the same query over the same store serves the same facts in
   the same order with the same scores, ties break on the unique id (the
   repo's total-order convention), and the packet bytes are stable.
@@ -199,9 +201,10 @@ class TestHopBounds:
         self, chat: Callable[..., ChatHarness]
     ) -> None:
         """Load: a hub entity with far more facts than k. The per-entity
-        fetch is limit=k and the final cut is [:k], so neither the probe
-        pool nor the expansion can push the served set past k — and the hop
-        facts displace the unrelated fact exactly as in the issue."""
+        fetch is scan-bounded and the final cut is [:k], so neither the
+        probe pool nor the expansion can push the served set past k — and
+        the hub's freshest chatter cannot displace the structural link the
+        hop exists to surface (REV-142 R-W2-001)."""
         h = chat()
         await _seed(h, ISSUE_FIXTURE)
         repo = FactRepository(h.db)
@@ -220,18 +223,24 @@ class TestHopBounds:
 
         assert len(recalled) == 3
         statements = [f["statement"] for f in recalled]
-        # The direct Atlas match first; the two remaining slots go to the
-        # hop tier (the link and the oldest background notes — which two of
-        # the tied hop facts survive the [:k] cut is the id tiebreak, unique
-        # per db and stable). The unrelated fact and the off-path fact are
-        # displaced: the hub cannot flood, and k survives the expansion.
-        assert statements[0] == "Atlas has dependency Borealis"
-        assert "Delta is unrelated project Delta standalone" not in statements
+        # The mechanism, pinned: the direct Atlas match first; the link
+        # second, because it is the only hop fact that continues the chain
+        # (its object value "Cygnus" resolves to an entity), so it keeps the
+        # parent's full decayed credit while every fresher note decays a
+        # second time and drops below even the unrelated-but-probe-matched
+        # Delta. Before the hop tier discriminated, all of Borealis's facts
+        # tied at the parent's flat credit, decayed confidence decided the
+        # tie, and the two freshest notes took both hop slots — the link was
+        # not even fetched (the per-entity fetch ranks by the same decayed
+        # confidence), let alone served.
+        assert statements == [
+            "Atlas has dependency Borealis",
+            "Borealis is owned by Cygnus",
+            "Delta is unrelated project Delta standalone",
+        ]
+        # The freshest notes are the displaced, not the displacers.
+        assert not any(s.startswith("Borealis note") for s in statements)
         assert "Cygnus is part of Hydra Group" not in statements
-        assert all(
-            s == "Borealis is owned by Cygnus" or s.startswith("Borealis note")
-            for s in statements[1:]
-        )
 
     async def test_unresolvable_object_values_expand_nothing(
         self, chat: Callable[..., ChatHarness]

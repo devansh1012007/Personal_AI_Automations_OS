@@ -186,8 +186,22 @@ _PROBE_STRIP: Final = ".,!?:;\"'()"
 #: from a strong match still outranks a weak direct match, and the expansion
 #: is one round only (see ``_consult_semantic``), so the decay is a promise
 #: the code structure keeps rather than a constant an unbounded walk would
-#: quietly break.
+#: quietly break. It is also the tier's structural unit: a hop fact that does
+#: not itself continue the chain decays *twice* (see ``_hop_expand``), so an
+#: entity's chatter inherits a quarter of the parent's credit. Measured repro
+#: margins this constant sets (issue #142): the link 0.2192 * 0.5 = 0.1096 vs
+#: the unrelated fact's own 0.0989 — ~11%, flipping only below decay ≈ 0.451;
+#: the link vs hub chatter 0.0548 — 2x, with chatter below the unrelated fact
+#: for any decay < 0.671.
 _RECALL_HOP_DECAY: Final = 0.5
+
+#: Rows one hop may consider per seed. ``query_facts`` reads and decays every
+#: row up to its own ``max_scan`` ceiling whatever ``limit`` it is handed —
+#: the limit only cuts the ranked result — so asking for the entity's whole
+#: pool costs no new SQL over the ``limit=k`` fetch this tier used to make;
+#: the bounds that matter are the cuts in ``_hop_expand`` (at most ``k`` of
+#: these rows join the pool, at most ``k`` object values are resolved).
+_RECALL_HOP_POOL: Final = 10_000
 
 #: A directive's skill name must satisfy the skill contract's own name
 #: pattern (``^[a-z0-9_\-.]+$``, :data:`paa.skills.contracts.SKILL_NAME_PATTERN`)
@@ -806,7 +820,8 @@ class ChatTurnFacade:
         standing breaks ties, the unique id makes the order total. A fact's
         score is its own lexical fit or — for facts only the hop expansion
         below found — the score of the fact that reached it, decayed one hop
-        (``_RECALL_HOP_DECAY``); a fact found both ways keeps the better of
+        when the fact itself continues the chain and twice when it does not
+        (``_hop_expand``); a fact found both ways keeps the better of
         the two.
 
         The hop expansion is the one-shot analogue of what ``paa agent``
@@ -817,8 +832,10 @@ class ChatTurnFacade:
         the served set when the query only names Atlas. It is bounded by
         construction: one round, seeded only from probe-matched facts (never
         from hop facts, so it is not a graph walk), at most ``k`` seeds, one
-        ``resolve_entity`` plus one ``limit=k`` ``query_facts`` per seed, and
-        the served set is still cut to ``k`` after ranking.
+        ``resolve_entity`` plus one entity-pool ``query_facts`` (the same
+        ``max_scan``-bounded scan the tier always paid) plus at most ``k``
+        object resolutions per seed, at most ``k`` facts per seed join the
+        pool, and the served set is still cut to ``k`` after ranking.
         """
         if k <= 0:
             return []
@@ -864,6 +881,19 @@ class ChatTurnFacade:
         seeds reach this method, and the facts it adds are never fed back
         into it, so expansion cannot walk the graph.
 
+        The tier discriminates structure from chatter (issue #142 under hub
+        load): a fetched fact whose own object value resolves to an entity
+        *continues the chain* and keeps the parent's full decayed credit;
+        every other fetched fact decays a second time. Without that second
+        decay all of an entity's facts tie at the parent's flat credit, the
+        cut degenerates to the facts' own standing — raw recency, the
+        pre-fix ranking disease one tier down — and a busy entity's freshest
+        notes displace the structural link this hop exists to surface; on
+        top of that, the per-entity fetch is ranked by the same decayed
+        confidence, so under load it never even returns the link. Fetching
+        the entity's whole bounded pool and cutting *here*, by recall's own
+        total order, fixes both halves at once.
+
         Degrade-never-raise like every recall tier here: a blank object
         value, or one that resolves to no entity, contributes nothing. Most
         object values are phrases rather than entity names, so a miss is
@@ -874,18 +904,41 @@ class ChatTurnFacade:
         entity = await self._facts.resolve_entity(seed.object_value)
         if entity is None:
             return
-        found = await self._facts.query_facts(entity_id=entity.id, limit=k)
-        hop_score = scores[seed.id] * _RECALL_HOP_DECAY
+        found = await self._facts.query_facts(entity_id=entity.id, limit=_RECALL_HOP_POOL)
+        parent = scores[seed.id]
+        # One structural check per name-shaped object value, capped at k: a
+        # bare single-word object value is the shape an entity link takes
+        # ("... is owned by Cygnus"); chatter carries phrase objects
+        # ("background fact 39") and is classified without a query. The cap
+        # bounds the resolutions (a miss spends budget too — the bound is on
+        # queries, not on hits).
+        resolves_left = k
+        candidates: list[tuple[float, Fact]] = []
         for fact in found:
             if fact.id in quarantined:
                 continue
             if fact.id in results:
                 # Probe-matched *and* hop-reachable: keep the better of the
                 # two scores rather than letting either tier silently win.
-                scores[fact.id] = max(scores[fact.id], hop_score)
-            else:
-                results[fact.id] = fact
-                scores[fact.id] = hop_score
+                scores[fact.id] = max(scores[fact.id], parent * _RECALL_HOP_DECAY)
+                continue
+            # Structure keeps the parent's full decayed credit; a fact that
+            # does not continue the chain decays again, so chatter cannot
+            # tie the link and outvote it on recency.
+            credit = parent * _RECALL_HOP_DECAY * _RECALL_HOP_DECAY
+            object_value = fact.object_value.strip()
+            if resolves_left > 0 and len(object_value.split()) == 1:
+                resolves_left -= 1
+                if await self._facts.resolve_entity(object_value) is not None:
+                    credit = parent * _RECALL_HOP_DECAY
+            candidates.append((credit, fact))
+        # The per-seed contribution cap: at most k facts join the pool,
+        # selected by recall's own total order so the tier's cut agrees
+        # with the global one (deterministic, the id as the last resort).
+        candidates.sort(key=lambda c: (-c[0], -c[1].confidence, -c[1].importance, c[1].id))
+        for credit, fact in candidates[:k]:
+            results[fact.id] = fact
+            scores[fact.id] = credit
 
     async def _fact_dict(self, fact: Fact, *, recall_score: float) -> dict[str, Any]:
         """One fact as the recall/bundle mapping, origin session resolved.
