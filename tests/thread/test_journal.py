@@ -164,6 +164,40 @@ class TestFreeTextNeverEntersTheLedger:
         assert "supersecretvalue123" not in json.dumps(events[-1].payload)
 
 
+class TestTheApprovalOptInIsAJournalledFact:
+    """The Codex approval-preset opt-in is a recorded fact on the STARTED
+    row — the ``resume_acknowledged`` rule applied to the approval posture:
+    present when the caller asked for it, absent (never nulled) otherwise,
+    and the v1 goldens stay byte-identical for stints that carry it not."""
+
+    async def test_the_opt_in_rides_the_started_row_when_set(
+        self, ledger: LedgerStore
+    ) -> None:
+        journal = ThreadJournal(ledger, CID)
+        await journal.segment_started(
+            "seg-1",
+            harness="codex",
+            packet_sha256="a" * 64,
+            workspace="/tmp/ws",
+            approve_for_me=True,
+        )
+        events = await ledger.read_correlation(CID)
+        assert events[-1].payload["approve_for_me"] is True
+
+    async def test_the_opt_in_is_absent_when_not_asked_for(
+        self, ledger: LedgerStore
+    ) -> None:
+        journal = ThreadJournal(ledger, CID)
+        await journal.segment_started(
+            "seg-1",
+            harness="codex",
+            packet_sha256="a" * 64,
+            workspace="/tmp/ws",
+        )
+        events = await ledger.read_correlation(CID)
+        assert "approve_for_me" not in events[-1].payload
+
+
 class TestIdempotency:
     async def test_redelivery_dedupes(self, ledger: LedgerStore) -> None:
         journal = ThreadJournal(ledger, CID)
@@ -301,21 +335,19 @@ class TestTheBootSweepExemptsThreads:
         assert requeuer.calls == []
 
     def test_the_lineage_predicate_is_exact(self) -> None:
-        """Unit level: what is and is not a thread-only lineage."""
-        mandate = LedgerEvent.create(CID, EventType.MANDATE_GRANTED, payload={"v": 1})
-        created = LedgerEvent.create(CID, EventType.THREAD_CREATED, payload={"v": 1})
-        task = LedgerEvent.create(CID, EventType.TASK_REQUESTED, payload={})
-        stale = LedgerEvent.create(
-            CID, EventType.RECOVERY_REPLAY_COMPLETED, payload={"v": 1}
-        )
-        assert _is_thread_only_lineage([created])
-        assert _is_thread_only_lineage([mandate, created])
+        """Unit level: what is and is not a thread-only kind set."""
+        grant = {EventType.MANDATE_GRANTED}
+        created = {EventType.THREAD_CREATED}
+        task = {EventType.TASK_REQUESTED}
+        stale = {EventType.RECOVERY_REPLAY_COMPLETED}
+        assert _is_thread_only_lineage(created)
+        assert _is_thread_only_lineage(grant | created)
         # A stale recovery audit row must not flip a thread lineage to task work.
-        assert _is_thread_only_lineage([mandate, created, stale])
+        assert _is_thread_only_lineage(grant | created | stale)
         # Mixing task rows in means the ordinary path recovers it.
-        assert not _is_thread_only_lineage([created, task])
+        assert not _is_thread_only_lineage(created | task)
         # Empty is no lineage at all — the caller's problem, not ours.
-        assert not _is_thread_only_lineage([])
+        assert not _is_thread_only_lineage(set())
 
     async def test_a_mixed_lineage_stays_on_the_ordinary_path(
         self, ledger: LedgerStore, db: Database

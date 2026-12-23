@@ -721,13 +721,18 @@ class Runtime:
         # run — integrity is degraded, not the task.
         await self._checkpoint_workspace(correlation_id)
         recorder = self.usage_recorder
-        if recorder is not None:
-            # The usage feeder's run half (T-309, INV-06 §(c)): the run's
-            # estimator opens with the run, so every sample the adapter
-            # forwards for this correlation lands in this run's estimate
-            # and none other. A second attach mid-run is the recorder's own
-            # no-op.
-            recorder.attach(correlation_id)
+        # The usage feeder's run half (T-309, INV-06 §(c)): the run's
+        # estimator opens with the run, so every sample the adapter
+        # forwards for this correlation lands in this run's estimate
+        # and none other. A second attach mid-run is the recorder's own
+        # no-op. The key is ``_usage_key``'s one normal form — the same one
+        # ``TurnUsageRecorder.record`` feeds under: the ambient caller (the
+        # daemon's claim loop) hands the queue payload's JSON string
+        # straight through this door, and attaching the raw object would
+        # file every queue-dispatched run's usage as unattributed.
+        usage_key = _usage_key(correlation_id)
+        if recorder is not None and usage_key is not None:
+            recorder.attach(usage_key)
         try:
             try:
                 outcome = await self._dispatch(correlation_id)
@@ -768,8 +773,19 @@ class Runtime:
                 # rides the log line the drive's bind_correlation context
                 # already keys (RFC §10), never fails the run, and the
                 # detach bounds the recorder's memory to the in-flight runs
-                # — including on the failure path, which re-raises.
-                usage_block = recorder.detach(correlation_id)
+                # — including on the failure path, which re-raises. The
+                # detach closes the same normalised key the attach opened
+                # under — the pair must agree or the estimator is orphaned
+                # in the map and its estimate never reaches the block.
+                if usage_key is not None:
+                    usage_block = recorder.detach(usage_key)
+                else:
+                    # An id that is not a UUID at all opened no estimator:
+                    # the block is the counter alone, the same answer
+                    # ``detach`` gives for a key with no estimator.
+                    usage_block = {
+                        "samples_unattributed": recorder.unattributed_samples
+                    }
                 log.info("runtime.usage", **usage_block)
 
     async def _dispatch(self, correlation_id: CorrelationId | uuid.UUID) -> Any:

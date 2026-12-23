@@ -34,6 +34,7 @@ from paa.evals.harnesses import (
     EVIDENCE_TIERS,
     HarnessAdapter,
     get_adapter,
+    parse_reported_version,
     parse_version_range,
     register_adapter,
     version_in_range,
@@ -213,6 +214,25 @@ class TestTheVersionRange:
     def test_a_version_with_a_vendor_suffix_parses(self) -> None:
         # The first X.Y.Z token wins — vendor banners carry prose around it.
         assert version_in_range("1.2.3 (Claude Code)", ">=1.0.0") is True
+
+    def test_the_token_the_message_quotes_is_the_one_the_gate_compares(self) -> None:
+        # parse_reported_version is the read BOTH the gate and the thread
+        # launcher's refusal message ride — one pattern, not a second,
+        # differently-anchored read that could quote a version the range was
+        # never checked against (the P2 the re-reviewer found: a message
+        # calling output "unrecognized" the parser had just parsed, and a
+        # message quoting "3.99" while "1.2.3" was the version compared).
+        assert parse_reported_version("codex-cli 0.180.0") == "0.180.0"
+        assert parse_reported_version("v1.2.4") == "1.2.4"
+        assert parse_reported_version("3.99 (build 1.2.3)") == "1.2.3"
+        assert parse_reported_version("banner line\n1.2.3") == "1.2.3"
+        assert parse_reported_version("1.2.3 (Claude Code)") == "1.2.3"
+        with pytest.raises(ValueError, match=r"no X\.Y\.Z version found"):
+            parse_reported_version("no version here")
+        # The gate decides on the same token: quoting and deciding cannot
+        # disagree.
+        assert version_in_range(parse_reported_version("codex-cli 0.180.0"), "==0.180.0") is True
+        assert version_in_range(parse_reported_version("3.99 (build 1.2.3)"), "==1.2.3") is True
 
     @pytest.mark.parametrize(
         "bad",

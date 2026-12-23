@@ -264,12 +264,19 @@ class CommandSubagentAdapter:
             )
         # The observe bundle is digested only when it actually landed: the
         # T3 attestation (and its result fields) key on real bytes on disk,
-        # never on the recorder merely having been wired.
-        record_bundle_digest = (
-            hashlib.sha256(observe_path.read_bytes()).hexdigest()
-            if observe_path is not None and observe_path.is_file()
-            else None
-        )
+        # never on the recorder merely having been wired. A bundle that
+        # vanished or turned unreadable between the is_file() check and the
+        # read is honest-absent — the same OSError guard `_workspace_digest`
+        # gives its own walk — so the digest field stays honest-absent and
+        # invoke()'s total-result contract holds.
+        try:
+            record_bundle_digest = (
+                hashlib.sha256(observe_path.read_bytes()).hexdigest()
+                if observe_path is not None and observe_path.is_file()
+                else None
+            )
+        except OSError:
+            record_bundle_digest = None
         return self._result(
             ctx,
             outcome,
