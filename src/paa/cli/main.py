@@ -1535,45 +1535,59 @@ def signals(
             params,
         )
         try:
-            # The JSON mode prints even when empty ([] is the machine-readable
-            # "no signals" — the same empty-array answer ``thread list --json``
-            # gives), so it sits above the human prose branch.
-            if as_json:
-                console.print_json(json.dumps(_signals_json(rows)))
-                return
-            if not rows:
-                console.print("[dim]no signals[/dim]")
-                return
-            # Headers say "received"/"processed", not the column names: at 80
-            # columns the 12-char "_at" suffixes are exactly the crop #143
-            # shows (``processed_…``), while the compact stamps already carry
-            # the datetime meaning. The full names are the JSON keys.
-            table = Table(
-                "id",
-                "channel",
-                "external_id",
-                "status",
-                "received",
-                "processed",
-                title="cold-lake signals",
-            )
-            for r in rows:
-                table.add_row(
-                    str(r["id"])[:8],
-                    str(r["channel"]),
-                    str(r["external_id"] or "-"),
-                    str(r["sync_status"]),
-                    _signal_stamp(r["received_at"]),
-                    _signal_stamp(r["processed_at"]),
-                )
-            console.print(table)
-        except ValueError as exc:
-            # The stamps and the JSON both parse stored timestamps; a
+            # Parse the stored timestamps before rendering. The parsing
+            # helpers are this command's only ValueError sources — a stored
             # timestamp that will not parse is hand-edited damage in the
-            # table, and the operator's lens refuses it by name instead of
-            # dying in a traceback mid-render (the "X refused" pattern).
+            # table — so preparing the values here and rendering outside
+            # this except is what keeps a rendering failure honestly
+            # labeled: rich's render errors are ConsoleError subclasses,
+            # not ValueError (R-W2-001).
+            if as_json:
+                # [] is the machine-readable "no signals" — the same
+                # empty-array answer ``thread list --json`` gives — so the
+                # JSON payload is prepared even when the table is empty and
+                # the human prose branch below never runs.
+                json_rows = _signals_json(rows)
+            else:
+                cells = [
+                    (
+                        str(r["id"])[:8],
+                        str(r["channel"]),
+                        str(r["external_id"] or "-"),
+                        str(r["sync_status"]),
+                        _signal_stamp(r["received_at"]),
+                        _signal_stamp(r["processed_at"]),
+                    )
+                    for r in rows
+                ]
+        except ValueError as exc:
+            # The stamps and the JSON both parse stored timestamps, and the
+            # operator's lens refuses the damage by name instead of dying in
+            # a traceback mid-render (the "X refused" pattern).
             console.print(f"[red]signals refused:[/red] {exc}")
             raise typer.Exit(2) from exc
+        if as_json:
+            console.print_json(json.dumps(json_rows))
+            return
+        if not rows:
+            console.print("[dim]no signals[/dim]")
+            return
+        # Headers say "received"/"processed", not the column names: at 80
+        # columns the 12-char "_at" suffixes are exactly the crop #143
+        # shows (``processed_…``), while the compact stamps already carry
+        # the datetime meaning. The full names are the JSON keys.
+        table = Table(
+            "id",
+            "channel",
+            "external_id",
+            "status",
+            "received",
+            "processed",
+            title="cold-lake signals",
+        )
+        for row in cells:
+            table.add_row(*row)
+        console.print(table)
 
     _run(_run_with_runtime(_do))
 
