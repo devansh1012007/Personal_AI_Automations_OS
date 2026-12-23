@@ -841,3 +841,56 @@ async def test_system_block_count_matches_its_strips(
         count = stream._plain_count(block, width)
         assert count == len(stream._strips(block))
         assert count > 1  # genuinely multi-line: the invariant is exercised
+
+
+
+async def test_export_refuses_to_overwrite_an_existing_file(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+) -> None:
+    """An existing transcript destination is refused without changing bytes."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    destination = tmp_path / "existing-transcript.md"
+    original = "user-owned content\nkeep this file intact\n"
+    destination.write_text(original, encoding="utf-8")
+
+    async with app.run_test():
+        await _wait_for_setup(app)
+        await app.export_transcript(str(destination))
+
+    assert destination.read_text(encoding="utf-8") == original
+    assert any(
+        row.get("event") == "ui.export_refused_exists"
+        and row.get("path") == str(destination)
+        for row in app.journal.ring
+    )
+
+
+async def test_export_fences_markdown_in_transcript_entries(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+) -> None:
+    """Markdown in a transcript entry stays literal inside a longer fence."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    destination = tmp_path / "literal-transcript.md"
+    hostile_text = (
+        "# forged heading\n\n**bold injection**\n"
+        "````python\nprint('still transcript text')\n````\n---"
+    )
+
+    async with app.run_test():
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        chat.stream.append_message("user", hostile_text)
+        await app.export_transcript(str(destination))
+
+    exported = destination.read_text(encoding="utf-8")
+    fence = "`````"
+    assert f"**user:**\n{fence}text\n{hostile_text}\n{fence}" in exported
+    assert "# forged heading" in exported
+    assert "**bold injection**" in exported
