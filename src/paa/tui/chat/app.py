@@ -63,7 +63,7 @@ from paa.memory.facts import Fact, FactRepository
 from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.console import ConsoleService
-from paa.tui.chat.errors import ECHO_NOTICE, ErrorKind, classify, microcopy
+from paa.tui.chat.errors import ECHO_NOTICE, SESSION_STARTING_NOTE, ErrorKind, classify, microcopy
 from paa.tui.chat.journal import Journal, journal_for_home
 from paa.tui.chat.render import sanitize
 from paa.tui.chat.screens import (
@@ -630,7 +630,15 @@ class ChatApp(App[None]):
     async def send_turn(self, text: str) -> None:
         """Drive one turn: user block, streaming block, then the drive task."""
         chat = self.chat_screen
-        if chat is None or self._session_id is None:
+        if chat is None:
+            return
+        if self._session_id is None:
+            # Why a visible refusal and not silence (issue #120): setup is
+            # still in flight (the ChatScreen.on_mount worker) and the prompt
+            # keeps the text, so Enter looks dead to the operator. One dim
+            # system line + one journal row — no turn state is touched.
+            self.system_line(SESSION_STARTING_NOTE)
+            self.journal.log("chat.turn_refused", reason="no-session")
             return
         if self._turn_task is not None and not self._turn_task.done():
             self.system_line(

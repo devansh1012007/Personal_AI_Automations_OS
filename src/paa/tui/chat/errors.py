@@ -39,7 +39,14 @@ from paa.core.errors import PolicyViolation, StorageError
 from paa.models.base import ModelUnavailableError
 from paa.pipelines.base import CapabilityNotGrantedError
 
-__all__ = ["ECHO_NOTICE", "ErrorKind", "classify", "microcopy"]
+__all__ = [
+    "ECHO_NOTICE",
+    "NO_SESSION_NOTE",
+    "SESSION_STARTING_NOTE",
+    "ErrorKind",
+    "classify",
+    "microcopy",
+]
 
 #: Boot microcopy for the declared default (issue #53): ``paa chat`` with no
 #: model named boots the offline deterministic echo, and nothing used to say
@@ -51,6 +58,27 @@ ECHO_NOTICE = (
     "replies are echoes of your message, not a real model's answer. Next: "
     "/model <name> to switch now, --model <name> at launch, or set "
     "PAA_CHAT__MODEL in .env"
+)
+
+#: Pre-setup refusal note for the TUI (issue #120): ``Enter`` during the
+#: session-creation window used to do nothing at all — the prompt kept the
+#: text but no line explained the dead key. The wording must say the setup is
+#: *in flight* (the ``ChatScreen.on_mount`` worker): a failed TUI setup exits
+#: the app, so this state is never a dead one. One shared constant so both
+#: the guard site and the tests name it identically; kept to one short line
+#: because system lines render single-line (issue #113).
+SESSION_STARTING_NOTE = (
+    "session starting… — your text is kept; Enter again when it lands, or /new now"
+)
+
+#: Sessionless refusal note for the plain REPL (issue #120): after a failed
+#: setup every typed line was dropped forever with zero feedback — the REPL
+#: looked alive but was dead. Here the setup is *dead*, not in flight, so the
+#: wording differs from the TUI's on purpose: ``/new`` (in the plain slash
+#: set) is the recovery door, and the note stays one short line so the
+#: actionable tail is never ellipsized.
+NO_SESSION_NOTE = (
+    "no session yet — setup failed at boot; /new starts one now, or /quit leaves"
 )
 
 
