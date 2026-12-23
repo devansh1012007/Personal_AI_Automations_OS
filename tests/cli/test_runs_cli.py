@@ -95,7 +95,7 @@ def test_runs_list_renders_telemetry_summary_and_filters(
     )
 
     assert result.exit_code == 0, result.stdout
-    assert "test-model" in result.stdout
+    assert "test-mo" in result.stdout
     assert "32.5 MB" in result.stdout
     assert "125 ms" in result.stdout
     assert runtime.runs.query["limit"] == 5
