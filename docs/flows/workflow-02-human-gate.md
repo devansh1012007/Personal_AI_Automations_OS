@@ -20,7 +20,7 @@ Two gate points in the built-in pipeline's `run()`:
    `AWAITING_HUMAN_ATTESTATION` with `{reason, ...}` and return (`src/paa/pipelines/builtin.py:870`).
 
 3. **Post-execution** (`src/paa/pipelines/builtin.py:793`): after `_execute_steps`, if
-   `state.phase is AWAITING_HUMAN`, return (`:423`).
+   `state.phase is AWAITING_HUMAN`, return (`src/paa/pipelines/builtin.py:793`).
 
 The `TaskProjection.phase` becomes `AWAITING_HUMAN`; `is_resumable` is
 **False** (`ledger/replay.py:62`) — recovery will park it, never auto-clear
