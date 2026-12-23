@@ -43,11 +43,11 @@ model (`src/paa/agents/orchestrator.py:9`, `policy.py:7`).
 ### `orchestrator.py` — Chief Orchestrator
 `run(cid)` projects the lineage; if terminal, returns immediately
 (`src/paa/agents/orchestrator.py:427`). Phases:
-- `_hydrate` (`src/paa/pipelines/builtin.py:656`) — context builder; parks on
-  `AWAITING_HUMAN_ATTESTATION` if density insufficient (`src/paa/pipelines/builtin.py:716`).
+- `_hydrate` (`src/paa/pipelines/builtin.py:813`) — context builder; parks on
+  `AWAITING_HUMAN_ATTESTATION` if density insufficient (`src/paa/pipelines/builtin.py:772`).
 - `_plan` (`src/paa/pipelines/builtin.py:824`) — planner; SIMPLE bypasses model
-  (`src/paa/pipelines/builtin.py:738`); validates `max_plan_nodes()`
-  (`src/paa/pipelines/builtin.py:348`).
+  (`src/paa/pipelines/builtin.py:895`); validates `max_plan_nodes()`
+  (`src/paa/pipelines/builtin.py:433`).
 - `_check_policy` (`src/paa/pipelines/builtin.py:371`) — policy agent; blocked → `POLICY_BLOCKED`/
   `SECURITY_VIOLATION`; human gate → `AWAITING_HUMAN_ATTESTATION`; else
   `POLICY_CLEARED` (`src/paa/pipelines/builtin.py:483`).
