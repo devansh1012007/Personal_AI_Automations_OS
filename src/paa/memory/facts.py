@@ -882,7 +882,11 @@ class FactRepository:
         it appended a second copy of the same belief, and every recall
         surface — ``query_facts``, ``search_facts_by_text``, the context
         bundle — then spent a recall slot on the copy (issue #141). The
-        duplicate write instead lands on the row the first write made:
+        duplicate write instead lands on the row the nightly curator's
+        consolidation would keep — among legacy duplicates (or a foreign
+        writer's rows) that is the highest-confidence row, so the
+        reinforcement and its evidence log survive the night; for rows
+        this path wrote, it is simply the first write's row:
 
         * ``initial_confidence`` and ``importance`` take the **maximum** of
           the existing row and the write — the entity upsert's rule: a
@@ -908,7 +912,16 @@ class FactRepository:
           The retained log is capped (newest kept) and a
           ``duplicate_writes_total`` counter keeps counting the writes the
           cap trimmed, so a trimmed log cannot lie about how many writes
-          the row absorbed.
+          the row absorbed. Both keys are reserved the way a schema column
+          is: a caller whose provenance mapping already carries either one
+          is **refused loudly** below rather than having its value
+          silently replaced by the log. The column's own corrupt shapes
+          fail soft (see :func:`_merge_duplicate_provenance`): a stored
+          total that is not a non-negative integer never bumps, and a
+          provenance column that is valid JSON but not an object is
+          preserved untouched — this write's evidence is simply not
+          logged, because logging it would mean overwriting the column
+          with a fresh object.
         * ``embedding_status`` is untouched: the statement text did not
           change, so neither did its embedding; the surviving row's
           embedding lifecycle stands.
@@ -917,12 +930,23 @@ class FactRepository:
         not a duplicate: the domain selects the decay policy and the scope
         the statement's applicability boundary, so collapsing across them
         would silently refile the caller's assertion under a retention
-        regime (or a scope) they did not choose. A write that matches only a
-        **superseded** row is likewise not a duplicate: a retired version
-        is chain evidence, and the write becomes a new version rather than
-        resurrecting the old row's life. Rows written before this collapse
-        (or by a foreign writer) keep their duplicates until the nightly
-        curator's consolidation phase merges them, exactly as before.
+        regime (or a scope) they did not choose. That boundary is the
+        **write path's own choice, deliberately stricter than the nightly
+        curator's consolidation**, whose key is ``(entity, predicate,
+        object)`` alone — it is therefore not a system invariant: a pair
+        of rows differing only in domain or scope (legacy rows, a foreign
+        writer's, or this path's own refusal) stay two live facts until
+        the nightly run, and that run's broader key then folds them into
+        one, the survivor's domain and scope standing for both — the
+        cross-domain duplicate collapses, but only at night. A write that
+        matches only a **superseded** row is likewise not a duplicate: a
+        retired version is chain evidence, and the write becomes a new
+        version rather than resurrecting the old row's life. And "exact"
+        is byte-exact: ``object_value`` is compared verbatim (only
+        ``predicate`` is stripped on both sides), so case or whitespace
+        variants of the object are two facts, not one — accepted, because
+        the rendered statement is different text, and recall then shows
+        two different statements rather than the same statement twice.
 
         Residual race, honestly: the lookup and the write run in one
         transaction (the caller's when ``conn`` is passed, else one opened
@@ -957,6 +981,21 @@ class FactRepository:
             raise ValueError(f"confidence must be in [0,1], got {confidence}")
         if not 0.0 <= importance <= 1.0:
             raise ValueError(f"importance must be in [0,1], got {importance}")
+        # The collapse's evidence log lives under two reserved keys inside
+        # the row's provenance (see `_merge_duplicate_provenance`); a caller
+        # that wrote its own values there would have them silently replaced
+        # by the log on the first re-assertion. The module's posture for a
+        # collision a writer can see up front is refusal — the same stance
+        # as the NUL guards above.
+        if provenance is not None and (
+            _DUPLICATE_WRITES_KEY in provenance
+            or _DUPLICATE_WRITES_TOTAL_KEY in provenance
+        ):
+            raise ValueError(
+                "provenance keys 'duplicate_writes' and "
+                "'duplicate_writes_total' are reserved for the "
+                "duplicate-write evidence log"
+            )
 
         domain_value = domain.value if isinstance(domain, MemoryDomain) else str(domain)
         stamp = to_iso(now or utc_now())
@@ -1009,11 +1048,16 @@ class FactRepository:
         The lookup and the write share ``conn`` — the transaction that makes
         "is there a duplicate?" and "write it" one decision (see
         :meth:`add_fact` for the race notes). The duplicate, when there is
-        one, is the oldest live row on the write key — ``created_at`` first,
-        then the unique ``id`` as the secondary key, because UUIDs are not
-        monotonic and "oldest first" needs an explicit tie-break. The oldest
-        row is the one the curator would keep too, so the two writers agree
-        on which row survives.
+        one, is the row the nightly curator's consolidation would keep:
+        highest ``initial_confidence`` first, then the earliest
+        ``created_at`` — the curator's own order (``MemoryCurator``'s
+        consolidation phase in ``curator.py``), mirrored here so a
+        re-assertion's bump, idle-clock re-anchor and evidence log land on
+        the row that survives the night rather than on a row the curator
+        retires. The unique ``id`` is the final tie-break: when two rows
+        tie on both confidence and creation time the curator's own choice
+        is unspecified, and this path stays deterministic instead of
+        inheriting the engine's heap order.
         """
         from paa.storage.relational.database import dumps, from_iso, loads, to_iso
 
@@ -1022,7 +1066,7 @@ class FactRepository:
             "FROM hot_serving_active_facts "
             "WHERE entity_id = ? AND predicate = ? AND object_value = ? "
             "AND memory_domain = ? AND memory_scope = ? AND superseded_by IS NULL "
-            "ORDER BY created_at ASC, id ASC LIMIT 1",
+            "ORDER BY initial_confidence DESC, created_at ASC, id ASC LIMIT 1",
             (entity_id, predicate, object_value, domain_value, scope),
         ) as cur:
             row = await cur.fetchone()
@@ -1061,6 +1105,30 @@ class FactRepository:
             # Never move the idle clock backwards: a write stamped behind a
             # recent recall must not make a fresh fact look idle.
             anchor = from_iso(row["last_queried_at"])
+        # Fail-soft on the column's *shape*, not just its syntax (``loads``
+        # already degrades parse errors to the default): a valid-JSON
+        # provenance that is not an object (an array, a bare string, a
+        # number) is corrupt, and the documented contract — the write is
+        # already landing, a bad column must not refuse it — has to hold
+        # for this shape too. But fail-soft cannot mean overwrite:
+        # replacing the foreign value with a fresh log object would
+        # silently destroy it, so the column is written back as it reads
+        # and this write's evidence is simply not logged. ``None`` — a SQL
+        # NULL or a JSON ``null`` — is nothing to preserve; the log starts
+        # in a fresh object there.
+        parsed_provenance = loads(row["provenance"], None)
+        if parsed_provenance is None or isinstance(parsed_provenance, Mapping):
+            provenance_sql = dumps(
+                _merge_duplicate_provenance(
+                    parsed_provenance or {},
+                    source_signal_id=source_signal_id,
+                    confidence=confidence,
+                    provenance=provenance or {},
+                    at=stamp,
+                )
+            )
+        else:
+            provenance_sql = dumps(parsed_provenance)
         await conn.execute(
             "UPDATE hot_serving_active_facts "
             "SET initial_confidence = ?, importance = ?, last_queried_at = ?, "
@@ -1069,15 +1137,7 @@ class FactRepository:
                 max(float(row["initial_confidence"]), confidence),
                 max(float(row["importance"]), importance),
                 to_iso(anchor),
-                dumps(
-                    _merge_duplicate_provenance(
-                        loads(row["provenance"], {}) or {},
-                        source_signal_id=source_signal_id,
-                        confidence=confidence,
-                        provenance=provenance or {},
-                        at=stamp,
-                    )
-                ),
+                provenance_sql,
                 existing_id,
             ),
         )
@@ -1463,7 +1523,9 @@ def _merge_aliases(
 #: with the fact and no second column is needed. A caller that writes its
 #: own ``duplicate_writes`` key into a fact's provenance would collide with
 #: them — the keys are reserved for exactly the same reason a schema
-#: column is: one writer, one meaning.
+#: column is: one writer, one meaning — and the reservation is enforced, not
+#: merely documented: :meth:`FactRepository.add_fact` refuses the write
+#: outright when the caller's mapping carries either key.
 _DUPLICATE_WRITES_KEY = "duplicate_writes"
 _DUPLICATE_WRITES_TOTAL_KEY = "duplicate_writes_total"
 
@@ -1500,7 +1562,16 @@ def _merge_duplicate_provenance(
     total counter survives the cap, so the row always tells the truth about
     how many writes it absorbed. A pre-existing entry list that is not a
     list (corrupt provenance) degrades to a fresh log rather than raising —
-    the write is already landing, and a bad column must not refuse it.
+    the write is already landing, and a bad column must not refuse it. The
+    same contract binds the counter: a stored total that is not a
+    non-negative integer is left exactly as it reads and the counter
+    **refuses to bump**, because the only number this function could
+    otherwise write — the retained log's length — is a *reset* (``100.5``
+    becoming ``26`` is precisely the lie the "cannot" in "a trimmed log
+    cannot lie" exists to prevent). An int-valued float (``100.0``) is the
+    same count in the wrong type, and continues the count; ``bool`` is
+    rejected even though it subclasses ``int``, and a negative int is a
+    count no ledger could have produced.
     """
     merged = dict(existing)
     log_entries = merged.get(_DUPLICATE_WRITES_KEY)
@@ -1514,9 +1585,25 @@ def _merge_duplicate_provenance(
         }
     )
     total = merged.get(_DUPLICATE_WRITES_TOTAL_KEY)
-    prior = total if isinstance(total, int) and total >= 0 else len(entries) - 1
+    prior: int | None
+    if total is None:
+        # Nothing stored: the writes the log can still see are the count.
+        prior = len(entries) - 1
+    elif isinstance(total, bool):
+        prior = None  # bool subclasses int; true/false are not counts
+    elif isinstance(total, int) and total >= 0:
+        prior = total
+    elif isinstance(total, float) and total >= 0 and total.is_integer():
+        prior = int(total)  # 100.0 is the count 100 in the wrong type
+    else:
+        prior = None  # negative, fractional, or non-numeric: corrupt
     merged[_DUPLICATE_WRITES_KEY] = entries[-_DUPLICATE_WRITES_CAP:]
-    merged[_DUPLICATE_WRITES_TOTAL_KEY] = prior + 1
+    if prior is not None:
+        merged[_DUPLICATE_WRITES_TOTAL_KEY] = prior + 1
+    # else: the stored total is corrupt, and it stays exactly as it reads.
+    # Writing a recomputed number would silently reset the counter (the
+    # log's length is not the count of writes the row absorbed), and the
+    # evidence log above still records this write either way.
     return merged
 
 
