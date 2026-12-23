@@ -50,11 +50,11 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 ## Execution paths traced
 
 1. **Turn drive (TUI)**: ChatScreen.on_input_submitted (screens.py:185-201) -> ChatApp.handle_input/send_turn (src/paa/tui/chat/app.py:623-656: streaming guard, breaker guard, user+assistant blocks, `asyncio.create_task(_drive_turn)`) -> ChatService.send (service.py:243-302: resume fold, per-turn facade mint, extensions snapshot) -> ChatLoop.run (src/paa/chat/loop.py:964-1122: PROPOSED -> recall -> episodic -> bundle -> think -> skill rounds -> remember x2 -> COMPLETED; CancelledError -> shielded CANCELLED; Exception -> turn_failed + FAILED result) -> UI finalize/system lines (src/paa/tui/chat/app.py:657-700).
-2. **Streaming sink**: src/paa/chat/loop.py:975-982 (collected deltas only when `settings.streaming and on_delta`) -> src/paa/tui/chat/app.py:701-714 throttled sink (~30 ms) -> MessageStream.update_streaming (widgets.py:284-292, sanitize of joined buffer) -> finalize_streaming/mark_cancelled (widgets.py:294-312, no-op when no live block).
+2. **Streaming sink**: src/paa/chat/loop.py:1041-1048 (deltas are collected and forwarded only when streaming is enabled and an `on_delta` sink is present) -> src/paa/tui/chat/app.py:701-714 throttled sink (~30 ms) -> MessageStream.update_streaming (widgets.py:284-292, sanitize of joined buffer) -> finalize_streaming/mark_cancelled (widgets.py:294-312, no-op when no live block).
 3. **Cancellation**: Esc (src/paa/tui/chat/app.py:1296-1304) -> task.cancel() -> src/paa/chat/loop.py:1105-1114 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:657-700 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:272-314 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
 4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:436-463, channel-wide scan limit 1000 rows); plain mode deliberately does not replay (plain.py:207-212).
 5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:591-601, MEMORY_RECALL_CONSULTED), episodic_turns fence (667-711), remember (602-665, user extracted / assistant episodic-only), _consult_semantic probes (745-773), quarantine exclusion (805-826; context_bundle.py:258-260).
-6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:270-294) -> bounded rounds (1040-1062) -> dispatch_skill (extensions.py:863-964: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
+6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:270-294) -> bounded rounds (1139-1150), appending each result before rendering the accumulated result tuple into the next prompt -> dispatch_skill (extensions.py:863-964: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
 7. **Console install/activate**: screens.py:990-1086 -> ConsoleService.install (console.py:448-465) -> ChatExtensionSurface.install (extensions.py:515-616, five gates, zero-trace refusal).
 8. **Dashboard TUI (`paa tui`)**: run_tui loop (src/paa/tui/runner.py:907-1023) -> dispatch (dispatcher.py:53-181) -> _execute gate/new/drive (672-779) -> clear_human_gate (orchestrator.py:1182-1254).
 9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1024-1038); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:185-201 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
@@ -288,19 +288,19 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Recommended fix: Filter by session in SQL (payload extraction) or emit a "showing last N of M turns" system line.
 - Missing test: Two interleaved sessions, asserting the resumed transcript of the older one is either complete or explicitly marked truncated.
 
-### [F-18-17] Skill rounds feed only the newest skill result back into the prompt; earlier results in the same turn are dropped
+### [F-18-17 — superseded] Skill results are accumulated across rounds
 - Severity: Low
 - Confidence: confirmed
 - Category: correctness
 - Component: paa.chat.loop
-- Location: src/paa/chat/loop.py:1040-1062 (`skill_results=(result_text,)` each iteration — the tuple is rebuilt with only the latest result, while `skill_calls` accumulates names)
-- Root cause: The render call passes a single-element sequence instead of the accumulated list.
-- Trigger: A model emitting `@use-skill` twice in one turn (bound: `_MAX_SKILL_CALLS_PER_TURN = 3`).
-- Expected: Round 3's prompt carries results 1 and 2 (the docstring at 1031-1039 describes a think->act->observe cycle that implies accumulation).
-- Actual: Only the immediately preceding result is visible; the model can re-ask or contradict an earlier capability's answer.
-- Impact: Multi-skill turns answer from partial context; tokens_used still accumulates (1062), so accounting is fine.
-- Recommended fix: Accumulate `skill_results: list[str]` and pass the tuple.
-- Missing test: A scripted two-directive model asserting the second prompt contains both results.
+- Location: src/paa/chat/loop.py:1139-1147 (`skill_results.append(result_text)` followed by `skill_results=tuple(skill_results)`)
+- Root cause: The earlier audit snapshot described a stale single-result implementation; the current loop retains the list and renders all results collected so far.
+- Trigger: A model emitting more than one `@use-skill` directive in a turn.
+- Expected: Every follow-up prompt carries the results from all completed skill calls in that turn.
+- Actual: The current implementation appends each result and passes `tuple(skill_results)` to the next prompt; this finding is superseded.
+- Impact: No current defect is established by this finding.
+- Recommended fix: No code change indicated; retain a focused multi-directive regression test for this invariant.
+- Missing test: The audit recommends a focused two-directive test that proves the second prompt contains both results.
 
 ### [F-18-18] Streaming flush re-renders the entire accumulated reply every ~30 ms (quadratic in reply length, on the UI loop)
 - Severity: Low
