@@ -688,9 +688,6 @@ async def _execute(
             drive_task = drive.task
             if drive_task is None or drive_task.done():
                 return f"[{error}]no drive in flight[/{error}]"
-            cid = drive.cid or "unknown"
-            drive.task = None
-            drive.cid = None
             # Cancel, then await the unwind: the runtime closes the run row
             # shielded on cancellation (Runtime._run_recorded catches
             # BaseException), so the row's FAILED write lands before this
@@ -703,8 +700,25 @@ async def _execute(
             except asyncio.CancelledError:
                 if not drive_task.cancelled():
                     raise
-            transcript.append(f"[{error}]cancelled[/{error}] {cid}")
-            return f"cancelled {cid}"
+            except BaseException:
+                # A drive that lost no race at all — it failed outright
+                # before the cancel landed — raises here; the slot is
+                # cleared so the failure is reported once (by this raise,
+                # the same shape a mid-read refusal takes), not again by
+                # the post-read reap.
+                drive.task = None
+                drive.cid = None
+                raise
+            # Whether the cancel won or the drive completed first, the slot
+            # still owns the finished task, and _reap_drive reports the truth
+            # for both: "cancelled {cid}" when the cancel won, the
+            # outcome/exception when the drive completed instead — a
+            # completed drive must never be misreported as cancelled and
+            # have its outcome discarded.
+            reaped = _reap_drive(drive, transcript, theme)
+            # The None arm is unreachable — the await above finished the
+            # task — but the reaper returns Optional, so it is narrowed.
+            return reaped[0] if reaped is not None else None
         case CommandKind.GATE:
             if cid_raw is None:
                 # Dead code on the loop path — dispatch() already refuses a
@@ -862,8 +876,9 @@ async def run_tui(
         The two sides mirror the plain chat's interrupt contract (issue
         #119): the first interrupt while a drive is in flight cancels it
         and keeps the dashboard; an interrupt with no drive in flight
-        cancels the pending read (or is picked up at the next iteration)
-        and quits, exactly like ``q`` / Ctrl-D.
+        cancels the pending read, or — when no read exists yet — is acted
+        on before the loop parks on the next read, and quits, exactly like
+        ``q`` / Ctrl-D.
         """
         nonlocal quit_requested
         if drive.busy():
@@ -881,8 +896,6 @@ async def run_tui(
     try:
         transcript: list[str] = []
         while True:
-            if quit_requested:
-                break
             task_errors: list[str] = []
             rows = await _gather_rows(rt, errors=task_errors)
             info = await _build_info(settings, rt, errors=task_errors)
@@ -917,6 +930,16 @@ async def run_tui(
                     f"(cancel or Ctrl+C aborts)[/{muted}]"
                 )
 
+            if quit_requested:
+                # The flag's single polling point (issue #119, R-W2-001):
+                # an interrupt can land at any await — during the gathers or
+                # the render above (no read exists yet to cancel), or while
+                # a command was executing (no read exists again) — so it is
+                # consulted here, right before the loop would park on the
+                # next read. Parking with the flag set would defer the quit
+                # until input arrives, and the operator would have to
+                # interrupt a second time.
+                break
             if read_task is None:
                 read_task = asyncio.create_task(
                     _read_line(stdin, active.colour("dashboard.muted"))
@@ -1002,6 +1025,22 @@ async def run_tui(
             uninstall_interrupt()
         if read_task is not None and not read_task.done():
             read_task.cancel()
+        # The interrupt-quit path breaks the loop before the post-read reap,
+        # so a drive that already finished — including one that ended with
+        # an exception — can still sit unreaped in the slot. Harvest it
+        # here: the outcome is echoed (the honest, ledger-backed truth about
+        # the run) and the exception is retrieved, never left for the GC to
+        # warn "Task exception was never retrieved".
+        if drive.task is not None and drive.task.done():
+            reaped = _reap_drive(drive, transcript, active)
+            if reaped is not None:
+                text, failed = reaped
+                style = (
+                    active.colour("dashboard.error")
+                    if failed
+                    else active.colour("dashboard.success")
+                )
+                console.print(Text(text, style=style))
         drive_task = drive.task
         if drive_task is not None and not drive_task.done():
             # Leaving with a drive still in flight (EOF / quit) cancels it
