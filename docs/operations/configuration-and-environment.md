@@ -93,7 +93,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `vault_path` | `~/.paa/vault` | World model |
 | `workspace_root` | `~/.paa/workspaces` | Sandbox jail root |
 | `zstd_level` | `3` (1–22) | CAS compression |
-| `zstd_level` validator | ge=1, le=22 | `config.py:141` |
+| `zstd_level` validator | ge=1, le=22 | `config.py:147` |
 | `all_paths()` | — | Directories that must exist before boot |
 
 The pre-ADR-0026 names — `minio_endpoint`, `minio_bucket`, `minio_secure`,
@@ -301,7 +301,7 @@ Provider `api_key_env` tuples are defined per row in `registry.py:_SPECS`
 
 ## Validation
 
-- `SettingsConfigDict(validate_default=True)` (`config.py:1331`) — defaults are
+- `SettingsConfigDict(validate_default=True)` (`config.py:1343`) — defaults are
   validated too.
 - `extra="ignore"` — unknown `PAA_*` fields are ignored, not errors
   (`config.py:1334-1341`).
