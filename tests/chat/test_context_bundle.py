@@ -20,8 +20,15 @@ C4.3's contract, pinned:
 * **Query relevance discriminates** (issue #142) — with a query, each fact's
   relevance is a deterministic keyword/entity score in [0, 1] instead of a
   flat 1.0, so the multi-hop facts the query asks about outrank unrelated
-  noise under the ceiling. Relevance *orders* facts; it never excludes one —
-  only the ceiling evicts, least-relevant first.
+  noise under the ceiling. Relevance never *excludes* a fact — only the
+  ceiling evicts — but it does not order the packet alone: the gatherer's
+  rank key is ``relevance * confidence``, so the ceiling evicts by that
+  product, not by relevance alone.
+* **The signal window is honest about its limits** — ``how`` is a stopworded
+  function word; ``not``/``no`` stay stopworded so a negated question scores
+  facts exactly as its positive form does (lexical coverage cannot see
+  polarity); and the window is ASCII, so a CJK query tokenises to no signal
+  and degrades to the flat legacy packet.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import pytest
 from hypothesis import given
 from hypothesis import settings as hyp_settings
 from hypothesis import strategies as st
@@ -378,14 +386,38 @@ class TestQueryRelevance:
             assert 0.0 <= relevance <= 1.0
 
 
-class TestRelevanceOrdersNeverExcludes:
-    """The inclusion policy: relevance re-ranks, the ceiling evicts.
+class TestRelevanceNeverExcludes:
+    """The inclusion policy: relevance feeds the rank key, the ceiling evicts.
 
     Zero-overlap facts get relevance 0.0, not exclusion — the floors are
     zeroed because recall already decided what memory stands behind this
     turn, and a packet that silently dropped a served fact would make the
     consult row lie. Under a generous ceiling every fact still packs.
+    Ordering is a different matter: the gatherer's rank key is
+    ``relevance * confidence``, so confidence shares it (pinned below).
     """
+
+    def test_confidence_shares_the_rank_key_with_relevance(self) -> None:
+        """The rank key is ``relevance * confidence`` — pinned so the docstring's
+        honesty is enforced: a confidence-1.0 noise fact (relevance 0.25)
+        outranks a lower-confidence path fact (relevance 0.5) whose product is
+        smaller, so under a tight ceiling the path fact is evicted first.
+        This is the default install's actual behaviour, stated rather than
+        hidden; query-dominance would need a ranker change (out of scope)."""
+        noisy = dict(UNRELATED, confidence=1.0)
+        low_conf_path = dict(HOP_TWO, confidence=0.4)
+        facts = [HOP_ONE, low_conf_path, noisy]
+        generous = _bundle(recalled_facts=facts, recent_turns=[], query=ATLAS_QUERY)
+        relevances = _fact_relevances(generous)
+        assert relevances["f-borealis"] == pytest.approx(0.5)  # relevance alone
+        assert relevances["f-delta"] == pytest.approx(0.25)
+        # ...but the packed order follows relevance x confidence: the
+        # confidence-1.0 noise (0.25 x 1.0) outranks the confidence-0.4
+        # second hop (0.5 x 0.4), so the tight ceiling evicts the hop first.
+        tight = _bundle(
+            recalled_facts=facts, recent_turns=[], query=ATLAS_QUERY, token_ceiling=30
+        )
+        assert list(_fact_relevances(tight)) == ["f-atlas", "f-delta"]
 
     def test_a_zero_overlap_fact_still_packs_when_the_ceiling_admits_it(self) -> None:
         bundle = _bundle(recalled_facts=PATH_FACTS, recent_turns=[], query=ATLAS_QUERY)
@@ -432,3 +464,82 @@ class TestQueryGoldenDeterminism:
         )
         assert _fact_relevances(atlas) != _fact_relevances(other)
         assert _fact_relevances(other)["f-delta"] == 0.0
+
+
+class TestFunctionWordsAndTheAsciiWindow:
+    """The stopword list and the ASCII signal window, pinned as decisions.
+
+    ``how`` is a function word (a fact is never *about* "how"), so it joins
+    its wh-siblings in the stopword set. ``no``/``not`` stay stopworded
+    deliberately: they appear in almost every question, and token-set
+    coverage cannot represent polarity anyway — a negated question
+    discriminates by its content words, so it scores facts exactly as its
+    positive form does. The window itself is ASCII ``[a-z0-9]`` runs over
+    case-folded text: a query written entirely in CJK tokenises to no signal
+    and the scorer steps aside (the flat legacy packet) rather than pretending
+    to rank what it cannot read — non-Latin discrimination is the embeddings
+    extra's job, not lexical coverage's.
+    """
+
+    def test_a_pure_how_query_carries_no_signal(self) -> None:
+        """RED before "how" joined the stopwords: the scored packet differs
+        from the flat legacy one; after, a query of pure ``how`` is a
+        signalless query and degrades to it, byte for byte."""
+        how = _bundle(recalled_facts=PATH_FACTS, recent_turns=[], query="How? how HOW")
+        legacy = _bundle(recalled_facts=PATH_FACTS, recent_turns=[])
+        assert how.rendered_json() == legacy.rendered_json()
+
+    def test_how_no_longer_inflates_a_content_query(self) -> None:
+        """A fact containing the word ``how`` gets no coverage credit for it:
+        the relevance under "how atlas" equals the relevance under "atlas"."""
+        fact = {
+            "id": "f-howto",
+            "statement": "the how atlas guide reads",
+            "confidence": 0.6,
+            "importance": 0.3,
+        }
+        with_how = _bundle(recalled_facts=[fact], recent_turns=[], query="how atlas")
+        without = _bundle(recalled_facts=[fact], recent_turns=[], query="atlas")
+        scored = _fact_relevances(with_how)["f-howto"]
+        assert scored == _fact_relevances(without)["f-howto"]
+
+    def test_negation_is_discriminated_by_content_words_not_by_not(self) -> None:
+        """``not``/``no`` stay stopworded on purpose: coverage is a token-set
+        fraction and cannot carry polarity, so the negated question scores
+        facts exactly as its positive form does — pinned so the choice is a
+        decision, not an accident."""
+        negated = _bundle(
+            recalled_facts=PATH_FACTS,
+            recent_turns=[],
+            query="Which project is NOT owned by Borealis?",
+        )
+        positive = _bundle(
+            recalled_facts=PATH_FACTS,
+            recent_turns=[],
+            query="Which project is owned by Borealis?",
+        )
+        assert _fact_relevances(negated) == _fact_relevances(positive)
+
+    def test_a_cjk_query_gracefully_degrades_to_the_legacy_packet(self) -> None:
+        """The ASCII window finds no tokens in a CJK query, so the scorer
+        steps aside — the flat ``relevance=1.0`` legacy packet, byte for
+        byte, no error."""
+        cjk = _bundle(
+            recalled_facts=PATH_FACTS, recent_turns=[], query="阿特拉斯属于哪个集团"
+        )
+        legacy = _bundle(recalled_facts=PATH_FACTS, recent_turns=[])
+        assert cjk.rendered_json() == legacy.rendered_json()
+
+    def test_diacritics_contribute_their_ascii_prefix(self) -> None:
+        """``Café`` case-folds and the pattern matches up to the ``é``, so the
+        token is ``caf`` and coverage is computed on the truncated form —
+        documented behaviour, not silent unicode awareness."""
+        fact = {
+            "id": "f-cafe",
+            "statement": "The café serves Atlas",
+            "confidence": 0.6,
+            "importance": 0.3,
+        }
+        bundle = _bundle(recalled_facts=[fact], recent_turns=[], query="Café")
+        # tokens: {caf, serves, atlas} against {caf} -> 1/3
+        assert _fact_relevances(bundle)["f-cafe"] == pytest.approx(1 / 3)

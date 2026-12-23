@@ -23,11 +23,28 @@ plus one hop of entity expansion so the facts on a multi-hop path outrank
 unrelated noise even though only the first hop shares a token with the
 question. A bundle built without one (or with a query that carries no
 signal) keeps the historical flat ``relevance=1.0`` for every fact, byte
-for byte. Relevance *orders* facts; it never excludes one: the floors are
-deliberately zeroed here (recall already decided what memory stands behind
-the turn), so a zero-overlap fact still packs under a generous ceiling and
-only the ceiling evicts — least query-relevant first, which is exactly the
-preference the issue asked the default install to have.
+for byte. Relevance never *excludes* a fact — the floors are deliberately
+zeroed here (recall already decided what memory stands behind the turn),
+so a zero-overlap fact still packs under a generous ceiling. It does not
+order the packet alone, either: the gatherer's rank key is
+``relevance * confidence``, so confidence shares the ordering, and the
+ceiling evicts by that product, not by relevance alone. Stated rather
+than hidden: a confidence-1.0 noise fact (relevance 0.25) outranks — and
+under a tight ceiling evicts — a lower-confidence fact on the multi-hop
+path the query asks about (relevance 0.5, confidence 0.4). The #142
+preference holds while path-fact confidence is not far below the noise's,
+which is what the default install delivers; query-dominant ordering would
+need a ranker change, deliberately out of scope here.
+
+The signal window is ASCII and says so. ``_TOKEN_PATTERN`` matches
+``[a-z0-9]`` runs over case-folded text, so ``Café`` contributes its ASCII
+prefix — and a query written in CJK or any non-Latin script tokenises to
+*no* signal at all, so the scorer steps aside and serves the flat legacy
+packet, byte for byte, rather than erroring. A non-Latin *fact* under a
+Latin query scores 0.0 and still packs (the floors are zeroed).
+Discriminating non-Latin queries against non-Latin facts is the embeddings
+extra's job (sentence-transformers semantic similarity), not lexical
+coverage's; the graceful fallback says so instead of pretending.
 
 Quarantine is a filter, not a tier. The memory layer's quarantine is
 ``hot_serving_unresolved_buffer`` (RFC §4.2: contradictory facts wait for a
@@ -80,19 +97,29 @@ _FACT_DOMAIN_DEFAULT: Final = "semantic"
 
 #: Query-relevance tokenisation. Case-folded alphanumeric runs, so
 #: ``is_owned_by`` tokenises into its words and ``Atlas`` matches ``atlas``;
-#: the split never depends on locale or dictionary order.
+#: the split never depends on locale or dictionary order. The pattern is
+#: deliberately ASCII (see the module docstring's signal-window paragraph):
+#: non-Latin scripts yield no tokens, which is the graceful flat-packet
+#: fallback, not a silent ranking claim.
 _TOKEN_PATTERN: Final = re.compile(r"[a-z0-9]+")
 
 #: Function words with no entity signal. Filtered from *both* sides of the
 #: overlap — a fact stating "is" and a query asking "does" would otherwise
 #: out-score the entities both actually name. A closed, tiny list on
 #: purpose: every word kept is one a fact can be about.
+#:
+#: ``how`` joins its wh-siblings (no fact is *about* "how"). ``no`` and
+#: ``not`` stay filtered deliberately: they are function words that appear
+#: in almost every question, and a token-set fraction cannot carry polarity
+#: anyway — a negated question scores facts exactly as its positive form
+#: does, discriminated by its content words (pinned by test). Polarity-aware
+#: ranking needs semantic scoring, not lexical coverage.
 _STOPWORDS: Final[frozenset[str]] = frozenset(
     {
         "a", "an", "and", "are", "as", "at", "be", "been", "being", "by",
         "can", "did", "do", "does", "for", "from", "had", "has", "have", "he",
-        "her", "him", "his", "i", "in", "into", "is", "it", "its", "me",
-        "my", "no", "not", "of", "on", "or", "our", "she", "so", "that",
+        "her", "him", "his", "how", "i", "in", "into", "is", "it", "its",
+        "me", "my", "no", "not", "of", "on", "or", "our", "she", "so", "that",
         "the", "their", "them", "they", "this", "to", "us", "was", "we",
         "were", "what", "when", "where", "which", "who", "whom", "why",
         "will", "with", "would", "you", "your",
@@ -217,7 +244,9 @@ def _fact_relevances(
     Determinism: tokenisation, set sizes and intersections only — no dict
     iteration, no clock, no floats besides the final division. Positional
     self-exclusion keeps an anchor from scoring itself up through its own
-    object tokens.
+    object tokens. Cost: the one-hop expansion is O(n²) over the kept-fact
+    pool — bounded in every shipped caller by ``recall_k`` (default 5);
+    only a direct API caller passing a large pool pays the quadratic cost.
     """
     if not facts:
         return []
