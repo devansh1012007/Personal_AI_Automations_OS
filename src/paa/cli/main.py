@@ -1406,7 +1406,7 @@ runs_app = typer.Typer(
 
 @runs_app.command("list")
 def runs_list(
-    limit: int = typer.Option(20, "--limit", help="Maximum rows to display (1–100)."),
+    limit: int = typer.Option(20, "--limit", help="Maximum rows to display (1-100)."),
     correlation_id: str | None = typer.Option(
         None, "--correlation-id", help="Filter to one task lineage."
     ),
@@ -1453,9 +1453,9 @@ def runs_list(
         )
         for row in rows:
             telemetry = row.telemetry or {}
-            token_status = telemetry.get("token_usage_status")
+            usage_state = telemetry.get("token_usage_status")
             tokens = (
-                str(row.tokens_consumed) if token_status == "complete" else "unknown"
+                str(row.tokens_consumed) if usage_state == "complete" else "unknown"
             )
             table.add_row(
                 row.trace_id[:12],
