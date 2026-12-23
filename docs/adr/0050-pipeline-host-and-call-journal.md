@@ -94,11 +94,11 @@ itself:
    twice and diffing the call sequence.
 3. **Unknown outcomes are never auto-repeated.** A `PROPOSED` row with no
    outcome is classified `applied` / `not_applied` / `unknown` by the same
-   decision table `src/paa/ledger/recovery.py:303-326` already implements for tool calls,
+   decision table `src/paa/ledger/recovery.py:304-327` already implements for tool calls,
    and a mutating call classified `unknown` is reported to the pipeline as
    `-32008 OutcomeUnknown` — the pipeline decides, the host never re-executes
    on its behalf. This is D-6, lifted from the coder journal
-   (`src/paa/ledger/recovery.py:313-316`) to the platform, unchanged: repeating a shell or
+   (`src/paa/ledger/recovery.py:314-317`) to the platform, unchanged: repeating a shell or
    git effect whose outcome is unknown can duplicate a commit; asking is
    cheaper than duplicating.
 

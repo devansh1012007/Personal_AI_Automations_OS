@@ -94,7 +94,7 @@ Effort: 3-4 days.
 | Location | Defect | Status |
 |---|---|---|
 | `src/paa/ledger/events.py:119` | digest commits to payload shapes the persisted row serialises differently; any payload carrying a `datetime`/`set`/`BaseModel` permanentl... | - |
-| `src/paa/ledger/recovery.py:833` | Blobbed `PIPELINE_CALL_COMPLETED` rows are invisible to the interrupted-call scan, so the boot sweep appends a false `PIPELINE_CALL_FAILE... | - |
+| `src/paa/ledger/recovery.py:834` | Blobbed `PIPELINE_CALL_COMPLETED` rows are invisible to the interrupted-call scan, so the boot sweep appends a false `PIPELINE_CALL_FAILE... | - |
 | `src/paa/ledger/recovery.py:979` | Workspace drift reconciliation is dead wiring: nothing ever checkpoints, so the sweep's restore/rollback path can never fire | - |
 | `src/paa/memory/creator.py:1365` | claimed signals stranded in `processing` forever; module docstring claims the opposite | - |
 
@@ -102,7 +102,7 @@ Effort: 3-4 days.
    (docstring-conformant). Test: crash-injection then recovery.
 2. `events.py:119` - canonicalise the payload once; use the same canonical form for digest
    and persisted row. Round-trip test with a datetime-bearing payload.
-3. `recovery.py:833` - include blob-backed PIPELINE_CALL_COMPLETED rows in the boot sweep.
+3. `recovery.py:834` - include blob-backed PIPELINE_CALL_COMPLETED rows in the boot sweep.
    Test: blobbed row is detected.
 4. `recovery.py:979` - implement the missing workspace-drift checkpoint writes (or remove
    the sweep with a documented decision). Test: restore actually fires.

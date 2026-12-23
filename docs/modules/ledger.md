@@ -185,7 +185,7 @@ from that version.
    latest event is already one (idempotent sweeps; `src/paa/ledger/recovery.py:1479`).
 
 `RecoveryOutcome`: `RESUMED`, `ROLLED_BACK`, `PARKED_HUMAN`, `ABANDONED`,
-`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:161-177`).
+`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:162-178`).
 
 ## Inputs and outputs
 
@@ -203,7 +203,7 @@ from that version.
 |---|---|---|---|
 | `ChiefOrchestrator` | calls `LedgerStore.append` | Emits every state transition | `src/paa/agents/orchestrator.py:272` |
 | `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:1014` |
-| `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1136` |
+| `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1142` |
 | `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:596` |
 | `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:153` |
 | `CLI paa ledger` | calls `read_correlation` + `verify_chain` | Terminal explainability | `cli/main.py:220` |
@@ -222,9 +222,9 @@ from that version.
   (`ledger/store.py:173`).
 - Concurrent writer race → re-read by key, return what landed
   (`ledger/store.py:203`).
-- Chain verification failure → reported, not repaired (`recovery.py:1357-1367`).
+- Chain verification failure → reported, not repaired (`recovery.py:1363-1373`).
 - One bad lineage in recovery → logged as `UNRECOVERABLE`, sweep continues
-  (`recovery.py:1420-1431`).
+  (`recovery.py:1426-1437`).
 
 ## Modification impact
 
