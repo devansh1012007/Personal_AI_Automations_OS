@@ -41,6 +41,7 @@ from paa.pipelines.base import CapabilityNotGrantedError
 
 __all__ = [
     "ECHO_NOTICE",
+    "NEW_DURING_SETUP_NOTE",
     "NO_SESSION_NOTE",
     "SESSION_STARTING_NOTE",
     "ErrorKind",
@@ -66,9 +67,22 @@ ECHO_NOTICE = (
 #: *in flight* (the ``ChatScreen.on_mount`` worker): a failed TUI setup exits
 #: the app, so this state is never a dead one. One shared constant so both
 #: the guard site and the tests name it identically; kept to one short line
-#: because system lines render single-line (issue #113).
+#: because system lines render single-line (issue #113). ``/new`` is
+#: deliberately NOT named here (review R-W2-001): it is refused while the
+#: worker is in flight, and advertising a shut door is the dishonesty this
+#: issue exists to remove — the in-flight wording ends at the landing Enter.
 SESSION_STARTING_NOTE = (
-    "session starting… — your text is kept; Enter again when it lands, or /new now"
+    "session starting… — your text is kept; Enter again when it lands"
+)
+
+#: Refusal note for ``/new`` typed while the mount worker still owes the app
+#: its session (issue #120, review R-W2-001): an unguarded /new ran its own
+#: ``create_session`` racing the in-flight one — two lineages on the ledger,
+#: one orphaned, and the announced session could differ from the attached
+#: one. One shared constant so the guard site and the tests name it
+#: identically; one short line so the actionable tail is never ellipsized.
+NEW_DURING_SETUP_NOTE = (
+    "session still starting — /new would open a stray lineage; retry once it lands"
 )
 
 #: Sessionless refusal note for the plain REPL (issue #120): after a failed

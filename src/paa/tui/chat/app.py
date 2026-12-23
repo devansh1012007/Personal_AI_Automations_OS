@@ -63,7 +63,14 @@ from paa.memory.facts import Fact, FactRepository
 from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.console import ConsoleService
-from paa.tui.chat.errors import ECHO_NOTICE, SESSION_STARTING_NOTE, ErrorKind, classify, microcopy
+from paa.tui.chat.errors import (
+    ECHO_NOTICE,
+    NEW_DURING_SETUP_NOTE,
+    SESSION_STARTING_NOTE,
+    ErrorKind,
+    classify,
+    microcopy,
+)
 from paa.tui.chat.journal import Journal, journal_for_home
 from paa.tui.chat.render import sanitize
 from paa.tui.chat.screens import (
@@ -297,6 +304,16 @@ class ChatApp(App[None]):
         self._start_on_console = start_on_console
         self._console: ConsoleService | None = None
         self._turn_task: asyncio.Task[None] | None = None
+        # True from construction until the mount worker's setup lands (or
+        # fails): the /new door is refused on it (review R-W2-001 on issue
+        # #120) — an unguarded /new ran its own create while the worker's
+        # was still in flight, landing a second lineage on the ledger and
+        # clobbering the attached session across the await gap. Constructed
+        # True rather than set in setup_session's prologue so the
+        # sub-millisecond window between construction and the worker's
+        # first step is covered too; there is no /new without a mounted
+        # screen, so an app that never mounts cannot be blocked by it.
+        self._setup_pending: bool = True
         self._last_result: TurnResult | None = None
         self._stream_buf: list[str] = []
         self._stream_chars: int = 0
@@ -437,41 +454,48 @@ class ChatApp(App[None]):
         does the same).
         """
         chat = self.chat_screen
-        if chat is None:
-            return
-        if self._session_id is None:
-            sid = await self._wiring.service.create_session()
-            self._session_id = sid
-            self.journal.log("chat.session_created", session_id=str(sid))
-        else:
-            try:
-                await self._wiring.service.resume_session(self._session_id)
-                self.journal.log(
-                    "chat.session_resumed", session_id=str(self._session_id)
-                )
-            except SessionNotFoundError as exc:
-                # A bad --resume id must not brick the app: say what happened,
-                # start fresh. The microcopy names the next action.
-                self._session_id = await self._wiring.service.create_session()
-                self.system_line(
-                    f"could not resume — {exc.message}. Started a new session "
-                    "instead; check the id with /sessions."
-                )
+        # ``_setup_pending`` (set at construction) stays True for the whole
+        # flight and is cleared in the ``finally`` — on success, on failure,
+        # and on the no-screen early return alike — so a failed setup leaves
+        # the /new recovery door open instead of a stuck "in flight" flag.
+        try:
+            if chat is None:
+                return
+            if self._session_id is None:
+                sid = await self._wiring.service.create_session()
+                self._session_id = sid
+                self.journal.log("chat.session_created", session_id=str(sid))
+            else:
+                try:
+                    await self._wiring.service.resume_session(self._session_id)
+                    self.journal.log(
+                        "chat.session_resumed", session_id=str(self._session_id)
+                    )
+                except SessionNotFoundError as exc:
+                    # A bad --resume id must not brick the app: say what happened,
+                    # start fresh. The microcopy names the next action.
+                    self._session_id = await self._wiring.service.create_session()
+                    self.system_line(
+                        f"could not resume — {exc.message}. Started a new session "
+                        "instead; check the id with /sessions."
+                    )
 
-        transcript = await self._load_transcript()
-        if transcript:
-            chat.stream.load_history(transcript)
-        self._refresh_header()
-        # Issue #53: the declared default boots on the offline echo and used
-        # to say nothing about it. on_mount's own system_line would no-op
-        # (chat_screen is still None there), so the announcement lives here —
-        # the mount worker's reliable point, covering fresh and resumed boots
-        # alike. The guard reads the wiring's chat settings, not the seam.
-        if self._wiring.settings.model == "echo":
-            self.system_line(ECHO_NOTICE)
-        self._restore_draft()
-        chat.stream.scroll_to_end()
-        chat.prompt.focus()
+            transcript = await self._load_transcript()
+            if transcript:
+                chat.stream.load_history(transcript)
+            self._refresh_header()
+            # Issue #53: the declared default boots on the offline echo and used
+            # to say nothing about it. on_mount's own system_line would no-op
+            # (chat_screen is still None there), so the announcement lives here —
+            # the mount worker's reliable point, covering fresh and resumed boots
+            # alike. The guard reads the wiring's chat settings, not the seam.
+            if self._wiring.settings.model == "echo":
+                self.system_line(ECHO_NOTICE)
+            self._restore_draft()
+            chat.stream.scroll_to_end()
+            chat.prompt.focus()
+        finally:
+            self._setup_pending = False
 
     async def _load_transcript(self) -> list[tuple[str, str]]:
         """Reconstruct the conversation from the cold lake (the verbatim home)."""
@@ -552,6 +576,16 @@ class ChatApp(App[None]):
         must render as microcopy — the surface's own error contract — not
         escape the slash dispatch and take the app down.
         """
+        if self._setup_pending:
+            # Refused while the mount worker still owes the app its session
+            # (review R-W2-001 on issue #120's advertised door): a create
+            # racing the in-flight one lands a second lineage on the ledger
+            # and the two assignments clobber each other across the await —
+            # the announced session and the attached one can disagree. The
+            # landing session is seconds away; /new works right after it.
+            self.system_line(NEW_DURING_SETUP_NOTE)
+            self.journal.log("chat.session_refused", reason="setup-in-flight")
+            return
         await self._stop_turn()
         try:
             sid = await self._wiring.service.create_session()
