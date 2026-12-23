@@ -25,7 +25,7 @@ Every iteration:
 The dashboard is a stable snapshot while the operator is typing. It is
 redrawn after each command, never concurrently with a blocking stdin read;
 this avoids moving the prompt or appending repeated dashboard copies to the
-terminal scrollback. Only EOF (Ctrl-D) or ``quit`` ends the loop.
+terminal scrollback. The loop ends on ``q``/``:quit``, on EOF (Ctrl-D), or on Ctrl+C at the prompt.
 
 Side effects produce transcript lines (``text = await _execute(...)``); display
 results are :class:`rich.console.Group` panels returned from a helper. Both get
