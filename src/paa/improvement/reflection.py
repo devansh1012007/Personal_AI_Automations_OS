@@ -53,7 +53,7 @@ log = structlog.get_logger(__name__)
 #: RFC §3.1 weights and threshold.
 _ALPHA_CORRECTION = 1.5
 _BETA_ROLLBACK = 3.0
-_FRICTION_THRESHOLD = 0.40
+FRICTION_THRESHOLD = 0.40
 
 #: The analysis scan's event cap, passed explicitly so the truncation signal
 #: below reads against a named bound (the store's own default, stated once
@@ -118,7 +118,7 @@ class DomainFriction:
 
     @property
     def is_high_friction(self) -> bool:
-        return self.score >= _FRICTION_THRESHOLD
+        return self.score >= FRICTION_THRESHOLD
 
 
 @dataclass(slots=True)

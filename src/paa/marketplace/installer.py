@@ -36,7 +36,6 @@ from __future__ import annotations
 import enum
 import json
 import re
-import sys
 import tempfile
 import uuid
 from dataclasses import dataclass, field
@@ -353,8 +352,9 @@ class PackageInstaller:
             args_file.write_text(json.dumps({}), encoding="utf-8")
             from paa.sandbox.base import SandboxSpec
 
+            interpreter = self._sandbox.python_interpreter()
             spec = SandboxSpec(
-                command=(sys.executable, str(stage / entrypoint), "--paa-args", str(args_file)),
+                command=(interpreter, str(stage / entrypoint), "--paa-args", str(args_file)),
                 workspace_path=Path(scratch),
                 read_only_mounts=(stage.resolve(),),
                 timeout_seconds=_SMOKE_TIMEOUT_SECONDS,
