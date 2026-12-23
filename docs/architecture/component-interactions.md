@@ -217,7 +217,7 @@ paa agent "prompt" (cli/coder.py:44)
   (`policy.py:7`); routing/gating are pure Python.
 - **Orchestrator mediates all delegation:** Agents call `self.delegate()` which
   routes through `ChiefOrchestrator.mediate_delegation` (`agents/base.py:373`,
-  `src/paa/pipelines/builtin.py:862`); the `DelegationGraph` enforces depth/cycle/node
+  `src/paa/pipelines/builtin.py:863`); the `DelegationGraph` enforces depth/cycle/node
   bounds (`delegation.py:87`).
 - **Storage substrates degrade, never raise:** `_try_vector/_try_graph/_try_queue`
   catch all exceptions and return `None` with a warning (`runtime.py:1608-1640`).
