@@ -299,9 +299,8 @@ class TestRunnerSeam:
             args={"correlation_id": "12345678-1234-1234-1234-123456789012"},
             note=None,
         )
-        transcript: list[str] = []
-        text = await _execute(rt, result, transcript, LIGHT_THEME)
-        # The pending (not-ok) colour is the light theme's, not "yellow".
-        assert f"[{LIGHT_THEME.colour('dashboard.outcome.pending')}]" in transcript[0]
-        assert f"[{LIGHT_THEME.colour('dashboard.error')}]error:" in transcript[1]
-        assert text == "ran 12345678-1234-1234-1234-123456789012 -> FAILED"
+        output = await _execute(rt, result)
+        assert output is not None
+        # The outcome names a theme token; the light theme decides the colour.
+        assert LIGHT_THEME.colour(output.style) == LIGHT_THEME.colour("dashboard.error")
+        assert output.text.endswith("-> FAILED\nerror: boom")

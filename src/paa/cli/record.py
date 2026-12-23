@@ -365,6 +365,11 @@ def record_run(
         from paa.report import from_record_outcome, render_text
 
         console.print(render_text(from_record_outcome(outcome)), markup=False)
+        if outcome.state != "clean_exit":
+            from paa.report.failure import failure_tail
+
+            for line in failure_tail(outcome.observe_bundle_path or ""):
+                console.print(line, markup=False, highlight=False)
 
     if outcome.state != "clean_exit":
         raise typer.Exit(1)

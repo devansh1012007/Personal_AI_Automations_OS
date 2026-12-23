@@ -243,6 +243,11 @@ def observe(
             render_text(_observe_summary_report(run_id, command, result.metrics)),
             markup=False,
         )
+        if result.metrics.get("state") != "clean_exit":
+            from paa.report.failure import failure_tail
+
+            for line in failure_tail(str(result.metrics.get("bundle_path") or "")):
+                console.print(line, markup=False, highlight=False)
         console.print(f"[dim]bundle: {result.metrics['bundle_path']}[/dim]")
         console.print(f"[dim]correlation: {run_id}[/dim]")
     if result.status.value != "completed":
