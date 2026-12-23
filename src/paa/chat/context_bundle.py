@@ -16,6 +16,19 @@ depends on dict iteration or wall-clock: element ids are position-indexed
 for turns (``turn:000000``) and content-derived for facts (``fact:<id>``),
 which is what makes the rank key total over equal-scored candidates.
 
+**Query relevance** (issue #142). A bundle built with a ``query`` scores
+every fact's relevance as a pure, deterministic function of the query and
+the recalled set — token-set coverage with entity names weighted double,
+plus one hop of entity expansion so the facts on a multi-hop path outrank
+unrelated noise even though only the first hop shares a token with the
+question. A bundle built without one (or with a query that carries no
+signal) keeps the historical flat ``relevance=1.0`` for every fact, byte
+for byte. Relevance *orders* facts; it never excludes one: the floors are
+deliberately zeroed here (recall already decided what memory stands behind
+the turn), so a zero-overlap fact still packs under a generous ceiling and
+only the ceiling evicts — least query-relevant first, which is exactly the
+preference the issue asked the default install to have.
+
 Quarantine is a filter, not a tier. The memory layer's quarantine is
 ``hot_serving_unresolved_buffer`` (RFC §4.2: contradictory facts wait for a
 human; neither record is believed while it waits). A quarantined fact's
@@ -30,6 +43,7 @@ buffer; the bundle trusts the marker and stays pure.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -63,6 +77,33 @@ _TURN_ID_PREFIX: Final = "turn:"
 #: chat packet without the conversation is not a chat packet.
 _TURN_DOMAIN: Final = "episodic"
 _FACT_DOMAIN_DEFAULT: Final = "semantic"
+
+#: Query-relevance tokenisation. Case-folded alphanumeric runs, so
+#: ``is_owned_by`` tokenises into its words and ``Atlas`` matches ``atlas``;
+#: the split never depends on locale or dictionary order.
+_TOKEN_PATTERN: Final = re.compile(r"[a-z0-9]+")
+
+#: Function words with no entity signal. Filtered from *both* sides of the
+#: overlap — a fact stating "is" and a query asking "does" would otherwise
+#: out-score the entities both actually name. A closed, tiny list on
+#: purpose: every word kept is one a fact can be about.
+_STOPWORDS: Final[frozenset[str]] = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "been", "being", "by",
+        "can", "did", "do", "does", "for", "from", "had", "has", "have", "he",
+        "her", "him", "his", "i", "in", "into", "is", "it", "its", "me",
+        "my", "no", "not", "of", "on", "or", "our", "she", "so", "that",
+        "the", "their", "them", "they", "this", "to", "us", "was", "we",
+        "were", "what", "when", "where", "which", "who", "whom", "why",
+        "will", "with", "would", "you", "your",
+    }
+)
+
+#: How much an entity-name hit outweighs a statement hit, on both sides of
+#: the coverage fraction: a fact that is *about* an entity the query names
+#: is more relevant than one that merely mentions the term somewhere in its
+#: sentence.
+_ENTITY_WEIGHT: Final = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,12 +165,96 @@ def _statement_of(fact: Mapping[str, Any]) -> str:
     return composed or str(fact.get("id", ""))
 
 
-def _fact_element(fact: Mapping[str, Any]) -> ContextElement | None:
+def _text_of(fact: Mapping[str, Any], key: str) -> str:
+    """A mapping field as text; a non-string is absent, not ``"None"``."""
+    value = fact.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _tokens(text: str) -> frozenset[str]:
+    """The signal-bearing tokens of ``text``: case-folded, stopword-free."""
+    return frozenset(
+        token
+        for token in _TOKEN_PATTERN.findall(text.casefold())
+        if token not in _STOPWORDS
+    )
+
+
+def _coverage(entity: frozenset[str], statement: frozenset[str], against: frozenset[str]) -> float:
+    """How much of one fact a token set talks about, in ``[0, 1]``.
+
+    The fraction of the fact's tokens covered, with entity-name tokens
+    counted ``_ENTITY_WEIGHT`` times on both sides — a fact whose every token
+    is an entity the set names scores ``1.0``; a fact sharing nothing with it
+    scores ``0.0``. A fact with no signal-bearing tokens at all has nothing
+    to cover and scores ``0.0``.
+    """
+    rest = statement - entity
+    denominator = _ENTITY_WEIGHT * len(entity) + len(rest)
+    if denominator == 0:
+        return 0.0
+    numerator = _ENTITY_WEIGHT * len(entity & against) + len(rest & against)
+    return numerator / denominator
+
+
+def _fact_relevances(
+    facts: Sequence[Mapping[str, Any]], query: str | None
+) -> list[float]:
+    """One relevance in ``[0, 1]`` per fact, positional. Pure and total.
+
+    Without a signal-bearing query — ``None``, blank, or a query of pure
+    function words — every fact keeps the historical ``1.0``: callers that
+    ask no question get the pre-#142 packet, byte for byte.
+
+    With one, a fact's relevance is its token coverage against the query
+    *expanded by one hop of entity linkage*: the entity and object tokens of
+    every *other* fact that directly overlaps the query join the token set.
+    That is what makes the bundle prefer the multi-hop path — "Borealis
+    is_owned_by Cygnus" shares no token with a question about Atlas until
+    the anchor fact "Atlas is_owned_by Borealis" connects them — without
+    ever excluding anything (see the module docstring's inclusion policy).
+
+    Determinism: tokenisation, set sizes and intersections only — no dict
+    iteration, no clock, no floats besides the final division. Positional
+    self-exclusion keeps an anchor from scoring itself up through its own
+    object tokens.
+    """
+    if not facts:
+        return []
+    query_tokens = _tokens(query or "")
+    if not query_tokens:
+        return [1.0] * len(facts)
+
+    profiles = [
+        (
+            _tokens(_text_of(fact, "entity_name")),
+            _tokens(_statement_of(fact)),
+            _tokens(_text_of(fact, "object_value")),
+        )
+        for fact in facts
+    ]
+    direct = [_coverage(entity, statement, query_tokens) for entity, statement, _ in profiles]
+
+    relevances: list[float] = []
+    for index, (entity, statement, _) in enumerate(profiles):
+        # One hop: entities the *other* query-overlapping facts name. An
+        # anchor's own tokens never feed its score — the loop above already
+        # measures what the query itself covers.
+        seeds: set[str] = set()
+        for other, (other_entity, _, other_object) in enumerate(profiles):
+            if other != index and direct[other] > 0.0:
+                seeds |= other_entity | other_object
+        relevances.append(_coverage(entity, statement, query_tokens | frozenset(seeds)))
+    return relevances
+
+
+def _fact_element(fact: Mapping[str, Any], relevance: float) -> ContextElement | None:
     """One recalled fact as a candidate. ``None`` for a malformed mapping.
 
     A fact without a usable id cannot be deduplicated or tie-broken (the
     rank key's final term is the id), so it is refused rather than packed
-    with an invented identity.
+    with an invented identity. ``relevance`` is the query score from
+    :func:`_fact_relevances` (``1.0`` when no query was supplied).
     """
     fact_id = fact.get("id")
     if not isinstance(fact_id, str) or not fact_id:
@@ -137,7 +262,7 @@ def _fact_element(fact: Mapping[str, Any]) -> ContextElement | None:
     return ContextElement(
         id=f"{_FACT_ID_PREFIX}{fact_id}",
         content=_statement_of(fact),
-        relevance=1.0,
+        relevance=relevance,
         confidence=_unit_float(fact.get("confidence"), 1.0),
         importance=_unit_float(fact.get("importance"), 0.0),
         memory_domain=str(fact.get("memory_domain") or _FACT_DOMAIN_DEFAULT),
@@ -214,6 +339,7 @@ def build_context_bundle(
     token_ceiling: int | None = None,
     settings: ContextSettings | None = None,
     estimator: TokenEstimator | None = None,
+    query: str | None = None,
 ) -> ChatContextBundle:
     """Assemble one turn's bundle under the token ceiling.
 
@@ -232,6 +358,12 @@ def build_context_bundle(
         :class:`CharEstimator` (never the opportunistic tiktoken default —
         a bundle whose bytes depend on which optional package is installed
         would break the golden determinism this module promises).
+    :param query: the question this turn's memory was consulted for; the
+        turn's message on the loop path, the tool's ``query`` over MCP.
+        Scores every fact's relevance (see the module docstring and
+        :func:`_fact_relevances`) so the gatherer's rank key can
+        discriminate; ``None`` (the default, and the pre-#142 behaviour of
+        every caller that passes nothing) keeps the flat ``1.0``.
     """
     gatherer_settings = settings if settings is not None else get_settings().context
     ceiling = _resolve_ceiling(token_ceiling, gatherer_settings)
@@ -253,16 +385,28 @@ def build_context_bundle(
 
     persona_element = _persona_element(persona)
 
+    # Kept first, scored after: relevance is a function of the *set* (one hop
+    # of entity linkage reads the other facts), so the pool is materialised
+    # before any element carries a score. Turn elements and the persona are
+    # not memory candidates and keep their ``1.0``.
     kept_facts: list[Mapping[str, Any]] = []
-    fact_elements: list[ContextElement] = []
     for fact in recalled_facts:
         if fact.get("quarantined"):
             continue
-        element = _fact_element(fact)
-        if element is None:
+        fact_id = fact.get("id")
+        if not isinstance(fact_id, str) or not fact_id:
             continue
         kept_facts.append(fact)
-        fact_elements.append(element)
+
+    fact_relevances = _fact_relevances(kept_facts, query)
+    fact_elements: list[ContextElement] = [
+        element
+        for element in (
+            _fact_element(fact, relevance)
+            for fact, relevance in zip(kept_facts, fact_relevances, strict=True)
+        )
+        if element is not None
+    ]
 
     turn_elements: list[ContextElement] = []
     for index, turn in enumerate(recent_turns):

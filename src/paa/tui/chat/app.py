@@ -924,11 +924,21 @@ class ChatApp(App[None]):
                         }
                     )
         turns = await self._recent_turns(settings.last_k_turns)
+        # The query the reconstructed packet was scored by: the session's
+        # most recent user message — the question the last completed turn
+        # asked memory (the in-flight message only reaches the cold lake
+        # when its turn completes, so the newest user row is that turn's).
+        # No turns yet: no query, and the skeleton packet is un-scored.
+        query = next(
+            (turn["text"] for turn in reversed(turns) if turn.get("role") == "user"),
+            None,
+        )
         bundle = build_context_bundle(
             persona=settings.persona,
             recalled_facts=facts,
             recent_turns=turns,
             token_ceiling=result.token_ceiling if result is not None else None,
+            query=query,
         )
         provenance_lines = [f"facts packed: {len(bundle.provenance)}"]
         for item in bundle.provenance:
