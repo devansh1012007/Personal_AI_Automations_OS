@@ -60,10 +60,10 @@ on every new emission (ADR-0056):
 
 - `v` (1), `source` (`deterministic_rule` or `human_gate`), `action`,
   `target` (`{"kind": "plan", "digest": …}`, the plan content address —
-  `plan_digest_of()`, `src/paa/pipelines/builtin.py:81`) — always;
+  `plan_digest_of()`, `src/paa/pipelines/builtin.py:82`) — always;
 - `profile`, `profile_digest`, `profile_version` — present iff a policy
   profile is configured on the run (`_profile_evidence_keys()`,
-  `src/paa/pipelines/builtin.py:95`); absent keys mean "no profile", and
+  `src/paa/pipelines/builtin.py:96`); absent keys mean "no profile", and
   the fold reads only `decision`/`reason` for these types, so old events
   replay identically.
 
