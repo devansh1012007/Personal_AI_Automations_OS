@@ -508,9 +508,9 @@ class EventType(str, enum.Enum):
     # under the ADR-0008 key, while a *different* late record for one
     # invocation journals as its own row (distinct evidence). Like its
     # four siblings it is informational, never lifecycle, and never in
-    # TERMINAL_EVENTS; until ledger/replay.py's _NO_PHASE_CHANGE claims it
-    # it rides the fold's documented forward-compatibility path
-    # (TaskProjection.unknown_events + a warning; replay never aborts).
+    # TERMINAL_EVENTS; ledger/replay.py's _NO_PHASE_CHANGE claims it, so
+    # the fold projects the row silently — no TaskProjection.unknown_events
+    # entry, no per-row warning; replay never aborts.
     SUBAGENT_CHILD_STARTED = "SUBAGENT_CHILD_STARTED"
     SUBAGENT_CHILD_FINISHED = "SUBAGENT_CHILD_FINISHED"
     SUBAGENT_CHILD_FAILED = "SUBAGENT_CHILD_FAILED"

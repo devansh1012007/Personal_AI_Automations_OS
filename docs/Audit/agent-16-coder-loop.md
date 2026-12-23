@@ -151,12 +151,12 @@ Partial reads (targeted sections, traced call paths):
 - Confidence: confirmed
 - Category: consistency
 - Component: coder/agent.py, core/types.py, ledger/recovery.py
-- Location: src/paa/core/types.py:252-257 (event types); src/paa/coder/loop.py:854-855 ("Session start/end … are emitted by the composition root that builds the agent"); src/paa/coder/agent.py:119-277 and src/paa/cli/coder.py:145-275 (no emission anywhere); consumers at src/paa/ledger/recovery.py:870-879 and src/paa/ledger/replay.py:286-295, 490–495
+- Location: src/paa/core/types.py:252-257 (event types); src/paa/coder/loop.py:854-855 ("Session start/end … are emitted by the composition root that builds the agent"); src/paa/coder/agent.py:119-277 and src/paa/cli/coder.py:145-275 (no emission anywhere); consumers at src/paa/ledger/recovery.py:871-885 and src/paa/ledger/replay.py:286-295, 490–495
 - Root cause: ADR-0046's eight-event coder vocabulary assigns the session bookends to the composition root; `CoderAgent.build` (the only composition root) emits neither, nor does the CLI. The types are exercised only by tests that hand-build events (`tests/coder/test_recovery_chaos.py:372,445`).
 - Trigger: any `paa agent` run.
 - Expected: the session's lineage carries STARTED/ENDED bookends so a ledger reader can see session boundaries, and recovery's coder-lineage exemption has its full vocabulary in real data.
 - Actual: a session's TOOL_CALL_* rows appear with no session-start/end record; the boundary is implicit only via the recovery-note mechanism.
-- Impact: mostly audit-readability; functionally benign today because `TOOL_CALL_*` alone already keeps a lineage coder-exempt (`recovery.py:449-481`). But the frozen comment in `loop.py` describes behaviour that does not exist — a drift trap for the next editor.
+- Impact: mostly audit-readability; functionally benign today because `TOOL_CALL_*` alone already keeps a lineage coder-exempt (`recovery.py:450-482`). But the frozen comment in `loop.py` describes behaviour that does not exist — a drift trap for the next editor.
 - Recommended fix: emit both events in `CoderAgent.build`/`close` (or at the CLI), or amend the loop.py protocol comment to "not implemented".
 - Missing test: an integration test asserting the session lineage's first/last coder rows are STARTED/ENDED.
 
