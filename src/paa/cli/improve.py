@@ -34,6 +34,7 @@ import asyncio
 import json
 import shlex
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -181,6 +182,35 @@ def _split_gates(gates: Sequence[str]) -> list[list[str]]:
     return validators
 
 
+def _print_inspection(metrics: Mapping[str, Any]) -> None:
+    """Say what reflection examined when it found nothing to propose."""
+    rows = metrics.get("domain_friction") or []
+    window = metrics.get("window_days")
+    threshold = metrics.get("friction_threshold")
+    if not rows:
+        console.print(
+            f"no task history found in the last {window} day(s): nothing was there "
+            "to inspect. Run some tasks first, or widen --window-days.",
+            markup=False,
+        )
+        return
+    console.print(
+        f"inspected the last {window} day(s); a domain is high-friction at "
+        f"score >= {threshold}:",
+        markup=False,
+    )
+    for row in rows:
+        console.print(
+            f"  {row['domain']}: score {row['score']} (corrections {row['corrections']}, "
+            f"rollbacks {row['rollbacks']}, successes {row['successes']})",
+            markup=False,
+        )
+    console.print(
+        "a proposal needs corrections or rollbacks to outweigh successes in a domain.",
+        markup=False,
+    )
+
+
 def improve(
     repo: Path = typer.Option(
         Path("."), "--repo", "-r", help="The repository to improve (its own gates run)."
@@ -247,6 +277,8 @@ def improve(
         colour = "green" if result.status.value == "completed" else "yellow"
         console.print(f"[{colour}]{result.status.value}[/{colour}] {result.summary}")
         console.print(f"[dim]stopped: {result.metrics.get('stopped_reason')}[/dim]")
+        if result.metrics.get("stopped_reason") == "clean_history":
+            _print_inspection(result.metrics)
         if result.metrics.get("bundle_dir"):
             console.print(f"[dim]bundle: {result.metrics['bundle_dir']}[/dim]")
         console.print(f"[dim]correlation: {run_id}[/dim]")
