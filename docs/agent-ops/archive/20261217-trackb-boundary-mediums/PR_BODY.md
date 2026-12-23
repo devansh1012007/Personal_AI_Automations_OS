@@ -21,7 +21,7 @@ plus a LOW row sharing the dryrun site, equally fixed.
 
 1. **Flips the 31 ledger rows** (30 MEDIUM + the co-site LOW) `REMAINING → FIXED-ON-TOUCH`
    with `line_after_pull` re-anchored to the handling code's current lines and
-   `fix_commits` blame-cited per row (`docs/audit/remediation/findings-ledger.csv`).
+   `fix_commits` blame-cited per row (`docs/Audit/remediation/findings-ledger.csv`).
    **Boundary MEDIUMs remaining: zero** — the rule-2 target, now measured against live
    code instead of stale rows.
 2. **Closes the one coverage gap the verification found** (`tests/attest/test_cli.py`):
