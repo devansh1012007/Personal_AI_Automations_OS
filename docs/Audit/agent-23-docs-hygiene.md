@@ -138,12 +138,12 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Category: docs (contradiction)
 - Component: docs/security/security-model-and-trust-boundaries.md
 - Location: :182–184 ("**Observability is untested.** Metrics/tracing code exists but is never validated (`AGENTS.md:97`)") vs README.md:312 ("Observability … Tested — … the wire proof", "190"), docs/operations/deployment-and-runtime.md:147-155 ("wired into … 190 tests in `tests/observability/`"), tests/observability/ (4,444 LOC per inventory)
-- Root cause: the security doc (like docs/README.md:179 and the reviews audit) predates W9B-2 (2026-11-30), which wired observability into Runtime.run and added the 190-test suite plus the OTLP wire proof.
+- Root cause: the security doc and the reviews audit predate W9B-2 (2026-11-30), which wired observability into Runtime.run and added the 190-test suite plus the OTLP wire proof; docs/README.md:179 already reflects the corrected state.
 - Trigger: a security reviewer reading the trust-boundaries doc will under-credit the system's audited behaviour.
 - Expected: security claims track reality (this doc's whole premise is "confirmed controls (verified in source)").
-- Actual: stale claim; also its `AGENTS.md:97` anchor now lands on the "Storage is a polyglot" header, not any observability statement. Double-staleness: docs/README.md:179 still claims deployment-and-runtime.md "still describes observability as untested", but that file was already fixed.
+- Actual: stale claim; also its `AGENTS.md:97` anchor now lands on the "Storage is a polyglot" header, not any observability statement. The audit's former README pointer was itself stale: docs/README.md:179 now states the corrected observability coverage and telemetry projection.
 - Impact: material mis-statement in the security narrative; cross-doc contradiction on a gate-relevant claim.
-- Recommended fix: replace :182–184 with the wired/190-test statement (keeping the honest note that AST/policy coverage of security-relevant log emission is partial); delete the stale §E bullet at docs/README.md:179.
+- Recommended fix: replace :182–184 with the wired/190-test statement (keeping the honest note that AST/policy coverage of security-relevant log emission is partial); keep the corrected §E coverage statement at docs/README.md:179; update the security page and this audit record.
 - Missing test: none — this is the "wrong without being broken" class; needs a human truth pass or a claims checklist test for the security doc.
 
 ### [F-23-08] Two operations docs disagree on what the daemon's 6-hour maintenance loop runs
