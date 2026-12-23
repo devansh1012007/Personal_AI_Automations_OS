@@ -123,10 +123,10 @@ trip and still rejects everything downstream. Effort: 0.5 day.
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/skills/adapters/mcp.py:757` | `_invocation_env` writes revealed secret values into the sandbox child's environment, contradicting the chain's own value-never-leaks inv... | - |
+| `src/paa/skills/adapters/mcp.py:758` | `_invocation_env` writes revealed secret values into the sandbox child's environment, contradicting the chain's own value-never-leaks inv... | - |
 | `src/paa/skills/usa.py:239` | Unified Skill Adapter bypasses the schema gate's unsupported-keyword refusal; `validate_tool_output`/`validate` are dead code | - |
 
-1. `src/paa/skills/adapters/mcp.py:757` - `_invocation_env` must never place revealed secret values into the child
+1. `src/paa/skills/adapters/mcp.py:758` - `_invocation_env` must never place revealed secret values into the child
    environment; enforce the never-leaks invariant with an env-scan test.
 2. `src/paa/skills/usa.py:239` - route `validate_tool_output` through the same unsupported-keyword refusal
    as the schema gate. Test: unsupported keyword through the adapter.
