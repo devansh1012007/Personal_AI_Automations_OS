@@ -234,17 +234,27 @@ missing targets; a missing or unverifiable target makes the command exit
 non-zero so automation does not mistake a partial result for success.
 
 Two instructions are deliberately *not* treated as deliverables. A target
-whose clause negates it ("Make sure we never create backup.dump", "Don't
-write secrets.md to disk") is a request for the file's absence, so a run
-that correctly refuses to create it is complete, not incomplete. And
-`--mode plan` is read-only by design — every mutating tool is refused — so
-a plan run over a prompt that names a file cannot end with that file on
-disk; the check is downgraded to a note there instead of a failure.
+whose clause negates it — a negation word *governing the creation verb*
+("Make sure we never create backup.dump", "Don't write secrets.md to
+disk", "Make sure we cannot create backup.dump") — is a request for the
+file's absence, so a run that correctly refuses to create it is complete,
+not incomplete. The negation must govern the verb, not merely precede it:
+a preamble ending at a comma, a colon or an "and"-joined clause ("Without
+further ado, create notes.md", "Skip the preamble and write summary.md")
+is its own clause, and the deliverable after it stays checked — the guard
+only drops a target when the negation sits within two words of the verb.
+And `--mode plan` is read-only by design — every mutating tool is
+refused — so a plan run over a prompt that names a file cannot end with
+that file on disk; the check is downgraded to a note there instead of a
+failure, and the note is only printed when a requested file is actually
+missing, because a file that already existed was verified present
+whatever the mode.
 
-Rooted paths (absolute POSIX, Windows drive, UNC) are extracted and reported
-as missing rather than silently skipped: they cannot resolve inside the
-workspace jail by construction, so "the deliverable is not verifiably
-present" is the honest verdict for them.
+Rooted paths (absolute POSIX, Windows drive, UNC) are extracted and
+presence-checked directly rather than silently skipped: they cannot
+resolve inside the workspace jail by construction, but the check runs in
+the operator's own process — outside the jail — so a rooted file that
+genuinely exists is reported present, and an absent one missing.
 
 This check is intentionally narrow: it does not infer filenames from vague
 goals, inspect file content for semantic correctness, or claim that a
