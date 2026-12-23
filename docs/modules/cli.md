@@ -142,3 +142,25 @@ the probe output can ride into the message; the raw output rides in the
 error's details. No version-range override is currently supported, because
 changing the pin without re-verifying vendor flags and environment facts
 would overstate the binding's guarantees.
+
+### External thread task-completion and Codex approval
+
+A successful thread segment currently proves that the **harness process** exited
+cleanly. It does not prove that the task's requested files or other deliverables
+were produced. The human summary therefore labels the process result as
+`harness_exit` and says `task_completion=unverified`; the JSON result adds the
+same explicit `task_completion` status and explanation. Inspect the workspace
+and segment evidence before treating the requested work as complete.
+
+For Codex segments, `paa thread run --approve-for-me` (or the same option on
+`paa thread swap`) opts into the Codex approval-review preset: the argv passes
+`--approve-for-me` and drops the explicit `-s workspace-write` argument, since
+the preset itself is the sandbox-and-approval posture. It is deliberately
+opt-in, is Codex-only, does not enable PAA mediation of Codex's native tools,
+and does not raise the binding's T1 evidence cap. Without it, PAA passes the
+explicit workspace-write sandbox argument the 2026-12-18 probe verified.
+Honesty note (ADR-0060): the preset flag's presence in the pinned codex-cli
+0.179.0 help is pending re-verification — the binding row's fact comment
+carries the dated record. The opt-in itself is a recorded fact on the evidence
+chain: the segment's `THREAD_SEGMENT_STARTED` row carries an additive
+`approve_for_me` key and the thread record's segment is stamped with it.

@@ -164,6 +164,40 @@ class TestFreeTextNeverEntersTheLedger:
         assert "supersecretvalue123" not in json.dumps(events[-1].payload)
 
 
+class TestTheApprovalOptInIsAJournalledFact:
+    """The Codex approval-preset opt-in is a recorded fact on the STARTED
+    row — the ``resume_acknowledged`` rule applied to the approval posture:
+    present when the caller asked for it, absent (never nulled) otherwise,
+    and the v1 goldens stay byte-identical for stints that carry it not."""
+
+    async def test_the_opt_in_rides_the_started_row_when_set(
+        self, ledger: LedgerStore
+    ) -> None:
+        journal = ThreadJournal(ledger, CID)
+        await journal.segment_started(
+            "seg-1",
+            harness="codex",
+            packet_sha256="a" * 64,
+            workspace="/tmp/ws",
+            approve_for_me=True,
+        )
+        events = await ledger.read_correlation(CID)
+        assert events[-1].payload["approve_for_me"] is True
+
+    async def test_the_opt_in_is_absent_when_not_asked_for(
+        self, ledger: LedgerStore
+    ) -> None:
+        journal = ThreadJournal(ledger, CID)
+        await journal.segment_started(
+            "seg-1",
+            harness="codex",
+            packet_sha256="a" * 64,
+            workspace="/tmp/ws",
+        )
+        events = await ledger.read_correlation(CID)
+        assert "approve_for_me" not in events[-1].payload
+
+
 class TestIdempotency:
     async def test_redelivery_dedupes(self, ledger: LedgerStore) -> None:
         journal = ThreadJournal(ledger, CID)
