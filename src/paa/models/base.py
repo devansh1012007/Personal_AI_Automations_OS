@@ -1076,10 +1076,11 @@ class StructuredTurn(BaseModel):
     ``ModelProvider.complete_structured`` returns a bare ``dict`` and has to
     keep doing so: it is the contract every provider override and every
     caller implements. :meth:`complete_structured_with_usage` is the same
-    call with the provider's own usage numbers carried beside the payload,
-    so a caller that needs them (the recorder's spend ceiling, an adapter
-    that populates a per-turn token count) does not have to guess whether
-    the provider reported anything.
+    call with the provider's own usage numbers and routing identity carried
+    beside the payload, so a caller can attribute the selected provider/model
+    without guessing whether the provider reported token usage. Routing
+    identity is separate from `usage`: an absent usage remains an honest
+    unknown, never a fabricated zero.
 
     ``usage`` is ``None`` when the provider reported nothing across *all*
     attempts of the call — the honest unknown, never a fake zero. When it
@@ -1098,6 +1099,15 @@ class StructuredTurn(BaseModel):
 
     attempts: int = 1
     """How many provider calls the answer took, repair attempts included."""
+
+    provider: str | None = Field(default=None, exclude=True)
+    """Selected provider identity, even when the provider reported no token usage."""
+
+    model: str | None = Field(default=None, exclude=True)
+    """Selected model identity, kept separate from the token-usage report."""
+
+    escalated: bool = Field(default=False, exclude=True)
+    """Whether this structured call was served after escalation."""
 
 
 # ---------------------------------------------------------------------------
