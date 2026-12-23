@@ -102,7 +102,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Category: correctness / consistency
 - Component: memory/contradiction.py + memory/facts.py
 - Location: src/paa/memory/contradiction.py:151-188 (`find_incumbents` SELECT — selects `last_queried_at` but computes no decayed confidence), 191–205 (`assess` falls back to `initial_confidence`); contract stated at src/paa/memory/facts.py:336-342 (`Fact.as_dict`: "the *decayed* value wins — a stale incumbent should not defend its position with a confidence it no longer has")
-- Root cause: `find_incumbents` returns raw rows with `initial_confidence` only; `assess` reads `incumbent.get("confidence", incumbent.get("initial_confidence", 1.0))`. The challenger dict (`src/paa/memory/creator.py:2171-2181`) carries both keys, but the incumbent never gets a decayed `confidence`, so the fallback key wins. `last_queried_at` is even selected — evidently for exactly this derivation — and then ignored.
+- Root cause: `find_incumbents` returns raw rows with `initial_confidence` only; `assess` reads `incumbent.get("confidence", incumbent.get("initial_confidence", 1.0))`. The challenger dict (`src/paa/memory/creator.py:2429-2444`) carries both keys, but the incumbent never gets a decayed `confidence`, so the fallback key wins. `last_queried_at` is even selected — evidently for exactly this derivation — and then ignored.
 - Trigger: any signal whose candidate shares (entity_id, predicate) with a stale incumbent (long `last_queried_at`, decayed effective confidence well below C₀).
 - Expected: per the documented contract, the harmonic mean uses the incumbent's *current* confidence, so a long-idle belief pages fewer humans.
 - Actual: the incumbent defends its position at full C₀ forever; e.g. a tool-domain fact with C₀=0.95 unrecalled for 90 days (λ=0.05) has effective confidence ≈0.004 yet still scores `0.95 × divergence` and quarantines the challenger.
@@ -116,7 +116,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Category: correctness / roadmap gap
 - Component: memory/contradiction.py
 - Location: src/paa/memory/contradiction.py:275-340 (`resolve`); buffer schema src/paa/storage/relational/schema_sqlite.sql:320-336; only live consumers of the buffer are read-only (chat/loop.py:805-826, tui/chat/wiring.py:227-235)
-- Root cause: quarantine writes both records into `hot_serving_unresolved_buffer` and degrades the incumbent, but no CLI command, API route, TUI action or curator phase ever calls `resolve`. The buffer only ever drains if someone edits the DB by hand. Worse, `resolve`'s `"challenger"` branch (and the challenger half of `"both"`) restores/deletes the incumbent but **never writes the challenger fact** — the challenger exists only as a JSON blob in the buffer row (`_challenger_of` gives it `id=None`, src/paa/memory/creator.py:2171-2181), so even a manual tie-break for the challenger leaves memory with the incumbent degraded to 0.2 and no challenger anywhere.
+- Root cause: quarantine writes both records into `hot_serving_unresolved_buffer` and degrades the incumbent, but no CLI command, API route, TUI action or curator phase ever calls `resolve`. The buffer only ever drains if someone edits the DB by hand. Worse, `resolve`'s `"challenger"` branch (and the challenger half of `"both"`) restores/deletes the incumbent but **never writes the challenger fact** — the challenger exists only as a JSON blob in the buffer row (`_challenger_of` gives it `id=None`, src/paa/memory/creator.py:2429-2444), so even a manual tie-break for the challenger leaves memory with the incumbent degraded to 0.2 and no challenger anywhere.
 - Trigger: any quarantined contradiction (the RFC §4.2 protocol's step 4).
 - Expected: a human can enact the tie-break; the chosen record ends up in hot serving.
 - Actual: the human has no tool; the buffer grows unboundedly; the degraded incumbent sits at 0.2 forever; quarantined-incumbent ids are excluded from chat semantic recall (chat/loop.py:757-764) while remaining visible to every other recall surface.
@@ -215,7 +215,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Category: correctness (dedup)
 - Component: memory/creator.py + memory/curator.py
 - Location: divergence=0 when values differ only by case: creator.py:1424-1432 with facts.py:168-221 (trigram_similarity folds case → 1.0); consolidation groups on exact `object_value`: curator.py:344-347
-- Trigger: the same assertion arriving as "acme" and "Acme" (verbatim object values; predicates are normalised at creator.py:2180-2188 but values are not).
+- Trigger: the same assertion arriving as "acme" and "Acme" (verbatim object values; predicates are normalised at creator.py:2339-2347 but values are not).
 - Expected: near-duplicates bounded (checklist item 2).
 - Actual: both facts stay live forever: contradiction says "identical, no conflict" and consolidation says "different values, not a duplicate". Only byte-identical duplicates merge.
 - Impact: slow unbounded near-dup growth; recall ranks both.
@@ -277,7 +277,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: docs
 - Component: memory/creator.py
-- Location: src/paa/memory/creator.py:1842 (caller passes `check_persistence=True`) and 1712 (signature) — the body never references it
+- Location: src/paa/memory/creator.py:2029 (signature) — the parameter no longer exists anywhere in src/ (removed by 4fae5947, per the remediation ledger); the earlier 1842/1712 anchors were pure arithmetic drift
 - Trigger: reading the code.
 - Expected: a parameter named for a behavioural contract does something (the `persisted` flag is instead inferred from row keys at 1748).
 - Actual: dead argument implying a check that does not happen.

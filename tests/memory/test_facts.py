@@ -786,6 +786,97 @@ class TestExactDuplicateUpsert:
         assert fact is not None
         assert fact.provenance["duplicate_writes_total"] == 101
 
+    async def test_a_boolean_total_is_not_counted_as_one(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        """``true`` is not the count 1, whatever ``bool`` subclasses.
+
+        ``bool`` subclasses ``int``, so without the bool check ordered
+        before the ``int`` check a stored ``true`` would count as 1 and
+        the counter would bump to 2 — a ledger counting a boolean. It
+        is refused instead: the total stays exactly the bool it reads,
+        and the evidence log still records the write.
+        """
+        eid = await repo.upsert_entity("project", "Alpha")
+        fact_id = str(uuid.uuid4())
+        stamp = to_iso(utc_now())
+        entry = {"at": stamp, "source_signal_id": None, "confidence": 0.5, "provenance": {}}
+        await db.execute(
+            "INSERT INTO hot_serving_active_facts "
+            "(id, entity_id, predicate, object_value, initial_confidence, "
+            " provenance, created_at, last_queried_at) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                fact_id,
+                eid,
+                "status",
+                "active",
+                0.5,
+                json.dumps(
+                    {"duplicate_writes": [entry] * 25, "duplicate_writes_total": True}
+                ),
+                stamp,
+                stamp,
+            ),
+        )
+
+        returned = await repo.add_fact(eid, "status", "active", confidence=0.7)
+
+        assert returned == fact_id
+        fact = await repo.get_fact(fact_id)
+        assert fact is not None
+        assert fact.provenance["duplicate_writes_total"] is True, (
+            "the boolean total was counted as 1 and bumped to 2"
+        )
+        assert len(fact.provenance["duplicate_writes"]) == 20, (
+            "the log must still record this write (capped, newest kept)"
+        )
+
+    async def test_a_negative_total_refuses_to_bump_rather_than_reset(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        """A negative total is preserved, not silently reset.
+
+        A stored ``-3`` is a count no ledger could have produced; the
+        counter refuses to bump — writing any number this path could
+        compute would be a reset, and a reset is the lie the "cannot"
+        in "a trimmed log cannot lie" exists to prevent. The value
+        stays exactly as it reads, and the evidence log still records
+        the write.
+        """
+        eid = await repo.upsert_entity("project", "Alpha")
+        fact_id = str(uuid.uuid4())
+        stamp = to_iso(utc_now())
+        entry = {"at": stamp, "source_signal_id": None, "confidence": 0.5, "provenance": {}}
+        await db.execute(
+            "INSERT INTO hot_serving_active_facts "
+            "(id, entity_id, predicate, object_value, initial_confidence, "
+            " provenance, created_at, last_queried_at) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                fact_id,
+                eid,
+                "status",
+                "active",
+                0.5,
+                json.dumps(
+                    {"duplicate_writes": [entry] * 25, "duplicate_writes_total": -3}
+                ),
+                stamp,
+                stamp,
+            ),
+        )
+
+        returned = await repo.add_fact(eid, "status", "active", confidence=0.7)
+
+        assert returned == fact_id
+        fact = await repo.get_fact(fact_id)
+        assert fact is not None
+        assert fact.provenance["duplicate_writes_total"] == -3, (
+            "the negative total was silently reset to the log's length"
+        )
+        assert len(fact.provenance["duplicate_writes"]) == 20, (
+            "the log must still record this write (capped, newest kept)"
+        )
+
     async def test_a_non_object_provenance_column_never_refuses_the_write(
         self, repo: FactRepository, db: Database
     ) -> None:
