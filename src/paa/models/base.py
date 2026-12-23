@@ -989,6 +989,15 @@ class TurnUsage(BaseModel):
     completion_tokens: int | None = Field(default=None, ge=0)
     """Reported completion (output) tokens; ``None`` = the provider reported nothing."""
 
+    provider: str | None = None
+    """Provider selected for this call, when the router can identify it."""
+
+    model: str | None = None
+    """Model selected for this call, when the router can identify it."""
+
+    escalated: bool = False
+    """Whether the request crossed from the local provider to the frontier tier."""
+
     @property
     def reported(self) -> bool:
         """Whether the provider reported any usage at all."""
@@ -1003,12 +1012,19 @@ class TurnUsage(BaseModel):
 
     def to_payload(self) -> dict[str, Any]:
         """Ledger-safe summary, ``None``s preserved (an unknown stays unknown)."""
-        return {
+        payload: dict[str, Any] = {
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
             "reported": self.reported,
         }
+        if self.provider is not None:
+            payload["provider"] = self.provider
+        if self.model is not None:
+            payload["model"] = self.model
+        if self.escalated:
+            payload["escalated"] = True
+        return payload
 
     def merge(self, other: TurnUsage | None) -> TurnUsage:
         """The cumulative usage across the attempts of one structured call.
