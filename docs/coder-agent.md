@@ -237,6 +237,11 @@ A target whose clause negates it ("Make sure we never create backup.dump",
 "Don't write secrets.md to disk") is a request for the file's absence, so
 a run that correctly refuses to create it is complete, not incomplete.
 
+Rooted paths (absolute POSIX, Windows drive, UNC) are extracted and reported
+as missing rather than silently skipped: they cannot resolve inside the
+workspace jail by construction, so "the deliverable is not verifiably
+present" is the honest verdict for them.
+
 This check is intentionally narrow: it does not infer filenames from vague
 goals, inspect file content for semantic correctness, or claim that a
 non-file deliverable is complete. A complete presence check means only that

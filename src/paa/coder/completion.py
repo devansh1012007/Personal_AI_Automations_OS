@@ -10,11 +10,31 @@ from paa.coder.workspace import Workspace, WorkspaceViolation, assert_inside_wor
 
 __all__ = ["ArtifactVerification", "verify_requested_artifacts"]
 
+#: A file-bearing path: relative (jailed), POSIX-absolute, Windows-drive or
+#: UNC. Every alternative ends in the extension pattern — the "this names a
+#: file, not a directory or a bare word" test the whole extraction rests on.
+#: The relative form is the only one the workspace jail can resolve; the
+#: rooted forms are captured so the guards below can classify them honestly
+#: as unverifiable-outside-the-jail instead of the request never matching at
+#: all, which would silently drop a deliverable the operator explicitly
+#: named ("Create /tmp/notes.md please." would otherwise produce no report).
+_TARGET_PATH = (
+    # POSIX-absolute: ``/tmp/notes.md``.
+    r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.[A-Za-z0-9][A-Za-z0-9_-]{0,15}"
+    # Windows drive letter, separator optional (``C:\notes.md``, ``C:notes.md``).
+    r"|[A-Za-z]:[\\/]?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+"
+    r"\.[A-Za-z0-9][A-Za-z0-9_-]{0,15}"
+    # UNC: ``\\server\share\notes.md``.
+    r"|\\\\[A-Za-z0-9_.-]+[\\/](?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+"
+    r"\.[A-Za-z0-9][A-Za-z0-9_-]{0,15}"
+    # Relative, jailed: ``notes.md``, ``reports/summary.md``.
+    r"|(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.[A-Za-z0-9][A-Za-z0-9_-]{0,15}"
+)
+
 _ARTIFACT_TARGET_RE = re.compile(
     r"\b(?:create|write|save|generate|produce|make|add|update|edit)\s+"
     r"(?:(?:a|an|the|new|file|named|called)\s+|[\x60'\"“])*"
-    r"(?P<path>(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+"
-    r"\.[A-Za-z0-9][A-Za-z0-9_-]{0,15})",
+    r"(?P<path>" + _TARGET_PATH + r")",
     re.IGNORECASE,
 )
 
@@ -66,7 +86,9 @@ def verify_requested_artifacts(
     for the file's *absence*, and a run that refuses to create it is
     complete, not incomplete. Content quality, non-file deliverables and
     implied goals are not inferred. Paths are resolved through the workspace
-    jail before checking regular-file presence.
+    jail before checking regular-file presence; rooted forms (absolute,
+    Windows-drive, UNC) cannot live inside the jail by construction and are
+    reported as missing rather than silently unchecked.
     """
     requested = tuple(
         dict.fromkeys(
@@ -89,6 +111,11 @@ def verify_requested_artifacts(
     missing: list[str] = []
     for raw_path in requested:
         relative = PurePosixPath(raw_path)
+        # Rooted forms — POSIX-absolute, Windows drive, UNC (and any path
+        # carrying a backslash) — can never resolve inside the jail by
+        # construction, so they are reported missing rather than resolved:
+        # the operator asked for a file the workspace cannot vouch for, and
+        # a silent pass would claim a deliverable nothing verified.
         if (
             relative.is_absolute()
             or not relative.parts

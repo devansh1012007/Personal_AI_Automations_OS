@@ -114,3 +114,27 @@ def test_negation_guard_is_per_target_not_per_prompt(tmp_path: Path) -> None:
     assert result is not None
     assert result.requested == ("notes.md",)
     assert result.missing == ("notes.md",)
+
+
+def test_absolute_and_windows_targets_are_reported_missing(
+    tmp_path: Path,
+) -> None:
+    """Rooted paths are extracted and classified, not silently ignored.
+
+    An absolute POSIX path, a Windows drive path and a UNC path cannot be
+    resolved through the workspace jail by construction, so each is reported
+    as a missing deliverable — the honest outcome for a request the jail
+    cannot verify — rather than the request never matching at all.
+    """
+    workspace = Workspace(root=tmp_path.resolve())
+
+    result = verify_requested_artifacts(
+        r"Create /tmp/notes.md. Then write C:\notes.md to disk."
+        r" Finally save \\server\share\notes.md.",
+        workspace,
+    )
+
+    assert result is not None
+    assert result.requested == ("/tmp/notes.md", "C:\\notes.md", "\\\\server\\share\\notes.md")
+    assert result.missing == ("/tmp/notes.md", "C:\\notes.md", "\\\\server\\share\\notes.md")
+    assert result.present == ()
