@@ -393,15 +393,22 @@ def _rebuild_marketplace_without_pipeline(conn: sqlite3.Connection) -> None:
 def _reverse_shape_after(path: Path, *, drop_arrival: bool) -> None:
     """Undo every SQLite shape change the versions above the target made.
 
-    One helper, used by all three downgrade helpers: version 7's marketplace
-    rebuild, version 6's norm columns (with the FTS trigger swap), version 5's
-    tier columns, and — when ``drop_arrival`` — version 2's arrival columns
-    and the triggers that fill them. Each reversal is the exact inverse of
-    the migration that made the change, so the databases these helpers build
-    are states a real deployment could actually have been in.
+    One helper, used by all three downgrade helpers: version 8's fact norm
+    columns, version 7's marketplace rebuild, version 6's norm columns (with
+    the FTS trigger swap), version 5's tier columns, and — when
+    ``drop_arrival`` — version 2's arrival columns and the triggers that
+    fill them. Each reversal is the exact inverse of the migration that
+    made the change, so the databases these helpers build are states a
+    real deployment could actually have been in.
     """
     conn = _raw(path)
     try:
+        conn.execute(
+            "ALTER TABLE hot_serving_active_facts DROP COLUMN object_value_norm"
+        )
+        conn.execute(
+            "ALTER TABLE hot_serving_active_facts DROP COLUMN predicate_norm"
+        )
         _rebuild_marketplace_without_pipeline(conn)
         for name in _OLD_FTS_TRIGGERS:
             conn.execute(f"DROP TRIGGER IF EXISTS {name}")
@@ -451,7 +458,7 @@ def _downgrade_to_v1(path: Path) -> None:
 def _downgrade_to_v2(path: Path) -> None:
     """Turn a current database back into the version-2 state.
 
-    The inverse of versions 3-7, which is what separates a version-2
+    The inverse of versions 3-8, which is what separates a version-2
     database from a current one. Version 3 changes no shape on SQLite at
     all — its columns were always text — so there is no shape to reverse
     there; version 4 changes the *contents* of one column rather than the
@@ -462,7 +469,7 @@ def _downgrade_to_v2(path: Path) -> None:
     version-2 database *has* those.
 
     So on SQLite a version-2 database differs from a current database in
-    its log, the form of its trace id, and the shape versions 5-7 added.
+    its log, the form of its trace id, and the shape versions 5-8 added.
     The PostgreSQL half of this is a real shape to reverse — the JSON
     columns are still ``JSONB`` there — and it is covered by
     ``tests/storage/test_postgres_migrations.py``.
@@ -475,8 +482,8 @@ def _downgrade_to_v2(path: Path) -> None:
 def _downgrade_to_v3(path: Path) -> None:
     """Turn a current database back into the version-3 state.
 
-    The inverse of versions 4-7: the run rows carry the old form of the
-    trace id again, the shape versions 5-7 added is reversed, and the log
+    The inverse of versions 4-8: the run rows carry the old form of the
+    trace id again, the shape versions 5-8 added is reversed, and the log
     stops at version 3.
     """
     _write_run_raw(path, "0123456789abcdef0123456789abcdef")
