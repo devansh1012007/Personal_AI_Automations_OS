@@ -97,7 +97,7 @@ preview tick plus ~6h of cadence — but only if you know to look.
 **Restore is cold-lake replay, not code revert.** Reverting the curator code
 changes future behaviour; it does not bring deleted facts back. To restore a
 deleted fact, re-run the creator over its persisted signal: facts carry
-`source_signal_id` into `cold_lake_signals` (`src/paa/memory/facts.py:295`),
+`source_signal_id` into `cold_lake_signals` (`src/paa/memory/facts.py:852`),
 and `MemoryCreator.run_batch` claims `unprocessed` signals
 (`src/paa/memory/creator.py:1442`). The operator steps are: set the affected
 signal(s) back to `unprocessed`, then `paa memory drain` (or
@@ -108,7 +108,7 @@ still apply on replay. Code revert restores neither the facts nor the
 retention clocks — `use_count`/`last_queried_at` reset on replay.
 
 **Backlog watch (no throttle dial).** `drain_pending_embeddings` moves one
-batch of 100 per call (`src/paa/memory/creator.py:1867`) and the daemon
+batch of 100 per call (`src/paa/memory/creator.py:1875`) and the daemon
 drain-calls back-to-back while signals keep arriving
 (`src/paa/daemon.py:254`), so a large backlog drains at embedder speed with
 no rate dial — observe `memory.embedding_drain` `pending_count`

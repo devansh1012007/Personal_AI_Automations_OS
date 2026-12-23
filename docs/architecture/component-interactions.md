@@ -153,7 +153,7 @@ API POST /signals (api/app.py:166)
 Daemon ingestion loop (daemon.py:239)
   → MemoryCreator.run_batch() (memory/creator.py)
     → claim_unprocessed signals
-    → FactRepository.add_fact / upsert_entity (memory/facts.py:429)
+    → FactRepository.add_fact / upsert_entity (memory/facts.py:844, :373)
       → hot_serving_active_facts / hot_serving_entity_index
 ```
 

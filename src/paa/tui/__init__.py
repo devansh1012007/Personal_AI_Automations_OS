@@ -13,6 +13,7 @@ Commands you can type while the dashboard is running:
 
 * ``new <goal>``          submit a task and let the agent work on it
 * ``drive <id>``          drive a queued task to completion right now
+* ``cancel``              abort the in-flight drive (Ctrl+C aborts it too)
 * ``status <id>``         show the projection of a lineage
 * ``ledger <id>``         walk the event chain for <id>
 * ``gate <id> [--approve|--reject]``   clear or reject a human gate

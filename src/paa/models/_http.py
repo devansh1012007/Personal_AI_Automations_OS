@@ -68,6 +68,28 @@ def _raise_chained(error: ModelUnavailableError, cause: BaseException | None) ->
     raise error from cause
 
 
+def _request_timeout_error(
+    name: str, url: str, effective_timeout: float
+) -> ModelUnavailableError:
+    """The legacy per-attempt timeout diagnosis, one shape for two sources.
+
+    ``httpx.TimeoutException`` (httpx's own timeout firing) and a foreign
+    builtin ``TimeoutError`` raised inside the transport stack before the
+    opt-in deadline are the same failure in different clothes: the
+    per-attempt budget ran out. Factored into one construction so the two
+    clauses that raise it cannot drift apart — the seconds carried are the
+    *request* timeout's, and the remediation hint the CLI renders off this
+    message therefore names ``PAA_MODELS__REQUEST_TIMEOUT_SECONDS``, never
+    the call-timeout knob (issue #136's two knobs are not interchangeable).
+    """
+    return ModelUnavailableError(
+        "request to the model endpoint timed out",
+        provider=name,
+        url=url,
+        timeout_seconds=effective_timeout,
+    )
+
+
 def _retry_after_seconds(response: httpx.Response) -> float | None:
     """``Retry-After`` as seconds, in either of the header's two legal forms.
 
@@ -128,6 +150,7 @@ class HttpModelProvider(ModelProvider):
         max_transport_retries: int = 2,
         retry_backoff_base: float = 0.5,
         retry_backoff_cap: float = 5.0,
+        call_timeout: float | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         """Base constructor for the HTTP-backed providers.
@@ -144,17 +167,42 @@ class HttpModelProvider(ModelProvider):
         of ``timeout * (max_transport_retries + 1)`` — the timeout bounds a
         single attempt, not the whole loop; see :meth:`_post_json`.
 
+        ``call_timeout`` (issue #136, opt-in) is a whole-call wall-clock
+        bound that *replaces* that derived budget when set: the wire request
+        and every transport retry it is allowed must fit inside it, so a
+        provider that dribbles bytes — resetting httpx's per-chunk read
+        timer indefinitely — is still cut. ``None`` (the default) keeps the
+        legacy budget and changes nothing: no default timeout is introduced
+        (the owner's binding decision). Threaded from
+        :attr:`paa.config.ModelSettings.call_timeout_seconds` by every
+        construction path, exactly like ``max_transport_retries``.
+
         The backoff knobs are constructor arguments rather than settings
         because they are timing constants, not operational choices; tests set
         them to ~0 so retry coverage runs instantly instead of sleeping half a
         second per attempt.
         """
+        # The knob's invariant is refused at the boundary it enters, not
+        # clamped the way ``max_transport_retries`` is: a clamped timeout
+        # either always fires or never does, hiding the caller's mistake
+        # behind behaviour they did not ask for, and the nonsense value
+        # would travel into the eventual error's ``timeout_seconds`` — the
+        # failure should name the mistake instead of repeating it. The two
+        # reachable surfaces (the settings field, the CLI flag) refuse these
+        # values at their own boundaries; a direct constructor gets the
+        # same refusal here, at the source.
+        if call_timeout is not None and not (math.isfinite(call_timeout) and call_timeout > 0):
+            raise ValueError(
+                "call_timeout must be a positive, finite number of seconds or None — "
+                f"got {call_timeout}"
+            )
         super().__init__(max_retries=max_retries)
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._max_transport_retries = max(0, int(max_transport_retries))
         self._retry_backoff_base = max(0.0, retry_backoff_base)
         self._retry_backoff_cap = max(0.0, retry_backoff_cap)
+        self._call_timeout = call_timeout
         self._client = client
         self._owns_client = client is None
         self._client_lock = asyncio.Lock()
@@ -167,6 +215,16 @@ class HttpModelProvider(ModelProvider):
     def max_transport_retries(self) -> int:
         """Transient transport failures re-attempted before giving up (ADR-0021)."""
         return self._max_transport_retries
+
+    @property
+    def call_timeout(self) -> float | None:
+        """Opt-in whole-call wall-clock bound, or ``None`` (issue #136).
+
+        Mirrors :attr:`max_transport_retries` as the property the threading
+        tests assert against: every construction path (fast paths, registry
+        rows, direct construction) can be checked to carry the same knob.
+        """
+        return self._call_timeout
 
     async def _http(self) -> httpx.AsyncClient:
         """The client, created on first use.
@@ -242,19 +300,40 @@ class HttpModelProvider(ModelProvider):
         ``body_excerpt`` as a one-shot failure; only *when* it surfaces has
         changed. The retry log line carries the status but never the body,
         because a rejection body can quote the key back.
+
+        When the opt-in whole-call bound :attr:`call_timeout` is set, it
+        **replaces** that derived budget with a single hard deadline, and each
+        attempt is additionally wrapped in :func:`asyncio.wait_for` capped at
+        the deadline's remainder (issue #136). httpx's read timeout is a
+        per-chunk budget: a body that dribbles one byte at a time keeps
+        resetting it and is bounded by nothing, so the whole-call bound is the
+        only line of defence against exactly that stall. A bound that fires is
+        a retryable transport failure like any other — it enters the same
+        backoff loop, and the (now expired) deadline check surfaces it — so
+        retries are neither invented nor suppressed by the knob. ``None``
+        (the default) keeps every byte of the behaviour above: no default
+        timeout exists (the owner's binding decision on #136).
         """
         client = await self._http()
         url = f"{self._base_url}{path}"
         effective_timeout = request_timeout if request_timeout is not None else self._timeout
         max_attempts = self._max_transport_retries + 1
-        # The loop's budget is the *per-attempt* timeout times the attempt
-        # count — deliberately not the timeout itself. An attempt that really
-        # times out spends the whole per-attempt timeout, so a deadline equal
-        # to that timeout would be spent by the first attempt and the retry
-        # could never run: the timeout half of the retryable class would be
-        # advertised and unreachable. Two quantities, one deadline
-        # (SPEC DEVIATION (docs/adr/0021)).
-        deadline = time.monotonic() + effective_timeout * max_attempts
+        call_timeout = self._call_timeout
+        if call_timeout is None:
+            # The loop's budget is the *per-attempt* timeout times the attempt
+            # count — deliberately not the timeout itself. An attempt that really
+            # times out spends the whole per-attempt timeout, so a deadline equal
+            # to that timeout would be spent by the first attempt and the retry
+            # could never run: the timeout half of the retryable class would be
+            # advertised and unreachable. Two quantities, one deadline
+            # (SPEC DEVIATION (docs/adr/0021)).
+            deadline = time.monotonic() + effective_timeout * max_attempts
+        else:
+            # The opt-in bound replaces the derived budget rather than
+            # tightening it: one deadline for the wire request and every
+            # transport retry it is still allowed to make, so a call never
+            # outlives what the operator asked to wait (issue #136).
+            deadline = time.monotonic() + call_timeout
 
         last_error: ModelUnavailableError | None = None
         last_cause: BaseException | None = None
@@ -269,6 +348,15 @@ class HttpModelProvider(ModelProvider):
                 # reported as itself rather than as a request with no timeout.
                 if last_error is not None:
                     _raise_chained(last_error, last_cause)
+                if call_timeout is not None:
+                    # Whose budget ran out before a single request went out:
+                    # the opt-in whole-call one, so that is the failure named.
+                    raise ModelUnavailableError(
+                        "model call exceeded the opt-in call timeout",
+                        provider=self.name,
+                        url=self._safe_url(url),
+                        timeout_seconds=call_timeout,
+                    )
                 raise ModelUnavailableError(
                     "request to the model endpoint timed out",
                     provider=self.name,
@@ -283,18 +371,83 @@ class HttpModelProvider(ModelProvider):
             status_code: int | None
 
             try:
-                response = await client.post(
-                    url,
-                    json=body,
-                    headers=headers or {},
-                    timeout=min(effective_timeout, remaining),
-                )
+                if call_timeout is None:
+                    response = await client.post(
+                        url,
+                        json=body,
+                        headers=headers or {},
+                        timeout=min(effective_timeout, remaining),
+                    )
+                else:
+                    # The httpx timeout above bounds each attempt's chunks;
+                    # ``wait_for`` bounds the attempt against the whole-call
+                    # deadline, which is the only thing that cuts a dribbling
+                    # body (a per-chunk timer is reset by every chunk).
+                    response = await asyncio.wait_for(
+                        client.post(
+                            url,
+                            json=body,
+                            headers=headers or {},
+                            timeout=min(effective_timeout, remaining),
+                        ),
+                        timeout=remaining,
+                    )
+            except TimeoutError as exc:
+                # ``asyncio.wait_for`` fired (it raises the builtin
+                # ``TimeoutError`` since 3.11) when — and only when — the
+                # deadline has passed: the moment it fires, the wall clock
+                # is at or past the deadline. A builtin ``TimeoutError``
+                # raised *inside* the transport stack before then is a
+                # foreign raise — httpx wraps its own timeouts in
+                # ``httpx.TimeoutException`` (the clause below), so a raw
+                # builtin one is not this loop's cut — and relabelling it as
+                # the opt-in timeout would blame a bound that never fired.
+                # The cut itself is a transient stall like any other
+                # transport failure — retryable within whatever budget the
+                # deadline check leaves (which, the bound being the
+                # deadline, is none) — so the existing loop and its
+                # exhaustion path surface this error unchanged.
+                if call_timeout is None:
+                    # Not our bound: a transport-raised builtin ``TimeoutError``
+                    # on the legacy path. Re-raised untouched so the knob-unset
+                    # behaviour stays byte-identical — httpx wraps its own
+                    # timeouts in ``httpx.TimeoutException`` below, and a raw
+                    # one escaping through here was never this loop's to
+                    # translate.
+                    raise
+                if deadline - time.monotonic() > 0.0:
+                    # Before the deadline, so ``wait_for`` cannot have fired:
+                    # the transport raised this itself, and the honest
+                    # diagnosis is the request timeout — the same one the
+                    # ``httpx.TimeoutException`` clause below builds.
+                    error = _request_timeout_error(
+                        self.name, self._safe_url(url), effective_timeout
+                    )
+                    cause = exc
+                    retryable = True
+                    retry_after = None
+                    status_code = None
+                else:
+                    log.warning(
+                        "model.call_timeout",
+                        provider=self.name,
+                        attempt=attempt + 1,
+                        timeout_seconds=call_timeout,
+                        url=self._safe_url(url),
+                    )
+                    error = ModelUnavailableError(
+                        "model call exceeded the opt-in call timeout",
+                        provider=self.name,
+                        url=self._safe_url(url),
+                        timeout_seconds=call_timeout,
+                    )
+                    cause = exc
+                    retryable = True
+                    retry_after = None
+                    status_code = None
             except httpx.TimeoutException as exc:
-                error = ModelUnavailableError(
-                    "request to the model endpoint timed out",
-                    provider=self.name,
-                    url=self._safe_url(url),
-                    timeout_seconds=effective_timeout,
+                error = _request_timeout_error(
+                    self.name, self._safe_url(url), effective_timeout
                 )
                 cause = exc
                 retryable = True

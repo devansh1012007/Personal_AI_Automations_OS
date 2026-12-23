@@ -145,8 +145,14 @@ def builtin_context_provider(
     recalled_facts: list[dict[str, Any]],
     recent_turns: list[dict[str, Any]],
     token_ceiling: int,
+    query: str | None = None,
 ) -> Any:
-    """The default ``builtin:packet`` ref: the shipped bundle compiler."""
+    """The default ``builtin:packet`` ref: the shipped bundle compiler.
+
+    ``query`` (issue #142) is the question the turn is being answered for;
+    the compiler scores each fact's relevance against it, and a ``None``
+    query keeps the historical flat relevance.
+    """
     from paa.chat.context_bundle import build_context_bundle
 
     return build_context_bundle(
@@ -154,6 +160,7 @@ def builtin_context_provider(
         recalled_facts=recalled_facts,
         recent_turns=recent_turns,
         token_ceiling=token_ceiling,
+        query=query,
     )
 
 
