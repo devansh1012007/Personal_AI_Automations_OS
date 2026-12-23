@@ -11,7 +11,7 @@ drives the chat surface:
   the table's rows are the registry's own, compared row-for-row, with
   trust, version and the evidence-tier badge visible per row;
 * **install** runs the real five-gate flow from the console's own modal
-  (source typed, candidate reviewed, second Enter explicitly consents),
+  (source typed, candidate reviewed, exact unverified-consent phrase typed),
   and a gate refusal renders as a refusal with zero trace;
 * **activate** flips a staged row live through the ``a`` key;
 * **fork** drives the pinned mechanism through its modal — the written
@@ -244,7 +244,7 @@ class TestTheRegistryPanel:
 
 
 class TestInstallThroughTheGates:
-    """``d`` — the install flow: source, candidate, Enter, five real gates."""
+    """``d`` — the install flow: source, candidate, typed consent, five gates."""
 
     async def test_install_from_a_source_passes_the_five_gates_and_lands(
         self, paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
@@ -285,9 +285,15 @@ class TestInstallThroughTheGates:
             assert "INSTALL UNVERIFIED greeter" in help_text
             assert await _ledger_count(db, EventType.EXTENSION_INSTALLED) == 0
 
-            # A typed phrase, not a rapid second Enter, is explicit consent.
+            # A near-match is not consent and must leave the install untouched.
             confirm = modal.query_one("#install-confirm", Input)
             confirm.focus()
+            await pilot.press(*"INSTALL greeter")
+            await pilot.press("enter")
+            assert await _ledger_count(db, EventType.EXTENSION_INSTALLED) == 0
+            assert pilot.app.screen is modal
+
+            confirm.value = ""
             await pilot.press(*"INSTALL UNVERIFIED greeter")
             await pilot.press("enter")
 
