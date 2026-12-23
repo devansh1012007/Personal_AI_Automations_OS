@@ -134,10 +134,11 @@ filesystem or network boundary of Docker. Do not use it for untrusted harnesses.
 Vendor facts are version-pinned and checked before a segment starts. The Codex
 binding is currently verified against **0.179.0** (`==0.179.0`); install a
 matching version before running it. On a mismatch the CLI reports both the
-required range and the installed version — the digits-and-dots token read
-from the start of the probe output's first line. A probe output that does
-not begin with such a token is reported as "unrecognized version output",
-with the raw output riding in the error's details. No version-range
-override is currently supported, because changing the pin without
-re-verifying vendor flags and environment facts would overstate the
-binding's guarantees.
+required range and the installed version — the first `X.Y.Z` triple the
+version gate itself parsed from the probe output, wherever in the banner
+the vendor put it (`codex-cli 0.180.0` quotes 0.180.0). The quoted token
+is digits and dots only, by construction of the match, so no markup from
+the probe output can ride into the message; the raw output rides in the
+error's details. No version-range override is currently supported, because
+changing the pin without re-verifying vendor flags and environment facts
+would overstate the binding's guarantees.
