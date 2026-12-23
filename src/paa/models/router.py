@@ -929,15 +929,23 @@ class EscalatingModelRouter:
                     return response
 
                 structured = await provider.complete_structured_with_usage(request, schema)
-                if structured.usage is not None:
-                    attributed_usage = structured.usage.model_copy(
+                attributed_usage = structured.usage
+                if attributed_usage is not None:
+                    attributed_usage = attributed_usage.model_copy(
                         update={
                             "provider": provider.name,
                             "model": provider.model,
                             "escalated": escalated,
                         }
                     )
-                    structured = structured.model_copy(update={"usage": attributed_usage})
+                structured = structured.model_copy(
+                    update={
+                        "usage": attributed_usage,
+                        "provider": provider.name,
+                        "model": provider.model,
+                        "escalated": escalated,
+                    }
+                )
             except Exception:
                 usage.calls += 1
                 usage.failures += 1
