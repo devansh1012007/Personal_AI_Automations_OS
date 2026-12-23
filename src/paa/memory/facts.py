@@ -1106,11 +1106,28 @@ class FactRepository:
         folded — :func:`fold_case` of the whitespace-collapsed query — and
         the three arms read the *stored* folds (``predicate_norm``,
         ``object_value_norm``, and the statement arm's normalised columns)
-        that the write path and migration v8 keep beside the raw text.
+        that the write path and migration v8 keep beside the raw text,
+        falling back to the raw text only for a row that has no fold yet.
         SQLite's ``LIKE`` folds ASCII case and PostgreSQL's does not, and
         neither engine's ``lower()`` folds non-ASCII the way Python does,
         so parity comes from the fold being decided once, in Python, on
         both sides of the comparison.
+
+        **A row without its fold degrades rather than vanishes.** Each arm
+        reads ``COALESCE`` of the stored fold and the raw column. The one
+        row shape that can lack the fold is a fact written by a pre-v8
+        binary into an already-migrated database — the runner refuses an
+        older build *opening* a newer database, so that is a process still
+        holding the connection it opened before the migration ran, the
+        upgrade window migration v8 shares with the v6 entity columns.
+        For such a row the engine's own fold answers, which is what a
+        folded pattern can find in raw text: exact case on either engine
+        and ASCII case on SQLite, with text differing only in non-ASCII
+        case out of reach. That is the same degrade the statement arm's
+        entity half gives a norm-less entity, and it is never a widening:
+        a raw text the folded pattern matches is a text whose fold the
+        pattern also matches, so the fallback can surface only rows the
+        stored fold would surface too.
 
         :raises ValueError: if ``query`` contains a NUL byte.
         """
@@ -1138,14 +1155,23 @@ class FactRepository:
         statement_arm = (
             "(COALESCE(e.canonical_name_norm, e.canonical_name,"
             " CAST(f.entity_id AS TEXT)) || ' ' || "
-            "f.predicate_norm || ' ' || f.object_value_norm)"
+            "COALESCE(f.predicate_norm, f.predicate) || ' ' || "
+            "COALESCE(f.object_value_norm, f.object_value))"
         )
+        # COALESCE rather than the bare norm column (docstring above): a
+        # row written without its norms keeps the engine's fold over its
+        # raw text instead of going invisible, and no row the stored fold
+        # serves — every row the write path and the backfill write — sees
+        # any change, because COALESCE returns the norm whenever it is
+        # not NULL.
+        predicate_arm = "COALESCE(f.predicate_norm, f.predicate)"
+        object_arm = "COALESCE(f.object_value_norm, f.object_value)"
         rows = await self._db.fetch_all(
             f"SELECT {_FACT_COLUMNS}, e.canonical_name AS entity_name "  # noqa: S608
             "FROM hot_serving_active_facts f "
             "LEFT JOIN hot_serving_entity_index e ON e.id = f.entity_id "
             "WHERE f.superseded_by IS NULL AND "
-            f"({like_predicate('f.predicate_norm', 'f.object_value_norm', statement_arm)}) "
+            f"({like_predicate(predicate_arm, object_arm, statement_arm)}) "
             "ORDER BY f.id LIMIT ?",
             (pattern, pattern, pattern, max_scan),
         )
