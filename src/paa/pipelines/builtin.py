@@ -718,6 +718,7 @@ def _resource_usage_payload(result: AgentResult[Any]) -> dict[str, Any]:
         "source": "sandbox_watchdog",
     }
 
+
 class BuiltinPlanExecuteCritique:
     """The built-in pipeline: hydrate → plan → policy → execute → commit.
 
@@ -971,8 +972,8 @@ class BuiltinPlanExecuteCritique:
                     payload={
                         "step_index": index,
                         "attempt": attempt,
-                        "resource_usage": _resource_usage_payload(result),
                         **(result.error or {"verdict": "FAIL_REJECT_RETRY"}),
+                        "resource_usage": _resource_usage_payload(result),
                     },
                     modality=agent_ctx.modality,
                     role=AgentRole.CRITIC,
