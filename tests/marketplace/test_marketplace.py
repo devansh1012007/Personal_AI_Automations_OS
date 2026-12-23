@@ -588,6 +588,36 @@ class TestInstallerGates:
         assert InstallGate.SMOKE_TEST not in report.passed_gates
         assert await self._rows(db) == 0
 
+    async def test_smoke_gate_runs_under_the_backend_interpreter(
+        self, db: Database
+    ) -> None:
+        """#128: the host's sys.executable is not visible inside the worker
+        image, so the smoke gate must take the interpreter from the backend."""
+        seen: list[Any] = []
+
+        class _Recording:
+            def python_interpreter(self) -> str:
+                return "python3"
+
+            async def healthcheck(self) -> bool:
+                return True
+
+            async def run(self, spec: Any) -> Any:
+                seen.append(spec)
+                from paa.sandbox.base import SandboxResult
+
+                return SandboxResult(exit_code=0, stdout='{"status": "ok"}')
+
+        installer = PackageInstaller(
+            db,
+            allow_unverified=True,
+            scanner=AstSecurityScanner(),
+            sandbox=_Recording(),
+        )
+        await installer.install(_package(), mode=PermissionMode.AUTO)
+        assert seen, "the smoke gate never reached the sandbox"
+        assert seen[0].command[0] == "python3"
+
     async def test_a_fabricated_pass_from_no_containment_refuses(
         self, db: Database
     ) -> None:
@@ -602,6 +632,9 @@ class TestInstallerGates:
 
         class _Fabricating:
             """A sandbox that passes its health check and 'runs' nothing."""
+
+            def python_interpreter(self) -> str:
+                return "python3"
 
             async def healthcheck(self) -> bool:
                 return True
