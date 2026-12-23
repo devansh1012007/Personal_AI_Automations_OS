@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from paa.memory.curator import CurationPhase, MemoryCurator
+from paa.memory.domains import MemoryDomain
 from paa.memory.facts import FactRepository
 from paa.storage.relational.database import Database, to_iso, utc_now
 
@@ -73,12 +74,27 @@ class TestEdgePruning:
 
 class TestConsolidation:
     async def test_exact_duplicates_merge(self, db: Database, repo: FactRepository) -> None:
+        """The curator merges duplicates the write path cannot create any more.
+
+        ``add_fact`` collapses an exact duplicate at write time (issue #141),
+        so the rows this phase exists to merge are the ones that arrive by
+        another route: rows written before that collapse, or by a
+        cross-backend import with FK enforcement off. Those are seeded the
+        same way the orphan fixture seeds its danglers — raw rows, bypassing
+        the repository's write path.
+        """
         eid = await repo.upsert_entity("project", "Alpha")
-        original_ids = [
-            await repo.add_fact(eid, "status", "active", confidence=0.9),
-            await repo.add_fact(eid, "status", "active", confidence=0.7),
-            await repo.add_fact(eid, "status", "active", confidence=0.5),
-        ]
+        stamp = to_iso(utc_now())
+        original_ids = []
+        for confidence in (0.9, 0.7, 0.5):
+            fact_id = str(uuid.uuid4())
+            original_ids.append(fact_id)
+            await db.execute(
+                "INSERT INTO hot_serving_active_facts "
+                "(id, entity_id, predicate, object_value, initial_confidence, "
+                " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?)",
+                (fact_id, eid, "status", "active", confidence, stamp, stamp),
+            )
 
         report = await MemoryCurator(db).run_maintenance()
 
@@ -117,6 +133,78 @@ class TestConsolidation:
             "SELECT COUNT(*) FROM hot_serving_active_facts WHERE superseded_by IS NULL"
         )
         assert rows == 2, "the curator auto-resolved a contradiction — it must not"
+
+    async def test_the_reinforced_row_survives_the_consolidation(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """The write path and the curator keep the same row.
+
+        ``add_fact`` used to reinforce the *oldest* duplicate while this
+        phase keeps the *highest-confidence* one, so a re-assertion's
+        bump and evidence log landed on a row this phase then retired —
+        the reinforcement never reached the live belief. The write path
+        now mirrors this phase's order, so after a re-assertion and a
+        nightly run the survivor is exactly the row that was reinforced,
+        evidence log and all.
+        """
+        eid = await repo.upsert_entity("project", "Alpha")
+        stamp = utc_now()
+        old_id, strong_id = str(uuid.uuid4()), str(uuid.uuid4())
+        for fact_id, confidence, created in (
+            (old_id, 0.5, stamp),
+            (strong_id, 0.9, stamp + timedelta(seconds=1)),
+        ):
+            await db.execute(
+                "INSERT INTO hot_serving_active_facts "
+                "(id, entity_id, predicate, object_value, initial_confidence, "
+                " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?)",
+                (fact_id, eid, "status", "active", confidence,
+                 to_iso(created), to_iso(created)),
+            )
+
+        reinforced = await repo.add_fact(eid, "status", "active", confidence=0.7)
+        assert reinforced == strong_id, (
+            "the write path reinforced a row this phase would retire"
+        )
+
+        report = await MemoryCurator(db).run_maintenance()
+
+        assert report.duplicates_merged == 1
+        fact = await repo.get_fact(strong_id)
+        assert fact is not None and fact.superseded_by is None, (
+            "the curator retired the row the write path reinforced"
+        )
+        writes = fact.provenance.get("duplicate_writes")
+        assert writes and writes[-1]["confidence"] == pytest.approx(0.7), (
+            "the re-assertion's evidence must live on the surviving row"
+        )
+
+    async def test_cross_domain_duplicates_fold_at_night(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """The write path's domain/scope boundary is a write-time choice.
+
+        ``add_fact`` refuses to collapse a differing domain or scope — the
+        caller chose that decay regime and applicability boundary on
+        purpose. This phase's key is ``(entity, predicate, object)``
+        alone, so the nightly run folds such a pair under the broader
+        key. That is the documented consequence of the deliberately
+        stricter write path — the cross-domain duplicate collapses, but
+        only at night — pinned here so the two writers' relationship
+        cannot rot undocumented.
+        """
+        eid = await repo.upsert_entity("project", "Alpha")
+        await repo.add_fact(eid, "status", "active", domain=MemoryDomain.SEMANTIC)
+        await repo.add_fact(eid, "status", "active", domain=MemoryDomain.EPISODIC)
+        assert await repo.count_facts() == 2, "the write path keeps both"
+
+        report = await MemoryCurator(db).run_maintenance()
+
+        assert report.duplicates_merged == 1
+        assert await repo.count_facts() == 1, (
+            "the nightly key must fold the cross-domain pair the write "
+            "path refused to collapse"
+        )
 
 
 class TestOrphans:
