@@ -20,6 +20,7 @@ reason (no ``cryptography``, no trusted lane, no rows a gate produced).
 from __future__ import annotations
 
 import os
+import uuid
 from pathlib import Path
 
 import pytest
@@ -125,6 +126,33 @@ class TestTheSweep:
         assert registry.reconcile_staging() == 0
         assert (root / "stray.txt").exists()
         assert (root / "only_name").is_dir()
+
+    async def test_the_installers_in_flight_trees_are_not_the_sweeps_business(
+        self, tmp_path: Path, db: Database
+    ) -> None:
+        """The installer's hidden-named working trees survive the sweep.
+
+        The installer stages at ``installed/<name>/.<version>.staging-<hex>``
+        and swaps through ``.<version>.backup-<hex>`` — deliberately
+        dot-prefixed siblings of the plain ``<version>`` directory. A sweep
+        that treats them as version candidates kills a concurrent install
+        (or destroys the incumbent backup mid-rollback); the sweep's
+        business is the layout's plain ``<version>`` shape only.
+        """
+        home = tmp_path / "home"
+        name_dir = home / "specialists" / "installed" / "mid.install"
+        staging = name_dir / f".1.0.0.staging-{uuid.uuid4().hex}"
+        backup = name_dir / f".1.0.0.backup-{uuid.uuid4().hex}"
+        for in_flight in (staging, backup):
+            in_flight.mkdir(parents=True)
+            (in_flight / "main.py").write_bytes(b"import sys\n\nsys.exit(0)\n")
+        # A plain-shaped orphan beside them stays the sweep's business.
+        orphan = _plant(home, "ghost.specialist", "1.0.0")
+        registry = _registry(tmp_path / "test.db", home)
+        assert registry.reconcile_staging() == 1
+        assert not orphan.exists()
+        assert staging.is_dir()
+        assert backup.is_dir()
 
 
 class TestHostileShapes:
