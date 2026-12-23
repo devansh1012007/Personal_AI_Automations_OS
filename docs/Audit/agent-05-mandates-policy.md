@@ -133,7 +133,7 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 - Trigger: submit with a mandate whose `scope.workspace` is `/a` and `workspace_path="/b"`; or a mandate carrying `scope.permission_mode="SAFE"` submitted to a runtime configured AUTO. Both proceed; nothing records the divergence.
 - Expected: either the scope is enforced at submit/run (refuse or clamp), or the fields are documented as descriptive-only. The module docstring's own standard ("a claim the ledger cannot defend") argues for enforcement.
 - Actual: three of four fields are decorative; a reader of `MANDATE_GRANTED` cannot tell which constraints were real.
-- Impact: an operator reading the ledger believes work was confined to the recorded scope. Bounded in practice because the same server stamps the scope at creation (api/app.py:342-351 mirrors the runtime's own mode), but nothing detects or prevents divergence, including mandates constructed programmatically.
+- Impact: an operator reading the ledger believes work was confined to the recorded scope. Bounded in practice because the same server stamps the scope at creation (api/app.py:345-354 mirrors the runtime's own mode), but nothing detects or prevents divergence, including mandates constructed programmatically.
 - Recommended fix: at `Runtime.submit`, refuse (or emit a `MANDATE_REFUSED`-style divergence event) when `workspace_path` conflicts with `scope.workspace`, and either enforce `scope.permission_mode`/`scope.budget` or rename the fields to make their descriptive status explicit.
 - Missing test: in tests/ledger/test_mandate.py — "a submission whose workspace_path differs from the mandate's scope.workspace is refused (or visibly recorded as divergent)".
 
@@ -254,7 +254,7 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 - Confidence: confirmed
 - Category: security
 - Component: api/app.py + ledger/mandate.py
-- Location: src/paa/api/app.py:342-345 (`basis=MandateBasis(body.basis)` — client-chosen); src/paa/runtime.py:612-625 (strictness checks `resolved.basis is EXPLICIT` only); src/paa/ledger/mandate.py:9-17, 188-204 (honest "asserted, never authority" design).
+- Location: src/paa/api/app.py:345-348 (`basis=MandateBasis(body.basis)` — client-chosen); src/paa/runtime.py:612-625 (strictness checks `resolved.basis is EXPLICIT` only); src/paa/ledger/mandate.py:9-17, 188-204 (honest "asserted, never authority" design).
 - Root cause: `require_explicit_mandate` distinguishes mandates by basis, and basis is a client-supplied enum value. There is no authentication in v0, so "explicit" is a claim, not a credential.
 - Trigger: `POST /tasks` with `{"basis": "explicit", "kind": "api", "id": "anything"}` under `require_explicit_mandate=true` or LOCKDOWN: passes the check that is supposed to refuse non-explicit grants.
 - Expected: the documented v0 stance is that identity is asserted — the runtime is honest about this — but the flag's *name* ("require explicit mandate") invites operators to read it as an authentication control.

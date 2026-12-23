@@ -56,7 +56,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:591-601, MEMORY_RECALL_CONSULTED), episodic_turns fence (667-711), remember (602-665, user extracted / assistant episodic-only), _consult_semantic probes (745-773), quarantine exclusion (805-826; context_bundle.py:258-260).
 6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:270-294) -> bounded rounds (1040-1062) -> dispatch_skill (extensions.py:863-964: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
 7. **Console install/activate**: screens.py:990-1086 -> ConsoleService.install (console.py:448-465) -> ChatExtensionSurface.install (extensions.py:515-616, five gates, zero-trace refusal).
-8. **Dashboard TUI (`paa tui`)**: run_tui loop (src/paa/tui/runner.py:605-692) -> dispatch (dispatcher.py:38-125) -> _execute gate/new/drive (415-459) -> clear_human_gate (orchestrator.py:820-852).
+8. **Dashboard TUI (`paa tui`)**: run_tui loop (src/paa/tui/runner.py:609-696) -> dispatch (dispatcher.py:38-125) -> _execute gate/new/drive (415-459) -> clear_human_gate (orchestrator.py:820-852).
 9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1024-1038); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:185-201 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
 
 ## Findings
@@ -66,7 +66,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness / security
 - Component: paa.tui (dashboard runner + dispatcher)
-- Location: src/paa/tui/runner.py:454 (`approved: bool | None = args.get("approved") == "y"`), src/paa/tui/dispatcher.py:116-123 (approved may be `""` when no flag given), src/paa/agents/orchestrator.py:845-852 (`approved=False` emits `HUMAN_GATE_REJECTED`)
+- Location: src/paa/tui/runner.py:455 (`approved: bool | None = args.get("approved") == "y"`), src/paa/tui/dispatcher.py:116-123 (approved may be `""` when no flag given), src/paa/agents/orchestrator.py:845-852 (`approved=False` emits `HUMAN_GATE_REJECTED`)
 - Root cause: The dispatcher intentionally permits `gate <id>` with neither `--approve` nor `--reject` (usage string at dispatcher.py:103 shows the flags as optional; `approved` stays `None` -> `args["approved"]=""`). The runner collapses that third state into `False` because it only tests `== "y"`.
 - Trigger: Operator types `gate <correlation-id>` to inspect/clear a parked task without remembering the flag.
 - Expected: Refuse with the usage message, or treat flag-less as a display command.
@@ -193,7 +193,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: threading
 - Component: paa.tui.runner
-- Location: src/paa/tui/runner.py:482-511 (`_read_line`: `asyncio.wait_for(..., timeout=REFRESH_SECONDS * 10)` over `run_in_executor`/`to_thread`), src/paa/tui/runner.py:683-708 (loop calls `_read_line` every iteration)
+- Location: src/paa/tui/runner.py:483-512 (`_read_line`: `asyncio.wait_for(..., timeout=REFRESH_SECONDS * 10)` over `run_in_executor`/`to_thread`), src/paa/tui/runner.py:687-712 (loop calls `_read_line` every iteration)
 - Root cause: Cancelling `wait_for` does not stop the executor thread inside `input()`; the abandoned thread keeps holding the terminal. After the timeout the loop redraws and spawns a fresh reader; the old one still competes for stdin.
 - Trigger: Operator idle for ~20 s (2.0 s x 10) at the dashboard, repeatedly.
 - Expected: One persistent reader thread with a queue, or no timeout on the real-terminal path.
@@ -207,7 +207,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness / docs
 - Component: paa.tui.dispatcher / runner
-- Location: src/paa/tui/dispatcher.py:107-113 (`--note=`/`--note ` tokens are parsed then `pass`ed; comment says "the note itself is carried through to the runner's clear_human_gate() call there, where it is displayed verbatim"), src/paa/tui/runner.py:466-468 (reads `args["note="]`, a key the dispatcher never sets)
+- Location: src/paa/tui/dispatcher.py:107-113 (`--note=`/`--note ` tokens are parsed then `pass`ed; comment says "the note itself is carried through to the runner's clear_human_gate() call there, where it is displayed verbatim"), src/paa/tui/runner.py:467-469 (reads `args["note="]`, a key the dispatcher never sets)
 - Root cause: The note never enters `CommandResult.args`; the runner-side consumer is dead code.
 - Trigger: `gate <id> --approve --note=reason`.
 - Expected: Note persisted on the `HUMAN_GATE_*` payload (`note` field, orchestrator.py:846-852 accepts it).
@@ -319,7 +319,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux
 - Component: paa.tui.runner
-- Location: src/paa/tui/runner.py:67-96 (`_gather_rows` catches Exception, logs `tui.rows_failed`, returns `[]`), src/paa/tui/runner.py:582 + src/paa/tui/dashboard.py:107-119 (empty rows -> "no active tasks" panel; Snapshot has no error field)
+- Location: src/paa/tui/runner.py:68-97 (`_gather_rows` catches Exception, logs `tui.rows_failed`, returns `[]`), src/paa/tui/runner.py:586 + src/paa/tui/dashboard.py:107-119 (empty rows -> "no active tasks" panel; Snapshot has no error field)
 - Root cause: Panel isolation (a good pattern) with no error surfacing into the snapshot the dashboard renders; the warning goes to structlog, not to the operator's screen.
 - Trigger: Transient DB failure during a poll tick.
 - Expected: The dashboard (which has a transcript channel) to show "ledger read failed" instead of an empty-state that reads as "all quiet".
@@ -347,7 +347,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: consistency
 - Component: paa.tui.runner
-- Location: src/paa/tui/runner.py:567-570 (`rt = await Runtime.build(run_recovery=False)`)
+- Location: src/paa/tui/runner.py:568-571 (`rt = await Runtime.build(run_recovery=False)`)
 - Root cause: The dashboard displays AWAITING_HUMAN gates and open tasks produced by other processes, but never runs the boot sweep itself; that is presumably deliberate (recovery belongs to the daemon/CLI), yet nothing on the dashboard tells the operator that recovery state may be stale.
 - Trigger: Opening `paa tui` after a crash, before `paa recover`/daemon boot.
 - Expected: A doctor/panel row noting "recovery not run in this surface".
