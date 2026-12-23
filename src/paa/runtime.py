@@ -223,7 +223,14 @@ class RouterModelAdapter:
             # from the same numbers inside the router, so one call site feeds
             # both consumers of the same ``StructuredTurn`` and no path
             # re-feeds a turn (the no-double-count rule by construction).
-            self._usage_recorder.record(correlation_id, turn.usage)
+            usage = turn.usage
+            if usage is None and turn.provider is not None:
+                usage = TurnUsage(
+                    provider=turn.provider,
+                    model=turn.model,
+                    escalated=turn.escalated,
+                )
+            self._usage_recorder.record(correlation_id, usage)
         return turn.payload
 
 
