@@ -130,8 +130,8 @@ from paa.docsgraph import (
 #: list of pins for citations nobody writes any more.
 PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     # The architecture doc's Chain A: task submission and execution.
-    ("docs/architecture/component-interactions.md", "runtime.py:544", "async def submit("),
-    ("docs/architecture/component-interactions.md", "runtime.py:654", "async def run("),
+    ("docs/architecture/component-interactions.md", "runtime.py:641", "async def submit("),
+    ("docs/architecture/component-interactions.md", "runtime.py:751", "async def run("),
     (
         "docs/architecture/component-interactions.md",
         "src/paa/agents/orchestrator.py:429",
@@ -152,18 +152,19 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ("docs/architecture/component-interactions.md", "reasoning.py:89", "class StrategicPlanner"),
     ("docs/architecture/component-interactions.md", "policy.py:256", "async def handle("),
     # The doors the module docs name.
-    ("docs/modules/daemon.md", "runtime.py:989", "async def boot_recovery"),
-    ("docs/modules/ledger.md", "runtime.py:1030", "async def build("),
-    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:1030", "async def build("),
+    ("docs/modules/daemon.md", "runtime.py:1258", "async def boot_recovery"),
+    ("docs/modules/ledger.md", "runtime.py:1299", "async def build("),
+    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:1299", "async def build("),
+    ("docs/modules/observability.md", "runtime.py:1057", "async def _persist_run_telemetry("),
     # The extensibility re-audit's own evidence.
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:544",
+        "src/paa/runtime.py:641",
         "async def submit(",
     ),
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:654",
+        "src/paa/runtime.py:751",
         "async def run(",
     ),
     (

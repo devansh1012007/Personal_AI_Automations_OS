@@ -43,6 +43,7 @@ from paa.daemon import Daemon
 from paa.ledger.events import LedgerEvent
 from paa.ledger.replay import TaskPhase, replay
 from paa.models.base import StructuredTurn, TurnUsage
+from paa.observability.metrics import MetricsRegistry
 from paa.runtime import RouterModelAdapter, Runtime, TurnUsageRecorder
 
 # ---------------------------------------------------------------------------
@@ -676,3 +677,107 @@ class TestBuildWiring:
         finally:
             await rt.close()
             reset_settings_cache()
+
+
+class TestRunUsageTelemetry:
+    def test_reported_usage_is_scoped_to_the_run_and_emitted_as_metrics(self) -> None:
+        metrics = MetricsRegistry()
+        recorder = TurnUsageRecorder(
+            prompt_usd_per_mtok=1.0,
+            completion_usd_per_mtok=2.0,
+            metrics=metrics,
+        )
+        cid = uuid.uuid4()
+        recorder.attach(cid)
+        recorder.record(
+            cid,
+            TurnUsage(
+                prompt_tokens=100,
+                completion_tokens=50,
+                provider="local",
+                model="test-model",
+            ),
+        )
+        recorder.record(
+            cid,
+            TurnUsage(
+                prompt_tokens=20,
+                completion_tokens=None,
+                provider="frontier",
+                model="frontier-model",
+                escalated=True,
+            ),
+        )
+
+        usage = recorder.detach(cid)
+        assert usage["reported_prompt_tokens"] == 120
+        assert usage["reported_completion_tokens"] == 50
+        assert usage["reported_samples"] == 2
+        assert usage["partial_samples"] == 1
+        assert usage["escalated_calls"] == 1
+        assert usage["provider_usage"]["local/test-model"]["prompt_tokens"] == 100
+        assert usage["provider_usage"]["frontier/frontier-model"]["escalated_calls"] == 1
+        assert metrics.get_counter("model_calls", provider="local", model="test-model") == 1
+        assert metrics.get_counter(
+            "model_prompt_tokens", provider="frontier", model="frontier-model"
+        ) == 20
+        assert metrics.get_counter(
+            "model_escalations", provider="frontier", model="frontier-model"
+        ) == 1
+
+    def test_missing_usage_remains_unknown_and_is_counted(self) -> None:
+        metrics = MetricsRegistry()
+        recorder = TurnUsageRecorder(metrics=metrics)
+        cid = uuid.uuid4()
+        recorder.attach(cid)
+        recorder.record(cid, None)
+
+        usage = recorder.detach(cid)
+        assert usage["reported_samples"] == 0
+        assert usage["unreported_samples"] == 1
+        assert usage["reported_prompt_tokens"] == 0
+        assert usage["reported_completion_tokens"] == 0
+        assert metrics.get_counter(
+            "model_unreported_calls", provider="unknown", model="unknown"
+        ) == 1
+
+
+    def test_failed_calls_are_not_counted_as_unreported_usage(self) -> None:
+        metrics = MetricsRegistry()
+        recorder = TurnUsageRecorder(metrics=metrics)
+        cid = uuid.uuid4()
+        recorder.attach(cid)
+
+        recorder.record_failure(cid)
+        usage = recorder.detach(cid)
+
+        assert usage["failed_calls"] == 1
+        assert usage["unreported_samples"] == 0
+        assert metrics.get_counter(
+            "model_failures", provider="unknown", model="unknown"
+        ) == 1
+
+
+
+    def test_unreported_sample_can_be_attributed_without_fabricating_tokens(self) -> None:
+        metrics = MetricsRegistry()
+        recorder = TurnUsageRecorder(metrics=metrics)
+        cid = uuid.uuid4()
+        recorder.attach(cid)
+
+        recorder.record(
+            cid,
+            TurnUsage(provider="local", model="local-small"),
+        )
+
+        usage = recorder.detach(cid)
+        provider_usage = usage["provider_usage"]["local/local-small"]
+        assert provider_usage["calls"] == 1
+        assert provider_usage["unreported_samples"] == 1
+        assert provider_usage["prompt_tokens"] == 0
+        assert provider_usage["completion_tokens"] == 0
+        assert usage["reported_samples"] == 0
+        assert usage["unreported_samples"] == 1
+        assert metrics.get_counter(
+            "model_unreported_calls", provider="local", model="local-small"
+        ) == 1
