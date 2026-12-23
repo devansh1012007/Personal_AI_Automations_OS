@@ -278,11 +278,13 @@ class IdempotencyView:
     Total over imperfect rows, never weaker than the pre-fold state: a
     row without a ``call_id`` (legacy journals, the untouched capability
     methods), a FAILED or PROPOSED row (an unfinished or refused call — a
-    retry re-executes, the D-6 pipeline-decides rule), or a result that
-    does not decode to a mapping is skipped, and the retry executes as
-    it always did. The map is immutable once built, like :class:`ReplayView`:
-    serving from it appends to the journal, and the next crash's next fold
-    builds a fresh view.
+    retry re-executes, the D-6 pipeline-decides rule), a result that does
+    not decode to a mapping, or a result the row's own ``result_sha256``
+    cannot reproduce (the sibling view's corrupt-row rule — serving a
+    hand-edited value here would re-attest the forgery) is skipped, and
+    the retry executes as it always did. The map is immutable once built,
+    like :class:`ReplayView`: serving from it appends to the journal, and
+    the next crash's next fold builds a fresh view.
     """
 
     def __init__(self, outcomes: Mapping[str, RecordedOutcome]) -> None:
@@ -303,6 +305,17 @@ class IdempotencyView:
                 continue
             if not isinstance(record.result, Mapping):
                 continue  # unserveable: skipped, fail-open to today's behavior
+            if (
+                record.result_sha256 is not None
+                and record.result_sha256 != _recorded_result_digest(record.result)
+            ):
+                # The sibling view's corrupt-row rule, mirrored here: a
+                # result the row's own attestation disowns is a corrupted
+                # or hand-edited value, and serving it without execution
+                # would forge — worse, the serve's call_completed row
+                # would mint a fresh attestation over the tampered value.
+                # Skipped, fail-open to the execute path, never raised.
+                continue
             outcomes[record.call_id] = RecordedOutcome(
                 fingerprint=record.fingerprint,
                 result=dict(record.result),

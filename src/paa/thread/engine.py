@@ -837,6 +837,7 @@ class ThreadEngine:
         memory_mb: int = 512,
         quiet: bool = False,
         acknowledge_workspace: bool = False,
+        approve_for_me: bool = False,
     ) -> SegmentOutcome:
         """Open a segment, hand off, run the harness, close the segment.
 
@@ -846,11 +847,21 @@ class ThreadEngine:
         refused without it — and with it, the acknowledged verdict is
         journaled on this stint's STARTED row and stamped on the segment,
         so the decision is a recorded fact, never free-text optimism.
+
+        ``approve_for_me`` (the Codex approval-preset opt-in) follows the
+        same rule: the STARTED row carries it as an additive key and the
+        segment is stamped with it, so the operator's posture decision is
+        on the evidence chain, not only in the argv that took it.
         """
         thread = self.load(thread_id)
         self._refuse_closed(thread)
         harness_name = self._resolve_harness(thread, harness)
         binding = get_binding(harness_name, require_verified=True)
+        if approve_for_me and harness_name != "codex":
+            raise ThreadError(
+                "--approve-for-me is supported only by the codex harness",
+                harness=harness_name,
+            )
         binding.ensure_backend_can_run(self._sandbox)
         # The orphan-worktree sweep rides the resume door (fault class 2's
         # thread half): before the dangling close, degrade-never-raise — the
@@ -875,7 +886,10 @@ class ThreadEngine:
         segment_id = uuid.uuid4().hex
         workspace = Path(thread.workspace)
         context = BindingContext(
-            workspace=workspace, thread_id=thread.id, segment_id=segment_id
+            workspace=workspace,
+            thread_id=thread.id,
+            segment_id=segment_id,
+            approve_for_me=approve_for_me,
         )
         argv = binding.command_for(context)
         env = binding.env_for(context)
@@ -929,6 +943,7 @@ class ThreadEngine:
             workspace=thread.workspace,
             workspace_manifest=start_state,
             resume_acknowledged=acknowledged,
+            approve_for_me=approve_for_me,
         )
         segment = Segment(
             segment_id=segment_id,
@@ -939,6 +954,7 @@ class ThreadEngine:
             owner_pid=os.getpid(),
             workspace_state={"start": start_state},
             resume_acknowledged_workspace=acknowledged,
+            approve_for_me=approve_for_me,
         )
         thread.open_segment(segment)
         save_thread(self._home, thread)
@@ -1048,6 +1064,7 @@ class ThreadEngine:
         memory_mb: int = 512,
         quiet: bool = False,
         acknowledge_workspace: bool = False,
+        approve_for_me: bool = False,
     ) -> SegmentOutcome:
         """Sugar for the demo verb: record the transition, then run.
 
@@ -1070,6 +1087,14 @@ class ThreadEngine:
                 thread_id=thread_id,
             )
         get_binding(harness)
+        # Validate the Codex-only approval option before journaling a swap.
+        # A rejected option must not leave a transition row for a segment
+        # that will never start.
+        if approve_for_me and harness != "codex":
+            raise ThreadError(
+                "--approve-for-me is supported only by the codex harness",
+                harness=harness,
+            )
         last = thread.segments[-1]
         from_harness = last.harness
         await self._close_dangling(thread)
@@ -1087,6 +1112,7 @@ class ThreadEngine:
             memory_mb=memory_mb,
             quiet=quiet,
             acknowledge_workspace=acknowledge_workspace,
+            approve_for_me=approve_for_me,
         )
 
     # -- internals ----------------------------------------------------------

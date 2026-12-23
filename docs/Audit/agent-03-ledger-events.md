@@ -55,7 +55,7 @@ Emitter sites read (with 40–90 lines of context each):
   `_execute_steps`, critique)
 - src/paa/context/allocator.py:270-360 (ATTENTION_ALLOCATED → notify)
 - src/paa/models/router.py:778-889 (MODEL_ESCALATED)
-- src/paa/memory/creator.py:2221-2323 (DRAIN_THROTTLED)
+- src/paa/memory/creator.py:2505-2583 (DRAIN_THROTTLED)
 - src/paa/memory/tier.py:175-254 (TIER_* → row UPDATE)
 - src/paa/mcp/server.py:660-819 (auth refusal, `_handle_call_tool`)
 - src/paa/coder/journal.py:478-661 (before/denied/after + `_blobbed`)
