@@ -6,7 +6,7 @@
 - **Path:** `src/paa/pipelines/`
 - **Main responsibility:** The vocabulary every structured run speaks (SPEC 2's pipeline platform, `docs/plans/archive/2026-11-21-pipeline-platform-spec.md`): a closed declaration contract (ADR-0052), a capability-granting host and facade, a ledger-backed call journal with replay (ADR-0050), a registry of what exists, a six-check conformance standard, the `pipeline` package kind installed from local dirs, pinned git URLs, signed `.paapkg` files and hub listings through the marketplace's five gates (C8.6) — and, since C9.1 lifted the spec's P5 gate by operator order, the hosted half: a publish flow that builds and signs packages into a hub, and hub-source installs that read them back through the same stages; and — since C9.5, the spec's P7 — the authoring kit: `paa pipeline new` scaffolds the four files a new pipeline starts from, proven through the closed parser before success is reported ([`authoring.md`](authoring.md) carries the kit, its worked examples and the protocol compatibility matrix).
 - **Architectural layer:** Core / orchestration vocabulary
-- **Entrypoints:** `PipelineRegistry.default()` and `select()` (`pipelines/registry.py:427`, `pipelines/registry.py:550`); `declaration_from_manifest()` (`pipelines/registry.py:240`); `SandboxedPipelineRunner` (`pipelines/sandboxed.py:171`); `plan_declared_effects()` (`pipelines/effects_declare.py:286`); `install_pipeline_package()` (`pipelines/packages.py:1383`); `publish_pipeline_package()` (`pipelines/publish.py:309`); the CLI doors `paa pipeline …` (`cli/pipeline.py:48`), `paa pipeline install` (`src/paa/cli/main.py:1594`) and `paa pipeline publish` (`cli/main.py:1693`), `paa pipeline test` (`cli/main.py:1802`) and `paa pipeline new` (`src/paa/cli/pipeline.py:825`)
+- **Entrypoints:** `PipelineRegistry.default()` and `select()` (`pipelines/registry.py:427`, `pipelines/registry.py:550`); `declaration_from_manifest()` (`pipelines/registry.py:240`); `SandboxedPipelineRunner` (`pipelines/sandboxed.py:171`); `plan_declared_effects()` (`pipelines/effects_declare.py:286`); `install_pipeline_package()` (`pipelines/packages.py:1383`); `publish_pipeline_package()` (`pipelines/publish.py:309`); the CLI doors `paa pipeline …` (`cli/pipeline.py:48`), `paa pipeline install` (`src/paa/cli/main.py:1767`) and `paa pipeline publish` (`cli/main.py:1866`), `paa pipeline test` (`cli/main.py:1975`) and `paa pipeline new` (`src/paa/cli/pipeline.py:825`)
 - **Public interfaces:** `PipelineDeclaration`, `ParamSpec`, `SlotDeclaration`, `declaration_for` (`slots.py`); `Capability`, `CapabilitySet`, `compute_grants`, `Pipeline`, `CapabilityFacade`, `PipelineResult`, `RunLimits`, `PipelineTask` (`base.py`); `BuiltinPipelineFacade` (`builtin.py`); `SubRunComposer`, `ManagerPipeline`, `run_composition` (`compose.py`); `CallJournal`, `fingerprint`, `read_call_journal` (`journal.py`); `ReplayView`, `ReplayAction` (`replay.py`); `Overlay`, `load_overlay`, `tightened_limits` (`overlay.py`); `PipelineRegistry`, `RegisteredPipeline`, `LocalManifestError` (`registry.py`); `ConformanceCheck`, `ConformanceReport`, `CHECK_NAMES`, `installed_conformance`, `every_builtin_conformance` (`conformance.py`); `SandboxedPipelineRunner`, `PIPELINE_ENTRYPOINT`, `ENTRYPOINT_METHOD` (`sandboxed.py`); `plan_declared_effects`, `parse_declared_effects`, `validate_against_jail`, `mint_declared_effect`, `DeclaredEffect`, `DeclaredEffectRefused`, `MAX_DECLARE_ENTRIES`, `DECLARE_METHOD` (`effects_declare.py`); `PipelinePackageInstaller`, `CapabilityReview`, `ReviewApprover`, `render_review`, `terminal_review_approver`, `refuse_review`, `install_pipeline_package`, `compatibility_refusal`, `registry_for_hub` (`packages.py`); `PublishReport`, `PipelinePublishError`, `load_or_generate_publisher_key`, `publish_pipeline_package` (`publish.py`); `SCAFFOLD_FILES`, `ScaffoldError`, `ScaffoldReport`, `scaffold_pipeline` (`scaffold.py`); `RpcPipelineHost` (`rpc_host.py`)
 - **Other modules that depend on it:** `agents/orchestrator.py`, `chat/` (loop, service, extensions), `coder/pipeline.py`, `improve/pipeline.py`, `observe/pipeline.py`, `mcp/` (protocol, server, host), `tui/chat/`, and the CLI (`cli/pipeline.py`, `cli/main.py`, `cli/improve.py`, `cli/observe.py`)
 
@@ -42,9 +42,9 @@ Three rules the module holds at all costs:
 ### `pipelines/slots.py` — the declaration and the builtins' asks
 `PipelineDeclaration` (`pipelines/slots.py:86`) is the closed vocabulary;
 the seven in-process builtins declare through it — plan-execute-critique
-(`:196`), chat (`:233`), coder (`:279`), observe (`:328`), improve (`:371`,
-the C8.1 ask: `commit` and nothing else) and manager (`:415`). The seventh
-is P6's last adapter: `builtin.mcp-host` (`:453`, W9-C9.4) — the
+(`:203`), chat (`:240`), coder (`:286`), observe (`:335`), improve (`:378`,
+the C8.1 ask: `commit` and nothing else) and manager (`:422`). The seventh
+is P6's last adapter: `builtin.mcp-host` (`:460`, W9-C9.4) — the
 externally-driven MCP session, whose declaration states the two facts that
 separate every external-harness adapter from the in-process six:
 `resume = "none"` (spec §6 — the host refuses to mark such a run
@@ -53,7 +53,7 @@ capability ask restating the six tools' own `TOOL_MANIFEST` union (derived
 in `mcp/host.py`, so it cannot drift); the session's own shape is
 documented in [`interfaces/mcp-server.md`](../interfaces/mcp-server.md).
 Slot refs declare the interface they satisfy (`CONTEXT_PROVIDER_INTERFACE`,
-`:149`) and a bad ref is refused at load, not at call time.
+`:156`) and a bad ref is refused at load, not at call time.
 
 ### `pipelines/base.py` — capabilities, grants, the pipeline and facade protocols
 The `Capability` enum (`pipelines/base.py:83`) is the closed ask vocabulary;
@@ -108,14 +108,14 @@ equality, divergence halt, unknown-outcome never auto-repeats, cancel within
 grace, budget exhaustion, no secrets in journal. Each vocabulary instantiates
 the checks in its own terms and may mark a check `n/a` with a pointer to
 where the property is pinned — a masked green is the thing the standard
-exists to stop. `every_builtin_conformance` (`:2558`) is the CI entry.
-`installed_conformance` (`:2290`) drives the six checks through the sandboxed
+exists to stop. `every_builtin_conformance` (`:2560`) is the CI entry.
+`installed_conformance` (`:2292`) drives the six checks through the sandboxed
 adapter against an installed package's own bytes; its no-secrets row states
 the honest split — the goal rides the args file and the PROPOSED fingerprint,
 never a host-written payload text, while the child's own answer rides the
 recorded result ADR-0050 serves back. The external-harness adapters
 instantiate the same six in their own vocabulary: `observe_conformance`
-drives the bundle writer, and `mcp_host_conformance` (`:1825`, W9-C9.4)
+drives the bundle writer, and `mcp_host_conformance` (`:1827`, W9-C9.4)
 drives the UNCHANGED MCP server in-process over its own framing — four
 checks real (the deterministic `mcp.session` call, the classified transport
 death, the between-frames cancel, the no-secrets scan with the server's own
@@ -243,10 +243,10 @@ run → one ctx call → final result. A test drives it through the RPC host
 
 ### `pipelines/conformance.py` — the `paa pipeline test` door
 The named-conformance map `NAMED_CONFORMANCE_RUNNERS`
-(`pipelines/conformance.py:2284`) is THE contract every caller resolves a
+(`pipelines/conformance.py:2286`) is THE contract every caller resolves a
 pipeline name through — the Loop Console and the CLI door both; a pipeline
 registered without a runner earns `no_runner_report`
-(`:2828`) — RED, never missing. `run_named_conformance` (`:2315`) drives
+(`:2830`) — RED, never missing. `run_named_conformance` (`:2317`) drives
 one name on a caller-provided throwaway ledger; `paa pipeline test
 <name|all>` renders the standard's own `render_reports` and exits 0/1.
 The door drives the in-process runners; the sandboxed and RPC transports
@@ -335,7 +335,7 @@ transport) are documented in [`authoring.md`](authoring.md).
 driver — the CLI's door and the tests' door are the same function, so both
 leave identical rows and identical staging. The terminal surface is
 `paa pipeline install <dir|git-url> [--ref <sha|tag>] [--allow-unverified]`
-(`src/paa/cli/main.py:1594`): the five gates run, conformance runs, and the capability
+(`src/paa/cli/main.py:1767`): the five gates run, conformance runs, and the capability
 review is a prompt a human answers (`terminal_review_approver`,
 `pipelines/packages.py:291`; a walk-away is a refusal, not an error). Exit
 codes follow the skills door's contract: 0 installed, 1 refused (the stage
@@ -353,9 +353,9 @@ ledger and no database at all: publishing is a host-side operator action
 back on.
 
 The terminal surfaces are `paa pipeline install <dir|git-url|.paapkg|hub:name>
-[--ref] [--hub <dir-or-url>] [--allow-unverified]` (`src/paa/cli/main.py:1594`) and
+[--ref] [--hub <dir-or-url>] [--allow-unverified]` (`src/paa/cli/main.py:1767`) and
 `paa pipeline publish <dir-or-installed-name> [--version] [--hub <dir>]
-[--key <path>] [--allow-unverified]` (`cli/main.py:1693`). The install door
+[--key <path>] [--allow-unverified]` (`cli/main.py:1866`). The install door
 runs the five gates, the conformance standard and the capability-review
 prompt (`terminal_review_approver`, `pipelines/packages.py:334`; a walk-away
 is a refusal, not an error). The publish door builds and signs the package,

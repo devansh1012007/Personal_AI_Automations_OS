@@ -16,27 +16,38 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+import pytest
 from dotenv import dotenv_values
 from rich.text import Text
+from textual.strip import Strip
 from textual.widgets import Static
 
 from paa.chat.loop import ChatReply, EchoChatModel
 from paa.chat.session import CHAT_CHANNEL, CHAT_EVENT_TYPES
 from paa.config import CHAT_MODEL_ENV_KEY, ChatSettings
+from paa.core.errors import PolicyViolation
 from paa.core.types import PermissionMode
 from paa.ledger.store import LedgerStore
 from paa.memory.creator import MemoryCreator
 from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
-from paa.tui.chat.app import ChatApp
-from paa.tui.chat.errors import ECHO_NOTICE
+from paa.tui.chat.app import SLASH_COMMANDS, ChatApp, _context_query
+from paa.tui.chat.errors import (
+    ECHO_NOTICE,
+    NEW_DURING_SETUP_NOTE,
+    SESSION_STARTING_NOTE,
+    ErrorKind,
+    microcopy,
+)
 from paa.tui.chat.screens import ChatScreen, LedgerScreen, MemoryScreen, PolicyScreen
+from paa.tui.chat.widgets import ROLE_SYSTEM
 from paa.tui.chat.wiring import ChatWiring
 
 _TURN_TIMEOUT_SECONDS = 10.0
@@ -184,6 +195,39 @@ async def test_transcript_scans_outside_any_row_window(
 
 
 # ---------------------------------------------------------------------------
+# /context's query derivation (PR #210 review F-5): the reconstructed packet
+# is scored by the message of the turn the ledger's last result describes —
+# a turn that wrote its user signal and then failed or was cancelled leaves a
+# newer user row than that turn, and pairing it with the completed turn's
+# recalled facts would score the wrong question against them.
+# ---------------------------------------------------------------------------
+
+
+def test_context_query_follows_the_result_turn_not_the_newest_user_row() -> None:
+    """The user row whose turn id matches the result's turn is the query,
+    even when a later turn's user row is newer in the cold lake."""
+    turns = [
+        {"role": "user", "text": "which group owns Atlas?", "turn_id": "t-done"},
+        {"role": "assistant", "text": "Cygnus", "turn_id": "t-done"},
+        {"role": "user", "text": "what borealis project failed?", "turn_id": "t-failed"},
+    ]
+    assert _context_query(turns, "t-done") == "which group owns Atlas?"
+
+
+def test_context_query_falls_back_to_the_newest_user_row() -> None:
+    """Rows that carry no turn id (or a turn whose user row never landed) keep
+    the pre-#142 approximation — the newest user row; no rows, no query."""
+    turns = [
+        {"role": "user", "text": "older question", "turn_id": ""},
+        {"role": "assistant", "text": "older answer", "turn_id": ""},
+        {"role": "user", "text": "newest question", "turn_id": ""},
+    ]
+    assert _context_query(turns, None) == "newest question"
+    assert _context_query(turns, "t-never-landed") == "newest question"
+    assert _context_query([], None) is None
+
+
+# ---------------------------------------------------------------------------
 # The screens' Escape binding (MEDIUM W3-A23): the binding targets
 # ``app.back_to_chat``, which resolves only through an ``action_`` method.
 # ---------------------------------------------------------------------------
@@ -220,11 +264,15 @@ class _GatedService:
     def __init__(self, inner: Any, gate: asyncio.Event) -> None:
         self._inner = inner
         self._gate = gate
+        #: Substrate-level create count: the /new guard test pins that no
+        #: second ``create_session`` ever reaches the service.
+        self.create_calls = 0
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
     async def create_session(self) -> uuid.UUID:
+        self.create_calls += 1
         await self._gate.wait()
         return await self._inner.create_session()
 
@@ -287,6 +335,271 @@ async def test_utility_screens_render_honestly_before_setup_finishes(
         ) or "no Python frames"
         details.append(f"{task.get_name()}: {task.get_coro()!r}; stack: {location}")
     assert not details, "async tasks survived ChatApp.run_test():\n" + "\n".join(details)
+
+
+async def test_enter_before_setup_refuses_visibly_and_keeps_the_text(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Issue #120: Enter during the setup window says why it went nowhere.
+
+    The prompt keeping the text was already correct (``_submit`` clears it
+    only on acceptance); the missing half was the explanation — the pressed
+    key looked dead. One dim system line, one journal row, no turn state. Once
+    setup lands, a second Enter submits the kept text as a real turn.
+    """
+    # The debounced crash-safety draft is orthogonal to this contract, and its
+    # restore-at-setup-completion can clobber a prompt typed mid-setup on a
+    # slow host (a separate wart, out of scope here); neutralise it so the
+    # refusal behaviour under test is measured, not the draft race.
+    gate = asyncio.Event()
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    gated = dataclasses.replace(wiring, service=_GatedService(wiring.service, gate))
+    app = ChatApp(gated)
+    monkeypatch.setattr(app, "note_draft", lambda _text: None)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        assert app.session_id_or_none is None  # setup parked mid-flight
+
+        chat.prompt.focus()
+        await pilot.pause()
+        await pilot.press(*"hello pre setup")
+        await pilot.press("enter")
+
+        # The refusal is visible: exactly the one system note, journaled —
+        # and no turn was ever submitted (no user block either).
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        notes: list[str] = []
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            notes = [text for role, text in chat.stream.messages() if role == "system"]
+            if SESSION_STARTING_NOTE in notes:
+                break
+        assert SESSION_STARTING_NOTE in notes
+        assert notes == [SESSION_STARTING_NOTE]
+        assert not any(role == "user" for role, _ in chat.stream.messages())
+        assert any(
+            row.get("event") == "chat.turn_refused" and row.get("reason") == "no-session"
+            for row in app.journal.ring
+        )
+        assert not any(row.get("event") == "chat.turn_submitted" for row in app.journal.ring)
+        # The prompt kept the text: a refusal destroys nothing.
+        assert chat.prompt.value == "hello pre setup"
+
+        # Setup lands; a second Enter submits the kept text as a real turn.
+        gate.set()
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app.session_id_or_none is not None:
+                break
+        assert app.session_id_or_none is not None
+        await _wait_for_setup(app)
+
+        await pilot.press("enter")
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        messages: list[tuple[str, str]] = []
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            messages = chat.stream.messages()
+            if any(role == "assistant" and text.strip() for role, text in messages):
+                break
+        assert ("user", "hello pre setup") in messages
+        assert ("assistant", "hello pre setup") in messages
+
+        turn_task = app._turn_task
+        assert turn_task is not None
+        await asyncio.wait_for(turn_task, timeout=_TURN_TIMEOUT_SECONDS)
+
+    # The Pilot context must leave no asyncio task attached to this test's
+    # loop (same contract as the pre-setup screens test above).
+    await asyncio.sleep(0)
+    current = asyncio.current_task()
+    pending = [
+        task
+        for task in asyncio.all_tasks()
+        if task is not current and not task.done()
+    ]
+    assert not pending, [task.get_coro() for task in pending]
+
+
+async def test_new_during_the_setup_window_is_refused_without_a_second_session(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Review R-W2-001 on issue #120: /new during setup must not double-create.
+
+    The pre-guard /new ran its own ``create_session`` while the mount worker's
+    was still in flight — two lineages on the ledger, one orphaned, and the
+    announced session could differ from the attached one (reproduced on HEAD
+    by this suite's probe: 2 create calls, 2 ``chat.session_created`` rows).
+    The guard refuses the premature /new with one note and one journal row;
+    exactly one session exists once setup lands, and /new works right after.
+    """
+    gate = asyncio.Event()
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    gated = _GatedService(wiring.service, gate)
+    wiring = dataclasses.replace(wiring, service=gated)
+    app = ChatApp(wiring)
+    monkeypatch.setattr(app, "note_draft", lambda _text: None)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        assert app.session_id_or_none is None  # setup parked mid-flight
+
+        chat.prompt.focus()
+        await pilot.pause()
+        await pilot.press(*"/new")
+        await pilot.press("enter")
+
+        # The refusal is visible and journaled; no lineage was started.
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        notes: list[str] = []
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            notes = [text for role, text in chat.stream.messages() if role == "system"]
+            if NEW_DURING_SETUP_NOTE in notes:
+                break
+        assert NEW_DURING_SETUP_NOTE in notes
+        assert not any("started" in note for note in notes)
+        assert any(
+            row.get("event") == "chat.session_refused"
+            and row.get("reason") == "setup-in-flight"
+            for row in app.journal.ring
+        )
+
+        # Setup lands: exactly one create reached the substrate, one row,
+        # and the attached session is that row's session — no orphan.
+        gate.set()
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app.session_id_or_none is not None:
+                break
+        await _wait_for_setup(app)
+        assert gated.create_calls == 1
+        created = [
+            row.get("session_id")
+            for row in app.journal.ring
+            if row.get("event") == "chat.session_created"
+        ]
+        assert created == [str(app.session_id_or_none)]
+
+        # The door reopens once setup has landed: /new now starts one. Poll
+        # on the *attached session changing*, not the substrate create
+        # count: the counter increments before the inner create finishes,
+        # so polling it alone can observe the old session still attached.
+        setup_sid = app.session_id_or_none
+        await pilot.press(*"/new")
+        await pilot.press("enter")
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if gated.create_calls == 2 and app.session_id_or_none not in (
+                None,
+                setup_sid,
+            ):
+                break
+        assert gated.create_calls == 2
+        assert app.session_id_or_none is not None
+        assert app.session_id_or_none != setup_sid
+        notes = [text for role, text in chat.stream.messages() if role == "system"]
+        assert any(
+            note.startswith(f"session {str(app.session_id_or_none)[:8]} started")
+            for note in notes
+        )
+
+    # The Pilot context must leave no asyncio task attached to this test's
+    # loop (same contract as the tests above).
+    await asyncio.sleep(0)
+    current = asyncio.current_task()
+    pending = [
+        task
+        for task in asyncio.all_tasks()
+        if task is not current and not task.done()
+    ]
+    assert not pending, [task.get_coro() for task in pending]
+
+
+def _stale_draft(paa_home: Path, text: str) -> None:
+    """A crash-safety draft on disk from a session-less previous run."""
+    draft_path = paa_home / "ui" / "chat-draft.json"
+    draft_path.parent.mkdir(parents=True, exist_ok=True)
+    draft_path.write_text(
+        json.dumps({"session_id": None, "draft": text}), encoding="utf-8"
+    )
+
+
+async def test_a_stale_draft_does_not_clobber_text_typed_during_the_setup_window(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Review R-W2-002: "your text is kept" holds against the draft restore.
+
+    The setup note promises the mid-setup text survives; the restore at setup
+    completion used to overwrite it with a stale on-disk draft whenever the
+    250 ms debounce had not fired (reproduced on HEAD by this suite's probe:
+    the typed text became "stale from last run"). The restore now fills only
+    an empty prompt.
+    """
+    gate = asyncio.Event()
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    gated = dataclasses.replace(wiring, service=_GatedService(wiring.service, gate))
+    app = ChatApp(gated)
+    # Freeze the debounce at "not yet fired" — the deterministic worst case
+    # where the on-disk draft predates the typed text at restore time.
+    monkeypatch.setattr(app, "note_draft", lambda _text: None)
+    _stale_draft(paa_home, "stale from last run")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        assert app.session_id_or_none is None
+
+        chat.prompt.focus()
+        await pilot.pause()
+        await pilot.press(*"typed during setup")
+
+        gate.set()
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app.session_id_or_none is not None:
+                break
+        await _wait_for_setup(app)
+        assert chat.prompt.value == "typed during setup"
+
+
+async def test_a_stale_draft_still_restores_into_an_empty_prompt(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """The R-W2-002 guard must not kill the restore it guards.
+
+    Crash-safety draft restore is the feature's purpose: an untouched prompt
+    at setup completion still takes the persisted draft back.
+    """
+    gate = asyncio.Event()
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    gated = dataclasses.replace(wiring, service=_GatedService(wiring.service, gate))
+    app = ChatApp(gated)
+    monkeypatch.setattr(app, "note_draft", lambda _text: None)
+    _stale_draft(paa_home, "half-finished thought")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        gate.set()
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app.session_id_or_none is not None:
+                break
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        assert chat.prompt.value == "half-finished thought"
 
 
 async def test_memory_rail_hides_on_narrow_terminal(
@@ -625,3 +938,182 @@ async def test_escape_clears_the_pending_indicator(
             for role, text in chat.stream.messages()
             if role == "system"
         )
+
+
+# ---------------------------------------------------------------------------
+# Issue #113: system blocks wrap like user/assistant blocks. The /help
+# command list and every errors.py microcopy's "Next:" tail are reachable
+# at 80 columns, while short notes keep the dense one-line form.
+# ---------------------------------------------------------------------------
+
+
+def _last_system_strips(chat: ChatScreen) -> list[Strip]:
+    """The last system block's rendered strips.
+
+    ``_strips`` is the renderer's own accessor — the same call
+    :meth:`render_line` makes per viewport row — so these strips are exactly
+    what an operator can scroll to.
+    """
+    stream = chat.stream
+    block = stream._blocks[-1]
+    assert block.role == ROLE_SYSTEM
+    return stream._strips(block)
+
+
+def _strips_surface(strips: list[Strip]) -> str:
+    """The strips' whole text, joined with no separator.
+
+    No separator, not "\n": a word the wrap moves across two strips still
+    has to be findable in the surface (the join is for membership, not
+    display — the strips themselves are the display form).
+    """
+    return "".join(strip.text for strip in strips)
+
+
+def _normalized(text: str) -> str:
+    """Whitespace runs collapsed to single spaces, on both sides of a match.
+
+    A wrap break consumes the space it breaks at, so a raw substring match
+    can fail exactly at a strip boundary — /console's entry (77 chars, the
+    one longer than the 67-cell wrap width at 80 columns) splits across
+    two strips and loses a space to the break. Normalizing entry and
+    surface keeps the assertion about content, not about where the wrap
+    chose to break.
+    """
+    return " ".join(text.split())
+
+
+def _assert_every_entry_reachable(surface: str, columns: int) -> None:
+    """Every /help entry's FULL text is a member of the rendered surface.
+
+    Names alone stay green while a description is cut; the whole entry
+    ("name  —  help") has to be reachable, else a hard cut or a per-line
+    cap that keeps names but drops their tails would pass unnoticed.
+    """
+    flat = _normalized(surface)
+    for name, help_text in SLASH_COMMANDS.items():
+        entry = _normalized(f"{name}  —  {help_text}")
+        assert entry in flat, f"{name}'s full text is unreachable at {columns} columns"
+
+
+async def test_help_is_fully_reachable_at_80_cols(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """/help's whole list is reachable at 80 columns: wrapped, not ellipsized.
+
+    Issue #113: the ROLE_SYSTEM branch of ``_render_plain`` drew every
+    system block as ONE strip truncated with an ellipsis, so 14 commands
+    shared one body column and the tail ("/quit  —  leave paa chat") was
+    unreachable. The regression asserts the issue's exact demand: every
+    entry's FULL text — name, dash and help, not just the command names
+    (the 77-char /console entry is the one longer than the wrap width, so
+    a hard cut that kept the name but dropped its description has to fail
+    too).
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)):
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/help")
+        chat = app.chat_screen
+        assert chat is not None
+        strips = _last_system_strips(chat)
+        _assert_every_entry_reachable(_strips_surface(strips), columns=80)
+        assert not any(strip.text.rstrip().endswith("…") for strip in strips)
+        assert len(strips) > 1  # wrapped: multi-line like user/assistant blocks
+        assert chat.stream.total_lines >= len(SLASH_COMMANDS)
+        # The stored text (so /export through messages()) keeps its structure.
+        assert "\n" in chat.stream._blocks[-1].text
+
+
+@pytest.mark.parametrize("columns", [60, 40])
+async def test_help_is_fully_reachable_when_narrow(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path, columns: int
+) -> None:
+    """Every /help entry stays reachable at 60 and 40 columns — the re-wrap.
+
+    The narrower widths re-wrap the same text through the same shared
+    ``_wrap_lines``; pinning every entry's full membership there too means
+    a regression that only misfires on a narrow re-wrap is caught at the
+    width it breaks at, not only at 80.
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(columns, 24)):
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/help")
+        chat = app.chat_screen
+        assert chat is not None
+        surface = _strips_surface(_last_system_strips(chat))
+        _assert_every_entry_reachable(surface, columns=columns)
+
+
+async def test_microcopy_next_action_is_reachable_at_80_cols(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """A microcopy's "Next:" tail is inside the wrapped strips at 80 columns.
+
+    Issue #113's second consequence: every errors.py microcopy (~150-220
+    chars) lost its next-action tail to the one-line ellipsize. A POLICY
+    denial's "Next:" clause has to be reachable, not cut at "(PolicyV…".
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)):
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        chat.stream.system_line(microcopy(ErrorKind.POLICY, PolicyViolation("tool.write")))
+        strips = _last_system_strips(chat)
+        surface = _strips_surface(strips)
+        assert "Next:" in surface
+        assert "grant it" in surface  # the tail's actual next action
+        assert not any(strip.text.rstrip().endswith("…") for strip in strips)
+        assert len(strips) > 1
+
+
+async def test_short_system_note_still_renders_one_line(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Short notes keep the dense one-line form the issue asked to keep.
+
+    A text that fits the wrap column wraps to exactly one line, so the dense
+    form is the degenerate case of the wrap, not a special case — and no
+    gap follows a system block, so a burst of short notes keeps its rhythm.
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)):
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        stream = chat.stream
+        before = stream.total_lines
+        stream.system_line("compact density")
+        strips = _last_system_strips(chat)
+        surface = _strips_surface(strips)
+        assert len(strips) == 1
+        assert surface.startswith("┄ system:")
+        assert "compact density" in surface
+        assert stream.total_lines == before + 1
+
+
+async def test_system_block_count_matches_its_strips(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The prefix-sum invariant holds for wrapped system blocks.
+
+    ``_plain_count`` and ``_render_plain`` must derive from the same
+    ``_wrap_lines`` call; if they decouple, ``render_line``'s bisect maps
+    rows to the wrong block (the w3_a24 bug class documented in
+    tests/tui/test_widgets.py).
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)):
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        stream = chat.stream
+        stream.system_line("\n".join(f"/cmd{i}  —  note {i}" for i in range(30)))
+        block = stream._blocks[-1]
+        assert block.role == ROLE_SYSTEM
+        width = stream._content_width()
+        count = stream._plain_count(block, width)
+        assert count == len(stream._strips(block))
+        assert count > 1  # genuinely multi-line: the invariant is exercised
