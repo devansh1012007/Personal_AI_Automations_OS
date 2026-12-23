@@ -48,7 +48,7 @@ import ctypes
 import os
 import signal
 import time
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -1086,6 +1086,21 @@ class SubprocessSandboxSession(SandboxSession):
 # ---------------------------------------------------------------------------
 
 
+def _spawn_failure_message(command: Sequence[str], child_path: str, exc: Exception) -> str:
+    """Say why the spawn failed when the cause is the restricted child ``PATH``.
+
+    A bare name is looked up on the sandbox's ``PATH``, not the operator's, so
+    "not found" for a tool that works in their shell needs to say which ``PATH``.
+    """
+    generic = "failed to start sandboxed session process"
+    if not isinstance(exc, FileNotFoundError) or not command or os.path.dirname(command[0]):
+        return generic
+    return (
+        f"{generic}: {command[0]!r} is not on the sandbox PATH ({child_path}), "
+        "which does not inherit yours; pass the absolute path to the program"
+    )
+
+
 class SubprocessSandbox(Sandbox):
     """Run a command as a resource-capped child process. See module docstring.
 
@@ -1183,7 +1198,7 @@ class SubprocessSandbox(Sandbox):
         except (OSError, ValueError) as exc:
             job.close()
             raise SandboxError(
-                "failed to start sandboxed session process",
+                _spawn_failure_message(spec.command, env.get("PATH", ""), exc),
                 command=list(spec.command),
                 workspace_path=str(workspace),
                 reason=str(exc),
