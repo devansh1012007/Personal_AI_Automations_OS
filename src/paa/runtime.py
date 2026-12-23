@@ -394,7 +394,9 @@ class TurnUsageRecorder:
         if key is None:
             self._unattributed += 1
             if self._metrics is not None:
-                self._metrics.counter("model_unattributed_calls", provider="unknown", model="unknown")
+                self._metrics.counter(
+                    "model_unattributed_calls", provider="unknown", model="unknown"
+                )
             return
         estimator = self._estimators.get(key)
         summary = self._run_usage.get(key)
