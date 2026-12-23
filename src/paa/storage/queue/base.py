@@ -284,6 +284,20 @@ class MessageQueue(abc.ABC):
         """
 
     @abc.abstractmethod
+    async def count_dead_older_than(self, cutoff: datetime) -> int:
+        """Count the dead letters :meth:`purge_dead_older_than` would delete.
+
+        Retention's dry-run census: the *same* predicate the purge deletes
+        by, with no ``limit``, so the count is the whole backlog a looping
+        purge retires rather than one bounded batch. A backend whose dead
+        letters do not live in the relational ``queue_messages`` table (the
+        Redis topology keeps them on per-stream keys and never writes that
+        table) answers from its own substrate — the census must see what the
+        purge acts on, never a table the purge does not act on, or a dry-run
+        preview reports a false zero beside real wet deletions.
+        """
+
+    @abc.abstractmethod
     async def requeue_if_absent(
         self,
         stream: StreamName,
@@ -311,11 +325,21 @@ class MessageQueue(abc.ABC):
         would silently drop real messages. Only an explicit caller — the
         recovery requeue — wants the guarded form.
 
-        Check-then-act, like every enqueue gate short of a unique index: a
-        concurrent enqueuer between the check and the insert can still
-        produce two copies; the sweep's single-flight lease is what excludes
-        concurrent *sweeps*, this method is what makes repeated *boots*
-        idempotent.
+        Admission is atomic on the substrates the queue owns, not
+        check-then-act: the SQLite backend runs the live-check and the
+        insert inside one ``BEGIN IMMEDIATE`` transaction (an atomicity
+        that derives from the SQLite relational backend's write lock),
+        and the Redis backend admits through a ``SET NX EX`` marker
+        before the enqueue (one key, one command — cluster-safe, no
+        Lua), so two concurrent requeues for one lineage cannot both be
+        admitted. Scope, honestly: the sqlite queue's transaction rides
+        whatever relational backend built it — against a PostgreSQL
+        relational backend (a supported server topology) the transaction
+        is a plain READ COMMITTED one with no unique index, so the
+        count-then-insert interleave remains possible there. The redis
+        marker is TTL-bounded: a requeuer that dies between the marker
+        and the enqueue suppresses rivals for the marker's TTL, never
+        longer.
         """
 
     @abc.abstractmethod
