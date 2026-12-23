@@ -30,13 +30,12 @@ mislabelled row would make "did this leave the machine?" answer wrongly.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 import httpx
 
-from paa.config import dotenv_value
+from paa.config import resolved_env_or_dotenv
 from paa.models.base import ModelProvider, ModelTier
 
 if TYPE_CHECKING:
@@ -116,23 +115,23 @@ class ProviderSpec:
     def resolved_api_key(self) -> str | None:
         """The first configured key value, or ``None``.
 
-        Environment first, then the CWD ``.env``. The second lookup is what makes
-        the documented `.env.example` workflow actually work: pydantic-settings
-        consumes that file for ``PAA_*`` fields, but a provider key is not a
-        settings field — it is named per registry row — so without this the
-        credential is read by config and ignored by the model layer.
+        Environment first, then the CWD ``.env`` — :func:`paa.config.
+        resolved_env_or_dotenv`, the one implementation of the two hops every
+        provider shares. The second lookup is what makes the documented
+        `.env.example` workflow actually work: pydantic-settings consumes that
+        file for ``PAA_*`` fields, but a provider key is not a settings field —
+        it is named per registry row — so without it the credential is read by
+        config and ignored by the model layer.
 
         This is the *spec-level* view of that lookup. The rows hand their
         variable names to the provider, which re-runs the same two hops per
         call and refuses a keyless generation request naming the variable
         (issue #144) — so the value a request uses is resolved at request time,
-        not build time, and this method answers the question tests and probes
-        ask: "is this row's key configured right now?".
+        not build time, and this method answers the question tests ask:
+        "is this row's key configured right now?".
         """
         for name in self.api_key_env:
-            if value := os.environ.get(name):
-                return value
-            if value := dotenv_value(name):
+            if value := resolved_env_or_dotenv(name):
                 return value
         return None
 

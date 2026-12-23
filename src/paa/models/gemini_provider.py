@@ -21,21 +21,20 @@ Three differences carry the whole implementation:
 * **Auth.** The key goes in the ``x-goog-api-key`` header, never the query
   string — a credential in a URL would defeat ``_safe_url`` and land in a log.
   It is read from the environment (or the CWD ``.env``, via
-  :func:`~paa.config.dotenv_value`) at call time, stored only by variable
-  *name*, and passed through :func:`~paa.models.base.redact` before any
-  response body can reach an exception.
+  :func:`~paa.config.resolved_env_or_dotenv`) at call time, stored only by
+  variable *name*, and passed through :func:`~paa.models.base.redact` before
+  any response body can reach an exception.
 """
 
 from __future__ import annotations
 
-import os
 import time
 from typing import Any
 
 import httpx
 import structlog
 
-from paa.config import dotenv_value
+from paa.config import resolved_env_or_dotenv
 from paa.models._http import HttpModelProvider
 from paa.models.adapter_blocks import validate_request_blocks
 from paa.models.base import (
@@ -134,14 +133,14 @@ class GeminiProvider(HttpModelProvider):
 
     @property
     def has_credentials(self) -> bool:
-        return any(os.environ.get(name) or dotenv_value(name) for name in self._api_key_envs)
+        return any(resolved_env_or_dotenv(name) for name in self._api_key_envs)
 
     def _api_key(self) -> str:
         for name in self._api_key_envs:
-            # Environment first, then the CWD ``.env`` — the same contract
-            # :func:`paa.config.dotenv_value` exists to cover, so the documented
-            # ``.env.example`` workflow reaches this provider too.
-            if key := os.environ.get(name) or dotenv_value(name):
+            # The shared two-hop lookup — environment first, then the CWD
+            # ``.env`` (:func:`paa.config.resolved_env_or_dotenv`) — so the
+            # documented ``.env.example`` workflow reaches this provider too.
+            if key := resolved_env_or_dotenv(name):
                 return key
         raise ModelUnavailableError(
             "no API key is configured for the gemini provider",

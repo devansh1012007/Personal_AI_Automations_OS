@@ -55,6 +55,7 @@ __all__ = [
     "get_settings",
     "reset_dotenv_cache",
     "reset_settings_cache",
+    "resolved_env_or_dotenv",
 ]
 
 Probability = Annotated[float, Field(ge=0.0, le=1.0)]
@@ -1541,8 +1542,8 @@ def dotenv_value(name: str) -> str | None:
     ``os.environ`` for the whole process, including test runs, so the file is
     parsed into a cache and consulted on demand.
 
-    Values already exported in the environment are expected to win; callers
-    check ``os.environ`` first and fall back here.
+    Values already exported in the environment are expected to win; the
+    two-hop composition lives one function up (:func:`resolved_env_or_dotenv`).
     """
     global _DOTENV_CACHE
     if _DOTENV_CACHE is None:
@@ -1552,6 +1553,26 @@ def dotenv_value(name: str) -> str | None:
         # stays ``dict[str, str]`` and ``KEY=`` means the same as an absent key.
         _DOTENV_CACHE = {k: v for k, v in parsed.items() if v}
     return _DOTENV_CACHE.get(name)
+
+
+def resolved_env_or_dotenv(name: str) -> str | None:
+    """Value of ``name`` from the environment, else the CWD ``.env``.
+
+    The two hops every provider credential takes, stated once: an exported
+    value wins, and ``./.env`` in the current working directory answers only
+    when the environment does not (:func:`dotenv_value`, which never writes
+    ``os.environ``). This is the recipe the model layer used to re-implement
+    per site — the registry spec, the openai family, Anthropic and Gemini —
+    and a recipe in five copies is five chances to disagree on the order, the
+    empty-value contract, or the file to read; the disagreement is exactly
+    what issue #144 was (a lookup that skipped the second hop and surfaced as
+    the provider's own unexplained 401).
+
+    An empty exported value counts as unset — the same contract
+    :func:`dotenv_value` states for ``KEY=`` — so ``FOO=`` in the environment
+    falls through to the ``.env`` hop rather than answering with ``""``.
+    """
+    return os.environ.get(name) or dotenv_value(name)
 
 
 @lru_cache(maxsize=1)

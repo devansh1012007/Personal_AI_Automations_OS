@@ -16,11 +16,11 @@ the router's privacy accounting wrong, so it is not guessed at.
 
 **Secret discipline.** The API key is resolved at call time — environment
 first, then ``./.env`` in the current working directory via
-:func:`~paa.config.dotenv_value` — and never stored on the instance beyond the
-variable *names* (an explicit ``api_key`` *value* passed to the constructor
-wins over the names, and is the one exception). A provider whose row names
-credential variables and resolves none refuses the call before any network
-I/O, naming the variable and the file — the same discipline
+:func:`~paa.config.resolved_env_or_dotenv` — and never stored on the instance
+beyond the variable *names* (an explicit ``api_key`` *value* passed to the
+constructor wins over the names, and is the one exception). A provider whose
+row names credential variables and resolves none refuses the call before any
+network I/O, naming the variable and the file — the same discipline
 :class:`~paa.models.anthropic_provider.AnthropicProvider` and
 :class:`~paa.models.gemini_provider.GeminiProvider` already apply: the worst
 failure mode this layer knows is an unauthenticated request the endpoint
@@ -31,14 +31,13 @@ never read at all (issue #144, and ADR-0020's warning verbatim).
 from __future__ import annotations
 
 import math
-import os
 import time
 from typing import Any
 
 import httpx
 import structlog
 
-from paa.config import dotenv_value
+from paa.config import resolved_env_or_dotenv
 from paa.models._http import HttpModelProvider
 from paa.models.adapter_blocks import validate_request_blocks
 from paa.models.base import (
@@ -129,10 +128,11 @@ class OpenAICompatibleProvider(HttpModelProvider):
         ``api_key`` is an explicit credential *value*; ``api_key_env`` names the
         environment variables the key is resolved from at call time — tried in
         order, environment first, then ``./.env`` in the current working
-        directory, the same two hops
-        :meth:`ProviderSpec.resolved_api_key
-        <paa.models.registry.ProviderSpec.resolved_api_key>` documents. The
-        value wins when both are given. The names are also the *requirement*:
+        directory — the two hops :func:`paa.config.resolved_env_or_dotenv`
+        implements and :meth:`ProviderSpec.resolved_api_key
+        <paa.models.registry.ProviderSpec.resolved_api_key>` mirrors on the
+        spec. The value wins when both are given. The names are also the
+        *requirement*:
         a provider constructed with names that resolve to nothing refuses the
         call rather than sending it unauthenticated (issue #144) — a remote 401
         names neither the variable nor the file it should have come from. Rows
@@ -192,12 +192,12 @@ class OpenAICompatibleProvider(HttpModelProvider):
         if self._api_key_value is not None:
             return self._api_key_value
         for name in self._api_key_envs:
-            # Environment first, then the CWD ``.env`` — the same contract
-            # :func:`paa.config.dotenv_value` exists to cover and the same two
-            # hops :meth:`ProviderSpec.resolved_api_key` performs on the spec.
-            # Duplicated here rather than shared because the registry imports
-            # this class to build it, so a reverse import would close a cycle.
-            if key := os.environ.get(name) or dotenv_value(name):
+            # The shared two-hop lookup — environment first, then the CWD
+            # ``.env`` — lives in paa.config (every provider already imports
+            # it), so the recipe cannot drift between the spec-level view and
+            # this one; the old comment here justified a private copy with a
+            # registry import cycle that paa.config never had.
+            if key := resolved_env_or_dotenv(name):
                 return key
         return None
 
@@ -381,7 +381,10 @@ def _unset_names_clause(names: tuple[str, ...]) -> str:
     Grammar per cardinality: one variable states it plainly, two get the
     neither/nor pair (Azure's two spellings), three or more (none exist yet)
     get the "none of" list — so the clause reads correctly whichever shape a
-    future row takes.
+    future row takes. Gemini's refusal names its candidates with the same
+    grammar; that twin lives in its own module rather than being imported
+    from here, the way ``_as_count`` is deliberately duplicated between
+    providers — a provider must not import another provider.
     """
     if len(names) == 1:
         return f"{names[0]} is not set"

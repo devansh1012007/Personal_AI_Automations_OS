@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from paa.config import reset_dotenv_cache
+from paa.config import reset_dotenv_cache, resolved_env_or_dotenv
 from paa.models.anthropic_provider import AnthropicProvider
 from paa.models.base import (
     CompletionRequest,
@@ -186,6 +186,61 @@ class TestApiKeyResolution:
         await provider.complete(CompletionRequest(messages=(Message.user("ping"),)))
 
         assert recorder.header("authorization") == f"Bearer {FAKE_KEY}"
+
+
+class TestResolvedEnvOrDotenv:
+    """The two-hop lookup itself, pinned directly.
+
+    :func:`paa.config.resolved_env_or_dotenv` is now the single implementation
+    behind ``ProviderSpec.resolved_api_key`` and every provider's
+    ``_api_key`` — the five per-site copies the wave-2 review counted
+    (R-W2-001) collapsed into one. The contract each copy used to carry on
+    its own is pinned here: environment first, then the ``.env`` of the
+    current working directory, with an empty exported value counting as
+    unset. Same discipline as the class above — a tmp CWD and the dotenv
+    cache reset on both sides.
+    """
+
+    ENV = "MY_LOOKUP_PIN_ENV"
+
+    @pytest.fixture
+    def dotenv_cwd(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv(self.ENV, raising=False)
+        reset_dotenv_cache()
+        yield tmp_path
+        reset_dotenv_cache()
+
+    def test_the_environment_is_checked_first(self, dotenv_cwd: Path) -> None:
+        (dotenv_cwd / ".env").write_text(f"{self.ENV}=from-dotenv\n")
+        os.environ[self.ENV] = "from-environment"
+        try:
+            assert resolved_env_or_dotenv(self.ENV) == "from-environment"
+        finally:
+            del os.environ[self.ENV]
+
+    def test_the_dotenv_answers_when_the_environment_is_empty(
+        self, dotenv_cwd: Path
+    ) -> None:
+        (dotenv_cwd / ".env").write_text(f"{self.ENV}=from-dotenv\n")
+        assert resolved_env_or_dotenv(self.ENV) == "from-dotenv"
+
+    def test_an_empty_exported_value_falls_through_to_the_dotenv(
+        self, dotenv_cwd: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``FOO=`` in the environment is an absent key, not a present empty one.
+
+        The helper uses ``or`` on purpose: every historical copy of the recipe
+        did, so a set-but-empty exported value must not shadow a real value in
+        the ``.env`` — the same contract :func:`paa.config.dotenv_value`
+        states for ``KEY=`` in the file.
+        """
+        (dotenv_cwd / ".env").write_text(f"{self.ENV}=from-dotenv\n")
+        monkeypatch.setenv(self.ENV, "")
+        assert resolved_env_or_dotenv(self.ENV) == "from-dotenv"
+
+    def test_a_name_in_neither_place_answers_none(self, dotenv_cwd: Path) -> None:
+        assert resolved_env_or_dotenv(self.ENV) is None
 
 
 class TestExplicitApiKeyEnvResolution:
