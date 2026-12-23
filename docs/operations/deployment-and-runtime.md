@@ -26,7 +26,7 @@ live-server run still needs a pass (parity + backend verification pending).
 
 ## Runtime startup
 
-Programmatic: `Runtime.build()` (`src/paa/runtime.py:1030`):
+Programmatic: `Runtime.build()` (`src/paa/runtime.py:1295`):
 1. `Settings()` → `ensure_directories()` creates all state dirs
    (`config.py:1506`).
 2. `Database` connects + applies `schema_sqlite.sql`.
