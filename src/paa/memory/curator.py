@@ -200,12 +200,6 @@ class MemoryCurator:
         ``dry_run=True``. The daemon runs its first tick this way so the
         operator sees delete volumes before anything is removed
         (REV R-W2-002).
-
-        Deviation from that contract: :attr:`CurationPhase.RECONCILE_VECTORS`
-        is skipped entirely in preview. Counting the drop set needs the
-        store to enumerate its ids, and the only surface that could do it
-        (``retain_only``) is a *write* hook — running it in preview would
-        itself delete, so there is no read-only way to preview the volume.
         """
         import time
 
@@ -452,8 +446,13 @@ class MemoryCurator:
         fact — retrieval returns a hit the relational layer cannot explain,
         which reads as memory corruption. Best-effort: a vector-store outage
         must not fail the whole maintenance pass.
+
+        ``dry_run`` previews the volume through the store's read-only
+        ``count_stale`` hook — the counting half of ``retain_only`` over the
+        same live set — so a preview tick reports the number of points a
+        deleting pass would drop, exactly like every other delete phase.
         """
-        if self._vectors is None or dry_run:
+        if self._vectors is None:
             return
         try:
             live = {
@@ -465,6 +464,22 @@ class MemoryCurator:
             }
             count = await self._vectors.count("active_facts")
             if not count:
+                return
+            if dry_run:
+                # Preview only: count the drop set through the read-only
+                # mirror of retain_only; a preview must delete nothing.
+                # A store predating the count_stale hook (out-of-tree
+                # implementor of the old contract) degrades to 0 rather
+                # than erroring, mirroring the retain_only degrade below.
+                counter = getattr(self._vectors, "count_stale", None)
+                if counter is None:
+                    log.warning(
+                        "curator.vector_reconcile_unsupported",
+                        store=type(self._vectors).__name__,
+                        indexed=count,
+                    )
+                    return
+                report.vectors_reconciled = await counter("active_facts", live)
                 return
             # Each backend implements retain_only with its native deletion
             # primitive. The relational table is authoritative: points for
