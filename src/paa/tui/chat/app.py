@@ -876,7 +876,13 @@ class ChatApp(App[None]):
         current = str(self._session_id) if self._session_id else ""
         if not payload.get("session_id") or str(payload.get("session_id")) == current:
             draft = payload.get("draft")
-            if isinstance(draft, str) and draft:
+            # Restore only fills an EMPTY prompt (review R-W2-002): setup can
+            # complete while the operator is already mid-type — exactly the
+            # window issue #120's note promises "your text is kept" — and the
+            # on-disk draft predates that text whenever the 250 ms debounce
+            # has not fired yet. The live prompt wins; the restore still
+            # serves its crash-safety purpose when nothing was typed.
+            if isinstance(draft, str) and draft and not chat.prompt.value:
                 chat.prompt.value = draft
 
     # -- slash commands -----------------------------------------------------------
