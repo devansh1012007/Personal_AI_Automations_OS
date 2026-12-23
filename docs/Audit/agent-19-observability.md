@@ -169,7 +169,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Category: operations / log growth
 - Component: src/paa/observability/runs.py; src/paa/config.py; src/paa/cli/chat.py
 - Status: Partially resolved on the current branch: chat `runtime.log` is size-rotated; trace retention and purge scheduling remain unwired.
-- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:866 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:270-290 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1239-1251)
+- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:866 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:271-291 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1239-1251)
 - Root cause: trace retention was specified but no daemon loop, CLI command, or maintenance tick schedules `purge_older_than`; the chat runtime log now rotates by size.
 - Trigger: a long-lived chat deployment (the process is explicitly designed "to run for weeks", src/paa/observability/metrics.py:19-20).
 - Expected: the configured trace-retention sweep; bounded chat log files.
@@ -197,7 +197,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Confidence: confirmed
 - Category: consistency
 - Component: src/paa/observability/logging.py; src/paa/cli/pipeline.py; src/paa/chat/loop.py
-- Location: src/paa/runtime.py:414 (the sole `bind_correlation` call site in src); src/paa/cli/pipeline.py:576-598 and 626+ (coder/manager/observe doors journal lineages but never bind); src/paa/chat/loop.py (chat turns journaled on the session lineage, logs unbound); logging.py:34-41 (`set_trace_id`, `clear_correlation`, `get_correlation_id`, `get_trace_id` exported — rg shows zero non-observability consumers)
+- Location: src/paa/runtime.py:414 (the sole `bind_correlation` call site in src); src/paa/cli/pipeline.py:576-598 and 626+ (coder/manager/observe doors journal lineages but never bind); src/paa/chat/loop.py (chat turns journaled on the session lineage, logs unbound); logging.py:34-42 (`set_trace_id`, `clear_correlation`, `get_correlation_id`, `get_trace_id` exported — rg shows zero non-observability consumers)
 - Root cause: the contextvar design (src/paa/observability/logging.py:8-13) requires each entry door to bind; only the orchestrator door does.
 - Trigger: `paa pipeline run coder …` or any chat turn; grep the log for `correlation_id` — absent on those paths.
 - Expected: logging.py:1-13's join — "a log line and a ledger row can be ordered against each other" — for every journalled surface.
@@ -211,7 +211,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Confidence: likely
 - Category: security (log injection)
 - Component: src/paa/observability/logging.py; src/paa/core/errors.py
-- Location: src/paa/observability/logging.py:105-120 (processor chain — no redaction, no newline handling; `ConsoleRenderer` in the default posture); src/paa/core/errors.py:46 (`__str__` renders details `k={v!r}` — a goal detail with newlines survives); src/paa/daemon.py:214 (`error=redact(str(exc))` — `redact` scrubs token shapes, not newlines, models/base.py:256-275)
+- Location: src/paa/observability/logging.py:106-121 (processor chain — no redaction, no newline handling; `ConsoleRenderer` in the default posture); src/paa/core/errors.py:46 (`__str__` renders details `k={v!r}` — a goal detail with newlines survives); src/paa/daemon.py:214 (`error=redact(str(exc))` — `redact` scrubs token shapes, not newlines, models/base.py:256-275)
 - Root cause: secret hygiene is enforced at raise sites and in the journal layer, but the log pipeline itself trusts its inputs; in console mode a newline inside any logged value starts a new line in `runtime.log`/stderr.
 - Trigger: a task/observe goal containing a newline that reaches a `PaaError` detail and then a daemon/orchestrator error log.
 - Expected: log records are line-integral (JSON mode already guarantees this via JSONRenderer).
