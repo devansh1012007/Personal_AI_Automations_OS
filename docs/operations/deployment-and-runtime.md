@@ -26,7 +26,7 @@ live-server run still needs a pass (parity + backend verification pending).
 
 ## Runtime startup
 
-Programmatic: `Runtime.build()` (`src/paa/runtime.py:1340`):
+Programmatic: `Runtime.build()` (`src/paa/runtime.py:1350`):
 1. `Settings()` → `ensure_directories()` creates all state dirs
    (`config.py:1506`).
 2. `Database` connects + applies `schema_sqlite.sql`.
@@ -34,13 +34,13 @@ Programmatic: `Runtime.build()` (`src/paa/runtime.py:1340`):
 4. Model router built (or a `model_adapter` injected); `RouterModelAdapter`
    wraps it.
 5. Optional backends: `_try_vector`, `_try_graph`, `_try_queue` — degrade, never
-   raise (`runtime.py:1590-1619`).
+   raise (`runtime.py:1600-1629`).
 6. `_build_agents()` constructs planner, policy, worker, critic, context
-   builders, router (`runtime.py:1920`).
-7. `_acquire_sandbox()` — 40s bounded probe, falls back to subprocess (`runtime.py:1858`).
-8. `ChiefOrchestrator` assembled with all collaborators (`runtime.py:1526`).
+   builders, router (`runtime.py:1930`).
+7. `_acquire_sandbox()` — 40s bounded probe, falls back to subprocess (`runtime.py:1868`).
+8. `ChiefOrchestrator` assembled with all collaborators (`runtime.py:1536`).
 9. `boot_recovery()` runs `RecoveryEngine.boot_sweep()` before accepting work
-   (`runtime.py:1299`).
+   (`runtime.py:1309`).
 
 CLI one-shot commands build a `Runtime`, do one thing, print, and close
 (`cli/main.py:118`). `paa serve` builds one `Runtime`, starts the `Daemon` and
@@ -145,7 +145,7 @@ All state under `PAA_HOME` (default `~/.paa`, outside the repo):
 - `GET /health` returns backend type names and open task count
   (`api/app.py:71`).
 - `src/paa/observability/` (logging, metrics, tracing, runs) is wired into
-  the runtime's run door (`runtime.py:1513` builds the tracer), queryable with
+  the runtime's run door (`runtime.py:1523` builds the tracer), queryable with
   `paa runs list/show`, and tested —
   the SPAN-to-EVENT correspondence asserted against the ledger's own rows,
   runtime telemetry persistence, and the OTLP egress bridge over a real wire
