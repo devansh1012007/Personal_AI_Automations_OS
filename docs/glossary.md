@@ -53,7 +53,7 @@ where a meaning is inferred rather than verified, it is labelled.
   `src/paa/ledger/replay.py:35`.
 - **Snapshot** — A checkpointed projection (`system_state_snapshots`) used as a
   replay optimisation; safe to delete, never truth.
-  `src/paa/ledger/store.py:364`.
+  `src/paa/ledger/store.py:608`.
 
 ## Task lifecycle events (in order)
 
