@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ## Unreleased
 
+- `paa tui`: command errors are shown in the error colour without literal `[red]` tags, and a failed
+  `drive` now shows its error (#118).
+
 ### Fixed
 
 - `paa record run` looks a bare harness name up on your `PATH` when the sandbox cannot find it
