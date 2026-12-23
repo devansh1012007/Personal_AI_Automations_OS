@@ -74,7 +74,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Root cause: `dotenv_value` deliberately never writes `os.environ`; OpenAI-compatible providers resolve the key at build time through `ProviderSpec.resolved_api_key()` (which consults `.env`), but `AnthropicProvider` and `GeminiProvider` re-read the key from `os.environ` at request time, so the promised workflow silently does not apply to them.
 - Trigger: operator puts `ANTHROPIC_API_KEY=…` (or `GEMINI_API_KEY`) in `.env` (the shipped `.env.example` workflow) and sets chat/escalation provider to `anthropic`/`gemini`.
 - Expected: `paa doctor` reports the key per its charter ("never overstates"), and the first turn succeeds.
-- Actual: doctor prints `anthropic ok (ANTHROPIC_API_KEY set)`; the first real turn fails with `ModelUnavailableError: no API key is configured for the escalation provider` (anthropic_provider.py:122-131). Gemini same. OpenAI-kind rows work, making the failure provider-dependent and maximally confusing.
+- Actual: doctor prints `anthropic ok (ANTHROPIC_API_KEY set)`; the first real turn fails with `ModelUnavailableError: no API key is configured for the escalation provider` (anthropic_provider.py:132-154). Gemini same. OpenAI-kind rows work, making the failure provider-dependent and maximally confusing.
 - Impact: the documented first configuration path for frontier escalation is broken with a diagnostic that actively lies; recovery requires the operator to guess that only `export` works.
 - Recommended fix: make `AnthropicProvider`/`GeminiProvider` resolve env→`dotenv_value` like the registry's openai path (or resolve once at build), and have the doctor derive "set" from the same resolution the provider will actually use.
 - Missing test: doctor row (or provider unit test) for a key present **only** in `.env` — every existing doctor test sets the key in `os.environ` (tests/cli/test_doctor.py:92-120), so the lie is invisible to the suite.
@@ -258,7 +258,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: security / ux
 - Component: cli/main.py + api
-- Location: src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:973-988 (escape hatch documented for containers), docs/interfaces/api-reference.md:169-181 ("Authentication: None … by design (single-user, loopback)").
+- Location: src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:1388-1403 (escape hatch documented for containers), docs/interfaces/api-reference.md:169-181 ("Authentication: None … by design (single-user, loopback)").
 - Trigger: `PAA_ALLOW_NON_LOOPBACK=1 paa serve` (the documented container topology).
 - Expected: the posture is a documented trade-off — but the one state in which the no-auth API is network-reachable deserves an explicit warning line at startup.
 - Actual: the banner prints the same "paa serving on http://…" regardless; nothing notes that every route (submit, run-to-completion, memory write via drain, ledger read) is now unauthenticated.

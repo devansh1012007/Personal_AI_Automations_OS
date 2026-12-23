@@ -105,7 +105,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-12-03 (merged alias — see canonical) | Medium | consistency | storage.queue + storage.relational | src/paa/storage/queue/sqlite_backend.py:207-256 (claim: select then `_MARK_CLAIM | confirmed | not individually verified | OPEN |
 | F-12-04 (merged alias — see canonical) | Medium | consistency / durability | memory.decay + cold lake write ordering | src/paa/memory/decay.py:274-277 (`report.archived += await self._archive_batch(d | confirmed | not individually verified | OPEN |
 | F-13-02 | Medium | correctness / performance | models/anthropic_provider | `src/paa/models/anthropic_provider.py:183-212` (body built once at :183-184, re- | confirmed | not individually verified | OPEN |
-| F-13-03 (merged alias — see canonical) | Medium | correctness / docs | models/anthropic_provider, models/gemini | `src/paa/models/anthropic_provider.py:122-132` and `:117-118`; `src/paa/models/g | confirmed | not individually verified | OPEN |
+| F-13-03 (merged alias — see canonical) | Medium | correctness / docs | models/anthropic_provider, models/gemini | `src/paa/models/anthropic_provider.py:124-132` and `:117-118`; `src/paa/models/g | confirmed | not individually verified | OPEN |
 | F-13-04 | Medium | security / consistency | models/router | `src/paa/models/router.py:437` and `:455` (`permission_mode: PermissionMode = Pe | confirmed | not individually verified | OPEN |
 | F-13-05 (merged alias — see canonical) | Medium | observability / consistency | models/router, models/base | `src/paa/models/router.py:129-143` (`ProviderUsage`, "consumed by the observabil | confirmed | not individually verified | OPEN |
 | F-13-06 | Medium | security / privacy | models/registry, models/__init__ | `src/paa/models/__init__.py:136-153` (fast paths pass `settings.local_base_url`  | confirmed | not individually verified | OPEN |
@@ -214,7 +214,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-05-13 | Low | security | api/app.py + ledger/mandate.py | src/paa/api/app.py:342-345 (`basis=MandateBasis(body.basis)` — client-chosen); s | confirmed | not individually verified | OPEN |
 | F-06-05 | Low | security / consistency | paa.sandbox.base | src/paa/sandbox/base.py:346-353 (`if len(self.env) > 40 and "SYSTEMROOT" in uppe | confirmed | not individually verified | OPEN |
 | F-06-06 | Low | security (path containment / TOCTOU) | paa.sandbox.base, paa.sandbox.docker_bac | src/paa/sandbox/base.py:614-634 (`resolve_workspace` follows symlinks and return | likely | not individually verified | OPEN |
-| F-06-07 | Low | consistency / docs | paa.config.SandboxSettings | src/paa/config.py:488-489 (declaration, docstring "Deny network egress unless th | confirmed | not individually verified | OPEN |
+| F-06-07 | Low | consistency / docs | paa.config.SandboxSettings | src/paa/config.py:607-608 (declaration, docstring "Deny network egress unless th | confirmed | not individually verified | OPEN |
 | F-06-08 | Low | correctness (process cleanup) | paa.sandbox.subprocess_backend | src/paa/sandbox/subprocess_backend.py:1314 (early return when `returncode` is se | confirmed | not individually verified | OPEN |
 | F-06-09 | Low | correctness (process cleanup) | paa.sandbox.wsl_backend | src/paa/sandbox/wsl_backend.py:367-377 (`proc.kill()` on the wsl.exe client; no  | suspected | not individually verified | OPEN |
 | F-07-09 (merged alias — see canonical) | Low | docs / consistency | memory/decay.py + daemon.py | src/paa/memory/decay.py:131-137 ("Evicted facts are compressed to a one-line sum | confirmed | not individually verified | OPEN |
@@ -275,7 +275,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:1407-1410 | confirmed | not individually verified | OPEN |
 | F-17-12 | Low | correctness | cli/main.py + ledger/store.py | src/paa/cli/main.py:614-619 (`events_since(..., limit=100_000)`, ascending defau | likely | not individually verified | OPEN |
 | F-17-13 | Low | correctness / reliability | acp/server.py | src/paa/acp/server.py:357-394 (`on_delta` runs inside the turn's try; a `BrokenP | likely | not individually verified | OPEN |
-| F-17-15 | Low | security / ux | cli/main.py + api | src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:973-988 (esc | confirmed | not individually verified | OPEN |
+| F-17-15 | Low | security / ux | cli/main.py + api | src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:1388-1403 (esc | confirmed | not individually verified | OPEN |
 | F-17-17 | Low | correctness | cli/init_wizard.py | src/paa/cli/init_wizard.py:348-349 (`from_environment = os.environ.get(entry.key | suspected | not individually verified | OPEN |
 | F-18-09 | Low | consistency | paa.chat.context_bundle | src/paa/chat/context_bundle.py:250-252 (`floorless = gatherer_settings.model_cop | confirmed | not individually verified | OPEN |
 | F-18-11 | Low | correctness / docs | paa.tui.dispatcher / runner | src/paa/tui/dispatcher.py:107-113 (`--note=`/`--note ` tokens are parsed then `p | confirmed | not individually verified | OPEN |
