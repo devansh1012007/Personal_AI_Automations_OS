@@ -76,3 +76,41 @@ def test_rejects_traversal_and_symlinked_paths_outside_the_workspace(
     assert result is not None
     assert result.missing == ("../outside.md", "escape.md")
     assert result.present == ()
+
+
+def test_negated_creation_instructions_are_not_deliverables(
+    tmp_path: Path,
+) -> None:
+    workspace = Workspace(root=tmp_path.resolve())
+
+    result = verify_requested_artifacts(
+        "Make sure we never create backup.dump in this repo.", workspace
+    )
+
+    assert result is None
+
+
+def test_contracted_negation_is_not_a_deliverable(tmp_path: Path) -> None:
+    workspace = Workspace(root=tmp_path.resolve())
+
+    result = verify_requested_artifacts("Don't write secrets.md to disk.", workspace)
+
+    assert result is None
+
+
+def test_negation_guard_is_per_target_not_per_prompt(tmp_path: Path) -> None:
+    """A negated target is dropped; a positive one in the same prompt stays.
+
+    The guard works per match, not per prompt: one forbidden file in a
+    sentence that also requests a legitimate one must not silence the
+    legitimate deliverable's presence check.
+    """
+    workspace = Workspace(root=tmp_path.resolve())
+
+    result = verify_requested_artifacts(
+        "Create notes.md and never create backup.dump.", workspace
+    )
+
+    assert result is not None
+    assert result.requested == ("notes.md",)
+    assert result.missing == ("notes.md",)

@@ -233,6 +233,10 @@ inside the selected `--workspace`. It reports the number present and names any
 missing targets; a missing or unverifiable target makes the command exit
 non-zero so automation does not mistake a partial result for success.
 
+A target whose clause negates it ("Make sure we never create backup.dump",
+"Don't write secrets.md to disk") is a request for the file's absence, so
+a run that correctly refuses to create it is complete, not incomplete.
+
 This check is intentionally narrow: it does not infer filenames from vague
 goals, inspect file content for semantic correctness, or claim that a
 non-file deliverable is complete. A complete presence check means only that
