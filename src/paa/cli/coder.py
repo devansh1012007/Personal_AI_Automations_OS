@@ -123,6 +123,13 @@ def register_agent(app: typer.Typer) -> None:
         list_tools: bool = typer.Option(
             False, "--list-tools", help="Print the tool catalogue and exit."
         ),
+        timeout: float | None = typer.Option(
+            None,
+            "--timeout",
+            help="Whole-call bound on every provider HTTP request this run "
+            "(seconds). Opt-in; without it no timeout is introduced. "
+            "Overrides PAA_MODELS__CALL_TIMEOUT_SECONDS for this invocation.",
+        ),
         workspace: str | None = typer.Option(
             None,
             "--workspace",
@@ -147,6 +154,17 @@ def register_agent(app: typer.Typer) -> None:
         if max_steps < 0:
             console.print(
                 f"[red]--max-steps must be non-negative[/red] — got {max_steps}"
+            )
+            raise typer.Exit(1)
+
+        # The opt-in bound is a wall clock, so a non-positive value is a
+        # mistake, not a request for the tightest possible timeout. Refused
+        # before anything is built, exactly like ``--max-steps`` above — and
+        # the settings field behind it is ``gt=0`` for the same reason.
+        if timeout is not None and timeout <= 0:
+            console.print(
+                f"[red]--timeout must be a positive number of seconds[/red] "
+                f"— got {timeout}"
             )
             raise typer.Exit(1)
 
@@ -188,6 +206,20 @@ def register_agent(app: typer.Typer) -> None:
             from paa.config import get_settings
 
             settings = get_settings()
+            if timeout is not None:
+                # The flag maps onto the durable setting for THIS invocation
+                # (issue #136): an explicit ``--timeout`` beats the ambient
+                # ``PAA_MODELS__CALL_TIMEOUT_SECONDS`` the way any explicit
+                # flag beats its setting, and the providers built below read
+                # one knob either way. ``model_copy`` rather than mutating:
+                # the cached settings object is shared process-wide.
+                settings = settings.model_copy(
+                    update={
+                        "models": settings.models.model_copy(
+                            update={"call_timeout_seconds": float(timeout)}
+                        )
+                    }
+                )
             transcript_dir = settings.home / "sessions"
             session = None
             if resume:
@@ -241,6 +273,18 @@ def register_agent(app: typer.Typer) -> None:
                     console.print(
                         f"[dim]model: {router.local.name} / {router.local.model} "
                         f"(tier {router.local.tier.name}){frontier}[/dim]"
+                    )
+
+                # The opt-in bound, announced before the first model call — a
+                # stall is only observable as "still nothing on stdout", so
+                # the operator has to know a bound exists before it fires,
+                # not after (issue #136). The effective knob is printed (env
+                # set but no flag shows the line too — that is the point).
+                if settings.models.call_timeout_seconds is not None:
+                    console.print(
+                        f"[dim]call timeout: "
+                        f"{settings.models.call_timeout_seconds:g}s "
+                        "(PAA_MODELS__CALL_TIMEOUT_SECONDS / --timeout)[/dim]"
                     )
 
                 if list_tools:
@@ -372,6 +416,20 @@ def _render_error(exc: PaaError, *, floor: str | None = None) -> None:
     if status is not None:
         bullets.append(f"provider status: {status}")
         consumed.add("underlying_status_code")
+
+    # The opt-in whole-call bound's own detail (issue #136): named as a
+    # timeout — with the knob's two spellings — rather than falling into the
+    # generic leftover rendering, so the operator reading the failure learns
+    # both *that* a bound fired and *how* to change it. Covers the router's
+    # ``underlying_timeout_seconds`` wrapping and the provider's own
+    # top-level ``timeout_seconds`` for the paths that surface it directly.
+    timeout_seconds = details.get("underlying_timeout_seconds", details.get("timeout_seconds"))
+    if timeout_seconds is not None:
+        bullets.append(
+            f"call timed out after {timeout_seconds}s "
+            "(PAA_MODELS__CALL_TIMEOUT_SECONDS / --timeout)"
+        )
+        consumed.update({"timeout_seconds", "underlying_timeout_seconds"})
 
     provider = details.get("provider")
     underlying_provider = details.get("underlying_provider")
