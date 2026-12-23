@@ -273,8 +273,11 @@ drive every stage by hand (the daemon does the same work on a schedule):
 - `paa memory world-model` — the derived summary view.
 
 The signals list accepts a `--status` filter, and it is **repeatable** —
-`paa memory signals --status pending --status failed` shows both. The memory
-architecture (domains, decay, curation, the embedding backlog) is documented in
+`paa memory signals --status pending --status failed` shows both. The same
+command takes `--json` for scripting: the rows print as a JSON array at full
+fidelity — whole ids, full external ids, full ISO timestamps — where the
+default table compacts them to fit 80 columns. The memory architecture
+(domains, decay, curation, the embedding backlog) is documented in
 [modules/memory.md](modules/memory.md); the operator runbook for curation lives in
 [operations/deployment-and-runtime.md](operations/deployment-and-runtime.md).
 
