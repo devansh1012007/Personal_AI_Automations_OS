@@ -1079,7 +1079,7 @@ class Runtime:
         partial = int(usage.get("partial_samples", 0))
         failed = int(usage.get("failed_calls", 0))
         tokens_consumed: int | None = None
-        if reported > 0 and unreported == 0 and partial == 0:
+        if reported > 0 and unreported == 0 and partial == 0 and failed == 0:
             tokens_consumed = int(usage.get("reported_prompt_tokens", 0)) + int(
                 usage.get("reported_completion_tokens", 0)
             )
@@ -1087,7 +1087,7 @@ class Runtime:
             token_usage_status = "not_observed"
         elif reported == 0:
             token_usage_status = "failed_without_usage"
-        elif unreported > 0 or partial > 0:
+        elif unreported > 0 or partial > 0 or failed > 0:
             token_usage_status = "partial"
         else:
             token_usage_status = "complete"
