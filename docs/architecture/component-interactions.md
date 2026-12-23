@@ -220,7 +220,7 @@ paa agent "prompt" (cli/coder.py:44)
   `src/paa/pipelines/builtin.py:862`); the `DelegationGraph` enforces depth/cycle/node
   bounds (`delegation.py:87`).
 - **Storage substrates degrade, never raise:** `_try_vector/_try_graph/_try_queue`
-  catch all exceptions and return `None` with a warning (`runtime.py:1260-1292`).
+  catch all exceptions and return `None` with a warning (`runtime.py:1273-1305`).
 - **Sandbox probe is bounded at 30s:** `_acquire_sandbox` uses
   `asyncio.wait_for(..., timeout=_SANDBOX_PROBE_BOUND_SECONDS)` then falls
   back to subprocess (`runtime.py:1528`).
