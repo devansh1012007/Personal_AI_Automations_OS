@@ -143,7 +143,7 @@ correlations (`delegation.py:167`).
 
 `max_capture_bytes` (default 8 MiB) bounds stdout/stderr captured from a
 sandbox to prevent RAM exhaustion through the pipe; output beyond the cap is
-dropped but the pipe is still drained (`config.py:495`, `subprocess_
+dropped but the pipe is still drained (`config.py:613`, `subprocess_
 backend.py` `_read_capped`).
 
 ### 14. Human gates cannot be auto-cleared

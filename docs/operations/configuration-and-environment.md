@@ -66,7 +66,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 
 `_propagate_home` re-roots storage paths when `home` is overridden directly
 (`config.py:1482`). `ensure_directories()` creates all state dirs
-(`config.py:1506`).
+(`config.py:1564`).
 
 ### `StorageSettings`
 
@@ -301,7 +301,7 @@ Provider `api_key_env` tuples are defined per row in `registry.py:_SPECS`
 
 ## Validation
 
-- `SettingsConfigDict(validate_default=True)` (`config.py:1331`) — defaults are
+- `SettingsConfigDict(validate_default=True)` (`config.py:1343`) — defaults are
   validated too.
 - `extra="ignore"` — unknown `PAA_*` fields are ignored, not errors
   (`config.py:1334-1341`).

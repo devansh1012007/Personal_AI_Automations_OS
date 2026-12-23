@@ -21,10 +21,8 @@ Typical wiring::
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING
 
-from paa.config import dotenv_value
 from paa.models.anthropic_provider import AnthropicProvider
 from paa.models.base import (
     CompletionRequest,
@@ -211,15 +209,14 @@ def build_frontier_provider(settings: ModelSettings) -> ModelProvider | None:
         return OpenAICompatibleProvider(
             settings.escalation_model,
             base_url=settings.escalation_base_url,
-            # The same two-hop lookup the registry rows get
-            # (:meth:`ProviderSpec.resolved_api_key`): environment first, then
-            # the CWD ``.env``. Without the second hop a credential placed in
-            # ``.env`` per the documented workflow is read by config and
-            # ignored here, surfacing as a 401 instead of a resolvable key.
-            api_key=(
-                os.environ.get(settings.escalation_api_key_env)
-                or dotenv_value(settings.escalation_api_key_env)
-            ),
+            # The variable NAME is threaded; the provider resolves it per call
+            # (environment first, then the CWD ``.env`` — the same two hops the
+            # registry rows get) and refuses a keyless request naming the
+            # variable. Pre-resolving the value here instead sent the request
+            # unauthenticated when the key was in neither place, surfacing as a
+            # provider 401 (issue #144), and left the fast path blind to a key
+            # that appeared after startup.
+            api_key_env=settings.escalation_api_key_env,
             tier=ModelTier.FRONTIER,
             name="openai_compatible",
             timeout=settings.request_timeout_seconds,

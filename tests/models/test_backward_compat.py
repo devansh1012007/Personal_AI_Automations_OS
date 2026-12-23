@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
-import os
-
 import pytest
+from pydantic import ValidationError
 
 from paa.config import ModelSettings, reset_dotenv_cache
 from paa.models import build_frontier_provider, build_local_provider, get_model_router
 from paa.models.anthropic_provider import AnthropicProvider
-from paa.models.base import ModelTier
+from paa.models.base import (
+    CompletionRequest,
+    Message,
+    ModelTier,
+    ModelUnavailableError,
+)
 from paa.models.echo_provider import EchoProvider
 from paa.models.gemini_provider import GeminiProvider
 from paa.models.ollama_provider import OllamaProvider
 from paa.models.openai_compatible_provider import OpenAICompatibleProvider
 
-from .conftest import FAKE_KEY
+from .conftest import FAKE_KEY, RequestRecorder, mock_client, openai_chat_response
 
 
 def test_defaults_are_ollama_local_and_anthropic_frontier() -> None:
@@ -168,15 +172,19 @@ def test_llamacpp_default_endpoint_agrees_with_the_registry() -> None:
 
 
 class TestFrontierFastPathKeyResolution:
-    """The ``openai_compatible`` escalation fast path reads the key like the
-    registry rows do: environment first, then the CWD ``.env``.
+    """The ``openai_compatible`` escalation fast path threads the key's NAME.
 
-    The fast path consults ``os.environ`` only, so a credential placed in
-    ``.env`` per the documented workflow was read by config and ignored
-    here — the request went out unauthenticated and surfaced as a provider
-    401 instead of the configuration error ``dotenv_value`` exists to
-    produce. The registry path already had the second hop; the fast path
-    was the one build path without it.
+    The fast path used to resolve the value itself — consulting
+    ``os.environ`` only, while the registry rows fell back to
+    ``dotenv_value`` — so a credential placed in ``.env`` per the documented
+    workflow was read by config and ignored here: the request went out
+    unauthenticated and surfaced as a provider 401. The lookup was first
+    given the same two hops as the registry rows. Issue #144 then moved the
+    resolution off the build path entirely: the fast path hands the variable
+    NAME to the provider, which re-resolves per call (environment first, then
+    the CWD ``.env``) and refuses a keyless request naming the variable —
+    so the fast path can neither diverge from the rows on lookup order nor
+    send an unauthenticated request when nothing resolves.
     """
 
     CUSTOM_ENV = "MY_FRONTIER_KEY_ENV"
@@ -189,25 +197,15 @@ class TestFrontierFastPathKeyResolution:
         yield tmp_path
         reset_dotenv_cache()
 
-    def test_the_environment_wins(self, dotenv_cwd) -> None:
-        (dotenv_cwd / ".env").write_text(f"{self.CUSTOM_ENV}=from-dotenv\n")
-        os.environ[self.CUSTOM_ENV] = "from-environment"
-        try:
-            frontier = build_frontier_provider(
-                ModelSettings(
-                    escalation_provider="openai_compatible",
-                    escalation_base_url="https://gateway.test.invalid",
-                    escalation_api_key_env=self.CUSTOM_ENV,
-                )
-            )
-        finally:
-            del os.environ[self.CUSTOM_ENV]
-        assert frontier._api_key == "from-environment"
+    def _frontier(self, dotenv_cwd) -> tuple[OpenAICompatibleProvider, RequestRecorder]:
+        """The fast-path provider and the recorder its requests land in.
 
-    def test_dotenv_supplies_the_key_when_the_environment_is_empty(
-        self, dotenv_cwd
-    ) -> None:
-        (dotenv_cwd / ".env").write_text(f"{self.CUSTOM_ENV}={FAKE_KEY}\n")
+        ``build_frontier_provider`` takes no ``client`` argument (it is a
+        configuration surface, not a test seam), so the recorder's client is
+        injected on the attribute the lazy ``_http()`` consults — the same
+        trick the registry tests perform with ``client=`` at build time.
+        """
+        recorder = RequestRecorder(lambda _req: openai_chat_response("pong"))
         frontier = build_frontier_provider(
             ModelSettings(
                 escalation_provider="openai_compatible",
@@ -215,7 +213,49 @@ class TestFrontierFastPathKeyResolution:
                 escalation_api_key_env=self.CUSTOM_ENV,
             )
         )
-        assert frontier._api_key == FAKE_KEY
+        assert isinstance(frontier, OpenAICompatibleProvider)
+        frontier._client = mock_client(recorder)
+        return frontier, recorder
+
+    async def test_the_environment_wins(
+        self, dotenv_cwd, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (dotenv_cwd / ".env").write_text(f"{self.CUSTOM_ENV}=from-dotenv\n")
+        monkeypatch.setenv(self.CUSTOM_ENV, "from-environment")
+        frontier, recorder = self._frontier(dotenv_cwd)
+
+        await frontier.complete(CompletionRequest(messages=(Message.user("ping"),)))
+
+        assert recorder.header("authorization") == "Bearer from-environment"
+
+    async def test_dotenv_supplies_the_key_when_the_environment_is_empty(
+        self, dotenv_cwd
+    ) -> None:
+        (dotenv_cwd / ".env").write_text(f"{self.CUSTOM_ENV}={FAKE_KEY}\n")
+        frontier, recorder = self._frontier(dotenv_cwd)
+
+        await frontier.complete(CompletionRequest(messages=(Message.user("ping"),)))
+
+        assert recorder.header("authorization") == f"Bearer {FAKE_KEY}"
+
+    async def test_an_unset_frontier_key_refuses_the_request(self, dotenv_cwd) -> None:
+        """Neither the environment nor a CWD ``.env`` holds the key.
+
+        The fast path used to pre-resolve the value to ``None`` and hand it
+        to the provider — the request then left unauthenticated and the
+        failure was the provider's own unexplained 401 (issue #144). The
+        pin is now the refusal: the call fails naming the variable and the
+        ``.env`` location, and nothing reaches the wire.
+        """
+        frontier, recorder = self._frontier(dotenv_cwd)
+
+        with pytest.raises(ModelUnavailableError) as excinfo:
+            await frontier.complete(CompletionRequest(messages=(Message.user("ping"),)))
+
+        assert self.CUSTOM_ENV in excinfo.value.message
+        assert "./.env" in excinfo.value.message
+        assert excinfo.value.details["api_key_env"] == self.CUSTOM_ENV
+        assert recorder.request is None
 
 
 def test_anthropic_fast_path_honours_the_api_base_override() -> None:
@@ -234,6 +274,20 @@ def test_anthropic_fast_path_honours_the_api_base_override() -> None:
     )
     assert isinstance(frontier, AnthropicProvider)
     assert frontier.base_url == "https://proxy.test.invalid"
+
+
+def test_an_empty_escalation_api_key_env_is_refused_at_the_settings_boundary() -> None:
+    """An empty variable NAME names no variable — refuse it where it is set.
+
+    Before the guard, ``escalation_api_key_env=""`` threaded ``""`` into the
+    frontier provider, whose refusal then read ``("" is not set; set it in
+    the environment or in ./.env ...)`` — a refusal quoting an empty string
+    at the operator (the wave-2 review's R-W2-003). Emptiness can never be
+    meaningful for a *name*, so pydantic fails the configuration at the
+    boundary instead of letting it surface three layers later.
+    """
+    with pytest.raises(ValidationError, match="escalation_api_key_env"):
+        ModelSettings(escalation_api_key_env="")
 
 
 # -- issue #136: the fast paths thread the opt-in whole-call bound ------------

@@ -39,7 +39,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 3. **Structured repair loop** (base, `src/paa/models/base.py:1023-1058`): parse -> validate -> `_repair_request` appends the failed output + all errors as a repair turn (`src/paa/models/base.py:1093-1114`). Contrast with Anthropic's override (see F-13-02).
 4. **Local-only path** (LOCKDOWN / below floor): `_route` -> `_local_only` (`router.py:696-768`) -> `_local_only_error` (no exception chaining, `underlying_*` scrubbed via `redact_detail`, `router.py:770-826`).
 5. **No-frontier path**: `_no_frontier_error` (`router.py:649-688`), same no-chain rule.
-6. **Key resolution**: openai-kind rows resolve value at build time via `spec.resolved_api_key` (env then `.env`, `src/paa/models/registry.py:105-119`); anthropic/gemini rows pass only the *name* and the provider reads `os.environ` at call time (`anthropic_provider.py:122-132`, `gemini_provider.py:131-147`) — asymmetry verified, see F-13-03.
+6. **Key resolution**: openai-kind rows resolve value at build time via `spec.resolved_api_key` (env then `.env`, `src/paa/models/registry.py:105-119`); anthropic/gemini rows pass only the *name* and the provider reads `os.environ` at call time (`anthropic_provider.py:124-132`, `gemini_provider.py:131-147`) — asymmetry verified, see F-13-03.
 7. **Usage accounting**: `_invoke` (`router.py:690-723`) increments per-provider `ProviderUsage`; traced every consumer — there are none outside `paa/models/` (see F-13-05).
 8. **Healthcheck**: router probes frontier only when permitted (`router.py:285-326`); OpenAI-compatible does a GET (no retry, 5 s); Anthropic/Gemini are credential-presence only.
 9. **Chat bypass**: `build_chat_model` (`chat/loop.py:377-389`) builds a bare registry provider, never a router — cross-module note.
@@ -52,10 +52,10 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness
 - Component: models/anthropic_provider
-- Location: `src/paa/models/anthropic_provider.py:251-252` (`if request.temperature: body["temperature"] = request.temperature`); contract at `src/paa/models/base.py:714-718`
+- Location: `src/paa/models/anthropic_provider.py:321-322` (`if request.temperature is not None:` — the audited revision quoted `if request.temperature:`; send-0.0 fixed since); contract at `src/paa/models/base.py:714-718`
 - Root cause: `CompletionRequest.temperature` defaults to `0.0` for replay determinism ("sampling variance would make a replay diverge from the run it is supposed to reproduce", `src/paa/models/base.py:453-465`). The Anthropic `_build_body` guards the field with a truthiness test, so the `0.0` default is *omitted* from the Messages API body. The Anthropic Messages API default temperature is 1.0.
 - Trigger: any escalated call — `complete()` or `complete_structured()` (which builds via `_build_body(request.with_schema(None))` at `anthropic_provider.py:183`) — with the default temperature.
-- Expected: the frontier provider receives `temperature: 0.0`, matching the determinism contract every other provider honours (OpenAI `openai_compatible_provider.py:185`, Ollama `ollama_provider.py:136`, Gemini `gemini_provider.py:187` all send it unconditionally).
+- Expected: the frontier provider receives `temperature: 0.0`, matching the determinism contract every other provider honours (OpenAI `openai_compatible_provider.py:317`, Ollama `ollama_provider.py:156`, Gemini `gemini_provider.py:210` all send it unconditionally).
 - Actual: the field is absent; Anthropic samples at ~1.0. An escalated planner/coder answer is not reproducible, two replays of the same lineage diverge at the first escalation, and the "repair" loop (F-13-02) becomes a re-roll rather than a deterministic non-convergence signal.
 - Impact: breaks the replay-determinism rationale on exactly the path (escalation) that ADR-0015 makes the audited, deliberate event; invalidates ledger-replay equality claims that include frontier turns; also quietly changes the meaning of `max_retries` structured repairs (resampling instead of repairing).
 - Recommended fix: send `temperature` unconditionally (`body["temperature"] = request.temperature`), or special-case `is not None`. Add a request-shaping test asserting the JSON body contains `"temperature": 0.0` for all four HTTP providers.
@@ -80,14 +80,14 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness / docs
 - Component: models/anthropic_provider, models/gemini_provider, models/registry, models/__init__
-- Location: `src/paa/models/anthropic_provider.py:122-132` and `:117-118`; `src/paa/models/gemini_provider.py:128-143`; `src/paa/models/__init__.py:220`; `src/paa/models/registry.py:390`; contrast `src/paa/models/registry.py:105-119` and `src/paa/config.py:1042-1069`; diagnostic at `src/paa/cli/main.py:661-677`
+- Location: `src/paa/models/anthropic_provider.py:124-132` and `:117-118`; `src/paa/models/gemini_provider.py:130-143`; `src/paa/models/__init__.py:186`; `src/paa/models/registry.py:390`; contrast `src/paa/models/registry.py:105-119` and `src/paa/config.py:1042-1069`; diagnostic at `src/paa/cli/main.py:661-677`
 - Root cause: ADR-0020's decision is "`registry.resolved_api_key` checks `os.environ` first, then falls back to [`.env`]". That fallback exists only on the openai-kind build path. The two bespoke providers store the variable *name* and read `os.environ.get(...)` at call time only; `build_frontier_provider`'s `openai_compatible` branch reads `os.environ.get(settings.escalation_api_key_env)`; and `build_provider`'s explicit-`api_key_env` branch skips `dotenv_value` as well. Meanwhile `paa doctor` counts a key as present via `os.environ.get(name) or dotenv_value(name)` (`main.py:664`).
 - Trigger: a key placed only in the CWD `.env` for `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, or an `escalation_api_key_env` on the `openai_compatible` fast path — the exact workflow `.env.example` documents (ADR-0020's "documented path").
 - Expected: the documented `.env` workflow authorises requests for every provider, per ADR-0020's consequence ("a key placed in `.env` was therefore read by config's layer and invisible to the model layer's" — the fixed bug).
 - Actual: escalation fails fast with `ModelUnavailableError: "no API key is configured for the escalation provider"` (`anthropic_provider.py:130-141`) while `paa doctor` simultaneously reports `ok (ANTHROPIC_API_KEY set)` — the diagnostic and the provider disagree about the same credential.
 - Impact: the documented configuration path is broken for 2 of the 5 provider kinds; the failure is at least a clear message rather than a 401, but the doctor's "ok" actively misdirects the operator. ADR-0020's stated verification covered only the OpenRouter (openai-kind) row.
 - Recommended fix: give the bespoke providers the same two-step read (env, then `dotenv_value`) at call time, and route `build_frontier_provider`'s openai_compatible branch and `build_provider`'s explicit-env branch through the same helper; or make doctor authoritative by reporting what the provider would actually resolve.
-- Missing test: `tests/models/test_registry.py:139-166` pins `.env` resolution for the openai-kind path only; `tests/models/test_backward_compat.py:76` sets an *environment* variable for Gemini. A `.env`-only-key test per provider kind would have caught it.
+- Missing test: `tests/models/test_registry.py:148-171` pins `.env` resolution for the openai-kind path only; `tests/models/test_backward_compat.py:84` sets an *environment* variable for Gemini. A `.env`-only-key test per provider kind would have caught it.
 
 ### [F-13-04] Router ignores the permission mode it was constructed with when *routing*; entry points default to `ASK`
 - Severity: Medium
@@ -136,7 +136,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: consistency
 - Component: models/router
-- Location: `src/paa/models/router.py:507-515` (record, then invoke); `src/paa/models/router.py:814-822` (write-before-call rationale); trigger condition at `anthropic_provider.py:122-132` (key check raises before any HTTP)
+- Location: `src/paa/models/router.py:507-515` (record, then invoke); `src/paa/models/router.py:814-822` (write-before-call rationale); trigger condition at `anthropic_provider.py:132-154` (key check raises before any HTTP)
 - Root cause: write-before-call is the right policy for egress *attempts* that time out or get 5xx (the docstring's case). But `_api_key()` for Anthropic/Gemini raises before any bytes are sent, and registry-level `ModelUnavailableError` (e.g. unreachable DNS on the first connect attempt) can also fail pre-egress; the event stands regardless, with `leaves_machine: true`.
 - Trigger: escalation permitted, frontier configured, key absent (including the `.env` case of F-13-03) -> the frontier provider raises immediately.
 - Expected: an audit record that says "egress was authorised and attempted" is fine; one that implies material left when it did not overstates the boundary crossing.
@@ -192,7 +192,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness
 - Component: models/anthropic_provider
-- Location: `src/paa/models/anthropic_provider.py:150-155` (attaches the tool) and `:386-392`/`:317-320` (text extracted from `type: "text"` blocks only; a `tool_use` response yields `""`)
+- Location: `src/paa/models/anthropic_provider.py:150-155` (attaches the tool) and `:393-399`/`:317-320` (text extracted from `type: "text"` blocks only; a `tool_use` response yields `""`)
 - Root cause: `complete()` attaches the forced tool when a schema is present but parses the reply as plain text; with `tool_choice` pinned, the answer arrives as a `tool_use` block and `_extract_text` returns `""`. No in-repo caller uses this combination (`Router.complete` passes `schema=None`), but it is public API.
 - Trigger: `await provider.complete(request.with_schema(schema))`.
 - Expected: either return the tool input (or raise), never a silent empty success.
