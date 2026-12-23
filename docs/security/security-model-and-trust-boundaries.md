@@ -28,7 +28,7 @@ never decide whether an action is safe** — that decision is deterministic Pyth
 
 ### 2. Loopback-only ingestion
 
-- `Settings.api_host` validator (`_enforce_loopback`, `config.py:436`) refuses
+- `Settings.api_host` validator (`_enforce_loopback`, `config.py:456`) refuses
   non-loopback binds unless `PAA_ALLOW_NON_LOOPBACK=1`. This is a **startup
   check**, not a deployment note (`api/app.py:11`).
 - Docker publishes no host ports for Postgres/Redis/Qdrant/the object store; only the
@@ -54,7 +54,7 @@ never decide whether an action is safe** — that decision is deterministic Pyth
 
 ### 5. Sandbox containment (honestly declared)
 
-`IsolationLevel` (`sandbox/base.py:59`) ranks backends honestly:
+`IsolationLevel` (`sandbox/base.py:60`) ranks backends honestly:
 
 | Level | Backend | Real containment? | Stops |
 |---|---|---|---|
@@ -63,14 +63,14 @@ never decide whether an action is safe** — that decision is deterministic Pyth
 | NAMESPACE (2) | WSL, Docker | Yes (process-level) | Plus filesystem visibility, (with `--network=none`) network |
 | VM (3) | Docker + runsc/gVisor | Yes (syscall boundary) | Syscall interception — **not available on target hardware** |
 
-`is_real_containment` is true only at `NAMESPACE` and above (`sandbox/base.py:98`).
+`is_real_containment` is true only at `NAMESPACE` and above (`sandbox/base.py:99`).
 The subprocess backend runs as the **same OS user** with the same network stack;
 it is "a guard against a confused agent, not a hostile one" (`sandbox/base.py:26`).
 
 ### 6. Workspace jail
 
 `resolve_workspace` / `assert_inside_workspace` resolve paths (collapse `..`,
-follow symlinks) and confine writes to one directory (`sandbox/base.py:610`,
+follow symlinks) and confine writes to one directory (`sandbox/base.py:611`,
 `:628`). Comparison on resolved paths defeats `..`/symlink escapes.
 
 ### 7. Environment allowlist (no ambient secret leakage)
@@ -78,8 +78,8 @@ follow symlinks) and confine writes to one directory (`sandbox/base.py:610`,
 `build_child_env` builds the child environment from empty; it never inherits
 `os.environ` by copy-and-delete. Only minimal OS bootstrap keys (`PATH`,
 `SystemRoot`, ...) plus the caller's explicit `spec.env` allowlist
-(`sandbox/base.py:660`). `SandboxSpec._reject_ambient_env_smell` trips on
-`env=dict(os.environ)` (`sandbox/base.py:338`).
+(`sandbox/base.py:661`). `SandboxSpec._reject_ambient_env_smell` trips on
+`env=dict(os.environ)` (`sandbox/base.py:339`).
 
 ### 8. AST pre-scan (deny-by-default)
 
@@ -117,7 +117,7 @@ short-circuits on CRITICAL or structural failure; never acts on "mostly valid"
 - Anti-goals: cosine similarity ≥ 0.82 (vector) or phrase match (fallback)
   blocks the task (`policy.py:262`).
 - Risk score [0,1] decides human-gate need; `always_gate_risk_profile=0.90`
-  (`config.py:400`).
+  (`config.py:420`).
 
 ### 11. Delegation safety
 
@@ -137,13 +137,13 @@ correlations (`delegation.py:167`).
   call; `SecretValue.__str__`/`__repr__` return `"***"` (`secrets.py:106`).
 - `SecretBroker.lease()` invalidates the handle on exit
   (`secrets.py:541`).
-- Config stores secret *names*, never values (`config.py:126-132`).
+- Config stores secret *names*, never values (`config.py:146-152`).
 
 ### 13. Sandbox output capture cap
 
 `max_capture_bytes` (default 8 MiB) bounds stdout/stderr captured from a
 sandbox to prevent RAM exhaustion through the pipe; output beyond the cap is
-dropped but the pipe is still drained (`config.py:495`, `subprocess_
+dropped but the pipe is still drained (`config.py:515`, `subprocess_
 backend.py` `_read_capped`).
 
 ### 14. Human gates cannot be auto-cleared
@@ -159,7 +159,7 @@ backend.py` `_read_capped`).
 | Host ↔ sandbox | Workspace jail, env allowlist, AST scan, memory/timeout caps | Yes (sandbox/) |
 | Agent ↔ model | `ModelLike` protocol; router mediates escalation | Yes (models/) |
 | Runtime ↔ external network | Default-deny network (`allow_network=False`); LOCKDOWN severance | Partially (subprocess cannot enforce network; policy + AST scan cover it) |
-| User ↔ API | Loopback bind enforced at startup | Yes (config.py:436) |
+| User ↔ API | Loopback bind enforced at startup | Yes (config.py:456) |
 | Ledger ↔ tampering | Hash chain, verify_chain | Yes (ledger/) |
 | Skill ↔ secrets | Bound SecretProxy; PERM_SECRET_READ check | Yes (skills/secrets.py) |
 | Operator ↔ policy rules | Regex rules in DB; malformed rules skipped | Yes (policy.py:234) |
@@ -184,7 +184,7 @@ backend.py` `_read_capped`).
   but not verified to be emitted in all paths.
 - **Provider API keys in `.env`** are read by `dotenv_value` without
   `os.environ`, but the process environment may still contain them if exported
-  by the user (`config.py:1416`).
+  by the user (`config.py:1446`).
 - **`EvalProvider`/`EchoProvider` cannot drive a plan** — its minimal-schema
   output isn't a plan; this is a correctness property, not a security control
   (`AGENTS.md:215`).

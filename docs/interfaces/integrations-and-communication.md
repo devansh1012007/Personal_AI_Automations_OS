@@ -33,7 +33,7 @@ OpenAI-family quirks (chat_path, auth_header, api_version, ...).
 `.env` via `config.dotenv_value(name)` — **without** writing to `os.environ`.
 Provider keys are **not** `Settings` fields; they are named per registry row
 (`AGENTS.md:68`). Secret *names* (never values) are stored in config, e.g.
-`escalation_api_key_env: "ANTHROPIC_API_KEY"` (`config.py:336`).
+`escalation_api_key_env: "ANTHROPIC_API_KEY"` (`config.py:356`).
 
 ### Escalation router
 `src/paa/models/router.py` — `EscalatingModelRouter`:
@@ -52,7 +52,7 @@ Provider keys are **not** `Settings` fields; they are named per registry row
 Default routing: `ModelSettings.local_provider="ollama"`, `local_model=
 "qwen2.5:3b-instruct"`, `local_base_url="http://127.0.0.1:11434"`;
 `escalation_provider="anthropic"`, `escalation_model="claude-sonnet-5"`,
-`escalation_api_key_env="ANTHROPIC_API_KEY"` (`config.py:733-756`).
+`escalation_api_key_env="ANTHROPIC_API_KEY"` (`config.py:753-776`).
 
 ### Structured output
 Every structured call is validated via `validate_against_schema` (pure-Python
@@ -80,7 +80,7 @@ the ingestion API on `127.0.0.1:8787` (`AGENTS.md:217`).
 
 S3 credentials: `s3_access_key_env` / `s3_secret_key_env` store env-var
 **names** (default `PAA_S3_ACCESS_KEY` / `PAA_S3_SECRET_KEY`), never
-values (`config.py:129`–`:131`).
+values (`config.py:149`–`:131`).
 
 ## 3. Internal (in-process) communication
 
@@ -121,11 +121,11 @@ uvicorn over the FastAPI app plus the daemon loops over one shared runtime
 
 ## 5. Timeouts, retries, idempotency
 
-- Model: `request_timeout_seconds=120`, `max_retries=2` (`config.py:352`).
+- Model: `request_timeout_seconds=120`, `max_retries=2` (`config.py:382`).
 - Structured output: `max_retries` repair attempts per provider (`models/base.py:906`).
 - Task step: `max_step_retries=2` per step (`src/paa/agents/orchestrator.py:186`); `EXECUTION_STARTED`
   uses `attempt` + `discriminator="step-N"` for idempotency.
-- Queue: `max_delivery_attempts=3`, `visibility_timeout_seconds=300` (`config.py:685`).
+- Queue: `max_delivery_attempts=3`, `visibility_timeout_seconds=300` (`config.py:705`).
 - Ledger: idempotency key suppresses duplicate redelivery; `attempt` permits
   genuine retries (`src/paa/ledger/events.py:104`).
 

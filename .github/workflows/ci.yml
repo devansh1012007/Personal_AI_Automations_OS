@@ -268,6 +268,9 @@ jobs:
           # history.
           fetch-depth: 1
 
+      - name: reject case-insensitive path collisions
+        run: python scripts/check_case_collisions.py
+
       - name: set up python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -606,6 +609,29 @@ jobs:
       - name: stop the deployment-shape SeaweedFS
         if: always()
         run: docker rm -f seaweedfs-servermode || true
+
+  # Secret scan over the full history (#89). The binary is pinned by version
+  # and checksum. Fixtures are allowlisted one by one in .gitleaks.toml.
+  secrets:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: install gitleaks (pinned)
+        run: |
+          set -eu
+          curl -fsSL --retry 5 -o gitleaks.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  gitleaks.tar.gz" | sha256sum -c -
+          tar xzf gitleaks.tar.gz gitleaks
+
+      - name: scan
+        run: ./gitleaks git --redact --no-banner .
 
   # ------------------------------------------------------------------
   # The documentation-truth job (N0.4, H1.7).
