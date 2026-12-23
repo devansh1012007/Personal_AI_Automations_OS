@@ -1148,6 +1148,7 @@ class DockerSandbox(Sandbox):
             "duplex sessions are not implemented for the Docker backend yet",
             backend=self.name,
             image=self._image,
+            duplex_unsupported=True,
         )
 
     async def run(self, spec: SandboxSpec) -> SandboxResult:

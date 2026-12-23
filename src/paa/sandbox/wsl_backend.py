@@ -721,6 +721,7 @@ class WslSandbox(Sandbox):
             "duplex sessions are not implemented for the WSL backend yet",
             backend=self.name,
             distro=self._distro,
+            duplex_unsupported=True,
         )
 
     async def run(self, spec: SandboxSpec) -> SandboxResult:
