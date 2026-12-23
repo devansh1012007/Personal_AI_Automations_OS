@@ -50,8 +50,11 @@ from paa.ledger.profiles import PROFILE_DIGESTS
 from paa.memory.touch import touch_recalled
 from paa.models.base import redact
 from paa.sandbox.base import collect_sandbox_facts, sandbox_report_rows
+from paa.storage.relational.database import from_iso, to_iso
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from paa.config import Settings
     from paa.memory.facts import Fact
     from paa.runtime import Runtime
@@ -1453,10 +1456,58 @@ def search(
     _run(_run_with_runtime(_do))
 
 
+def _signal_stamp(value: str | datetime | None) -> str:
+    """Render a cold-lake timestamp for the 80-column signals table (#143).
+
+    The stored form is a 32-char ISO string (microseconds plus ``+00:00``,
+    ``to_iso``); two such columns plus a 60-char chat external id overflow a
+    six-column rich table at 80 columns, and rich crops headers and cells
+    with ``…`` — the unreadable table #143 reports. The compact
+    ``%m-%d %H:%M`` keeps month, day, hour and minute visible in 11 chars
+    and stays date-bearing rather than time-of-day-only (the ``ledger show``
+    ``%H:%M:%S`` form) because a signal backlog spans days, not one task's
+    seconds. Seconds, microseconds, the year and the offset are not lost:
+    ``--json`` carries them.
+    """
+    if value is None:
+        return "-"
+    return from_iso(value).strftime("%m-%d %H:%M")
+
+
+def _signals_json(rows: list[Any]) -> list[dict[str, str | None]]:
+    """The full-fidelity JSON shape of ``paa memory signals --json`` (#143).
+
+    Keys are the SELECT's own column names so a scripting consumer names what
+    it reads; every value is exactly what the row stores. Ids are whole, not
+    the 8-char table prefix; timestamps are canonical ``to_iso`` UTC strings —
+    the identity round-trip of what SQLite stored, and the same canonical
+    form on the Postgres substrate, whose TIMESTAMPTZ hands back ``datetime``
+    objects instead of strings.
+    """
+    return [
+        {
+            "id": str(r["id"]),
+            "channel": str(r["channel"]),
+            "external_id": str(r["external_id"]) if r["external_id"] else None,
+            "sync_status": str(r["sync_status"]),
+            "received_at": to_iso(from_iso(r["received_at"])),
+            "processed_at": (
+                to_iso(from_iso(r["processed_at"])) if r["processed_at"] else None
+            ),
+        }
+        for r in rows
+    ]
+
+
 @memory_app.command("signals")
 def signals(
     status: list[str] = typer.Option(
         None, "--status", "-s", help="Filter by sync_status (repeatable)."
+    ),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Print the signals as JSON with full ISO timestamps and full ids.",
     ),
 ) -> None:
     """List cold-lake signals and their processing status."""
@@ -1483,28 +1534,46 @@ def signals(
             + " ORDER BY received_at DESC, id DESC LIMIT 50",
             params,
         )
-        if not rows:
-            console.print("[dim]no signals[/dim]")
-            return
-        table = Table(
-            "id",
-            "channel",
-            "external_id",
-            "status",
-            "received_at",
-            "processed_at",
-            title="cold-lake signals",
-        )
-        for r in rows:
-            table.add_row(
-                str(r["id"])[:8],
-                str(r["channel"]),
-                str(r["external_id"] or "-"),
-                str(r["sync_status"]),
-                str(r["received_at"]),
-                str(r["processed_at"] or "-"),
+        try:
+            # The JSON mode prints even when empty ([] is the machine-readable
+            # "no signals" — the same empty-array answer ``thread list --json``
+            # gives), so it sits above the human prose branch.
+            if as_json:
+                console.print_json(json.dumps(_signals_json(rows)))
+                return
+            if not rows:
+                console.print("[dim]no signals[/dim]")
+                return
+            # Headers say "received"/"processed", not the column names: at 80
+            # columns the 12-char "_at" suffixes are exactly the crop #143
+            # shows (``processed_…``), while the compact stamps already carry
+            # the datetime meaning. The full names are the JSON keys.
+            table = Table(
+                "id",
+                "channel",
+                "external_id",
+                "status",
+                "received",
+                "processed",
+                title="cold-lake signals",
             )
-        console.print(table)
+            for r in rows:
+                table.add_row(
+                    str(r["id"])[:8],
+                    str(r["channel"]),
+                    str(r["external_id"] or "-"),
+                    str(r["sync_status"]),
+                    _signal_stamp(r["received_at"]),
+                    _signal_stamp(r["processed_at"]),
+                )
+            console.print(table)
+        except ValueError as exc:
+            # The stamps and the JSON both parse stored timestamps; a
+            # timestamp that will not parse is hand-edited damage in the
+            # table, and the operator's lens refuses it by name instead of
+            # dying in a traceback mid-render (the "X refused" pattern).
+            console.print(f"[red]signals refused:[/red] {exc}")
+            raise typer.Exit(2) from exc
 
     _run(_run_with_runtime(_do))
 

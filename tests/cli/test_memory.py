@@ -8,6 +8,8 @@ the actual wiring end-to-end without a model server or a shared DB.
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -82,6 +84,44 @@ async def _seed_signal(home: Path, payload: object) -> str:
                 "test",
                 dumps(payload),
                 "h" + uuid.uuid4().hex[:20],
+            ),
+        )
+    finally:
+        await db.close()
+    return signal_id
+
+
+async def _seed_signal_row(
+    home: Path,
+    *,
+    received_at: str,
+    processed_at: str | None = None,
+    external_id: str | None = None,
+    sync_status: str = "unprocessed",
+) -> str:
+    """Seed a cold-lake signal with EXPLICIT column values (issue #143 fixture).
+
+    ``_seed_signal`` stamps ``utc_now()``, so it cannot pin a timestamp the
+    compact-render and JSON assertions below can match exactly; the issue is
+    about the *stored* 32-char ISO shape, so the fixture writes that shape
+    verbatim. Same direct-SQL pattern as the other seed helpers here.
+    """
+    signal_id = str(uuid.uuid4())
+    db = await _connect_db(home)
+    try:
+        await db.execute(
+            "INSERT INTO cold_lake_signals "
+            "(id, received_at, channel, external_id, raw_payload, content_hash, "
+            "sync_status, processed_at) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                signal_id,
+                received_at,
+                "test",
+                external_id,
+                dumps({"facts": []}),
+                "h" + uuid.uuid4().hex[:20],
+                sync_status,
+                processed_at,
             ),
         )
     finally:
@@ -394,6 +434,14 @@ class TestDrain:
 
 
 class TestSignals:
+    #: The issue #143 fixture: canonical ``to_iso`` stamps — microseconds plus
+    #: ``+00:00``, 32 chars — the exact stored shape that used to render raw.
+    _RECEIVED = "2026-12-21T13:45:12.345678+00:00"
+    _PROCESSED = "2026-12-21T13:46:02.123456+00:00"
+    #: A chat-shaped external id (session uuid + turn + role, ~60 chars) — the
+    #: width that made the old 6-column table unusable at 80 columns.
+    _EXTERNAL_ID = "3f2c1e64-7712-4c90-9a5e-0d3a12a1b2c3:turn-7:assistant"
+
     def test_prints_no_signals_gracefully(self, paa_home: Path) -> None:
         result = _invoke(["signals"])
         assert result.exit_code == 0, result.output
@@ -423,6 +471,116 @@ class TestSignals:
 
         count = asyncio.run(_count())
         assert count == 1, f"expected exactly 1 unprocessed signal with id {signal_id}, got {count}"
+
+    def test_compact_timestamps_fit_80_columns(
+        self, paa_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#143: the default table is readable at 80 columns.
+
+        Fail-before: with the raw 32-char ISO stamps, rich crops the header to
+        ``processed_…`` and the timestamp cells to ``2026-12-21T…`` — no
+        ``MM-DD HH:MM`` stamp exists to match, the T-delimited ISO form is what
+        the cells carry, and ``processed_`` (the cropped header) is present.
+        """
+        monkeypatch.setenv("COLUMNS", "80")
+        asyncio.run(
+            _seed_signal_row(
+                paa_home,
+                received_at=self._RECEIVED,
+                processed_at=None,
+                external_id=self._EXTERNAL_ID,
+            )
+        )
+        result = _invoke(["signals"])
+        assert result.exit_code == 0, result.output
+        # Rendered width: the table fits the 80-column console it is printed at.
+        assert all(len(line) <= 80 for line in result.stdout.splitlines()), result.stdout
+        # Headers intact — not ellipsized to ``processed_…`` / ``received_…``.
+        assert "processed" in result.stdout
+        assert "received" in result.stdout
+        assert "processed_" not in result.stdout
+        assert "received_" not in result.stdout
+        # The exact compact stamp for the seeded received_at (MM-DD HH:MM).
+        assert "12-21 13:45" in result.stdout, result.stdout
+        # The T-delimited full ISO form is gone from the default table.
+        assert not re.search(r"\d{4}-\d{2}-\d{2}T", result.stdout), result.stdout
+        # NULL processed_at keeps rendering the empty marker "-".
+        row = [line for line in result.stdout.splitlines() if "12-21 13:45" in line]
+        assert len(row) == 1, result.stdout
+        assert re.search(r"12-21 13:45\s+│\s+-\s+│$", row[0]), row[0]
+
+    def test_json_flag_emits_full_timestamps(self, paa_home: Path) -> None:
+        """#143: ``--json`` is the full-fidelity surface.
+
+        Fail-before: the option does not exist, so typer refuses with exit 2
+        ("no such option"). With it, every column carries exactly what is
+        stored — the 32-char ISO stamps, the full external id, the full id —
+        no cropping, no compacting.
+        """
+        signal_id = asyncio.run(
+            _seed_signal_row(
+                paa_home,
+                received_at=self._RECEIVED,
+                processed_at=self._PROCESSED,
+                external_id=self._EXTERNAL_ID,
+            )
+        )
+        result = _invoke(["signals", "--json"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)
+        assert data == [
+            {
+                "id": signal_id,
+                "channel": "test",
+                "external_id": self._EXTERNAL_ID,
+                "sync_status": "unprocessed",
+                "received_at": self._RECEIVED,
+                "processed_at": self._PROCESSED,
+            }
+        ]
+
+    def test_json_flag_honours_status_filter(self, paa_home: Path) -> None:
+        """``--json`` and ``--status`` compose: the filter stays in the SQL,
+        the output stays a parseable array of full-fidelity rows.
+
+        The fixture stamps use nonzero microseconds because that is the shape
+        ``to_iso`` stores — ``isoformat`` drops a zero-microsecond field, so
+        "…:00.000000+00:00" is a hand-written spelling of the same instant,
+        not a stored one.
+        """
+        asyncio.run(_seed_signal_row(paa_home, received_at=self._RECEIVED))
+        asyncio.run(
+            _seed_signal_row(
+                paa_home,
+                received_at="2026-12-22T09:10:11.222222+00:00",
+                processed_at="2026-12-22T09:11:00.345678+00:00",
+                sync_status="processed",
+            )
+        )
+        result = _invoke(["signals", "--json", "--status", "processed"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)
+        assert len(data) == 1, data
+        assert data[0]["sync_status"] == "processed"
+        assert data[0]["received_at"] == "2026-12-22T09:10:11.222222+00:00"
+        assert data[0]["processed_at"] == "2026-12-22T09:11:00.345678+00:00"
+
+    def test_json_flag_on_empty_backlog_prints_empty_array(self, paa_home: Path) -> None:
+        """``--json`` with no rows is a parseable ``[]``, not prose — a
+        scripting consumer reads a list either way."""
+        result = _invoke(["signals", "--json"])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout) == []
+
+    def test_malformed_timestamp_is_a_named_refusal(self, paa_home: Path) -> None:
+        """A corrupt stored timestamp is operator-visible data damage: the
+        command names it and refuses (exit 2) instead of a traceback — the
+        compact renderer parses, and the parse failure is the data's."""
+        asyncio.run(_seed_signal_row(paa_home, received_at="not-a-timestamp"))
+        result = _invoke(["signals"])
+        assert result.exit_code == 2, result.output
+        assert "signals refused" in result.output
+        assert result.exception is not None
 
 
 class TestWorldModel:
