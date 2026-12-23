@@ -52,7 +52,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness
 - Component: models/anthropic_provider
-- Location: `src/paa/models/anthropic_provider.py:251-252` (`if request.temperature: body["temperature"] = request.temperature`); contract at `src/paa/models/base.py:714-718`
+- Location: `src/paa/models/anthropic_provider.py:255-256` (`if request.temperature: body["temperature"] = request.temperature`); contract at `src/paa/models/base.py:714-718`
 - Root cause: `CompletionRequest.temperature` defaults to `0.0` for replay determinism ("sampling variance would make a replay diverge from the run it is supposed to reproduce", `src/paa/models/base.py:453-465`). The Anthropic `_build_body` guards the field with a truthiness test, so the `0.0` default is *omitted* from the Messages API body. The Anthropic Messages API default temperature is 1.0.
 - Trigger: any escalated call — `complete()` or `complete_structured()` (which builds via `_build_body(request.with_schema(None))` at `anthropic_provider.py:183`) — with the default temperature.
 - Expected: the frontier provider receives `temperature: 0.0`, matching the determinism contract every other provider honours (OpenAI `openai_compatible_provider.py:185`, Ollama `ollama_provider.py:136`, Gemini `gemini_provider.py:187` all send it unconditionally).

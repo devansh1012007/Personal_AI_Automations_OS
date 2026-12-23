@@ -22,7 +22,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-11-01 | High | correctness | `paa.agents.context_agents` / graph wiri | `src/paa/agents/context_agents.py:384` (call site), `:355-356` (traverse), `:233 | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-12-01 | High | correctness / consistency | storage.queue (sqlite_backend + wiring) | src/paa/storage/queue/sqlite_backend.py:341-381 (implementation); src/paa/daemon | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-12-02 | High | correctness / ops | storage.coldlake (minio_backend factory) | src/paa/storage/coldlake/minio_backend.py:589-598 (`boto3.client(...)` — no `reg | likely | CONFIRMED, conditional (agent-27; retitle) | OPEN |
-| F-13-01 | High | correctness | models/anthropic_provider | `src/paa/models/anthropic_provider.py:251-252` (`if request.temperature: body["t | confirmed | CONFIRMED (agent-27) | OPEN |
+| F-13-01 | High | correctness | models/anthropic_provider | `src/paa/models/anthropic_provider.py:255-256` (`if request.temperature: body["t | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-14-01 | High | security / docs | skills (usa, contracts) + config | src/paa/config.py:477-479; src/paa/skills/contracts.py:578-580; src/paa/skills/u | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-15-01 | High | consistency / honesty | pipelines.compose / cli / runtime | src/paa/pipelines/compose.py:755-779 (stub runner); src/paa/cli/pipeline.py:749  | confirmed | CONFIRMED (agent-27; code comment acknowledges interim state) | OPEN |
 | F-15-02 | High | correctness / replay-integrity | pipelines.rpc_host | src/paa/pipelines/rpc_host.py:270 (`"ctx.use_skill": _WireMethod("use_skill", Ca | confirmed | CONFIRMED, dormant (agent-27; downgrade proposed to Medium) | OPEN |

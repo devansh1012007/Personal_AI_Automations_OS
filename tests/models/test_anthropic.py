@@ -221,6 +221,10 @@ async def test_a_missing_key_refuses_naming_the_variable_and_the_file(
         assert "./.env" in message
         assert "current working directory" in message
         assert "checked first" in message
+        # R-W2-008: the refusal names the provider itself, not the slot it
+        # happened to fill — "escalation provider" read false when this
+        # provider serves a local/chat row.
+        assert "for the anthropic provider" in message
         assert excinfo.value.details["api_key_env"] == _ENV_KEY
         assert recorder.request is None
     finally:

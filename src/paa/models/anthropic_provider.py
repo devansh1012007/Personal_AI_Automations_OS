@@ -138,7 +138,11 @@ class AnthropicProvider(HttpModelProvider):
         key = resolved_env_or_dotenv(self._api_key_env)
         if not key:
             raise ModelUnavailableError(
-                "no API key is configured for the escalation provider "
+                # ``self.name``, not a hardcoded role: this provider is built
+                # for local/``chat`` rows too, and the openai family reads
+                # the same way — the operator should learn *which* provider
+                # is keyless, not which slot it happened to fill.
+                f"no API key is configured for the {self.name} provider "
                 f"({self._api_key_env} is not set; set it in the environment "
                 "or in ./.env in the current working directory; the "
                 "environment is checked first)",
