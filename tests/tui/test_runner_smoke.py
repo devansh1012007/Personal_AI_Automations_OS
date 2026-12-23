@@ -200,7 +200,7 @@ async def test_gate_note_rides_clear_human_gate_into_the_record() -> None:
     before it reached the ledger record.
     """
     from paa.tui.dispatcher import CommandKind, CommandResult
-    from paa.tui.runner import _execute
+    from paa.tui.runner import _DriveSlot, _execute
 
     class RecordingOrchestrator(FakeOrchestrator):
         def __init__(self) -> None:
@@ -222,7 +222,7 @@ async def test_gate_note_rides_clear_human_gate_into_the_record() -> None:
             "note": "checked and safe",
         },
     )
-    await _execute(rt, result)
+    await _execute(rt, result, _DriveSlot())
     assert rt.orchestrator.calls == [
         {
             "cid": uuid.UUID("12345678-1234-1234-1234-123456789012"),
