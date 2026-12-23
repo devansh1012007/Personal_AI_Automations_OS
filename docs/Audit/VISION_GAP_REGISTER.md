@@ -105,11 +105,19 @@ smoke; the credential-backed vendor run stays owed per
 ### Still true after PR #70 (do not re-audit the rows above)
 
 Retention/compaction; data portability/backup/DR; attention metrics; the scored
-real-model proof; and the named interop acceptance debt: the installer-to-Runtime
-wiring (C1 — the orchestrator seam exists at `src/paa/agents/orchestrator.py:248`,
-but `Runtime.build` constructs `ChiefOrchestrator` with no `package_trust_boundary`
-at `src/paa/runtime.py:936`), the §10.5 vendor smoke, and the C2–C7 residuals,
-all tracked in `docs/plans/2026-12-19-paa-master-completion-spec.md`.
+real-model proof; and the named interop acceptance debt: the §10.5 vendor smoke
+and the C2–C7 residuals, all tracked in
+`docs/plans/2026-12-19-paa-master-completion-spec.md`.
+
+The installer-to-Runtime wiring (C1) was on that list when this addendum was
+written; it has since landed — the 20261221-completion campaign wired it:
+`Runtime.build` calls `_wire_specialists` (`src/paa/runtime.py:1209`, defined at
+`src/paa/runtime.py:1370`), which builds the DB-backed `SpecialistInstallRegistry`
+(`src/paa/marketplace/specialist_registry.py:146`) behind the orchestrator seam
+(`src/paa/agents/orchestrator.py:248`) and passes its boundary as
+`package_trust_boundary` (`src/paa/runtime.py:1230`), with package-bound manifest
+rows projected through `SubagentRegistry.register` (`src/paa/runtime.py:1431`)
+and the boot orphan sweep (`src/paa/runtime.py:1444`).
 
 ### Same-date documentation reconciliation
 

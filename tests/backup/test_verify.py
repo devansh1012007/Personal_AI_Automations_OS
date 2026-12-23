@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from paa.backup import verifier
 from paa.backup.errors import BackupVerificationError
 from paa.backup.exporter import export_backup
 from paa.backup.manifest import LEDGER_TABLE, load_manifest
@@ -155,12 +156,65 @@ class TestTamperRefusals:
         )
 
 
+class TestCanonicalTableSet:
+    def test_a_manifest_that_drops_a_canonical_table_is_refused(
+        self, backup_dir: Path
+    ) -> None:
+        """A manifest that drops a canonical table verifies nothing.
+
+        The per-file checks pass green over the tables that remain, the
+        ledger chain is whole, and the set would restore a partial home
+        with exit 0 — so the missing table is a named verification
+        failure, not a silence.
+        """
+        dropped = "hot_serving_sessions"
+        manifest_path = backup_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        del manifest["tables"][dropped]
+        (backup_dir / "tables" / f"{dropped}.jsonl").unlink()
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+
+        with pytest.raises(
+            BackupVerificationError, match=rf"canonical table\(s\).*{dropped}"
+        ):
+            verify_backup(backup_dir)
+
+
 class TestBoundedReads:
     def test_an_oversized_jsonl_line_is_refused(self, backup_dir: Path) -> None:
         path = backup_dir / "tables" / f"{LEDGER_TABLE}.jsonl"
         path.write_text("x" * (16 * 1024 * 1024 + 1) + "\n", encoding="utf-8")
         with pytest.raises(BackupVerificationError, match="line cap"):
             read_jsonl_rows(path, where="ledger")
+
+    def test_a_table_over_the_row_cap_refuses_without_reading_the_rest(
+        self, backup_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The row cap fires while reading, not after materialization.
+
+        The corrupt line behind the cap is the proof it stopped: a
+        reader that loaded the whole file would refuse on it instead.
+        The real cap is five million rows (pinned by the manifest
+        suite); the mechanism is what is pinned here.
+        """
+        monkeypatch.setattr(verifier, "MAX_TABLE_ROWS", 3)
+        path = backup_dir / "tables" / f"{LEDGER_TABLE}.jsonl"
+        path.write_text("{}\n" * 4 + "not json at all\n", encoding="utf-8")
+        with pytest.raises(BackupVerificationError, match="row cap"):
+            read_jsonl_rows(path, where="ledger")
+
+    def test_a_row_count_under_the_cap_keeps_the_count_refusal(
+        self, backup_dir: Path
+    ) -> None:
+        """Under the cap, the row/count refusal stays where it was and
+        names both numbers — the cap bounds a hostile file, it does not
+        move the manifest's own count contract."""
+        manifest_path = backup_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["tables"][LEDGER_TABLE]["rows"] = 1
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+        with pytest.raises(BackupVerificationError, match="manifest pins 1 rows"):
+            verify_backup(backup_dir)
 
     def test_a_manifest_without_a_ledger_table_is_refused(self, backup_dir: Path) -> None:
         manifest_path = backup_dir / "manifest.json"
@@ -171,6 +225,69 @@ class TestBoundedReads:
         manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
         with pytest.raises(BackupVerificationError, match="no system_state_ledger table"):
             verify_backup(backup_dir)
+
+
+class TestHostileSortKeys:
+    def test_a_non_integer_state_version_is_a_named_refusal_not_a_crash(
+        self, backup_dir: Path
+    ) -> None:
+        """The lineage is ordered by ``state_version`` before any
+        per-row validation runs; a mixed-type column must become a named
+        row refusal inside the verifier, never a ``TypeError`` out of
+        the door (the CLI does not catch one)."""
+        path = backup_dir / "tables" / f"{LEDGER_TABLE}.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[0]["state_version"] = "1"  # a string among the integers
+        path.write_text(
+            "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows), encoding="utf-8"
+        )
+        manifest_path = backup_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        import hashlib
+
+        manifest["tables"][LEDGER_TABLE]["sha256"] = hashlib.sha256(
+            path.read_bytes()
+        ).hexdigest()
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+
+        report = verify_backup(backup_dir)  # must not raise TypeError
+        assert not report.ok
+        assert any(
+            "state_version" in problem
+            for problems in report.chain_problems.values()
+            for problem in problems
+        )
+
+    def test_a_boolean_state_version_is_a_named_refusal_not_a_silent_pass(
+        self, backup_dir: Path
+    ) -> None:
+        """``True`` is an ``int`` subclass, so it survives the naive
+        ``isinstance(version, int)`` check, sorts beside ``1``, and —
+        because ``int(True) == 1`` — recomputes to the SAME digest as the
+        row's original integer: the row verifies green. The explicit
+        ``bool`` rejection is load-bearing; this pins it."""
+        path = backup_dir / "tables" / f"{LEDGER_TABLE}.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[0]["state_version"] = True
+        path.write_text(
+            "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows), encoding="utf-8"
+        )
+        manifest_path = backup_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        import hashlib
+
+        manifest["tables"][LEDGER_TABLE]["sha256"] = hashlib.sha256(
+            path.read_bytes()
+        ).hexdigest()
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+
+        report = verify_backup(backup_dir)
+        assert not report.ok
+        assert any(
+            "state_version" in problem
+            for problems in report.chain_problems.values()
+            for problem in problems
+        )
 
 
 def _ledger_rows(backup_dir: Path) -> list[dict]:

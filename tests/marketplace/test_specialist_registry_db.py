@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -34,18 +35,25 @@ pytest.importorskip(
 )
 
 from paa.config import Settings
+from paa.core.errors import PaaError
 from paa.marketplace.signing import generate_keypair
 from paa.marketplace.specialist_installer import (
     SpecialistInstaller,
     _bare_digest,
 )
+from paa.marketplace.specialist_package import SpecialistDeclaration
 from paa.marketplace.specialist_registry import (
     SPECIALIST_REVOCATIONS_TABLE,
     SpecialistInstallRegistry,
     StagedTreeDigests,
     manifest_row,
 )
-from paa.marketplace.specialist_runtime import RegistryPackageTrustBoundary
+from paa.marketplace.specialist_runtime import (
+    RegistryPackageTrustBoundary,
+    SpecialistRuntime,
+    _declaration_digest,
+)
+from paa.pipelines.rpc_contracts import RunScopedToken, RunScopedTokenClaims
 from paa.runtime import _wire_specialists
 from paa.sandbox.subprocess_backend import SubprocessSandbox
 from paa.storage.relational.database import Database
@@ -112,6 +120,20 @@ async def _installed(
 
 def _boundary(registry: SpecialistInstallRegistry) -> RegistryPackageTrustBoundary:
     return RegistryPackageTrustBoundary(registry=registry)
+
+
+class _UnmintingTokens:
+    """A token-authority stand-in for a resolve-only consult.
+
+    The §7.4 manifest-digest-only door never mints: reaching ``mint``
+    here would mean the door did more than resolve.
+    """
+
+    def mint(self, claims: RunScopedTokenClaims) -> RunScopedToken:
+        raise AssertionError("resolution must not mint a run token")
+
+    def revoke_run(self, run_id: uuid.UUID) -> int:
+        return 0
 
 
 class TestVerdictsOverRealRows:
@@ -277,6 +299,24 @@ class TestFailClosedOverHostileRows:
         # never equals a digest — the row answers nothing.
         assert registry.record_for_package("a" * 64) is None
         assert registry.installed_records() == ()
+        # The manifest-indexed scan holds the same rule: a NULL-digest row
+        # must not project a record, or the §7.4 manifest-digest-only door
+        # would resolve and start a package gate 10 refuses UNTRUSTED_PACKAGE
+        # (a fabricated "None" digest binds no package at all).
+        assert registry.records_for_manifest(_NAME) == ()
+        runtime = SpecialistRuntime(
+            install_registry=registry,
+            artifact_digests=StagedTreeDigests(),
+            tokens=_UnmintingTokens(),
+        )
+        with pytest.raises(PaaError) as refusal:
+            runtime.resolve(
+                _NAME,
+                manifest_digest=_declaration_digest(
+                    SpecialistDeclaration.parse(declaration)
+                ),
+            )
+        assert refusal.value.details["reason"] == "UNKNOWN_PACKAGE"
         # Once the digest is back-filled by the operator, the same row
         # answers — the column is the only thing that was missing.
         conn = sqlite3.connect(str(path))
@@ -333,13 +373,51 @@ class TestTheProductionArtifactBoundary:
         assert computed == record.declaration.content_digest
         # Drift is refused, not raised as an OSError: unreadable tree
         # answers the ARTIFACT_DRIFT refusal (fail-closed, never a crash).
-        from paa.core.errors import PaaError
-
         with pytest.raises(PaaError) as refusal:
             boundary.implementation_digest(
                 str(tmp_path / "nowhere" / "at" / "all"), "main.py"
             )
         assert refusal.value.details["reason"] == "ARTIFACT_DRIFT"
+
+    async def test_a_nested_declaration_named_member_is_payload_not_exclusion(
+        self, tmp_path: Path, db: Database
+    ) -> None:
+        """A nested ``docs/specialist.json`` is payload, not the declaration.
+
+        Gate 2 excluded only the exact root member ``specialist.json``
+        from the approved digest; a member of the same basename nested
+        deeper in the archive is payload that digest covered. The
+        verify-time walk must spell its exclusions by exact relative
+        POSIX path — the same member set gate 2 used — or such a legal
+        package installs and then fails verification forever: computed
+        over fewer files than were approved, the drift never resolves.
+        """
+        kp = generate_keypair()
+        await _trust_key(db, kp.public_b64)
+        installer = SpecialistInstaller(
+            db,
+            scanner=AstSecurityScanner(),
+            sandbox=SubprocessSandbox(),
+            home=tmp_path / "home",
+            approver=_human_approver(),
+        )
+        report = await installer.install(
+            _package(
+                kp.private_b64,
+                kp.public_b64,
+                extra_files={"docs/specialist.json": b'{"note": "docs"}\n'},
+            )
+        )
+        assert report.installed, report.reason
+        registry = SpecialistInstallRegistry(tmp_path / "test.db", tmp_path / "home")
+        registry.ensure_tables()
+        record = registry.record_for_package(_bare_digest(report.package_digest))
+        assert record is not None
+        boundary = StagedTreeDigests()
+        computed = boundary.implementation_digest(
+            record.install_root, record.declaration.implementation_entrypoint
+        )
+        assert computed == record.declaration.content_digest
 
 
 class TestRevocationFailClosed:
