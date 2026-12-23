@@ -567,6 +567,13 @@ class TestTheRefusalMatrix:
             def isolation_level(self) -> IsolationLevel:
                 return IsolationLevel.NAMESPACE
 
+            def python_interpreter(self) -> str:
+                # The real DockerBackend returns the worker image's own
+                # interpreter (see sandbox/docker_backend.py); the smoke
+                # test routes through that contract, so the fixture must
+                # mirror it rather than the host default.
+                return "python3"
+
         kp = generate_keypair()
         sandbox = DockerLikeDryRunSandbox()
         report = await self._install(

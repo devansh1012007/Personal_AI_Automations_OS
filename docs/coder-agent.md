@@ -221,3 +221,44 @@ escalation-failure rendering.
   starts from the last recorded turn.
 - The tool catalogue now includes jailed work tools (read, edit, shell, git) beside the ledger and memory tools, so this agent drives the working tree as well as the runtime. The tools live in `paa.coder` per [ADR-0045](adr/0045-coder-work-tools.md), are jailed by `coder/workspace.py`, edits go via `PatchApplier` and shell via `Sandbox.run`. The deliberate separation the older text recorded is now that a work tool is never a bypass: it always passes the workspace jail and the protected-path check inside the tool, below every permission decision.
 - Token accounting is not surfaced, for the reason in the seam section.
+
+
+## Requested file deliverables and transcript visibility
+
+A final model turn (`stopped_reason=model_finished`) means only that the model
+stopped proposing tools. It is not proof that every requested file was created.
+When a prompt explicitly names file targets after a creation verb (for example,
+"create notes.md"), the CLI checks that each target exists as a regular file
+inside the selected `--workspace`. It reports the number present and names any
+missing targets; a missing or unverifiable target makes the command exit
+non-zero so automation does not mistake a partial result for success.
+
+Two instructions are deliberately *not* treated as deliverables. A target
+whose clause negates it — a negation word *governing the creation verb*
+("Make sure we never create backup.dump", "Don't write secrets.md to
+disk", "Make sure we cannot create backup.dump") — is a request for the
+file's absence, so a run that correctly refuses to create it is complete,
+not incomplete. The negation must sit within two words of the creation
+verb for the guard to drop the target: one ended by a comma or colon
+("Without further ado, create notes.md"), or one sitting further back
+("Skip the preamble and write summary.md"), governs its own preamble
+instead, and the deliverable after it stays checked. And `--mode plan` is
+read-only by design — every mutating tool is refused — so a plan run over
+a prompt that names a file cannot end with that file on disk; the check is
+downgraded to a note there instead of a failure, and the note is only
+printed when a requested file is actually missing, because a file that
+already existed was verified present whatever the mode.
+
+Rooted paths (absolute POSIX, Windows drive, UNC) are extracted and
+presence-checked directly rather than silently skipped: they cannot
+resolve inside the workspace jail by construction, but the check runs in
+the operator's own process — outside the jail — so a rooted file that
+genuinely exists is reported present, and an absent one missing.
+
+This check is intentionally narrow: it does not infer filenames from vague
+goals, inspect file content for semantic correctness, or claim that a
+non-file deliverable is complete. A complete presence check means only that
+the named files exist. Use `--verbose` to print the post-hook, persisted
+per-step transcript (user/assistant turns, tool calls and tool results) when
+investigating an incomplete run. The session id and resume command are still
+printed so the operator can continue the same task.
