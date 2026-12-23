@@ -26,7 +26,7 @@ the archive at the bottom. Keep prose out — this is a register, not a report.
   GitHub-side facts are the orchestrator's B1 record)** — the rows
   below were captured at the PR #18 campaign close-out merge and later closes
   (PRs #19–#45) are recorded in the archive sections and in
-  `docs/audit/remediation/progress.md`. The sandbox was
+  `docs/Audit/remediation/progress.md`. The sandbox was
   recycled again before this docs update — the first update pass's working tree
   was lost unpushed; its patch survived in `download/docs-update-backup/` and is
   applied here (the register discipline earning its keep again). The venv is
@@ -342,7 +342,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 - **Tail closed 2026-12-18 (PRs #37–#45): the old "568 remaining" figure is dead —
   ALL 673 audit findings now carry a terminal status** (41 FIXED-PR5 + 33 FIXED-P1 +
   586 FIXED-ON-TOUCH + 13 WONTFIX-DOCUMENTED); the running count and per-row
-  dispositions live in `docs/audit/remediation/progress.md`.
+  dispositions live in `docs/Audit/remediation/progress.md`.
 
 
 ### Deliverables of the Wave 7 campaign (download/ artifacts)
@@ -406,7 +406,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 ### Closed campaign: P2-MEDIUM-VERIFY — the audit ledger's MEDIUM reconciliation, all 180 rows (2026-12-18, closed — waves landed as PRs #37/#38/#39/#40 + the bookkeeping PR)
 
 - Run dir: `docs/agent-ops/archive/20261218-p2m-verify/`; plan basis:
-  `docs/audit/remediation/phase-p2-p3-medium-low.md` (the P2 module-batch recipe).
+  `docs/Audit/remediation/phase-p2-p3-medium-low.md` (the P2 module-batch recipe).
   Branches: `ops/20261218-p2m-verify-w1` (wave 1 bookkeeping, PR #37) and the
   batch branches `audit/p2m-cli` (PR #38), `audit/p2m-agents-improvement` (PR #39),
   `audit/p2m-small` (PR #40), plus this bookkeeping branch (waves 2-4).
