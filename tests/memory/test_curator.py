@@ -346,8 +346,15 @@ class TestReconcilePreview:
     async def test_a_store_outage_during_preview_is_best_effort(
         self, db: Database, repo: FactRepository
     ) -> None:
-        """A failing preview counts as one phase error; the pass completes
-        with the same best-effort guarantee the deleting pass has."""
+        """A store outage during preview degrades to no report; the pass
+        completes fully so the maintenance loop advances.
+
+        The daemon only marks the preview done when the pass completed
+        fully, so an error here would brick every later delete phase —
+        the loop would stay in preview forever. Degrade is the contract,
+        the deleting pass's own best-effort guarantee applied to the
+        preview tick.
+        """
 
         class _ExplodingVectors:
             async def count(self, name: str) -> int:
@@ -357,7 +364,7 @@ class TestReconcilePreview:
             db, vector_store=_ExplodingVectors()
         ).run_maintenance(dry_run=True)
 
-        assert report.errors == 1
+        assert report.errors == 0
         assert report.vectors_reconciled == 0
         assert CurationPhase.RECONCILE_VECTORS in report.completed_phases
 

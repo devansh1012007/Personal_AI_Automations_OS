@@ -454,6 +454,45 @@ class MemoryCurator:
         """
         if self._vectors is None:
             return
+        if dry_run:
+            # Preview only: count the drop set through the read-only
+            # mirror of retain_only; a preview must delete nothing.
+            # Two degrades, never errors: a store predating the
+            # count_stale hook (out-of-tree implementor of the old
+            # contract) logs and reports 0 — and so does a store outage,
+            # because the daemon only advances past a preview the pass
+            # completed fully, so a preview error would brick every
+            # later delete phase (decay, consolidate, orphans), a
+            # regression the deleting path never had.
+            try:
+                live = {
+                    r["id"]
+                    for r in await self._db.fetch_all(
+                        "SELECT id FROM hot_serving_active_facts "
+                        "WHERE embedding_status = 'indexed' "
+                        "AND superseded_by IS NULL"
+                    )
+                }
+                count = await self._vectors.count("active_facts")
+                if count:
+                    counter = getattr(self._vectors, "count_stale", None)
+                    if counter is None:
+                        log.warning(
+                            "curator.vector_reconcile_unsupported",
+                            store=type(self._vectors).__name__,
+                            indexed=count,
+                        )
+                    else:
+                        report.vectors_reconciled = await counter(
+                            "active_facts", live
+                        )
+            except Exception as exc:
+                log.warning(
+                    "curator.vector_reconcile_preview_unavailable",
+                    store=type(self._vectors).__name__,
+                    error=str(exc),
+                )
+            return
         try:
             live = {
                 r["id"]
@@ -464,22 +503,6 @@ class MemoryCurator:
             }
             count = await self._vectors.count("active_facts")
             if not count:
-                return
-            if dry_run:
-                # Preview only: count the drop set through the read-only
-                # mirror of retain_only; a preview must delete nothing.
-                # A store predating the count_stale hook (out-of-tree
-                # implementor of the old contract) degrades to 0 rather
-                # than erroring, mirroring the retain_only degrade below.
-                counter = getattr(self._vectors, "count_stale", None)
-                if counter is None:
-                    log.warning(
-                        "curator.vector_reconcile_unsupported",
-                        store=type(self._vectors).__name__,
-                        indexed=count,
-                    )
-                    return
-                report.vectors_reconciled = await counter("active_facts", live)
                 return
             # Each backend implements retain_only with its native deletion
             # primitive. The relational table is authoritative: points for
