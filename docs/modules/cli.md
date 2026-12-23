@@ -55,7 +55,7 @@ recovery is opt-in per command (an operator decision, `coder/agent.py:139`);
 `--mode ask|plan|accept_edits|bypass`, `--yes` (auto-approve), `--max-steps`,
 `--allow`/`--deny`, `--resume`, `--list-tools`. Confirm callback: `always_yes`
 under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
-(`cli/coder.py:233` — the callbacks at `:441`/`:447`).
+(`cli/coder.py:257` — the callbacks at `:514`/`:520`).
 
 ### `paa init` — the onboarding wizard (`init_wizard.py`)
 
