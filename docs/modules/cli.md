@@ -7,7 +7,7 @@
 - **Main responsibility:** The `paa` Typer command line — the primary human entry point; every command except `serve` is one-shot (build Runtime, do one thing, print, close).
 - **Architectural layer:** Edge
 - **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`)
-- **Public interfaces:** `app` (`cli/main.py:59`), `register_agent` (`cli/coder.py:85`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:37`)
+- **Public interfaces:** `app` (`cli/main.py:59`), `register_agent` (`cli/coder.py:86`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:37`)
 - **Other modules that depend on it:** `runtime.py` (all commands build `Runtime`), `coder/agent.py` (`paa agent`)
 
 ## Purpose and responsibilities

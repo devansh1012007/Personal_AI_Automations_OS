@@ -214,7 +214,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-05-13 | Low | security | api/app.py + ledger/mandate.py | src/paa/api/app.py:342-345 (`basis=MandateBasis(body.basis)` — client-chosen); s | confirmed | not individually verified | OPEN |
 | F-06-05 | Low | security / consistency | paa.sandbox.base | src/paa/sandbox/base.py:346-353 (`if len(self.env) > 40 and "SYSTEMROOT" in uppe | confirmed | not individually verified | OPEN |
 | F-06-06 | Low | security (path containment / TOCTOU) | paa.sandbox.base, paa.sandbox.docker_bac | src/paa/sandbox/base.py:614-634 (`resolve_workspace` follows symlinks and return | likely | not individually verified | OPEN |
-| F-06-07 | Low | consistency / docs | paa.config.SandboxSettings | src/paa/config.py:488-489 (declaration, docstring "Deny network egress unless th | confirmed | not individually verified | OPEN |
+| F-06-07 | Low | consistency / docs | paa.config.SandboxSettings | src/paa/config.py:607-608 (declaration, docstring "Deny network egress unless th | confirmed | not individually verified | OPEN |
 | F-06-08 | Low | correctness (process cleanup) | paa.sandbox.subprocess_backend | src/paa/sandbox/subprocess_backend.py:1314 (early return when `returncode` is se | confirmed | not individually verified | OPEN |
 | F-06-09 | Low | correctness (process cleanup) | paa.sandbox.wsl_backend | src/paa/sandbox/wsl_backend.py:367-377 (`proc.kill()` on the wsl.exe client; no  | suspected | not individually verified | OPEN |
 | F-07-09 (merged alias — see canonical) | Low | docs / consistency | memory/decay.py + daemon.py | src/paa/memory/decay.py:131-137 ("Evicted facts are compressed to a one-line sum | confirmed | not individually verified | OPEN |
@@ -247,7 +247,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-12-09 | Low | correctness | storage.queue (both backends) | src/paa/storage/queue/sqlite_backend.py:258-276 (`ack` — no `claimed_by` predica | confirmed | not individually verified | OPEN |
 | F-12-13 | Low | testing | storage.queue (redis_backend) | tests/storage/test_queue.py:724-798 (four tests, each `pytest.skip` without a li | confirmed | not individually verified | OPEN |
 | F-13-07 | Low | consistency | models/router | `src/paa/models/router.py:507-515` (record, then invoke); `:737-744` (write-befo | confirmed | not individually verified | OPEN |
-| F-13-08 | Low | performance / docs | models/_http | `src/paa/models/_http.py:277-282` (single float `timeout=min(effective_timeout,  | likely | not individually verified | OPEN |
+| F-13-08 | Low | performance / docs | models/_http | `src/paa/models/_http.py:375-380` (single float `timeout=min(effective_timeout,  | likely | not individually verified | OPEN |
 | F-13-09 | Low | correctness | models/base | `src/paa/models/base.py:762-765` (`if schema.get("additionalProperties") is Fals | confirmed | not individually verified | OPEN |
 | F-13-10 | Low | ux / operations | models/__init__, cli | `src/paa/models/__init__.py:134-139` (echo built as the local tier from settings | confirmed | not individually verified | OPEN |
 | F-14-08 | Low | consistency / ux | skills/adapters/claw_hub | src/paa/skills/adapters/claw_hub.py:410 (frontmatter `env_allowlist` parsed into | confirmed | not individually verified | OPEN |
@@ -376,7 +376,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-12-11 | Improvement | robustness | storage.coldlake | src/paa/storage/coldlake/cas.py:229-257 (`put` holds the whole payload; no cap), | confirmed | not individually verified | OPEN |
 | F-12-12 | Improvement | ops | storage.coldlake | src/paa/storage/coldlake/cas.py:615-626 (`clear_staging` — no caller in src/), : | confirmed | not individually verified | OPEN |
 | F-13-13 | Improvement | consistency / performance | memory/creator (consumer of models) | `src/paa/memory/creator.py:1007-1015` (`_is_transient` re-encodes 408/429/>=500  | confirmed | not individually verified | OPEN |
-| F-13-14 | Improvement | testing | tests/models | `tests/models/conftest.py:18-20` (`FAKE_KEY = "sk-test-..."` matches `_SECRET_PA | confirmed | not individually verified | OPEN |
+| F-13-14 | Improvement | testing | tests/models | `tests/models/conftest.py:19-21` (`FAKE_KEY = "sk-test-..."` matches `_SECRET_PA | confirmed | not individually verified | OPEN |
 | F-14-16 | Improvement | security / design | skills/adapters/registry | src/paa/skills/adapters/registry.py:216-248 (`entry.load()` imports third-party  | confirmed | not individually verified | OPEN |
 | F-17-18 | Improvement | ux / safety | cli/main.py | src/paa/cli/main.py:357-590 (rollback acts immediately; its safety is the journa | confirmed | not individually verified | OPEN |
 | F-17-19 | Improvement | ux | cli/main.py | src/paa/cli/main.py:781-794 (validates, then prints "Set PAA_POLICY__MODE=… in y | confirmed | not individually verified | OPEN |
