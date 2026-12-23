@@ -82,7 +82,7 @@ Runtime.build()
   └─ ChiefOrchestrator
 ```
 
-`src/paa/runtime.py:583`.
+`src/paa/runtime.py:1043`.
 
 ### 2. Optional backends degrade; they never raise
 
@@ -119,7 +119,7 @@ machine, so the default is a workspace jail + Job Object caps + AST pre-scan,
 documented as materially weaker than gVisor. A caller can branch on
 `isolation_level.is_real_containment`.
 
-`src/paa/sandbox/base.py:56`, `docs/adr/0006`.
+`src/paa/sandbox/base.py:99`, `docs/adr/0006`.
 
 ### 6. Provider-agnostic model layer with explicit escalation
 
