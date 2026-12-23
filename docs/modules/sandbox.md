@@ -62,7 +62,7 @@ subprocess backend (`sandbox/base.py:26`).
   a failed diagnostic is normalised identically by the CLI and the TUI.
 - `sandbox_report_rows(facts)`: the one renderer both surfaces use, so the
   two cannot drift into disagreeing about the same host.
-- `SandboxSession` (`sandbox/base.py:492`) + `Sandbox.open` (:791) / `Sandbox.run_within`
+- `SandboxSession` (`sandbox/base.py:492`) + `Sandbox.open` (:906) / `Sandbox.run_within`
   (`:767`): the **duplex, long-lived** execution contract (SPEC 2 C5.2) — `open(spec)`
   returns a session with `read` (`:554`, one chunk, `b""` = EOF, `TimeoutError`
   on an empty wait), `write` (`:565`) and `close` (`:577`, idempotent, returns
@@ -93,8 +93,8 @@ subprocess backend (`sandbox/base.py:26`).
   session's whole lifetime, a whole-tree kill (SIGTERM grace, then SIGKILL to
   the root's process group and every `run_within` child's) on
   close/cancel/timeout/breach/root death, and `run_within`
-  (`subprocess_backend.py:1213`) for one-shots inside the envelope. `run()`
-  (`subprocess_backend.py:1229`) is a thin wrapper over `open()`: seal stdin,
+  (`subprocess_backend.py:1228`) for one-shots inside the envelope. `run()`
+  (`subprocess_backend.py:1244`) is a thin wrapper over `open()`: seal stdin,
   drain stdout, await the exit under the spec's budget, `close()` — no spawn
   logic of its own. There is deliberately **no `setrlimit`**: it would need
   `preexec_fn`, which is unsafe in a threaded parent, and would make the
