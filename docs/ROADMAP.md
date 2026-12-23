@@ -55,7 +55,7 @@ ADR-0053) exist.
   are in the record. Still owed: the credential-backed vendor-harness smoke over every
   shipped vendor row (interop spec §10.5), and what crosses the boundary unobserved is
   still unmeasured. The built-in loop has a supported replacement now: `paa submit
-  --pipeline` (src/paa/cli/main.py:155, src/paa/pipelines/registry.py:419).
+  --pipeline` (src/paa/cli/main.py:156, src/paa/pipelines/registry.py:419).
 
 The honest summary: *a well-engineered runtime that has not yet done real work for a
 real person.* The sequence below is ordered to fix that first.

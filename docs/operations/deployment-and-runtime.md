@@ -43,7 +43,7 @@ Programmatic: `Runtime.build()` (`src/paa/runtime.py:1030`):
    (`runtime.py:973`).
 
 CLI one-shot commands build a `Runtime`, do one thing, print, and close
-(`cli/main.py:116`). `paa serve` builds one `Runtime`, starts the `Daemon` and
+(`cli/main.py:118`). `paa serve` builds one `Runtime`, starts the `Daemon` and
 FastAPI app over it (`cli/main.py:794`).
 
 ## Daemon loops
@@ -99,7 +99,7 @@ changes future behaviour; it does not bring deleted facts back. To restore a
 deleted fact, re-run the creator over its persisted signal: facts carry
 `source_signal_id` into `cold_lake_signals` (`src/paa/memory/facts.py:295`),
 and `MemoryCreator.run_batch` claims `unprocessed` signals
-(`src/paa/memory/creator.py:1293`). The operator steps are: set the affected
+(`src/paa/memory/creator.py:1442`). The operator steps are: set the affected
 signal(s) back to `unprocessed`, then `paa memory drain` (or
 `POST /memory/drain`, `src/paa/api/app.py:274`). The creator is
 deterministic and replay-stable (`src/paa/memory/creator.py:196`), so the
@@ -108,7 +108,7 @@ still apply on replay. Code revert restores neither the facts nor the
 retention clocks — `use_count`/`last_queried_at` reset on replay.
 
 **Backlog watch (no throttle dial).** `drain_pending_embeddings` moves one
-batch of 100 per call (`src/paa/memory/creator.py:1558`) and the daemon
+batch of 100 per call (`src/paa/memory/creator.py:1867`) and the daemon
 drain-calls back-to-back while signals keep arriving
 (`src/paa/daemon.py:254`), so a large backlog drains at embedder speed with
 no rate dial — observe `memory.embedding_drain` `pending_count`
