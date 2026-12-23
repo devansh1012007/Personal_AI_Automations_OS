@@ -299,22 +299,21 @@ class TestRunnerSeam:
             args={"correlation_id": "12345678-1234-1234-1234-123456789012"},
             note=None,
         )
-        transcript: list[str] = []
         # The drive slot is loop-local state (issue #119): a fresh empty slot
         # gives the seam the same shape the live loop passes it.
         slot = _DriveSlot()
-        text = await _execute(rt, result, transcript, LIGHT_THEME, slot)
-        # The immediate echo is the in-flight line, in the success colour.
-        assert text == "driving 12345678-1234-1234-1234-123456789012 (cancel or Ctrl+C aborts)"
-        assert f"[{LIGHT_THEME.colour('dashboard.success')}]driving[" in transcript[0]
-        # The outcome (and its colours) now arrives through the loop's reaper.
+        output = await _execute(rt, result, slot)
+        assert output is not None
+        # The immediate echo is the in-flight line, plain and success-toned.
+        assert output.text == (
+            "driving 12345678-1234-1234-1234-123456789012 (cancel or Ctrl+C aborts)"
+        )
+        assert output.style == "dashboard.success"
+        # The outcome (and its severity) now arrives through the loop's reaper.
         await slot.task
-        reaped = _reap_drive(slot, transcript, LIGHT_THEME)
+        reaped = _reap_drive(slot)
         assert reaped is not None
-        echo, failed = reaped
-        # The pending (not-ok) colour is the light theme's, not "yellow".
-        assert f"[{LIGHT_THEME.colour('dashboard.outcome.pending')}]" in transcript[1]
-        assert f"[{LIGHT_THEME.colour('dashboard.error')}]error:" in transcript[2]
-        assert echo == "ran 12345678-1234-1234-1234-123456789012 -> FAILED"
-        # A FAILED outcome colours the echo as a failure, not a success.
-        assert failed
+        # The reaped message names a theme token; the light theme decides the
+        # colour — a FAILED-with-error outcome is the error token, not "yellow".
+        assert LIGHT_THEME.colour(reaped.style) == LIGHT_THEME.colour("dashboard.error")
+        assert reaped.text.endswith("-> FAILED\nerror: boom")

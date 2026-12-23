@@ -27,7 +27,7 @@ redrawn after each command, never concurrently with a blocking stdin read;
 this avoids moving the prompt or appending repeated dashboard copies to the
 terminal scrollback. The loop ends on ``q``/``:quit``, on EOF (Ctrl-D), or on Ctrl+C at the prompt.
 
-Side effects produce transcript lines (``text = await _execute(...)``); display
+Side effects produce a message (``output = await _execute(...)``); display
 results are :class:`rich.console.Group` panels returned from a helper. Both get
 printed between dashboard redraws, so the operator always sees fresh state when
 they type a command.
@@ -42,7 +42,7 @@ import signal
 import threading
 import uuid
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 import structlog
 from rich.console import Console
@@ -90,7 +90,22 @@ async def _gather_rows(
     rows: list[CorrelationRow] = []
     failures = errors if errors is not None else []
     try:
-        heads = await rt.ledger.open_correlations()
+        if hasattr(rt.ledger, "read_correlation"):
+            from paa.ledger.recovery import open_task_correlations
+
+            heads = await open_task_correlations(
+                rt.ledger,
+                limit=_PANEL_SCAN_LIMIT,
+                newest_first=True,
+                page_size=1_000,
+                max_scanned=1_000,
+            )
+            # Select the freshest N tasks within a 1,000-lineage scan budget,
+            # then preserve the table's previous oldest-to-newest display order.
+            heads.reverse()
+        else:
+            # Minimal test doubles expose only the old head-list contract.
+            heads = await rt.ledger.open_correlations()
     except Exception as exc:  # pragma: no cover - defensive
         log.warning("tui.rows_failed", error=str(exc))
         failures.append(f"ledger read failed ({type(exc).__name__})")
@@ -158,10 +173,13 @@ async def _build_info(
     # info dict feeds the dashboard "open tasks" row and the ``/health``
     # mirror, which consume id strings.
     try:
-        open_tasks = [
-            str(_correlation_id_of(head))
-            for head in await rt.ledger.open_correlations()
-        ]
+        if hasattr(rt.ledger, "read_correlation"):
+            from paa.ledger.recovery import open_task_correlations
+
+            heads = await open_task_correlations(rt.ledger, limit=None)
+        else:
+            heads = await rt.ledger.open_correlations()
+        open_tasks = [str(_correlation_id_of(head)) for head in heads]
     except Exception as exc:  # pragma: no cover - defensive
         log.warning("tui.open_tasks_failed", error=str(exc))
         open_tasks = []
@@ -532,6 +550,17 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
     return await _read_on_daemon_thread(_real_read)
 
 
+class CommandOutput(NamedTuple):
+    """One command's plain-text message and the theme token that styles it.
+
+    Plain on purpose: the loop prints ``text`` as a ``Text``, which never parses
+    markup, so anything shaped like ``[red]`` would reach the screen literally.
+    """
+
+    text: str
+    style: str = "dashboard.success"
+
+
 def _install_interrupt_handler(
     loop: asyncio.AbstractEventLoop, on_interrupt: Callable[[], None]
 ) -> Callable[[], None] | None:
@@ -606,17 +635,16 @@ class _DriveSlot:
         return self.task is not None and not self.task.done()
 
 
-def _reap_drive(
-    slot: _DriveSlot, transcript: list[str], theme: Theme
-) -> tuple[str, bool] | None:
+def _reap_drive(slot: _DriveSlot) -> CommandOutput | None:
     """Harvest a *finished* drive task and clear the slot.
 
-    Returns ``(echo text, failed)`` or ``None`` when there is nothing to
-    reap. The loop prints the echo only after a read has completed, so a
-    drive outcome never lands under the operator's active prompt (the
-    pinned no-redraw-while-stdin-is-active contract). A cancelled drive is
-    the operator's cancel, not a failure; a refused one (``PaaError`` out
-    of ``rt.run``) is reported like the pre-fix inline refusal was.
+    Returns the :class:`CommandOutput` to echo, or ``None`` when there is
+    nothing to reap. The loop prints the echo only after a read has
+    completed, so a drive outcome never lands under the operator's active
+    prompt (the pinned no-redraw-while-stdin-is-active contract). A cancelled
+    drive is the operator's cancel, not a failure; a refused one (``PaaError``
+    out of ``rt.run``) is reported like the pre-fix inline refusal was — plain
+    text with the error severity, never literal markup.
     """
     task = slot.task
     if task is None or not task.done():
@@ -624,56 +652,46 @@ def _reap_drive(
     cid = slot.cid or "unknown"
     slot.task = None
     slot.cid = None
-    error = theme.colour("dashboard.error")
     if task.cancelled():
-        transcript.append(f"[{error}]cancelled[/{error}] {cid}")
-        return (f"cancelled {cid}", False)
+        return CommandOutput(f"cancelled {cid}")
     exc = task.exception()
     if exc is not None:
-        transcript.append(f"[{error}]error:[/{error}] {exc}")
-        return (str(exc), True)
+        return CommandOutput(redact(str(exc)), "dashboard.error")
     outcome = task.result()
-    ok = theme.colour("dashboard.outcome.ok")
-    colour = ok if getattr(outcome, "ok", False) else theme.colour(
-        "dashboard.outcome.pending"
-    )
-    transcript.append(f"[{colour}]ran[/{colour}] {cid} -> {outcome.phase.value}")
+    summary = f"ran {cid} -> {outcome.phase.value}"
     err = getattr(outcome, "error", None)
     if err:
-        transcript.append(f"[{error}]error:[/{error}] {err}")
-    # A failed outcome is a failure: the loop colours the echo by this flag,
-    # so ``ok=False`` must not ride the success colour.
-    return (f"ran {cid} -> {outcome.phase.value}", not getattr(outcome, "ok", True))
+        return CommandOutput(f"{summary}\nerror: {redact(str(err))}", "dashboard.error")
+    # A failed outcome is a failure: ``ok=False`` must not ride the success
+    # token — it renders with the pending severity until the truth lands.
+    if not getattr(outcome, "ok", False):
+        return CommandOutput(summary, "dashboard.outcome.pending")
+    return CommandOutput(summary)
 
 
-async def _execute(
-    rt: Any, result: CommandResult, transcript: list[str], theme: Theme, drive: _DriveSlot
-) -> str | None:
-    """Run a side-effecting command; append transcript lines; return text or None.
+async def _execute(rt: Any, result: CommandResult, drive: _DriveSlot) -> CommandOutput | None:
+    """Run a side-effecting command; return what to tell the operator, or None.
 
     ``drive`` is the loop-owned slot the DRIVE branch parks its task in;
     pass :class:`_DriveSlot()` for direct/unit calls.
     """
     args = result.args
     cid_raw = args.get("correlation_id")
-    ok = theme.colour("dashboard.outcome.ok")
-    error = theme.colour("dashboard.error")
 
     match result.kind:
         case CommandKind.NEW if "goal" in args:
             goal = args["goal"]
             cid = await rt.submit(goal, modality=ComplexityModality.STANDARD)
-            transcript.append(f"[{ok}]submitted[/{ok}] {cid} for: {goal}")
-            return f"submitted {cid}\n{goal}"
+            return CommandOutput(f"submitted {cid}\n{goal}")
         case CommandKind.DRIVE:
             if not cid_raw:
-                return f"[{error}]drive requires an id[/{error}]"
+                return CommandOutput("drive requires an id", "dashboard.error")
             if drive.busy():
                 # One drive at a time (issue #119): the runtime has no
                 # per-cid concurrency guard, so the UI owns the invariant.
-                return (
-                    f"[{error}]already driving {drive.cid or 'a task'}: "
-                    f"one drive at a time[/{error}]"
+                return CommandOutput(
+                    f"already driving {drive.cid or 'a task'}: one drive at a time",
+                    "dashboard.error",
                 )
             # The run must be a task, never an inline await: parking the
             # loop inside rt.run froze the dashboard for the whole agent
@@ -682,12 +700,11 @@ async def _execute(
             task = asyncio.ensure_future(rt.run(_parse_correlation_id(cid_raw)))
             drive.task = task
             drive.cid = cid_raw
-            transcript.append(f"[{ok}]driving[/{ok}] {cid_raw}")
-            return f"driving {cid_raw} (cancel or Ctrl+C aborts)"
+            return CommandOutput(f"driving {cid_raw} (cancel or Ctrl+C aborts)")
         case CommandKind.CANCEL:
             drive_task = drive.task
             if drive_task is None or drive_task.done():
-                return f"[{error}]no drive in flight[/{error}]"
+                return CommandOutput("no drive in flight", "dashboard.error")
             # Cancel, then await the unwind: the runtime closes the run row
             # shielded on cancellation (Runtime._run_recorded catches
             # BaseException), so the row's FAILED write lands before this
@@ -715,10 +732,10 @@ async def _execute(
             # outcome/exception when the drive completed instead — a
             # completed drive must never be misreported as cancelled and
             # have its outcome discarded.
-            reaped = _reap_drive(drive, transcript, theme)
+            reaped = _reap_drive(drive)
             # The None arm is unreachable — the await above finished the
             # task — but the reaper returns Optional, so it is narrowed.
-            return reaped[0] if reaped is not None else None
+            return reaped
         case CommandKind.GATE:
             if cid_raw is None:
                 # Dead code on the loop path — dispatch() already refuses a
@@ -726,7 +743,7 @@ async def _execute(
                 # and future callers drive directly, and a bare assert here
                 # crashed that path where the house shape is the same
                 # usage-error return the flagless decision form below takes.
-                return f"[{error}]gate requires a correlation id[/{error}]"
+                return CommandOutput("gate requires a correlation id", "dashboard.error")
             # The dispatcher carries the decision tri-state ("y"/"n"/""):
             # "" means no --approve/--reject flag was given. A bare
             # `gate <id>` must never record a decision — collapsing it to
@@ -734,7 +751,7 @@ async def _execute(
             # flagless form with usage instead.
             decision = args.get("approved", "")
             if not decision:
-                return f"[{error}]gate requires --approve or --reject[/{error}]"
+                return CommandOutput("gate requires --approve or --reject", "dashboard.error")
             approved: bool | None = decision == "y"
             # The dispatcher parses --note into args["note"]; the operator's
             # rationale rides clear_human_gate into the ledger record.
@@ -742,33 +759,26 @@ async def _execute(
             state = await rt.orchestrator.clear_human_gate(
                 _parse_correlation_id(cid_raw), approved=approved, note=note
             )
-            transcript.append(f"[{ok}]gate cleared[/{ok}] {cid_raw} approved={approved}")
-            return f"gate cleared: {state.phase.value}"
-        case CommandKind.HELP:
-            transcript.append(result.note or "help shown")
-            return None
-        case CommandKind.REFRESH:
-            # The next loop iteration takes and renders a fresh snapshot.
-            return None
+            return CommandOutput(f"gate cleared: {state.phase.value}")
         case CommandKind.QUIT:
-            return "quitting"
-        case CommandKind.IGNORE:
-            # Dispatcher contract: a blank line is swallowed and the loop
-            # continues — nothing to run, nothing to print.
-            return None
-        case CommandKind.STATUS | CommandKind.LEDGER | CommandKind.DOCTOR:
-            # Display-only: there is no side effect to run here;
-            # _display_panels renders the view. Raising would propagate out
-            # of run_tui and kill the whole dashboard on the first
-            # `status` / `ledger` / `doctor`.
+            return CommandOutput("quitting")
+        case (
+            CommandKind.HELP
+            | CommandKind.REFRESH
+            | CommandKind.IGNORE
+            | CommandKind.STATUS
+            | CommandKind.LEDGER
+            | CommandKind.DOCTOR
+        ):
+            # No side effect to run here: the next loop iteration redraws, and
+            # _display_panels renders the view. Raising would propagate out of
+            # run_tui and kill the dashboard on the first `status` / `doctor`.
             return None
         case _:
             raise ValueError(f"unhandled kind: {result.kind}")
 
 
-async def _display_panels(
-    rt: Any, result: CommandResult, transcript: list[str], theme: Theme
-) -> list[Any]:
+async def _display_panels(rt: Any, result: CommandResult, theme: Theme) -> list[Any]:
     """Build Rich panels for purely-display commands."""
     panels: list[Any] = []
     kind = result.kind
@@ -894,7 +904,6 @@ async def run_tui(
         asyncio.get_running_loop(), on_interrupt
     )
     try:
-        transcript: list[str] = []
         while True:
             task_errors: list[str] = []
             rows = await _gather_rows(rt, errors=task_errors)
@@ -971,15 +980,9 @@ async def run_tui(
             if drive.task is not None and drive.task.done():
                 # Echo the drive outcome now that the read has completed —
                 # whether it finished mid-read or together with the line.
-                reaped = _reap_drive(drive, transcript, active)
+                reaped = _reap_drive(drive)
                 if reaped is not None:
-                    text, failed = reaped
-                    style = (
-                        active.colour("dashboard.error")
-                        if failed
-                        else active.colour("dashboard.success")
-                    )
-                    console.print(Text(text, style=style))
+                    console.print(Text(reaped.text, style=active.colour(reaped.style)))
             if raw is None:
                 break
 
@@ -995,11 +998,11 @@ async def run_tui(
                 continue
 
             try:
-                echo = await _execute(rt, result, transcript, active, drive)
-                if echo:
-                    console.print(Text(echo, style=active.colour("dashboard.success")))
+                output = await _execute(rt, result, drive)
+                if output:
+                    console.print(Text(output.text, style=active.colour(output.style)))
 
-                for panel in await _display_panels(rt, result, transcript, active):
+                for panel in await _display_panels(rt, result, active):
                     console.print(panel)
             except Exception as exc:
                 # A refusing new/drive/gate raises here (a double-approve
@@ -1032,15 +1035,9 @@ async def run_tui(
         # the run) and the exception is retrieved, never left for the GC to
         # warn "Task exception was never retrieved".
         if drive.task is not None and drive.task.done():
-            reaped = _reap_drive(drive, transcript, active)
+            reaped = _reap_drive(drive)
             if reaped is not None:
-                text, failed = reaped
-                style = (
-                    active.colour("dashboard.error")
-                    if failed
-                    else active.colour("dashboard.success")
-                )
-                console.print(Text(text, style=style))
+                console.print(Text(reaped.text, style=active.colour(reaped.style)))
         drive_task = drive.task
         if drive_task is not None and not drive_task.done():
             # Leaving with a drive still in flight (EOF / quit) cancels it

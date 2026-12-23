@@ -31,7 +31,6 @@ from paa.core.errors import PaaError
 from paa.ledger.replay import TaskPhase
 from paa.tui.dispatcher import CommandKind, CommandResult
 from paa.tui.runner import run_tui
-from paa.tui.theme import DEFAULT_THEME
 
 _CID = "12345678-1234-1234-1234-123456789012"
 
@@ -371,11 +370,10 @@ async def test_an_interrupt_between_reads_quits_without_waiting_for_a_line(
 # 5 — the bare GATE assert is a usage error now (drives direct-_execute).
 async def test_gate_without_a_correlation_id_is_a_usage_error_not_an_assert() -> None:
     result = CommandResult(kind=CommandKind.GATE, args={"approved": "y"})
-    text = await runner._execute(
-        SimpleNamespace(), result, [], DEFAULT_THEME, runner._DriveSlot()
-    )
-    assert isinstance(text, str)
-    assert "gate requires a correlation id" in text
+    output = await runner._execute(SimpleNamespace(), result, runner._DriveSlot())
+    assert output is not None
+    assert "gate requires a correlation id" in output.text
+    assert output.style == "dashboard.error"
 
 
 # 5b — the refused-drive shape survives as a task: refusal printed, loop alive.

@@ -1055,7 +1055,7 @@ def test_side_effect_commands_have_no_placeholder_panel() -> None:
         CommandKind.IGNORE,
     ):
         panels = asyncio.run(
-            _display_panels(rt, CommandResult(kind=kind), [], DEFAULT_THEME)
+            _display_panels(rt, CommandResult(kind=kind), DEFAULT_THEME)
         )
         assert panels == [], f"{kind} must print no placeholder panel"
 
