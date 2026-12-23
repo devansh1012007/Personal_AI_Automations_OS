@@ -220,7 +220,7 @@ LOC = `wc -l`. "(targeted)" = key sections read, not every line.
 - Confidence: likely
 - Category: docs / consistency
 - Component: docs/adr/0042 + CI embed-image job
-- Location: docs/adr/0042:61-67 — "CI asserts the separation. Inside the embed image, `import sentence_transformers` succeeds … the real-embedder parity suite (the A5b criterion) **runs only inside the embed image**, and its skip in a base-image run is logged"; the actual job (ci.yml:624-660) performs four `docker run` assertions (torch-free :632-636, hash-fallback marker :647, import :652, `pip check` :654-660) and never runs pytest inside `PAA_EMBED_IMAGE`; the parity suite itself (tests/storage/test_vector.py:1048, `requires_embeddings`) runs on the *host* in the gate's `all` shape.
+- Location: docs/adr/0042:61-67 — "CI asserts the separation. Inside the embed image, `import sentence_transformers` succeeds … the real-embedder parity suite (the A5b criterion) **runs only inside the embed image**, and its skip in a base-image run is logged"; the actual job (ci.yml:924-1055) performs four `docker run` assertions (torch-free :1013-1022, hash-fallback marker :1027, import :1041, `pip check` :1043-1049) and never runs pytest inside `PAA_EMBED_IMAGE`; the parity suite itself (tests/storage/test_vector.py:1048, `requires_embeddings`) runs on the *host* in the gate's `all` shape.
 - Root cause: the ADR's CI description was written broader than the implemented job.
 - Trigger: a reader auditing the embed image's real-embedder behavior (model download/selection inside the image) would assume it is CI-proven.
 - Expected: either the job runs the parity suite inside the image, or the ADR says only the import/pip-check separation is CI-proven.
