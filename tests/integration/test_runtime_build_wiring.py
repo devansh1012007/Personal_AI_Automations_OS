@@ -127,3 +127,29 @@ def test_a_legacy_encoded_anti_goals_file_decodes_lossily_not_fatal(
     )
     goals = _load_anti_goals(settings)
     assert goals == ["caf\ufffd never deploys"]
+
+
+async def test_runtime_persists_finished_span_and_metrics_with_run_row(
+    integration_home: Path,
+) -> None:
+    """The composition root must persist telemetry after the span is finished."""
+    runtime = await Runtime.build(
+        _boot_settings(integration_home),
+        model_adapter=ScriptedModel(),
+        run_recovery=False,
+        enable_optional_backends=False,
+    )
+    try:
+        outcome = await runtime.submit_and_run("summarise telemetry wiring")
+        runs = await runtime.runs.query_runs(correlation_id=outcome.correlation_id)
+        assert len(runs) == 1
+        telemetry = runs[0].telemetry
+        assert telemetry["schema"] == "paa-run-telemetry/1"
+        assert telemetry["scope"] == "run"
+        assert telemetry["span"]["duration_ms"] > 0
+        assert telemetry["metrics_scope"] == "runtime_process_cumulative"
+        assert telemetry["metrics"]["histograms"]["span_duration_ms"]["count"] >= 1
+        assert telemetry["resource_usage"]["peak_rss_mb"] is None
+        assert runtime.metrics.get_histogram("span_duration_ms", span="task.run") is not None
+    finally:
+        await runtime.close()
