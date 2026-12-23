@@ -13,7 +13,7 @@ drives the chat surface:
 * **install** runs the real five-gate flow from the console's own modal
   (source typed, candidate reviewed, exact unverified-consent phrase typed),
   and a gate refusal renders as a refusal with zero trace;
-* **activate** flips a staged row live through the ``a`` key;
+* **activate** reviews the selected staged row and requires typed consent after the ``a`` key;
 * **fork** drives the pinned mechanism through its modal — the written
   overlay loads against the real declaration, and a taken name is
   refused in place, in the modal, without closing it;
