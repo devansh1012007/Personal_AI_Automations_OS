@@ -1,0 +1,32 @@
+# Reviewed historical findings (commit:file:rule:line). Fake fixtures, placeholders,
+# and one local-only Garage test secret from scripts/test-env.sh history.
+051c9dad057790756cfc800d0bd49e5b90617f28:docs/agent-ops/20261022-w6-w7-w9/reports/w2-review/W2-REV-02-tests.md:generic-api-key:276
+263dd650e64026782d5d55d6a9d0da78a0212413:docs/agent-ops/20261109-next-spec/reports/w2-impl/W2-IMPL-04-N2-5.md:generic-api-key:256
+2bbacf57bfb3758c06f982c1b17fa3dfeb858b64:docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-02-F-2-F-3.md:generic-api-key:251
+2bbacf57bfb3758c06f982c1b17fa3dfeb858b64:docs/agent-ops/20261022-w6-w7-w9/reports/w2-improve/W2-IMPR-02-F-2-F-3.md:generic-api-key:252
+460c8e4f58c8717fc932cdd78466d052c507a420:scripts/zai_live_e2e.py:generic-api-key:173
+4a5bac0460c5807351b6e1da7aa77ed388862755:tests/models/test_model_errors.py:generic-api-key:56
+4bccf894e501ef999842aad4b6d0092363bd0477:docs/plans/2026-12-19-paa-master-completion-spec.md:generic-api-key:158
+660711b93f0aeba704b009b6ce69ff62fc0d2e22:docs/agent-ops/20261215-p0-safety-hygiene/reports/w0-investigation/W0-INV-01-hygiene-code.md:generic-api-key:183
+70e4abae2b9a82fbb05178afb0fc736fe97b08af:tests/tui/test_wiring.py:generic-api-key:240
+7643be0324862e34ae714d6c44b7feafcd35f74e:tests/models/test_router_policy.py:generic-api-key:42
+79b97fc37c4bc48edb23c159d19d9d9de11ce29e:tests/models/test_provider_descriptor.py:generic-api-key:101
+87106234f7b2a5df464170038314d71e333b167b:scripts/test-env.sh:generic-api-key:104
+87106234f7b2a5df464170038314d71e333b167b:scripts/test-env.sh:generic-api-key:120
+89ce86651394f9410cc3f7b10134ede6eb5fd2ad:docs/agent-ops/20261221-completion/spec-mirror.md:generic-api-key:158
+90096a9b6c23ebe6d833f24490d1834a873ac334:tests/models/test_negotiation.py:generic-api-key:59
+9117538aae5304d835a69c72cd9956292e173381:tests/pipelines/test_rpc_reshaped.py:generic-api-key:920
+93a41a18e05c4b5a0795df2bfad9deacab5f727a:tests/models/test_key_secrecy.py:generic-api-key:387
+9631b5efa3dfddf398558564132b85af74e54308:tests/models/conftest.py:generic-api-key:20
+9a4a51975a07bdcf7f75552a4a1f74ca5b2a98e0:tests/coder/test_journal.py:generic-api-key:381
+b2a21a8181a3fcf544d794287dc29e872a9fc955:docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-04-T-007.md:generic-api-key:54
+b2a21a8181a3fcf544d794287dc29e872a9fc955:docs/agent-ops/20261022-w6-w7-w9/reports/w2-impl/W2-IMPL-04-T-007.md:generic-api-key:57
+baf58346077dbd82d54415f1d2fb23d6f3a933b5:tests/memory/test_llm_extractor.py:generic-api-key:405
+baf58346077dbd82d54415f1d2fb23d6f3a933b5:tests/memory/test_llm_extractor.py:generic-api-key:467
+c5295d3752ab4014783f951655b5ced228530e16:.env.example:generic-api-key:48
+db25c45467782d1edec316d9aef202c26ea38fd6:tests/backup/test_export.py:aws-access-token:305
+ebd29f8f8b31a520b64eb89a0b332c6fae5100fc:tests/ci/conftest.py:generic-api-key:70
+ed708d51adc09309250e613baffcec45d7ed5b70:tests/review/conftest.py:generic-api-key:84
+ed708d51adc09309250e613baffcec45d7ed5b70:tests/review/test_analyzer.py:generic-api-key:68
+ed708d51adc09309250e613baffcec45d7ed5b70:tests/review/test_review_stage.py:generic-api-key:71
+f5555b66b6fddc96bf3f0b5f8a5e50d7d3ecce95:tests/attest/test_cli.py:generic-api-key:250

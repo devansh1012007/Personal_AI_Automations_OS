@@ -884,6 +884,8 @@ class FactRepository:
             entity_id,
             predicate.strip(),
             object_value,
+            fold_case(predicate.strip()),
+            fold_case(object_value),
             domain_value,
             scope,
             confidence,
@@ -895,9 +897,10 @@ class FactRepository:
         )
         sql = (
             "INSERT INTO hot_serving_active_facts "
-            "(id, entity_id, predicate, object_value, memory_domain, memory_scope,"
+            "(id, entity_id, predicate, object_value, predicate_norm,"
+            " object_value_norm, memory_domain, memory_scope,"
             " initial_confidence, importance, source_signal_id, provenance,"
-            " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+            " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         )
 
         if conn is not None:
@@ -1099,13 +1102,15 @@ class FactRepository:
         something the model did not ask for. The tool turns the refusal into
         an error value.
 
-        **Recorded limitation (cross-substrate case folding).** The term is
-        bound raw — it is not case-folded before the LIKE. SQLite's ``LIKE``
-        folds ASCII case and PostgreSQL's does not, so the same query can
-        match on the embedded substrate and miss on the server substrate.
-        Closing the gap needs a folded search column (the ``aliases_norm``
-        treatment entity resolution got) — until one exists, callers needing
-        stable cross-substrate recall should query with the case they stored.
+        **Cross-substrate case folding (issue #95).** The term is bound
+        folded — :func:`fold_case` of the whitespace-collapsed query — and
+        the three arms read the *stored* folds (``predicate_norm``,
+        ``object_value_norm``, and the statement arm's normalised columns)
+        that the write path and migration v8 keep beside the raw text.
+        SQLite's ``LIKE`` folds ASCII case and PostgreSQL's does not, and
+        neither engine's ``lower()`` folds non-ASCII the way Python does,
+        so parity comes from the fold being decided once, in Python, on
+        both sides of the comparison.
 
         :raises ValueError: if ``query`` contains a NUL byte.
         """
@@ -1114,7 +1119,7 @@ class FactRepository:
             return []
         if "\x00" in term:
             raise ValueError("query must not contain a NUL byte")
-        pattern = like_pattern(term)
+        pattern = like_pattern(fold_case(term))
         # The third arm matches the *rendered statement* — the same text
         # ``Fact.statement`` produces (entity, predicate, object, joined by
         # spaces), which is also the embedding text. ``predicate`` and
@@ -1131,15 +1136,16 @@ class FactRepository:
         # which would escape as an unclassified StorageError; on SQLite ids
         # are TEXT so the CAST is a no-op.
         statement_arm = (
-            "(COALESCE(e.canonical_name, CAST(f.entity_id AS TEXT)) || ' ' || "
-            "f.predicate || ' ' || f.object_value)"
+            "(COALESCE(e.canonical_name_norm, e.canonical_name,"
+            " CAST(f.entity_id AS TEXT)) || ' ' || "
+            "f.predicate_norm || ' ' || f.object_value_norm)"
         )
         rows = await self._db.fetch_all(
             f"SELECT {_FACT_COLUMNS}, e.canonical_name AS entity_name "  # noqa: S608
             "FROM hot_serving_active_facts f "
             "LEFT JOIN hot_serving_entity_index e ON e.id = f.entity_id "
             "WHERE f.superseded_by IS NULL AND "
-            f"({like_predicate('f.predicate', 'f.object_value', statement_arm)}) "
+            f"({like_predicate('f.predicate_norm', 'f.object_value_norm', statement_arm)}) "
             "ORDER BY f.id LIMIT ?",
             (pattern, pattern, pattern, max_scan),
         )

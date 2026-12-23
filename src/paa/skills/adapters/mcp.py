@@ -143,6 +143,7 @@ from paa.coder.loop import ToolCtx
 from paa.core.errors import PermissionDeniedError, SandboxError, SkillContractError
 from paa.core.types import Permission, PermissionMode
 from paa.ledger.events import canonical_json
+from paa.mcp.protocol import MAX_CONTENT_LENGTH
 from paa.sandbox.base import SandboxSpec
 from paa.skills.adapters.base import SkillAdapter, SkillResult
 from paa.skills.contracts import SkillContract, SkillInvocation
@@ -175,7 +176,7 @@ _MAX_TOOL_PAGES = 100
 #: refused like a malformed one: honouring it would park the read state machine
 #: in ``_CL_AWAITING_BODY`` forever (every in-flight call times out) while the
 #: host-side buffer grows without limit as the server keeps streaming.
-_MAX_CONTENT_LENGTH = 4 * 1024 * 1024
+_MAX_CONTENT_LENGTH = MAX_CONTENT_LENGTH
 
 #: Read-side framing states. ``None`` (line mode) means the next complete line
 #: is a payload unless it opens a ``Content-Length`` header block; the other two

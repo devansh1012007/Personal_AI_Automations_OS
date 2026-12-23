@@ -108,6 +108,16 @@ class StorageSettings(BaseModel):
 
     qdrant_path: Path = Field(default_factory=lambda: _default_home() / "state" / "qdrant")
     qdrant_url: str | None = None
+    #: SPEC DEVIATION (docs/adr/0002): the server-mode API key is read from
+    #: this named environment variable at construction, never stored in
+    #: config or the ledger — the same indirection S3 credentials
+    #: (``s3_access_key_env``) and the model keys use.
+    qdrant_api_key_env: str = "PAA_QDRANT_API_KEY"
+    # S105: this is the *name* of an environment variable, not a secret value.
+    #: Client timeout for the Qdrant server. Matches the backend
+    #: constructor's own default (30.0), so a bare config and a direct
+    #: ``QdrantVectorStore(url=...)`` construction agree on the wire.
+    qdrant_timeout_seconds: float = Field(default=30.0, gt=0)
 
     kuzu_path: Path = Field(default_factory=lambda: _default_home() / "state" / "graph")
 

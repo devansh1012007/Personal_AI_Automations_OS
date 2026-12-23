@@ -62,7 +62,7 @@ Tests inspected: see "Tests inspected" below.
 4. **Token accounting:** `TokenBudget` invariants (check-before-debit, parent-first debit, child quota = halving capped at remaining, src/paa/context/budget.py:281-365); estimators CharEstimator (ceil, src/paa/context/budget.py:96-97) vs TiktokenEstimator (cl100k, src/paa/context/budget.py:117-129); `default_estimator` is opportunistic but NOT used by the gatherer/chat (both pin CharEstimator, gatherer.py:310-319, context_bundle.py:231-240).
 5. **Allocator loop:** daemon `_allocation_loop` (daemon.py:266-277) → `_run_allocation_tick` (daemon.py:279-311, gated by `AllocatorSettings.enabled`, curation lock) → `ChiefOrchestrator.run_allocation` (orchestrator.py:888-919, real ledger, lazy import) → `allocate_attention` (allocator.py:253-412): claim `workers:alloc`, validate payloads (`_extract`, poison→nack), score via guarded `attention_allocation_score`, deterministic top-N sort (-score, item_id, allocator.py:305), ledger-append-before-notify (full ADR-0008 key; dedupe by `persisted.event_id != event.event_id`, correct because `event_id` is a fresh uuid4 per construction, src/paa/ledger/events.py:178, and `LedgerStore.append` returns the existing row on key collision, src/paa/ledger/store.py:145-146), notify enqueue to ORCHESTRATOR_CORE, ack. `ATTENTION_ALLOCATED` ∈ `_NO_PHASE_CHANGE` (src/paa/ledger/replay.py:488). TUI reads the events (src/paa/tui/runner.py:203-249, 335).
 6. **Chat bundle:** `build_context_bundle` (context_bundle.py:209-326) — quarantine excluded pre-ranking, floors zeroed on a private settings copy, provenance re-joined by id, packed turns sorted by position-indexed id.
-7. **Improve loop:** reflect → propose (artifact + digest, prior-hash pre-write check, managed fence, proposal.py:120-170, 236–252) → validate (scratch copy, no shell, capped-and-drained output, zero-commands refusal, validation.py:151-329) → human gate (unwired gate refuses, gate.py:116-131) → commit (guarded git behind the ADR-0047 gate, env allowlist, hooks disabled, gitcommit.py:136-291), all journalled and replay-aware (src/paa/improve/pipeline.py:201-244).
+7. **Improve loop:** reflect → propose (artifact + digest, prior-hash pre-write check, managed fence, proposal.py:120-170, 236–252) → validate (scratch copy, no shell, capped-and-drained output, zero-commands refusal, validation.py:151-329) → human gate (unwired gate refuses, gate.py:116-131) → commit (guarded git behind the ADR-0047 gate, env allowlist, hooks disabled, gitcommit.py:136-291), all journalled and replay-aware (src/paa/improve/pipeline.py:202-245).
 8. **Improvement primitives:** reflection friction (max(successes,1) fix, reflection.py:58-76), EWMA weights clamped [0.01,1] (optimizer.py:66-77), prototypical classifier (meta.py), recipe distillation gated by a sandbox smoke test (distillation.py:107-129).
 
 ## Findings
@@ -77,7 +77,7 @@ Tests inspected: see "Tests inspected" below.
 - Trigger: Enable the allocator (ADR-0036's intended-on path), operator enqueues ≥1 item with a score in the top-N, the daemon dispatch loop drains ORCHESTRATOR_CORE.
 - Expected: The notify reaches an attention-aware consumer (controller marks the item surfaced); the dispatcher either filters by `kind` or the notify goes to a dedicated stream.
 - Actual: Two outcomes, both wrong. (a) If the correlation was synthesized (uuid5 of `item_id`, allocator.py:172-182) and has no lineage, `run(cid)` → `project()` → `replay([], initial=None)` raises ValueError; `_claim_and_run` catches, nacks, and the message dead-letters after `max_attempts` — every notify is systematically destroyed and logged as a failed task. (b) If the operator enqueued with a real correlation_id, `run(cid)` re-drives a live task lineage (resumes a resumable/failed task, re-runs pipeline stages) as a side effect of an allocation decision.
-- Impact: Enabling the allocator (the ADR-0036 rollout step) produces poisoned task messages and/or unintended task re-execution. Latent today because `AllocatorSettings.enabled` defaults to False (config.py:726) and no in-tree producer exists — but the flag's entire purpose is to turn this loop on.
+- Impact: Enabling the allocator (the ADR-0036 rollout step) produces poisoned task messages and/or unintended task re-execution. Latent today because `AllocatorSettings.enabled` defaults to False (config.py:746) and no in-tree producer exists — but the flag's entire purpose is to turn this loop on.
 - Recommended fix: Either enqueue notifies on a dedicated stream (or add `kind` discrimination to `_claim_and_run` and route non-task kinds to an attention handler), and/or omit `correlation_id` from the notify payload so the dispatcher's truthy-`cid` test fails.
 - Missing test: An integration test driving `Daemon._claim_and_run` against a queue seeded with an allocator notify payload, asserting it is not passed to `orchestrator.run`. The existing tests pin only that the enqueue lands on ORCHESTRATOR_CORE on a FakeQueue (tests/context/test_allocator_scheduling_p007b.py:178-192) — the consumer side is untested.
 
@@ -86,7 +86,7 @@ Tests inspected: see "Tests inspected" below.
 - Confidence: confirmed (math/code); production impact depends on workload language
 - Category: correctness / robustness
 - Component: src/paa/context/budget.py, src/paa/config.py
-- Location: src/paa/context/budget.py:73-97 (`CharEstimator`, `math.ceil(len(text)/4.0)`), src/paa/context/budget.py:17 (docstring: "always correct in *direction*"); src/paa/config.py:244-246 (`chars_per_token: float = Field(default=4.0, gt=0)`); src/paa/context/budget.py:117 (`TiktokenEstimator` pinned `cl100k_base`).
+- Location: src/paa/context/budget.py:73-97 (`CharEstimator`, `math.ceil(len(text)/4.0)`), src/paa/context/budget.py:17 (docstring: "always correct in *direction*"); src/paa/config.py:264-266 (`chars_per_token: float = Field(default=4.0, gt=0)`); src/paa/context/budget.py:117 (`TiktokenEstimator` pinned `cl100k_base`).
 - Root cause: `len()` counts code points. For English, ~4 chars/token is fair; for CJK, cl100k and Anthropic/Gemini tokenizers spend ≈1 token per character (often more), so the heuristic under-estimates by roughly 4×. Nothing in code, settings, or docs adjusts or warns per script/provider; the only "exact" estimator is OpenAI-cl100k and is never used by default (deliberately, gatherer.py:310-319).
 - Trigger: Any packet whose elements are CJK (or emoji-dense) content — e.g. a chat session in Japanese; recalled facts in Chinese.
 - Expected: "Token ceiling cannot be exceeded" (skill invariant) should hold against the provider tokenizer that will actually consume the prompt, or the docs should scope the invariant to the estimator's own accounting.
@@ -175,7 +175,7 @@ Tests inspected: see "Tests inspected" below.
 - Trigger: Any consumer picking `memory_importance_index` from `paa.context` would get different numbers than the runtime's actual ranking math.
 - Expected: One equation per RFC section, or an explicit statement of which is authoritative.
 - Actual: Two live-ish implementations of §15.12 with different behavior at high use counts; five exported "pure equations" are dead weight presented as runtime semantics.
-- Impact: Mostly drift/confusion risk; `total_memory_cost` (the one wired sibling, curator.py:475,528) and `attention_allocation_score` are fine.
+- Impact: Mostly drift/confusion risk; `total_memory_cost` (the one wired sibling, curator.py:528,528) and `attention_allocation_score` are fine.
 - Recommended fix: Mark the unwired equations clearly as analysis-only in the package docs; reconcile the two §15.12 forms in one direction (metrics.py cites the curator rationale; decay.py cites the clamp rationale — they cannot both be the record).
 - Missing test: A cross-module parity test (or a documented non-parity assertion) between decay.importance_index and metrics.memory_importance_index.
 
@@ -254,10 +254,10 @@ Tests inspected: see "Tests inspected" below.
 - Confidence: confirmed
 - Category: correctness / honesty
 - Component: src/paa/improve/pipeline.py
-- Location: src/paa/improve/pipeline.py:859-865 (`_dt_or` falls back to `datetime.now(UTC)` on ValueError), used by `_report_from_record` (src/paa/improve/pipeline.py:714-718) for a replay-served reflection window.
+- Location: src/paa/improve/pipeline.py:860-866 (`_dt_or` falls back to `datetime.now(UTC)` on ValueError), used by `_report_from_record` (src/paa/improve/pipeline.py:715-719) for a replay-served reflection window.
 - Root cause: A corrupt journal record's `window_start`/`window_end` becomes "now", silently widening/narrowing the served window instead of refusing.
 - Trigger: Replay of a lineage whose journalled `improve.reflect` record carries a non-ISO timestamp.
-- Expected: A served report with an unreadable window should refuse or mark the field unknown (the proposal path already refuses on a missing artifact by digest — src/paa/improve/pipeline.py:789-804).
+- Expected: A served report with an unreadable window should refuse or mark the field unknown (the proposal path already refuses on a missing artifact by digest — src/paa/improve/pipeline.py:790-805).
 - Actual: A plausible-looking but fabricated window is returned.
 - Impact: Cosmetic-to-audit-level; the journal row itself is unchanged.
 - Recommended fix: Return None/raise on unparseable timestamps like `_int_or` returns 0 (a *named* degradation, not an invented value).
@@ -268,7 +268,7 @@ Tests inspected: see "Tests inspected" below.
 - Confidence: confirmed (behavior)
 - Category: roadmap gap
 - Component: src/paa/agents/orchestrator.py, src/paa/daemon.py, docs/adr/0034, 0036
-- Location: src/paa/ledger/replay.py:65-66 (AWAITING_HUMAN excluded from resumable — parks persist across restarts, correctly); src/paa/agents/orchestrator.py:657-683 (`open_gate` is the only ask path; release only via `clear_human_gate` from CLI/TUI/API); src/paa/daemon.py:266-311 (the allocation loop is the designed "what needs attention" ranker, but it is operator-fed and scores only what an operator enqueues — nothing enqueues parked tasks); cli/main.py:209-210 (parked tasks visible only if the operator lists them).
+- Location: src/paa/ledger/replay.py:65-66 (AWAITING_HUMAN excluded from resumable — parks persist across restarts, correctly); src/paa/agents/orchestrator.py:657-683 (`open_gate` is the only ask path; release only via `clear_human_gate` from CLI/TUI/API); src/paa/daemon.py:266-311 (the allocation loop is the designed "what needs attention" ranker, but it is operator-fed and scores only what an operator enqueues — nothing enqueues parked tasks); cli/main.py:252-255 (parked tasks visible only if the operator lists them).
 - Root cause: ADR-0034 deliberately made the park sticky ("a crash is never read as consent"), and ADR-0036 deliberately made the allocator operator-fed. The composition is that no component ever proactively re-surfaces a lineage parked longer than, say, a day.
 - Trigger: Operator submits a task that escalates, then never lists tasks again.
 - Expected (roadmap): A reminder/TTL sweep that enqueues long-parked lineages onto `workers:alloc` (the exact payload shape the allocator already accepts) or surfaces them in the TUI attention rail.

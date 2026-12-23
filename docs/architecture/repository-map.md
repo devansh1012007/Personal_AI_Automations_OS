@@ -114,8 +114,8 @@ responsibility and the files it contains. All paths are repository-relative.
 
 | Entry point | File | Function |
 |---|---|---|
-| `paa` CLI | `cli/main.py:59` | `app = typer.Typer(...)`; `__main__` at line 1560 |
-| `paa submit` | `cli/main.py:144` | `submit` |
+| `paa` CLI | `cli/main.py:60` | `app = typer.Typer(...)`; `__main__` at line 2150 |
+| `paa submit` | `cli/main.py:151` | `submit` |
 | `paa serve` | `cli/main.py:1039` | `serve` |
 | `paa doctor` | `cli/main.py:593` | `doctor` |
 | `paa recover` | `cli/main.py:575` | `recover` |
@@ -125,7 +125,7 @@ responsibility and the files it contains. All paths are repository-relative.
 | `paa tui` | `cli/main.py:940` | `tui` |
 | `paa memory` | `cli/main.py:1186` | `memory_app`: facts/search/signals/drain/world-model |
 | `paa observe` | `src/paa/cli/observe.py:136` | `observe`: run a CLI under observation, leave a T1 bundle (SPEC 2 W7) |
-| `paa chat` | `src/paa/cli/chat.py:229` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
+| `paa chat` | `src/paa/cli/chat.py:257` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:139` | stdio MCP server (SPEC 2 W4) |
 | Programmatic runtime | `src/paa/runtime.py:1014` | `Runtime.build()` |
 | API factory | `src/paa/api/app.py:54` | `create_app(runtime)` |

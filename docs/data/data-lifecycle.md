@@ -81,8 +81,8 @@ and facts via `FactRepository.upsert_entity` / `add_fact` (`memory/facts.py:363`
 `:823`) into `hot_serving_entity_index` and `hot_serving_active_facts`.
 
 Facts are **never overwritten**: `add_fact` appends a new version; `supersede`
-links `old → new` (`memory/facts.py:894`, refuses cycles). `supersession_chain`
-walks back with a visited-set guard (`memory/facts.py:926`).
+links `old → new` (`memory/facts.py:896`, refuses cycles). `supersession_chain`
+walks back with a visited-set guard (`memory/facts.py:929`).
 
 Confidence stored is `initial_confidence` (C₀); the effective confidence
 `C(t) = C₀·e⁻ˡᵃᵐᵇᵈᵃ·t` is computed lazily at read time
@@ -92,7 +92,7 @@ Confidence stored is `initial_confidence` (C₀); the effective confidence
 - `FactRepository.query_facts()` filters by `min_confidence` on **decayed**
   confidence in Python (cannot push into SQL because it's derived), bounded by
   `max_scan=10_000`, sorted by `(-confidence, -importance, created_at)`
-  (`facts.py:948`).
+  (`facts.py:908`).
 - `resolve_entity()` (`facts.py:501`): a three-rung ladder — exact → alias →
   fuzzy — in which the **Python gate is the authority**. The gate is a
   character-trigram Jaccard similarity over the 3-grams of the raw,
@@ -233,11 +233,11 @@ provided by ledger idempotency, not the queue.
 
 ## 7. Configuration data lifecycle
 
-`Settings` is built once (`get_settings()`, `lru_cache`d, `config.py:516`).
+`Settings` is built once (`get_settings()`, `lru_cache`d, `config.py:536`).
 `.env` is read from CWD at construction; provider API keys resolved via
-`dotenv_value` without touching `os.environ` (`config.py:1416`). `PAA_HOME`
+`dotenv_value` without touching `os.environ` (`config.py:1446`). `PAA_HOME`
 changes require `reset_settings_cache()`. `ensure_directories()` creates all
-state directories (`config.py:1515-1519`).
+state directories (`config.py:1535-1539`).
 
 ## 8. Summary of persistence boundaries
 

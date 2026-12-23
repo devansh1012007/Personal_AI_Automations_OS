@@ -99,6 +99,14 @@ _NOT_RUNTIME_TABLES: Final[dict[str, str]] = {
     # migration's copy step does, and it is gone before the version row
     # is written.
     "marketplace_packages_v6": "v7's transient rebuild source",
+    # Version 8's SQLite rebuild (issue #96): the four pre-migration tables
+    # under the transient names the renames leave them holding — shapes no
+    # runtime statement reads, only that one migration's copy steps do, and
+    # they are gone before the version row is written.
+    "hot_serving_entity_index_v7_old": "v8's transient rebuild source",
+    "hot_serving_active_facts_v7_old": "v8's transient rebuild source",
+    "hot_serving_relationships_v7_old": "v8's transient rebuild source",
+    "hot_serving_task_workspaces_vault_v7_old": "v8's transient rebuild source",
     # The specialist evidence table (interop WS3): one table owned by
     # the marketplace module, whose DDL lives beside its gates
     # (specialist_installer.py, SPECIALIST_REGISTRY_TABLE) rather than
@@ -114,6 +122,11 @@ _NOT_RUNTIME_TABLES: Final[dict[str, str]] = {
     # here the same way the evidence table's are.
     "marketplace_specialist_revocations": "module-owned specialist revocation table",
 }
+
+#: SQLite's implicit rowid aliases — present on every ordinary table,
+#: declared by no schema file, and legal wherever a column of their table
+#: can appear (see ``_unknown_columns`` for the reasoning).
+_ROWID_ALIASES = frozenset({"rowid", "oid", "_rowid_"})
 
 
 @dataclass(frozen=True)
@@ -778,14 +791,23 @@ def _skipped_tables(
 
 
 def _unknown_columns(statements: list[Statement], schema: dict[str, set[str]]) -> list[str]:
-    """The columns the statements name that the table does not have."""
+    """The columns the statements name that the table does not have.
+
+    SQLite's implicit rowid aliases (``rowid``, ``oid``, ``_rowid_``) are
+    allowed anywhere a column of the table they belong to can appear: every
+    ordinary table has them, the schema files neither declare nor should
+    declare them, and v8's rebuild uses one in an insert list to preserve
+    the rowids through the copy. They are the engine's own names, so a
+    statement using them cannot be wrong the way an invented column name
+    is — the failure this lock exists for.
+    """
     unknown: list[str] = []
     for statement in statements:
         for use in _tables_in(statement):
             if use.name not in schema:
                 continue
             for column, where in _columns_in(statement, use.name):
-                if column.lower() in schema[use.name]:
+                if column.lower() in schema[use.name] or column.lower() in _ROWID_ALIASES:
                     continue
                 unknown.append(
                     f"{statement.path.relative_to(_SRC.parent.parent)}:{statement.line}: "
