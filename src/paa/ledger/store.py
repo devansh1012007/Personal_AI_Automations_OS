@@ -357,6 +357,29 @@ class LedgerStore:
         )
         return [_row_to_event(r) for r in rows]
 
+    async def read_correlation_event_types(
+        self, correlation_id: CorrelationId | uuid.UUID
+    ) -> set[EventType]:
+        """The distinct event kinds of one lineage, bounded to one column.
+
+        Classification — the task-lineage filter in ``ledger/recovery.py``
+        — needs only the set of kinds in a history, not the events
+        themselves, so this reads one column per row and never
+        deserialises a payload: a caller classifying an audit head never
+        selects its whole history, which is what keeps a /health poll
+        O(open audit lineages) instead of O(their events).
+
+        An event-type value this build does not know raises, as
+        :meth:`read_correlation` does — the caller's rule is fail-closed,
+        and an unreadable history stays visible rather than guessed at.
+        """
+        rows = await self._db.fetch_all(
+            "SELECT DISTINCT event_type FROM system_state_ledger "
+            "WHERE correlation_id = ?",
+            (str(correlation_id),),
+        )
+        return {EventType(row["event_type"]) for row in rows}
+
     async def latest_event(
         self, correlation_id: CorrelationId | uuid.UUID
     ) -> LedgerEvent | None:

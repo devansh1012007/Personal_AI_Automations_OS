@@ -43,7 +43,7 @@ Programmatic: `Runtime.build()` (`src/paa/runtime.py:1043`):
    (`runtime.py:973`).
 
 CLI one-shot commands build a `Runtime`, do one thing, print, and close
-(`cli/main.py:116`). `paa serve` builds one `Runtime`, starts the `Daemon` and
+(`cli/main.py:118`). `paa serve` builds one `Runtime`, starts the `Daemon` and
 FastAPI app over it (`cli/main.py:794`).
 
 ## Daemon loops
