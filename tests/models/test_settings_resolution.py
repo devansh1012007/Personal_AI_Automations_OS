@@ -247,3 +247,25 @@ async def test_the_factory_s_router_does_not_probe_it_under_lockdown(
 
     assert "frontier:anthropic" not in report
     assert report["local:echo"] is True
+
+
+def test_call_timeout_env_spelling_reaches_the_model_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``PAA_MODELS__CALL_TIMEOUT_SECONDS`` is the knob's durable env spelling.
+
+    The issue's daemon half depends on this: there is no flag on the daemon
+    path, so the deployment-level surface is the only one that reaches it.
+    Unset, the field reads ``None`` — the binding opt-in decision (no
+    default timeout exists), pinned here at the settings layer so a
+    regression that flips the default fails before any provider is built.
+    """
+    monkeypatch.delenv("PAA_MODELS__CALL_TIMEOUT_SECONDS", raising=False)
+
+    unset = Settings(_env_file=None, home=tmp_path)
+    assert unset.models.call_timeout_seconds is None
+
+    monkeypatch.setenv("PAA_MODELS__CALL_TIMEOUT_SECONDS", "9")
+    set_via_env = Settings(_env_file=None, home=tmp_path)
+
+    assert set_via_env.models.call_timeout_seconds == 9.0

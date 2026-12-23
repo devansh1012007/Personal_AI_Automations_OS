@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from paa.config import reset_dotenv_cache
+from paa.config import ModelSettings, reset_dotenv_cache
 from paa.models.anthropic_provider import AnthropicProvider
 from paa.models.base import ModelTier
 from paa.models.echo_provider import EchoProvider
@@ -215,3 +215,43 @@ class TestExplicitApiKeyEnvResolution:
         # No .env, no environment: neither path invents a key.
         provider = build_provider("openrouter", api_key_env=self.OVERRIDE_ENV)
         assert provider._api_key is None
+
+
+# -- issue #136: the opt-in whole-call bound threads through every row --------
+
+
+def test_build_provider_threads_call_timeout_through_every_http_row() -> None:
+    """``call_timeout_seconds`` reaches each HTTP-backed provider class.
+
+    The registry rows are the construction path a non-legacy provider name
+    takes, so a knob that only the fast paths threaded would go silent for
+    exactly the deployments that moved past ``ollama``/``anthropic``.
+    ``echo`` is the deliberate exception: it is in-process, holds no client
+    and makes no wire call, so the row skips the knob rather than carrying
+    an argument that cannot matter.
+    """
+    settings = ModelSettings(call_timeout_seconds=7.0)
+
+    for name in ("openai", "groq", "lmstudio", "llamacpp"):
+        provider = build_provider(name, settings=settings)
+        assert provider.call_timeout == 7.0, name
+
+    for name in ("ollama", "anthropic", "gemini"):
+        provider = build_provider(name, settings=settings)
+        assert provider.call_timeout == 7.0, name
+
+    # The echo row has nothing to bound; the knob is simply not there.
+    echo = build_provider("echo", settings=settings)
+    assert isinstance(echo, EchoProvider)
+    assert getattr(echo, "call_timeout", None) is None
+
+
+def test_build_provider_leaves_call_timeout_unset_by_default() -> None:
+    """No knob in the settings means no bound on the provider (issue #136).
+
+    The default is the owner's binding decision — opt-in only, no default
+    timeout — and this is the registry's half of that pin.
+    """
+    for name in ("openai", "ollama", "anthropic", "gemini", "lmstudio"):
+        provider = build_provider(name)
+        assert provider.call_timeout is None, name

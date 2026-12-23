@@ -234,3 +234,50 @@ def test_anthropic_fast_path_honours_the_api_base_override() -> None:
     )
     assert isinstance(frontier, AnthropicProvider)
     assert frontier.base_url == "https://proxy.test.invalid"
+
+
+# -- issue #136: the fast paths thread the opt-in whole-call bound ------------
+
+
+def test_the_local_fast_paths_thread_the_call_timeout() -> None:
+    """``build_local_provider`` constructs some providers itself, so the knob
+    must be threaded there exactly like ``max_transport_retries`` was.
+
+    ``ollama``/``llamacpp`` are constructed directly rather than through the
+    registry, so nobody else threads it for them; dropping the kwarg leaves
+    ``--timeout``/``PAA_MODELS__CALL_TIMEOUT_SECONDS`` silently inert on the
+    path most deployments use — the same hole the transport-retry budget had.
+    """
+    local = build_local_provider(
+        ModelSettings(local_provider="ollama", call_timeout_seconds=7.0)
+    )
+    assert isinstance(local, OllamaProvider)
+    assert local.call_timeout == 7.0
+
+    llamacpp = build_local_provider(
+        ModelSettings(local_provider="llamacpp", call_timeout_seconds=7.0)
+    )
+    assert isinstance(llamacpp, OpenAICompatibleProvider)
+    assert llamacpp.call_timeout == 7.0
+
+    # Unset stays unset on the fast paths too — no default timeout appears.
+    assert build_local_provider(ModelSettings(local_provider="ollama")).call_timeout is None
+
+
+def test_the_frontier_fast_paths_thread_the_call_timeout() -> None:
+    """The same knob on the escalation side of the same claim."""
+    frontier = build_frontier_provider(
+        ModelSettings(
+            escalation_provider="openai_compatible",
+            escalation_base_url="https://gateway.test.invalid",
+            call_timeout_seconds=7.0,
+        )
+    )
+    assert isinstance(frontier, OpenAICompatibleProvider)
+    assert frontier.call_timeout == 7.0
+
+    anthropic = build_frontier_provider(
+        ModelSettings(escalation_provider="anthropic", call_timeout_seconds=7.0)
+    )
+    assert isinstance(anthropic, AnthropicProvider)
+    assert anthropic.call_timeout == 7.0
