@@ -780,6 +780,25 @@ class ModelSettings(BaseModel):
     #: escalation policy can forbid the fallback that would have absorbed it.
     max_transport_retries: int = Field(default=2, ge=0)
 
+    #: Opt-in wall-clock bound on ONE provider HTTP call — the wire request
+    #: *and* the transport retries it is allowed to make inside it. ``None``
+    #: (the default) leaves the behaviour exactly as it was: the loop's
+    #: budget is ``request_timeout_seconds * (max_transport_retries + 1)``
+    #: and httpx bounds each attempt per-read-chunk (ADR-0021). Setting it
+    #: replaces that budget with a single hard deadline, so a provider that
+    #: dribbles bytes — resetting httpx's read timer on every chunk — is cut
+    #: anyway, the cut is retried within whatever deadline is left, and
+    #: exhaustion raises a typed terminal failure (issue #136).
+    #:
+    #: It is opt-in on purpose and by the owner's decision: no default bound
+    #: is introduced for deployments that did not ask for one. Environment
+    #: spelling: ``PAA_MODELS__CALL_TIMEOUT_SECONDS``; ``paa agent
+    #: --timeout`` maps onto this setting for that one invocation. Note the
+    #: bound covers one ``_post_json``, not the whole logical turn — the
+    #: structured-repair loop can still spend ``(max_retries + 1)`` times the
+    #: knob, which is documented scope, not a bug.
+    call_timeout_seconds: float | None = Field(default=None, gt=0)
+
     #: Embedding model. 384 dimensions matches the RFC's Qdrant collections.
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_dimensions: int = Field(default=384, ge=8)
