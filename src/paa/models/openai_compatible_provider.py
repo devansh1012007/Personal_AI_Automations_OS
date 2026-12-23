@@ -13,17 +13,32 @@ constructor argument rather than a constant for exactly this reason: the same
 protocol serves a 3B model on loopback and a hosted frontier gateway, and only
 the deployer knows which one is behind the URL. Getting that wrong would make
 the router's privacy accounting wrong, so it is not guessed at.
+
+**Secret discipline.** The API key is resolved at call time — environment
+first, then ``./.env`` in the current working directory via
+:func:`~paa.config.dotenv_value` — and never stored on the instance beyond the
+variable *names* (an explicit ``api_key`` *value* passed to the constructor
+wins over the names, and is the one exception). A provider whose row names
+credential variables and resolves none refuses the call before any network
+I/O, naming the variable and the file — the same discipline
+:class:`~paa.models.anthropic_provider.AnthropicProvider` and
+:class:`~paa.models.gemini_provider.GeminiProvider` already apply: the worst
+failure mode this layer knows is an unauthenticated request the endpoint
+answers with its own 401, which reads as "your key is wrong" when the key was
+never read at all (issue #144, and ADR-0020's warning verbatim).
 """
 
 from __future__ import annotations
 
 import math
+import os
 import time
 from typing import Any
 
 import httpx
 import structlog
 
+from paa.config import dotenv_value
 from paa.models._http import HttpModelProvider
 from paa.models.adapter_blocks import validate_request_blocks
 from paa.models.base import (
@@ -54,6 +69,7 @@ class OpenAICompatibleProvider(HttpModelProvider):
         *,
         base_url: str,
         api_key: str | None = None,
+        api_key_env: str | tuple[str, ...] = (),
         tier: ModelTier = ModelTier.LOCAL,
         name: str = "openai_compatible",
         timeout: float = 120.0,
@@ -109,6 +125,19 @@ class OpenAICompatibleProvider(HttpModelProvider):
         ``no_models_listing`` marks platforms that expose no ``/models``
         listing (Perplexity): the healthcheck then reads a 405 from the GET on
         the POST-only chat path as "reachable" rather than "down".
+
+        ``api_key`` is an explicit credential *value*; ``api_key_env`` names the
+        environment variables the key is resolved from at call time — tried in
+        order, environment first, then ``./.env`` in the current working
+        directory, the same two hops
+        :meth:`ProviderSpec.resolved_api_key
+        <paa.models.registry.ProviderSpec.resolved_api_key>` documents. The
+        value wins when both are given. The names are also the *requirement*:
+        a provider constructed with names that resolve to nothing refuses the
+        call rather than sending it unauthenticated (issue #144) — a remote 401
+        names neither the variable nor the file it should have come from. Rows
+        with neither are the keyless localhost family, which sends no auth
+        header at all.
         """
         super().__init__(
             base_url=base_url,
@@ -120,7 +149,8 @@ class OpenAICompatibleProvider(HttpModelProvider):
             client=client,
         )
         self._model = model
-        self._api_key = api_key
+        self._api_key_value = api_key
+        self._api_key_envs = (api_key_env,) if isinstance(api_key_env, str) else tuple(api_key_env)
         self._tier = tier
         self._name = name
         self._schema_name = schema_name
@@ -144,17 +174,80 @@ class OpenAICompatibleProvider(HttpModelProvider):
     def model(self) -> str:
         return self._model
 
+    @property
+    def api_key_envs(self) -> tuple[str, ...]:
+        """The *names* of the candidate environment variables. Never a value."""
+        return self._api_key_envs
+
+    def _resolved_api_key(self) -> str | None:
+        """The credential this call would use, or ``None``. Never raises.
+
+        An explicit ``api_key`` value wins over the names — the value is the
+        caller's own resolution, the names are only a lookup recipe — and the
+        lookup is re-run per call rather than snapshotted in the constructor,
+        so a key exported (or a ``.env`` written) after startup is seen
+        without rebuilding the provider. The healthcheck is the caller that
+        needs the never-raising shape: a probe must answer, never raise.
+        """
+        if self._api_key_value is not None:
+            return self._api_key_value
+        for name in self._api_key_envs:
+            # Environment first, then the CWD ``.env`` — the same contract
+            # :func:`paa.config.dotenv_value` exists to cover and the same two
+            # hops :meth:`ProviderSpec.resolved_api_key` performs on the spec.
+            # Duplicated here rather than shared because the registry imports
+            # this class to build it, so a reverse import would close a cycle.
+            if key := os.environ.get(name) or dotenv_value(name):
+                return key
+        return None
+
+    def _api_key(self) -> str | None:
+        """The credential for a generation call, refusing a keyless request.
+
+        A row that names credential variables and resolves none must not send
+        the request: unauthenticated, the endpoint answers with its own 401
+        (OpenRouter's ``No cookie auth credentials found``, issue #144's exact
+        body) — an error naming neither the missing variable nor the ``.env``
+        file it should have come from. The refusal belongs at this boundary,
+        the request, rather than at construction: building a provider stays
+        I/O-free (healthcheck probes build keyless on purpose), and the
+        re-resolution keeps a late-appearing key working. Mirrors
+        ``AnthropicProvider._api_key`` / ``GeminiProvider._api_key``.
+        """
+        key = self._resolved_api_key()
+        if key is not None or not self._api_key_envs:
+            return key
+        names = self._api_key_envs
+        if len(names) == 1:
+            # Anthropic's detail shape: one variable, one scalar name.
+            credential_detail: dict[str, Any] = {"api_key_env": names[0]}
+        else:
+            # Gemini's detail shape: every candidate listed, never a value.
+            credential_detail = {"api_key_envs": list(names)}
+        raise ModelUnavailableError(
+            f"no API key is configured for the {self.name} provider "
+            f"({_unset_names_clause(names)}; set it in the environment or in "
+            "./.env in the current working directory; the environment is "
+            "checked first)",
+            provider=self.name,
+            **credential_detail,
+        )
+
     async def complete(self, request: CompletionRequest) -> CompletionResponse:
         # §9.2/§9.4(3): refuse undeclared block types before any
         # credential release or network I/O.
         validate_request_blocks(request, self)
+        # Same ordering rule, second half: resolve (or refuse) the credential
+        # before any network I/O — the missing-key case must never reach the
+        # wire to come back as an unexplained 401.
+        api_key = self._api_key()
         started = time.perf_counter()
         payload = await self._post_json(
             self._with_query(self._chat_path),
             self._build_body(request),
-            headers=self._headers(),
+            headers=self._headers(api_key),
             request_timeout=request.timeout,
-            secrets=(self._api_key,),
+            secrets=(api_key,),
         )
         latency_ms = (time.perf_counter() - started) * 1000.0
 
@@ -195,14 +288,14 @@ class OpenAICompatibleProvider(HttpModelProvider):
         """
         return f"{path}?{self._extra_query}" if self._extra_query else path
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, api_key: str | None) -> dict[str, str]:
         headers = {"content-type": "application/json"}
-        if self._api_key:
+        if api_key:
             # Azure passes a bare key under ``api-key``; everyone else uses
             # ``Authorization: Bearer <key>``. An empty scheme means "send the
             # key verbatim", which is what the header value collapses to here.
             headers[self._auth_header] = (
-                f"{self._auth_scheme} {self._api_key}" if self._auth_scheme else self._api_key
+                f"{self._auth_scheme} {api_key}" if self._auth_scheme else api_key
             )
         return headers
 
@@ -255,12 +348,18 @@ class OpenAICompatibleProvider(HttpModelProvider):
         path (Perplexity): the endpoint exists and the server routes it — only
         the method is "wrong" — so with ``no_models_listing`` set, 405 reports
         healthy. Without the flag a 405 stays ``False``.
+
+        The credential, when the row names one, is resolved the same lenient
+        way — a missing key leaves the probe unauthenticated, and the 401 it
+        provokes is exactly the ``False`` the router needs. The named refusal
+        belongs to generation calls (:meth:`_api_key`), never to a probe that
+        must not raise; ``paa doctor`` reports unset key envs its own way.
         """
         try:
             client = await self._http()
             response = await client.get(
                 f"{self.base_url}{self._with_query(self._models_path)}",
-                headers=self._headers(),
+                headers=self._headers(self._resolved_api_key()),
                 timeout=5.0,
             )
         except Exception as exc:
@@ -274,6 +373,22 @@ class OpenAICompatibleProvider(HttpModelProvider):
         return response.status_code == 200 or (
             self._no_models_listing and response.status_code == 405
         )
+
+
+def _unset_names_clause(names: tuple[str, ...]) -> str:
+    """The "which variables are unset" clause of the refusal message.
+
+    Grammar per cardinality: one variable states it plainly, two get the
+    neither/nor pair (Azure's two spellings), three or more (none exist yet)
+    get the "none of" list — so the clause reads correctly whichever shape a
+    future row takes.
+    """
+    if len(names) == 1:
+        return f"{names[0]} is not set"
+    if len(names) == 2:
+        return f"neither {names[0]} nor {names[1]} is set"
+    head = ", ".join(names[:-1])
+    return f"none of {head} or {names[-1]} is set"
 
 
 def _as_count(value: Any) -> int:
