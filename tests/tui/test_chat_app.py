@@ -36,7 +36,7 @@ from paa.memory.creator import MemoryCreator
 from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
-from paa.tui.chat.app import ChatApp, SLASH_COMMANDS
+from paa.tui.chat.app import SLASH_COMMANDS, ChatApp
 from paa.tui.chat.errors import ECHO_NOTICE, ErrorKind, microcopy
 from paa.tui.chat.screens import ChatScreen, LedgerScreen, MemoryScreen, PolicyScreen
 from paa.tui.chat.widgets import ROLE_SYSTEM
