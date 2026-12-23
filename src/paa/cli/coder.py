@@ -49,6 +49,7 @@ from paa.coder.shell_tools import BASH_TOOL_NAME
 from paa.core.errors import PaaError
 from paa.core.types import ComplexityModality
 
+
 def _print_transcript(session: Any) -> None:
     """Render the durable, post-hook transcript as a compact step trace."""
     console.print("[bold]session transcript[/bold]")
