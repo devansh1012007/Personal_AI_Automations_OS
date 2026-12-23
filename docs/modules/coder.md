@@ -118,9 +118,9 @@ explicit ask → mode default (`:173`). `PLAN` mode refuses all mutating tools
 `apply_patch*`, `*delete*`, `*write*`, `send_*`, `*_commit*`, `git_stage*` (`:127`).
 
 ### `hooks.py` — HookRegistry
-`HookEvent`: SESSION_START/END, USER_PROMPT_SUBMIT, PRE_TOOL_USE,
-POST_TOOL_USE, SUBAGENT_STOP, STOP (`:39`). First block wins and short-circuits;
-hooks that raise are logged and treated as non-blocks (`:95`).
+`HookEvent`: USER_PROMPT_SUBMIT, PRE_TOOL_USE, POST_TOOL_USE (`:36`); each
+one is fired by the loop and the pipeline. First block wins and short-circuits;
+hooks that raise are logged and treated as non-blocks (`:96`).
 
 ### `coder/session.py` — Session
 Append-only JSONL transcript; resume = replay; compaction replaces in-memory
@@ -170,7 +170,7 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
 
 - Runtime built without a model router → `PaaError` raised loudly
   (`agent.py:193`).
-- Hook raising → logged, treated as non-block (`hooks.py:95`).
+- Hook raising → logged, treated as non-block (`hooks.py:84`).
 - Tool execution exception → recorded as error result, loop continues
   (`coder/loop.py:246`).
 - `PaaError` from agent turn → reported cleanly at CLI (`cli/coder.py:253`).

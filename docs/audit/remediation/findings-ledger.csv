@@ -358,7 +358,7 @@ LOW,src/paa/coder/git_integrity.py,149,149,`.git/info/attributes` scan silently 
 LOW,src/paa/coder/git_integrity.py,213,213,refusal quotes attacker-controlled key names with no length bound (reflection channel the module says it avoids),w1_a25,1,FIXED-ON-TOUCH,f478deb
 LOW,src/paa/coder/git_tools.py,301,301,"unguarded `proc.kill()` on the timeout path can raise `ProcessLookupError`, mislabeled as spawn failure",w1_a25,1,FIXED-ON-TOUCH,d39b40a
 LOW,src/paa/coder/git_tools.py,706,706,commit `message` is not checked for control chars; NUL escapes `run()` as an unhandled `ValueError`,w1_a25,1,FIXED-ON-TOUCH,f478deb
-LOW,src/paa/coder/hooks.py,39,39,four declared hook events are never fired anywhere in the codebase — intentional+documented: HookEvent docstring declares the four unwired events so the surface does not churn,w1_a26,1,WONTFIX-DOCUMENTED,
+LOW,src/paa/coder/hooks.py,39,39,four declared hook events are never fired anywhere in the codebase — intentional+documented: HookEvent docstring declares the four unwired events so the surface does not churn,w1_a26,1,FIXED,
 LOW,src/paa/coder/loop.py,193,193,"197,224,291-292 — `denied_calls` counts tool crashes and unknown tools as ""denied""",w1_a27,1,FIXED-ON-TOUCH,1231c5b
 LOW,src/paa/coder/loop.py,266,266,"302 vs 305-313 — cancel during step 6/7 leaves the PROPOSED row outcome-less, contradicting the comment's absolute claim",w1_a27,1,FIXED-ON-TOUCH,1231c5b
 LOW,src/paa/coder/model_adapter.py,87,87,"empty tool catalogue imposes no name constraint, contradicting the schema's stated guarantee",w1_a27,1,FIXED-ON-TOUCH,804705c
