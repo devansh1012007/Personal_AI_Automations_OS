@@ -1099,13 +1099,26 @@ class FactRepository:
         something the model did not ask for. The tool turns the refusal into
         an error value.
 
-        **Recorded limitation (cross-substrate case folding).** The term is
-        bound raw — it is not case-folded before the LIKE. SQLite's ``LIKE``
-        folds ASCII case and PostgreSQL's does not, so the same query can
-        match on the embedded substrate and miss on the server substrate.
-        Closing the gap needs a folded search column (the ``aliases_norm``
-        treatment entity resolution got) — until one exists, callers needing
-        stable cross-substrate recall should query with the case they stored.
+        **The query is folded the way the stored text is.** The term is
+        case-folded by :func:`paa.storage.relational.dialect.fold_case` —
+        the one fold the entity paths use — and each searched arm is
+        wrapped in ``lower()`` in the SQL, so the comparison is
+        case-insensitive on both substrates instead of only on the one
+        whose ``LIKE`` folds (SQLite's does, for ASCII; PostgreSQL's does
+        not — that asymmetry was issue #95: the same query matched on the
+        embedded substrate and missed on the server one).
+
+        The two sides are folded by *different* folds, and that is the
+        recorded remainder: the term's fold is Python's, the column's is
+        the engine's ``lower()`` — ASCII-only on SQLite, locale-aware on
+        PostgreSQL — so outside ASCII the server is the more permissive
+        one: a case-differing non-ASCII pair ("CAFÉ" stored, "café" asked)
+        can match there and miss on the embedded substrate. ASCII — where
+        the corpus lives — behaves identically on both substrates, which
+        the parity suite pins (``tests/storage/test_fact_search_parity.py``).
+        The full closure is a folded search column (the ``aliases_norm``
+        treatment entity resolution got — ADR-0044's "what remains open")
+        — a second schema change this fix deliberately does not make.
 
         :raises ValueError: if ``query`` contains a NUL byte.
         """
@@ -1114,7 +1127,16 @@ class FactRepository:
             return []
         if "\x00" in term:
             raise ValueError("query must not contain a NUL byte")
-        pattern = like_pattern(term)
+        # Fold the term *before* like_pattern escapes it: the escaping has to
+        # see the text that will actually be searched for, and the fold is
+        # the same one the entity paths use — fold_case — so "one place
+        # decides what a fold is" keeps holding here too. The arms the
+        # pattern is matched against are wrapped in lower() below, so the
+        # comparison folds on both sides rather than leaning on whichever
+        # side the engine happens to fold (SQLite's LIKE folds ASCII,
+        # PostgreSQL's LIKE does not — the asymmetry the issue was filed
+        # about).
+        pattern = like_pattern(fold_case(term))
         # The third arm matches the *rendered statement* — the same text
         # ``Fact.statement`` produces (entity, predicate, object, joined by
         # spaces), which is also the embedding text. ``predicate`` and
@@ -1129,9 +1151,12 @@ class FactRepository:
         # UUID)`` fails to resolve types (SQLSTATE 42804) and the raw
         # ``uuid || text`` concatenation has no operator (42883), either of
         # which would escape as an unclassified StorageError; on SQLite ids
-        # are TEXT so the CAST is a no-op.
+        # are TEXT so the CAST is a no-op. The whole arm is wrapped in
+        # ``lower()`` so the stored side of the comparison is folded the way
+        # the bound pattern's term already is — the arm still renders the
+        # same text ``Fact.statement`` produces, case-folded.
         statement_arm = (
-            "(COALESCE(e.canonical_name, CAST(f.entity_id AS TEXT)) || ' ' || "
+            "lower(COALESCE(e.canonical_name, CAST(f.entity_id AS TEXT)) || ' ' || "
             "f.predicate || ' ' || f.object_value)"
         )
         rows = await self._db.fetch_all(
@@ -1139,7 +1164,7 @@ class FactRepository:
             "FROM hot_serving_active_facts f "
             "LEFT JOIN hot_serving_entity_index e ON e.id = f.entity_id "
             "WHERE f.superseded_by IS NULL AND "
-            f"({like_predicate('f.predicate', 'f.object_value', statement_arm)}) "
+            f"({like_predicate('lower(f.predicate)', 'lower(f.object_value)', statement_arm)}) "
             "ORDER BY f.id LIMIT ?",
             (pattern, pattern, pattern, max_scan),
         )
