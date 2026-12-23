@@ -253,6 +253,23 @@ def _usage_key(correlation_id: uuid.UUID | str | None) -> uuid.UUID | None:
     return None
 
 
+def _token_usage_status(usage: dict[str, Any]) -> str:
+    """Classify usage without turning missing provider reports into measured zeroes."""
+    reported = int(usage.get("reported_samples", 0))
+    unreported = int(usage.get("unreported_samples", 0))
+    partial = int(usage.get("partial_samples", 0))
+    failed = int(usage.get("failed_calls", 0))
+    if reported == 0:
+        if unreported > 0:
+            return "unreported"
+        if failed > 0:
+            return "failed_without_usage"
+        return "not_observed"
+    if unreported > 0 or partial > 0 or failed > 0:
+        return "partial"
+    return "complete"
+
+
 class TurnUsageRecorder:
     """The runtime's usage feeder — per-run spend estimates keyed by run.
 
@@ -1113,14 +1130,7 @@ class Runtime:
             tokens_consumed = int(usage.get("reported_prompt_tokens", 0)) + int(
                 usage.get("reported_completion_tokens", 0)
             )
-        if reported == 0 and failed == 0:
-            token_usage_status = "not_observed"
-        elif reported == 0:
-            token_usage_status = "failed_without_usage"
-        elif unreported > 0 or partial > 0 or failed > 0:
-            token_usage_status = "partial"
-        else:
-            token_usage_status = "complete"
+        token_usage_status = _token_usage_status(usage)
 
         has_provider_identity = any(
             isinstance(item, dict)
