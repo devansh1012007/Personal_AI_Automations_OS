@@ -294,6 +294,36 @@ def parse_skill_directive(text: str) -> SkillDirective | None:
     return SkillDirective(name=name, arguments=parsed)
 
 
+class _DirectiveGate:
+    """Hold back deltas while a round could still be a skill directive.
+
+    A reply is only known not to be a directive once its opening text
+    diverges from the prefix, so that much is buffered; an ordinary reply
+    is released at the divergence and streams from there on.
+    """
+
+    def __init__(self, sink: DeltaSink) -> None:
+        self._sink = sink
+        self._held: list[str] = []
+        self._passing = False
+
+    async def __call__(self, delta: str) -> None:
+        if self._passing:
+            await self._sink(delta)
+            return
+        self._held.append(delta)
+        head = "".join(self._held).lstrip("\ufeff")[: len(_SKILL_DIRECTIVE_PREFIX)]
+        if not _SKILL_DIRECTIVE_PREFIX.startswith(head):
+            await self.release()
+
+    async def release(self) -> None:
+        """Send whatever is held and stream the rest of the round."""
+        held, self._held = "".join(self._held), []
+        self._passing = True
+        if held:
+            await self._sink(held)
+
+
 def _parse_sections(prompt: str) -> dict[str, list[str]]:
     """Split the house render back into its sections. Echo's parser only."""
     sections: dict[str, list[str]] = {}
@@ -1056,10 +1086,18 @@ class ChatLoop:
                 capabilities=facade.capabilities,
             )
 
+            # Only a host that can dispatch skills treats a directive as
+            # anything but plain reply text, so only it needs the gate.
+            def round_sink() -> _DirectiveGate | DeltaSink | None:
+                if sink is None or not facade.skill_dispatch_granted:
+                    return sink
+                return _DirectiveGate(sink)
+
+            gate = round_sink()
             completion = await facade.think(
                 prompt,
                 budget=facade.tokens_budget,
-                on_delta=sink,
+                on_delta=gate,
             )
             reply = str(completion.get("text", ""))
             tokens_used = int(completion.get("tokens_used", 0))
@@ -1075,11 +1113,28 @@ class ChatLoop:
             # event vocabulary is unchanged by the rounds.
             skill_calls: list[str] = []
             skill_results: list[str] = []
+            previous: SkillDirective | None = None
             while (
                 facade.skill_dispatch_granted
                 and len(skill_calls) < _MAX_SKILL_CALLS_PER_TURN
                 and (directive := parse_skill_directive(reply)) is not None
             ):
+                if directive == previous:
+                    # Asking again for exactly what was just answered makes
+                    # no progress; running it again would repeat its effects.
+                    reply = (
+                        f"The same request for skill {directive.name} was repeated, "
+                        f"so it was not run again. Its result: {skill_results[-1]}"
+                    )
+                    gate = sink
+                    if sink is not None:
+                        await sink(reply)
+                    break
+                previous = directive
+                # Status goes to the user's sink only: it is not reply text,
+                # so it stays out of the partial reply a cancel records.
+                if sink is not None and user_delta is not None:
+                    await user_delta(f"[running skill {directive.name}…]\n")
                 skill_calls.append(directive.name)
                 result_text = await facade.use_skill(directive.name, directive.arguments)
                 skill_results.append(result_text)
@@ -1091,13 +1146,19 @@ class ChatLoop:
                     capabilities=facade.capabilities,
                     skill_results=tuple(skill_results),
                 )
+                gate = round_sink()
                 completion = await facade.think(
                     prompt,
                     budget=facade.tokens_budget,
-                    on_delta=sink,
+                    on_delta=gate,
                 )
                 reply = str(completion.get("text", ""))
                 tokens_used += int(completion.get("tokens_used", 0))
+
+            # A held round that was not dispatched (malformed, or past the
+            # per-turn bound) is the reply, so the user must still see it.
+            if isinstance(gate, _DirectiveGate):
+                await gate.release()
 
             await facade.remember({"kind": _ROLE_USER, "text": text, "turn_id": turn_id})
             if reply:
