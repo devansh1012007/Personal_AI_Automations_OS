@@ -17,6 +17,11 @@ C4.3's contract, pinned:
   lie about the turn.
 * **Shaping** — statement composition, missing ids refused, unit-float
   clamping, position-indexed turn ids.
+* **Query relevance discriminates** (issue #142) — with a query, each fact's
+  relevance is a deterministic keyword/entity score in [0, 1] instead of a
+  flat 1.0, so the multi-hop facts the query asks about outrank unrelated
+  noise under the ceiling. Relevance *orders* facts; it never excludes one —
+  only the ceiling evicts, least-relevant first.
 """
 
 from __future__ import annotations
@@ -274,3 +279,156 @@ class TestProvenanceDeduplicatesFirstWins:
         stamps = {p.fact_id: p for p in bundle.provenance}
         assert stamps["f-apollo"].origin_session == "session-a"
         assert stamps["f-apollo"].confidence == 0.6
+
+
+# ---------------------------------------------------------------------------
+# Issue #142 — discriminative query relevance on the default install
+# ---------------------------------------------------------------------------
+
+#: The issue's repro, shaped as recall would serve it: a two-hop ownership
+#: chain (Atlas → Borealis → Cygnus) plus a high-confidence unrelated fact
+#: whose only query overlap is the generic word "project". The triples ride
+#: the fields ``_fact_dict`` stamps (entity/predicate/object, no statement),
+#: so the composed statements exercise the entity-aware scorer.
+ATLAS_QUERY = "Which group does the project that owns Atlas dependency belong to?"
+
+HOP_ONE = {
+    "id": "f-atlas",
+    "entity_name": "Atlas",
+    "predicate": "is_owned_by",
+    "object_value": "Borealis",
+    "confidence": 0.6,
+    "importance": 0.3,
+    "memory_domain": "semantic",
+}
+HOP_TWO = {
+    "id": "f-borealis",
+    "entity_name": "Borealis",
+    "predicate": "is_owned_by",
+    "object_value": "Cygnus",
+    "confidence": 0.6,
+    "importance": 0.3,
+    "memory_domain": "semantic",
+}
+UNRELATED = {
+    "id": "f-delta",
+    "entity_name": "Delta",
+    "predicate": "is",
+    "object_value": "unrelated project",
+    "confidence": 0.95,
+    "importance": 0.5,
+    "memory_domain": "semantic",
+}
+PATH_FACTS = [HOP_ONE, HOP_TWO, UNRELATED]
+
+
+def _fact_relevances(bundle: Any) -> dict[str, float]:
+    """Element relevance by fact id, in packet order."""
+    return {
+        e.id.removeprefix("fact:"): e.relevance
+        for e in bundle.packet.elements
+        if e.id.startswith("fact:")
+    }
+
+
+class TestQueryRelevance:
+    """A query must make relevance discriminate instead of tying at 1.0."""
+
+    def test_relevance_values_are_distinct_not_flat_one(self) -> None:
+        bundle = _bundle(recalled_facts=PATH_FACTS, recent_turns=[], query=ATLAS_QUERY)
+        relevances = _fact_relevances(bundle)
+        assert len(relevances) == 3
+        # Not the flat 1.0 the issue observed, and discriminating: the
+        # path facts share one coverage value; the noise sits below it.
+        assert set(relevances.values()) != {1.0}
+        assert len(set(relevances.values())) == 2, relevances
+        assert relevances["f-borealis"] == relevances["f-atlas"]
+
+    def test_the_needed_link_outranks_the_unrelated_fact(self) -> None:
+        bundle = _bundle(recalled_facts=PATH_FACTS, recent_turns=[], query=ATLAS_QUERY)
+        relevances = _fact_relevances(bundle)
+        assert relevances["f-borealis"] > relevances["f-delta"]
+        assert relevances["f-atlas"] > relevances["f-delta"]
+
+    def test_path_facts_are_packed_before_the_unrelated_one(self) -> None:
+        """The pack order is the rank order: the two path facts, then noise."""
+        bundle = _bundle(recalled_facts=PATH_FACTS, recent_turns=[], query=ATLAS_QUERY)
+        assert list(_fact_relevances(bundle)) == ["f-atlas", "f-borealis", "f-delta"]
+
+    def test_tight_ceiling_keeps_the_multihop_fact_and_evicts_noise(self) -> None:
+        """The issue's observed outcome, reversed: the ceiling now evicts
+        the least query-relevant fact first, so the multi-hop link packs."""
+        bundle = _bundle(
+            recalled_facts=PATH_FACTS, recent_turns=[], query=ATLAS_QUERY, token_ceiling=30
+        )
+        assert list(_fact_relevances(bundle)) == ["f-atlas", "f-borealis"]
+        assert "f-delta" not in _fact_relevances(bundle)
+
+    def test_query_relevance_stays_in_the_unit_interval(self) -> None:
+        bundle = _bundle(
+            recalled_facts=[
+                {**HOP_ONE, "confidence": 1.7, "importance": -3.0},
+                dict(UNRELATED, statement="a" * 400),
+            ],
+            recent_turns=[],
+            query=ATLAS_QUERY,
+            token_ceiling=1500,
+        )
+        for relevance in _fact_relevances(bundle).values():
+            assert 0.0 <= relevance <= 1.0
+
+
+class TestRelevanceOrdersNeverExcludes:
+    """The inclusion policy: relevance re-ranks, the ceiling evicts.
+
+    Zero-overlap facts get relevance 0.0, not exclusion — the floors are
+    zeroed because recall already decided what memory stands behind this
+    turn, and a packet that silently dropped a served fact would make the
+    consult row lie. Under a generous ceiling every fact still packs.
+    """
+
+    def test_a_zero_overlap_fact_still_packs_when_the_ceiling_admits_it(self) -> None:
+        bundle = _bundle(recalled_facts=PATH_FACTS, recent_turns=[], query=ATLAS_QUERY)
+        assert set(_fact_relevances(bundle)) == {"f-atlas", "f-borealis", "f-delta"}
+        assert _fact_relevances(bundle)["f-delta"] < 1.0
+
+    def test_no_query_keeps_the_legacy_flat_relevance(self) -> None:
+        legacy = _bundle(recalled_facts=PATH_FACTS, recent_turns=[])
+        assert set(_fact_relevances(legacy).values()) == {1.0}
+
+    def test_blank_query_behaves_like_no_query(self) -> None:
+        legacy = _bundle(recalled_facts=PATH_FACTS, recent_turns=[])
+        for blank in ("", "   "):
+            bundle = _bundle(recalled_facts=PATH_FACTS, recent_turns=[], query=blank)
+            assert bundle.rendered_json() == legacy.rendered_json()
+
+
+class TestQueryGoldenDeterminism:
+    """The query-scored packet is as byte-stable as the legacy one."""
+
+    def test_same_query_and_facts_are_byte_identical(self) -> None:
+        first = _bundle(
+            recalled_facts=PATH_FACTS, recent_turns=list(TURNS), query=ATLAS_QUERY
+        )
+        second = _bundle(
+            recalled_facts=PATH_FACTS, recent_turns=list(TURNS), query=ATLAS_QUERY
+        )
+        assert first.rendered_json() == second.rendered_json()
+        assert first.provenance == second.provenance
+
+    def test_fact_mapping_key_order_is_irrelevant_under_a_query(self) -> None:
+        shuffled = [dict(reversed(list(fact.items()))) for fact in PATH_FACTS]
+        plain = _bundle(recalled_facts=PATH_FACTS, recent_turns=[], query=ATLAS_QUERY)
+        reordered = _bundle(recalled_facts=shuffled, recent_turns=[], query=ATLAS_QUERY)
+        assert plain.rendered_json() == reordered.rendered_json()
+
+    def test_the_query_is_part_of_the_packet_identity(self) -> None:
+        """Two different queries over the same facts produce different
+        relevance values — the packet honestly reflects which question the
+        memory was consulted for."""
+        atlas = _bundle(recalled_facts=PATH_FACTS, recent_turns=[], query=ATLAS_QUERY)
+        other = _bundle(
+            recalled_facts=PATH_FACTS, recent_turns=[], query="What does the vault do?"
+        )
+        assert _fact_relevances(atlas) != _fact_relevances(other)
+        assert _fact_relevances(other)["f-delta"] == 0.0
