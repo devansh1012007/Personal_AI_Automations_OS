@@ -1,0 +1,13 @@
+# Extends the built-in rules. Allowlist entries name exact fake fixtures only;
+# never add a path-wide or rule-wide exemption.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake OpenRouter keys used by redaction tests (alphabetic-then-numeric sequences)"
+regexTarget = "secret"
+regexes = [
+  '''^sk-or-v1-abcdef0123456789$''',
+  '''^sk-or-v1-abcdef0123456789abcdef0123456789$''',
+  '''^sk-or-v1-abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567$''',
+]

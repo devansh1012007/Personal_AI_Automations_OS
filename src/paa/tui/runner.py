@@ -24,7 +24,7 @@ redrawn after each command, never concurrently with a blocking stdin read;
 this avoids moving the prompt or appending repeated dashboard copies to the
 terminal scrollback. Only EOF (Ctrl-D) or ``quit`` ends the loop.
 
-Side effects produce transcript lines (``text = await _execute(...)``); display
+Side effects produce a message (``output = await _execute(...)``); display
 results are :class:`rich.console.Group` panels returned from a helper. Both get
 printed between dashboard redraws, so the operator always sees fresh state when
 they type a command.
@@ -37,7 +37,7 @@ import concurrent.futures
 import threading
 import uuid
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 import structlog
 from rich.console import Console
@@ -85,7 +85,22 @@ async def _gather_rows(
     rows: list[CorrelationRow] = []
     failures = errors if errors is not None else []
     try:
-        heads = await rt.ledger.open_correlations()
+        if hasattr(rt.ledger, "read_correlation"):
+            from paa.ledger.recovery import open_task_correlations
+
+            heads = await open_task_correlations(
+                rt.ledger,
+                limit=_PANEL_SCAN_LIMIT,
+                newest_first=True,
+                page_size=1_000,
+                max_scanned=1_000,
+            )
+            # Select the freshest N tasks within a 1,000-lineage scan budget,
+            # then preserve the table's previous oldest-to-newest display order.
+            heads.reverse()
+        else:
+            # Minimal test doubles expose only the old head-list contract.
+            heads = await rt.ledger.open_correlations()
     except Exception as exc:  # pragma: no cover - defensive
         log.warning("tui.rows_failed", error=str(exc))
         failures.append(f"ledger read failed ({type(exc).__name__})")
@@ -153,10 +168,13 @@ async def _build_info(
     # info dict feeds the dashboard "open tasks" row and the ``/health``
     # mirror, which consume id strings.
     try:
-        open_tasks = [
-            str(_correlation_id_of(head))
-            for head in await rt.ledger.open_correlations()
-        ]
+        if hasattr(rt.ledger, "read_correlation"):
+            from paa.ledger.recovery import open_task_correlations
+
+            heads = await open_task_correlations(rt.ledger, limit=None)
+        else:
+            heads = await rt.ledger.open_correlations()
+        open_tasks = [str(_correlation_id_of(head)) for head in heads]
     except Exception as exc:  # pragma: no cover - defensive
         log.warning("tui.open_tasks_failed", error=str(exc))
         open_tasks = []
@@ -527,33 +545,38 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
     return await _read_on_daemon_thread(_real_read)
 
 
-async def _execute(
-    rt: Any, result: CommandResult, transcript: list[str], theme: Theme
-) -> str | None:
-    """Run a side-effecting command; append transcript lines; return text or None."""
+class CommandOutput(NamedTuple):
+    """One command's plain-text message and the theme token that styles it.
+
+    Plain on purpose: the loop prints ``text`` as a ``Text``, which never parses
+    markup, so anything shaped like ``[red]`` would reach the screen literally.
+    """
+
+    text: str
+    style: str = "dashboard.success"
+
+
+async def _execute(rt: Any, result: CommandResult) -> CommandOutput | None:
+    """Run a side-effecting command; return what to tell the operator, or None."""
     args = result.args
     cid_raw = args.get("correlation_id")
-    ok = theme.colour("dashboard.outcome.ok")
-    error = theme.colour("dashboard.error")
 
     match result.kind:
         case CommandKind.NEW if "goal" in args:
             goal = args["goal"]
             cid = await rt.submit(goal, modality=ComplexityModality.STANDARD)
-            transcript.append(f"[{ok}]submitted[/{ok}] {cid} for: {goal}")
-            return f"submitted {cid}\n{goal}"
+            return CommandOutput(f"submitted {cid}\n{goal}")
         case CommandKind.DRIVE:
             if not cid_raw:
-                return f"[{error}]drive requires an id[/{error}]"
+                return CommandOutput("drive requires an id", "dashboard.error")
             outcome = await rt.run(_parse_correlation_id(cid_raw))
-            colour = ok if getattr(outcome, "ok", False) else theme.colour(
-                "dashboard.outcome.pending"
-            )
-            transcript.append(f"[{colour}]ran[/{colour}] {cid_raw} -> {outcome.phase.value}")
+            summary = f"ran {cid_raw} -> {outcome.phase.value}"
             err = getattr(outcome, "error", None)
             if err:
-                transcript.append(f"[{error}]error:[/{error}] {err}")
-            return f"ran {cid_raw} -> {outcome.phase.value}"
+                return CommandOutput(f"{summary}\nerror: {redact(str(err))}", "dashboard.error")
+            if not getattr(outcome, "ok", False):
+                return CommandOutput(summary, "dashboard.outcome.pending")
+            return CommandOutput(summary)
         case CommandKind.GATE:
             assert cid_raw is not None, "gate requires a correlation id"
             # The dispatcher carries the decision tri-state ("y"/"n"/""):
@@ -563,7 +586,7 @@ async def _execute(
             # flagless form with usage instead.
             decision = args.get("approved", "")
             if not decision:
-                return f"[{error}]gate requires --approve or --reject[/{error}]"
+                return CommandOutput("gate requires --approve or --reject", "dashboard.error")
             approved: bool | None = decision == "y"
             # The dispatcher parses --note into args["note"]; the operator's
             # rationale rides clear_human_gate into the ledger record.
@@ -571,33 +594,26 @@ async def _execute(
             state = await rt.orchestrator.clear_human_gate(
                 _parse_correlation_id(cid_raw), approved=approved, note=note
             )
-            transcript.append(f"[{ok}]gate cleared[/{ok}] {cid_raw} approved={approved}")
-            return f"gate cleared: {state.phase.value}"
-        case CommandKind.HELP:
-            transcript.append(result.note or "help shown")
-            return None
-        case CommandKind.REFRESH:
-            # The next loop iteration takes and renders a fresh snapshot.
-            return None
+            return CommandOutput(f"gate cleared: {state.phase.value}")
         case CommandKind.QUIT:
-            return "quitting"
-        case CommandKind.IGNORE:
-            # Dispatcher contract: a blank line is swallowed and the loop
-            # continues — nothing to run, nothing to print.
-            return None
-        case CommandKind.STATUS | CommandKind.LEDGER | CommandKind.DOCTOR:
-            # Display-only: there is no side effect to run here;
-            # _display_panels renders the view. Raising would propagate out
-            # of run_tui and kill the whole dashboard on the first
-            # `status` / `ledger` / `doctor`.
+            return CommandOutput("quitting")
+        case (
+            CommandKind.HELP
+            | CommandKind.REFRESH
+            | CommandKind.IGNORE
+            | CommandKind.STATUS
+            | CommandKind.LEDGER
+            | CommandKind.DOCTOR
+        ):
+            # No side effect to run here: the next loop iteration redraws, and
+            # _display_panels renders the view. Raising would propagate out of
+            # run_tui and kill the dashboard on the first `status` / `doctor`.
             return None
         case _:
             raise ValueError(f"unhandled kind: {result.kind}")
 
 
-async def _display_panels(
-    rt: Any, result: CommandResult, transcript: list[str], theme: Theme
-) -> list[Any]:
+async def _display_panels(rt: Any, result: CommandResult, theme: Theme) -> list[Any]:
     """Build Rich panels for purely-display commands."""
     panels: list[Any] = []
     kind = result.kind
@@ -696,7 +712,6 @@ async def run_tui(
     # handled, so concurrent writes cannot move the prompt.
     read_task: asyncio.Task[str | None] | None = None
     try:
-        transcript: list[str] = []
         while True:
             task_errors: list[str] = []
             rows = await _gather_rows(rt, errors=task_errors)
@@ -745,11 +760,11 @@ async def run_tui(
                 continue
 
             try:
-                text = await _execute(rt, result, transcript, active)
-                if text:
-                    console.print(Text(text, style=active.colour("dashboard.success")))
+                output = await _execute(rt, result)
+                if output:
+                    console.print(Text(output.text, style=active.colour(output.style)))
 
-                for panel in await _display_panels(rt, result, transcript, active):
+                for panel in await _display_panels(rt, result, active):
                     console.print(panel)
             except Exception as exc:
                 # A refusing new/drive/gate raises here (a double-approve
