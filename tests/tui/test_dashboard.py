@@ -775,14 +775,23 @@ def test_the_footer_quit_cue_fits_one_line_at_80_cols() -> None:
     ]
     assert len(footer_lines) == 1
     assert "q quits" in footer_lines[0]
+    # The filter above matches only the FIRST line of a folded footer — the
+    # wrapped tail carries none of the head text, so the count alone cannot
+    # detect a fold. The footer's last word must stay on that same line or
+    # the tail has wrapped to a second centered line (verified: at width 79
+    # it does, and this assert is what catches it).
+    assert "again." in footer_lines[0]
 
 
 def test_help_lists_every_quit_spelling_the_dispatcher_accepts() -> None:
     """#145 — help and the dispatcher must not drift apart on quit spellings.
 
-    Each spelling below must BOTH dispatch to QUIT and appear in the
-    rendered help panel; if the dispatcher grows a quit spelling, this
-    list and the help line grow in the same commit.
+    Every spelling below must dispatch to QUIT, and the help line must
+    carry the whole set verbatim: per-spelling substring asserts cannot
+    catch partial drift (``quit`` hides inside ``:quit``), so the exact
+    line is asserted — removal or reorder of any spelling fails it. If
+    the dispatcher grows a quit spelling, this list and the help line
+    grow in the same commit.
     """
     from paa.tui.dispatcher import CommandKind, dispatch
 
@@ -791,7 +800,7 @@ def test_help_lists_every_quit_spelling_the_dispatcher_accepts() -> None:
     out = console.file.getvalue()
     for spelling in ("q", ":q", ":quit", "quit", "exit", "quit!"):
         assert dispatch(spelling, Snapshot(rows=[])).kind is CommandKind.QUIT
-        assert spelling in out
+    assert "q / :q / :quit / quit / exit / quit!" in out
 
 
 async def test_run_tui_keeps_running_when_q_is_ordinary_input(
