@@ -48,7 +48,6 @@ grandchild process.
 from __future__ import annotations
 
 import json
-import sys
 import time
 import uuid
 from pathlib import Path
@@ -523,7 +522,7 @@ class ClawHubAdapter(SkillAdapter):
 
         effective_timeout = timeout if timeout is not None else inv.timeout_seconds
         spec = SandboxSpec(
-            command=(sys.executable, str(entrypoint), _ARGS_FLAG, str(args_file)),
+            command=(sandbox.python_interpreter(), str(entrypoint), _ARGS_FLAG, str(args_file)),
             workspace_path=workspace,
             read_only_mounts=(skill_dir.resolve(),),
             timeout_seconds=effective_timeout,

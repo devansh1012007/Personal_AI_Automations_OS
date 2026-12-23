@@ -98,7 +98,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Confidence: confirmed
 - Category: security / consistency
 - Component: src/paa/cli/record.py vs src/paa/cli/observe.py; src/paa/sandbox/base.py
-- Location: src/paa/cli/record.py:137-143 (no reserved-key filter) and src/paa/recorder/record.py:249-250 (`env.update(dict(child_env) …)`); src/paa/cli/observe.py:41-60 + 174-186 (`_RESERVED_CHILD_ENV` refusal with the stated rationale); src/paa/sandbox/base.py:712 (`env.update(spec.env)` — caller allowlist unconditionally wins over the safe base built at src/paa/sandbox/base.py:660-708)
+- Location: src/paa/cli/record.py:137-143 (no reserved-key filter) and src/paa/recorder/record.py:249-250 (`env.update(dict(child_env) …)`); src/paa/cli/observe.py:41-60 + 174-186 (`_RESERVED_CHILD_ENV` refusal with the stated rationale); src/paa/sandbox/base.py:713 (`env.update(spec.env)` — caller allowlist unconditionally wins over the safe base built at src/paa/sandbox/base.py:661-709)
 - Root cause: `build_child_env` builds a minimal PATH/HOME/TMPDIR base precisely so a child cannot preload a library or repoint PATH (observe.py:38-41 says so in prose); `spec.env` then overrides it. The observe CLI filters the dangerous keys; the record CLI — whose whole promise is "the harness runs inside PAA's evidence boundary" (recorder/core.py:1-27) — does not. `--env` values also override the `PAA_RECORD_*` stanza (src/paa/recorder/core.py:250-251), so a caller can silently repoint the harness's proxy at another run dir.
 - Trigger: `paa record run --env LD_PRELOAD=/tmp/x.so -- ./harness` (or `--env PATH=…`).
 - Expected: same refusal the observe door enforces, for the same reason.

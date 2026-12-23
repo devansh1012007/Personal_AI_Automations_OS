@@ -10,13 +10,13 @@ test wherever feasible.
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/sandbox/docker_backend.py:883` | Docker backend leaks a Windows PATH into the Linux container (build_child_env integration) | shifted |
+| `src/paa/sandbox/docker_backend.py:892` | Docker backend leaks a Windows PATH into the Linux container (build_child_env integration) | shifted |
 | `src/paa/sandbox/subprocess_backend.py:919` | `run_within` awaits `proc.wait()`, which blocks on pipe EOF, not on process exit: a grandchild that inherited stdout/stderr stalls the on... | present |
 | `src/paa/sandbox/wsl_backend.py:272` | `cd` failure fails OPEN: workload still execs, `ulimit -v` memory cap silently skipped | shifted |
 | `src/paa/sandbox/wsl_backend.py:275` | `unshare --pid --fork --mount-proc` without `--user`/root: EPERM on a stock Ubuntu-24.04 distro makes EVERY run fail instead of degrading | shifted |
 | `src/paa/sandbox/wsl_backend.py:377` | timeout "kill" terminates only the Windows `wsl.exe` client; the Linux workload survives while the result claims it was killed | shifted |
 
-1. `docker_backend.py:883` - add `PATH` to the Windows-key strip set (lines 886-887)
+1. `docker_backend.py:892` - add `PATH` to the Windows-key strip set (lines 886-887)
    or remap it to a Linux default PATH. Test: no backslash/drive-letter survives into
    the container env.
 2. `src/paa/sandbox/subprocess_backend.py:919` - stop relying on pipe EOF: on timeout kill the captured
@@ -72,12 +72,12 @@ mutating runtime tool via facade must be denied. Effort: 0.5 day.
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/marketplace/installer.py:265` | staging loop writes/execute-trusts unvalidated member names; Windows drive-absolute members escape the smoke sandbox dir | - |
+| `src/paa/marketplace/installer.py:264` | staging loop writes/execute-trusts unvalidated member names; Windows drive-absolute members escape the smoke sandbox dir | - |
 | `src/paa/marketplace/package.py:251` | content-hash framing is ambiguous: two different payloads share one hash, defeating the tamper-detection claim | - |
 | `src/paa/marketplace/package.py:386` | non-UTF-8 `.py` is scanned as an empty source, silently bypassing the installer's AST gate | - |
 | `src/paa/marketplace/registry_client.py:414` | LocalDirectoryRegistry.fetch can serve a different package/version than requested | - |
 
-1. `installer.py:265` - validate every archive member path before staging (reject
+1. `installer.py:264` - validate every archive member path before staging (reject
    drive-absolute, absolute, `..`); extract under a sanitised staging root. Test: Windows
    drive-absolute member.
 2. `package.py:251` - unambiguous content-hash framing (length-prefixed payload or canonical
