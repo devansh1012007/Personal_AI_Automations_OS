@@ -82,7 +82,7 @@ Runtime.build()
   └─ ChiefOrchestrator
 ```
 
-`src/paa/runtime.py:1350`.
+`src/paa/runtime.py:1360`.
 
 ### 2. Optional backends degrade; they never raise
 
