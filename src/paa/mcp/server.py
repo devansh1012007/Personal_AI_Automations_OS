@@ -996,12 +996,15 @@ class MCPServer:
             outcome=result.outcome.value,
             facts_written=result.facts_written,
         )
-        return {
+        response: dict[str, Any] = {
             "signal_id": signal_id,
             "outcome": result.outcome.value,
             "facts_written": list(result.facts_written),
             "session_id": str(session_id),
-        }, True
+        }
+        if result.error is not None:
+            response["error"] = result.error
+        return response, True
 
     # -- context_bundle --------------------------------------------------------
 

@@ -154,6 +154,24 @@ class TestRefusals:
             await import_backup(get_settings(), backup_of_seeded)
         assert not (paa_home / JOURNAL_PATH).exists()
 
+    async def test_a_manifest_that_drops_a_canonical_table_refuses(
+        self, paa_home: Path, backup_of_seeded: Path
+    ) -> None:
+        """The import door holds the same line as verify: a set whose
+        manifest dropped a canonical table would restore a partial home
+        and exit 0 (the per-table loop silently skips the missing entry),
+        so it is refused before the journal — or anything — is written."""
+        await _reset_to_booted_empty(paa_home)
+        dropped = "hot_serving_sessions"
+        manifest_path = backup_of_seeded / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        del manifest["tables"][dropped]
+        (backup_of_seeded / "tables" / f"{dropped}.jsonl").unlink()
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+        with pytest.raises(BackupVerificationError, match=dropped):
+            await import_backup(get_settings(), backup_of_seeded)
+        assert not (paa_home / JOURNAL_PATH).exists()
+
     async def test_an_oversized_manifest_line_refuses_at_the_bounded_reader(
         self, paa_home: Path, backup_of_seeded: Path
     ) -> None:
@@ -248,6 +266,84 @@ class TestRestore:
             seeded_home.vault_file.read_bytes()
         )
         assert list((paa_home / "threads").glob("*.json"))
+
+    async def test_a_superseded_fact_survives_the_self_reference_restore(
+        self, paa_home: Path, backup_of_seeded: Path, seeded_home
+    ) -> None:
+        """A superseded fact is the P1 shape: the incumbent row's
+        ``superseded_by`` is a forward reference to the challenger's id,
+        which the exporter dumps as a *later* JSONL line (rowid order), so
+        the restore inserts the parent row's FK target after the row that
+        names it. The import must land both rows with the link intact —
+        before the fix it died mid-transaction on the table's self-FK and
+        every re-run died identically."""
+        # The backup really carries the production shape: incumbent line
+        # first, pointing forward at the challenger's id.
+        lines = [
+            json.loads(line)
+            for line in (backup_of_seeded / "tables" / "hot_serving_active_facts.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line.strip()
+        ]
+        incumbent = next(r for r in lines if r["id"] == seeded_home.incumbent_fact_id)
+        assert incumbent["superseded_by"] == seeded_home.challenger_fact_id
+        assert lines.index(incumbent) < next(
+            i for i, r in enumerate(lines) if r["id"] == seeded_home.challenger_fact_id
+        )
+
+        await _reset_to_booted_empty(paa_home)
+        report = await import_backup(get_settings(), backup_of_seeded)
+        assert report.ok, report.chain_problems
+
+        db = Database(get_settings().storage.sqlite_path)
+        await db.connect()
+        try:
+            pointer = await db.fetch_value(
+                "SELECT superseded_by FROM hot_serving_active_facts WHERE id = ?",
+                (seeded_home.incumbent_fact_id,),
+            )
+            assert pointer == seeded_home.challenger_fact_id
+            challenger_present = await db.fetch_value(
+                "SELECT COUNT(*) FROM hot_serving_active_facts WHERE id = ?",
+                (seeded_home.challenger_fact_id,),
+            )
+            assert int(challenger_present) == 1
+        finally:
+            await db.close()
+
+    async def test_a_table_row_missing_a_column_refuses_by_name(
+        self, paa_home: Path, backup_of_seeded: Path
+    ) -> None:
+        """A row whose keys do not cover the table's column contract is a
+        named refusal, not a raw ``KeyError`` traceback mid-write. The
+        manifest is re-pinned around the damaged file so the digest layer
+        cannot be the one that catches it — the shape check must."""
+        await _reset_to_booted_empty(paa_home)
+
+        path = backup_of_seeded / "tables" / "hot_serving_active_facts.jsonl"
+        rows = [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        del rows[0]["importance"]  # the incumbent's row, minus one column
+        text = "".join(
+            json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in rows
+        )
+        path.write_text(text, encoding="utf-8")
+
+        manifest_path = backup_of_seeded / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["tables"]["hot_serving_active_facts"]["sha256"] = hashlib.sha256(
+            text.encode("utf-8")
+        ).hexdigest()
+        manifest_path.write_text(
+            json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+        )
+
+        with pytest.raises(BackupVerificationError, match="importance"):
+            await import_backup(get_settings(), backup_of_seeded)
 
     async def test_facts_land_pending_and_the_head_is_replayed(
         self, paa_home: Path, backup_of_seeded: Path, seeded_home
