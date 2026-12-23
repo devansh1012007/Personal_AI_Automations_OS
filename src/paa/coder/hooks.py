@@ -36,25 +36,14 @@ log = structlog.get_logger(__name__)
 class HookEvent(str, enum.Enum):
     """Points in the loop where hooks fire.
 
-    **Wired today** — fired by the agent loop (``loop.py``) and the
-    pipeline (``pipeline.py``): ``USER_PROMPT_SUBMIT``,
-    ``PRE_TOOL_USE``, ``POST_TOOL_USE``.
-
-    **Not yet wired** — nothing in ``src/paa`` fires these four, so a
-    hook registered for one of them never runs: ``SESSION_START``,
-    ``SESSION_END``, ``STOP``, ``SUBAGENT_STOP``. Wiring them needs the
-    session owner (the loop/composition root), not this module; they
-    are kept declared so the surface does not churn under existing
-    registrations.
+    Every member is fired by the agent loop (``loop.py``) or the pipeline
+    (``pipeline.py``). Add one only together with its emitter: a hook
+    registered for an event nothing fires is a control that silently never runs.
     """
 
-    SESSION_START = "session_start"
-    SESSION_END = "session_end"
     USER_PROMPT_SUBMIT = "user_prompt_submit"
     PRE_TOOL_USE = "pre_tool_use"
     POST_TOOL_USE = "post_tool_use"
-    SUBAGENT_STOP = "subagent_stop"
-    STOP = "stop"
 
 
 @dataclass(slots=True)
