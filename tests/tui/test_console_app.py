@@ -54,6 +54,7 @@ from paa.storage.relational.database import Database
 from paa.tui.chat.app import ChatApp
 from paa.tui.chat.console import FORKS_DIR_NAME, SkillPanelRow
 from paa.tui.chat.screens import (
+    ActivateSkillModal,
     ConformanceModal,
     ConsoleScreen,
     ForkNameModal,
@@ -280,10 +281,14 @@ class TestInstallThroughTheGates:
             assert "Required permissions: PERM_SANDBOX_RUN" in review_text
             assert "Install gates: SIGNATURE" in review_text
             assert "No installation has started." in review_text
+            help_text = _static_text(modal.query_one("#install-help", Static))
+            assert "INSTALL UNVERIFIED greeter" in help_text
             assert await _ledger_count(db, EventType.EXTENSION_INSTALLED) == 0
 
-            # A second Enter on the same candidate explicitly consents. The
-            # install then rides all five real gates (including sandbox smoke).
+            # A typed phrase, not a rapid second Enter, is explicit consent.
+            confirm = modal.query_one("#install-confirm", Input)
+            confirm.focus()
+            await pilot.press(*"INSTALL UNVERIFIED greeter")
             await pilot.press("enter")
 
             status = screen.query_one("#console-status", Static)
@@ -353,9 +358,13 @@ class TestInstallThroughTheGates:
             review_text = _static_text(review)
             assert "SKILL: greeter v1.0.0" in review_text
             assert "No installation has started." in review_text
+            help_text = _static_text(modal.query_one("#install-help", Static))
+            assert "INSTALL UNVERIFIED greeter" in help_text
             assert await _ledger_count(db, EventType.EXTENSION_INSTALLED) == 0
 
-            # The second Enter is the explicit install consent.
+            confirm = modal.query_one("#install-confirm", Input)
+            confirm.focus()
+            await pilot.press(*"INSTALL UNVERIFIED greeter")
             await pilot.press("enter")
 
             # The AST gate's own refusal, rendered as one — never
@@ -408,6 +417,28 @@ class TestActivate:
             skills.focus()
             await pilot.pause()
             await pilot.press("a")
+            modal = pilot.app.screen
+            assert isinstance(modal, ActivateSkillModal)
+            assert "Signature state: unverified" in _static_text(
+                modal.query_one("#activate-details", Static)
+            )
+            assert "ACTIVATE UNVERIFIED greeter" in modal.confirmation_phrase
+            assert await _ledger_count(db, EventType.EXTENSION_ACTIVATED) == 0
+
+            # Empty Enter and a wrong phrase cannot activate the skill.
+            await pilot.press("enter")
+            assert pilot.app.screen is modal
+            assert await _ledger_count(db, EventType.EXTENSION_ACTIVATED) == 0
+            field = modal.query_one("#activate-confirm", Input)
+            field.focus()
+            await pilot.press(*"ACTIVATE greeter")
+            await pilot.press("enter")
+            assert pilot.app.screen is modal
+            assert await _ledger_count(db, EventType.EXTENSION_ACTIVATED) == 0
+
+            field.value = ""
+            await pilot.press(*"ACTIVATE UNVERIFIED greeter")
+            await pilot.press("enter")
 
             status = screen.query_one("#console-status", Static)
             await _wait_for(
