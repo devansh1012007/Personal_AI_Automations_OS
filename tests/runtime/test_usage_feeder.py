@@ -756,3 +756,28 @@ class TestRunUsageTelemetry:
         assert metrics.get_counter(
             "model_failures", provider="unknown", model="unknown"
         ) == 1
+
+
+
+    def test_unreported_sample_can_be_attributed_without_fabricating_tokens(self) -> None:
+        metrics = MetricsRegistry()
+        recorder = TurnUsageRecorder(metrics=metrics)
+        cid = uuid.uuid4()
+        recorder.attach(cid)
+
+        recorder.record(
+            cid,
+            TurnUsage(provider="local", model="local-small"),
+        )
+
+        usage = recorder.detach(cid)
+        provider_usage = usage["provider_usage"]["local/local-small"]
+        assert provider_usage["calls"] == 1
+        assert provider_usage["unreported_samples"] == 1
+        assert provider_usage["prompt_tokens"] == 0
+        assert provider_usage["completion_tokens"] == 0
+        assert usage["reported_samples"] == 0
+        assert usage["unreported_samples"] == 1
+        assert metrics.get_counter(
+            "model_unreported_calls", provider="local", model="local-small"
+        ) == 1
