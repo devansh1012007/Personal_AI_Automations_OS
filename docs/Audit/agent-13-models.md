@@ -42,7 +42,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 6. **Key resolution**: openai-kind rows resolve value at build time via `spec.resolved_api_key` (env then `.env`, `src/paa/models/registry.py:105-119`); anthropic/gemini rows pass only the *name* and the provider reads `os.environ` at call time (`anthropic_provider.py:122-132`, `gemini_provider.py:131-147`) — asymmetry verified, see F-13-03.
 7. **Usage accounting**: `_invoke` (`router.py:690-723`) increments per-provider `ProviderUsage`; traced every consumer — there are none outside `paa/models/` (see F-13-05).
 8. **Healthcheck**: router probes frontier only when permitted (`router.py:285-326`); OpenAI-compatible does a GET (no retry, 5 s); Anthropic/Gemini are credential-presence only.
-9. **Chat bypass**: `build_chat_model` (`chat/loop.py:372-384`) builds a bare registry provider, never a router — cross-module note.
+9. **Chat bypass**: `build_chat_model` (`chat/loop.py:394-406`) builds a bare registry provider, never a router — cross-module note.
 10. **Timeouts/cancellation**: `asyncio.sleep` and `client.post` are cancellable; `CancelledError` (BaseException) is not swallowed by `except Exception` in `_invoke` or `_post_json`'s `except httpx.*` clauses.
 
 ## Findings
@@ -255,7 +255,7 @@ Gaps recorded as findings: no Anthropic body-temperature/repair-turn tests (F-13
 
 ## Unresolved concerns (for the orchestrator)
 
-1. **Chat bypasses the router entirely** (`src/paa/chat/loop.py:372-384`): `ChatSettings.model` resolves to a bare registry provider with no escalation policy, no `MODEL_ESCALATED` audit, and no tier disclosure; a hosted chat model sends the conversation off-machine with no locality record. The chat facade carries a `permission_mode` (`chat/loop.py:457-463`) but never consults it for the model call. Cross-module (chat owner + models); possibly deliberate for the chat product, but it is the one remaining inference path with no privacy audit trail.
+1. **Chat bypasses the router entirely** (`src/paa/chat/loop.py:394-406`): `ChatSettings.model` resolves to a bare registry provider with no escalation policy, no `MODEL_ESCALATED` audit, and no tier disclosure; a hosted chat model sends the conversation off-machine with no locality record. The chat facade carries a `permission_mode` (`chat/loop.py:457-463`) but never consults it for the model call. Cross-module (chat owner + models); possibly deliberate for the chat product, but it is the one remaining inference path with no privacy audit trail.
 2. **`build_provider(settings.model)` in chat passes `settings=None`** (`chat/loop.py:382`), so timeout/retry knobs silently default (120 s / 2 / 2) instead of reading `ModelSettings` — worth the chat owner's attention.
 3. **200-with-error-body edge case**: providers treat a 200 lacking `choices`/`message`/`candidates` as `ModelUnavailableError` (verified per provider), which escalates; a *content-filter* block (Gemini `promptFeedback.blockReason`) is therefore indistinguishable from an outage in the audit trail. Judged acceptable; flagging for the ledger/events owner.
 4. **Gemini `responseSchema` projection drops `anyOf`/`const`/`minItems`/`minimum`/`maxLength` etc.** (`gemini_provider.py:62-64, 217-251`): correctness is preserved by client-side validation, but every schema using those keywords costs at least one guaranteed-failed frontier round-trip before the repair loop. Documented behaviour; a performance/UX note for the models owner.

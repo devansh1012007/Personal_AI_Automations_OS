@@ -7,7 +7,7 @@ Audit of W4-18 under /tmp/paa-full-audit/skills/agent-18-chat-tui/SKILL.md. Repo
 - `src/paa/chat/` (6 files, 3,423 LOC) — chat engine
 - `src/paa/tui/` (18 files, 7,016 LOC) — Textual chat TUI + rich dashboard TUI
 - `tests/chat/`, `tests/tui/` — test coverage inspection
-- Cross-references: wave-2 agent-08 ("deliberate floor bypass" on token budgets), agent-13 (router bypass / locality at chat/loop.py:372-384)
+- Cross-references: wave-2 agent-08 ("deliberate floor bypass" on token budgets), agent-13 (router bypass / locality at chat/loop.py:394-406)
 
 ## Files actually reviewed (exact list, with LOC)
 
@@ -165,7 +165,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness / policy
 - Component: paa.chat.loop
-- Location: src/paa/chat/loop.py:586 (`del role, budget` — `facade.think(prompt, budget=facade.tokens_budget)` at 1023-1027/1056-1060 discards it), src/paa/chat/loop.py:349-357 (`ProviderChatModel` hardcodes `max_tokens=1024`), src/paa/chat/loop.py:372-384 (`build_chat_model` resolves a provider straight from the registry — never `rt.model_router`), src/paa/tui/chat/wiring.py:104-106 (same construction on the product path)
+- Location: src/paa/chat/loop.py:586 (`del role, budget` — `facade.think(prompt, budget=facade.tokens_budget)` at 1023-1027/1056-1060 discards it), src/paa/chat/loop.py:349-357 (`ProviderChatModel` hardcodes `max_tokens=1024`), src/paa/chat/loop.py:394-406 (`build_chat_model` resolves a provider straight from the registry — never `rt.model_router`), src/paa/tui/chat/wiring.py:104-106 (same construction on the product path)
 - Root cause: The ceiling (ChatSettings.token_budget, config.py:64) is consumed only by `build_context_bundle` (src/paa/chat/loop.py:454-456, 994-999). Nothing enforces it on `think`, and no routing/fallback/budget policy of the runtime's model router applies to chat turns.
 - Trigger: A provider whose completion exceeds the ceiling, or an operator who assumes the chat budget caps spend.
 - Expected: The budget line the UI advertises ("budget {used}/{ceiling} tokens", src/paa/tui/chat/app.py:677-681) to mean something about the turn's spend.

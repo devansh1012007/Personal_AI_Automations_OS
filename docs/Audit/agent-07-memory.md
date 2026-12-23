@@ -86,7 +86,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: correctness
 - Component: memory/creator.py (consumed by chat + mcp)
-- Location: src/paa/chat/loop.py:643-650 and src/paa/mcp/server.py:933-938 call `process_signal(payload_mapping)`; src/paa/memory/creator.py:1834 → 1712–1730 (`_envelope_from_row`, `signal_id = str(row["id"])` at 1730)
+- Location: src/paa/chat/loop.py:679-687 and src/paa/mcp/server.py:933-938 call `process_signal(payload_mapping)`; src/paa/memory/creator.py:1834 → 1712–1730 (`_envelope_from_row`, `signal_id = str(row["id"])` at 1730)
 - Root cause: `process_signal` accepts `Mapping`, but `_load` treats every non-envelope mapping as a *cold-lake row*: it reads `row["id"]` unconditionally. The chat/MCP degrade payloads (`{"session_id","turn_id","role","text"[,"provenance"]}`) have no `id` key, so the call raises `KeyError('id')` before extraction ever runs.
 - Trigger: any remember when `SignalRepository` construction failed (`chat/service.py:158-164`) or the MCP server was built without signals — the exact "degrade-never-raise" branch both callers document.
 - Expected: per the docstrings, "the semantic path still runs on the bare payload envelope" — text extracted, facts written, outcome reported.
@@ -115,7 +115,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed (no callers anywhere in src or tests)
 - Category: correctness / roadmap gap
 - Component: memory/contradiction.py
-- Location: src/paa/memory/contradiction.py:275-340 (`resolve`); buffer schema src/paa/storage/relational/schema_sqlite.sql:320-336; only live consumers of the buffer are read-only (chat/loop.py:805-826, tui/chat/wiring.py:227-235)
+- Location: src/paa/memory/contradiction.py:275-340 (`resolve`); buffer schema src/paa/storage/relational/schema_sqlite.sql:320-336; only live consumers of the buffer are read-only (chat/loop.py:990-1011, tui/chat/wiring.py:227-235)
 - Root cause: quarantine writes both records into `hot_serving_unresolved_buffer` and degrades the incumbent, but no CLI command, API route, TUI action or curator phase ever calls `resolve`. The buffer only ever drains if someone edits the DB by hand. Worse, `resolve`'s `"challenger"` branch (and the challenger half of `"both"`) restores/deletes the incumbent but **never writes the challenger fact** — the challenger exists only as a JSON blob in the buffer row (`_challenger_of` gives it `id=None`, src/paa/memory/creator.py:2163-2173), so even a manual tie-break for the challenger leaves memory with the incumbent degraded to 0.2 and no challenger anywhere.
 - Trigger: any quarantined contradiction (the RFC §4.2 protocol's step 4).
 - Expected: a human can enact the tie-break; the chosen record ends up in hot serving.
