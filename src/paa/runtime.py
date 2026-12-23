@@ -368,6 +368,19 @@ class TurnUsageRecorder:
         """
         return self._unattributed
 
+    def _safe_counter(self, name: str, value: float = 1.0, **labels: str) -> None:
+        """Update the metrics registry without letting telemetry break a model call."""
+        if self._metrics is None:
+            return
+        try:
+            self._metrics.counter(name, value, **labels)
+        except Exception as exc:
+            log.debug(
+                "runtime.usage_metric_update_failed",
+                metric=name,
+                error=redact(str(exc)),
+            )
+
     def record_failure(self, correlation_id: uuid.UUID | str | None) -> None:
         """Record a failed call without misclassifying it as unknown usage.
 
@@ -381,7 +394,8 @@ class TurnUsageRecorder:
         if summary is not None:
             summary["failed_calls"] += 1
         if self._metrics is not None:
-            self._metrics.counter("model_failures", provider="unknown", model="unknown")
+            self._safe_counter("model_failures", provider="unknown", model="unknown")
+
     def record(self, correlation_id: uuid.UUID | str | None, usage: TurnUsage | None) -> None:
         """Feed one surfaced usage sample to its run and the runtime metrics.
 
@@ -394,7 +408,7 @@ class TurnUsageRecorder:
         if key is None:
             self._unattributed += 1
             if self._metrics is not None:
-                self._metrics.counter(
+                self._safe_counter(
                     "model_unattributed_calls", provider="unknown", model="unknown"
                 )
             return
@@ -403,7 +417,7 @@ class TurnUsageRecorder:
         if estimator is None or summary is None:
             self._unattributed += 1
             if self._metrics is not None:
-                self._metrics.counter(
+                self._safe_counter(
                     "model_unattributed_calls", provider="unknown", model="unknown"
                 )
             return
@@ -427,14 +441,14 @@ class TurnUsageRecorder:
         )
         provider_summary["calls"] += 1
         if self._metrics is not None:
-            self._metrics.counter("model_calls", **labels)
+            self._safe_counter("model_calls", **labels)
 
         if usage is None or not usage.reported:
             estimator.record_usage(None, None)
             summary["unreported_samples"] += 1
             provider_summary["unreported_samples"] += 1
             if self._metrics is not None:
-                self._metrics.counter("model_unreported_calls", **labels)
+                self._safe_counter("model_unreported_calls", **labels)
             return
 
         estimator.record_usage(usage.prompt_tokens, usage.completion_tokens)
@@ -446,17 +460,17 @@ class TurnUsageRecorder:
             summary["reported_prompt_tokens"] += usage.prompt_tokens
             provider_summary["prompt_tokens"] += usage.prompt_tokens
             if self._metrics is not None:
-                self._metrics.counter("model_prompt_tokens", usage.prompt_tokens, **labels)
+                self._safe_counter("model_prompt_tokens", usage.prompt_tokens, **labels)
         if usage.completion_tokens is not None:
             summary["reported_completion_tokens"] += usage.completion_tokens
             provider_summary["completion_tokens"] += usage.completion_tokens
             if self._metrics is not None:
-                self._metrics.counter("model_completion_tokens", usage.completion_tokens, **labels)
+                self._safe_counter("model_completion_tokens", usage.completion_tokens, **labels)
         if usage.escalated:
             summary["escalated_calls"] += 1
             provider_summary["escalated_calls"] += 1
             if self._metrics is not None:
-                self._metrics.counter("model_escalations", **labels)
+                self._safe_counter("model_escalations", **labels)
 
 @dataclass
 class Runtime:
@@ -1074,9 +1088,14 @@ class Runtime:
         providers = usage.get("provider_usage")
         if not isinstance(providers, dict):
             providers = {}
-        model_used = next(iter(providers)) if len(providers) == 1 else None
-        if isinstance(model_used, str) and "unknown" in model_used:
-            model_used = None
+        provider_record = next(iter(providers.values())) if len(providers) == 1 else None
+        model_used = (
+            provider_record.get("model")
+            if isinstance(provider_record, dict)
+            and isinstance(provider_record.get("model"), str)
+            and provider_record.get("model") != "unknown"
+            else None
+        )
 
         reported = int(usage.get("reported_samples", 0))
         unreported = int(usage.get("unreported_samples", 0))
@@ -1155,15 +1174,30 @@ class Runtime:
         )
         for measurement in resource_measurements:
             sample = measurement.get("peak_rss_mb")
-            if isinstance(sample, (int, float)) and not isinstance(sample, bool):
-                self.metrics.observe("sandbox_step_peak_rss_mb", float(sample))
-            else:
-                self.metrics.counter("sandbox_steps_unmeasured")
+            try:
+                if isinstance(sample, (int, float)) and not isinstance(sample, bool):
+                    self.metrics.observe("sandbox_step_peak_rss_mb", float(sample))
+                else:
+                    self.metrics.counter("sandbox_steps_unmeasured")
+            except Exception as exc:
+                log.debug(
+                    "runtime.sandbox_metric_update_failed",
+                    error=redact(str(exc)),
+                )
 
         skill_name = next(iter(skill_names)) if len(skill_names) == 1 else None
         span_payload = span.to_dict()
         if span_payload.get("error") is not None:
             span_payload["error"] = redact(str(span_payload["error"]))
+
+        try:
+            metric_snapshot = self.metrics.snapshot()
+        except Exception as exc:
+            metric_snapshot = {}
+            log.warning(
+                "runtime.metrics_snapshot_failed",
+                error=redact(str(exc)),
+            )
 
         telemetry = {
             "schema": "paa-run-telemetry/1",
@@ -1172,7 +1206,7 @@ class Runtime:
             "model_usage": usage,
             "token_usage_status": token_usage_status,
             "metrics_scope": "runtime_process_cumulative",
-            "metrics": self.metrics.snapshot(),
+            "metrics": metric_snapshot,
             "resource_usage": {
                 "scope": "sandbox_steps",
                 "peak_rss_mb": peak_rss_mb,
