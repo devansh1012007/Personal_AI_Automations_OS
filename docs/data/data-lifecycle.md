@@ -92,7 +92,7 @@ Confidence stored is `initial_confidence` (C₀); the effective confidence
 - `FactRepository.query_facts()` filters by `min_confidence` on **decayed**
   confidence in Python (cannot push into SQL because it's derived), bounded by
   `max_scan=10_000`, sorted by `(-confidence, -importance, created_at)`
-  (`facts.py:951`).
+  (`facts.py:1005-1015`).
 - `resolve_entity()` (`facts.py:501`): a three-rung ladder — exact → alias →
   fuzzy — in which the **Python gate is the authority**. The gate is a
   character-trigram Jaccard similarity over the 3-grams of the raw,

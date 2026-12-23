@@ -72,7 +72,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: likely (static analysis; not executable here — no PG, no test run)
 - Category: correctness / backend-switch survivability
 - Component: memory/facts.py
-- Location: src/paa/memory/facts.py:1069-1071 (statement arm), with DDL src/paa/storage/relational/schema_postgres.sql:236-237 (id UUID, entity_id UUID, canonical_name TEXT)
+- Location: src/paa/memory/facts.py:1155-1160 (statement arm), with DDL src/paa/storage/relational/schema_postgres.sql:236-237 (id UUID, entity_id UUID, canonical_name TEXT)
 - Root cause: the third LIKE arm renders the fact statement as `COALESCE(e.canonical_name, f.entity_id) || ' ' || ...`. On SQLite both are TEXT so it works; on PostgreSQL `COALESCE` cannot match TEXT and UUID (only explicit casts are allowed between them), so the server raises a type-resolution error (SQLSTATE 42804) before the query runs. 42804 is in none of `postgres.py`'s classification sets (`postgres.py:141-193`), so it surfaces as an unclassified `StorageError`, not even a fail-closed `QueryRejected`.
 - Trigger: any keyword fact search on the server substrate: CLI `paa memory search` (cli/main.py:1431-1435), API `GET /memory/search` (api/app.py:260), coder `recall_facts` tier 2 (runtime_tools.py:820), chat `_consult_semantic` (chat/loop.py:760), MCP memory search (mcp/server.py:889).
 - Expected: keyword recall answers on both substrates (ADR-0029's core promise: same answer on both).
@@ -227,7 +227,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: roadmap gap
 - Component: memory/facts.py
-- Location: src/paa/memory/facts.py:896-949 (`supersede`, `supersession_chain`, `latest_version`); only callers are tests (tests/memory/test_facts.py:461, tests/memory/test_counts_p006.py:39, tests/coder/test_runtime_tools.py:789,1444)
+- Location: src/paa/memory/facts.py:921-1003 (`supersede`, `supersession_chain`, `latest_version`); only callers are tests (tests/memory/test_facts.py:461, tests/memory/test_counts_p006.py:39, tests/coder/test_runtime_tools.py:789,1444)
 - Root cause: the creator writes append-only or quarantines; the curator deletes; nothing supersedes. The chain-of-evidence-via-`superseded_by` mechanism the module docstring leads with is unreachable from production code.
 - Impact: superseded tails can never form (so no recall bug), but the documented behaviour ("new information supersedes old information") does not exist; contradictions below the conflict threshold simply coexist as two live facts.
 - Recommended fix: either wire supersede into creator/curator for refinement-type updates (same entity+predicate, similar value → supersede rather than append), or state plainly in facts.py's docstring that supersession is currently test-only infrastructure.
