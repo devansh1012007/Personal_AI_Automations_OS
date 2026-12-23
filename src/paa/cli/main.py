@@ -1457,10 +1457,104 @@ def search(
     _run(_run_with_runtime(_do))
 
 
+#: Rendered-char ceilings for the default ``memory signals`` table. Six
+#: columns of full ISO timestamps (32 chars each) plus an unbounded
+#: external_id overflow an 80-column terminal, where rich crops every
+#: cell to ``…`` and only the id column stays usable (issue #143). The
+#: default view fits: 8 + 12 + 16 + 11 + 16 content chars plus the table's
+#: box and padding stays at 79 of 80 columns. Status needs all 11 chars
+#: (``unprocessed``/``quarantined`` are the schema CHECK's longest values,
+#: so a legitimate status never truncates — the bound only stops a corrupt
+#: row from blowing the layout). ``--wide`` and ``--json`` carry the
+#: unbounded values.
+_SIGNAL_ID_CHARS = 8
+_SIGNAL_CHANNEL_CHARS = 12
+_SIGNAL_EXTERNAL_ID_CHARS = 16
+_SIGNAL_STATUS_CHARS = 11
+
+#: The one-character cut marker for bounded cells, the house style's marker
+#: (pipelines/journal.py previews, backup/verifier.py digest cuts). Bracket-
+#: free by nature, so the console's markup parser cannot consume it.
+_SIGNAL_CUT = "…"
+
+
+def _bounded_cell(value: str, limit: int) -> str:
+    """Cut ``value`` to ``limit`` rendered chars, marking the cut with ``…``.
+
+    Head and tail survive — a tail is usually what identifies an external
+    id (serial numbers live at the end), so a bounded value stays greppable
+    — and the marker keeps the cut honest rather than silent. Deterministic:
+    the same value and limit always render the same string.
+    """
+    if len(value) <= limit:
+        return value
+    keep = limit - len(_SIGNAL_CUT)
+    head = keep - keep // 2
+    tail = keep // 2
+    return f"{value[:head]}{_SIGNAL_CUT}{value[len(value) - tail:]}"
+
+
+def _compact_signal_time(value: Any) -> str:
+    """Render a stored signal timestamp at minute precision, ``2026-12-21 13:04``.
+
+    ``from_iso`` accepts both shapes the column has on the two substrates
+    (the TEXT ISO string SQLite hands back and the ``datetime`` a Postgres
+    ``TIMESTAMPTZ`` column does), so the default view renders the same on
+    both. A value that does not parse is returned verbatim: a row whose
+    timestamp cannot be parsed is exactly the row an operator needs to see
+    uncut, not fabricated into something plausible.
+    """
+    # Imported here rather than at module top (the ``_do``-body lazy-import
+    # style this file already uses for ``FactRepository`` and friends): one
+    # top-level import line would shift every ``path:line`` citation into
+    # this 2,300-line file by one, and the import cost is one sys.modules
+    # hit per row after the first.
+    from paa.storage.relational.database import from_iso
+
+    try:
+        moment = from_iso(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
+def _signal_json_time(value: Any) -> str | None:
+    """A stored signal timestamp as the ISO string the ``--json`` door prints.
+
+    SQLite stores the column as TEXT and hands the string back verbatim —
+    "as stored" means pass-through. A Postgres ``TIMESTAMPTZ`` column hands
+    back a ``datetime``, which ``json.dumps`` refuses outright, so it is
+    normalised through ``to_iso`` (the substrate's own serialisation) and
+    the record is the same shape on both substrates. ``None`` — the
+    unprocessed row's ``processed_at`` — stays ``null`` in the output.
+    """
+    if value is None:
+        return None
+    # Same lazy-import reason as ``_compact_signal_time`` above.
+    from paa.storage.relational.database import from_iso, to_iso
+
+    if isinstance(value, str):
+        return value
+    return to_iso(from_iso(value))
+
+
 @memory_app.command("signals")
 def signals(
     status: list[str] = typer.Option(
         None, "--status", "-s", help="Filter by sync_status (repeatable)."
+    ),
+    wide: bool = typer.Option(
+        False,
+        "--wide",
+        help=(
+            "Full-detail table: the full id, ISO timestamps, uncut "
+            "external_id, and the processed_at column. Needs a wide terminal."
+        ),
+    ),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Print the signals as JSON (takes precedence over --wide).",
     ),
 ) -> None:
     """List cold-lake signals and their processing status."""
@@ -1487,8 +1581,58 @@ def signals(
             + " ORDER BY received_at DESC, id DESC LIMIT 50",
             params,
         )
+        if as_json:
+            # Machine door (the same door ``record``/``thread``/``observe``
+            # open): the six SQL columns the query selected, field order
+            # fixed by the SELECT. The id is ``str()``-ed and the stamps go
+            # through ``_signal_json_time`` because the server substrate
+            # hands back a ``UUID`` and ``datetime`` objects, which
+            # ``json.dumps`` refuses. Zero rows is an empty list, not
+            # prose — a caller parsing this output must never have to
+            # branch on wording.
+            console.print_json(
+                json.dumps(
+                    [
+                        {
+                            "id": str(r["id"]),
+                            "channel": r["channel"],
+                            "external_id": r["external_id"],
+                            "sync_status": r["sync_status"],
+                            "received_at": _signal_json_time(r["received_at"]),
+                            "processed_at": _signal_json_time(r["processed_at"]),
+                        }
+                        for r in rows
+                    ]
+                )
+            )
+            return
         if not rows:
             console.print("[dim]no signals[/dim]")
+            return
+        if wide:
+            # --wide is the operator's explicit choice to spend width: the
+            # full-detail table, id included and nothing cut, which is
+            # exactly the table that overflows an 80-column terminal
+            # (issue #143).
+            table = Table(
+                "id",
+                "channel",
+                "external_id",
+                "status",
+                "received_at",
+                "processed_at",
+                title="cold-lake signals",
+            )
+            for r in rows:
+                table.add_row(
+                    str(r["id"]),
+                    str(r["channel"]),
+                    str(r["external_id"] or "-"),
+                    str(r["sync_status"]),
+                    str(r["received_at"]),
+                    str(r["processed_at"] or "-"),
+                )
+            console.print(table)
             return
         table = Table(
             "id",
@@ -1496,19 +1640,25 @@ def signals(
             "external_id",
             "status",
             "received_at",
-            "processed_at",
             title="cold-lake signals",
         )
         for r in rows:
             table.add_row(
-                str(r["id"])[:8],
-                str(r["channel"]),
-                str(r["external_id"] or "-"),
-                str(r["sync_status"]),
-                str(r["received_at"]),
-                str(r["processed_at"] or "-"),
+                str(r["id"])[:_SIGNAL_ID_CHARS],
+                _bounded_cell(str(r["channel"]), _SIGNAL_CHANNEL_CHARS),
+                _bounded_cell(str(r["external_id"] or "-"), _SIGNAL_EXTERNAL_ID_CHARS),
+                _bounded_cell(str(r["sync_status"]), _SIGNAL_STATUS_CHARS),
+                _compact_signal_time(r["received_at"]),
             )
         console.print(table)
+        # processed_at is deliberately not a default column (``status``
+        # already answers "has it been processed?"), and bounded cells are
+        # cuts — say where the full values live instead of letting the
+        # omission read as "there is no more detail".
+        console.print(
+            "[dim]--wide shows processed_at and full values; "
+            "--json is machine-readable[/dim]"
+        )
 
     _run(_run_with_runtime(_do))
 
