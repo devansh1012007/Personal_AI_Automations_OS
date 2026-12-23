@@ -114,3 +114,53 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - [`modules/coder.md`](coder.md) — `paa agent`.
 - [`interfaces/mcp-server.md`](../interfaces/mcp-server.md) — `paa mcp serve` spawn config and tools.
 - [`operations/deployment-and-runtime.md`](../operations/deployment-and-runtime.md) — `paa serve`.
+
+
+## External thread harness setup
+
+The shipped vendor CLI bindings (Claude Code, Codex and OpenCode) execute
+binaries installed on the host. They cannot run inside the default Docker
+sandbox because the container intentionally does not mount the host's program
+installation. For these bindings, select the process backend explicitly:
+
+```bash
+PAA_SANDBOX__BACKEND=subprocess paa thread run <thread-id> --record
+```
+
+This is an explicit containment trade-off: the segment still runs with its
+workspace jail and resource limits, but process isolation does not provide the
+filesystem or network boundary of Docker. Do not use it for untrusted harnesses.
+
+Vendor facts are version-pinned and checked before a segment starts. The Codex
+binding is currently verified against **0.179.0** (`==0.179.0`); install a
+matching version before running it. On a mismatch the CLI reports both the
+required range and the installed version — the first `X.Y.Z` triple the
+version gate itself parsed from the probe output, wherever in the banner
+the vendor put it (`codex-cli 0.180.0` quotes 0.180.0). The quoted token
+is digits and dots only, by construction of the match, so no markup from
+the probe output can ride into the message; the raw output rides in the
+error's details. No version-range override is currently supported, because
+changing the pin without re-verifying vendor flags and environment facts
+would overstate the binding's guarantees.
+
+### External thread task-completion and Codex approval
+
+A successful thread segment currently proves that the **harness process** exited
+cleanly. It does not prove that the task's requested files or other deliverables
+were produced. The human summary therefore labels the process result as
+`harness_exit` and says `task_completion=unverified`; the JSON result adds the
+same explicit `task_completion` status and explanation. Inspect the workspace
+and segment evidence before treating the requested work as complete.
+
+For Codex segments, `paa thread run --approve-for-me` (or the same option on
+`paa thread swap`) opts into the Codex approval-review preset: the argv passes
+`--approve-for-me` and drops the explicit `-s workspace-write` argument, since
+the preset itself is the sandbox-and-approval posture. It is deliberately
+opt-in, is Codex-only, does not enable PAA mediation of Codex's native tools,
+and does not raise the binding's T1 evidence cap. Without it, PAA passes the
+explicit workspace-write sandbox argument the 2026-12-18 probe verified.
+Honesty note (ADR-0060): the preset flag's presence in the pinned codex-cli
+0.179.0 help is pending re-verification — the binding row's fact comment
+carries the dated record. The opt-in itself is a recorded fact on the evidence
+chain: the segment's `THREAD_SEGMENT_STARTED` row carries an additive
+`approve_for_me` key and the thread record's segment is stamped with it.

@@ -139,6 +139,7 @@ class ThreadJournal:
         workspace: str,
         workspace_manifest: Mapping[str, Any] | None = None,
         resume_acknowledged: str | None = None,
+        approve_for_me: bool = False,
     ) -> LedgerEvent:
         """Append ``THREAD_SEGMENT_STARTED`` — the ledger-before-effect row.
 
@@ -147,9 +148,9 @@ class ThreadJournal:
         ``interrupted`` on the next touch, which is only recoverable
         because the row came first.
 
-        Two additive, conditional keys (the coder journal's rule: a key that
+        Three additive, conditional keys (the coder journal's rule: a key that
         carries no information is omitted, not nulled — and the v1 goldens
-        stay byte-identical for stints that carry neither):
+        stay byte-identical for stints that carry none):
 
         * ``workspace_manifest`` — the bounded start manifest summary the
           engine captured before the spawn (digest, counts, artifact path,
@@ -158,6 +159,12 @@ class ThreadJournal:
           explicitly acknowledged to resume onto (set only when the previous
           stint closed ``interrupted`` with a blocking verdict and the
           resume carried the acknowledge — no silent resume-as-if-clean).
+        * ``approve_for_me`` — the caller's explicit Codex approval-preset
+          opt-in for this stint (set only when the segment runs under
+          ``--approve-for-me``, argv posture and all). The decision is a
+          recorded fact, never free-text optimism — the same rule the
+          acknowledged resume follows — so the chain answers *what the
+          operator opted into* without reading the argv out of band.
         """
         payload: dict[str, Any] = {
             "v": 1,
@@ -171,6 +178,8 @@ class ThreadJournal:
             payload["workspace_manifest"] = dict(workspace_manifest)
         if resume_acknowledged is not None:
             payload["resume_acknowledged"] = resume_acknowledged
+        if approve_for_me:
+            payload["approve_for_me"] = True
         return await self._append(
             EventType.THREAD_SEGMENT_STARTED,
             payload,
