@@ -111,10 +111,12 @@ def verify_requested_artifacts(
     *immediately governing the verb* (never/not/cannot/don't/avoid/skip/
     without/no) — is not a deliverable at all: the instruction asks
     for the file's *absence*, and a run that refuses to create it is
-    complete, not incomplete. A negation that ends before a comma, colon or
-    coordinating "and" governs its own preamble, not the verb after it, so
-    "Without further ado, create notes.md" keeps the deliverable. Content
-    quality, non-file deliverables and implied goals are not inferred.
+    complete, not incomplete. The negation must sit within two tokens of
+    the creation verb to drop the target: one ended by a comma or colon
+    ("Without further ado, create notes.md"), or one sitting further back
+    ("Skip the preamble and write summary.md"), governs its own preamble
+    instead, and the deliverable stays checked. Content quality, non-file
+    deliverables and implied goals are not inferred.
     Paths are resolved through the workspace jail before checking
     regular-file presence; rooted forms (absolute, Windows-drive, UNC)
     cannot live inside the jail by construction and are statted directly

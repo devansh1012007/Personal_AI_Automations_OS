@@ -238,17 +238,16 @@ whose clause negates it — a negation word *governing the creation verb*
 ("Make sure we never create backup.dump", "Don't write secrets.md to
 disk", "Make sure we cannot create backup.dump") — is a request for the
 file's absence, so a run that correctly refuses to create it is complete,
-not incomplete. The negation must govern the verb, not merely precede it:
-a preamble ending at a comma, a colon or an "and"-joined clause ("Without
-further ado, create notes.md", "Skip the preamble and write summary.md")
-is its own clause, and the deliverable after it stays checked — the guard
-only drops a target when the negation sits within two words of the verb.
-And `--mode plan` is read-only by design — every mutating tool is
-refused — so a plan run over a prompt that names a file cannot end with
-that file on disk; the check is downgraded to a note there instead of a
-failure, and the note is only printed when a requested file is actually
-missing, because a file that already existed was verified present
-whatever the mode.
+not incomplete. The negation must sit within two words of the creation
+verb for the guard to drop the target: one ended by a comma or colon
+("Without further ado, create notes.md"), or one sitting further back
+("Skip the preamble and write summary.md"), governs its own preamble
+instead, and the deliverable after it stays checked. And `--mode plan` is
+read-only by design — every mutating tool is refused — so a plan run over
+a prompt that names a file cannot end with that file on disk; the check is
+downgraded to a note there instead of a failure, and the note is only
+printed when a requested file is actually missing, because a file that
+already existed was verified present whatever the mode.
 
 Rooted paths (absolute POSIX, Windows drive, UNC) are extracted and
 presence-checked directly rather than silently skipped: they cannot
