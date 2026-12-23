@@ -83,7 +83,7 @@ flowchart TD
 
 | Component | Responsibility | Entry point | Key dependencies | Consumers | State / side effects |
 |---|---|---|---|---|---|
-| `Runtime` (`runtime.py:462`) | Composition root; builds and closes the whole runtime; drives tasks | `Runtime.build()` (`runtime.py:1299`) | `Database`, `LedgerStore`, agents, model router, storage substrates, recovery engine | CLI, API, daemon, coder agent | Opens DB; creates directories; runs boot recovery |
+| `Runtime` (`runtime.py:483`) | Composition root; builds and closes the whole runtime; drives tasks | `Runtime.build()` (`runtime.py:1340`) | `Database`, `LedgerStore`, agents, model router, storage substrates, recovery engine | CLI, API, daemon, coder agent | Opens DB; creates directories; runs boot recovery |
 | `ChiefOrchestrator` (`src/paa/agents/orchestrator.py:219`) | Host of the task lifecycle: submission, backpressure, recovery, gates, delegation; the strategy is the built-in pipeline (`src/paa/pipelines/builtin.py:725`) | `ChiefOrchestrator.run()` (`src/paa/agents/orchestrator.py:582`) | `LedgerStore`, all agents, queue, backpressure, recovery | `Runtime`, API (`/tasks`), daemon dispatch loop | Writes ledger events; enqueues tasks |
 | `LedgerStore` (`ledger/store.py:108`) | Append-only event log; idempotency, state_version, hash chain, head projection | `LedgerStore.append()` (`ledger/store.py:145`) | `Database` | Orchestrator, recovery, replay, API (`/ledger/{id}`), CLI (`paa ledger`) | Appends rows to `system_state_ledger`; updates `system_state_correlation_head` |
 | `Database` (`storage/relational/database.py:111`) | Async SQLite access layer; single writer + read pool; WAL | `Database.connect()` (`storage/relational/database.py:168`) | `aiosqlite`, `sqlite3` | Nearly every storage-writing/reading module | Creates/mutates `paa.db`; applies schema on connect |
@@ -111,13 +111,13 @@ flowchart TD
 
 ```
 CLI `paa submit` (cli/main.py:137)
-  → Runtime.submit() (runtime.py:641)
+  → Runtime.submit() (runtime.py:662)
     → ChiefOrchestrator.submit() (src/paa/agents/orchestrator.py:429)
       → LedgerStore.append(TASK_REQUESTED) (ledger/store.py:145)
       → LedgerStore.append(TASK_QUEUED)
       → queue.enqueue(StreamName.ORCHESTRATOR_CORE) (src/paa/agents/orchestrator.py:384)
 CLI `paa run <id>` / daemon dispatch / API `?run=true`
-  → Runtime.run() (runtime.py:751)
+  → Runtime.run() (runtime.py:772)
     → ChiefOrchestrator.run() (src/paa/agents/orchestrator.py:582)
       → project(ledger, cid) (ledger/replay.py:596)
       → _hydrate → context builder (context_agents.py:443)
@@ -186,8 +186,8 @@ paa agent "prompt" (cli/coder.py:44)
         → ToolPermissionPolicy.evaluate() (permissions.py:220)
         → confirm callback on ASK (loop.py:231)
         → tool.run() → build_runtime_tools tool (runtime_tools.py)
-          → e.g. submit_task → Runtime.submit() (runtime.py:641)
-          → e.g. run_task → Runtime.run() (runtime.py:751)
+          → e.g. submit_task → Runtime.submit() (runtime.py:662)
+          → e.g. run_task → Runtime.run() (runtime.py:772)
         → HookRegistry.fire(POST_TOOL_USE)
 ```
 
@@ -220,16 +220,16 @@ paa agent "prompt" (cli/coder.py:44)
   `src/paa/pipelines/builtin.py:862`); the `DelegationGraph` enforces depth/cycle/node
   bounds (`delegation.py:87`).
 - **Storage substrates degrade, never raise:** `_try_vector/_try_graph/_try_queue`
-  catch all exceptions and return `None` with a warning (`runtime.py:1549-1581`).
+  catch all exceptions and return `None` with a warning (`runtime.py:1590-1619`).
 - **Sandbox probe is bounded at 30s:** `_acquire_sandbox` uses
   `asyncio.wait_for(..., timeout=_SANDBOX_PROBE_BOUND_SECONDS)` then falls
-  back to subprocess (`runtime.py:1817`).
+  back to subprocess (`runtime.py:1858`).
 - **API is an edge layer only:** `create_app` parses/validates and delegates to
   `Runtime`; it holds no application state and makes no model calls
   (`api/app.py:54`).
 - **Everything is injected:** `Runtime.build` accepts `model_adapter`,
   `model_router` overrides; agents take their collaborators in constructors
-  (`runtime.py:1299`).
+  (`runtime.py:1340`).
 
 ## 6. What would break if changed or removed
 
