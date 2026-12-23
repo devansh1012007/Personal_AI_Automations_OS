@@ -47,7 +47,7 @@ Secondary scope — consumers and lifecycle paths traced (cited regions read in 
 2. **Backlog drain:** daemon (~1 Hz, daemon.py:184-188), `paa memory drain` (cli/main.py:1531), API drain (api/app.py:464) → `drain_pending_embeddings` (creator.py:1867-1994): rate window, `pending_embeddings()` (facts.py:1108-1125, filters `superseded_by IS NULL`), sink enqueue, `mark_embedded`. Idempotent via upsert-by-id.
 3. **Planner recall:** `PlannerContextBuilder._semantic` (context_agents.py:244-339): embed goal, `search("active_facts", vector, limit)` — **no filters, no score_threshold** — then batch-hydrate live rows (`superseded_by IS NULL`, context_agents.py:281), derive confidence at query time; hits with no live row fall back to the payload snapshot (context_agents.py:324-327). `relevance_floor` 0.75 is applied later in `BoundedContextGatherer.compile` (gatherer.py:460), backend-independently.
 4. **Coder recall:** `_RecallFacts` (runtime_tools.py:742-907): entity → keyword → vector tier; `_vector_fallback` searches, then `get_fact` per hit and **skips** `superseded_by is not None` (runtime_tools.py:903-905).
-5. **Policy:** `_check_anti_goals` (policy.py:280-319) embeds blob+anti-goals per check and dots them; never touches `absolute_facts_index`.
+5. **Policy:** `_check_anti_goals` (policy.py:445-487) embeds blob+anti-goals per check and dots them; never touches `absolute_facts_index`.
 6. **Deletion:** decay sweep (decay.py:259-264), curator duplicate-merge (curator.py:351-361), orphan purge (curator.py:419-423), contradiction quarantine (contradiction.py:266) all `DELETE FROM hot_serving_active_facts`; supersession only sets `superseded_by`. Vector cleanup exists solely in `_phase_reconcile_vectors` (curator.py:425-455), which requires a `retain_only` method no shipped store implements.
 7. **Backend math:** `as_unit_vector` (src/paa/storage/vector/store.py:333-375) enforces width/finite/non-zero and L2-normalises; numpy `matrix @ query` = cosine over unit rows, clipped to [-1,1] (numpy_backend.py:293-294); threshold/filter applied before the top-`limit` cut (numpy_backend.py:297-316); Qdrant path passes `score_threshold`/`query_filter` to `query_points` (qdrant_backend.py:410-418) after locally re-validating width (qdrant_backend.py:406-408).
 8. **Selection/wiring:** `get_vector_store` (`src/paa/storage/vector/__init__.py:96-152`) — auto prefers Qdrant (server if `qdrant_url`) else numpy with warning; `get_embedder` (src/paa/storage/vector/embeddings.py:386-433) — sentence-transformers if importable, else HashEmbedder with a loud warning (or StorageError when `allow_hash_embedder_fallback=false`). Boot: `_try_vector` + `ensure_rfc_collections` (runtime.py:636-656), failure warns and stays wired.
@@ -172,7 +172,7 @@ Secondary scope — consumers and lifecycle paths traced (cited regions read in 
 - Confidence: confirmed
 - Category: consistency / roadmap gap
 - Component: storage.vector.store / agents.policy
-- Location: `src/paa/storage/vector/store.py:146-158` (spec, "Never decays, never pruned"); `src/paa/runtime.py:651` (provisioned via `ensure_rfc_collections`); `src/paa/agents/policy.py:319-337` (anti-goals embedded from config per check, store never consulted)
+- Location: `src/paa/storage/vector/store.py:146-158` (spec, "Never decays, never pruned"); `src/paa/runtime.py:651` (provisioned via `ensure_rfc_collections`); `src/paa/agents/policy.py:487-505` (anti-goals embedded from config per check, store never consulted)
 - Root cause: RFC §3.2's doctrine collection is defined, tested for shape (test_vector.py:613-628), and created at every boot, but no writer or reader exists; the policy agent re-embeds anti-goals from settings on every check instead.
 - Trigger: every boot.
 - Expected: the collection backs doctrine/anti-goal vectors per RFC §9 (src/paa/storage/vector/store.py:142-146).
@@ -214,7 +214,7 @@ Secondary scope — consumers and lifecycle paths traced (cited regions read in 
 - Confidence: confirmed
 - Category: ux
 - Component: storage.vector.embeddings / agents.policy
-- Location: `src/paa/storage/vector/embeddings.py:420-432` (impact text covers only `context.relevance_floor`); `src/paa/agents/policy.py:311-318` + `src/paa/config.py:392` (`anti_goal_threshold = 0.82`, applied to hash vectors when the store exists but the embedder is the fallback)
+- Location: `src/paa/storage/vector/embeddings.py:420-432` (impact text covers only `context.relevance_floor`); `src/paa/agents/policy.py:479-486` + `src/paa/config.py:392` (`anti_goal_threshold = 0.82`, applied to hash vectors when the store exists but the embedder is the fallback)
 - Root cause: under the hash embedder the anti-goal semantic check silently becomes lexical-overlap matching against a threshold calibrated for a sentence model; the fallback warning's impact statement does not mention it (unlike the relevance_floor, which it does cover).
 - Trigger: base-image deployment with anti-goals configured.
 - Expected: the "read this before shipping on it" discipline (src/paa/storage/vector/embeddings.py:281-301) applied consistently to every cosine-threshold consumer.

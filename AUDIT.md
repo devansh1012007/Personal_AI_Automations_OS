@@ -34,8 +34,8 @@ Automated multi-agent audit of the full source tree (`src/paa`, tests, deploy/co
 - `src/paa/acp/server.py:258` — session/cancel racing the prompt task's first step leaves the session/prompt request unanswered forever
 - `src/paa/agents/base.py:244` — zero token budget silently disables all spend enforcement (0 means "unlimited" here but "no tokens" everywhere else)
 - `src/paa/agents/context_agents.py:384` — planner feeds FACT ids to graph traversal that requires ENTITY ids; graph tier silently always empty
-- `src/paa/agents/policy.py:44` — SAFE-mode block on `rm -rf` bypassed by combined short flags and long forms (`rm -rfv`, `rm -rv`, `rm --recursive --force`)
-- `src/paa/agents/policy.py:241` — traversal gate cannot see the plan shapes it is documented to scan (unquoted and single-backslash paths)
+- `src/paa/agents/policy.py:47` — SAFE-mode block on `rm -rf` bypassed by combined short flags and long forms (`rm -rfv`, `rm -rv`, `rm --recursive --force`)
+- `src/paa/agents/policy.py:404` — traversal gate cannot see the plan shapes it is documented to scan (unquoted and single-backslash paths)
 - `src/paa/agents/reasoning.py:451` — task workspace never reaches the worker sandbox; steps run in the server process's cwd
 - `src/paa/agents/reasoning.py:451` — WorkerCell sandbox workspace reads a metadata key nobody ever sets; jail silently becomes the host process CWD
 - `src/paa/agents/specialists/coding.py:121` — specialist's model call drops all routing context, breaking escalation policy and audit attribution
