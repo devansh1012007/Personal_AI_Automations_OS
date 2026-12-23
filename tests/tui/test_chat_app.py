@@ -21,22 +21,26 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import pytest
 from dotenv import dotenv_values
 from rich.text import Text
+from textual.strip import Strip
 from textual.widgets import Static
 
 from paa.chat.loop import ChatReply, EchoChatModel
 from paa.chat.session import CHAT_CHANNEL, CHAT_EVENT_TYPES
 from paa.config import CHAT_MODEL_ENV_KEY, ChatSettings
+from paa.core.errors import PolicyViolation
 from paa.core.types import PermissionMode
 from paa.ledger.store import LedgerStore
 from paa.memory.creator import MemoryCreator
 from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
-from paa.tui.chat.app import ChatApp, _context_query
-from paa.tui.chat.errors import ECHO_NOTICE
+from paa.tui.chat.app import SLASH_COMMANDS, ChatApp, _context_query
+from paa.tui.chat.errors import ECHO_NOTICE, ErrorKind, microcopy
 from paa.tui.chat.screens import ChatScreen, LedgerScreen, MemoryScreen, PolicyScreen
+from paa.tui.chat.widgets import ROLE_SYSTEM
 from paa.tui.chat.wiring import ChatWiring
 
 _TURN_TIMEOUT_SECONDS = 10.0
@@ -658,3 +662,182 @@ async def test_escape_clears_the_pending_indicator(
             for role, text in chat.stream.messages()
             if role == "system"
         )
+
+
+# ---------------------------------------------------------------------------
+# Issue #113: system blocks wrap like user/assistant blocks. The /help
+# command list and every errors.py microcopy's "Next:" tail are reachable
+# at 80 columns, while short notes keep the dense one-line form.
+# ---------------------------------------------------------------------------
+
+
+def _last_system_strips(chat: ChatScreen) -> list[Strip]:
+    """The last system block's rendered strips.
+
+    ``_strips`` is the renderer's own accessor — the same call
+    :meth:`render_line` makes per viewport row — so these strips are exactly
+    what an operator can scroll to.
+    """
+    stream = chat.stream
+    block = stream._blocks[-1]
+    assert block.role == ROLE_SYSTEM
+    return stream._strips(block)
+
+
+def _strips_surface(strips: list[Strip]) -> str:
+    """The strips' whole text, joined with no separator.
+
+    No separator, not "\n": a word the wrap moves across two strips still
+    has to be findable in the surface (the join is for membership, not
+    display — the strips themselves are the display form).
+    """
+    return "".join(strip.text for strip in strips)
+
+
+def _normalized(text: str) -> str:
+    """Whitespace runs collapsed to single spaces, on both sides of a match.
+
+    A wrap break consumes the space it breaks at, so a raw substring match
+    can fail exactly at a strip boundary — /console's entry (77 chars, the
+    one longer than the 67-cell wrap width at 80 columns) splits across
+    two strips and loses a space to the break. Normalizing entry and
+    surface keeps the assertion about content, not about where the wrap
+    chose to break.
+    """
+    return " ".join(text.split())
+
+
+def _assert_every_entry_reachable(surface: str, columns: int) -> None:
+    """Every /help entry's FULL text is a member of the rendered surface.
+
+    Names alone stay green while a description is cut; the whole entry
+    ("name  —  help") has to be reachable, else a hard cut or a per-line
+    cap that keeps names but drops their tails would pass unnoticed.
+    """
+    flat = _normalized(surface)
+    for name, help_text in SLASH_COMMANDS.items():
+        entry = _normalized(f"{name}  —  {help_text}")
+        assert entry in flat, f"{name}'s full text is unreachable at {columns} columns"
+
+
+async def test_help_is_fully_reachable_at_80_cols(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """/help's whole list is reachable at 80 columns: wrapped, not ellipsized.
+
+    Issue #113: the ROLE_SYSTEM branch of ``_render_plain`` drew every
+    system block as ONE strip truncated with an ellipsis, so 14 commands
+    shared one body column and the tail ("/quit  —  leave paa chat") was
+    unreachable. The regression asserts the issue's exact demand: every
+    entry's FULL text — name, dash and help, not just the command names
+    (the 77-char /console entry is the one longer than the wrap width, so
+    a hard cut that kept the name but dropped its description has to fail
+    too).
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)):
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/help")
+        chat = app.chat_screen
+        assert chat is not None
+        strips = _last_system_strips(chat)
+        _assert_every_entry_reachable(_strips_surface(strips), columns=80)
+        assert not any(strip.text.rstrip().endswith("…") for strip in strips)
+        assert len(strips) > 1  # wrapped: multi-line like user/assistant blocks
+        assert chat.stream.total_lines >= len(SLASH_COMMANDS)
+        # The stored text (so /export through messages()) keeps its structure.
+        assert "\n" in chat.stream._blocks[-1].text
+
+
+@pytest.mark.parametrize("columns", [60, 40])
+async def test_help_is_fully_reachable_when_narrow(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path, columns: int
+) -> None:
+    """Every /help entry stays reachable at 60 and 40 columns — the re-wrap.
+
+    The narrower widths re-wrap the same text through the same shared
+    ``_wrap_lines``; pinning every entry's full membership there too means
+    a regression that only misfires on a narrow re-wrap is caught at the
+    width it breaks at, not only at 80.
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(columns, 24)):
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/help")
+        chat = app.chat_screen
+        assert chat is not None
+        surface = _strips_surface(_last_system_strips(chat))
+        _assert_every_entry_reachable(surface, columns=columns)
+
+
+async def test_microcopy_next_action_is_reachable_at_80_cols(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """A microcopy's "Next:" tail is inside the wrapped strips at 80 columns.
+
+    Issue #113's second consequence: every errors.py microcopy (~150-220
+    chars) lost its next-action tail to the one-line ellipsize. A POLICY
+    denial's "Next:" clause has to be reachable, not cut at "(PolicyV…".
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)):
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        chat.stream.system_line(microcopy(ErrorKind.POLICY, PolicyViolation("tool.write")))
+        strips = _last_system_strips(chat)
+        surface = _strips_surface(strips)
+        assert "Next:" in surface
+        assert "grant it" in surface  # the tail's actual next action
+        assert not any(strip.text.rstrip().endswith("…") for strip in strips)
+        assert len(strips) > 1
+
+
+async def test_short_system_note_still_renders_one_line(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Short notes keep the dense one-line form the issue asked to keep.
+
+    A text that fits the wrap column wraps to exactly one line, so the dense
+    form is the degenerate case of the wrap, not a special case — and no
+    gap follows a system block, so a burst of short notes keeps its rhythm.
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)):
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        stream = chat.stream
+        before = stream.total_lines
+        stream.system_line("compact density")
+        strips = _last_system_strips(chat)
+        surface = _strips_surface(strips)
+        assert len(strips) == 1
+        assert surface.startswith("┄ system:")
+        assert "compact density" in surface
+        assert stream.total_lines == before + 1
+
+
+async def test_system_block_count_matches_its_strips(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The prefix-sum invariant holds for wrapped system blocks.
+
+    ``_plain_count`` and ``_render_plain`` must derive from the same
+    ``_wrap_lines`` call; if they decouple, ``render_line``'s bisect maps
+    rows to the wrong block (the w3_a24 bug class documented in
+    tests/tui/test_widgets.py).
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)):
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        stream = chat.stream
+        stream.system_line("\n".join(f"/cmd{i}  —  note {i}" for i in range(30)))
+        block = stream._blocks[-1]
+        assert block.role == ROLE_SYSTEM
+        width = stream._content_width()
+        count = stream._plain_count(block, width)
+        assert count == len(stream._strips(block))
+        assert count > 1  # genuinely multi-line: the invariant is exercised
