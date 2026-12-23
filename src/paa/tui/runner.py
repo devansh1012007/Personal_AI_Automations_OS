@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import signal
 import threading
 import uuid
 from collections.abc import Callable
@@ -531,6 +532,65 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
     return await _read_on_daemon_thread(_real_read)
 
 
+def _install_interrupt_handler(
+    loop: asyncio.AbstractEventLoop, on_interrupt: Callable[[], None]
+) -> Callable[[], None] | None:
+    """Route SIGINT to ``on_interrupt`` on the loop; return the uninstaller.
+
+    The loop-level hook converts Ctrl+C into a loop event so the first
+    interrupt can cancel an in-flight drive (issue #119) instead of raising
+    KeyboardInterrupt out of ``asyncio.run`` and killing the dashboard — the
+    plain chat's documented first-interrupt-stops-the-turn contract. Three
+    installation paths, in order:
+
+    * Unix: ``loop.add_signal_handler(SIGINT, ...)`` — the loop runs the
+      callback on its own thread, and CPython swaps the Python-level SIGINT
+      handler for a no-op, so no KeyboardInterrupt is raised at all.
+    * Loops without signal support (the Windows shape, where
+      ``add_signal_handler`` raises ``NotImplementedError``): bridge an
+      OS-level ``signal.signal`` handler to the loop thread via
+      ``call_soon_threadsafe``.
+    * Impossible installs (not the main thread, no wakeup fd) degrade to
+      ``None`` and never raise — the loop then runs without the hook, and
+      KeyboardInterrupt still reaches the caller the pre-fix way.
+    """
+    try:
+        loop.add_signal_handler(signal.SIGINT, on_interrupt)
+    except NotImplementedError:
+        previous = signal.getsignal(signal.SIGINT)
+
+        def _os_interrupt(sig: int, frame: Any) -> None:
+            # Runs on the OS's signal delivery thread: hop to the loop thread.
+            try:
+                loop.call_soon_threadsafe(on_interrupt)
+            except RuntimeError:
+                # The loop is already closed — nothing is left to wake.
+                pass
+
+        try:
+            signal.signal(signal.SIGINT, _os_interrupt)
+        except (ValueError, OSError):
+            return None  # e.g. not the main thread — degrade, never raise
+
+        def _uninstall_bridge() -> None:
+            signal.signal(signal.SIGINT, previous)
+
+        return _uninstall_bridge
+    except (RuntimeError, ValueError, OSError):
+        # NotImplementedError is a RuntimeError subclass — the clause above
+        # handles it first; what lands here (not the main thread, no wakeup
+        # fd) cannot install any handler — degrade, never raise.
+        return None
+
+    def _uninstall_loop_handler() -> None:
+        try:
+            loop.remove_signal_handler(signal.SIGINT)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass  # the loop is already gone — the OS default returns with it
+
+    return _uninstall_loop_handler
+
+
 class _DriveSlot:
     """The one in-flight DRIVE task the loop owns (issue #119).
 
@@ -625,6 +685,27 @@ async def _execute(
             drive.cid = cid_raw
             transcript.append(f"[{ok}]driving[/{ok}] {cid_raw}")
             return f"driving {cid_raw} (cancel or Ctrl+C aborts)"
+        case CommandKind.CANCEL:
+            drive_task = drive.task
+            if drive_task is None or drive_task.done():
+                return f"[{error}]no drive in flight[/{error}]"
+            cid = drive.cid or "unknown"
+            drive.task = None
+            drive.cid = None
+            # Cancel, then await the unwind: the runtime closes the run row
+            # shielded on cancellation (Runtime._run_recorded catches
+            # BaseException), so the row's FAILED write lands before this
+            # echo — the plain chat's _wait_turn_unwound discipline. Only
+            # the drive's own CancelledError is swallowed (the _stop_turn
+            # idiom, chat/app.py); one aimed at this loop still propagates.
+            drive_task.cancel()
+            try:
+                await drive_task
+            except asyncio.CancelledError:
+                if not drive_task.cancelled():
+                    raise
+            transcript.append(f"[{error}]cancelled[/{error}] {cid}")
+            return f"cancelled {cid}"
         case CommandKind.GATE:
             assert cid_raw is not None, "gate requires a correlation id"
             # The dispatcher carries the decision tri-state ("y"/"n"/""):
@@ -768,9 +849,35 @@ async def run_tui(
     read_task: asyncio.Task[str | None] | None = None
     # The loop-owned DRIVE task (issue #119) — see _DriveSlot.
     drive = _DriveSlot()
+    quit_requested = False
+
+    def on_interrupt() -> None:
+        """First Ctrl+C mid-drive cancels the run; at the prompt it quits.
+
+        The two sides mirror the plain chat's interrupt contract (issue
+        #119): the first interrupt while a drive is in flight cancels it
+        and keeps the dashboard; an interrupt with no drive in flight
+        cancels the pending read (or is picked up at the next iteration)
+        and quits, exactly like ``q`` / Ctrl-D.
+        """
+        nonlocal quit_requested
+        if drive.busy():
+            drive_task = drive.task
+            if drive_task is not None:
+                drive_task.cancel()
+        else:
+            quit_requested = True
+            if read_task is not None and not read_task.done():
+                read_task.cancel()
+
+    uninstall_interrupt = _install_interrupt_handler(
+        asyncio.get_running_loop(), on_interrupt
+    )
     try:
         transcript: list[str] = []
         while True:
+            if quit_requested:
+                break
             task_errors: list[str] = []
             rows = await _gather_rows(rt, errors=task_errors)
             info = await _build_info(settings, rt, errors=task_errors)
@@ -884,6 +991,10 @@ async def run_tui(
 
             await asyncio.sleep(INLINE_PAUSE_SECONDS)
     finally:
+        if uninstall_interrupt is not None:
+            # Restore the OS default first: a Ctrl+C during teardown then
+            # behaves exactly as it did before this handler existed.
+            uninstall_interrupt()
         if read_task is not None and not read_task.done():
             read_task.cancel()
         drive_task = drive.task
