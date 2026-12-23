@@ -7,6 +7,16 @@ be walked backwards. Overwriting would make the runtime unable to answer "why
 did you think that?", which is the question a human asks precisely when the
 system has gone wrong.
 
+One precise exception, added for issue #141: an **exact duplicate** — the
+same statement a live fact already holds — is not new information, and it
+neither supersedes nor appends. ``add_fact`` collapses it into the existing
+row (confidence and importance take the maximum, the decay idle clock is
+re-anchored, and the write's evidence is appended to the row's provenance),
+because storing it as a second row made every recall surface quote the same
+belief twice. The hard rule above still governs everything *new*: a differing
+value supersedes its predecessor and both rows stay addressable — a repeated
+value reinforces the row that already holds it.
+
 Two consequences shape this entire interface.
 
 **Confidence is derived, never selected.** ``initial_confidence`` is C₀; the
@@ -846,15 +856,87 @@ class FactRepository:
         now: datetime | None = None,
         conn: Any = None,
     ) -> str:
-        """Append a new fact version. Returns its id.
+        """Append a new fact version — or collapse into an exact duplicate.
+
+        Returns the id of the fact the write left behind: a fresh row's id
+        when the statement is new, the **existing row's id** when an
+        identical live fact already holds it — so a caller's
+        ``facts_written`` bookkeeping stays truthful either way: the write
+        *did* land, on the row it reinforced.
 
         ``conn`` lets a caller enlist this write in a transaction it already
         owns. The memory creator needs that: entity creation, every fact from
         one signal, and the signal's status change have to commit together or
         not at all, or a crash leaves a signal marked processed with only half
-        its facts written.
+        its facts written. The duplicate lookup runs on the same connection
+        for the same reason — a check on a different connection is the
+        check-then-write race the transaction exists to close.
+
+        **An exact duplicate is a reinforcement, not a new version.** The
+        module's hard rule — a fact is never overwritten, new information
+        *supersedes* old — is about *new information*: a write that differs
+        from what is already believed. A write that repeats, verbatim, an
+        assertion a live fact already holds (same ``entity_id``,
+        ``predicate``, ``object_value``, ``memory_domain`` and
+        ``memory_scope``) is not new information at all; before the collapse
+        it appended a second copy of the same belief, and every recall
+        surface — ``query_facts``, ``search_facts_by_text``, the context
+        bundle — then spent a recall slot on the copy (issue #141). The
+        duplicate write instead lands on the row the first write made:
+
+        * ``initial_confidence`` and ``importance`` take the **maximum** of
+          the existing row and the write — the entity upsert's rule: a
+          low-signal re-mention must not demote what an earlier, stronger
+          write established.
+        * ``last_queried_at`` — the decay idle clock — is re-anchored to the
+          write stamp. Decay derives confidence from C0 and idle time, so
+          bumping C0 alone would still leave the merged row reading as a
+          stale belief; a re-assertion is corroborating evidence with the
+          same freshness effect a recall has
+          (:func:`paa.memory.decay.idle_days`), so the row reads at its new
+          C0. The clock never moves backwards: the anchor is the later of
+          the write stamp and the row's current clock, so a write stamped
+          behind a recent recall cannot make a fresh fact look idle.
+          ``use_count`` is deliberately untouched — it counts *recalls*, and
+          feeds the reinforcement term of
+          :func:`paa.memory.decay.importance_index`.
+        * The write's evidence is **appended** to the row's provenance
+          under the reserved ``duplicate_writes`` key — its signal pointer,
+          confidence and provenance mapping — with the first write's
+          ``source_signal_id`` and provenance left exactly as they were
+          (the ledger-truth rule: the chain of evidence stays walkable).
+          The retained log is capped (newest kept) and a
+          ``duplicate_writes_total`` counter keeps counting the writes the
+          cap trimmed, so a trimmed log cannot lie about how many writes
+          the row absorbed.
+        * ``embedding_status`` is untouched: the statement text did not
+          change, so neither did its embedding; the surviving row's
+          embedding lifecycle stands.
+
+        A write that differs in **domain or scope** is a different fact,
+        not a duplicate: the domain selects the decay policy and the scope
+        the statement's applicability boundary, so collapsing across them
+        would silently refile the caller's assertion under a retention
+        regime (or a scope) they did not choose. A write that matches only a
+        **superseded** row is likewise not a duplicate: a retired version
+        is chain evidence, and the write becomes a new version rather than
+        resurrecting the old row's life. Rows written before this collapse
+        (or by a foreign writer) keep their duplicates until the nightly
+        curator's consolidation phase merges them, exactly as before.
+
+        Residual race, honestly: the lookup and the write run in one
+        transaction (the caller's when ``conn`` is passed, else one opened
+        here — the same posture as :meth:`upsert_entity`), which closes the
+        race in-process and cross-process on the embedded substrate, whose
+        transactions are ``BEGIN IMMEDIATE``. On the server substrate two
+        concurrent transactions can still both see no duplicate and both
+        insert; closing that needs a partial unique index over
+        ``(entity_id, predicate, object_value, memory_domain,
+        memory_scope) WHERE superseded_by IS NULL`` — a schema migration
+        that would first have to merge the legacy duplicate rows it would
+        otherwise refuse. Not closed here; recorded for the reviewer.
         """
-        from paa.storage.relational.database import dumps, to_iso, utc_now
+        from paa.storage.relational.database import to_iso, utc_now
 
         if not predicate.strip():
             raise ValueError("predicate must not be blank")
@@ -877,34 +959,130 @@ class FactRepository:
             raise ValueError(f"importance must be in [0,1], got {importance}")
 
         domain_value = domain.value if isinstance(domain, MemoryDomain) else str(domain)
-        fact_id = str(uuid.uuid4())
         stamp = to_iso(now or utc_now())
-        params = (
-            fact_id,
-            entity_id,
-            predicate.strip(),
-            object_value,
-            domain_value,
-            scope,
-            confidence,
-            importance,
-            source_signal_id,
-            dumps(dict(provenance or {})),
-            stamp,
-            stamp,
-        )
-        sql = (
-            "INSERT INTO hot_serving_active_facts "
-            "(id, entity_id, predicate, object_value, memory_domain, memory_scope,"
-            " initial_confidence, importance, source_signal_id, provenance,"
-            " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
-        )
-
         if conn is not None:
-            await conn.execute(sql, params)
-        else:
-            await self._db.execute(sql, params)
-        return fact_id
+            return await self._write_fact_on(
+                conn,
+                entity_id=entity_id,
+                predicate=predicate.strip(),
+                object_value=object_value,
+                domain_value=domain_value,
+                scope=scope,
+                confidence=confidence,
+                importance=importance,
+                source_signal_id=source_signal_id,
+                provenance=provenance,
+                stamp=stamp,
+            )
+        async with self._db.transaction() as owned:
+            return await self._write_fact_on(
+                owned,
+                entity_id=entity_id,
+                predicate=predicate.strip(),
+                object_value=object_value,
+                domain_value=domain_value,
+                scope=scope,
+                confidence=confidence,
+                importance=importance,
+                source_signal_id=source_signal_id,
+                provenance=provenance,
+                stamp=stamp,
+            )
+
+    async def _write_fact_on(
+        self,
+        conn: Any,
+        *,
+        entity_id: str,
+        predicate: str,
+        object_value: str,
+        domain_value: str,
+        scope: str,
+        confidence: float,
+        importance: float,
+        source_signal_id: str | None,
+        provenance: Mapping[str, Any] | None,
+        stamp: str,
+    ) -> str:
+        """Insert the fact, or collapse it into the identical live row.
+
+        The lookup and the write share ``conn`` — the transaction that makes
+        "is there a duplicate?" and "write it" one decision (see
+        :meth:`add_fact` for the race notes). The duplicate, when there is
+        one, is the oldest live row on the write key — ``created_at`` first,
+        then the unique ``id`` as the secondary key, because UUIDs are not
+        monotonic and "oldest first" needs an explicit tie-break. The oldest
+        row is the one the curator would keep too, so the two writers agree
+        on which row survives.
+        """
+        from paa.storage.relational.database import dumps, from_iso, loads, to_iso
+
+        async with conn.execute(
+            "SELECT id, initial_confidence, importance, last_queried_at, provenance "
+            "FROM hot_serving_active_facts "
+            "WHERE entity_id = ? AND predicate = ? AND object_value = ? "
+            "AND memory_domain = ? AND memory_scope = ? AND superseded_by IS NULL "
+            "ORDER BY created_at ASC, id ASC LIMIT 1",
+            (entity_id, predicate, object_value, domain_value, scope),
+        ) as cur:
+            row = await cur.fetchone()
+
+        if row is None:
+            fact_id = str(uuid.uuid4())
+            await conn.execute(
+                "INSERT INTO hot_serving_active_facts "
+                "(id, entity_id, predicate, object_value, memory_domain, memory_scope,"
+                " initial_confidence, importance, source_signal_id, provenance,"
+                " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    fact_id,
+                    entity_id,
+                    predicate,
+                    object_value,
+                    domain_value,
+                    scope,
+                    confidence,
+                    importance,
+                    source_signal_id,
+                    dumps(dict(provenance or {})),
+                    stamp,
+                    stamp,
+                ),
+            )
+            return fact_id
+
+        # The collapse (issue #141): reinforce the existing row instead of
+        # appending a second copy of the belief. The first write's
+        # source_signal_id and provenance stand; this write's evidence is
+        # appended under the reserved key.
+        existing_id = as_text(row["id"])
+        anchor = from_iso(stamp)
+        if from_iso(row["last_queried_at"]) > anchor:
+            # Never move the idle clock backwards: a write stamped behind a
+            # recent recall must not make a fresh fact look idle.
+            anchor = from_iso(row["last_queried_at"])
+        await conn.execute(
+            "UPDATE hot_serving_active_facts "
+            "SET initial_confidence = ?, importance = ?, last_queried_at = ?, "
+            "provenance = ? WHERE id = ?",
+            (
+                max(float(row["initial_confidence"]), confidence),
+                max(float(row["importance"]), importance),
+                to_iso(anchor),
+                dumps(
+                    _merge_duplicate_provenance(
+                        loads(row["provenance"], {}) or {},
+                        source_signal_id=source_signal_id,
+                        confidence=confidence,
+                        provenance=provenance or {},
+                        at=stamp,
+                    )
+                ),
+                existing_id,
+            ),
+        )
+        log.debug("memory.fact_duplicate_collapsed", fact_id=existing_id)
+        return existing_id
 
     async def get_fact(self, fact_id: str, *, now: datetime | None = None) -> Fact | None:
         row = await self._db.fetch_one(
@@ -1277,6 +1455,69 @@ def _merge_aliases(
 ) -> list[str]:
     combined = [str(a) for a in existing] + list(incoming)
     return list(_clean_aliases(combined, exclude=exclude))
+
+
+#: Reserved provenance keys under which :meth:`FactRepository.add_fact`
+#: records the writes an exact duplicate collapsed into a row (issue #141).
+#: They live *inside* the row's provenance mapping, so the evidence travels
+#: with the fact and no second column is needed. A caller that writes its
+#: own ``duplicate_writes`` key into a fact's provenance would collide with
+#: them — the keys are reserved for exactly the same reason a schema
+#: column is: one writer, one meaning.
+_DUPLICATE_WRITES_KEY = "duplicate_writes"
+_DUPLICATE_WRITES_TOTAL_KEY = "duplicate_writes_total"
+
+#: How many collapsed writes the provenance log retains (newest kept). The
+#: count of the rest is not lost — ``duplicate_writes_total`` keeps counting
+#: them — so a fact re-asserted in a loop cannot grow provenance without
+#: bound, and a trimmed log cannot lie about how many writes it absorbed.
+#: Retention, bounded, is the repo's own standing posture: the cold lake
+#: keeps every signal verbatim, so the *full* record of every write already
+#: outlives this log; the cap only bounds the hot row's size.
+_DUPLICATE_WRITES_CAP = 20
+
+
+def _merge_duplicate_provenance(
+    existing: Mapping[str, Any],
+    *,
+    source_signal_id: str | None,
+    confidence: float,
+    provenance: Mapping[str, Any],
+    at: str,
+) -> dict[str, Any]:
+    """One collapsed write's provenance, merged into the surviving row's.
+
+    The first write's keys are copied unchanged — its ``signal_id`` and rule
+    stay the row's provenance of record, so the story of *why the runtime
+    first believed this* is never rewritten. The incoming write's evidence
+    is appended as one log entry (its signal pointer, the confidence it
+    offered, its own provenance mapping, and the stamp), rather than merged
+    key-by-key: a shallow merge would either overwrite the first write's
+    values (evidence loss) or drop the second signal's id (evidence loss by
+    another name). Appending keeps both stories.
+
+    The log is capped at :data:`_DUPLICATE_WRITES_CAP` newest entries; the
+    total counter survives the cap, so the row always tells the truth about
+    how many writes it absorbed. A pre-existing entry list that is not a
+    list (corrupt provenance) degrades to a fresh log rather than raising —
+    the write is already landing, and a bad column must not refuse it.
+    """
+    merged = dict(existing)
+    log_entries = merged.get(_DUPLICATE_WRITES_KEY)
+    entries = list(log_entries) if isinstance(log_entries, list) else []
+    entries.append(
+        {
+            "at": at,
+            "source_signal_id": source_signal_id,
+            "confidence": confidence,
+            "provenance": dict(provenance),
+        }
+    )
+    total = merged.get(_DUPLICATE_WRITES_TOTAL_KEY)
+    prior = total if isinstance(total, int) and total >= 0 else len(entries) - 1
+    merged[_DUPLICATE_WRITES_KEY] = entries[-_DUPLICATE_WRITES_CAP:]
+    merged[_DUPLICATE_WRITES_TOTAL_KEY] = prior + 1
+    return merged
 
 
 def _best_candidate(rows: Sequence[Any], term: str, floor: float) -> tuple[Entity | None, float]:

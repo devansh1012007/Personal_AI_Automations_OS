@@ -77,6 +77,40 @@ class TestExtraction:
         assert result.outcome is ProcessingOutcome.PROCESSED
         assert len(result.facts_written) == 2
 
+    async def test_the_same_triple_in_two_signals_is_one_fact(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        """Issue #141 at the ingestion boundary: re-signal, re-assert, one row.
+
+        The chat loop's remember and the MCP ``memory_remember`` tool both
+        land here, so the issue's repro — the same statement filed once
+        through each — is two signals carrying the same triple. Before the
+        write-path collapse each signal appended its own row and recall
+        surfaced the statement once per signal. A re-assertion is
+        corroboration, not a second belief, and it must not be a
+        contradiction either: incumbents that *agree* on the value are not
+        quarantine candidates.
+        """
+        triple = {
+            "facts": [{"subject": "Atlas", "predicate": "depends_on", "object": "Borealis"}]
+        }
+        first = await creator.process_signal(_row(triple))
+        second = await creator.process_signal(_row(triple))
+
+        assert first.outcome is ProcessingOutcome.PROCESSED
+        assert second.outcome is ProcessingOutcome.PROCESSED, (
+            "a re-assertion of the same value is corroboration, not a conflict"
+        )
+        assert first.facts_written == second.facts_written, (
+            "the second signal's facts_written must name the row it reinforced"
+        )
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_active_facts WHERE superseded_by IS NULL"
+        ) == 1
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_unresolved_buffer"
+        ) == 0
+
 
 class TestMalformedContainment:
     async def test_bare_scalar_is_malformed_and_writes_nothing(

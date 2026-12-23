@@ -26,6 +26,7 @@ value does not survive the trip.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -524,6 +525,240 @@ class TestFacts:
         assert fid in {f.id for f in pending}
         await repo.mark_embedded([fid])
         assert fid not in {f.id for f in await repo.pending_embeddings()}
+
+
+class TestExactDuplicateUpsert:
+    """Issue #141: the same statement, remembered twice, is recalled twice.
+
+    Every write path converges on :meth:`FactRepository.add_fact` — the chat
+    loop's remember, the MCP ``memory_remember`` tool, and the creator's
+    batch commit — so two writes of one statement used to leave two active
+    rows behind, and every recall surface (``query_facts``, the keyword
+    fallback ``search_facts_by_text``, the context bundle) then surfaced the
+    identical statement twice: a recall slot spent on a copy of a belief the
+    slot above it already carried, and a bundle inflated per copy. The
+    nightly curator merges duplicates only when it happens to run between
+    the two recalls.
+
+    The write path now collapses the second write of an *exact* duplicate
+    (same live fact, same entity/predicate/object/domain/scope) into the row
+    the first write created: the belief is reinforced — confidence and
+    importance take the maximum, the idle clock is re-anchored so the decay
+    curve restarts from the corroboration, and the second write's evidence
+    is appended to the row's provenance rather than replacing the first
+    write's — and the existing fact's id is returned so callers'
+    ``facts_written`` bookkeeping stays truthful.
+    """
+
+    async def test_the_issue_repro_written_twice_recalled_once(
+        self, repo: FactRepository
+    ) -> None:
+        """The repository-level repro: write, write, search — one statement.
+
+        Before the collapse this wrote two active rows and
+        ``search_facts_by_text`` returned the same statement twice, which is
+        exactly the reported symptom (``paa memory search`` and the context
+        bundle both doubled the fact).
+        """
+        eid = await repo.upsert_entity("project", "Atlas")
+        first = await repo.add_fact(eid, "depends_on", "Borealis", confidence=0.9)
+        second = await repo.add_fact(eid, "depends_on", "Borealis", confidence=0.9)
+
+        assert second == first, "the duplicate write must return the existing fact's id"
+        assert await repo.count_facts() == 1, "the duplicate write must not add a row"
+        found = await repo.search_facts_by_text("Borealis")
+        assert len(found) == 1, "search must surface the statement once, not twice"
+        assert found[0].statement == "Atlas depends_on Borealis"
+        assert len(await repo.query_facts(entity_id=eid)) == 1
+
+    async def test_a_duplicate_write_bumps_confidence_importance_and_recency(
+        self, repo: FactRepository
+    ) -> None:
+        """The bump composes with decay: C0 takes the max, the idle clock re-anchors.
+
+        The stored confidence is C0 and the effective one is derived from the
+        idle clock, so a duplicate write that only raised C0 would still read
+        as a heavily decayed belief. The write re-anchors the idle clock the
+        way a recall does — a re-assertion is corroborating evidence with the
+        same freshness effect — so the merged row reads at its new C0.
+        """
+        eid = await repo.upsert_entity("project", "Alpha")
+        t_first = datetime(2024, 1, 1, tzinfo=UTC)
+        fid = await repo.add_fact(
+            eid, "status", "active", confidence=0.5, importance=0.3, now=t_first
+        )
+        # 2000 idle days: semantic decay (lambda 0.002) has taken the row far
+        # below the 0.5 it was stored at.
+        stale = utc_now() - timedelta(days=2000)
+        await repo._db.execute(
+            "UPDATE hot_serving_active_facts SET last_queried_at = ? WHERE id = ?",
+            (to_iso(stale), fid),
+        )
+        decayed = await repo.get_fact(fid)
+        assert decayed is not None and decayed.confidence < 0.5
+
+        t_second = utc_now()
+        returned = await repo.add_fact(
+            eid, "status", "active", confidence=0.9, importance=0.8, now=t_second
+        )
+
+        assert returned == fid
+        fact = await repo.get_fact(fid)
+        assert fact is not None
+        assert fact.initial_confidence == pytest.approx(0.9)
+        assert fact.importance == pytest.approx(0.8)
+        assert fact.last_queried_at == t_second
+        assert fact.confidence == pytest.approx(0.9, abs=1e-3), (
+            "the idle clock was not re-anchored: the merged row still reads decayed"
+        )
+        # use_count counts *recalls* (it feeds reinforcement in
+        # importance_index); a duplicate write is not a recall.
+        assert fact.use_count == 0
+
+    async def test_a_weaker_duplicate_write_never_lowers_the_row(
+        self, repo: FactRepository
+    ) -> None:
+        """The bump is a maximum, never the latest — the entity upsert's rule.
+
+        A low-signal re-mention must not demote a belief an earlier, stronger
+        write established, exactly as ``upsert_entity`` refuses to let a
+        low-signal re-mention demote an entity's importance.
+        """
+        eid = await repo.upsert_entity("project", "Alpha")
+        fid = await repo.add_fact(eid, "status", "active", confidence=0.9, importance=0.8)
+        await repo.add_fact(eid, "status", "active", confidence=0.5, importance=0.3)
+
+        assert await repo.count_facts() == 1, "the weaker write must collapse, not append"
+        fact = await repo.get_fact(fid)
+        assert fact is not None
+        assert fact.initial_confidence == pytest.approx(0.9)
+        assert fact.importance == pytest.approx(0.8)
+
+    async def test_a_duplicate_write_records_its_evidence_not_over_the_first(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        """Provenance is evidence: the first write's story is never rewritten.
+
+        The row keeps the first write's ``source_signal_id`` and provenance
+        (the ledger-truth rule: the chain of evidence that produced a belief
+        stays walkable), and each collapsed write is *appended* under a
+        reserved key carrying its own signal pointer, confidence and
+        provenance — silently dropping the second signal's id would be
+        evidence loss by another name.
+        """
+        stamp = to_iso(utc_now())
+        for signal_id in ("signal-one", "signal-two"):
+            await db.execute(
+                "INSERT INTO cold_lake_signals (id, received_at, channel, raw_payload, "
+                "content_hash) VALUES (?, ?, ?, ?, ?)",
+                (signal_id, stamp, "test", json.dumps({"n": signal_id}), "hash"),
+            )
+        eid = await repo.upsert_entity("project", "Atlas")
+        fid = await repo.add_fact(
+            eid,
+            "depends_on",
+            "Borealis",
+            confidence=0.9,
+            source_signal_id="signal-one",
+            provenance={"extractor": "rule_based", "rule": "sentence"},
+        )
+        await repo.add_fact(
+            eid,
+            "depends_on",
+            "Borealis",
+            confidence=0.7,
+            source_signal_id="signal-two",
+            provenance={"extractor": "rule_based", "rule": "triple"},
+        )
+
+        fact = await repo.get_fact(fid)
+        assert fact is not None
+        assert fact.source_signal_id == "signal-one"
+        assert fact.provenance["extractor"] == "rule_based"
+        assert fact.provenance["rule"] == "sentence"
+        writes = fact.provenance["duplicate_writes"]
+        assert len(writes) == 1
+        assert writes[0]["source_signal_id"] == "signal-two"
+        assert writes[0]["confidence"] == pytest.approx(0.7)
+        assert writes[0]["provenance"] == {"extractor": "rule_based", "rule": "triple"}
+        assert fact.provenance["duplicate_writes_total"] == 1
+
+    async def test_the_duplicate_write_log_is_bounded_and_counts_its_trims(
+        self, repo: FactRepository
+    ) -> None:
+        """A fact re-asserted in a loop must not grow provenance without bound.
+
+        The retained entries are capped (newest kept); the total keeps
+        counting, so trimming the log can never lie about how many writes
+        the row absorbed.
+        """
+        eid = await repo.upsert_entity("project", "Atlas")
+        fid = await repo.add_fact(eid, "depends_on", "Borealis")
+        for _ in range(25):
+            await repo.add_fact(eid, "depends_on", "Borealis")
+
+        fact = await repo.get_fact(fid)
+        assert fact is not None
+        assert fact.provenance["duplicate_writes_total"] == 25
+        assert len(fact.provenance["duplicate_writes"]) == 20
+
+    async def test_a_domain_or_scope_difference_is_not_a_duplicate(
+        self, repo: FactRepository
+    ) -> None:
+        """The caller's domain and scope choices are part of the fact's identity.
+
+        ``memory_domain`` selects the decay policy and ``memory_scope`` the
+        statement's applicability boundary, so a write that differs on
+        either is a *different* assertion the caller made on purpose —
+        collapsing it would silently widen a scoped fact to global (or move
+        it to another domain's retention regime) with the caller never asked.
+        """
+        eid = await repo.upsert_entity("project", "Alpha")
+        await repo.add_fact(eid, "status", "active", domain=MemoryDomain.SEMANTIC)
+        await repo.add_fact(eid, "status", "active", domain=MemoryDomain.EPISODIC)
+        await repo.add_fact(eid, "status", "active", scope="team:core")
+        assert await repo.count_facts() == 3
+
+    async def test_a_superseded_version_is_not_resurrected(
+        self, repo: FactRepository
+    ) -> None:
+        """The collapse only ever targets a *live* row.
+
+        A superseded row is retired evidence in a version chain; a re-write
+        of its value is a new version, not a resurrection — re-pointing the
+        old row's life would rewrite the provenance chain the module's hard
+        rule exists to keep walkable.
+        """
+        eid = await repo.upsert_entity("project", "Alpha")
+        v1 = await repo.add_fact(eid, "status", "planning")
+        v2 = await repo.add_fact(eid, "status", "active")
+        await repo.supersede(v1, v2)
+
+        v3 = await repo.add_fact(eid, "status", "planning")
+
+        assert v3 != v1, "the re-asserted value must be a new version, not a resurrection"
+        live = await repo.query_facts(entity_id=eid)
+        assert {f.object_value for f in live} == {"active", "planning"}
+        # v1 stays retired in its chain, still addressable.
+        assert await repo.supersession_chain(v1) == [v1, v2]
+
+    async def test_the_collapse_runs_on_the_callers_transaction(
+        self, repo: FactRepository, db: Database
+    ) -> None:
+        """The creator's all-or-nothing batch: lookup and update on one conn.
+
+        The creator writes entity, every fact from one signal, and the
+        signal's status change in a single transaction; a duplicate check on
+        a different connection would be exactly the check-then-write race
+        that transaction exists to close.
+        """
+        eid = await repo.upsert_entity("project", "Atlas")
+        async with db.transaction() as conn:
+            first = await repo.add_fact(eid, "depends_on", "Borealis", conn=conn)
+            second = await repo.add_fact(eid, "depends_on", "Borealis", conn=conn)
+
+        assert first == second
+        assert await repo.count_facts() == 1
 
 
 # ---------------------------------------------------------------------------

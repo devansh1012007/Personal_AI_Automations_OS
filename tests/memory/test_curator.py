@@ -73,12 +73,27 @@ class TestEdgePruning:
 
 class TestConsolidation:
     async def test_exact_duplicates_merge(self, db: Database, repo: FactRepository) -> None:
+        """The curator merges duplicates the write path cannot create any more.
+
+        ``add_fact`` collapses an exact duplicate at write time (issue #141),
+        so the rows this phase exists to merge are the ones that arrive by
+        another route: rows written before that collapse, or by a
+        cross-backend import with FK enforcement off. Those are seeded the
+        same way the orphan fixture seeds its danglers — raw rows, bypassing
+        the repository's write path.
+        """
         eid = await repo.upsert_entity("project", "Alpha")
-        original_ids = [
-            await repo.add_fact(eid, "status", "active", confidence=0.9),
-            await repo.add_fact(eid, "status", "active", confidence=0.7),
-            await repo.add_fact(eid, "status", "active", confidence=0.5),
-        ]
+        stamp = to_iso(utc_now())
+        original_ids = []
+        for confidence in (0.9, 0.7, 0.5):
+            fact_id = str(uuid.uuid4())
+            original_ids.append(fact_id)
+            await db.execute(
+                "INSERT INTO hot_serving_active_facts "
+                "(id, entity_id, predicate, object_value, initial_confidence, "
+                " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?)",
+                (fact_id, eid, "status", "active", confidence, stamp, stamp),
+            )
 
         report = await MemoryCurator(db).run_maintenance()
 
