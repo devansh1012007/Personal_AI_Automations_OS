@@ -560,12 +560,10 @@ def _install_interrupt_handler(
         previous = signal.getsignal(signal.SIGINT)
 
         def _os_interrupt(sig: int, frame: Any) -> None:
-            # Runs on the OS's signal delivery thread: hop to the loop thread.
-            try:
+            # Runs on the OS's signal delivery thread: hop to the loop
+            # thread; a closed loop has nothing left to wake.
+            with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(on_interrupt)
-            except RuntimeError:
-                # The loop is already closed — nothing is left to wake.
-                pass
 
         try:
             signal.signal(signal.SIGINT, _os_interrupt)
@@ -583,10 +581,9 @@ def _install_interrupt_handler(
         return None
 
     def _uninstall_loop_handler() -> None:
-        try:
+        # The loop may already be gone — the OS default returns with it.
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
             loop.remove_signal_handler(signal.SIGINT)
-        except (NotImplementedError, RuntimeError, ValueError):
-            pass  # the loop is already gone — the OS default returns with it
 
     return _uninstall_loop_handler
 
@@ -644,7 +641,9 @@ def _reap_drive(
     err = getattr(outcome, "error", None)
     if err:
         transcript.append(f"[{error}]error:[/{error}] {err}")
-    return (f"ran {cid} -> {outcome.phase.value}", False)
+    # A failed outcome is a failure: the loop colours the echo by this flag,
+    # so ``ok=False`` must not ride the success colour.
+    return (f"ran {cid} -> {outcome.phase.value}", not getattr(outcome, "ok", True))
 
 
 async def _execute(
@@ -973,9 +972,9 @@ async def run_tui(
                 continue
 
             try:
-                text = await _execute(rt, result, transcript, active, drive)
-                if text:
-                    console.print(Text(text, style=active.colour("dashboard.success")))
+                echo = await _execute(rt, result, transcript, active, drive)
+                if echo:
+                    console.print(Text(echo, style=active.colour("dashboard.success")))
 
                 for panel in await _display_panels(rt, result, transcript, active):
                     console.print(panel)

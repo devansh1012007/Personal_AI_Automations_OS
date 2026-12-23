@@ -288,7 +288,7 @@ class TestRunnerSeam:
 
     async def test_execute_reads_outcome_colours_through_the_theme(self) -> None:
         from paa.tui.dispatcher import CommandKind, CommandResult
-        from paa.tui.runner import _execute
+        from paa.tui.runner import _DriveSlot, _execute, _reap_drive
 
         async def _run_outcome(_cid: Any) -> Any:
             return SimpleNamespace(ok=False, phase=TaskPhase.FAILED, error="boom")
@@ -300,8 +300,21 @@ class TestRunnerSeam:
             note=None,
         )
         transcript: list[str] = []
-        text = await _execute(rt, result, transcript, LIGHT_THEME)
+        # The drive slot is loop-local state (issue #119): a fresh empty slot
+        # gives the seam the same shape the live loop passes it.
+        slot = _DriveSlot()
+        text = await _execute(rt, result, transcript, LIGHT_THEME, slot)
+        # The immediate echo is the in-flight line, in the success colour.
+        assert text == "driving 12345678-1234-1234-1234-123456789012 (cancel or Ctrl+C aborts)"
+        assert f"[{LIGHT_THEME.colour('dashboard.success')}]driving[" in transcript[0]
+        # The outcome (and its colours) now arrives through the loop's reaper.
+        await slot.task
+        reaped = _reap_drive(slot, transcript, LIGHT_THEME)
+        assert reaped is not None
+        echo, failed = reaped
         # The pending (not-ok) colour is the light theme's, not "yellow".
-        assert f"[{LIGHT_THEME.colour('dashboard.outcome.pending')}]" in transcript[0]
-        assert f"[{LIGHT_THEME.colour('dashboard.error')}]error:" in transcript[1]
-        assert text == "ran 12345678-1234-1234-1234-123456789012 -> FAILED"
+        assert f"[{LIGHT_THEME.colour('dashboard.outcome.pending')}]" in transcript[1]
+        assert f"[{LIGHT_THEME.colour('dashboard.error')}]error:" in transcript[2]
+        assert echo == "ran 12345678-1234-1234-1234-123456789012 -> FAILED"
+        # A FAILED outcome colours the echo as a failure, not a success.
+        assert failed

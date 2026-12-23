@@ -138,7 +138,7 @@ def _captured_console(monkeypatch: pytest.MonkeyPatch) -> Console:
     return captured
 
 
-async def _wait_output(console: Console, marker: str, timeout: float = 30.0) -> None:
+async def _wait_output(console: Console, marker: str, budget: float = 30.0) -> None:
     """Poll the captured console until ``marker`` has been printed.
 
     The loop prints on its own thread, so the only cross-thread-safe way to
@@ -146,10 +146,15 @@ async def _wait_output(console: Console, marker: str, timeout: float = 30.0) -> 
     """
 
     async def _poll() -> None:
-        while marker not in console.file.getvalue():
+        # A bounded probe sequence rather than an unguarded while: the
+        # wait_for below owns the budget, and this never spins faster
+        # than the console can render a line.
+        for _ in range(int(budget / 0.01)):
+            if marker in console.file.getvalue():
+                return
             await asyncio.sleep(0.01)
 
-    await asyncio.wait_for(_poll(), timeout=timeout)
+    await asyncio.wait_for(_poll(), timeout=budget)
 
 
 # 1 — the exact repro of the freeze, inverted into the fixed contract.
