@@ -382,11 +382,30 @@ def chat(
     _check_model(settings)
 
     if plain:
+        # The plain door's own refusal arm (issue #127): run_plain_session
+        # builds the runtime inside the loop thread and re-raises substrate
+        # failures out here, so the same tuple the TUI door uses applies —
+        # a boot failure is a refusal on both surfaces.
+        from pydantic import ValidationError
+
+        from paa.core.errors import PaaError
         from paa.tui.chat.plain import run_plain_session
 
-        run_plain_session(
-            settings, session_id=parsed_session, model_source=model_source
-        )
+        try:
+            run_plain_session(
+                settings, session_id=parsed_session, model_source=model_source
+            )
+        except KeyboardInterrupt:
+            console.print("[dim]left paa chat[/dim]")
+        except (
+            PaaError,
+            ConnectionError,
+            TimeoutError,
+            RuntimeError,
+            ValidationError,
+        ) as exc:
+            console.print(f"[red]chat failed to start:[/red] {exc}")
+            raise typer.Exit(1) from exc
         return
 
     # The theme resolves on the TUI path only, after the plain early-return

@@ -144,3 +144,23 @@ def test_keyboard_interrupt_still_leaves_quietly(
     result = runner.invoke(app, ["chat"])
     assert result.exit_code == 0
     assert "left paa chat" in _plain(result.output)
+
+
+def test_substrate_failures_refuse_on_the_plain_door_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plain loop's boot failures get the same refusal, not a traceback.
+
+    ``run_plain_session`` builds the runtime on the loop thread and
+    re-raises out of the door — the review wave caught that only the TUI
+    half had the refusal arm.
+    """
+
+    def _fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("wiring failed to mount")
+
+    monkeypatch.setattr("paa.tui.chat.plain.run_plain_session", _fail)
+    result = runner.invoke(app, ["chat", "--plain"])
+    assert result.exit_code == 1
+    assert "chat failed to start" in _plain(result.output)
+    assert not isinstance(result.exception, RuntimeError)
