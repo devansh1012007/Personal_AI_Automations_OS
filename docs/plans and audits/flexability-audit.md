@@ -16,7 +16,7 @@ evidence:
 | Declarative stage composition — Design-only | **Working** | Declarations with slots/params/limits plus tighten-only overlays (ADR-0052); `paa pipeline inspect` renders what a declaration says. |
 | Marketplace pipeline package type — Unsupported | **Working** | `pipeline` is a valid package kind (`src/paa/marketplace/package.py:48`); `.paapkg` publish and install ship signed pipeline packages with a compatibility floor (`src/paa/pipelines/publish.py`, `src/paa/pipelines/packages.py`). |
 | Executable package loading — Unsupported | **Working** | Install runs gates → conformance → review → stage to `PAA_HOME/pipelines/installed/<name>/<version>/`, and the registry scans the staging as a registered pipeline (`src/paa/pipelines/packages.py:924`). |
-| Smoke/conformance — incomplete | **Working** | The smoke gate stages the bytes and executes the entrypoint under the sandbox (`src/paa/marketplace/installer.py:273`), and since the 2026-11-28 review round every gate **fails closed** — a gate that cannot run refuses, it does not pass. |
+| Smoke/conformance — incomplete | **Working** | The smoke gate stages the bytes and executes the entrypoint under the sandbox (`src/paa/marketplace/installer.py:272`), and since the 2026-11-28 review round every gate **fails closed** — a gate that cannot run refuses, it does not pass. |
 | Versioned runtime SDK — Unsupported | **Working** | `paa-pipeline/1` is frozen (ADR-0055), `requires_runtime` ranges and `requires_paa` floors are checked pre-gates, and the `paa_pipeline` SDK speaks the frozen protocol. |
 | Extensibility tests — Unsupported | **Working** | `tests/pipelines/` (conformance, composition, packages, scaffold, examples) register second pipelines, select per task, install executable pipeline code, and pin conformance; `tests/runtime/test_pipeline_selection.py` pins the core selection door. |
 
@@ -75,9 +75,9 @@ No tracked files were modified during this audit.
 | Pipeline registry | **Working** (was Unsupported) | `PipelineRegistry` (`src/paa/pipelines/registry.py:393`) scans builtins, local manifests, and installed stagings; `select` (`pipelines/registry.py:541`) is explicit and mandate-scoped, never scored. |
 | Declarative stage composition | **Working** (was Design-only) | Declarations carry params, slots, limits, capabilities, resume, and evidence tier; overlays tighten only (ADR-0052). |
 | Marketplace pipeline package type | **Working** (was Unsupported) | `pipeline` is a valid kind (`src/paa/marketplace/package.py:48`); the publish flow builds signed pipeline-kind `.paapkg` archives carrying the declaration's compatibility range and protocol. |
-| Marketplace install gates | **Working for metadata packages** | `src/paa/marketplace/installer.py:103-152` runs signature, hash, AST, permissions, and smoke gates; tests are in `tests/marketplace/test_marketplace.py:315-375`. |
+| Marketplace install gates | **Working for metadata packages** | `src/paa/marketplace/installer.py:102-151` runs signature, hash, AST, permissions, and smoke gates; tests are in `tests/marketplace/test_marketplace.py:315-375`. |
 | Executable package loading | **Working** (was Unsupported) | `PipelinePackageInstaller` (`src/paa/pipelines/packages.py:889`) runs gates → conformance → review → stage: the bytes land in `PAA_HOME/pipelines/installed/<name>/<version>/` and the registry scans the staging as a live pipeline — `pack → sign → install → select → run` exists. |
-| Marketplace smoke/conformance | **Working** (was incomplete) | `_gate_smoke_test()` (`src/paa/marketplace/installer.py:273`) stages the package and executes its entrypoint under the sandbox with the skill contract's own pass bar; since the 2026-11-28 round the gate fails closed (no sandbox, unhealthy sandbox, no scanner — each refuses rather than passing), and `paa pipeline test` runs the six-check standard. |
+| Marketplace smoke/conformance | **Working** (was incomplete) | `_gate_smoke_test()` (`src/paa/marketplace/installer.py:272`) stages the package and executes its entrypoint under the sandbox with the skill contract's own pass bar; since the 2026-11-28 round the gate fails closed (no sandbox, unhealthy sandbox, no scanner — each refuses rather than passing), and `paa pipeline test` runs the six-check standard. |
 | Skill dispatch | **Working** | `src/paa/skills/usa.py:106-234` resolves contracts, validates input, authorizes before invocation, applies bounded secret access, validates output, and updates reliability. |
 | Skill marketplace path | **Partial** | Skill contracts and USA exist, but the audit found no complete installed-package-files → live adapter/skill path. |
 | Versioned runtime SDK | **Working** (was Unsupported) | `paa-pipeline/1` frozen (ADR-0055); `requires_runtime` ranges on declarations, `requires_paa` floors on manifests, checked before any gate runs. |
@@ -125,7 +125,7 @@ The design document correctly identifies the need for a `RuntimeContext`, but th
 ### High: the smoke gate does not run the package
 
 > Closed. The gate stages the bytes and executes the entrypoint under the
-> sandbox (`src/paa/marketplace/installer.py:273`), and since 2026-11-28 it
+> sandbox (`src/paa/marketplace/installer.py:272`), and since 2026-11-28 it
 > fails closed. The original finding follows.
 
 `_gate_smoke_test()` health-checks the sandbox, but no package entrypoint is staged and executed. A pipeline can pass installation without its code being imported or checked against a runtime contract.
