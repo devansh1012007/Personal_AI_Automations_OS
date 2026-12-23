@@ -705,13 +705,13 @@ def _resource_usage_payload(result: AgentResult[Any]) -> dict[str, Any]:
     telemetry = result.telemetry if isinstance(result.telemetry, dict) else {}
     peak = telemetry.get("peak_rss_mb")
     measured: float | None = None
-    if (
-        isinstance(peak, (int, float))
-        and not isinstance(peak, bool)
-        and math.isfinite(float(peak))
-        and float(peak) >= 0
-    ):
-        measured = float(peak)
+    if isinstance(peak, (int, float)) and not isinstance(peak, bool):
+        try:
+            candidate = float(peak)
+        except OverflowError:
+            candidate = float("inf")
+        if math.isfinite(candidate) and candidate >= 0:
+            measured = candidate
     return {
         "peak_rss_mb": measured,
         "availability": "measured" if measured is not None else "not_reported",
