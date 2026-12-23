@@ -466,11 +466,14 @@ class TestSignals:
         result = _invoke(["signals"])
         assert result.exit_code == 0, result.output
         out = result.stdout
-        # The whole render fits the terminal — no line exceeds 80 columns.
-        assert all(len(line) <= 80 for line in out.splitlines()), out
-        # Timestamps are compact: minute precision, no "T" separator.
+        # Timestamps are compact: minute precision — no "T" separator, no
+        # seconds. Rich enforces the console width on table output itself,
+        # so a bare "every line fits 80 columns" assertion is vacuous — it
+        # restates the console's own behavior and cannot fail; the content
+        # assertions are the ones that carry the presentation contract.
         assert "2026-12-21 13:04" in out, out
-        assert "T13:04:52" not in out, out
+        assert "T13:04" not in out, out
+        assert ":52" not in out, out
         # The long external_id is cut, but honestly: the cut is marked and
         # head plus tail survive, so the value stays identifiable.
         assert external_id not in out, out
@@ -478,18 +481,22 @@ class TestSignals:
         assert external_id[:4] in out, out
         assert external_id[-4:] in out, out
 
-    def test_wide_shows_full_iso_and_full_external_id(
+    def test_wide_shows_full_id_iso_and_external_id(
         self, paa_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """``--wide`` keeps the full-detail table the command always printed.
+        """``--wide`` is the full-detail door: nothing is cut, id included.
 
-        Width is pinned wide (the drain tests' ``COLUMNS`` pin, same reason:
-        a render width is machine state, not product behavior) because a
-        full six-column table is exactly what does not fit 80 columns.
+        The default view's footer promises that ``--wide`` shows "full
+        values"; the id is part of that promise, so the wide table renders
+        the full UUID — a door that claims full detail must not quietly cut
+        the one column an operator copies from it. Width is pinned wide
+        (the drain tests' ``COLUMNS`` pin, same reason: a render width is
+        machine state, not product behavior) because the full six-column
+        table is exactly what does not fit 80 columns.
         """
         monkeypatch.setenv("COLUMNS", "200")
         external_id = "gmail-thread-9f2c1d4b7e8a9023f5a6b7c8d9e0f1a2b3c4d5e6f7"
-        asyncio.run(
+        signal_id = asyncio.run(
             _seed_signal(
                 paa_home,
                 {"facts": []},
@@ -501,6 +508,7 @@ class TestSignals:
         result = _invoke(["signals", "--wide"])
         assert result.exit_code == 0, result.output
         out = result.stdout
+        assert signal_id in out, out
         assert "2026-12-21T13:04:52.123456+00:00" in out, out
         assert "2026-12-21T13:06:02.987654+00:00" in out, out
         assert external_id in out, out
@@ -540,6 +548,19 @@ class TestSignals:
                 "processed_at": "2026-12-21T13:06:02.987654+00:00",
             }
         ]
+
+    def test_json_with_zero_signals_prints_an_empty_list(self, paa_home: Path) -> None:
+        """Zero rows through ``--json`` is ``[]`` — never the "no signals" prose.
+
+        The default view's empty store prints "no signals" for an operator;
+        the machine door must stay machine, and the exact bytes are pinned
+        here so a future edit that moves the ``as_json`` branch behind the
+        empty-rows guard fails here rather than in a caller's parser.
+        """
+        result = _invoke(["signals", "--json"])
+        assert result.exit_code == 0, result.output
+        assert result.stdout == "[]\n", repr(result.stdout)
+        assert json.loads(result.stdout) == []
 
     def test_signal_json_time_normalises_server_shapes(self) -> None:
         """``--json`` prints the same record shape on both substrates.

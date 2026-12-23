@@ -1547,8 +1547,8 @@ def signals(
         False,
         "--wide",
         help=(
-            "Full-detail table: ISO timestamps, uncut external_id, and the "
-            "processed_at column. Needs a wide terminal."
+            "Full-detail table: the full id, ISO timestamps, uncut "
+            "external_id, and the processed_at column. Needs a wide terminal."
         ),
     ),
     as_json: bool = typer.Option(
@@ -1611,9 +1611,9 @@ def signals(
             return
         if wide:
             # --wide is the operator's explicit choice to spend width: the
-            # unbounded, full-detail table this command always printed,
-            # which is exactly the table that overflows an 80-column
-            # terminal (issue #143).
+            # full-detail table, id included and nothing cut, which is
+            # exactly the table that overflows an 80-column terminal
+            # (issue #143).
             table = Table(
                 "id",
                 "channel",
@@ -1625,7 +1625,7 @@ def signals(
             )
             for r in rows:
                 table.add_row(
-                    str(r["id"])[:_SIGNAL_ID_CHARS],
+                    str(r["id"]),
                     str(r["channel"]),
                     str(r["external_id"] or "-"),
                     str(r["sync_status"]),
