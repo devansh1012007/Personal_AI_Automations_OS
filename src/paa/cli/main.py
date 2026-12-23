@@ -1994,6 +1994,7 @@ def pipeline_test(
 
 
 app.add_typer(memory_app, name="memory")
+app.add_typer(runs_app, name="runs")
 
 app.add_typer(chat_app, name="chat")
 app.add_typer(mcp_app, name="mcp")
