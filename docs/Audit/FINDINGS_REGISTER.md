@@ -92,7 +92,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-08-05 | Medium | security / consistency | src/paa/agents/reasoning.py, src/paa/cha | src/paa/agents/reasoning.py:189-197 (`_prompt`: `rendered = "\n".join(f"- {e.get | confirmed | not individually verified | OPEN |
 | F-09-03 | Medium | correctness / consistency | storage.queue (SqliteDistributedLock ove | src/paa/storage/queue/sqlite_backend.py:457 (`row["expires_at"] > now_iso`) and  | confirmed | not individually verified | OPEN |
 | F-09-04 | Medium | consistency | storage.relational (shared serializer) + | src/paa/storage/relational/database.py:657-659 (`dumps`, implicit `allow_nan=Tru | confirmed | not individually verified | OPEN |
-| F-09-05 | Medium | correctness / reliability | storage.relational.migrations | src/paa/storage/relational/migrations.py:1488-1491 (residual named in code: "The | confirmed | not individually verified | OPEN |
+| F-09-05 | Medium | correctness / reliability | storage.relational.migrations | src/paa/storage/relational/migrations.py:1794-1797 (residual named in code: "The | confirmed | not individually verified | OPEN |
 | F-09-10 | Medium | testing | tests/storage | tests/storage/test_postgres_contract.py:121-291 (covers `LedgerStore` and `FactR | confirmed | not individually verified | OPEN |
 | F-10-03 | Medium | correctness | storage.vector.numpy_backend | `src/paa/storage/vector/numpy_backend.py:239-251` (mutation loop; crash at `:247 | confirmed | not individually verified | OPEN |
 | F-10-04 | Medium | reliability | storage.vector.numpy_backend | `src/paa/storage/vector/numpy_backend.py:480-525` (`_flush_one` whole-file `os.r | confirmed | not individually verified | OPEN |
@@ -235,7 +235,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-10-07 | Low | correctness / determinism | storage.vector.numpy_backend + qdrant lo | `src/paa/storage/vector/numpy_backend.py:310-314` (argpartition branch) vs `:316 | likely | not individually verified | OPEN |
 | F-10-08 | Low | correctness | storage.vector.qdrant_backend | `src/paa/storage/vector/qdrant_backend.py:111-116` (`_encode_id` → `str(uuid.UUI | suspected | not individually verified | OPEN |
 | F-10-09 | Low | consistency / roadmap gap | storage.vector.store / agents.policy | `src/paa/storage/vector/store.py:146-158` (spec, "Never decays, never pruned");  | confirmed | not individually verified | OPEN |
-| F-10-10 | Low | consistency | memory creator / relational schema | `src/paa/storage/relational/schema_sqlite.sql:306` (CHECK constraint, mirrored i | confirmed | not individually verified | OPEN |
+| F-10-10 | Low | consistency | memory creator / relational schema | `src/paa/storage/relational/schema_sqlite.sql:315` (CHECK constraint, mirrored i | confirmed | not individually verified | OPEN |
 | F-11-07 | Low | consistency | `paa.storage.graph.sqlite_backend` | `src/paa/storage/graph/sqlite_backend.py:300-303` (`INNER JOIN hot_serving_entit | confirmed | not individually verified | OPEN |
 | F-11-08 | Low | consistency | `paa.storage.graph` (both backends) vs ` | `src/paa/storage/graph/sqlite_backend.py:162-183` (no whitespace collapse, no bl | confirmed | not individually verified | OPEN |
 | F-11-09 | Low | robustness/schema-migration | `paa.storage.graph.kuzu_backend` | `src/paa/storage/graph/kuzu_backend.py:214-227` (`_apply_ddl_sync`), `:103-114`  | confirmed | not individually verified | OPEN |
