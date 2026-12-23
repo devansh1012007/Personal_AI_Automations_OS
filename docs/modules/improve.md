@@ -43,7 +43,7 @@ COMPLETED or FAILED) and each replay-aware:
 Two lines the module holds at all costs:
 
 - **No gate is ever model-decided** (SPEC 2 §9 rule 2). The declaration
-  (`pipelines/slots.py:371`) asks for `commit` and nothing else — no
+  (`pipelines/slots.py:378`) asks for `commit` and nothing else — no
   `think`, no `use_skill`, no `recall` — and the facade's `think` door is
   closed by the grant set. There is no model anywhere in the loop, so
   validation is exit codes and the only approval that exists is a human's.

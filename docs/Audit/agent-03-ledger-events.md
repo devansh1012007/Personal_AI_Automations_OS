@@ -61,7 +61,7 @@ Emitter sites read (with 40–90 lines of context each):
 - src/paa/coder/journal.py:478-661 (before/denied/after + `_blobbed`)
 - src/paa/pipelines/journal.py:214-363 (CallJournal)
 - src/paa/pipelines/packages.py:354-423 (_PackageJournal)
-- src/paa/pipelines/conformance.py:1115-1159 (seed lineage)
+- src/paa/pipelines/conformance.py:1117-1161 (seed lineage)
 - src/paa/chat/session.py:280-349; src/paa/chat/extensions.py:132-200
 - src/paa/thread/journal.py:60-139; src/paa/thread/engine.py:230-299
 - src/paa/evals/runner.py:255-314, 435–455; src/paa/cli/coder.py:200-249
