@@ -307,7 +307,7 @@ Builder/verifier split is careful: observed vs asserted rows, blob-backed citati
 - Confidence: confirmed
 - Category: correctness / robustness
 - Component: ledger/events + ledger/store
-- Location: src/paa/ledger/events.py:172 (`recorded_at` caller-supplied, only tz-checked), src/paa/ledger/store.py:292-307 (head `updated_at` = event's `recorded_at`), :348–360 (`open_correlations` ordered by `updated_at ASC` with limit), src/paa/memory/tier.py:232 and src/paa/improve/pipeline.py:566 (internal callers already pass synthetic timestamps)
+- Location: src/paa/ledger/events.py:172 (`recorded_at` caller-supplied, only tz-checked), src/paa/ledger/store.py:292-307 (head `updated_at` = event's `recorded_at`), :348–360 (`open_correlations` ordered by `updated_at ASC` with limit), src/paa/memory/tier.py:232 and src/paa/improve/pipeline.py:567 (internal callers already pass synthetic timestamps)
 - Root cause: The store never clamps or stamps `recorded_at` server-side; ordering and staleness derive from an unverified field.
 - Trigger: Any event written with a far-future `recorded_at` (a bug or a same-user attacker) pushes the lineage's head `updated_at` out; with more than `limit` open lineages it is evicted from every sweep.
 - Expected: Append time is the store's clock (like `sequence_id`); recorded_at is display metadata.

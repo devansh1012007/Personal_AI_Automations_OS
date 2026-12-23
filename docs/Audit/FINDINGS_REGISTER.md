@@ -338,7 +338,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-07-15 | Nit | ux | cli/main.py | src/paa/cli/main.py:1150-1170 (`resolve_entity(entity)` defaults `fuzzy=True`; `En | confirmed | not individually verified | OPEN |
 | F-07-16 | Nit | docs | memory/creator.py | src/paa/memory/creator.py:1834 (caller passes `check_persistence=True`) and 1712 | confirmed | not individually verified | OPEN |
 | F-08-13 | Nit | docs / consistency | src/paa/context/allocator.py, src/paa/st | src/paa/context/allocator.py:53-55 ("``priority`` (task-request priority -> K, d | confirmed | not individually verified | OPEN |
-| F-08-14 | Nit | correctness / honesty | src/paa/improve/pipeline.py | src/paa/improve/pipeline.py:859-865 (`_dt_or` falls back to `datetime.now(UTC)`  | confirmed | not individually verified | OPEN |
+| F-08-14 | Nit | correctness / honesty | src/paa/improve/pipeline.py | src/paa/improve/pipeline.py:860-866 (`_dt_or` falls back to `datetime.now(UTC)`  | confirmed | not individually verified | OPEN |
 | F-09-08 | Nit | robustness | storage.relational.database | src/paa/storage/relational/database.py:551-559 (`_reader` finally: `self._read_p | confirmed | not individually verified | OPEN |
 | F-10-11 | Nit | correctness | storage.vector.embeddings | `src/paa/storage/vector/embeddings.py:218-235` (try wraps only `model.encode`, ` | confirmed | not individually verified | OPEN |
 | F-11-10 | Nit | docs | `paa.storage.graph.kuzu_backend` | `src/paa/storage/graph/kuzu_backend.py:7` and `:19` ("SPEC DEVIATION (docs/adr/0 | confirmed | not individually verified | OPEN |
