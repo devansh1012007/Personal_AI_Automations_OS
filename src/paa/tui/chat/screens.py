@@ -880,6 +880,14 @@ class InstallSourceModal(_PaaModal):
             and value.strip().casefold() == self._confirmation_phrase.casefold()
         )
 
+    @property
+    def unverified_opt_in(self) -> bool:
+        """Whether the reviewed confirmation explicitly opts into unverified code."""
+        return bool(
+            self._confirmation_phrase
+            and self._confirmation_phrase.startswith("INSTALL UNVERIFIED ")
+        )
+
     def clear_review(self) -> None:
         """Clear the candidate and its consent context."""
         self._reviewed_index = None
@@ -918,7 +926,7 @@ class ActivateSkillModal(_PaaModal):
     ) -> None:
         super().__init__()
         self.skill_name = skill_name
-        self._details = details
+        self.details = details
         self.confirmation_phrase = confirmation_phrase
         self._on_confirm = on_confirm
 
@@ -926,7 +934,7 @@ class ActivateSkillModal(_PaaModal):
         yield VerticalScroll(
             Static(Text("ACTIVATE A SKILL", style="bold"), id="activate-title"),
             Static(Text(self.skill_name), id="activate-skill-name"),
-            Static(Text(self._details), id="activate-details"),
+            Static(Text(self.details), id="activate-details"),
             Static(
                 Text(
                     "Activation makes this capability available to chat turns. "
@@ -941,15 +949,7 @@ class ActivateSkillModal(_PaaModal):
             id="activate-scroll",
         )
 
-    @property
-    def _details(self) -> str:
-        return self.__details
-
-    @_details.setter
-    def _details(self, value: str) -> None:
-        self.__details = value
-
-    def note(self, text: str) -> None:
+     def note(self, text: str) -> None:
         self.query_one("#activate-help", Static).update(Text(text))
 
     def on_mount(self) -> None:
@@ -1332,11 +1332,10 @@ class ConsoleScreen(Screen[None]):
             return
         skill = self._discovered[index]
         if not modal.is_reviewed(index):
-            phrase = (
-                f"INSTALL UNVERIFIED {skill.contract.skill_name}"
-                if not skill.contract.signature
-                else f"INSTALL {skill.contract.skill_name}"
-            )
+            # PackageInstaller is the only consumer of allow_unverified;
+            # this Claw-Hub source flow builds unsigned package manifests.
+            # The operator must therefore type the explicit unverified opt-in.
+            phrase = f"INSTALL UNVERIFIED {skill.contract.skill_name}"
             modal.review_candidate(
                 index, self._skill_review(skill), confirmation_phrase=phrase
             )
@@ -1354,7 +1353,7 @@ class ConsoleScreen(Screen[None]):
             return
         # Unsigned skills are never enabled by default. The explicit
         # "INSTALL UNVERIFIED <name>" phrase is the only UI path that opts in.
-        allow_unverified = not bool(skill.contract.signature)
+        allow_unverified = modal.unverified_opt_in
         self._installing = True
         self.run_worker(
             self._install(modal, index, allow_unverified=allow_unverified),
