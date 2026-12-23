@@ -440,6 +440,15 @@ class DockerSandbox(Sandbox):
             return IsolationLevel.VM
         return IsolationLevel.NAMESPACE
 
+    def python_interpreter(self) -> str:
+        """The worker image's own interpreter, not the host's ``sys.executable``.
+
+        ``paa/base_worker`` ships ``python3`` on its PATH (``/usr/local/bin``).
+        The host venv path is not visible inside the container, which is why
+        every skill smoke test and invocation failed on the default backend.
+        """
+        return "python3"
+
     @property
     def runtime(self) -> str:
         return self._runtime
@@ -1148,6 +1157,7 @@ class DockerSandbox(Sandbox):
             "duplex sessions are not implemented for the Docker backend yet",
             backend=self.name,
             image=self._image,
+            duplex_unsupported=True,
         )
 
     async def run(self, spec: SandboxSpec) -> SandboxResult:

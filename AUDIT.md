@@ -54,11 +54,11 @@ Automated multi-agent audit of the full source tree (`src/paa`, tests, deploy/co
 - `src/paa/ledger/events.py:119` — digest commits to payload shapes the persisted row serialises differently; any payload carrying a `datetime`/`set`/`BaseModel` permanently f
 - `src/paa/ledger/recovery.py:833` — Blobbed `PIPELINE_CALL_COMPLETED` rows are invisible to the interrupted-call scan, so the boot sweep appends a false `PIPELINE_CALL_FAILED` 
 - `src/paa/ledger/recovery.py:979` — Workspace drift reconciliation is dead wiring: nothing ever checkpoints, so the sweep's restore/rollback path can never fire
-- `src/paa/marketplace/installer.py:265` — staging loop writes/execute-trusts unvalidated member names; Windows drive-absolute members escape the smoke sandbox dir
+- `src/paa/marketplace/installer.py:264` — staging loop writes/execute-trusts unvalidated member names; Windows drive-absolute members escape the smoke sandbox dir
 - `src/paa/marketplace/package.py:251` — content-hash framing is ambiguous: two different payloads share one hash, defeating the tamper-detection claim
 - `src/paa/marketplace/package.py:386` — non-UTF-8 `.py` is scanned as an empty source, silently bypassing the installer's AST gate
 - `src/paa/marketplace/registry_client.py:414` — LocalDirectoryRegistry.fetch can serve a different package/version than requested
-- `src/paa/mcp/protocol.py:236` — one frame >64 KiB kills the whole MCP session (readline limit overrun unhandled)
+- `src/paa/mcp/protocol.py:241` — one frame >64 KiB kills the whole MCP session (readline limit overrun unhandled)
 - `src/paa/mcp/server.py:937` — memory_remember "degrade-never-raise" path crashes with KeyError('id') on every call
 - `src/paa/memory/creator.py:1350` — claimed signals stranded in `processing` forever; module docstring claims the opposite
 - `src/paa/memory/decay.py:201` — keyset sweep's first page uses `cursor=""` sentinel, which fails on the Postgres substrate (UUID ids), so the decay sweep never runs there

@@ -87,8 +87,8 @@ ADR-0025.
 
 ### `creator.py` — MemoryCreator
 Ingests unprocessed signals into hot-serving facts/entities. Called by daemon
-ingestion loop (`src/paa/memory/creator.py:1293`). Also owns the
-pending-embedding backlog drain (`src/paa/memory/creator.py:1558`),
+ingestion loop (`src/paa/memory/creator.py:1442`). Also owns the
+pending-embedding backlog drain (`src/paa/memory/creator.py:1867`),
 called after each ingestion batch (`src/paa/daemon.py:254`). The creator is
 deterministic and replay-stable — every field is a pure function of the
 signal payload — so re-running it over a persisted signal recreates the
@@ -144,7 +144,7 @@ callable`.
 
 ## Runtime behavior
 
-- Decay sweep runs as the first curator phase on the daemon's 6h maintenance interval (`src/paa/memory/curator.py:257`).
+- Decay sweep runs as the first curator phase on the daemon's 6h maintenance interval (`src/paa/memory/curator.py:251`).
 - Confidence computed lazily at read time (not stored) — a two-year-old fact is
   not treated as freshly verified (`context_agents.py:222`).
 - Facts are immutable: supersede links versions; chain walkable backwards.
@@ -181,6 +181,24 @@ callable`.
   order — no database needed), and
   `tests/storage/test_entity_parity.py` (the same corpus through both
   substrates — `requires_postgres`, skipped without `PAA_TEST_POSTGRES_DSN`).
+
+## Natural-language assertions and contradictions
+
+The sentence extractor recognises a closed predicate lexicon and assigns direct,
+non-hedged assertions confidence 0.60. Two materially divergent values for the
+same entity and predicate are scored against a special-cased 0.50 pair
+threshold (below the ordinary 0.75 contradiction threshold) and quarantined
+for a human decision; memory never silently keeps both as active facts.
+
+The current fact model stores positive subject/predicate/object assertions.
+Explicit negative prose (for example, "Atlas does not depend on Borealis") is
+not interpreted as a deletion or as a negative fact. The creator refuses the
+whole signal before extraction, returns an `ignored` result with an
+`unsupported explicit negation` error, writes no facts from that signal, and
+persists the explanation in the cold-lake row's `error_detail`. MCP
+`memory_remember` returns that error to its caller. Use the human memory
+conflict workflow to resolve or retract an existing assertion; do not assume
+that a negative sentence automatically retracts it.
 
 ## Known gaps
 

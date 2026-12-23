@@ -1402,3 +1402,189 @@ def test_get_embedder_selects_the_real_encoder_when_installed() -> None:
     embedder = get_embedder(ModelSettings())
     assert isinstance(embedder, SentenceTransformerEmbedder)
     assert embedder.dimensions == 384
+
+
+# ---------------------------------------------------------------------------
+# Config wiring (issue #94): api_key and timeout reach the store from settings
+# ---------------------------------------------------------------------------
+
+
+def _server_settings(tmp_path: Path) -> Settings:
+    """Settings pointed at a Qdrant server; the store is never opened."""
+    settings = Settings(home=tmp_path)
+    settings.storage.backend_vector = "qdrant_server"
+    settings.storage.qdrant_url = "http://qdrant.internal:6333"
+    return settings
+
+
+def test_qdrant_server_factory_reads_the_default_api_key_env_var(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``PAA_QDRANT_API_KEY`` reaches the server-mode store through config.
+
+    The wiring is what is under test, not the connection: the store is
+    constructed and never opened, so no client and no server are needed.
+    """
+    monkeypatch.setenv("PAA_QDRANT_API_KEY", "test-key-not-a-secret")
+    store = get_vector_store(_server_settings(tmp_path))
+
+    assert isinstance(store, QdrantVectorStore)
+    assert store._api_key == "test-key-not-a-secret"
+
+
+def test_qdrant_server_factory_reads_the_env_var_it_is_told_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The variable's NAME is a setting, so a deployment can spell it its way."""
+    settings = _server_settings(tmp_path)
+    settings.storage.qdrant_api_key_env = "PAA_TEST_QDRANT_KEY"
+    monkeypatch.setenv("PAA_TEST_QDRANT_KEY", "other-test-key")
+    monkeypatch.delenv("PAA_QDRANT_API_KEY", raising=False)
+    store = get_vector_store(settings)
+
+    assert isinstance(store, QdrantVectorStore)
+    assert store._api_key == "other-test-key"
+
+
+def test_qdrant_server_factory_without_a_key_connects_unauthenticated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absent key is the unauthenticated path, not an error."""
+    monkeypatch.delenv("PAA_QDRANT_API_KEY", raising=False)
+    store = get_vector_store(_server_settings(tmp_path))
+
+    assert isinstance(store, QdrantVectorStore)
+    assert store._api_key is None
+
+
+def test_qdrant_server_factory_passes_the_configured_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``qdrant_timeout_seconds`` is the client timeout the server gets."""
+    settings = _server_settings(tmp_path)
+    settings.storage.qdrant_timeout_seconds = 12.5
+    store = get_vector_store(settings)
+
+    assert isinstance(store, QdrantVectorStore)
+    assert store._timeout_seconds == 12.5
+
+
+def test_qdrant_server_factory_timeout_default_matches_the_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Default settings produce the constructor's own default timeout.
+
+    A bare config must be bit-identical to a direct ``QdrantVectorStore(url=...)``
+    construction: the setting defaults to the backend default, not to some
+    near miss that only differs on the wire.
+    """
+    store = get_vector_store(_server_settings(tmp_path))
+
+    assert isinstance(store, QdrantVectorStore)
+    assert store._timeout_seconds == 30.0
+
+
+def test_qdrant_auto_path_passes_the_api_key_when_a_server_is_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``auto`` wires the key too — it picks the server, so it must log in."""
+    monkeypatch.setattr("paa.storage.vector.qdrant_available", lambda: True)
+    monkeypatch.setenv("PAA_QDRANT_API_KEY", "test-key-not-a-secret")
+    settings = Settings(home=tmp_path)
+    settings.storage.qdrant_url = "http://qdrant.internal:6333"
+    settings.storage.qdrant_timeout_seconds = 11.0
+    store = get_vector_store(settings)
+
+    assert isinstance(store, QdrantVectorStore)
+    assert store.is_embedded is False
+    assert store._api_key == "test-key-not-a-secret"
+    assert store._timeout_seconds == 11.0
+
+
+def test_qdrant_local_factory_reads_no_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Embedded mode has no server to authenticate to, so no key is read.
+
+    A configured key with no URL must not leak into the embedded store's
+    fields: the secret would sit in an object that never uses it.
+    """
+    monkeypatch.setattr("paa.storage.vector.qdrant_available", lambda: True)
+    monkeypatch.setenv("PAA_QDRANT_API_KEY", "test-key-not-a-secret")
+    settings = Settings(home=tmp_path)
+    settings.storage.backend_vector = "qdrant_local"
+    store = get_vector_store(settings)
+
+    assert isinstance(store, QdrantVectorStore)
+    assert store.is_embedded is True
+    assert store._api_key is None
+
+
+def test_from_settings_passes_the_api_key_and_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``from_settings`` is the settings-driven factory: it authenticates."""
+    monkeypatch.setenv("PAA_QDRANT_API_KEY", "test-key-not-a-secret")
+    settings = _server_settings(tmp_path)
+    settings.storage.qdrant_timeout_seconds = 9.5
+    store = QdrantVectorStore.from_settings(settings)
+
+    assert store.is_embedded is False
+    assert store._api_key == "test-key-not-a-secret"
+    assert store._timeout_seconds == 9.5
+
+
+def test_from_settings_embedded_reads_no_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The embedded half of ``from_settings`` never reads the key."""
+    monkeypatch.setenv("PAA_QDRANT_API_KEY", "test-key-not-a-secret")
+    settings = Settings(home=tmp_path)
+    store = QdrantVectorStore.from_settings(settings)
+
+    assert store.is_embedded is True
+    assert store._api_key is None
+
+
+def test_qdrant_api_key_falls_back_to_the_cwd_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key placed in the CWD ``.env`` works, like a provider key does.
+
+    pydantic-settings reads that file for ``PAA_*`` fields only; a value that
+    is not a field is silently ignored there, so the resolver falls back to
+    ``config.dotenv_value`` — the same route the model layer's keys take. The
+    cache is reset around the chdir so other tests never see this file.
+    """
+    from paa.config import reset_dotenv_cache
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("PAA_QDRANT_API_KEY=dotenv-key-not-a-secret\n")
+    monkeypatch.delenv("PAA_QDRANT_API_KEY", raising=False)
+    reset_dotenv_cache()
+    try:
+        store = get_vector_store(_server_settings(tmp_path))
+    finally:
+        reset_dotenv_cache()
+
+    assert isinstance(store, QdrantVectorStore)
+    assert store._api_key == "dotenv-key-not-a-secret"
+
+
+def test_settings_carry_the_env_name_not_the_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The serialized settings hold the variable's NAME, never its value.
+
+    Config, the ledger and any dump of either must not become a place a
+    secret lives — that is the whole point of the env-name indirection.
+    """
+    monkeypatch.setenv("PAA_QDRANT_API_KEY", "test-key-not-a-secret")
+    settings = _server_settings(tmp_path)
+    settings.storage.qdrant_api_key_env = "PAA_TEST_QDRANT_KEY"
+    settings.storage.qdrant_timeout_seconds = 12.5
+    dumped = settings.storage.model_dump_json()
+
+    assert "PAA_TEST_QDRANT_KEY" in dumped  # the NAME is configuration
+    assert "test-key-not-a-secret" not in dumped  # the VALUE never is
+    assert settings.storage.qdrant_timeout_seconds == 12.5

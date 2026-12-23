@@ -184,3 +184,34 @@ class TestDecayAwareAssessment:
         assert not assessment.is_conflict
         assert assessment.score < 0.75
 
+    async def test_find_incumbents_returns_parsed_provenance(
+        self, detector: ContradictionDetector, repo: FactRepository
+    ) -> None:
+        """The incumbent's provenance arrives parsed, not as raw column text.
+
+        The creator's sentence-pair threshold keys on which extractor rule
+        wrote *either* side of a pair, so the incumbent's half must carry the
+        same dict shape the challenger's half carries. A fact with no
+        provenance contributes an empty dict, never a JSON string or None.
+        """
+        eid = await repo.upsert_entity("concept", "Alpha")
+        sentence_id = await repo.add_fact(
+            eid,
+            "colour",
+            "blue",
+            confidence=0.60,
+            provenance={"extractor": "rule_based", "rule": "sentence"},
+        )
+        bare_id = await repo.add_fact(eid, "shape", "round", confidence=0.90)
+
+        [sentence] = await detector.find_incumbents(eid, "colour", "red")
+        assert sentence["id"] == sentence_id
+        assert sentence["provenance"] == {
+            "extractor": "rule_based",
+            "rule": "sentence",
+        }
+
+        [bare] = await detector.find_incumbents(eid, "shape", "square")
+        assert bare["id"] == bare_id
+        assert bare["provenance"] == {}
+

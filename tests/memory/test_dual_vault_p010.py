@@ -373,8 +373,14 @@ class TestReflectionDelegation:
 
 
 class TestAntiGoalsAgreement:
-    """Verify-only (runtime.py is outside the write-set): how the fence
-    interacts with the plain line reader. Disagreement is pinned, not fixed.
+    """How the fence interacts with the plain line reader.
+
+    Verify-only by design: ``_load_anti_goals`` (runtime.py) stays
+    fence-unaware (audit ledger LOW, WONTFIX-DOCUMENTED), so the
+    disagreement between the governed file and the line reader is pinned,
+    not fixed — pinned as a strict xfail (issue #90) that asserts the fixed
+    contract, fails today, and reddens the suite the day a fence-aware fix
+    lands.
     """
 
     def test_human_only_file_agrees_with_line_reader(self, settings: Settings) -> None:
@@ -390,7 +396,36 @@ class TestAntiGoalsAgreement:
             "never skip backups",
         ]
 
+    @pytest.mark.xfail(
+        reason=(
+            "_load_anti_goals (src/paa/runtime.py:1680) is the fence-unaware "
+            "line reader: once WorldModel governs anti_goals.md it returns 6 "
+            "'anti-goals' — 3 header prose lines and both managed-block markers "
+            "around the 1 real goal — and _build_agents feeds all 6 to "
+            "PolicyRiskAgent._check_anti_goals (src/paa/agents/policy.py:533) "
+            "as operator policy statements. Deliberately unfixed (audit ledger "
+            "LOW, WONTFIX-DOCUMENTED; the docstring at src/paa/runtime.py:1689 "
+            "pins the fence-unaware read). No dedicated tracking issue exists "
+            "for the underlying bug — tracked here and in #90 (branch "
+            "fix/90-xfail-pinned-bug). Promotion: teach the reader the fence "
+            "(WorldModel.read_managed or marker-aware line filtering) without "
+            "regressing the cp1252 errors='replace' or human-only-file paths, "
+            "then delete this marker and keep the assertion — strict xfail "
+            "makes the suite red the day that lands, on purpose."
+        ),
+        strict=True,
+    )
     def test_managed_block_injection_pinned_as_finding(self, settings: Settings) -> None:
+        """The fail-first witness for the fence/reader disagreement.
+
+        Asserts the FIXED contract — a governed vault yields exactly the
+        managed block's content as anti-goals — and fails today because the
+        reader is fence-unaware. The full-list equality is stricter than the
+        old marker-membership pin: it also fails on header-prose pollution.
+        ``strict=True`` keeps the promotion loud: an XPASS means a
+        fence-aware fix landed and this pin must be replaced by the plain
+        assertion.
+        """
         from paa.runtime import _load_anti_goals
 
         vault_path = settings.storage.vault_path
@@ -398,10 +433,7 @@ class TestAntiGoalsAgreement:
             BeliefDocument.ANTI_GOALS, "never deploy on friday"
         )
         goals = _load_anti_goals(settings)
-        # FINDING: the fence-unaware line reader ingests marker + header
-        # prose as anti-goals once the block is governed. Pinned here so a
-        # fence-aware fix must update this test deliberately.
-        assert "<!-- paa:managed:BEGIN state -->" in goals
+        assert goals == ["never deploy on friday"]
 
 
 class TestRunWeeklyConflictHandling:
