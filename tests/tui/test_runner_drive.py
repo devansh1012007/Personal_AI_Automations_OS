@@ -16,6 +16,7 @@ handler, OS-signal fallback, degrade) are pinned in isolation.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import signal
 import threading
@@ -207,6 +208,40 @@ async def test_cancel_aborts_the_in_flight_drive_and_the_loop_survives(
     assert rt.closed is True  # the loop survived to the quit
 
 
+# 2b — a cancel that loses the race to a completing drive reports the
+# completion, not a cancellation that never happened (R-W2-005).
+async def test_a_cancel_that_loses_the_race_reports_the_drive_outcome(
+    paa_home: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _RacingRuntime(_DriveRuntime):
+        async def run(self, cid: Any) -> Any:
+            self.run_calls.append(cid)
+            self.run_started.set()
+            # The raced shape (R-W2-005): by the time the cancel is
+            # delivered, the run's outcome is already determined — a task
+            # past its last await completes instead of cancelling, exactly
+            # like a real drive finishing as CANCEL checks it. Suppressing
+            # the delivered cancellation at the final await replays that
+            # state deterministically: the task ends with its result, not
+            # CancelledError.
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.release.wait()
+            self.run_done.set()
+            return SimpleNamespace(ok=True, phase=TaskPhase.COMMITTED, error=None)
+
+    console = _captured_console(monkeypatch)
+    rt = _RacingRuntime()
+    reader = _ScriptedReader(
+        [f"drive {_CID}", "cancel", "q"],
+        gates={1: rt.run_started},
+    )
+    await asyncio.wait_for(run_tui(stdin=reader, rt=rt), timeout=30.0)
+    out = console.file.getvalue()
+    assert f"ran {_CID} -> COMMITTED" in out  # the truth: it completed
+    assert f"cancelled {_CID}" not in out  # not misreported as cancelled
+    assert rt.closed is True
+
+
 # 3 — one drive at a time is enforced at the UI level.
 async def test_a_second_drive_while_one_runs_is_refused(
     paa_home: Any, monkeypatch: pytest.MonkeyPatch
@@ -292,6 +327,47 @@ async def test_cancel_with_no_drive_in_flight_is_a_usage_line(
     assert rt.closed is True
 
 
+# 4d — an interrupt in the between-reads window (during the gather/render
+# pass, when no read exists to cancel) quits at the end of that pass instead
+# of parking on the next read and deferring the quit to the next typed line
+# (R-W2-001: the first Ctrl+C must wake the loop, not wait for input).
+async def test_an_interrupt_between_reads_quits_without_waiting_for_a_line(
+    paa_home: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    console = _captured_console(monkeypatch)
+    interrupts: dict[str, Any] = {}
+
+    def _capture(loop: Any, on_interrupt: Any) -> Any:
+        interrupts["on_interrupt"] = on_interrupt
+        return None
+
+    monkeypatch.setattr(runner, "_install_interrupt_handler", _capture)
+    rt = _DriveRuntime()
+    reads: list[int] = []
+    never = threading.Event()
+
+    def idle_reader() -> str | None:
+        reads.append(1)
+        never.wait(timeout=30.0)  # no line ever arrives
+        return None
+
+    original_render = runner.render_dashboard
+
+    def _interrupting_render(*args: Any, **kwargs: Any) -> Any:
+        # SIGINT lands mid-render: between reads, with no read to cancel.
+        interrupts["on_interrupt"]()
+        return original_render(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "render_dashboard", _interrupting_render)
+    try:
+        await asyncio.wait_for(run_tui(stdin=idle_reader, rt=rt), timeout=30.0)
+    finally:
+        never.set()
+    assert reads == []  # the loop never parked on the operator's input
+    assert rt.closed is True
+    assert "driving" not in console.file.getvalue()
+
+
 # 5 — the bare GATE assert is a usage error now (drives direct-_execute).
 async def test_gate_without_a_correlation_id_is_a_usage_error_not_an_assert() -> None:
     result = CommandResult(kind=CommandKind.GATE, args={"approved": "y"})
@@ -317,6 +393,60 @@ async def test_a_refused_drive_prints_its_error_and_keeps_the_loop(
     await asyncio.wait_for(run_tui(stdin=reader, rt=rt), timeout=30.0)
     out = console.file.getvalue()
     assert "task is not queued" in out
+    assert rt.closed is True
+
+
+# 5c — a drive that finished WITH an exception is still reaped and echoed on
+# the interrupt-quit path, which breaks the loop before the post-read reap
+# (R-W2-004: the refusal must not be dropped just because the operator quits).
+async def test_a_failed_drive_is_reaped_on_the_interrupt_quit_path(
+    paa_home: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _RefusedRuntime(_DriveRuntime):
+        async def run(self, cid: Any) -> Any:
+            self.run_calls.append(cid)
+            self.run_done.set()  # the drive task is finished — it failed
+            raise PaaError("task is not queued")
+
+    console = _captured_console(monkeypatch)
+    interrupts: dict[str, Any] = {}
+
+    def _capture(loop: Any, on_interrupt: Any) -> Any:
+        interrupts["on_interrupt"] = on_interrupt
+        return None
+
+    monkeypatch.setattr(runner, "_install_interrupt_handler", _capture)
+    rt = _RefusedRuntime()
+    served_drive = threading.Event()
+    started = threading.Event()
+    release = threading.Event()
+
+    def reader() -> str | None:
+        # First read serves the DRIVE command; the read after it is the
+        # parked prompt the interrupt will land on.
+        if not served_drive.is_set():
+            served_drive.set()
+            return f"drive {_CID}"
+        started.set()
+        release.wait(timeout=30.0)
+        return None
+
+    task = asyncio.create_task(run_tui(stdin=reader, rt=rt))
+    await _wait_output(console, f"driving {_CID}")
+    # The drive's task fails on its first step; wait until it is done, then
+    # until the prompt owns stdin — that is the R-W2-004 window: the slot
+    # holds a finished-with-exception drive while the read is parked.
+    for _ in range(500):
+        if rt.run_done.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert rt.run_done.is_set()
+    assert await asyncio.to_thread(started.wait, 5.0)
+    interrupts["on_interrupt"]()
+    await asyncio.wait_for(task, timeout=30.0)  # quits, never raises
+    release.set()
+    out = console.file.getvalue()
+    assert "task is not queued" in out  # the refusal is echoed, not dropped
     assert rt.closed is True
 
 
