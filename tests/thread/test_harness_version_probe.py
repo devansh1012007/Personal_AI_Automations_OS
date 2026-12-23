@@ -85,6 +85,109 @@ async def test_version_refusal_message_quotes_the_observed_version() -> None:
     assert excinfo.value.details["observed"] == "3.99.0"
 
 
+async def test_version_refusal_quotes_the_codex_banner_shape() -> None:
+    """``codex-cli 0.180.0`` — name first, version second — is quoted.
+
+    The mismatch decision is :func:`~paa.evals.harnesses.version_in_range`'s:
+    the first ``X.Y.Z`` triple anywhere in the output. The message quotes
+    that same match, so the one banner shape a real vendor CLI prints is
+    named — not reported as unrecognized, which is what a read anchored to
+    the first line's leading token says about it.
+    """
+    binding = HarnessBinding(
+        name="codex",
+        description="test version probe",
+        argv_factory=_argv,
+        version_range="==0.179.0",
+        version_args=("-c", "print('codex-cli 0.180.0')"),
+        verified=True,
+    )
+
+    with pytest.raises(ThreadError, match="outside the verified range") as excinfo:
+        await binding.verify_installed_version(
+            SubprocessSandbox(), binary=sys.executable, env={}
+        )
+
+    assert "0.180.0" in excinfo.value.message
+    assert "unrecognized" not in excinfo.value.message
+    assert excinfo.value.details["observed"] == "0.180.0"
+
+
+async def test_version_refusal_quotes_a_v_prefixed_banner() -> None:
+    """A ``v``-prefixed banner quotes the version it parsed.
+
+    ``v1.2.4`` carries a version the gate reads fine; a leading-token read
+    sees the ``v`` and refuses to quote anything.
+    """
+    binding = HarnessBinding(
+        name="probe",
+        description="test version probe",
+        argv_factory=_argv,
+        version_range="==1.2.3",
+        version_args=("-c", "print('v1.2.4')"),
+        verified=True,
+    )
+
+    with pytest.raises(ThreadError, match="outside the verified range") as excinfo:
+        await binding.verify_installed_version(
+            SubprocessSandbox(), binary=sys.executable, env={}
+        )
+
+    assert "1.2.4" in excinfo.value.message
+    assert excinfo.value.details["observed"] == "1.2.4"
+
+
+async def test_version_refusal_quotes_the_version_the_range_was_checked_against() -> None:
+    """The quoted token is the one the gate compared — never another number.
+
+    ``3.99 (build 1.2.3)`` parses as ``1.2.3`` — ``3.99`` is not an
+    ``X.Y.Z`` triple, so the gate never checked it — and a message quoting
+    ``3.99`` would misattribute the mismatch to a version the range was
+    never compared against.
+    """
+    binding = HarnessBinding(
+        name="probe",
+        description="test version probe",
+        argv_factory=_argv,
+        version_range="==4.0.0",
+        version_args=("-c", "print('3.99 (build 1.2.3)')"),
+        verified=True,
+    )
+
+    with pytest.raises(ThreadError, match="outside the verified range") as excinfo:
+        await binding.verify_installed_version(
+            SubprocessSandbox(), binary=sys.executable, env={}
+        )
+
+    assert "1.2.3" in excinfo.value.message
+    assert "3.99" not in excinfo.value.message
+    assert excinfo.value.details["observed"] == "1.2.3"
+
+
+async def test_version_refusal_quotes_a_version_on_the_second_line() -> None:
+    """A multi-line banner with the version on line 2 is still quoted.
+
+    The gate's read searches the whole output, not the first line; the
+    message quotes the same match wherever the banner put it.
+    """
+    binding = HarnessBinding(
+        name="probe",
+        description="test version probe",
+        argv_factory=_argv,
+        version_range=">=2.0.0",
+        version_args=("-c", "print('Claude Code'); print('1.2.3')"),
+        verified=True,
+    )
+
+    with pytest.raises(ThreadError, match="outside the verified range") as excinfo:
+        await binding.verify_installed_version(
+            SubprocessSandbox(), binary=sys.executable, env={}
+        )
+
+    assert "1.2.3" in excinfo.value.message
+    assert excinfo.value.details["observed"] == "1.2.3"
+
+
 async def test_version_refusal_message_says_unrecognized_without_a_clean_token() -> None:
     """A banner the token reader cannot parse is named, not guessed at.
 
