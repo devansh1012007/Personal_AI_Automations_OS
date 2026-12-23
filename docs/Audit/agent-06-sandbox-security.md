@@ -148,7 +148,7 @@ Tests inspected (see §Tests inspected): tests/sandbox/ (9 files + conftest, 4,4
 - Confidence: confirmed
 - Category: consistency / docs
 - Component: paa.config.SandboxSettings
-- Location: src/paa/config.py:488-489 (declaration, docstring "Deny network egress unless the skill holds ``PERM_NET_EGRESS``"); no reader anywhere (grep over src: the only occurrence is the definition). Actual denial is carried by `SandboxSpec.allow_network=False` default (src/paa/sandbox/base.py:245) and the Docker backend's `--network none` (docker_backend.py:1047-1049).
+- Location: src/paa/config.py:498-499 (declaration, docstring "Deny network egress unless the skill holds ``PERM_NET_EGRESS``"); no reader anywhere (grep over src: the only occurrence is the definition). Actual denial is carried by `SandboxSpec.allow_network=False` default (src/paa/sandbox/base.py:245) and the Docker backend's `--network none` (docker_backend.py:1047-1049).
 - Trigger: an operator sets `PAA_SANDBOX__DEFAULT_DENY_NETWORK=false` expecting allow-by-default (or documents reliance on it).
 - Expected: either the setting participates in spec construction or it is removed/renamed with a docstring pointing at the real mechanism.
 - Actual: flipping it changes nothing; network denial is structural, not configured.
