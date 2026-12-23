@@ -36,7 +36,9 @@ import pytest
 from paa.memory.domains import MemoryDomain
 from paa.memory.facts import FactRepository, _trigrams, trigram_similarity
 from paa.storage.relational.database import Database, to_iso, utc_now
+from paa.storage.relational.dialect import fold_case
 from paa.storage.relational.errors import MalformedDocument
+from paa.storage.relational.like import like_pattern
 
 #: The vocabulary view of the entity index's FTS5 table. ``fts5vocab`` is the
 #: only way to read the *tokenizer's own output* back, and the tokenizer's
@@ -524,6 +526,100 @@ class TestFacts:
         assert fid in {f.id for f in pending}
         await repo.mark_embedded([fid])
         assert fid not in {f.id for f in await repo.pending_embeddings()}
+
+
+class TestSearchFactsByTextCaseFolding:
+    """The keyword search folds the query the way the stored text is folded.
+
+    Issue #95: the search term used to be bound into the LIKE pattern
+    *unfolded*, so recall depended on which substrate served the query —
+    SQLite's ``LIKE`` folds ASCII case and PostgreSQL's does not, so
+    "Atlas" found a fact stored as "atlas …" on the embedded substrate
+    and missed it on the server one. The fix folds both sides of the
+    comparison: the term with the seam's :func:`fold_case`, the searched
+    arms with ``lower()`` in the SQL, so the answer stops depending on
+    the engine's own case rules. The PostgreSQL half of the property —
+    the same query, both substrates, the same answer — lives in
+    ``tests/storage/test_fact_search_parity.py``, which needs a server
+    and therefore runs in CI.
+    """
+
+    async def test_a_mixed_case_ascii_query_finds_the_fact(self, repo: FactRepository) -> None:
+        """Case must not decide whether the fact comes back at all.
+
+        "Atlas" over a fact stored as "atlas …", through each of the
+        three arms — the statement (entity name), the object value and
+        the predicate. On SQLite this passed before the fix too, but only
+        by the grace of the engine's own ASCII case fold: the same query
+        missed on PostgreSQL. It is pinned here so the explicit fold
+        keeps what the engine's fold used to provide, on the substrate
+        where that fold never existed.
+        """
+        eid = await repo.upsert_entity("project", "atlas")
+        await repo.add_fact(eid, "deploys", "freeze on Fridays", confidence=0.9)
+
+        assert [f.statement for f in await repo.search_facts_by_text("Atlas")] == [
+            "atlas deploys freeze on Fridays"
+        ]
+        assert [f.statement for f in await repo.search_facts_by_text("FRIDAYS")] == [
+            "atlas deploys freeze on Fridays"
+        ]
+        assert [f.statement for f in await repo.search_facts_by_text("Deploys")] == [
+            "atlas deploys freeze on Fridays"
+        ]
+
+    async def test_the_query_is_folded_not_the_engine(self, repo: FactRepository) -> None:
+        """The fold that bridges the case is the Python one, not the engine's.
+
+        "CAFÉ" against "café …": SQLite's ``LIKE`` folds ASCII only, so
+        the engine's fold cannot bridge the case of the ``É`` — the pair
+        is out of the engine's reach on both substrates. The query is
+        folded with :func:`fold_case`, and the stored arm with ``lower()``
+        in the SQL, so the pair matches here without any engine folding
+        anything. Before the fix this found nothing: the raw pattern
+        carried the uppercase ``É`` and no engine folded it away.
+        """
+        eid = await repo.upsert_entity("place", "café")
+        await repo.add_fact(eid, "serves", "espresso", confidence=0.9)
+
+        assert [f.statement for f in await repo.search_facts_by_text("CAFÉ")] == [
+            "café serves espresso"
+        ]
+
+    async def test_the_bound_pattern_is_the_folded_term(
+        self, repo: FactRepository, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The query reaches the substrate folded, and the arms folded too.
+
+        The substance of the fix, seen from inside the process: the
+        pattern bound into the statement is :func:`like_pattern` of the
+        folded term (:func:`fold_case` of the query) — not of the raw
+        one — and the statement folds the stored text it compares
+        against with ``lower()``, so the comparison is folded on both
+        sides rather than relying on whichever side the engine happens
+        to fold. The positive control is the same shape the NUL test
+        uses: the spy records the statements that *are* issued, so an
+        empty capture is a broken spy rather than a passing test.
+        """
+        eid = await repo.upsert_entity("project", "atlas")
+        await repo.add_fact(eid, "deploys", "freeze on Fridays", confidence=0.9)
+
+        issued: list[tuple[str, tuple[Any, ...]]] = []
+        real_fetch_all = db.fetch_all
+
+        async def _fetch_all(sql: str, params: Any = ()) -> list[Any]:
+            issued.append((sql, tuple(params)))
+            return await real_fetch_all(sql, params)
+
+        monkeypatch.setattr(db, "fetch_all", _fetch_all)
+
+        assert await repo.search_facts_by_text("Atlas") != []
+
+        assert len(issued) == 1, issued
+        sql, params = issued[0]
+        assert params[0] == like_pattern(fold_case("Atlas")), params
+        assert "lower(f.predicate)" in sql, sql
+        assert "lower(f.object_value)" in sql, sql
 
 
 # ---------------------------------------------------------------------------
