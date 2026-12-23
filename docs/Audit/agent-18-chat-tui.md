@@ -319,7 +319,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux
 - Component: paa.tui.runner
-- Location: src/paa/tui/runner.py:67-96 (`_gather_rows` catches Exception, logs `tui.rows_failed`, returns `[]`), src/paa/tui/runner.py:582 + src/paa/tui/dashboard.py:107-119 (empty rows -> "no active tasks" panel; Snapshot has no error field)
+- Location: src/paa/tui/runner.py:67-96 (`_gather_rows` catches Exception, logs `tui.rows_failed`, returns `[]`), src/paa/tui/runner.py:907-916 + src/paa/tui/dashboard.py:111-124 (empty rows -> "no active tasks" panel; Snapshot has no error field)
 - Root cause: Panel isolation (a good pattern) with no error surfacing into the snapshot the dashboard renders; the warning goes to structlog, not to the operator's screen.
 - Trigger: Transient DB failure during a poll tick.
 - Expected: The dashboard (which has a transcript channel) to show "ledger read failed" instead of an empty-state that reads as "all quiet".
@@ -347,7 +347,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: consistency
 - Component: paa.tui.runner
-- Location: src/paa/tui/runner.py:567-570 (`rt = await Runtime.build(run_recovery=False)`)
+- Location: src/paa/tui/runner.py:862 (`rt = await Runtime.build(run_recovery=False)`)
 - Root cause: The dashboard displays AWAITING_HUMAN gates and open tasks produced by other processes, but never runs the boot sweep itself; that is presumably deliberate (recovery belongs to the daemon/CLI), yet nothing on the dashboard tells the operator that recovery state may be stale.
 - Trigger: Opening `paa tui` after a crash, before `paa recover`/daemon boot.
 - Expected: A doctor/panel row noting "recovery not run in this surface".
