@@ -98,7 +98,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Confidence: confirmed
 - Category: security / consistency
 - Component: src/paa/cli/record.py vs src/paa/cli/observe.py; src/paa/sandbox/base.py
-- Location: src/paa/cli/record.py:137-143 (no reserved-key filter) and src/paa/recorder/record.py:249-250 (`env.update(dict(child_env) …)`); src/paa/cli/observe.py:41-60 + 174-186 (`_RESERVED_CHILD_ENV` refusal with the stated rationale); src/paa/sandbox/base.py:712 (`env.update(spec.env)` — caller allowlist unconditionally wins over the safe base built at src/paa/sandbox/base.py:660-708)
+- Location: src/paa/cli/record.py:137-143 (no reserved-key filter) and src/paa/recorder/record.py:249-250 (`env.update(dict(child_env) …)`); src/paa/cli/observe.py:41-60 + 174-186 (`_RESERVED_CHILD_ENV` refusal with the stated rationale); src/paa/sandbox/base.py:713 (`env.update(spec.env)` — caller allowlist unconditionally wins over the safe base built at src/paa/sandbox/base.py:661-709)
 - Root cause: `build_child_env` builds a minimal PATH/HOME/TMPDIR base precisely so a child cannot preload a library or repoint PATH (observe.py:38-41 says so in prose); `spec.env` then overrides it. The observe CLI filters the dangerous keys; the record CLI — whose whole promise is "the harness runs inside PAA's evidence boundary" (recorder/core.py:1-27) — does not. `--env` values also override the `PAA_RECORD_*` stanza (src/paa/recorder/core.py:250-251), so a caller can silently repoint the harness's proxy at another run dir.
 - Trigger: `paa record run --env LD_PRELOAD=/tmp/x.so -- ./harness` (or `--env PATH=…`).
 - Expected: same refusal the observe door enforces, for the same reason.
@@ -169,7 +169,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Category: operations / log growth
 - Component: src/paa/observability/runs.py; src/paa/config.py; src/paa/cli/chat.py
 - Status: Partially resolved on the current branch: chat `runtime.log` is size-rotated; trace retention and purge scheduling remain unwired.
-- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:876 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:270-290 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1239-1251)
+- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:876 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:284-304 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1361-1373)
 - Root cause: trace retention was specified but no daemon loop, CLI command, or maintenance tick schedules `purge_older_than`; the chat runtime log now rotates by size.
 - Trigger: a long-lived chat deployment (the process is explicitly designed "to run for weeks", src/paa/observability/metrics.py:19-20).
 - Expected: the configured trace-retention sweep; bounded chat log files.

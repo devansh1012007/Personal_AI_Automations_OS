@@ -80,7 +80,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: consistency / broken core workflow
 - Component: paa.tui.chat.wiring / paa.chat.service
-- Location: src/paa/tui/chat/wiring.py:84-128 (`ChatWiring.from_runtime` has no `extensions`/`context_provider` parameter; ChatService built without them), src/paa/cli/chat.py:173-177 (the only production construction of the chat wiring), src/paa/tui/chat/app.py:349-365 (console builds its own ChatExtensionSurface for install only), src/paa/cli/acp.py:106-115 (ACP wires extensions and claims it matches "what a `paa chat` turn would" see)
+- Location: src/paa/tui/chat/wiring.py:84-128 (`ChatWiring.from_runtime` has no `extensions`/`context_provider` parameter; ChatService built without them), src/paa/cli/chat.py:201-205 (the only production construction of the chat wiring), src/paa/tui/chat/app.py:349-365 (console builds its own ChatExtensionSurface for install only), src/paa/cli/acp.py:106-115 (ACP wires extensions and claims it matches "what a `paa chat` turn would" see)
 - Root cause: C8.4 added `ChatService(extensions=...)` and C8.5 added the console, but `ChatWiring` never gained the parameter. Every chat service built from the chat product carries `extensions=None` -> `skill_dispatcher=None` -> `facade.skill_dispatch_granted` False (src/paa/chat/loop.py:527-534) -> no `[capabilities]` prompt section and `@use-skill` treated as plain text (src/paa/chat/loop.py:1041-1045 skips).
 - Trigger: Install/activate a skill from `paa chat`'s console (`d` -> Enter -> live row), then send a message asking for that capability.
 - Expected: The capability catalogue renders into the prompt and the directive dispatches (as tested in tests/chat/test_extensions.py with a hand-built service).
@@ -170,7 +170,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Trigger: A provider whose completion exceeds the ceiling, or an operator who assumes the chat budget caps spend.
 - Expected: The budget line the UI advertises ("budget {used}/{ceiling} tokens", src/paa/tui/chat/app.py:677-681) to mean something about the turn's spend.
 - Actual: The gauge reports bundle packing only; output tokens are whatever the provider's fixed 1024 cap yields; no router-level retry/fallback.
-- Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:1284-1294 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
+- Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:1294-1304 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
 - Recommended fix: Either honor `budget` in `think` (derive the provider max_tokens from the ceiling) or stop accepting it; state the router bypass in one place.
 - Missing test: A facade test asserting the model call's max_tokens is derived from the ceiling (or that passing budget raises).
 

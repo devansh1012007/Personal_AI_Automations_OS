@@ -24,7 +24,7 @@ The README/VISION describe a runtime; the tree implements the **ledger + policy 
 
 ## 3. Dependency boundaries — findings
 
-- **Boundary erosion by heavy `__init__`:** foundation layers reach memory vocabulary through the full `paa.memory` package import; `ledger/replay.py:28` pays a memory-subsystem import at module scope; `config.py:377-382` dodges a package cycle with a function-local import (F-01-02, Medium).
+- **Boundary erosion by heavy `__init__`:** foundation layers reach memory vocabulary through the full `paa.memory` package import; `ledger/replay.py:28` pays a memory-subsystem import at module scope; `config.py:387-392` dodges a package cycle with a function-local import (F-01-02, Medium).
 - **Frozen-SDK axis conflation (latent):** `requires_runtime` checked against product `__version__` at install/publish but against `FACADE_RUNTIME_VERSION` at run (F-01-05, Low).
 - **Undeclared runtime dependency:** `markdown_it` imported by docssite, satisfied only transitively via `rich` (F-01-03, Low).
 - **The queue's substrate story is incoherent:** the SQLite queue can be paired with any relational backend where its exclusivity guarantees don't hold (F-09-02, corrected by agent-12: the server topology defaults to Redis — but Redis is never exercised by any gate, F-21-05/F-22-01). Either way, no configuration's queue guarantees are proven.
