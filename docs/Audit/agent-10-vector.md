@@ -74,7 +74,7 @@ Secondary scope — consumers and lifecycle paths traced (cited regions read in 
 - Confidence: confirmed
 - Category: consistency
 - Component: storage.vector.embeddings / memory creator / schema
-- Location: `src/paa/storage/vector/embeddings.py:21-24`, `:281-282`, `:285-286` (claims); `src/paa/memory/creator.py:1134-1143` (payload keys, no model); `src/paa/storage/relational/schema_sqlite.sql:288` (only `embedding_status`); `src/paa/memory/facts.py:1117-1123` (drain selects `pending` only)
+- Location: `src/paa/storage/vector/embeddings.py:21-24`, `:281-282`, `:285-286` (claims); `src/paa/memory/creator.py:1134-1143` (payload keys, no model); `src/paa/storage/relational/schema_sqlite.sql:297` (only `embedding_status`); `src/paa/memory/facts.py:1117-1123` (drain selects `pending` only)
 - Root cause: `Embedder.model_name` is documented as "meant to be written into the ledger alongside any recall result" (src/paa/storage/vector/embeddings.py:21-24) and `HashEmbedder.MODEL_PREFIX` as "marks the mode in ledger payloads. Grep-able after the fact" (src/paa/storage/vector/embeddings.py:303-304). A repo-wide read shows `model_name` is used only in log lines (runtime.py:1509, src/paa/storage/vector/embeddings.py:423); it is written to no payload, no fact column, and no ledger event. Both embedders emit 384-dim unit vectors by default (config.py:800-802), so a hash→real (or MiniLM→other-384d-model) switch passes every width check (`ensure_collection`, `as_unit_vector`). `drain_pending_embeddings` re-embeds only `embedding_status='pending'` rows; `'indexed'` rows are never revisited, and no CLI/code path re-indexes (grep for `reindex|re-embed` in `src/` returns nothing).
 - Trigger: operator adopts ADR-0042's derived image (the documented path out of the hash-embedder recall gap) and restarts; or changes `models.embedding_model` between 384-dim models.
 - Expected: per embeddings.py's own contract, the embedding mode is recorded per point/recall and old vectors are identifiable and re-runnable ("A retrieval that happened under the fallback should be identifiable — and re-runnable — after the real model is installed", src/paa/storage/vector/embeddings.py:22-24).
@@ -186,7 +186,7 @@ Secondary scope — consumers and lifecycle paths traced (cited regions read in 
 - Confidence: confirmed
 - Category: consistency
 - Component: memory creator / relational schema
-- Location: `src/paa/storage/relational/schema_sqlite.sql:306` (CHECK constraint, mirrored in schema_postgres.sql:261); `src/paa/memory/creator.py:1534-1535` ("``failed`` is a terminal state"); `src/paa/memory/facts.py:1127-1138` (`mark_embedded` accepts the statuses); the only writers pass the default `'indexed'` (creator.py:1556, :1673)
+- Location: `src/paa/storage/relational/schema_sqlite.sql:315` (CHECK constraint, mirrored in schema_postgres.sql:269); `src/paa/memory/creator.py:1534-1535` ("``failed`` is a terminal state"); `src/paa/memory/facts.py:1127-1138` (`mark_embedded` accepts the statuses); the only writers pass the default `'indexed'` (creator.py:1556, :1673)
 - Root cause: the documented state machine (pending → indexed | failed | skipped) is half-implemented: failures intentionally stay `pending` (a reasonable decision, creator.py:1568-1570), leaving `failed`/`skipped` as dead enum states with no writer.
 - Trigger: an operator queries facts by `embedding_status='failed'` expecting terminal failures.
 - Expected: states that exist in the schema and `EMBEDDING_STATUSES` are reachable or removed.
