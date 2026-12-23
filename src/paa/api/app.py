@@ -154,27 +154,15 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     _auth = [Depends(_require_bearer_token)]
 
+
     # -- health --------------------------------------------------------
     @app.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
-        # The open-lineage count is exact: the store's keyset cursor pages
-        # the head projection (after=(updated_at, correlation_id) — the
-        # `to_iso` cursor the recovery sweep pages by) and the pages are
-        # summed, so there is no silent 10k cap. The first page passes the
-        # empty cursor deliberately, so every page (page one included) is
-        # tiebreak-ordered and a mid-tie cut cannot strand heads.
-        from paa.storage.relational.database import to_iso
+        # Count actual open tasks. Chat, coder, pipeline and extension audit
+        # lineages remain in the append-only ledger but are not runnable work.
+        from paa.ledger.recovery import open_task_correlations
 
-        page_limit = 10_000
-        after: tuple[str, str] | None = None
-        open_tasks = 0
-        while True:
-            page = await runtime.ledger.open_correlations(limit=page_limit, after=after)
-            open_tasks += len(page)
-            if len(page) < page_limit:
-                break
-            last = page[-1]
-            after = (to_iso(last.updated_at), str(last.correlation_id))
+        open_tasks = len(await open_task_correlations(runtime.ledger, limit=None))
         # PLAN:integration-fix:P006 — additive panel fields from the one
         # shared builder the TUI uses (tui.runner.build_panel_fields), so
         # both surfaces read the same runtime fact the same way. Imported
@@ -248,9 +236,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     @app.get("/tasks/{correlation_id}", response_model=TaskStatusResponse)
     async def task_status(correlation_id: str) -> TaskStatusResponse:
         cid = _parse_uuid(correlation_id)
-        head = await runtime.ledger.head(cid)
-        if head is None:
-            raise HTTPException(status_code=404, detail="no such task")
+        await _require_task_lineage(cid)
         p = await runtime.project(cid)
         return TaskStatusResponse(
             correlation_id=p.correlation_id,
@@ -271,6 +257,7 @@ def create_app(runtime: Runtime) -> FastAPI:
            dependencies=_auth)
     async def clear_gate(correlation_id: str, body: GateRequest) -> TaskStatusResponse:
         cid = _parse_uuid(correlation_id)
+        await _require_task_lineage(cid)
         from paa.core.errors import PaaError
 
         try:
@@ -298,8 +285,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         ``ledger.head``, like ``task_status``.
         """
         cid = _parse_uuid(correlation_id)
-        if await runtime.ledger.head(cid) is None:
-            raise HTTPException(status_code=404, detail="no such task")
+        await _require_task_lineage(cid)
         correction = body.get("correction")
         if not isinstance(correction, str) or not correction:
             raise HTTPException(
@@ -484,6 +470,19 @@ def create_app(runtime: Runtime) -> FastAPI:
         return BatchReportView(**report.summary())
 
     log.info("api.app_created", version=__version__)
+
+    async def _require_task_lineage(cid: uuid.UUID) -> None:
+        """Reject audit-only ledger histories from task-control endpoints."""
+        if await runtime.ledger.head(cid) is None:
+            raise HTTPException(status_code=404, detail="no such task")
+        from paa.ledger.recovery import is_task_lineage
+
+        # Classification needs only the lineage's distinct kinds — one
+        # bounded read, never the event rows a rejection scan used to pull.
+        kinds = await runtime.ledger.read_correlation_event_types(cid)
+        if not is_task_lineage(cid, kinds):
+            raise HTTPException(status_code=404, detail="no such task")
+
     return app
 
 

@@ -112,7 +112,6 @@ import importlib.metadata
 import json
 import platform
 import re
-import sys
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -1185,7 +1184,7 @@ class SpecialistInstaller:
                     "",
                 )
             spec = SandboxSpec(
-                command=(sys.executable, str(entry_path)),
+                command=(self._sandbox.python_interpreter(), str(entry_path)),
                 workspace_path=Path(scratch),
                 read_only_mounts=(stage.resolve(),),
                 timeout_seconds=self._smoke_timeout_s,

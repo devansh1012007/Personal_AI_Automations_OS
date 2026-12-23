@@ -32,6 +32,7 @@ def _unquote(value: str) -> str:
 class CommandKind(str, enum.Enum):
     NEW = "new"
     DRIVE = "drive"
+    CANCEL = "cancel"
     STATUS = "status"
     LEDGER = "ledger"
     GATE = "gate"
@@ -97,6 +98,13 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             return CommandResult(
                 kind=CommandKind.DRIVE, args={"correlation_id": str(cid)}
             )
+        case "cancel":
+            # Cancels the dashboard's one in-flight drive (issue #119); the
+            # runner owns the task, so there is no id to parse here — a bare
+            # `cancel` is the whole command.
+            if rest:
+                raise ValueError("usage: cancel")
+            return CommandResult(kind=CommandKind.CANCEL)
         case "status":
             if len(rest) < 1:
                 raise ValueError("usage: status <correlation-id>")

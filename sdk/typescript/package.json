@@ -14,7 +14,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "devDependencies": {
-    "typescript": "^5.4.0"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=18"

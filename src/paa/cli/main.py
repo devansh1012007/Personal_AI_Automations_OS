@@ -47,6 +47,7 @@ from paa.cli.skills import app as skills_app
 from paa.cli.thread import thread_app
 from paa.core.types import ComplexityModality, EventType, PermissionMode
 from paa.ledger.profiles import PROFILE_DIGESTS
+from paa.ledger.recovery import open_task_correlations
 from paa.memory.touch import touch_recalled
 from paa.models.base import redact
 from paa.sandbox.base import collect_sandbox_facts, sandbox_report_rows
@@ -833,7 +834,10 @@ def doctor() -> None:
                 "capture cap",
                 f"{settings.effects.max_capture_bytes} bytes per prior state",
             )
-            table.add_row("open tasks", str(len(await rt.ledger.open_correlations())))
+            table.add_row(
+                "open tasks",
+                str(len(await open_task_correlations(rt.ledger, limit=None))),
+            )
             # Mandate basis counts (N2.4, D-8): three separate facts, never
             # folded into one coverage percentage — an implicit mandate is
             # evidence that no authority was recorded, not evidence of one.

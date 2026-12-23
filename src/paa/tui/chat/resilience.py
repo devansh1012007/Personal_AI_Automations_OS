@@ -40,8 +40,8 @@ __all__ = ["DEFAULT_ATTEMPTS", "CircuitOpenError", "ResilientChatModel"]
 #: The streaming surface, re-declared from the chat loop's own type alias.
 DeltaSink = Callable[[str], Awaitable[None]]
 
-#: Attempts per turn (1 initial + 2 retries). The spec's breaker counts three
-#: consecutive *turns*, which is the counter below at this default.
+#: Attempts per turn (1 initial + 2 retries). The breaker counts consecutive
+#: failed *turns*, not attempts: three failed turns open it at this default.
 DEFAULT_ATTEMPTS: int = 3
 
 #: Backoff schedule between attempts, seconds. Real-world defaults; tests
@@ -169,19 +169,19 @@ class ResilientChatModel:
                     on_delta=sink if on_delta is not None else None,
                 )
             except Exception as exc:
-                retryable = classify(exc) is ErrorKind.MODEL_RETRYABLE and not emitted
-                if classify(exc) is ErrorKind.MODEL_RETRYABLE:
-                    # The breaker counts consecutive *retryable* failures
-                    # across turns — the module contract. That includes the
-                    # cases this method will not retry: a partial stream
-                    # (deltas already emitted) and the last attempt in the
-                    # budget. Everything else — a permanent config error, a
-                    # storage error, an unknown failure, the caller's own
-                    # sink — is not a model failure: it surfaces as itself
-                    # (its precise microcopy, never the generic circuit-open
-                    # line) and must not open the circuit.
-                    self._count_failure()
+                model_failure = classify(exc) is ErrorKind.MODEL_RETRYABLE
+                retryable = model_failure and not emitted
                 if not retryable or attempt == last_attempt:
+                    # The turn has failed for good. The breaker counts *turns*
+                    # (#114): one failed turn, however many attempts it used,
+                    # is one consecutive failure. Counting per attempt opened
+                    # the circuit after a single turn. Failures that are not
+                    # model-retryable (permanent config, storage, unknown, the
+                    # caller's own sink) do not count and surface as
+                    # themselves. A partial stream counts here too, since it
+                    # is not retried.
+                    if model_failure:
+                        self._count_failure()
                     raise
                 await asyncio.sleep(self._backoff[min(attempt, len(self._backoff) - 1)])
                 continue

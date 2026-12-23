@@ -17,6 +17,12 @@ Three units are pinned here:
   failure path too — and detaches it, so the recorder's memory is bounded
   to the in-flight runs.
 
+Plus the composition neither side could pin alone: a queue-dispatched run
+(the daemon's claim loop handing the payload's JSON ``correlation_id``
+string straight through ``Runtime.run``) attributed against the default
+model seam's recorder — the ambient path every ``paa serve`` deployment
+runs on.
+
 Plus the vocabulary half T-309 owes core/types.py: the additive
 ``SUBAGENT_CHILD_USAGE_LATE`` member (T-307's design) is closed
 vocabulary, never terminal, and replay never aborts on it.
@@ -32,7 +38,8 @@ import pytest
 import structlog.testing
 
 from paa.config import Settings
-from paa.core.types import TERMINAL_EVENTS, CorrelationId, EventType
+from paa.core.types import TERMINAL_EVENTS, CorrelationId, EventType, PermissionMode
+from paa.daemon import Daemon
 from paa.ledger.events import LedgerEvent
 from paa.ledger.replay import TaskPhase, replay
 from paa.models.base import StructuredTurn, TurnUsage
@@ -53,11 +60,13 @@ class TestSubagentChildUsageLateMember:
         assert EventType.SUBAGENT_CHILD_USAGE_LATE not in TERMINAL_EVENTS
 
     def test_replay_never_aborts_on_a_late_usage_row(self) -> None:
-        """The forward-compatibility path carries it until the fold claims it.
+        """The fold claims the member via `_NO_PHASE_CHANGE`, so the row rides
+        no forward-compatibility path.
 
         The row journals on a parent lineage (a delegated child runs on its
-        parent's correlation); the fold must project that lineage's task
-        state without aborting, whatever it does with the row itself.
+        parent's correlation); the fold must project that lineage's task state
+        without aborting — and, the member being claimed, without an
+        unknown_events entry or a per-row warning either.
         """
         cid = uuid.uuid4()
         events = [
@@ -84,6 +93,7 @@ class TestSubagentChildUsageLateMember:
         ]
         projection = replay(events)
         assert projection.phase is not None  # a late usage row moves no phase
+        assert projection.unknown_events == []  # the member is _NO_PHASE_CHANGE-claimed
 
 
 # ---------------------------------------------------------------------------
@@ -457,6 +467,156 @@ class TestRunDoorFeeder:
             await rt.run(CorrelationId(uuid.uuid4()))
 
         assert not [e for e in logs if e["event"] == "runtime.usage"]
+
+
+# ---------------------------------------------------------------------------
+# The queue-dispatched run door — the daemon composition
+# ---------------------------------------------------------------------------
+
+
+#: The sandbox command the dispatched step runs. The same minimal, well-formed
+#: new-file patch ``tests/daemon/test_intake_exactly_once.py`` drives its
+#: genuine ``MUTATION_COMMITTED`` lineage with (kept local for the same reason
+#: that file keeps it: the ``tests/api`` conftest twin is import-guarded
+#: behind the api extra).
+_SUMMARY_PATCH_COMMAND = (
+    "import sys; sys.stdout.write('--- /dev/null\\n"
+    "+++ b/summary.txt\\n"
+    "@@ -0,0 +1 @@\\n"
+    "+notes: three items\\n"
+    "')"
+)
+
+
+class _ScriptedUsageRouter:
+    """The default model seam's router, scripted with reported usage.
+
+    The daemon-suite ``_ScriptedModel``'s shape — the same schema-dispatched
+    payloads that drive a real one-step plan to a terminal phase — but each
+    answer rides a :class:`StructuredTurn` whose :class:`TurnUsage` is
+    reported, so every call the drive makes is a sample the feeder must
+    attribute. ``complete_structured`` (the payload-only method) raises: the
+    wired adapter must call the usage-surfacing seam or there is no feeder
+    to compose at all.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def complete_structured_with_usage(
+        self, request: Any, schema: dict[str, Any], **kwargs: Any
+    ) -> StructuredTurn:
+        self.calls.append({"request": request, "schema": schema, "kwargs": kwargs})
+        props = schema.get("properties", {})
+        if "execution_steps" in props:
+            payload: dict[str, Any] = {
+                "execution_steps": [
+                    {
+                        "index": 0,
+                        "action": "write the summary file",
+                        "agent": "worker",
+                        "mutates": True,
+                        "command": ["python3", "-c", _SUMMARY_PATCH_COMMAND],
+                    }
+                ],
+                "step_requirements": {},
+            }
+        elif "verdict" in props:
+            payload = {"verdict": "PASS", "findings": []}
+        elif "sub_requests" in props:
+            payload = {
+                "modality": "STANDARD",
+                "sub_requests": [request.messages[-1].content],
+                "candidate_agents": [],
+            }
+        else:
+            payload = {}
+        return StructuredTurn(
+            payload=payload,
+            usage=TurnUsage(prompt_tokens=10, completion_tokens=10),
+        )
+
+    async def complete_structured(
+        self, request: Any, schema: dict[str, Any], **kwargs: Any
+    ) -> dict[str, Any]:
+        raise AssertionError("the wired adapter must call complete_structured_with_usage")
+
+
+class TestQueueDispatchedRunsAttributeUsage:
+    """The composition the run door alone could not pin: daemon → run door.
+
+    The daemon's claim loop hands the queue payload's JSON ``correlation_id``
+    — a *string* — straight through ``Runtime.run``, while the adapter feeds
+    ``record`` with the agents' id normalised through ``_usage_key``: the run
+    door must open and close the run's estimator under that one normalised
+    key, or every queue-driven deployment (paa serve, API intake, recovery
+    redelivery) files all of its usage as unattributed and reports zero
+    reported samples.
+    """
+
+    async def test_a_daemon_dispatched_run_attributes_its_samples(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "paa_home_queued"
+        home.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("PAA_HOME", str(home))
+        # Pin the hash-embedding fallback for the same reason the daemon
+        # suite's queue leg does: the subject is attribution, not the
+        # encoder, and a lazy first embed must not race a model load.
+        monkeypatch.setattr(
+            "paa.storage.vector.embeddings._sentence_transformers_available",
+            lambda: False,
+        )
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+        settings = Settings(home=home)
+        settings.policy.mode = PermissionMode.AUTO
+        settings.sandbox.backend = "subprocess"
+        # Non-zero prices so the block's own ``cost_estimation_active`` word
+        # is exercised, not just the sample counts.
+        settings.cost.prompt_usd_per_mtok = 1.0
+        settings.cost.completion_usd_per_mtok = 2.0
+        router = _ScriptedUsageRouter()
+        rt = await Runtime.build(
+            settings,
+            model_router=router,
+            run_recovery=False,
+            enable_optional_backends=True,
+        )
+        try:
+            assert rt.queue is not None, "the dispatch leg's queue substrate is wired"
+            assert rt.usage_recorder is not None, "the default model seam carries the feeder"
+            # Submit without running: the durable lineage exists and the
+            # message waits on ORCHESTRATOR_CORE carrying the correlation id
+            # as the JSON string the daemon hands straight through.
+            cid = await rt.submit("summarise today's signals")
+
+            daemon = Daemon(rt)
+            with structlog.testing.capture_logs() as logs:
+                assert await daemon._claim_and_run() == 1
+
+            # The drive was a real one: the lineage reached a terminal phase,
+            # and every scripted call it made fed a reported sample.
+            projection = await rt.project(cid)
+            assert projection.phase is not None and projection.phase.value == "COMMITTED"
+            assert len(router.calls) >= 1
+
+            (usage,) = [e for e in logs if e["event"] == "runtime.usage"]
+            assert usage["cost_reported_samples"] >= 1, (
+                "the queue-dispatched run's usage was attributed to its run: "
+                f"the block says {usage}"
+            )
+            assert usage["cost_estimation_active"] is True
+            assert usage["cost_estimated_usd"] > 0
+            assert usage["samples_unattributed"] == 0
+            # And the run's estimator is gone — the memory bound held for a
+            # string-threaded correlation id too.
+            assert rt.usage_recorder._estimators == {}
+            assert rt.usage_recorder.unattributed_samples == 0
+        finally:
+            await rt.close()
+            reset_settings_cache()
 
 
 class TestBuildWiring:

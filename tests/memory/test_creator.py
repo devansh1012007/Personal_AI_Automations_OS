@@ -120,6 +120,152 @@ class TestContradictionQuarantine:
         values = {r["object_value"] for r in live}
         assert "red" not in values
 
+    async def test_divergent_sentence_assertions_are_quarantined(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        first = await creator.process_signal(_row("Atlas depends on Borealis."))
+        second = await creator.process_signal(_row("Atlas depends on Delta."))
+
+        assert first.outcome is ProcessingOutcome.PROCESSED
+        assert second.outcome is ProcessingOutcome.QUARANTINED
+        assert second.requires_human_attestation
+        live = await db.fetch_all(
+            "SELECT object_value FROM hot_serving_active_facts "
+            "WHERE superseded_by IS NULL"
+        )
+        assert [row["object_value"] for row in live] == ["Borealis"]
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_unresolved_buffer WHERE resolved_at IS NULL"
+        ) == 1
+
+    async def test_divergent_sentence_incumbent_and_triple_challenger_are_quarantined(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        """The lowered sentence-pair threshold keys on EITHER side of the pair.
+
+        The sentence fact may be the *incumbent*: written first at its
+        calibrated 0.60, then challenged by a 0.95 structured triple with a
+        materially divergent value. The pair used to be scored against the
+        ordinary 0.75 threshold (only the challenger's provenance was read,
+        and a triple is not a sentence), so both values silently coexisted
+        as live facts -- the direction the sentence arrived in decided
+        whether the pair quarantined. ``find_incumbents`` now fetches the
+        incumbent's provenance, and either side being a rule-based sentence
+        fact lowers the pair threshold.
+        """
+        first = await creator.process_signal(_row("Atlas depends on Borealis."))
+        second = await creator.process_signal(
+            _row({"facts": [{"subject": "Atlas", "predicate": "depends on", "object": "Delta"}]})
+        )
+
+        assert first.outcome is ProcessingOutcome.PROCESSED
+        assert second.outcome is ProcessingOutcome.QUARANTINED
+        assert second.requires_human_attestation
+        live = await db.fetch_all(
+            "SELECT object_value FROM hot_serving_active_facts "
+            "WHERE superseded_by IS NULL"
+        )
+        assert [row["object_value"] for row in live] == ["Borealis"]
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_unresolved_buffer WHERE resolved_at IS NULL"
+        ) == 1
+
+    async def test_non_assertive_negative_phrase_is_not_misreported_as_fact_negation(
+        self, creator: MemoryCreator
+    ) -> None:
+        result = await creator.process_signal(_row("We do not know yet."))
+
+        assert result.outcome is ProcessingOutcome.IGNORED
+        assert result.error is None
+
+    async def test_hedged_copular_negation_keeps_the_signals_storable_fact(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        """A hedged copular sentence is chat, not an unsupported negation.
+
+        The copular branch of the negation guard carries no verb lexicon,
+        so it alone matched hedged chat text: "We are not sure it will
+        last." was classified as an explicit negation and the WHOLE signal
+        was refused fail-closed, dropping the real fact in the same message
+        (the same signal's first sentence stores its fact at base). The
+        extractor's guards -- hedge above all -- now apply before a copular
+        match is accepted, so the fact is written and only the hedged
+        sentence drops, as the hedge it is.
+        """
+        result = await creator.process_signal(
+            _row({"text": "Atlas depends on Borealis. We are not sure it will last."})
+        )
+
+        assert result.outcome is ProcessingOutcome.PROCESSED
+        assert result.error is None
+        assert len(result.facts_written) == 1
+        assert result.drop_counts.hedges == 1
+        live = await db.fetch_all(
+            "SELECT object_value FROM hot_serving_active_facts "
+            "WHERE superseded_by IS NULL"
+        )
+        assert [row["object_value"] for row in live] == ["Borealis"]
+
+    async def test_pronoun_subject_copular_negation_is_not_an_assertion(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        """A non-first-person pronoun subject is not an entity assertion.
+
+        The extractor refuses to make any fact from "It is working" (the
+        subject resolves to nothing storable), so the negative form of the
+        same sentence cannot be an unsupported negation either: the
+        extractor would drop it as a pronoun subject, and refusing the
+        whole signal for it would discard the storable fact beside it.
+        """
+        result = await creator.process_signal(
+            _row({"text": "Atlas depends on Borealis. It is not working right now."})
+        )
+
+        assert result.outcome is ProcessingOutcome.PROCESSED
+        assert result.error is None
+        assert len(result.facts_written) == 1
+        assert result.drop_counts.pronouns == 1
+        live = await db.fetch_all(
+            "SELECT object_value FROM hot_serving_active_facts "
+            "WHERE superseded_by IS NULL"
+        )
+        assert [row["object_value"] for row in live] == ["Borealis"]
+
+    async def test_entity_subject_copular_negation_still_refuses(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        """The guards did not gut the copular branch.
+
+        An entity-subject, unhedged copular negation is exactly the
+        unsupported explicit negation the branch exists to refuse, and it
+        still refuses fail-closed: no partial commit beside the negative
+        clause.
+        """
+        result = await creator.process_signal(
+            _row({"text": "Atlas depends on Borealis. Atlas is not part of Grid."})
+        )
+
+        assert result.outcome is ProcessingOutcome.IGNORED
+        assert result.error is not None
+        assert "unsupported explicit negation" in result.error
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_active_facts") == 0
+
+    async def test_explicit_negation_is_reported_and_writes_nothing(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        # A mixed statement must fail closed as a whole: its positive clause
+        # cannot be committed while the negative clause is silently discarded.
+        result = await creator.process_signal(
+            _row("Atlas depends on Borealis. Atlas does not depend on Borealis.")
+        )
+
+        assert result.outcome is ProcessingOutcome.IGNORED
+        assert result.error is not None
+        assert "unsupported explicit negation" in result.error
+        assert "positive assertions only" in result.error
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_active_facts") == 0
+        assert await db.fetch_value("SELECT COUNT(*) FROM hot_serving_unresolved_buffer") == 0
+
     async def test_a_conflict_committed_between_detection_and_commit_is_caught_at_commit(
         self, creator: MemoryCreator, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:

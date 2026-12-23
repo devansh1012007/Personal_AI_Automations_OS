@@ -119,7 +119,7 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 - Trigger: LOCKDOWN task whose plan contains `git push origin main` (declared permissions empty) on a deployment whose sandbox backend is `SubprocessSandbox` (the ADR-0015 target machine is Windows, where that is the default): the scan misses it, `_check_permissions` sees nothing, and execution runs on a host network stack that the backend explicitly cannot sever (it logs `network_not_severed`).
 - Expected: the air-gap promise ("network egress attempted under LOCKDOWN") enforced against the blob for the egress spellings a reviewable list can name, with the honest caveat that the residual guarantee is the sandbox's.
 - Actual: only five HTTP-shaped tokens are covered; Docker/WSL backends do sever the network, so the impact is backend-dependent — but the code and comments present the scan as enforcement, not as a heuristic.
-- Impact: on subprocess-backend hosts, LOCKDOWN egress via non-HTTP tools is gated by nothing deterministic. Mitigations exist and are real (docker/wsl `--net` severance, `allow_network=False` default at sandbox/base.py:244) but are not universal.
+- Impact: on subprocess-backend hosts, LOCKDOWN egress via non-HTTP tools is gated by nothing deterministic. Mitigations exist and are real (docker/wsl `--net` severance, `allow_network=False` default at sandbox/base.py:245) but are not universal.
 - Recommended fix: extend `_NET_PATTERNS` with the common egress verbs (`git (push|fetch|pull|ls-remote)`, `ssh`, `scp`, `rsync`, `nc`, `pip install`, `npm install`, `Invoke-WebRequest`), and surface in the LOCKDOWN refusal/log which sandbox backend actually severs the network, mirroring the honesty flags the bash tool already carries.
 - Missing test: in tests/agents/test_policy.py `TestLockdown` — a parametrised list of non-HTTP egress spellings (`git push`, `ssh host`, `pip install pkg`) that must be refused under LOCKDOWN without any declared permission.
 
@@ -133,7 +133,7 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 - Trigger: submit with a mandate whose `scope.workspace` is `/a` and `workspace_path="/b"`; or a mandate carrying `scope.permission_mode="SAFE"` submitted to a runtime configured AUTO. Both proceed; nothing records the divergence.
 - Expected: either the scope is enforced at submit/run (refuse or clamp), or the fields are documented as descriptive-only. The module docstring's own standard ("a claim the ledger cannot defend") argues for enforcement.
 - Actual: three of four fields are decorative; a reader of `MANDATE_GRANTED` cannot tell which constraints were real.
-- Impact: an operator reading the ledger believes work was confined to the recorded scope. Bounded in practice because the same server stamps the scope at creation (api/app.py:345-354 mirrors the runtime's own mode), but nothing detects or prevents divergence, including mandates constructed programmatically.
+- Impact: an operator reading the ledger believes work was confined to the recorded scope. Bounded in practice because the same server stamps the scope at creation (api/app.py:342-351 mirrors the runtime's own mode), but nothing detects or prevents divergence, including mandates constructed programmatically.
 - Recommended fix: at `Runtime.submit`, refuse (or emit a `MANDATE_REFUSED`-style divergence event) when `workspace_path` conflicts with `scope.workspace`, and either enforce `scope.permission_mode`/`scope.budget` or rename the fields to make their descriptive status explicit.
 - Missing test: in tests/ledger/test_mandate.py — "a submission whose workspace_path differs from the mandate's scope.workspace is refused (or visibly recorded as divergent)".
 
@@ -254,7 +254,7 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 - Confidence: confirmed
 - Category: security
 - Component: api/app.py + ledger/mandate.py
-- Location: src/paa/api/app.py:345-348 (`basis=MandateBasis(body.basis)` — client-chosen); src/paa/runtime.py:612-625 (strictness checks `resolved.basis is EXPLICIT` only); src/paa/ledger/mandate.py:9-17, 188-204 (honest "asserted, never authority" design).
+- Location: src/paa/api/app.py:342-345 (`basis=MandateBasis(body.basis)` — client-chosen); src/paa/runtime.py:612-625 (strictness checks `resolved.basis is EXPLICIT` only); src/paa/ledger/mandate.py:9-17, 188-204 (honest "asserted, never authority" design).
 - Root cause: `require_explicit_mandate` distinguishes mandates by basis, and basis is a client-supplied enum value. There is no authentication in v0, so "explicit" is a claim, not a credential.
 - Trigger: `POST /tasks` with `{"basis": "explicit", "kind": "api", "id": "anything"}` under `require_explicit_mandate=true` or LOCKDOWN: passes the check that is supposed to refuse non-explicit grants.
 - Expected: the documented v0 stance is that identity is asserted — the runtime is honest about this — but the flag's *name* ("require explicit mandate") invites operators to read it as an authentication control.
