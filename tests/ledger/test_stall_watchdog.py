@@ -79,6 +79,27 @@ class TestStallWatchdog:
             str(uuid.uuid5(uuid.NAMESPACE_URL, "watchdog-a")).lower()[-12:]
         ) or "watchdog-a" in str(verdict.correlation_id)
 
+    async def test_a_stale_chat_audit_lineage_does_not_create_a_stalled_task(
+        self, ledger: LedgerStore
+    ) -> None:
+        audit_id = uuid.uuid5(uuid.NAMESPACE_URL, "watchdog-chat-audit")
+        await ledger.append(
+            LedgerEvent.create(
+                audit_id,
+                EventType.CHAT_SESSION_STARTED,
+                payload={"v": 1, "session_id": str(audit_id), "scope": "personal"},
+            )
+        )
+
+        verdict = await StallWatchdog(
+            ledger,
+            stale_after_s=0.0,
+            now=lambda: datetime.now(UTC) + timedelta(days=30),
+        ).check()
+
+        assert verdict.status is WatchdogStatus.NO_ACTIVE_RUN
+        assert verdict.open_runs is None
+
     async def test_to_json_keeps_the_absent_facts_absent(self, ledger: LedgerStore) -> None:
         dog = StallWatchdog(ledger)
         verdict = await dog.check()

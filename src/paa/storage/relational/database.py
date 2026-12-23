@@ -424,6 +424,13 @@ class Database:
         timeout, a deferred foreign key at COMMIT — so they are translated
         here too. A raw ``sqlite3`` error escaping from this boundary would
         break the contract just as surely as one escaping from a read.
+
+        Cancellation safety (issue #119): a cancel delivered while the
+        BEGIN is still in flight leaves the connection's fate unknown —
+        aiosqlite queues every statement and its worker thread runs it
+        even after the awaiting future is cancelled — so that exit
+        replaces the connection instead of handing an open transaction
+        to the next writer.
         """
         async with self._write_lock:
             # The connection is taken *under* the lock, not before it. A
@@ -439,6 +446,22 @@ class Database:
                 # bad statement have to stay distinguishable: contention is
                 # worth retrying, a bad statement is not.
                 raise translate_sqlite_error(exc) from exc
+            except BaseException:
+                # A cancellation delivered while the BEGIN is in flight
+                # (issue #119: a cancelled drive task). aiosqlite queues
+                # the statement and its worker thread runs every queued
+                # statement even after the awaiting future is cancelled, so
+                # the connection's fate is unknown from here: the thread
+                # will hold an open transaction a moment from now, and no
+                # rollback will ever run — the body below was never
+                # entered, so the BaseException arm around the yield
+                # cannot see it. Handing that back is the "cannot start a
+                # transaction within a transaction" poison the next
+                # writer dies on, so the connection is replaced — the same
+                # unknown-state discipline _rollback applies — and the
+                # cancellation itself is re-raised untouched.
+                await self._replace_write_connection(conn)
+                raise
             try:
                 yield SqliteTransactionConnection(conn)
             except BaseException:

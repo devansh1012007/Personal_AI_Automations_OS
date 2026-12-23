@@ -37,8 +37,10 @@ class HookEvent(str, enum.Enum):
     """Points in the loop where hooks fire.
 
     Every member is fired by the agent loop (``loop.py``) or the pipeline
-    (``pipeline.py``). Add one only together with its emitter: a hook
-    registered for an event nothing fires is a control that silently never runs.
+    facade (``pipeline.py``). A declared member with no firing site is a
+    hook that silently never runs, so a new member ships together with its
+    emitters — ``tests/coder/test_hooks_surface.py`` locks the enum to
+    exactly the events ``src/paa`` constructs a context for.
     """
 
     USER_PROMPT_SUBMIT = "user_prompt_submit"
