@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from paa.tui.dispatcher import CommandKind, CommandResult
-from paa.tui.runner import _execute
+from paa.tui.runner import _DriveSlot, _execute, _reap_drive
 
 CID = str(uuid.uuid4())
 
@@ -24,7 +24,7 @@ async def test_missing_id_and_missing_gate_flag_are_plain_errors() -> None:
         (CommandKind.DRIVE, {}),
         (CommandKind.GATE, {"correlation_id": CID, "approved": ""}),
     ):
-        output = await _execute(SimpleNamespace(), CommandResult(kind, args))
+        output = await _execute(SimpleNamespace(), CommandResult(kind, args), _DriveSlot())
         assert output is not None
         assert output.style == "dashboard.error"
         assert "[" not in output.text
@@ -32,14 +32,20 @@ async def test_missing_id_and_missing_gate_flag_are_plain_errors() -> None:
 
 async def test_a_failed_drive_shows_its_error_to_the_operator() -> None:
     result = CommandResult(CommandKind.DRIVE, {"correlation_id": CID})
-    output = await _execute(_runtime(ok=False, error="sandbox [/red] refused"), result)
-    assert output is not None
-    assert "sandbox [/red] refused" in output.text
-    assert output.style == "dashboard.error"
+    slot = _DriveSlot()
+    await _execute(_runtime(ok=False, error="sandbox [/red] refused"), result, slot)
+    await slot.task
+    reaped = _reap_drive(slot)
+    assert reaped is not None
+    assert "sandbox [/red] refused" in reaped.text
+    assert reaped.style == "dashboard.error"
 
 
 async def test_an_unfinished_drive_is_not_styled_as_success() -> None:
     result = CommandResult(CommandKind.DRIVE, {"correlation_id": CID})
-    output = await _execute(_runtime(ok=False, error=None), result)
-    assert output is not None
-    assert output.style == "dashboard.outcome.pending"
+    slot = _DriveSlot()
+    await _execute(_runtime(ok=False, error=None), result, slot)
+    await slot.task
+    reaped = _reap_drive(slot)
+    assert reaped is not None
+    assert reaped.style == "dashboard.outcome.pending"
