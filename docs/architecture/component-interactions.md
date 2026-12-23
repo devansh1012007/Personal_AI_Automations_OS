@@ -182,7 +182,7 @@ paa agent "prompt" (cli/coder.py:44)
       → RouterToolCallingModel.propose() (model_adapter.py:161)
         → EscalatingModelRouter.complete_structured (router.py:274)
       → for each tool call:
-        → HookRegistry.fire(PRE_TOOL_USE) (hooks.py:95)
+        → HookRegistry.fire(PRE_TOOL_USE) (hooks.py:98)
         → ToolPermissionPolicy.evaluate() (permissions.py:220)
         → confirm callback on ASK (loop.py:231)
         → tool.run() → build_runtime_tools tool (runtime_tools.py)
