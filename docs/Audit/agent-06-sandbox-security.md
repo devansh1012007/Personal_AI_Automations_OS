@@ -168,7 +168,7 @@ Tests inspected (see §Tests inspected): tests/sandbox/ (9 files + conftest, 4,4
 - Actual: a narrow race can orphan a grandchild tree inside the envelope.
 - Impact: orphan holding the workspace open; bounded by the session lifetime and the fact the breach path usually fires while the tree is alive.
 - Recommended fix: use `proc.pid` as the pgid for each registered child (the `Process` objects are already stored) and drop `os.getpgid`.
-- Missing test: a `run_within` test that exits the root while a grandchild sleeps, asserting the grandchild is reaped (the session-root variant is tested at test_session.py:329; the run_within variant is not).
+- Missing test: a `run_within` test that exits the root while a grandchild sleeps, asserting the grandchild is reaped (the session-root variant is tested at test_session.py:476; the run_within variant is not).
 
 ### [F-06-09] WSL timeout kill targets the wsl.exe client only; the Linux process tree's death is not enforced or verified
 - Severity: Low
