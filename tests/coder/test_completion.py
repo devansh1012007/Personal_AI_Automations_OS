@@ -150,6 +150,62 @@ def test_benign_pre_verb_negation_keeps_the_deliverable(
     assert result.missing == (deliverable,)
 
 
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Make sure we never create backup.dump in this repo.",
+        "Don't write secrets.md to disk.",
+        "Make sure we cannot create backup.dump in this repo.",
+        "Under no circumstances create backup.dump.",
+    ],
+)
+def test_genuine_prohibitions_are_still_not_deliverables(
+    tmp_path: Path, prompt: str
+) -> None:
+    """The widened boundaries release preambles, not prohibitions.
+
+    Every prompt here is a genuine instruction to keep the file absent, in
+    the shapes the guard was built for: a negation directly adjacent to the
+    creation verb (``never create``, ``Don't write``), the uncontracted
+    ``cannot`` spelling the contracted-``n't`` branch cannot see, and the
+    inverted ``under no circumstances`` — so each must still extract no
+    deliverable at all after the clause boundaries widen.
+    """
+    workspace = Workspace(root=tmp_path.resolve())
+
+    result = verify_requested_artifacts(prompt, workspace)
+
+    assert result is None, prompt
+
+
+def test_bare_no_describing_the_deliverable_is_not_a_negation(
+    tmp_path: Path,
+) -> None:
+    """A benign ``no`` follows its noun, not the creation verb.
+
+    Ordinary prompts say "create notes.md with no trailing newline": the
+    ``no`` names an absent property *of the deliverable* and sits after the
+    path, or more than two tokens from the next creation verb — so admitting
+    bare ``no`` as a negation token must not drop these deliverables. Only
+    a ``no`` within two tokens of the creation verb ("under no circumstances
+    create") is read as governing it.
+    """
+    workspace = Workspace(root=tmp_path.resolve())
+
+    single = verify_requested_artifacts(
+        "create notes.md with no trailing newline", workspace
+    )
+    two_targets = verify_requested_artifacts(
+        "create notes.md with no trailing newline then create summary.md.",
+        workspace,
+    )
+
+    assert single is not None
+    assert single.requested == ("notes.md",)
+    assert two_targets is not None
+    assert two_targets.requested == ("notes.md", "summary.md")
+
+
 def test_absolute_and_windows_targets_are_reported_missing(
     tmp_path: Path,
 ) -> None:

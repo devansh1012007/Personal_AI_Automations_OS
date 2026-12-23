@@ -45,9 +45,17 @@ _ARTIFACT_TARGET_RE = re.compile(
 #: The ``n't`` alternative covers every contracted negation (don't,
 #: doesn't, can't, won't) in both apostrophe spellings — the typographic
 #: one is written as a ``\u2019`` escape rather than a literal so it cannot
-#: become an ambiguous-unicode finding; ``without``/``avoid``/``skip``
-#: name the absence-intent verbs the same instructions arrive in.
-_NEGATION_TOKEN_RE = re.compile(r"\b(?:never|not|avoid|skip|without)\b|n['\u2019]t", re.IGNORECASE)
+#: become an ambiguous-unicode finding; ``cannot`` is the uncontracted
+#: spelling of ``can't`` that the contracted branch cannot see; ``without``
+#: /``avoid``/``skip`` name the absence-intent verbs the same instructions
+#: arrive in. Bare ``no`` is admitted for the inverted prohibitions
+#: ("Under no circumstances create backup.dump", "in no way create") and
+#: only those: a benign ``no`` names an absent property *of the deliverable*
+#: ("create notes.md with no trailing newline") and follows its noun, so the
+#: bounded window below keeps it away from the verb it must not govern.
+_NEGATION_TOKEN_RE = re.compile(
+    r"\b(?:never|not|no|cannot|avoid|skip|without)\b|n['\u2019]t", re.IGNORECASE
+)
 
 #: Clause boundaries: a negation token from an *earlier* clause (its own
 #: refusal, its own condition, its own emphasis) must not silence this
@@ -99,9 +107,9 @@ def verify_requested_artifacts(
 
     Only paths immediately following an explicit creation/mutation verb are
     considered, and a target whose clause negates it — a negation word
-    *immediately governing the verb* (never/not/don't/avoid/skip/without) —
-    is not a deliverable at all: the instruction asks for the file's
-    *absence*, and a run that refuses to create it is complete, not
+    *immediately governing the verb* (never/not/cannot/don't/avoid/skip/
+    without/no) — is not a deliverable at all: the instruction asks for the
+    file's *absence*, and a run that refuses to create it is complete, not
     incomplete. A negation that ends before a comma, colon or coordinating
     "and" governs its own preamble, not the verb after it, so
     "Without further ado, create notes.md" keeps the deliverable. Content
