@@ -50,15 +50,15 @@
     "@fontsource/spline-sans-mono": "^5.3.1",
     "@fontsource/ubuntu-mono": "^5.3.1",
     "@fontsource/vt323": "^5.1.0",
-    "react": "^18.3.1",
+    "react": "^19.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.18.7"
   },
   "devDependencies": {
-    "@types/react": "^18.3.12",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
-    "typescript": "~5.6.3",
+    "typescript": "~7.1.2",
     "vite": "^8.4.4"
   }
 }
