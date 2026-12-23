@@ -97,7 +97,7 @@ preview tick plus ~6h of cadence — but only if you know to look.
 **Restore is cold-lake replay, not code revert.** Reverting the curator code
 changes future behaviour; it does not bring deleted facts back. To restore a
 deleted fact, re-run the creator over its persisted signal: facts carry
-`source_signal_id` into `cold_lake_signals` (`src/paa/memory/facts.py:295`),
+`source_signal_id` into `cold_lake_signals` (`src/paa/memory/facts.py:852`),
 and `MemoryCreator.run_batch` claims `unprocessed` signals
 (`src/paa/memory/creator.py:1442`). The operator steps are: set the affected
 signal(s) back to `unprocessed`, then `paa memory drain` (or

@@ -486,13 +486,13 @@ beyond existence.
    (`allocator.py:270` sole claim site, no enqueue site); usage accounting dead-end
    (agent-13/19) — confirmed (`models/base.py:511-519` populated, zero consumers,
    `g1-decision.md:70-74` admission). The "graph never written" cross-reference
-   (agent-11) did **not** reproduce: `memory/facts.py:815` and `memory/creator.py:1496`
+   (agent-11) did **not** reproduce: `memory/facts.py:825` and `memory/creator.py:1496`
    write graph entities at runtime — see Unresolved concerns.
 
 ## Unresolved concerns
 
 1. **Agent-11's "graph never written"** — I found runtime graph writes via the
-   memory path (`src/paa/memory/facts.py:815`, `src/paa/memory/creator.py:1496` call
+   memory path (`src/paa/memory/facts.py:825`, `src/paa/memory/creator.py:1496` call
    `upsert_entity`). Either F-11-02 refers to a different graph (docs graph?
    dependency graph?) or the finding is stale. Needs agent-11 reconciliation.
 2. **20/20 drill provenance** — the Linux drill result is recorded

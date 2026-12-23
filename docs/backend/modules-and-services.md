@@ -303,12 +303,12 @@ known bound below ([**ADR-0029**](../adr/0029-entity-resolution-parity.md)).
 **Failure behavior:** a candidate query the engine refuses → returns `[]`
 (failing closed), so the fuzzy rung answers "no match" (`facts.py`). A term
 carrying a NUL is refused before any statement is issued, on both
-substrates (`facts.py:527`); so is a term with more than `_MAX_TERM_GRAMS`
-grams (`facts.py:136`, refused at `facts.py:553`), because the count proxy's
+substrates (`facts.py:548`); so is a term with more than `_MAX_TERM_GRAMS`
+grams (`facts.py:146`, refused at `facts.py:574`), because the count proxy's
 `CASE` sum would otherwise hit SQLite's expression-depth limit and be refused
 as "expression tree is too large" — which is not a `QueryRejected` and would
 escape the ladder.
-`supersede` refuses cycles (`memory/facts.py:894`).
+`supersede` refuses cycles (`memory/facts.py:1096`).
 
 **Known bound:** the parity is exact for ASCII and **bounded** outside it.
 The candidate query folds the *column* with the engine's `lower()`

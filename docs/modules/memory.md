@@ -45,17 +45,19 @@ skipped regardless of any explicit floor.
 
 ### `facts.py` — FactRepository
 `upsert_entity` (idempotent on canonical_name; aliases unioned; importance max)
-(`memory/facts.py:363`). `add_fact` appends a new version, never overwrites; `supersede`
-links versions (refuses cycles) (`memory/facts.py:894`, `:894`). `supersession_chain` walks
-back with visited-set guard (`memory/facts.py:926`). `query_facts` filters decayed confidence
+(`memory/facts.py:373`). `add_fact` appends a new version — and collapses an exact
+duplicate into the live row it repeats (confidence/importance max, idle clock
+re-anchored, evidence appended to provenance; issue #141); `supersede`
+links versions (refuses cycles) (`memory/facts.py:1096`). `supersession_chain` walks
+back with visited-set guard (`memory/facts.py:1158`). `query_facts` filters decayed confidence
 in Python (derived, can't push to SQL), bounded `max_scan=10_000`
-(`memory/facts.py:948`).
+(`memory/facts.py:1180`).
 
-`resolve_entity` (`memory/facts.py:501`) is a three-rung ladder — exact → alias → fuzzy —
+`resolve_entity` (`memory/facts.py:522`) is a three-rung ladder — exact → alias → fuzzy —
 and the **gate is the authority**: a Python character-trigram Jaccard
-similarity (`trigram_similarity`, `memory/facts.py:158`) decides, and the database only
+similarity (`trigram_similarity`, `memory/facts.py:168`) decides, and the database only
 decides *which rows the gate gets to look at*. The gate's gram model is
-FTS5's — the 3-grams of the raw, case-folded text (`memory/facts.py:214`), no padding and
+FTS5's — the 3-grams of the raw, case-folded text (`memory/facts.py:224`), no padding and
 no whitespace-run collapsing — so a pair the gate accepts is a pair the
 index can hold.
 
@@ -75,8 +77,8 @@ corpora; outside ASCII the parity is **bounded**, and the three mechanisms
 that bound it are named in the Known gaps below and in ADR-0029.
 
 A term carrying a NUL is refused before any statement is issued, on both
-substrates (`memory/facts.py:527`); so is a term with more than `_MAX_TERM_GRAMS` grams
-(`memory/facts.py:136`, `:553`), because the count proxy's `CASE` sum would otherwise hit
+substrates (`memory/facts.py:548`); so is a term with more than `_MAX_TERM_GRAMS` grams
+(`memory/facts.py:146`, `:574`), because the count proxy's `CASE` sum would otherwise hit
 SQLite's expression-depth limit and be refused as "expression tree is too
 large" — which is not a `QueryRejected` and would escape the fail-closed
 ladder. Recorded in
@@ -157,7 +159,7 @@ callable`.
   barrier, so a term carrying `"`, `*`, `AND`, `OR`, `NEAR`, `(` or `)` is
   *answered* as text — it matches nothing and raises nothing.
 - A term carrying a NUL → no match, and **no statement is issued at all**
-  (`memory/facts.py:527`); the two substrates refuse a NUL in different places, so
+  (`memory/facts.py:548`); the two substrates refuse a NUL in different places, so
   the refusal has to be in one place.
 - Unknown memory domain → `KeyError`; never silently defaults to decaying
   (`memory/domains.py:251`, `facts.py::_to_fact`).
