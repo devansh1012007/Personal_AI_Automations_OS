@@ -251,6 +251,7 @@ async def test_operations_on_a_missing_collection_raise(open_store: StoreOpener)
         store.count("nope"),
         store.search("nope", unit(1.0)),
         store.delete("nope", ["x"]),
+        store.count_stale("nope", {"x"}),
     ):
         with pytest.raises(StorageError):
             await operation
@@ -615,6 +616,86 @@ async def test_retain_only_removes_points_outside_the_live_set(store: VectorStor
     assert await store.retain_only(COLLECTION, {"fact-north", "fact-south"}) == 0
 
 
+async def test_count_stale_previews_what_retain_only_would_remove(
+    store: VectorStore,
+) -> None:
+    """count_stale is retain_only's read-only twin: same keep-set rules, no mutation.
+
+    A preview that mutated would delete the very points it exists to warn
+    about, so every case here also re-asserts the collection is untouched.
+    """
+    assert await store.count_stale(COLLECTION, set()) == 0
+    await seed(store)
+
+    # Two of the four seeded points sit outside the live set.
+    assert await store.count_stale(COLLECTION, {"fact-north", "fact-south"}) == 2
+    assert await store.count(COLLECTION) == 4
+    assert len(await store.search(COLLECTION, unit(1.0, 0.0), limit=10)) == 4
+    # Counting again reports the same drop set — idempotent, unlike the write.
+    assert await store.count_stale(COLLECTION, {"fact-north", "fact-south"}) == 2
+    # An empty live set counts the whole collection as stale (the contract's
+    # "empty means empty the collection" rule, mirrored from retain_only).
+    assert await store.count_stale(COLLECTION, set()) == 4
+    # Keep ids the store never held contribute nothing.
+    assert await store.count_stale(COLLECTION, {"fact-north", "ghost"}) == 3
+    # A fully-live index previews zero.
+    assert await store.count_stale(
+        COLLECTION, {"fact-north", "fact-northeast", "fact-east", "fact-south"}
+    ) == 0
+
+
+async def test_qdrant_count_stale_scrolls_without_deleting(tmp_path: Path) -> None:
+    """The Qdrant preview is the retain_only enumeration minus the delete.
+
+    qdrant-client is not installed in this venv, so the client is a stub in
+    the shape the race test above uses. What this pins is the protocol: the
+    keep set is compared against *encoded* ids, the scroll paginates to
+    exhaustion, and a read-only preview never reaches ``delete``.
+    """
+    from paa.storage.vector.qdrant_backend import _encode_id
+
+    live = ["live-a", "live-b"]
+    stale = ["stale-a", "stale-b"]
+    encoded = [_encode_id(point_id) for point_id in live + stale]
+    pages = [encoded[i : i + 2] for i in range(0, len(encoded), 2)]
+
+    class _ScrollingClient:
+        def __init__(self) -> None:
+            self.scroll_calls = 0
+            self.deleted: list[Any] = []
+
+        def collection_exists(self, name: str) -> bool:
+            return True
+
+        def get_collection(self, name: str) -> Any:
+            return SimpleNamespace(
+                config=SimpleNamespace(
+                    params=SimpleNamespace(vectors=SimpleNamespace(size=DIM))
+                )
+            )
+
+        def scroll(self, **kwargs: Any) -> Any:
+            self.scroll_calls += 1
+            page = pages.pop(0)
+            offset = object() if pages else None
+            return [SimpleNamespace(id=point_id) for point_id in page], offset
+
+        def delete(self, **kwargs: Any) -> None:
+            self.deleted.append(kwargs)
+
+        def close(self) -> None:
+            pass
+
+    client = _ScrollingClient()
+    store = QdrantVectorStore(path=tmp_path / "qd")
+    store._client = client
+    store._models = SimpleNamespace()
+
+    assert await store.count_stale(COLLECTION, live) == 2
+    assert client.scroll_calls == 2  # pagination ran to exhaustion
+    assert client.deleted == []  # read-only: the preview never deletes
+
+
 async def test_count_tracks_writes(store: VectorStore) -> None:
     assert await store.count(COLLECTION) == 0
     await seed(store)
@@ -670,6 +751,8 @@ async def test_close_is_idempotent(open_store: StoreOpener) -> None:
     await store.close()
     with pytest.raises(StorageError):
         await store.count(COLLECTION)
+    with pytest.raises(StorageError):
+        await store.count_stale(COLLECTION, set())
 
 
 # ---------------------------------------------------------------------------
