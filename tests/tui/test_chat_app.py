@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import pytest
 from dotenv import dotenv_values
 from rich.text import Text
 from textual.strip import Strip
@@ -660,6 +661,32 @@ def _strips_surface(strips: list[Strip]) -> str:
     return "".join(strip.text for strip in strips)
 
 
+def _normalized(text: str) -> str:
+    """Whitespace runs collapsed to single spaces, on both sides of a match.
+
+    A wrap break consumes the space it breaks at, so a raw substring match
+    can fail exactly at a strip boundary — /console's entry (77 chars, the
+    one longer than the 67-cell wrap width at 80 columns) splits across
+    two strips and loses a space to the break. Normalizing entry and
+    surface keeps the assertion about content, not about where the wrap
+    chose to break.
+    """
+    return " ".join(text.split())
+
+
+def _assert_every_entry_reachable(surface: str, columns: int) -> None:
+    """Every /help entry's FULL text is a member of the rendered surface.
+
+    Names alone stay green while a description is cut; the whole entry
+    ("name  —  help") has to be reachable, else a hard cut or a per-line
+    cap that keeps names but drops their tails would pass unnoticed.
+    """
+    flat = _normalized(surface)
+    for name, help_text in SLASH_COMMANDS.items():
+        entry = _normalized(f"{name}  —  {help_text}")
+        assert entry in flat, f"{name}'s full text is unreachable at {columns} columns"
+
+
 async def test_help_is_fully_reachable_at_80_cols(
     paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
 ) -> None:
@@ -668,7 +695,11 @@ async def test_help_is_fully_reachable_at_80_cols(
     Issue #113: the ROLE_SYSTEM branch of ``_render_plain`` drew every
     system block as ONE strip truncated with an ellipsis, so 14 commands
     shared one body column and the tail ("/quit  —  leave paa chat") was
-    unreachable. The regression asserts the issue's exact demand.
+    unreachable. The regression asserts the issue's exact demand: every
+    entry's FULL text — name, dash and help, not just the command names
+    (the 77-char /console entry is the one longer than the wrap width, so
+    a hard cut that kept the name but dropped its description has to fail
+    too).
     """
     app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
     async with app.run_test(size=(80, 24)):
@@ -677,10 +708,7 @@ async def test_help_is_fully_reachable_at_80_cols(
         chat = app.chat_screen
         assert chat is not None
         strips = _last_system_strips(chat)
-        surface = _strips_surface(strips)
-        for name in SLASH_COMMANDS:
-            assert name in surface, f"{name} is unreachable at 80 columns"
-        assert "leave paa chat" in surface  # the tail of the last command
+        _assert_every_entry_reachable(_strips_surface(strips), columns=80)
         assert not any(strip.text.rstrip().endswith("…") for strip in strips)
         assert len(strips) > 1  # wrapped: multi-line like user/assistant blocks
         assert chat.stream.total_lines >= len(SLASH_COMMANDS)
@@ -688,19 +716,25 @@ async def test_help_is_fully_reachable_at_80_cols(
         assert "\n" in chat.stream._blocks[-1].text
 
 
+@pytest.mark.parametrize("columns", [60, 40])
 async def test_help_is_fully_reachable_when_narrow(
-    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path, columns: int
 ) -> None:
-    """/help stays reachable at 60 columns — the narrower re-wrap."""
+    """Every /help entry stays reachable at 60 and 40 columns — the re-wrap.
+
+    The narrower widths re-wrap the same text through the same shared
+    ``_wrap_lines``; pinning every entry's full membership there too means
+    a regression that only misfires on a narrow re-wrap is caught at the
+    width it breaks at, not only at 80.
+    """
     app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
-    async with app.run_test(size=(60, 24)):
+    async with app.run_test(size=(columns, 24)):
         await _wait_for_setup(app)
         await app._dispatch_slash("/help")
         chat = app.chat_screen
         assert chat is not None
         surface = _strips_surface(_last_system_strips(chat))
-        assert "/quit" in surface
-        assert "leave paa chat" in surface
+        _assert_every_entry_reachable(surface, columns=columns)
 
 
 async def test_microcopy_next_action_is_reachable_at_80_cols(
