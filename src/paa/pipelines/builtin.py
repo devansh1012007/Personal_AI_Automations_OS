@@ -30,6 +30,7 @@ its local: the host's failure path must read the same (deliberately stale)
 from __future__ import annotations
 
 import hashlib
+import math
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -699,6 +700,24 @@ class BuiltinPipelineFacade:
         return await self._host.project(self._agent_ctx.correlation_id)
 
 
+def _resource_usage_payload(result: AgentResult[Any]) -> dict[str, Any]:
+    """Return only the bounded RSS fact that is safe to retain in the ledger."""
+    telemetry = result.telemetry if isinstance(result.telemetry, dict) else {}
+    peak = telemetry.get("peak_rss_mb")
+    measured: float | None = None
+    if (
+        isinstance(peak, (int, float))
+        and not isinstance(peak, bool)
+        and math.isfinite(float(peak))
+        and float(peak) >= 0
+    ):
+        measured = float(peak)
+    return {
+        "peak_rss_mb": measured,
+        "availability": "measured" if measured is not None else "not_reported",
+        "source": "sandbox_watchdog",
+    }
+
 class BuiltinPlanExecuteCritique:
     """The built-in pipeline: hydrate → plan → policy → execute → commit.
 
@@ -936,6 +955,7 @@ class BuiltinPlanExecuteCritique:
                         payload={
                             "step_index": index,
                             "tokens_consumed": result.tokens_consumed,
+                            "resource_usage": _resource_usage_payload(result),
                         },
                         modality=agent_ctx.modality,
                         role=AgentRole.WORKER,
@@ -951,6 +971,7 @@ class BuiltinPlanExecuteCritique:
                     payload={
                         "step_index": index,
                         "attempt": attempt,
+                        "resource_usage": _resource_usage_payload(result),
                         **(result.error or {"verdict": "FAIL_REJECT_RETRY"}),
                     },
                     modality=agent_ctx.modality,
