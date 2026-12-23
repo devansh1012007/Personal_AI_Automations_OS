@@ -365,12 +365,19 @@ class SpecialistInstallRegistry:
     def _record_from_row(self, row: sqlite3.Row) -> SpecialistInstallRecord | None:
         """The record one evidence row projects to, or ``None`` if unreadable.
 
-        The install root is reconstructed from the layout's own keys (the
-        row stores the installer's ``(package_name, version)``, and the
+        A NULL ``package_digest`` (a row written before the column existed)
+        is unreadable in this sense too: stringifying it would fabricate a
+        "None" digest that binds no package, and a fabricated binding is
+        exactly what the manifest-digest-only resolve door must never start
+        on. The install root is reconstructed from the layout's own keys
+        (the row stores the installer's ``(package_name, version)``, and the
         installer stages at exactly those two components under
         ``installed_root``) — the row never persisted a path, so the path
         cannot drift from the layout that produced it.
         """
+        digest = row["package_digest"]
+        if not isinstance(digest, str):
+            return None
         try:
             declaration = SpecialistDeclaration.parse(json.loads(row["declaration"]))
             gate_evidence = _parse_evidence(row["gate_evidence"])
@@ -380,7 +387,7 @@ class SpecialistInstallRegistry:
             self.installed_root / declaration.package_name / declaration.package_version
         )
         return SpecialistInstallRecord(
-            package_digest=str(row["package_digest"]),
+            package_digest=digest,
             declaration=declaration,
             install_root=str(install_root),
             publisher_key_id=str(row["publisher_key_id"]),
@@ -431,6 +438,11 @@ class SpecialistInstallRegistry:
         * a directory whose ``(name, version)`` has a backing row is never
           touched — a row-backed tree whose bytes drifted is
           ``ARTIFACT_DRIFT``'s business at verify time, not the sweep's;
+        * the installer's own hidden-named working trees
+          (``.<version>.staging-<hex>`` / ``.<version>.backup-<hex>``) are
+          never touched — they belong to a live install, or to a freshly
+          crashed one whose rollback the registration path owns; the
+          sweep's business is the layout's plain ``<version>`` shape;
         * a directory with no row is removed, and the removal is logged
           (disk-occupancy events are observable);
         * a read that cannot be answered is not a deletion: the directory
@@ -452,6 +464,14 @@ class SpecialistInstallRegistry:
                 continue
             for version_dir in sorted(name_dir.iterdir()):
                 if version_dir.is_symlink() or not version_dir.is_dir():
+                    continue
+                if version_dir.name.startswith("."):
+                    # The installer's in-flight trees (``.<version>.
+                    # staging-<hex>``, ``.<version>.backup-<hex>``) are
+                    # deliberately hidden-named siblings of the plain
+                    # ``<version>`` directory — deleting one would kill a
+                    # concurrent install or destroy the incumbent backup
+                    # mid-rollback. Dot-prefixed is not the layout's shape.
                     continue
                 backed = self._row_exists(
                     str(name_dir.name), str(version_dir.name)
@@ -510,12 +530,15 @@ class StagedTreeDigests:
     ArtifactDigestBoundary` over the installer's real staged tree.
 
     The promoted walk: recompute the payload digest exactly the way gate 2
-    did — every staged file except the declaration and the review
-    artifact, which are the two members the digest never covered — so
-    verification is over the same bytes the installer approved. On a tree
-    that cannot be read it *refuses* (``ARTIFACT_DRIFT``) rather than
-    raising the ``OSError`` out of the filesystem: an unreadable artifact
-    is a drifted artifact, fail-closed, not a crash in the verifier.
+    did — every staged file except the two root members the digest never
+    covered (the declaration member and the installer's own review
+    artifact), excluded by *exact relative POSIX path* the way gate 2
+    excluded the declaration by exact member name — a nested
+    ``docs/specialist.json`` is payload the approved digest covered, and
+    so is in the walk. On a tree that cannot be read it *refuses*
+    (``ARTIFACT_DRIFT``) rather than raising the ``OSError`` out of the
+    filesystem: an unreadable artifact is a drifted artifact, fail-closed,
+    not a crash in the verifier.
     """
 
     def implementation_digest(self, install_root: str, entrypoint: str) -> str:
@@ -535,9 +558,19 @@ class StagedTreeDigests:
             for path in sorted(root.rglob("*")):
                 if not path.is_file():
                     continue
-                if path.name in (_DECLARATION_MEMBER, REVIEW_ARTIFACT_NAME):
+                # Gate 2's member set, exactly: the approved digest covered
+                # every archive member except the declaration member itself
+                # (an exact-name exclusion at the archive root), and the
+                # review artifact is the installer's own addition at the
+                # staged root — both live at the root, spelled by their
+                # exact relative POSIX path. ``as_posix`` keys the dict the
+                # way the archive named its members (``str()`` separates with
+                # backslashes on Windows and changes the digest); a nested
+                # ``docs/specialist.json`` is payload the digest covered.
+                rel = path.relative_to(root).as_posix()
+                if rel in (_DECLARATION_MEMBER, REVIEW_ARTIFACT_NAME):
                     continue
-                files[str(path.relative_to(root))] = path.read_bytes()
+                files[rel] = path.read_bytes()
         except OSError as exc:
             raise PaaError(
                 "the staged implementation tree is unreadable",

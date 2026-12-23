@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 import structlog
 
@@ -58,6 +58,14 @@ _MAX_ERROR_CHARS = 2000
 #: promotion) so a cold-path scan cannot ask the server for one unbounded
 #: reply.
 _SCAN_BATCH = 128
+
+#: Seconds a requeue admission marker outlives the enqueue it guards. The
+#: marker is the atomic step that closes the check-then-act window between
+#: the live-handle scan and the publish, so its TTL only has to cover a
+#: racing requeue's arrival — and the price of a crash between the marker and
+#: the publish is that rivals are suppressed for the TTL, never longer,
+#: exactly the trade the sweep lease's TTL makes for a crashed sweeper.
+_ADMISSION_TTL_SECONDS: Final[int] = 30
 
 #: Separator between the stream name and the backend entry id inside a
 #: ``QueueMessage.id``. XACK needs the stream key, and the interface only hands
@@ -142,6 +150,9 @@ class _RedisKeys:
 
     def dead(self, stream: StreamName) -> str:
         return f"{self.namespace}:{stream.value}:dead"
+
+    def requeue_admission(self, stream: StreamName, correlation_id: uuid.UUID) -> str:
+        return f"{self.namespace}:{stream.value}:requeue:{correlation_id}"
 
     def lock(self, key: str) -> str:
         return f"{self.namespace}:lock:{key}"
@@ -629,6 +640,37 @@ class RedisMessageQueue(MessageQueue):
             log.info("queue.retention_swept", status="dead", removed=removed, backend="redis")
         return removed
 
+    async def count_dead_older_than(self, cutoff: datetime) -> int:
+        """The dead-letter census — entries the purge's boundary would take.
+
+        The same walk over every stream's dead key and the same
+        ``cutoff``-millis id boundary :meth:`purge_dead_older_than` lists and
+        deletes by, counted instead of deleted. Redis Streams have no
+        range-count command, so the count pages ``XRANGE`` over the ids —
+        the inclusive-``min`` discipline of :meth:`_find_live_handle`: page
+        N's first entry repeats page N-1's last and is not counted, so a
+        long dead key costs bounded pages, never one unbounded reply. What
+        the census counts is exactly the ids a looping purge of this cutoff
+        would retire — never a table the purge does not act on.
+        """
+        cutoff_ms = f"{int(cutoff.timestamp() * 1000)}-0"
+        count = 0
+        for stream in StreamName:
+            key = self._keys.dead(stream)
+            cursor = "-"
+            while True:
+                entries = await self.client.xrange(
+                    key, min=cursor, max=cutoff_ms, count=_SCAN_BATCH
+                )
+                if not entries:
+                    break
+                # The inclusive ``min`` repeats the previous page's last entry.
+                count += len(entries) - (1 if entries[0][0] == cursor else 0)
+                cursor = entries[-1][0]
+                if len(entries) < _SCAN_BATCH:
+                    break
+        return count
+
     async def requeue_if_absent(
         self,
         stream: StreamName,
@@ -649,6 +691,14 @@ class RedisMessageQueue(MessageQueue):
         a nack's successor path, which republishes the successor *before*
         retiring the old entry) is not live; the successor is, and the scan
         finds it. Dead letters never count as live.
+
+        The scan alone is check-then-act: two concurrent requeues can both
+        scan before either publishes. The admission marker closes that
+        window — ``SET key value NX EX`` on a per-lineage key, one key and
+        one command, so it is cluster-safe and needs no Lua. A requeuer
+        that dies between the marker and the publish suppresses rivals
+        only for the marker's TTL, which bounds the crash case the same
+        way the sweep lease's TTL bounds a crashed sweeper.
         """
         if correlation_id is None:
             return await self.enqueue(
@@ -666,6 +716,21 @@ class RedisMessageQueue(MessageQueue):
                 stream=stream.value,
                 correlation_id=str(correlation_id),
                 backend="redis",
+            )
+            return None
+        admitted = await self.client.set(
+            self._keys.requeue_admission(stream, correlation_id),
+            str(correlation_id),
+            nx=True,
+            ex=_ADMISSION_TTL_SECONDS,
+        )
+        if not admitted:
+            log.info(
+                "queue.requeue_suppressed",
+                stream=stream.value,
+                correlation_id=str(correlation_id),
+                backend="redis",
+                reason="a concurrent requeue holds the admission marker",
             )
             return None
         return await self.enqueue(
@@ -690,9 +755,27 @@ class RedisMessageQueue(MessageQueue):
         the old entry was retired) is present and found. Dead-letter entries
         live on a different key and never count.
 
-        Paginated by entry id so a long stream costs bounded pages, not one
-        unbounded ``XRANGE``; the inclusive ``min`` makes the first item of
-        page N a repeat of page N-1's last, which the loop skips.
+        Both legs are paginated by keyset, so a cold-path scan costs bounded
+        pages, not one unbounded reply. The stream leg pages by entry id: the
+        inclusive ``min`` makes the first item of page N a repeat of page N-1's
+        last, which the loop skips. The delayed leg pages by the zset's own
+        ``(score, member)`` order: the cursor is the last pair probed, and
+        page N is a ``ZRANGEBYSCORE`` from the cursor's score — again an
+        inclusive bound, whose repeated tie prefix the loop skips the same
+        way, so members sharing the cursor's deadline are never jumped past.
+        A score bound is absolute: a ``ZREM`` below the cursor (claim-driven
+        promotions run exactly there at boot) shifts ranks, not scores, so
+        the frontier member stays inside the page that follows and the
+        probe does not miss it — the offset pagination this replaced could,
+        and documented the miss as accepted skew at the price of a duplicate
+        driver. The one shape a score-only bound cannot express is a tie
+        group a whole page wide: no bound starting at the group's score can
+        see past its head, so the scan logs ``queue.live_scan_tie_overflow``
+        and steps past that score on an exclusive bound — the unseen tail of
+        that one score goes unprobed, a bounded and observed degradation
+        that this backend's own enqueues cannot produce (each delayed score
+        is stamped to the microsecond, and a page of 128 identical floats
+        would need 128 enqueues inside one microsecond).
         """
         target = str(correlation_id)
         key = self._keys.stream(stream)
@@ -710,11 +793,58 @@ class RedisMessageQueue(MessageQueue):
             cursor = entries[-1][0]
             if len(entries) < _SCAN_BATCH:
                 break
-        for nonce in await self.client.zrange(self._keys.delayed(stream), 0, -1):
-            raw = await self.client.hget(self._keys.delayed_body(stream), nonce)
-            envelope = loads(raw, {}) or {}
-            if envelope.get("correlation_id") == target:
-                return f"{stream.value}{_ID_SEP}{_DELAYED_PREFIX}{nonce}"
+        # Keyset state: ``floor`` is the score bound the next page starts
+        # from, ``seen`` the last (score, member) probed — the cursor. The
+        # fetch bound is the score alone because that is all a zset range
+        # command can express; the member half of the cursor is enforced by
+        # the skip below, which is what keeps the tie group at the frontier
+        # score inside the window instead of jumped past it.
+        floor = "-inf"
+        seen: tuple[float, str] | None = None
+        while True:
+            page = await self.client.zrangebyscore(
+                self._keys.delayed(stream),
+                floor,
+                "+inf",
+                start=0,
+                num=_SCAN_BATCH,
+                withscores=True,
+            )
+            if not page:
+                break
+            advanced = False
+            for member, score in page:
+                pair = (float(score), member)
+                if seen is not None and pair <= seen:
+                    # The inclusive floor re-returns the tie prefix at the
+                    # frontier score; only pairs past the cursor are new.
+                    continue
+                raw = await self.client.hget(self._keys.delayed_body(stream), member)
+                envelope = loads(raw, {}) or {}
+                if envelope.get("correlation_id") == target:
+                    return f"{stream.value}{_ID_SEP}{_DELAYED_PREFIX}{member}"
+                seen = pair
+                advanced = True
+            if len(page) < _SCAN_BATCH:
+                break
+            if not advanced:
+                # A full page of repeats means one score's tie group fills
+                # the whole page: every page from that score re-returns the
+                # same head, so the only alternatives are looping on it
+                # forever or stepping past the score. Step, and say so —
+                # the unseen tail of that one score is the single shape
+                # keyset pagination over a zset cannot reach.
+                frontier_score = float(page[-1][1])
+                log.warning(
+                    "queue.live_scan_tie_overflow",
+                    stream=stream.value,
+                    score=frontier_score,
+                    batch=_SCAN_BATCH,
+                    backend="redis",
+                )
+                floor = f"({frontier_score}"
+                continue
+            floor = str(float(page[-1][1]))
         return None
 
     async def close(self) -> None:
