@@ -120,9 +120,9 @@ only (`src/paa/effects/registry.py:83`) and orders them by the row's
 `state_version`, never by `owner.seq` — on the facade lineage the two
 journals' seq counters are independent. The boot sweep's window-2 carry is
 the payload-contract consequence: `close_interrupted_calls`
-(`src/paa/ledger/recovery.py:821`) writes the v2 FAILED shape and copies
+(`src/paa/ledger/recovery.py:822`) writes the v2 FAILED shape and copies
 the PROPOSED's `effect` through the total reader (`_carried_effect`,
-`src/paa/ledger/recovery.py:710`) — a malformed or fact-id-smuggling
+`src/paa/ledger/recovery.py:711`) — a malformed or fact-id-smuggling
 effect reads as absent and is never copied verbatim.
 
 The producer's capture seam and the loop ordering live in
@@ -185,7 +185,7 @@ from that version.
    latest event is already one (idempotent sweeps; `src/paa/ledger/recovery.py:1479`).
 
 `RecoveryOutcome`: `RESUMED`, `ROLLED_BACK`, `PARKED_HUMAN`, `ABANDONED`,
-`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:125-128`).
+`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:161-177`).
 
 ## Inputs and outputs
 

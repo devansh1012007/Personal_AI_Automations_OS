@@ -49,7 +49,7 @@ e. `_reconcile_workspace(projection)` (`:1784`):
    - Compare live filesystem manifest vs checkpoint hash.
    - Match → no drift (`[], []`).
    - Drift → `STATE_ROLLBACK_TRIGGERED` event with drifted/restored paths
-     (`:1643-1647`); `snapshotter.restore(root, expected)`; outcome `ROLLED_BACK`.
+     (`:1656-1658`); `snapshotter.restore(root, expected)`; outcome `ROLLED_BACK`.
    - No checkpoint ever taken → nothing can have drifted (`:1800-1806`).
 f. `_requeue(projection)` (`recovery.py:1932`): enqueue to `StreamName.ORCHESTRATOR_CORE`
    with `{correlation_id, session_id, resume_phase, resume_step_index,

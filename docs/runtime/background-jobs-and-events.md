@@ -65,7 +65,7 @@ interval and drains nothing (`daemon.py:182`).
      `src/paa/ledger/recovery.py:1730`).
 
 `RecoveryOutcome`: `RESUMED`, `ROLLED_BACK`, `PARKED_HUMAN`, `ABANDONED`,
-`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:160-176`).
+`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:161-177`).
 
 Idempotent by design — running the sweep twice yields the same end state
 (`recovery.py:20`).

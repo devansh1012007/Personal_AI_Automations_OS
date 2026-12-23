@@ -55,7 +55,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
 - **Decision (documented):** **resume** — the boot sweep re-queues open lineages and the run
   continues from its checkpoint; on workspace drift the decision is **reconcile** by rollback
   (the `RecoveryOutcome` vocabulary — RESUMED / ROLLED_BACK and the rest — at
-  `src/paa/ledger/recovery.py:157`). Sourced from the wave-0 matrix's class-1 row plus the
+  `src/paa/ledger/recovery.py:158`). Sourced from the wave-0 matrix's class-1 row plus the
   outcome enum's own docstring; no wave-3 report changed the decision.
 - **Residual gaps + owners:** the two named fail-firsts (kill between submit and enqueue; kill
   during the manifest walk). Owner: a future wave with the `tests/ledger` + `tests/runtime`

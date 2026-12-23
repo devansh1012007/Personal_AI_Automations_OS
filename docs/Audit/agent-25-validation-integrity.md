@@ -481,7 +481,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   relative path against the root.
 - Trigger: future caller passing a ledger-sourced manifest containing `../…` or absolute
   segments; today `WorkspaceSnapshot.restore` has no production caller (recovery uses its
-  own snapshotter, ledger/recovery.py:1354).
+  own snapshotter, ledger/recovery.py:1838).
 - Expected: a restore bound to the root cannot write outside it.
 - Actual: `root / "../../etc/cron.d/x"` escapes.
 - Impact: none today (dead code path); a loaded gun for the first caller.
