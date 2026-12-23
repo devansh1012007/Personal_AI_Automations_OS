@@ -6,7 +6,7 @@
 - **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:895`
 - **Main responsibility:** loop management as a TUI surface — the registry panel (trust, tier, version, evidence badge), install/activate/fork, and the six-check conformance run. A view plus a thin dispatcher: no new authority, no new gate, nothing model-decided.
 - **Architectural layer:** Presentation, on the C4.4 chat kit's thin-boundary rule (the operator dashboard stays Rich; the console is a screen of the chat app, not a sibling product)
-- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:382`), the Ctrl+B binding (`src/paa/tui/chat/app.py:292`), and `paa chat --console` (`src/paa/cli/chat.py:317`)
+- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:382`), the Ctrl+B binding (`src/paa/tui/chat/app.py:292`), and `paa chat --console` (`src/paa/cli/chat.py:328-330`)
 - **Public interfaces:** `ConsoleService`, `SkillPanelRow`, `PipelineForkRow`, `render_fork_overlay` (`src/paa/tui/chat/console.py`)
 - **Other modules that depend on it:** none — it is a leaf view; the chat app constructs it lazily, so a session that never opens the console pays nothing for it.
 

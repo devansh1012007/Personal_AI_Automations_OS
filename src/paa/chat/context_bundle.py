@@ -33,7 +33,7 @@ than hidden: a confidence-1.0 noise fact (relevance 0.25) outranks — and
 under a tight ceiling evicts — a lower-confidence fact on the multi-hop
 path the query asks about (relevance 0.5, confidence 0.4). The #142
 preference holds while path-fact confidence is not far below the noise's,
-which is what the default install delivers; query-dominant ordering would
+as the issue's own 0.6-vs-0.95 repro shows; query-dominant ordering would
 need a ranker change, deliberately out of scope here.
 
 The signal window is ASCII and says so. ``_TOKEN_PATTERN`` matches
