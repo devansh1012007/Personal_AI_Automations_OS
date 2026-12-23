@@ -135,7 +135,7 @@ table at `src/paa/ledger/profiles.py:125`.
    plan digest, content-addressing the decision's subject) always, and
    `profile` / `profile_digest` / `profile_version` iff a profile is
    configured on the run (`src/paa/pipelines/builtin.py:82`,
-   `:95`). Absent keys mean "no profile", so old events replay
+   `:96`). Absent keys mean "no profile", so old events replay
    identically (the fold reads only `decision`/`reason`). The `v: 1`
    stamp reconciles the MCP payload (which already carried it) with the
    builtin emitters (which did not) — ADR-0046's rule, now uniform. The
