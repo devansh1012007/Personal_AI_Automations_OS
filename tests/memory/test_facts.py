@@ -571,6 +571,61 @@ class TestExactDuplicateUpsert:
         assert found[0].statement == "Atlas depends_on Borealis"
         assert len(await repo.query_facts(entity_id=eid)) == 1
 
+    async def test_reasserting_a_legacy_row_backfills_its_missing_norms(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """A pre-v8 window row (NULL norms) heals when re-asserted (#141 + #95).
+
+        Migration v8 leaves one row shape behind: a fact written by an
+        older binary after the migration ran carries NULL
+        ``predicate_norm``/``object_value_norm`` and stays invisible to
+        every differently-cased search. The collapse's UPDATE backfills
+        those columns — ``COALESCE`` keeps the write idempotent and never
+        overwrites a norm an earlier write stored — so the re-assertion of
+        the exact belief also repairs the row it reinforces.
+        """
+        eid = await repo.upsert_entity("project", "Atlas")
+        legacy_id = "00000000-0000-4000-8000-0000000000f1"
+        await db.execute(
+            "INSERT INTO hot_serving_active_facts "
+            "(id, entity_id, predicate, object_value, memory_domain, memory_scope,"
+            " initial_confidence, importance, source_signal_id, provenance,"
+            " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                legacy_id,
+                eid,
+                "depends_on",
+                "RÖSTI",
+                "semantic",
+                "global",
+                0.5,
+                0.5,
+                None,
+                "{}",
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+        # The premise: the window row carries no norms, so the folded query
+        # cannot reach it (the non-ASCII case the raw fallback cannot fold).
+        assert await repo.search_facts_by_text("rösti") == []
+
+        returned = await repo.add_fact(eid, "depends_on", "RÖSTI", confidence=0.9)
+
+        assert returned == legacy_id, "the collapse must reinforce the legacy row"
+        assert await repo.count_facts() == 1
+        row = await db.fetch_one(
+            "SELECT predicate_norm, object_value_norm FROM hot_serving_active_facts"
+            " WHERE id = ?",
+            (legacy_id,),
+        )
+        assert row is not None
+        assert row["predicate_norm"] == "depends_on"
+        assert row["object_value_norm"] == "rösti"
+        # The healed row is now reachable by the folded query.
+        found = await repo.search_facts_by_text("rösti")
+        assert [f.object_value for f in found] == ["RÖSTI"]
+
     async def test_a_duplicate_write_bumps_confidence_importance_and_recency(
         self, repo: FactRepository
     ) -> None:

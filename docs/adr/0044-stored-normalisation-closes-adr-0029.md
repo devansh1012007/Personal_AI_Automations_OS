@@ -62,10 +62,17 @@ with the row visible to both broad queries).
 per-row UPDATEs that rebuild FTS row by row. The PG half is gated behind a
 live server.
 
-**What remains open.** The three other LIKE sites — `search_facts_by_text`,
-the gatherer, and skills — still fold the raw column in the engine and
-need stored-normalised columns of their own, which is a second schema
-change.
+**What remains open.** Of the three other LIKE sites this paragraph
+named when the ADR was accepted, the fact search has since closed:
+migration v8 (issue #95) gives `hot_serving_active_facts` this record's
+treatment — `predicate_norm`/`object_value_norm` TEXT in both DDL files,
+written by `add_fact` in the same statement, backfilled in Python, and
+read by the search's three arms with `like_pattern(fold_case(term))`
+([VERIFIED src/paa/memory/facts.py]). The two that remain — the gatherer
+(`src/paa/agents/context_agents.py`) and skills
+(`src/paa/skills/registry.py`) — still fold the raw column in the engine
+and need stored-normalised columns of their own, which is a second
+schema change.
 
 **How to roll it back.** Revert the write path and the v6 backfill reads the
 raw columns again; the norm columns are ignored one-way and the raw blob
