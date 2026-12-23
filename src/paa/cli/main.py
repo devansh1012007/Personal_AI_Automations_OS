@@ -1397,6 +1397,104 @@ def _render_fact_table(rows: list[Fact], title: str) -> None:
     console.print(table)
 
 
+runs_app = typer.Typer(
+    name="runs",
+    help="Inspect queryable execution-run history and production telemetry.",
+    no_args_is_help=True,
+)
+
+
+@runs_app.command("list")
+def runs_list(
+    limit: int = typer.Option(20, "--limit", help="Maximum rows to display (1-100)."),
+    correlation_id: str | None = typer.Option(
+        None, "--correlation-id", help="Filter to one task lineage."
+    ),
+    only_finished: bool = typer.Option(
+        False, "--finished-only", help="Exclude runs that have not finished."
+    ),
+) -> None:
+    """List recent execution runs and their telemetry summary."""
+    if not 1 <= limit <= 100:
+        console.print("[red]--limit must be between 1 and 100[/red]")
+        raise typer.Exit(2)
+
+    resolved_correlation: uuid.UUID | None = None
+    if correlation_id is not None:
+        try:
+            resolved_correlation = uuid.UUID(correlation_id)
+        except ValueError:
+            console.print("[red]invalid correlation id[/red] — expected a UUID")
+            raise typer.Exit(2) from None
+
+    async def _do(rt: Runtime) -> None:
+        if rt.runs is None:
+            console.print("[red]run history is unavailable[/red]")
+            raise typer.Exit(1)
+        rows = await rt.runs.query_runs(
+            correlation_id=resolved_correlation,
+            only_finished=only_finished,
+            limit=limit,
+        )
+        if not rows:
+            console.print("[dim]no execution runs[/dim]")
+            return
+
+        table = Table(
+            "trace",
+            "correlation",
+            "status",
+            "started",
+            "duration",
+            "model",
+            "tokens",
+            "peak RSS",
+            title="execution runs",
+        )
+        for row in rows:
+            telemetry = row.telemetry or {}
+            usage_state = telemetry.get("token_usage_status")
+            tokens = (
+                str(row.tokens_consumed) if usage_state == "complete" else "unknown"
+            )
+            table.add_row(
+                row.trace_id[:12],
+                str(row.correlation_id)[:12],
+                row.status,
+                row.started_at.isoformat(timespec="seconds"),
+                f"{row.duration_ms} ms" if row.duration_ms is not None else "—",
+                row.model_used or "—",
+                tokens,
+                f"{row.peak_rss_mb:.1f} MB" if row.peak_rss_mb is not None else "—",
+            )
+        console.print(table)
+
+    _run(_run_with_runtime(_do))
+
+
+@runs_app.command("show")
+def runs_show(
+    trace_id: str = typer.Argument(..., help="Trace UUID from paa runs list."),
+) -> None:
+    """Print the full run record, including its bounded telemetry snapshot."""
+    try:
+        resolved_trace_id = str(uuid.UUID(trace_id))
+    except ValueError:
+        console.print("[red]invalid trace id[/red] — expected a UUID")
+        raise typer.Exit(2) from None
+
+    async def _do(rt: Runtime) -> None:
+        if rt.runs is None:
+            console.print("[red]run history is unavailable[/red]")
+            raise typer.Exit(1)
+        row = await rt.runs.get_run(resolved_trace_id)
+        if row is None:
+            console.print("[red]no execution run found for that trace id[/red]")
+            raise typer.Exit(1)
+        console.print_json(json.dumps(row.to_trace_json(), default=str, sort_keys=True))
+
+    _run(_run_with_runtime(_do))
+
 memory_app = typer.Typer(
     name="memory",
     help="Read and query memory (facts, search, signals, drain, world-model, conflicts).",
@@ -2043,6 +2141,7 @@ def pipeline_test(
 
 
 app.add_typer(memory_app, name="memory")
+app.add_typer(runs_app, name="runs")
 
 app.add_typer(chat_app, name="chat")
 app.add_typer(mcp_app, name="mcp")
