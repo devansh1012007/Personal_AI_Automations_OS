@@ -68,8 +68,8 @@ Everything else in this document is plumbing around those two.
 | Piece | State | Where |
 |---|---|---|
 | MCP protocol client (JSON-RPC 2.0 over stdio, both framings, robust to crash/timeout/bad JSON) | **works, tested** | `src/paa/skills/adapters/mcp.py` (963 lines) |
-| MCP server → `SkillContract` mapping | **works** | `src/paa/skills/adapters/mcp.py:682-735` |
-| MCP server process launch | **sandboxed via `SandboxSession` — fixed in C5.3 (Wave 5)** | `src/paa/skills/adapters/mcp.py:220-285` — `sandbox.open(spec)` with the `SandboxSpec` env allowlist, workspace-jail cwd, memory ceiling and whole-tree kill on close; the unsandboxed `create_subprocess_exec` this row used to describe is gone, and a dispatch with no sandbox is refused |
+| MCP server → `SkillContract` mapping | **works** | `src/paa/skills/adapters/mcp.py:683-736` |
+| MCP server process launch | **sandboxed via `SandboxSession` — fixed in C5.3 (Wave 5)** | `src/paa/skills/adapters/mcp.py:221-286` — `sandbox.open(spec)` with the `SandboxSpec` env allowlist, workspace-jail cwd, memory ceiling and whole-tree kill on close; the unsandboxed `create_subprocess_exec` this row used to describe is gone, and a dispatch with no sandbox is refused |
 | The claim that this is contained | **was false; the false claim was deleted in C5.3** | the containment story is now stated honestly with the backend's own `IsolationLevel` label — `src/paa/skills/adapters/mcp.py:8-38` — and refusals at the boundary are `TOOL_CALL_DENIED` ledger rows (`manifest ∩ mandate ∩ policy`) |
 | Sandbox contract | **one-shot only** | `src/paa/sandbox/base.py:716-742` — `Sandbox.run(spec) -> SandboxResult` |
 | Docker + gVisor backend | **implemented, honest** | `src/paa/sandbox/docker_backend.py` — adds `--runtime runsc` only when the daemon reports it; reports `IsolationLevel.VM` only then, else `NAMESPACE` |
@@ -892,7 +892,7 @@ The current `MCPClient` is stdio-only. Streamable HTTP needs:
   stream**.
 * A **session id** header (`Mcp-Session-Id`) for correlation.
 * **Server-initiated requests** (`sampling/createMessage`, `roots/list`) must be serviceable.
-  The current client explicitly ignores them (`src/paa/skills/adapters/mcp.py:429-431`). Under stdio that is
+  The current client explicitly ignores them (`src/paa/skills/adapters/mcp.py:430-432`). Under stdio that is
   survivable; under HTTP a server that asks for sampling and gets silence behaves badly.
   → *Open question in §7: implement the server-request side, or declare the runtime a
   "no server-initiated requests" client and refuse servers that need them?*
