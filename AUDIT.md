@@ -25,7 +25,7 @@ Automated multi-agent audit of the full source tree (`src/paa`, tests, deploy/co
 
 - `src/paa/coder/git_integrity.py:197` — integrity gate blind past 64 KB of probe output (host-side command-execution bypass)
 - `src/paa/tui/chat/widgets.py:327` — assistant replies never render: `_measure`'s cached-strips branch ignores text changes
-- `src/paa/tui/runner.py:575` — any display command or a blank line crashes the whole TUI (`_execute` raises for STATUS/LEDGER/DOCTOR/IGNORE)
+- `src/paa/tui/runner.py:778-789` — any display command or a blank line crashes the whole TUI (`_execute` raises for STATUS/LEDGER/DOCTOR/IGNORE)
 - `src/paa/validation/ast_scanner.py:614` — `import os.path` alias mangling defeats all `os.*` denied-attribute rules
 
 ## High findings (36 verified fixes committed on this branch)

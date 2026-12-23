@@ -54,6 +54,11 @@ def render_help(theme: Theme = DEFAULT_THEME) -> Panel:
         "",
         "new <goal>          submit a task and let the agent work",
         "drive <id>          drive a queued task to completion right now",
+        # #119: the cancel command and the Ctrl+C contract are commands a
+        # reader of help must see to discover the abort path at all — the
+        # same reason the quit spellings are all listed (see #145).
+        "cancel              abort the in-flight drive",
+        "Ctrl+C              aborts the in-flight drive; at the prompt it quits",
         "status <id>         show the projection of a lineage",
         "ledger <id>         walk the event chain for <id>",
         "gate <id> [--approve|--reject]   clear or reject a human gate",

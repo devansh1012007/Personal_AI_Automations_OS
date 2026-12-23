@@ -14,9 +14,9 @@ transitive tree) to a runtime budgeted for ~3.5 GB of RAM to avoid writing that
 down is a bad trade.
 
 **Secret discipline.** The API key is read from the environment (or the CWD
-``.env``, via :func:`~paa.config.dotenv_value`) at call time, is never stored
-on the instance beyond the variable *name*, never appears in a log line, and
-is passed through :func:`~paa.models.base.redact` before any
+``.env``, via :func:`~paa.config.resolved_env_or_dotenv`) at call time, is
+never stored on the instance beyond the variable *name*, never appears in a
+log line, and is passed through :func:`~paa.models.base.redact` before any
 response body can reach an exception. :meth:`healthcheck` returns ``False``
 when no key is configured rather than raising, so a machine with no credential
 degrades to local-only operation instead of crashing at startup.
@@ -25,14 +25,13 @@ degrades to local-only operation instead of crashing at startup.
 from __future__ import annotations
 
 import json
-import os
 import time
 from typing import Any
 
 import httpx
 import structlog
 
-from paa.config import dotenv_value
+from paa.config import resolved_env_or_dotenv
 from paa.models._http import HttpModelProvider
 from paa.models.adapter_blocks import validate_request_blocks
 from paa.models.base import (
@@ -84,6 +83,7 @@ class AnthropicProvider(HttpModelProvider):
         max_transport_retries: int = 2,
         retry_backoff_base: float = 0.5,
         retry_backoff_cap: float = 5.0,
+        call_timeout: float | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         """Construct the provider.
@@ -92,7 +92,9 @@ class AnthropicProvider(HttpModelProvider):
         (timeout, connection error, HTTP 408/429/5xx) is re-attempted before
         the API is declared unavailable, and ``retry_backoff_base`` /
         ``retry_backoff_cap`` are the timing constants behind it (SPEC
-        DEVIATION (docs/adr/0021)). The backoff pair is a constructor
+        DEVIATION (docs/adr/0021)). ``call_timeout`` is the opt-in
+        whole-call wall-clock bound (issue #136) — ``None`` keeps the legacy
+        budget. The backoff pair is a constructor
         argument rather than a setting because it is not an operational
         choice, and tests set it to ~0 so retry coverage runs instantly
         instead of sleeping half a second per attempt.
@@ -104,6 +106,7 @@ class AnthropicProvider(HttpModelProvider):
             max_transport_retries=max_transport_retries,
             retry_backoff_base=retry_backoff_base,
             retry_backoff_cap=retry_backoff_cap,
+            call_timeout=call_timeout,
             client=client,
         )
         self._model = model
@@ -128,17 +131,25 @@ class AnthropicProvider(HttpModelProvider):
 
     @property
     def has_credentials(self) -> bool:
-        return bool(os.environ.get(self._api_key_env) or dotenv_value(self._api_key_env))
+        return bool(resolved_env_or_dotenv(self._api_key_env))
 
     def _api_key(self) -> str:
-        # Environment first, then the CWD ``.env`` — the same contract
-        # :func:`paa.config.dotenv_value` exists to cover. Without the second
-        # lookup a credential placed in ``.env`` is read by config and silently
-        # ignored here, surfacing as a configuration error mid-escalation.
-        key = os.environ.get(self._api_key_env) or dotenv_value(self._api_key_env)
+        # The shared two-hop lookup — environment first, then the CWD ``.env``
+        # (:func:`paa.config.resolved_env_or_dotenv`). Without the second
+        # lookup a credential placed in ``.env`` is read by config and
+        # silently ignored here, surfacing as a configuration error
+        # mid-escalation.
+        key = resolved_env_or_dotenv(self._api_key_env)
         if not key:
             raise ModelUnavailableError(
-                "no API key is configured for the escalation provider",
+                # ``self.name``, not a hardcoded role: this provider is built
+                # for local/``chat`` rows too, and the openai family reads
+                # the same way — the operator should learn *which* provider
+                # is keyless, not which slot it happened to fill.
+                f"no API key is configured for the {self.name} provider "
+                f"({self._api_key_env} is not set; set it in the environment "
+                "or in ./.env in the current working directory; the "
+                "environment is checked first)",
                 provider=self.name,
                 # The variable *name* is safe and is the actionable part of the
                 # message; the value is what must never appear.

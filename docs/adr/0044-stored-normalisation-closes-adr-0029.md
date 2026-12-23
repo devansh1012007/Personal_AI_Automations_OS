@@ -22,9 +22,9 @@ nullable columns are `canonical_name_norm` and `aliases_norm` on
 **The entity table stores its own fold.** `upsert_entity` writes
 `canonical_name_norm = fold_case(canonical_name)` and `aliases_norm` as
 folded JSON with `ensure_ascii=False` in the same statement as the row, via
-`_aliases_norm_value` (`src/paa/memory/facts.py:247`). The exact rung reads
-`canonical_name_norm = fold_case(term)` (`src/paa/memory/facts.py:594`), the
-alias rung expands `aliases_norm` (`src/paa/memory/facts.py:662`), and the
+`_aliases_norm_value` (`src/paa/memory/facts.py:257`). The exact rung reads
+`canonical_name_norm = fold_case(term)` (`src/paa/memory/facts.py:613`), the
+alias rung expands `aliases_norm` (`src/paa/memory/facts.py:680`), and the
 dialect seam counts over `e.canonical_name_norm` and `e.aliases_norm`
 (`src/paa/storage/relational/dialect.py:388` and
 `src/paa/storage/relational/dialect.py:459`). FTS5 sync indexes the
@@ -62,10 +62,17 @@ with the row visible to both broad queries).
 per-row UPDATEs that rebuild FTS row by row. The PG half is gated behind a
 live server.
 
-**What remains open.** The three other LIKE sites — `search_facts_by_text`,
-the gatherer, and skills — still fold the raw column in the engine and
-need stored-normalised columns of their own, which is a second schema
-change.
+**What remains open.** Of the three other LIKE sites this paragraph
+named when the ADR was accepted, the fact search has since closed:
+migration v8 (issue #95) gives `hot_serving_active_facts` this record's
+treatment — `predicate_norm`/`object_value_norm` TEXT in both DDL files,
+written by `add_fact` in the same statement, backfilled in Python, and
+read by the search's three arms with `like_pattern(fold_case(term))`
+([VERIFIED src/paa/memory/facts.py]). The two that remain — the gatherer
+(`src/paa/agents/context_agents.py`) and skills
+(`src/paa/skills/registry.py`) — still fold the raw column in the engine
+and need stored-normalised columns of their own, which is a second
+schema change.
 
 **How to roll it back.** Revert the write path and the v6 backfill reads the
 raw columns again; the norm columns are ignored one-way and the raw blob

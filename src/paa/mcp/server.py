@@ -1031,6 +1031,7 @@ class MCPServer:
             recent_turns=turns,
             token_ceiling=self._chat_settings.token_budget,
             settings=self._context_settings,
+            query=query,
         )
         payload = {
             "session_id": str(session_id) if session_id is not None else None,

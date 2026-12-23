@@ -112,13 +112,19 @@ def _rewind_to_v4(path: Path) -> None:
 def _downgrade_to_v4(path: Path, *, with_rows: bool = True) -> None:
     """Turn a current database back into the version-4 shape.
 
-    The inverse of v5: drop the two tier columns and rewind the version log.
-    ``tier``'s CHECK is a column-level named constraint, so it drops with the
-    column. ``with_rows`` writes the fact rows the backfill acts on; it is
-    False for a test about the shape of an empty table.
+    The inverse of v5 and v8: drop the two tier columns and the two
+    stored-normalisation columns, and rewind the version log. ``tier``'s
+    CHECK is a column-level named constraint, so it drops with the column.
+    The v8 columns must go too — a version-4 database predates them, and
+    leaving them in would let v5's re-added tier columns land *after* them,
+    a column order no real deployment ever had. ``with_rows`` writes the
+    fact rows the backfill acts on; it is False for a test about the shape
+    of an empty table.
     """
     conn = _raw(path)
     try:
+        conn.execute(f"ALTER TABLE {_TABLE} DROP COLUMN object_value_norm")
+        conn.execute(f"ALTER TABLE {_TABLE} DROP COLUMN predicate_norm")
         conn.execute(f"ALTER TABLE {_TABLE} DROP COLUMN {_TIER_UPDATED_AT}")
         conn.execute(f"ALTER TABLE {_TABLE} DROP COLUMN {_TIER}")
         conn.commit()
@@ -189,7 +195,7 @@ def test_schema_version_is_five() -> None:
     (version derived from the migration list, never restated) is
     unchanged. [C4 deliberate update: REV-W4 rates this STALE-not-defect.]
     """
-    assert SCHEMA_VERSION == 7
+    assert SCHEMA_VERSION == 8
 
 
 async def test_a_fresh_database_has_the_tier_columns(tmp_path: Path) -> None:
