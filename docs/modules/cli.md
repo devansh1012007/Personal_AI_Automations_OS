@@ -105,7 +105,7 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - Batch commands (`paa submit`/`paa run`) print phase lines rather than
   streaming tokens; the chat surface streams reply deltas (`paa chat`).
 - `paa doctor` isolation level reflects the backend's own declaration
-  (`isolation_level`, never aspirational — `sandbox/base.py:782`).
+  (`isolation_level`, never aspirational — `sandbox/base.py:783`).
 
 ## External harness state directories
 

@@ -39,6 +39,12 @@ def test_help_renders() -> None:
     assert "gate" in out
     assert "doctor" in out
     assert "refresh / r" in out
+    # The abort path is help-panel surface too (issue #119): the cancel
+    # command line and the Ctrl+C contract line ship as strings a reader of
+    # help must see, so removing either must fail this pin (R-W2-101).
+    assert "cancel" in out
+    assert "Ctrl+C" in out
+    assert "at the prompt it quits" in out
 
 
 def _row(cid_str: str = "12345678-1234-1234-1234-123456789012") -> Snapshot:
@@ -1049,7 +1055,7 @@ def test_side_effect_commands_have_no_placeholder_panel() -> None:
         CommandKind.IGNORE,
     ):
         panels = asyncio.run(
-            _display_panels(rt, CommandResult(kind=kind), [], DEFAULT_THEME)
+            _display_panels(rt, CommandResult(kind=kind), DEFAULT_THEME)
         )
         assert panels == [], f"{kind} must print no placeholder panel"
 

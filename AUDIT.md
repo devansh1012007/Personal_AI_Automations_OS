@@ -25,7 +25,7 @@ Automated multi-agent audit of the full source tree (`src/paa`, tests, deploy/co
 
 - `src/paa/coder/git_integrity.py:197` — integrity gate blind past 64 KB of probe output (host-side command-execution bypass)
 - `src/paa/tui/chat/widgets.py:327` — assistant replies never render: `_measure`'s cached-strips branch ignores text changes
-- `src/paa/tui/runner.py:572` — any display command or a blank line crashes the whole TUI (`_execute` raises for STATUS/LEDGER/DOCTOR/IGNORE)
+- `src/paa/tui/runner.py:778-789` — any display command or a blank line crashes the whole TUI (`_execute` raises for STATUS/LEDGER/DOCTOR/IGNORE)
 - `src/paa/validation/ast_scanner.py:614` — `import os.path` alias mangling defeats all `os.*` denied-attribute rules
 
 ## High findings (36 verified fixes committed on this branch)
@@ -54,7 +54,7 @@ Automated multi-agent audit of the full source tree (`src/paa`, tests, deploy/co
 - `src/paa/ledger/events.py:119` — digest commits to payload shapes the persisted row serialises differently; any payload carrying a `datetime`/`set`/`BaseModel` permanently f
 - `src/paa/ledger/recovery.py:833` — Blobbed `PIPELINE_CALL_COMPLETED` rows are invisible to the interrupted-call scan, so the boot sweep appends a false `PIPELINE_CALL_FAILED` 
 - `src/paa/ledger/recovery.py:979` — Workspace drift reconciliation is dead wiring: nothing ever checkpoints, so the sweep's restore/rollback path can never fire
-- `src/paa/marketplace/installer.py:265` — staging loop writes/execute-trusts unvalidated member names; Windows drive-absolute members escape the smoke sandbox dir
+- `src/paa/marketplace/installer.py:264` — staging loop writes/execute-trusts unvalidated member names; Windows drive-absolute members escape the smoke sandbox dir
 - `src/paa/marketplace/package.py:251` — content-hash framing is ambiguous: two different payloads share one hash, defeating the tamper-detection claim
 - `src/paa/marketplace/package.py:386` — non-UTF-8 `.py` is scanned as an empty source, silently bypassing the installer's AST gate
 - `src/paa/marketplace/registry_client.py:414` — LocalDirectoryRegistry.fetch can serve a different package/version than requested
