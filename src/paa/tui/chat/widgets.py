@@ -537,9 +537,9 @@ class MessageStream(ScrollView):
             # An empty block still occupies one line (the caret while live),
             # matching _wrap_lines' own [""] for empty text. While the model
             # has been called but nothing has come back, that one line names
-            # the wait (issue #53) instead of a bare caret: static text,
-            # ellipsised to the body column exactly like the system line, so
-            # the count (1, from _plain_count) and this strip still agree.
+            # the wait (issue #53) instead of a bare caret: truncated to the
+            # body column — one line by count, not a wrap candidate like a
+            # system body (issue #113) — _plain_count's 1 and this strip agree.
             if block.streaming and block.waiting:
                 line = Text(_WAITING_TEXT)
                 line.truncate(wrap_width, overflow="ellipsis")
