@@ -21,8 +21,9 @@ the columns exist at all.
 
 What runs where
 ---------------
-The ``TestTheFoldedQuery`` and ``TestTheMigrationBackfill`` classes are the
-SQLite half: they run everywhere, no server needed. The parity class needs a
+The ``TestTheFoldedQuery``, ``TestTheMigrationBackfill``, and
+``TestTheNullNormWindowRow`` classes are the SQLite half: they run
+everywhere, no server needed. The parity class needs a
 PostgreSQL server named by ``PAA_TEST_POSTGRES_DSN`` and skips without it — a
 missing server is a missing server, not a pass. The DSN names a *server*, and
 the conftest fixture makes a database of its own on it, so a run can never touch
@@ -128,6 +129,37 @@ def _write_fact_raw(path: Path) -> None:
             "(id, entity_id, predicate, object_value, created_at, last_queried_at) "
             "VALUES (?, ?, ?, ?, ?, ?)",
             (_FACT_ID, _ENTITY_ID, "freeze", "on Fridays", _STAMP, _STAMP),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _write_fact_without_norms(path: Path) -> None:
+    """Write one fact row behind the runtime's back, after the migration.
+
+    The window shape the COALESCE fallback answers for: the norm columns
+    exist by now, so an INSERT that does not name them lands the row with
+    them ``NULL`` — the row a pre-v8 binary writes through the connection
+    it opened before the migration ran. The entity carries its v6
+    normalisation (that migration predates the binary), the fact carries
+    none, and nothing rewrites it later: v8 records itself applied and
+    never re-runs, the same permanent degrade the v6 entity window rows
+    carry.
+    """
+    conn = _raw(path)
+    try:
+        conn.execute(
+            "INSERT INTO hot_serving_entity_index "
+            "(id, class, canonical_name, aliases, canonical_name_norm, aliases_norm,"
+            " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            (_ENTITY_ID, "process", "deploys", "[]", "deploys", "[]", _STAMP, _STAMP),
+        )
+        conn.execute(
+            f"INSERT INTO {_TABLE} "
+            "(id, entity_id, predicate, object_value, created_at, last_queried_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (_FACT_ID, _ENTITY_ID, "LEGACY", "waits for the RÖSTI", _STAMP, _STAMP),
         )
         conn.commit()
     finally:
@@ -302,6 +334,63 @@ class TestTheMigrationBackfill:
             assert row is not None
             assert row["predicate_norm"] == fold_case("freeze")
             assert row["object_value_norm"] == fold_case("on Fridays")
+        finally:
+            await db.close()
+
+
+class TestTheNullNormWindowRow:
+    """A fact written after the migration, without its norms, answers by its raw text.
+
+    The one row shape the stored folds do not cover: a pre-v8 binary writes
+    a fact into the already-migrated database — the upgrade window the v6
+    entity columns' treatment documented first — and v8 never re-runs, so
+    the row's norm columns stay ``NULL``. The search's ``COALESCE``
+    fallback is what keeps such a row findable by its raw text instead of
+    invisible, at the documented cost: a spelling that differs from the
+    raw text only in non-ASCII case is out of reach, because the query is
+    always bound folded.
+    """
+
+    async def test_a_row_written_after_the_migration_is_findable_by_its_raw_text(
+        self, tmp_path: Path
+    ) -> None:
+        """The raw spelling, its ASCII case, and a phrase find it; ``rösti`` does not.
+
+        Every arm reads ``COALESCE(norm, raw)``, so each answers over the
+        raw text — the binding the search had before the fold, which is
+        the floor the fallback degrades to. The non-ASCII fold the stored
+        norm would have answered is the part of the contract the raw text
+        cannot give: not from ``'rösti'`` (a different case) and not from
+        ``'RÖSTI'`` (the pattern is folded before it is compared, so the
+        exact non-ASCII spelling is out of reach too).
+        """
+        path = tmp_path / "paa.db"
+        db = Database(path)
+        await db.connect()
+        await db.close()
+        _write_fact_without_norms(path)
+
+        db = Database(path)
+        await db.connect()
+        try:
+            row = await db.fetch_one(
+                f"SELECT predicate_norm, object_value_norm FROM {_TABLE} WHERE id = ?",
+                (_FACT_ID,),
+            )
+            assert row is not None
+            # v8 records itself applied and never re-runs, so the window
+            # row keeps its NULL norms — the premise of every assert below.
+            assert row["predicate_norm"] is None
+            assert row["object_value_norm"] is None
+
+            repo = FactRepository(db)
+            expected = [("LEGACY", "waits for the RÖSTI")]
+            assert await _search_pairs(repo, "LEGACY") == expected
+            assert await _search_pairs(repo, "legacy") == expected
+            assert await _search_pairs(repo, "WAITS") == expected
+            assert await _search_pairs(repo, "deploys LEGACY") == expected
+            assert await _search_pairs(repo, "rösti") == []
+            assert await _search_pairs(repo, "RÖSTI") == []
         finally:
             await db.close()
 
