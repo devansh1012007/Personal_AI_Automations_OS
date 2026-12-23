@@ -390,25 +390,80 @@ def _rebuild_marketplace_without_pipeline(conn: sqlite3.Connection) -> None:
     conn.execute(_REBUILD_MARKETPLACE_INDEX)
 
 
+def _rebuild_entity_without_entity_seq(conn: sqlite3.Connection) -> None:
+    """The inverse of v8: the entity table back to its implicit rowid.
+
+    A PRIMARY KEY column cannot be dropped, so the table is rebuilt under
+    the rename dance. ``PRAGMA legacy_alter_table`` keeps the three FK
+    children's text naming ``hot_serving_entity_index`` through both
+    renames — it is only effective outside a transaction (the helper's
+    connection is in full autocommit) and only with foreign keys off
+    (the plain ``_raw`` connection's default), the two findings that made
+    the migration itself rebuild the children instead. The copy writes
+    ``entity_seq`` back into the implicit rowid, so the FTS correspondence
+    survives the round trip; the sync triggers are dropped here and
+    recreated by the v6 reversal below (it swaps them to the raw-text
+    form anyway), which also drops the norm columns they reference.
+    """
+    conn.execute("DROP TRIGGER IF EXISTS trg_entity_fts_insert")
+    conn.execute("DROP TRIGGER IF EXISTS trg_entity_fts_delete")
+    conn.execute("DROP TRIGGER IF EXISTS trg_entity_fts_update")
+    conn.execute(
+        "CREATE TABLE hot_serving_entity_index_pre_v8 ("
+        "    id                TEXT PRIMARY KEY,"
+        "    class             TEXT NOT NULL,"
+        "    canonical_name    TEXT NOT NULL UNIQUE,"
+        "    aliases           TEXT NOT NULL DEFAULT '[]',"
+        "    importance_weight REAL NOT NULL DEFAULT 0.5,"
+        "    confidence_rating REAL NOT NULL DEFAULT 1.0,"
+        "    attributes        TEXT NOT NULL DEFAULT '{}',"
+        "    created_at        TEXT NOT NULL,"
+        "    updated_at        TEXT NOT NULL,"
+        "    canonical_name_norm TEXT,"
+        "    aliases_norm        TEXT,"
+        "    CONSTRAINT ck_entity_importance CHECK (importance_weight BETWEEN 0.0 AND 1.0),"
+        "    CONSTRAINT ck_entity_confidence CHECK (confidence_rating BETWEEN 0.0 AND 1.0),"
+        "    CONSTRAINT ck_entity_aliases_json CHECK (json_valid(aliases)),"
+        "    CONSTRAINT ck_entity_attrs_json CHECK (json_valid(attributes))"
+        ") STRICT"
+    )
+    conn.execute(
+        "INSERT INTO hot_serving_entity_index_pre_v8 ("
+        "rowid, id, class, canonical_name, aliases, importance_weight,"
+        " confidence_rating, attributes, created_at, updated_at,"
+        " canonical_name_norm, aliases_norm) "
+        "SELECT entity_seq, id, class, canonical_name, aliases, importance_weight,"
+        " confidence_rating, attributes, created_at, updated_at,"
+        " canonical_name_norm, aliases_norm FROM hot_serving_entity_index"
+    )
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    conn.execute("ALTER TABLE hot_serving_entity_index RENAME TO hot_serving_entity_index_v8")
+    conn.execute(
+        "ALTER TABLE hot_serving_entity_index_pre_v8 RENAME TO hot_serving_entity_index"
+    )
+    conn.execute("PRAGMA legacy_alter_table=OFF")
+    conn.execute("DROP TABLE hot_serving_entity_index_v8")
+
+
 def _reverse_shape_after(path: Path, *, drop_arrival: bool) -> None:
     """Undo every SQLite shape change the versions above the target made.
 
-    One helper, used by all three downgrade helpers: version 8's fact norm
-    columns, version 7's marketplace rebuild, version 6's norm columns (with
-    the FTS trigger swap), version 5's tier columns, and — when
-    ``drop_arrival`` — version 2's arrival columns and the triggers that
-    fill them. Each reversal is the exact inverse of the migration that
-    made the change, so the databases these helpers build are states a
-    real deployment could actually have been in.
+    One helper, used by all three downgrade helpers: version 8's entity
+    rebuild (the rowid back to implicit), version 7's marketplace rebuild,
+    version 6's norm columns (with the FTS trigger swap), version 5's tier
+    columns, and — when ``drop_arrival`` — version 2's arrival columns and
+    the triggers that fill them. Each reversal is the exact inverse of the
+    migration that made the change, so the databases these helpers build
+    are states a real deployment could actually have been in.
     """
     conn = _raw(path)
+    # Full autocommit: the v8 reversal's PRAGMA legacy_alter_table is a
+    # silent no-op inside a transaction, and every statement here is one
+    # the shape either gains or loses — there is no partial state worth
+    # rolling back on a helper that exists to build an old shape.
+    conn.isolation_level = None
     try:
-        conn.execute(
-            "ALTER TABLE hot_serving_active_facts DROP COLUMN object_value_norm"
-        )
-        conn.execute(
-            "ALTER TABLE hot_serving_active_facts DROP COLUMN predicate_norm"
-        )
+        _rebuild_entity_without_entity_seq(conn)
         _rebuild_marketplace_without_pipeline(conn)
         for name in _OLD_FTS_TRIGGERS:
             conn.execute(f"DROP TRIGGER IF EXISTS {name}")

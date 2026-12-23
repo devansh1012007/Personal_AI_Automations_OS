@@ -170,7 +170,7 @@ def _stored_table_sql(path: Path) -> str:
 
 def test_schema_version_is_seven() -> None:
     """The migration list's last entry names this migration's version."""
-    assert SCHEMA_VERSION == 8
+    assert SCHEMA_VERSION == 9
 
 
 async def test_a_fresh_database_admits_the_pipeline_kind(tmp_path: Path) -> None:

@@ -7,19 +7,19 @@ read from the current working directory.
 ## Configuration precedence
 
 **explicit kwargs > environment (`PAA_*`) > `.env` file > defaults**
-(`config.py:7`). `get_settings()` is `lru_cache`d (`config.py:516`); callers
-that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1551`).
+(`config.py:7`). `get_settings()` is `lru_cache`d (`config.py:536`); callers
+that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1581`).
 
 ## Two-layer .env reading
 
 `.env` is read by **two** layers:
-1. **pydantic-settings** for `PAA_*` settings fields (`config.py:416`).
-2. **`dotenv_value(name)`** (`config.py:1416`) for variables that are *not*
+1. **pydantic-settings** for `PAA_*` settings fields (`config.py:436`).
+2. **`dotenv_value(name)`** (`config.py:1446`) for variables that are *not*
    settings fields — chiefly each provider's API key, named per registry row
    (`registry.ProviderSpec.api_key_env`). It parses `.env` **without** writing
    to `os.environ` (which would inject every `PAA_*` line into the process,
    including test runs). Environment still wins; `reset_dotenv_cache()` exists
-   for tests that chdir (`config.py:528`).
+   for tests that chdir (`config.py:548`).
 
 ## `paa init` — the guided way to write this file
 
@@ -65,8 +65,8 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `mcp` | `MCPSettings()` | SPEC 2 W4 MCP server |
 
 `_propagate_home` re-roots storage paths when `home` is overridden directly
-(`config.py:1482`). `ensure_directories()` creates all state dirs
-(`config.py:1506`).
+(`config.py:1512`). `ensure_directories()` creates all state dirs
+(`config.py:1526`).
 
 ### `StorageSettings`
 
@@ -93,7 +93,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `vault_path` | `~/.paa/vault` | World model |
 | `workspace_root` | `~/.paa/workspaces` | Sandbox jail root |
 | `zstd_level` | `3` (1–22) | CAS compression |
-| `zstd_level` validator | ge=1, le=22 | `config.py:141` |
+| `zstd_level` validator | ge=1, le=22 | `config.py:171` |
 | `all_paths()` | — | Directories that must exist before boot |
 
 The pre-ADR-0026 names — `minio_endpoint`, `minio_bucket`, `minio_secure`,
@@ -301,10 +301,10 @@ Provider `api_key_env` tuples are defined per row in `registry.py:_SPECS`
 
 ## Validation
 
-- `SettingsConfigDict(validate_default=True)` (`config.py:1331`) — defaults are
+- `SettingsConfigDict(validate_default=True)` (`config.py:1351`) — defaults are
   validated too.
 - `extra="ignore"` — unknown `PAA_*` fields are ignored, not errors
-  (`config.py:1334-1341`).
+  (`config.py:1354-1361`).
 - A variable defined in `.env.example` but never consumed by the application
   is **not** an active runtime setting.
 
