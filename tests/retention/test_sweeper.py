@@ -17,8 +17,10 @@ from typing import Any
 
 import pytest
 
+from paa.config import QueueSettings
 from paa.retention.sweeper import RetentionSweeper, _read_vacuum_marker
-from paa.storage.relational.database import to_iso
+from paa.storage.queue.redis_backend import RedisMessageQueue
+from paa.storage.relational.database import dumps, to_iso
 from tests.retention.conftest import (
     NOW,
     retention_settings,
@@ -30,6 +32,7 @@ from tests.retention.conftest import (
     seed_recovery_mark,
     seed_signal_with_blob,
 )
+from tests.storage.test_queue_retention import _envelope, _RecordingRedisClient
 
 
 def _sweeper(
@@ -138,6 +141,44 @@ async def test_dead_letter_deletion_names_every_removed_id(
     logged_ids = {entry.get("message_id") for entry in expired}
     assert logged_ids == set(ids)
     assert len(expired) == 3
+
+
+async def test_dead_letter_census_reads_the_queue_backend_not_the_table(
+    db: Any, runs: Any
+) -> None:
+    """Dry == wet for dead letters on the Redis topology (the W2-FIX-H P2).
+
+    The census used to be SQL over ``queue_messages`` — a table the Redis
+    backend never writes — so the dry preview honestly reported
+    scanned=0/would_delete=0 while the wet sweep deleted the real letters
+    off the dead keys: a false zero an operator reads before flipping
+    ``dry_run`` off. The census now asks the queue backend, so the preview
+    names exactly what the wet sweep deletes on every topology.
+    """
+    client = _RecordingRedisClient()
+    queue = RedisMessageQueue(settings=QueueSettings(), client=client, namespace="paa:test")
+    cutoff_ms = int((NOW - timedelta(days=30)).timestamp() * 1000)
+    dead_key = "paa:test:workers:alloc:dead"
+    # Four letters older than the 30-day cutoff, one younger than it.
+    client.streams[dead_key] = [
+        (f"{cutoff_ms - 1}-1", {"d": dumps(_envelope())}) for _ in range(4)
+    ] + [(f"{cutoff_ms + 86_400_000}-1", {"d": dumps(_envelope())})]
+
+    dry = await RetentionSweeper(db, retention_settings(), queue=queue, runs=runs).sweep(
+        now=NOW, dry_run=True
+    )
+
+    assert dry.queue_dead.scanned == 4
+    assert dry.queue_dead.would_delete == 4
+    assert dry.queue_done.scanned == 0  # the done domain's honest no-op: no rows
+
+    wet = await RetentionSweeper(db, retention_settings(), queue=queue, runs=runs).sweep(
+        now=NOW, dry_run=False
+    )
+
+    assert wet.queue_dead.deleted == 4  # dry == wet, on the real topology
+    remaining = [entry_id for entry_id, _ in client.streams[dead_key]]
+    assert remaining == [f"{cutoff_ms + 86_400_000}-1"]
 
 
 # -- recovery marks (INV-10 F-3) ---------------------------------------------

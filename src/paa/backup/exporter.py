@@ -31,10 +31,13 @@ for cursor-based shipping of *event views*; this door's contract is
 restorability.
 
 **Secrets never travel.** The file walk never enters the secret exclusion
-list (the attest signing key, broker credentials, the API token, ``.env``),
-and every *row* the table pass writes is scanned with the attest bundle's
-secret-shape corpus — the precedent the attestation builder set when it
-refused to bundle secret-looking material into a portable artifact
+list (the attest signing key, broker credentials, the API token, ``.env``) —
+read component-wise (:func:`paa.backup.manifest.is_secret_excluded_path`),
+so a ``workspaces/<task>/.env`` dropped by an untrusted plan step or a git
+clone is excluded exactly as a root ``.env`` is — and every *row* the table
+pass writes is scanned with the attest bundle's secret-shape corpus — the
+precedent the attestation builder set when it refused to bundle
+secret-looking material into a portable artifact
 [VERIFIED src/paa/attest/bundle.py:105-127] — so a secret that leaked *into
 data* refuses the export at the source rather than shipping. The specialist
 evidence rows carry publisher public keys and signatures — evidence
@@ -88,6 +91,7 @@ from paa.backup.manifest import (
     REBUILD_INSTRUCTIONS,
     SECRET_EXCLUDED_PATHS,
     WORKSPACE_ROOT,
+    is_secret_excluded_path,
     write_manifest,
 )
 from paa.config import Settings
@@ -373,16 +377,6 @@ def _write_blob(
 # ---------------------------------------------------------------------------
 
 
-def _is_excluded(rel: str) -> bool:
-    """Whether a home-relative path is in the secret exclusion list."""
-    for entry in SECRET_EXCLUDED_PATHS:
-        if entry.endswith("/") and rel.startswith(entry):
-            return True
-        if rel == entry:
-            return True
-    return False
-
-
 def _iter_tree_files(root: Path) -> Iterator[Path]:
     """Every regular file under ``root``, sorted for a deterministic set.
 
@@ -439,7 +433,7 @@ def _write_files_tree(
         skipped_symlinks += _count_tree_symlinks(root)
         for path in _iter_tree_files(root):
             rel = path.relative_to(home).as_posix()
-            if _is_excluded(rel):
+            if is_secret_excluded_path(rel):
                 continue
             destination = files_dir / rel
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -486,8 +480,21 @@ def _signing_material(home: Path) -> dict[str, Any]:
     public_b64 = parsed.get("public_b64")
     if not isinstance(public_b64, str) or not public_b64:
         raise BackupRefusal(f"{key_path} has no public_b64 field to identify")
+    try:
+        public_b64_bytes = public_b64.encode("ascii")
+    except UnicodeEncodeError as exc:
+        # The identity is the digest of base64 *text* — ASCII by definition —
+        # so anything else in the field is a hostile key file, and a hostile
+        # set is a named refusal, never a traceback. The value itself is
+        # deliberately not repeated here.
+        raise BackupRefusal(
+            f"{key_path} has a non-ASCII public_b64 field ({type(exc).__name__}) — "
+            "the manifest's signing-material identity is a digest over base64 "
+            "text, which is ASCII by definition; fix or remove the key before "
+            "exporting"
+        ) from exc
     return {
-        "attest_key_id": hashlib.sha256(public_b64.encode("ascii")).hexdigest(),
+        "attest_key_id": hashlib.sha256(public_b64_bytes).hexdigest(),
         "algorithm": str(parsed.get("algorithm", "")) or None,
         "secure": bool(parsed.get("secure", False)),
     }
