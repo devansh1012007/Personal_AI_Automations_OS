@@ -1108,13 +1108,13 @@ class Runtime:
                     if isinstance(resource, dict):
                         peak = resource.get("peak_rss_mb")
                         measured_peak: float | None = None
-                        if (
-                            isinstance(peak, (int, float))
-                            and not isinstance(peak, bool)
-                            and math.isfinite(float(peak))
-                            and float(peak) >= 0
-                        ):
-                            measured_peak = float(peak)
+                        if isinstance(peak, (int, float)) and not isinstance(peak, bool):
+                            try:
+                                candidate = float(peak)
+                            except OverflowError:
+                                candidate = float("inf")
+                            if math.isfinite(candidate) and candidate >= 0:
+                                measured_peak = candidate
                         resource_measurements.append(
                             {
                                 "step_index": payload.get("step_index"),
@@ -1128,7 +1128,7 @@ class Runtime:
                         )
                     skill = payload.get("skill_name")
                     if isinstance(skill, str) and skill.strip():
-                        skill_names.add(skill.strip())
+                        skill_names.add(skill.strip()[:128])
             except Exception as exc:
                 evidence_status = "ledger_read_failed"
                 log.warning("runtime.run_evidence_read_failed",
