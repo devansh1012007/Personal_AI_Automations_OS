@@ -280,7 +280,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-18-09 | Low | consistency | paa.chat.context_bundle | src/paa/chat/context_bundle.py:250-252 (`floorless = gatherer_settings.model_cop | confirmed | not individually verified | OPEN |
 | F-18-11 | Low | correctness / docs | paa.tui.dispatcher / runner | src/paa/tui/dispatcher.py:107-113 (`--note=`/`--note ` tokens are parsed then `p | confirmed | not individually verified | OPEN |
 | F-18-13 | Low | ux / consistency | paa.tui.chat.app | src/paa/tui/chat/app.py:580-584 (`except Exception` -> `chat.stream.mark_cancell | confirmed | not individually verified | OPEN |
-| F-18-14 | Low | consistency | paa.tui.chat.app / paa.chat.loop | src/paa/tui/chat/app.py:1157-1159 (`action_quit` -> `self.exit()` without checki | likely | not individually verified | OPEN |
+| F-18-14 | Low | consistency | paa.tui.chat.app / paa.chat.loop | `src/paa/tui/chat/app.py:1310-1313` (`action_quit` awaits `_stop_turn()` before `self.exit()`) | confirmed | superseded by current implementation | SUPERSEDED |
 | F-18-15 | Low | ux / continuity | paa.chat.loop / paa.tui.chat.app | src/paa/chat/loop.py:1064-1068 (remember runs only after think completes — a can | confirmed | not individually verified | OPEN |
 | F-18-16 | Low | ux | paa.tui.chat.app | src/paa/tui/chat/app.py:444-459 (`iter_by_channel(CHAT_CHANNEL, newest_first=Tru | confirmed | not individually verified | OPEN |
 | F-18-17 | Low | correctness | paa.chat.loop | src/paa/chat/loop.py:1040-1062 (`skill_results=(result_text,)` each iteration —  | confirmed | not individually verified | OPEN |
