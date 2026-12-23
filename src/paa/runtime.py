@@ -27,6 +27,7 @@ lives.
 from __future__ import annotations
 
 import contextlib
+import math
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -202,14 +203,19 @@ class RouterModelAdapter:
             max_tokens=int(kwargs.get("max_tokens", 1024)),
         )
         correlation_id = kwargs.get("correlation_id")
-        turn = await self._router.complete_structured_with_usage(
-            request,
-            schema,
-            modality=kwargs.get("modality", ComplexityModality.STANDARD),
-            permission_mode=kwargs.get("permission_mode", self._default_mode),
-            correlation_id=correlation_id,
-            reason=kwargs.get("reason"),
-        )
+        try:
+            turn = await self._router.complete_structured_with_usage(
+                request,
+                schema,
+                modality=kwargs.get("modality", ComplexityModality.STANDARD),
+                permission_mode=kwargs.get("permission_mode", self._default_mode),
+                correlation_id=correlation_id,
+                reason=kwargs.get("reason"),
+            )
+        except Exception:
+            if self._usage_recorder is not None:
+                self._usage_recorder.record_failure(correlation_id)
+            raise
         if self._usage_recorder is not None:
             # The one production feed of CostEstimator.record_usage (T-309,
             # INV-06 §(c)): each surfaced turn is fed exactly once, at the
@@ -326,6 +332,7 @@ class TurnUsageRecorder:
             "reported_samples": 0,
             "unreported_samples": 0,
             "partial_samples": 0,
+            "failed_calls": 0,
             "escalated_calls": 0,
             "provider_usage": {},
         }
@@ -361,6 +368,20 @@ class TurnUsageRecorder:
         """
         return self._unattributed
 
+    def record_failure(self, correlation_id: uuid.UUID | str | None) -> None:
+        """Record a failed call without misclassifying it as unknown usage.
+
+        A failed provider call returned no usage sample, so it is not an
+        unreported-sample increment. Provider identity is omitted because
+        no response exists and guessing from a concurrent or prior call would
+        misattribute the failure.
+        """
+        key = _usage_key(correlation_id)
+        summary = self._run_usage.get(key) if key is not None else None
+        if summary is not None:
+            summary["failed_calls"] += 1
+        if self._metrics is not None:
+            self._metrics.counter("model_failures", provider="unknown", model="unknown")
     def record(self, correlation_id: uuid.UUID | str | None, usage: TurnUsage | None) -> None:
         """Feed one surfaced usage sample to its run and the runtime metrics.
 
@@ -877,6 +898,7 @@ class Runtime:
                 log.info("runtime.usage", **usage_block)
             if run_telemetry is not None:
                 run_telemetry["trace_id"] = trace_id
+                run_telemetry["correlation_id"] = str(correlation_id)
                 run_telemetry["usage"] = usage_block
 
     async def _dispatch(self, correlation_id: CorrelationId | uuid.UUID) -> Any:
@@ -1031,17 +1053,17 @@ class Runtime:
     async def _persist_run_telemetry(
         self, run_telemetry: dict[str, Any], span: Span | None
     ) -> None:
-        """Persist the finished span and a truthful runtime telemetry snapshot.
+        """Persist a finished span and evidence-backed run telemetry.
 
-        This is a second, partial finish after the run row's exit code was
-        written. The repository's COALESCE/idempotent finish contract keeps
-        that first terminal decision and its timestamp intact. Process-wide
-        metric counters are explicitly labelled as cumulative; model usage is
-        separately scoped to the run that supplied the correlation id.
+        Process-wide counters are labelled as cumulative; model usage is
+        scoped to this run. Resource peaks are read from whitelisted
+        per-step watchdog facts already carried by the ledger, never
+        estimated from a process-wide high-water mark.
         """
         trace_id = run_telemetry.get("trace_id")
         if not isinstance(trace_id, str) or self.runs is None or span is None:
             return
+
         usage = run_telemetry.get("usage")
         if not isinstance(usage, dict):
             usage = {}
@@ -1049,25 +1071,119 @@ class Runtime:
         if not isinstance(providers, dict):
             providers = {}
         model_used = next(iter(providers)) if len(providers) == 1 else None
+        if isinstance(model_used, str) and "unknown" in model_used:
+            model_used = None
+
         reported = int(usage.get("reported_samples", 0))
         unreported = int(usage.get("unreported_samples", 0))
         partial = int(usage.get("partial_samples", 0))
+        failed = int(usage.get("failed_calls", 0))
         tokens_consumed: int | None = None
         if reported > 0 and unreported == 0 and partial == 0:
             tokens_consumed = int(usage.get("reported_prompt_tokens", 0)) + int(
                 usage.get("reported_completion_tokens", 0)
             )
+        if reported == 0 and failed == 0:
+            token_usage_status = "not_observed"
+        elif reported == 0:
+            token_usage_status = "failed_without_usage"
+        elif unreported > 0 or partial > 0:
+            token_usage_status = "partial"
+        else:
+            token_usage_status = "complete"
+
         escalated: bool | None = bool(usage.get("escalated_calls", 0)) if providers else None
+        resource_measurements: list[dict[str, Any]] = []
+        skill_names: set[str] = set()
+        evidence_status = "available"
+        correlation_value = run_telemetry.get("correlation_id")
+        if isinstance(correlation_value, str):
+            try:
+                events = await self.ledger.read_correlation(uuid.UUID(correlation_value))
+                for event in events:
+                    payload = event.payload
+                    if not isinstance(payload, dict):
+                        continue
+                    resource = payload.get("resource_usage")
+                    if isinstance(resource, dict):
+                        peak = resource.get("peak_rss_mb")
+                        measured_peak: float | None = None
+                        if (
+                            isinstance(peak, (int, float))
+                            and not isinstance(peak, bool)
+                            and math.isfinite(float(peak))
+                            and float(peak) >= 0
+                        ):
+                            measured_peak = float(peak)
+                        resource_measurements.append(
+                            {
+                                "step_index": payload.get("step_index"),
+                                "event_type": event.event_type.value,
+                                "peak_rss_mb": measured_peak,
+                                "availability": resource.get(
+                                    "availability",
+                                    "measured" if measured_peak is not None else "not_reported",
+                                ),
+                            }
+                        )
+                    skill = payload.get("skill_name")
+                    if isinstance(skill, str) and skill.strip():
+                        skill_names.add(skill.strip())
+            except Exception as exc:
+                evidence_status = "ledger_read_failed"
+                log.warning("runtime.run_evidence_read_failed",
+                    correlation_id=correlation_value, error=redact(str(exc))
+                )
+        else:
+            evidence_status = "correlation_id_unavailable"
+
+        measured_peaks = [
+            item["peak_rss_mb"]
+            for item in resource_measurements
+            if isinstance(item.get("peak_rss_mb"), (int, float))
+            and not isinstance(item.get("peak_rss_mb"), bool)
+        ]
+        peak_rss_mb = max(measured_peaks) if measured_peaks else None
+        resource_availability = (
+            "measured" if peak_rss_mb is not None
+            else "not_reported" if not resource_measurements
+            else "measurement_unavailable"
+        )
+        for measurement in resource_measurements:
+            sample = measurement.get("peak_rss_mb")
+            if isinstance(sample, (int, float)) and not isinstance(sample, bool):
+                self.metrics.observe("sandbox_step_peak_rss_mb", float(sample))
+            else:
+                self.metrics.counter("sandbox_steps_unmeasured")
+
+        skill_name = next(iter(skill_names)) if len(skill_names) == 1 else None
+        span_payload = span.to_dict()
+        if span_payload.get("error") is not None:
+            span_payload["error"] = redact(str(span_payload["error"]))
+
         telemetry = {
             "schema": "paa-run-telemetry/1",
             "scope": "run",
-            "span": span.to_dict(),
+            "span": span_payload,
             "model_usage": usage,
+            "token_usage_status": token_usage_status,
             "metrics_scope": "runtime_process_cumulative",
             "metrics": self.metrics.snapshot(),
             "resource_usage": {
-                "peak_rss_mb": None,
-                "availability": "not_reported_by_the_runtime",
+                "scope": "sandbox_steps",
+                "peak_rss_mb": peak_rss_mb,
+                "availability": resource_availability,
+                "evidence_status": evidence_status,
+                "measurements": resource_measurements,
+            },
+            "skill_attribution": {
+                "skill_name": skill_name,
+                "skill_names": sorted(skill_names),
+                "availability": (
+                    "single_skill" if len(skill_names) == 1
+                    else "multiple_skills" if len(skill_names) > 1
+                    else "not_reported"
+                ),
             },
         }
         try:
@@ -1076,14 +1192,14 @@ class Runtime:
                 exit_code=None,
                 telemetry=telemetry,
                 tokens_consumed=tokens_consumed,
+                peak_rss_mb=peak_rss_mb,
                 model_used=model_used,
                 escalated=escalated,
+                skill_name=skill_name,
             )
         except Exception as exc:
-            log.warning(
-                "runtime.run_telemetry_persist_failed",
-                trace_id=trace_id,
-                error=redact(str(exc)),
+            log.warning("runtime.run_telemetry_persist_failed",
+                trace_id=trace_id, error=redact(str(exc))
             )
 
     async def _recorded_request_field(
