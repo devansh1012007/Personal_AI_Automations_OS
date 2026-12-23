@@ -77,6 +77,7 @@ from paa.improve.proposal import (
 )
 from paa.improve.validation import CommandOutcome, ValidationVerdict, run_validation
 from paa.improvement.reflection import (
+    FRICTION_THRESHOLD,
     DomainFriction,
     ReflectionEngine,
     ReflectionReport,
@@ -928,6 +929,20 @@ class ImproveReflectionLoop:
                     "domains": len(report.domains),
                     "high_friction": 0,
                     "stopped_reason": "clean_history",
+                    # What was looked at, so "nothing to learn" is
+                    # distinguishable from "nothing was looked at".
+                    "window_days": window_days,
+                    "friction_threshold": FRICTION_THRESHOLD,
+                    "domain_friction": [
+                        {
+                            "domain": d.domain,
+                            "corrections": d.corrections,
+                            "rollbacks": d.rollbacks,
+                            "successes": d.successes,
+                            "score": round(d.score, 3),
+                        }
+                        for d in sorted(report.domains, key=lambda d: (-d.score, d.domain))
+                    ],
                 },
             )
 

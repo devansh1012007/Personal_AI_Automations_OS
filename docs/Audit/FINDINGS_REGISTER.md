@@ -13,9 +13,9 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-04-02 (merged alias — see canonical) | High | consistency / docs | ledger.recovery, runtime wiring | `src/paa/runtime.py:685-690` (`RecoveryEngine(ledger, db, requeuer=queue, ...)`  | confirmed | CONFIRMED (agent-27; 4 discoverers) | OPEN |
 | F-05-01 | High | security | agents/policy.py (gate) + agents/reasoni | src/paa/agents/policy.py:351-354 (`if any(s.get("mutates", True) for s in steps) | confirmed | CONFIRMED (agent-27; structural bypass) | OPEN |
 | F-05-02 (merged alias — see canonical) | High | security | coder/permissions.py consumers (cli/pipe | src/paa/cli/pipeline.py:581-588 (`ToolPermissionPolicy(mode=resolved_mode)` — no | confirmed | CONFIRMED (agent-27; production call site agent-16 F-16-02) | OPEN |
-| F-07-01 (merged alias — see canonical) | High | correctness / backend-switch survivabili | memory/facts.py | src/paa/memory/facts.py:1066-1068 (statement arm), with DDL src/paa/storage/rela | likely | CONFIRMED likely (agent-27; PG live-check pending) | OPEN |
+| F-07-01 (merged alias — see canonical) | High | correctness / backend-switch survivabili | memory/facts.py | src/paa/memory/facts.py:1155-1160 (statement arm), with DDL src/paa/storage/rela | likely | CONFIRMED likely (agent-27; PG live-check pending) | OPEN |
 | F-08-01 | High | correctness / integration | src/paa/context/allocator.py + src/paa/d | src/paa/context/allocator.py:337-350 (enqueue to `StreamName.ORCHESTRATOR_CORE`  | confirmed | CONFIRMED, latent (agent-27; downgrade proposed to Medium) | OPEN |
-| F-09-01 | High | correctness / consistency | memory.facts → storage dialect seam | src/paa/memory/facts.py:1067-1069 (arm: `(COALESCE(e.canonical_name, f.entity_id | likely | CONFIRMED likely (agent-27) | OPEN |
+| F-09-01 | High | correctness / consistency | memory.facts → storage dialect seam | src/paa/memory/facts.py:1155-1160 (arm: `(COALESCE(e.canonical_name_norm, e.canonical_name, | likely | CONFIRMED likely (agent-27) | OPEN |
 | F-09-02 (merged alias — see canonical) | High | correctness / consistency | storage.queue (SqliteMessageQueue over R | src/paa/storage/queue/sqlite_backend.py:236-244 (`claim`: `_SELECT_READY_SQL` th | likely | CONFIRMED with corrected premise (agent-12: server topology uses Redis) | OPEN |
 | F-10-01 | High | consistency | memory curator ↔ vector stores | `src/paa/memory/curator.py:446-470`; `src/paa/storage/vector/numpy_backend.py:78 | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-10-02 | High | consistency | storage.vector.embeddings / memory creat | `src/paa/storage/vector/embeddings.py:21-24`, `:281-282`, `:303-304` (claims); ` | confirmed | CONFIRMED (agent-27) | OPEN |
@@ -39,7 +39,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-20-01 | High | performance | chat.loop / storage.coldlake.signals | `src/paa/chat/loop.py:720` (`self._signals.iter_by_channel(CHAT_CHANNEL, newest_ | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-20-02 (merged alias — see canonical) | High | performance | chat.service / chat.session | `src/paa/chat/service.py:260` (`await self.resume_session(session_id)` inside `s | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-20-03 (merged alias — see canonical) | High | performance | ledger.recovery / ledger.store / ledger. | `src/paa/ledger/recovery.py:1177-1183` (`verify_all_chains()` when `verify_chain | confirmed | CONFIRMED (agent-27) | OPEN |
-| F-21-01 | High | testing (parity) | src/paa/memory/facts.py | src/paa/memory/facts.py:1003-1086; tests absent from tests/memory/ (only referen | confirmed | CONFIRMED (agent-27) | OPEN |
+| F-21-01 | High | testing (parity) | src/paa/memory/facts.py | src/paa/memory/facts.py:1006-1089; tests absent from tests/memory/ (only referen | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-21-02 (merged alias — see canonical) | High | testing / consistency | src/paa/ledger/recovery.py, src/paa/runt | src/paa/runtime.py:685-690 (RecoveryEngine built with no `snapshotter=`); src/pa | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-22-01 | High | testing | storage/queue (RedisMessageQueue) + CI + | .github/workflows/ci.yml:120-209 (services: postgres, seaweedfs, rustfs — no red | confirmed | CONFIRMED (orchestrator: ci.yml + compose + agent-21 corroboration) | OPEN |
 | F-23-01 | High | docs (truthfulness) | README.md / acp | README.md:263 ("No ACP server or client exists (an earlier "experimental ACP ser | confirmed | CONFIRMED (orchestrator: README lines vs src/paa/acp/) | OPEN |
@@ -75,8 +75,8 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-05-08 | Medium | auditing/consistency | coder/pipeline.py + cli/pipeline.py | src/paa/cli/pipeline.py:581-588 (facade built with `call_journal` but no `tool_j | confirmed | not individually verified | OPEN |
 | F-06-01 | Medium | security / consistency (effective-vs-req | paa.sandbox.wsl_backend | src/paa/sandbox/wsl_backend.py:128-129 (static `isolation_level`), 310–323 (unsh | confirmed | CONFIRMED (agent-27 spot) | OPEN |
 | F-06-02 | Medium | security (shell command construction) | paa.sandbox.wsl_backend | src/paa/sandbox/wsl_backend.py:329-331 (`env_assignments = " ".join(f"{k}={_shel | confirmed | not individually verified | OPEN |
-| F-06-03 | Medium | security / resource-limit correctness | paa.sandbox.docker_backend, paa.sandbox. | src/paa/sandbox/docker_backend.py:1333 + 1549–1557 (`docker logs` read whole via | confirmed | not individually verified | OPEN |
-| F-06-04 | Medium | security / robustness (resource-limit by | paa.skills.adapters.mcp (SandboxedMcpCli | src/paa/skills/adapters/mcp.py:345 (`self._buffer += chunk`), 336–356 (read loop | confirmed | not individually verified | OPEN |
+| F-06-03 | Medium | security / resource-limit correctness | paa.sandbox.docker_backend, paa.sandbox. | src/paa/sandbox/docker_backend.py:1342 + 1549–1557 (`docker logs` read whole via | confirmed | not individually verified | OPEN |
+| F-06-04 | Medium | security / robustness (resource-limit by | paa.skills.adapters.mcp (SandboxedMcpCli | src/paa/skills/adapters/mcp.py:344 (`self._buffer += chunk`), 336–356 (read loop | confirmed | not individually verified | OPEN |
 | F-06-10 | Medium | testing | paa.sandbox.wsl_backend, tests/sandbox | tests/sandbox/test_wsl_backend.py:1-33 (whole file asserts `describe()` only); t | confirmed | not individually verified | OPEN |
 | F-06-12 | Medium | security / consistency (wave-1 cross-ref | paa.agents.policy, paa.agents.reasoning, | src/paa/sandbox/base.py:8-12 ("The policy layer is expected to refuse high-risk  | confirmed | not individually verified | OPEN |
 | F-07-02 | Medium | correctness | memory/creator.py (consumed by chat + mc | src/paa/chat/loop.py:643-650 and src/paa/mcp/server.py:933-938 call `process_sig | confirmed | not individually verified | OPEN |
@@ -92,7 +92,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-08-05 | Medium | security / consistency | src/paa/agents/reasoning.py, src/paa/cha | src/paa/agents/reasoning.py:189-197 (`_prompt`: `rendered = "\n".join(f"- {e.get | confirmed | not individually verified | OPEN |
 | F-09-03 | Medium | correctness / consistency | storage.queue (SqliteDistributedLock ove | src/paa/storage/queue/sqlite_backend.py:457 (`row["expires_at"] > now_iso`) and  | confirmed | not individually verified | OPEN |
 | F-09-04 | Medium | consistency | storage.relational (shared serializer) + | src/paa/storage/relational/database.py:657-659 (`dumps`, implicit `allow_nan=Tru | confirmed | not individually verified | OPEN |
-| F-09-05 | Medium | correctness / reliability | storage.relational.migrations | src/paa/storage/relational/migrations.py:1488-1491 (residual named in code: "The | confirmed | not individually verified | OPEN |
+| F-09-05 | Medium | correctness / reliability | storage.relational.migrations | src/paa/storage/relational/migrations.py:2079-2081 (residual named in code: "The | confirmed | not individually verified | OPEN |
 | F-09-10 | Medium | testing | tests/storage | tests/storage/test_postgres_contract.py:121-291 (covers `LedgerStore` and `FactR | confirmed | not individually verified | OPEN |
 | F-10-03 | Medium | correctness | storage.vector.numpy_backend | `src/paa/storage/vector/numpy_backend.py:239-251` (mutation loop; crash at `:247 | confirmed | not individually verified | OPEN |
 | F-10-04 | Medium | reliability | storage.vector.numpy_backend | `src/paa/storage/vector/numpy_backend.py:480-525` (`_flush_one` whole-file `os.r | confirmed | not individually verified | OPEN |
@@ -130,7 +130,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-18-06 | Medium | performance | paa.tui.chat.screens | src/paa/tui/chat/screens.py:449-452 (`on_input_changed` -> `run_worker(self.refr | confirmed | not individually verified | OPEN |
 | F-18-07 (merged alias — see canonical) | Medium | performance | paa.chat.service / paa.chat.session | src/paa/chat/service.py:260 (`await self.resume_session(session_id)` at the top  | confirmed | not individually verified | OPEN |
 | F-18-08 | Medium | correctness / policy | paa.chat.loop | src/paa/chat/loop.py:586 (`del role, budget` — `facade.think(prompt, budget=faca | confirmed | not individually verified | OPEN |
-| F-18-10 | Medium | threading | paa.tui.runner | src/paa/tui/runner.py:482-511 (`_read_line`: `asyncio.wait_for(..., timeout=REFR | confirmed | not individually verified | OPEN |
+| F-18-10 | Medium | threading | paa.tui.runner | src/paa/tui/runner.py:521-550 (`_read_line`: `asyncio.wait_for(..., timeout=REFR | confirmed | not individually verified | OPEN |
 | F-18-12 | Medium | robustness / ux | paa.tui.chat.screens / app | src/paa/tui/chat/screens.py:177 (`run_worker(setup_session())`, no error guard:  | likely | not individually verified | OPEN |
 | F-19-03 | Medium | correctness (tamper-evidence verdict) | src/paa/recorder/record.py | src/paa/recorder/record.py:659-669 (problem→flag classification by keyword subst | confirmed | not individually verified | OPEN |
 | F-19-04 | Medium | security / consistency | src/paa/cli/record.py vs src/paa/cli/obs | src/paa/cli/record.py:137-143 (no reserved-key filter) and src/paa/recorder/core.py:292 (`e | confirmed | not individually verified | OPEN |
@@ -183,7 +183,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-26-08 | Medium | reliability | storage/queue + daemon | src/paa/storage/queue/sqlite_backend.py:341-381 and redis_backend.py:429+ (imple | confirmed | not individually verified | OPEN |
 | F-26-10 | Medium | performance / correctness | ledger/events + pipelines/builtin | src/paa/ledger/events.py:271, 440–463 (`BLOB_THRESHOLD_BYTES`, `maybe_blob_paylo | confirmed | not individually verified | OPEN |
 | F-26-13 | Medium | security | chat/extensions + skills/registry | src/paa/chat/extensions.py:646-698 (`activate` → `_activate_staged` rebuilds the | confirmed | not individually verified | OPEN |
-| F-26-14 | Medium | security | skills/adapters/claw_hub + sandbox/subpr | src/paa/skills/adapters/claw_hub.py:448-454 (declares `read_only_mounts`), src/p | confirmed | not individually verified | OPEN |
+| F-26-14 | Medium | security | skills/adapters/claw_hub + sandbox/subpr | src/paa/skills/adapters/claw_hub.py:447-453 (declares `read_only_mounts`), src/p | confirmed | not individually verified | OPEN |
 | F-27-01 | Medium | audit-process | /tmp/paa-full-audit/agents, PROGRESS.md | PROGRESS.md:26-30 (agents 22–26 IN_PROGRESS); `ls agents/` shows 21 reports | confirmed | not individually verified | OPEN |
 | F-27-02 | Medium | security / consistency | src/paa/agents/policy.py | src/paa/agents/policy.py:397-400 (`float(s.get("risk_profile", 0.0)) >= self._se | confirmed | not individually verified | OPEN |
 | F-01-03 | Low | consistency / packaging | src/paa/docssite, pyproject.toml | src/paa/docssite/render.py:30 (`from markdown_it import MarkdownIt`, module scop | confirmed | not individually verified | OPEN |
@@ -212,15 +212,15 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-05-11 (merged alias — see canonical) | Low | correctness/robustness | agents/policy.py | src/paa/agents/policy.py:208 (`_rule_cache`), 267-278 (`_load_rules` returns the | confirmed | not individually verified | OPEN |
 | F-05-12 | Low | consistency | core/types.py | src/paa/core/types.py:547-550 (property: "every mutating call needs explicit hum | confirmed | not individually verified | OPEN |
 | F-05-13 | Low | security | api/app.py + ledger/mandate.py | src/paa/api/app.py:342-345 (`basis=MandateBasis(body.basis)` — client-chosen); s | confirmed | not individually verified | OPEN |
-| F-06-05 | Low | security / consistency | paa.sandbox.base | src/paa/sandbox/base.py:346-353 (`if len(self.env) > 40 and "SYSTEMROOT" in uppe | confirmed | not individually verified | OPEN |
-| F-06-06 | Low | security (path containment / TOCTOU) | paa.sandbox.base, paa.sandbox.docker_bac | src/paa/sandbox/base.py:614-634 (`resolve_workspace` follows symlinks and return | likely | not individually verified | OPEN |
+| F-06-05 | Low | security / consistency | paa.sandbox.base | src/paa/sandbox/base.py:347-354 (`if len(self.env) > 40 and "SYSTEMROOT" in uppe | confirmed | not individually verified | OPEN |
+| F-06-06 | Low | security (path containment / TOCTOU) | paa.sandbox.base, paa.sandbox.docker_bac | src/paa/sandbox/base.py:615-635 (`resolve_workspace` follows symlinks and return | likely | not individually verified | OPEN |
 | F-06-07 | Low | consistency / docs | paa.config.SandboxSettings | src/paa/config.py:488-489 (declaration, docstring "Deny network egress unless th | confirmed | not individually verified | OPEN |
 | F-06-08 | Low | correctness (process cleanup) | paa.sandbox.subprocess_backend | src/paa/sandbox/subprocess_backend.py:1314 (early return when `returncode` is se | confirmed | not individually verified | OPEN |
 | F-06-09 | Low | correctness (process cleanup) | paa.sandbox.wsl_backend | src/paa/sandbox/wsl_backend.py:367-377 (`proc.kill()` on the wsl.exe client; no  | suspected | not individually verified | OPEN |
 | F-07-09 (merged alias — see canonical) | Low | docs / consistency | memory/decay.py + daemon.py | src/paa/memory/decay.py:131-137 ("Evicted facts are compressed to a one-line sum | confirmed | not individually verified | OPEN |
 | F-07-10 | Low | ux / correctness | api/app.py | src/paa/api/app.py:234-252 (`query_facts(entity_id=entity)`, no resolution); con | confirmed | not individually verified | OPEN |
 | F-07-11 | Low | correctness (dedup) | memory/creator.py + memory/curator.py | divergence=0 when values differ only by case: creator.py:1424-1432 with facts.py | confirmed | not individually verified | OPEN |
-| F-07-12 | Low | roadmap gap | memory/facts.py | src/paa/memory/facts.py:894-946 (`supersede`, `supersession_chain`, `latest_vers | confirmed | not individually verified | OPEN |
+| F-07-12 | Low | roadmap gap | memory/facts.py | src/paa/memory/facts.py:921-1003 (`supersede`, `supersession_chain`, `latest_vers | confirmed | not individually verified | OPEN |
 | F-07-13 | Low | consistency | memory/curator.py | src/paa/memory/curator.py:156-161 (injected `MemorySettings` forwarded to DecayS | confirmed | not individually verified | OPEN |
 | F-07-14 | Low | correctness (growth) | memory/contradiction.py | src/paa/memory/contradiction.py:130-157 (no exclusion of facts already parked in | confirmed | not individually verified | OPEN |
 | F-08-06 | Low | correctness / honesty | src/paa/agents/reasoning.py, src/paa/con | src/paa/agents/reasoning.py:184-185 (`elements[:40]`); src/paa/context/budget.py | confirmed | not individually verified | OPEN |
@@ -235,7 +235,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-10-07 | Low | correctness / determinism | storage.vector.numpy_backend + qdrant lo | `src/paa/storage/vector/numpy_backend.py:310-314` (argpartition branch) vs `:316 | likely | not individually verified | OPEN |
 | F-10-08 | Low | correctness | storage.vector.qdrant_backend | `src/paa/storage/vector/qdrant_backend.py:111-116` (`_encode_id` → `str(uuid.UUI | suspected | not individually verified | OPEN |
 | F-10-09 | Low | consistency / roadmap gap | storage.vector.store / agents.policy | `src/paa/storage/vector/store.py:146-158` (spec, "Never decays, never pruned");  | confirmed | not individually verified | OPEN |
-| F-10-10 | Low | consistency | memory creator / relational schema | `src/paa/storage/relational/schema_sqlite.sql:306` (CHECK constraint, mirrored i | confirmed | not individually verified | OPEN |
+| F-10-10 | Low | consistency | memory creator / relational schema | `src/paa/storage/relational/schema_sqlite.sql:315` (CHECK constraint, mirrored i | confirmed | not individually verified | OPEN |
 | F-11-07 | Low | consistency | `paa.storage.graph.sqlite_backend` | `src/paa/storage/graph/sqlite_backend.py:300-303` (`INNER JOIN hot_serving_entit | confirmed | not individually verified | OPEN |
 | F-11-08 | Low | consistency | `paa.storage.graph` (both backends) vs ` | `src/paa/storage/graph/sqlite_backend.py:162-183` (no whitespace collapse, no bl | confirmed | not individually verified | OPEN |
 | F-11-09 | Low | robustness/schema-migration | `paa.storage.graph.kuzu_backend` | `src/paa/storage/graph/kuzu_backend.py:214-227` (`_apply_ddl_sync`), `:103-114`  | confirmed | not individually verified | OPEN |
@@ -250,7 +250,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-13-08 | Low | performance / docs | models/_http | `src/paa/models/_http.py:277-282` (single float `timeout=min(effective_timeout,  | likely | not individually verified | OPEN |
 | F-13-09 | Low | correctness | models/base | `src/paa/models/base.py:762-765` (`if schema.get("additionalProperties") is Fals | confirmed | not individually verified | OPEN |
 | F-13-10 | Low | ux / operations | models/__init__, cli | `src/paa/models/__init__.py:134-139` (echo built as the local tier from settings | confirmed | not individually verified | OPEN |
-| F-14-08 | Low | consistency / ux | skills/adapters/claw_hub | src/paa/skills/adapters/claw_hub.py:410 (frontmatter `env_allowlist` parsed into | confirmed | not individually verified | OPEN |
+| F-14-08 | Low | consistency / ux | skills/adapters/claw_hub | src/paa/skills/adapters/claw_hub.py:409 (frontmatter `env_allowlist` parsed into | confirmed | not individually verified | OPEN |
 | F-14-09 | Low | security | marketplace/package (+ consumers chat/ex | src/paa/marketplace/package.py:342-347 (guard: `name.startswith("/") or ".." in  | confirmed | not individually verified | OPEN |
 | F-14-10 | Low | correctness / security (package trust) | marketplace/registry_client | src/paa/marketplace/registry_client.py:414-420 (`glob(f"{package_name}-*.paapkg" | confirmed | not individually verified | OPEN |
 | F-14-11 | Low | robustness | mcp/protocol + cli/mcp | src/paa/cli/mcp.py:84-86 (`asyncio.StreamReader()` — default 64 KiB limit); src/ | confirmed | not individually verified | OPEN |
@@ -287,7 +287,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-18-18 (merged alias — see canonical) | Low | performance | paa.tui.chat.app / widgets | src/paa/tui/chat/app.py:616-629 (`_stream_buf` is never cleared on flush; each f | confirmed | not individually verified | OPEN |
 | F-18-19 | Low | ux | paa.tui.runner | src/paa/tui/runner.py:67-96 (`_gather_rows` catches Exception, logs `tui.rows_fa | confirmed | not individually verified | OPEN |
 | F-18-20 | Low | robustness | paa.chat.loop / service | src/paa/chat/service.py:258-259 (only an empty-check), src/paa/chat/loop.py:1024 | confirmed | not individually verified | OPEN |
-| F-18-21 | Low | consistency | paa.tui.runner | src/paa/tui/runner.py:567-570 (`rt = await Runtime.build(run_recovery=False)`) | confirmed | not individually verified | OPEN |
+| F-18-21 | Low | consistency | paa.tui.runner | src/paa/tui/runner.py:872 (`rt = await Runtime.build(run_recovery=False)`) | confirmed | not individually verified | OPEN |
 | F-19-09 | Low | operations / log growth | src/paa/observability/runs.py; src/paa/c | src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, | confirmed | not individually verified | OPEN |
 | F-19-10 | Low | performance / robustness | src/paa/observe/bundle.py; src/paa/obser | src/paa/observe/bundle.py:182-190 (`ManifestDiff.to_json` — one full `FileFacts` | confirmed | not individually verified | OPEN |
 | F-19-11 | Low | consistency | src/paa/observability/logging.py; src/pa | src/paa/runtime.py:414 (the sole `bind_correlation` call site in src); src/paa/c | confirmed | not individually verified | OPEN |
@@ -333,12 +333,12 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-03-10 | Nit | correctness | paa.ledger.store | src/paa/ledger/store.py:292-307 (`now = to_iso(event.recorded_at)` used for both | confirmed | not individually verified | OPEN |
 | F-04-13 | Nit | correctness (cosmetic) | ledger.recovery | `src/paa/ledger/recovery.py:1157, 1197, 1213, 1229` (chat/thread/extension/packa | confirmed | not individually verified | OPEN |
 | F-05-14 | Nit | consistency | coder/permissions.py | src/paa/coder/permissions.py:140 (`fnmatch.fnmatch(tool_name, self.tool)` — case | confirmed | not individually verified | OPEN |
-| F-06-13 | Nit | correctness | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:1024-1026 (`stem = f"paa-{spec.parent_task_id  | confirmed | not individually verified | OPEN |
+| F-06-13 | Nit | correctness | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:1033-1035 (`stem = f"paa-{spec.parent_task_id  | confirmed | not individually verified | OPEN |
 | F-06-14 | Nit | robustness | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:245-247, 570–573 (`_healthy` cached forever),  | confirmed | not individually verified | OPEN |
 | F-07-15 | Nit | ux | cli/main.py | src/paa/cli/main.py:1150-1170 (`resolve_entity(entity)` defaults `fuzzy=True`; `En | confirmed | not individually verified | OPEN |
 | F-07-16 | Nit | docs | memory/creator.py | src/paa/memory/creator.py:1834 (caller passes `check_persistence=True`) and 1712 | confirmed | not individually verified | OPEN |
 | F-08-13 | Nit | docs / consistency | src/paa/context/allocator.py, src/paa/st | src/paa/context/allocator.py:53-55 ("``priority`` (task-request priority -> K, d | confirmed | not individually verified | OPEN |
-| F-08-14 | Nit | correctness / honesty | src/paa/improve/pipeline.py | src/paa/improve/pipeline.py:859-865 (`_dt_or` falls back to `datetime.now(UTC)`  | confirmed | not individually verified | OPEN |
+| F-08-14 | Nit | correctness / honesty | src/paa/improve/pipeline.py | src/paa/improve/pipeline.py:860-866 (`_dt_or` falls back to `datetime.now(UTC)`  | confirmed | not individually verified | OPEN |
 | F-09-08 | Nit | robustness | storage.relational.database | src/paa/storage/relational/database.py:551-559 (`_reader` finally: `self._read_p | confirmed | not individually verified | OPEN |
 | F-10-11 | Nit | correctness | storage.vector.embeddings | `src/paa/storage/vector/embeddings.py:218-235` (try wraps only `model.encode`, ` | confirmed | not individually verified | OPEN |
 | F-11-10 | Nit | docs | `paa.storage.graph.kuzu_backend` | `src/paa/storage/graph/kuzu_backend.py:7` and `:19` ("SPEC DEVIATION (docs/adr/0 | confirmed | not individually verified | OPEN |
@@ -370,7 +370,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-01-09 | Improvement | robustness | src/paa/runtime.py | src/paa/runtime.py:1020-1052 (`except Exception` at :1028, :1038, :1048; intent state | confirmed | not individually verified | OPEN |
 | F-03-09 | Improvement | security / docs | storage schema, paa.ledger.store | src/paa/storage/relational/schema_sqlite.sql:36-74 and src/paa/storage/relationa | confirmed | not individually verified | OPEN |
 | F-04-14 | Improvement | correctness (defense-in-depth) | coder.agent vs pipelines.replay | `src/paa/coder/agent.py:378-384` (guidance strings "do not re-run" injected as a | likely | not individually verified | OPEN |
-| F-06-11 | Improvement | security / diagnostics | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:668-689 (`_detect_runtime` = membership in `do | confirmed | not individually verified | OPEN |
+| F-06-11 | Improvement | security / diagnostics | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:677-698 (`_detect_runtime` = membership in `do | confirmed | not individually verified | OPEN |
 | F-09-09 | Improvement | robustness | storage.relational.database | src/paa/storage/relational/database.py:657-659 (`dumps`), contrast src/paa/ledge | confirmed | not individually verified | OPEN |
 | F-10-12 | Improvement | ux | storage.vector.embeddings / agents.polic | `src/paa/storage/vector/embeddings.py:420-432` (impact text covers only `context | confirmed | not individually verified | OPEN |
 | F-12-11 | Improvement | robustness | storage.coldlake | src/paa/storage/coldlake/cas.py:229-257 (`put` holds the whole payload; no cap), | confirmed | not individually verified | OPEN |

@@ -33,6 +33,7 @@ import abc
 import enum
 import os
 import posixpath
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Self
@@ -926,6 +927,17 @@ class Sandbox(abc.ABC):
         Must never raise: the factory calls it to choose a backend, and a
         healthcheck that throws would take down backend selection itself.
         """
+
+    def python_interpreter(self) -> str:
+        """The Python interpreter a skill entrypoint runs under in this backend.
+
+        The default is the host interpreter, which is right for every backend
+        that executes on the host. A backend that runs commands inside its own
+        image must return an interpreter that exists in that image: the host's
+        ``sys.executable`` is a path the container cannot see, so every run
+        fails before the entrypoint starts.
+        """
+        return sys.executable
 
     async def diagnose(self) -> dict[str, Any]:
         """What the backend can say about itself, for ``paa doctor``.
