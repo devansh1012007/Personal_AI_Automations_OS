@@ -454,7 +454,13 @@ class Daemon:
         behaviour); first tick in a daemon's lifetime is a forced dry-run
         preview (the curator's own discipline — these deletes run for the
         first time in production); later ticks follow the operator's
-        ``dry_run``. Observability mirrors curation: one
+        ``dry_run``. The preview is consumed only when the report's summed
+        domain errors are zero: the sweeper never raises (failures are
+        isolated into ``report.<domain>.errors``), so a domain erroring on
+        every tick keeps the daemon in preview — the curation tick's own
+        ``completed_fully and errors == 0`` gate, mirrored — and logs
+        ``daemon.retention_preview_incomplete`` so the liveness trap is
+        visible rather than silent. Observability mirrors curation: one
         ``daemon.retention_started`` and one ``daemon.retention_completed``
         per tick, carrying the full ``RetentionReport.summary()`` — preview
         counts are would-delete counts.
@@ -483,12 +489,32 @@ class Daemon:
             home=self._rt.settings.home,
         )
         report = await sweeper.sweep(dry_run=dry_run)
-        if dry_run:
-            # Consume the preview after a tick that completed without raising
-            # — the curator's rule. With the operator's own ``dry_run`` still
-            # set the ticks stay dry anyway (the class-level flag governs);
-            # once it is flipped off, the next tick runs wet.
+        domain_errors = sum(
+            domain.errors
+            for domain in (
+                report.queue_done,
+                report.queue_dead,
+                report.recovery_marks,
+                report.execution_runs,
+                report.cold_lake,
+                report.db_maintenance,
+            )
+        )
+        if dry_run and domain_errors == 0:
+            # Consume the preview after a tick whose every domain succeeded —
+            # the curation tick's own gate (``completed_fully and
+            # errors == 0``) mirrored. The sweeper never raises: a failing
+            # domain is isolated into ``report.<domain>.errors``, so "returned
+            # without raising" says nothing about whether the preview was
+            # clean, and a domain erroring on every tick would otherwise
+            # graduate the tick to wet without that domain ever having
+            # previewed cleanly — preview-forever is the safe direction, and
+            # the warning below makes it visible. With the operator's own
+            # ``dry_run`` still set the ticks stay dry anyway (the class-level
+            # flag governs); once it is flipped off, the next tick runs wet.
             self._retention_preview_done = True
+        elif dry_run:
+            log.warning("daemon.retention_preview_incomplete", errors=domain_errors)
         log.info("daemon.retention_completed", **report.summary())
         return report
 

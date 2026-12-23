@@ -41,31 +41,31 @@ interval and drains nothing (`daemon.py:182`).
 
 ## 2. Recovery boot sweep
 
-`RecoveryEngine.boot_sweep()` (`recovery.py:1289`), invoked by
+`RecoveryEngine.boot_sweep()` (`recovery.py:1296`), invoked by
 `ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1271`) and by `Runtime.build()`
 (`runtime.py:1238`) and `Daemon.start()` (`daemon.py:108`):
 
 1. `verify_all_chains()` — hash-chain integrity across all lineages; problems
-   are **reported, never auto-repaired** (`recovery.py:1357-1367`).
+   are **reported, never auto-repaired** (`recovery.py:1363-1373`).
 2. `open_correlations()` — reads open lineages from the **head projection**
    (`is_terminal = 0`), never from the queue (`ledger/store.py:353`).
 3. For each head: `project()` → `TaskProjection`:
-   - terminal → `ALREADY_TERMINAL` (repair head projection) (`recovery.py:1485-1489`).
+   - terminal → `ALREADY_TERMINAL` (repair head projection) (`recovery.py:1491-1495`).
    - `AWAITING_HUMAN` → `PARKED_HUMAN`; a crash is never interpreted as consent
-     (`recovery.py:1621-1631`).
-   - `attempts >= max_attempts` → `TASK_ABANDONED` (`recovery.py:1633-1641`).
+     (`recovery.py:1632-1642`).
+   - `attempts >= max_attempts` → `TASK_ABANDONED` (`recovery.py:1644-1652`).
    - `_reconcile_workspace()` — compare disk vs checkpoint manifest; on drift,
      `STATE_ROLLBACK_TRIGGERED` + restore + `ROLLED_BACK`; else `RESUMED`
-     (`recovery.py:1784`).
+     (`recovery.py:1795`).
    - `_requeue()` — enqueue to `StreamName.ORCHESTRATOR_CORE` with `resume_phase`
      and `resume_step_index`; enqueue failure is logged, non-fatal
-     (`recovery.py:1932`).
+     (`recovery.py:1965`).
    - `_record_sweep()` — appends `RECOVERY_REPLAY_COMPLETED` audit event,
      suppressed if the latest event is already one (idempotent sweeps;
-     `src/paa/ledger/recovery.py:1730`).
+     `src/paa/ledger/recovery.py:1741`).
 
 `RecoveryOutcome`: `RESUMED`, `ROLLED_BACK`, `PARKED_HUMAN`, `ABANDONED`,
-`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:160-176`).
+`UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:162-178`).
 
 Idempotent by design — running the sweep twice yields the same end state
 (`recovery.py:20`).
@@ -101,7 +101,7 @@ lineages. The event vocabulary (`src/paa/core/types.py:129`):
 - Queue `max_delivery_attempts` (default 3) governs message redelivery
   (`config.py:685`).
 - Recovery `max_attempts` (default 3, from `QueueSettings.max_delivery_attempts`)
-  governs re-queue retries; beyond it → `TASK_ABANDONED` (`recovery.py:1633-1641`).
+  governs re-queue retries; beyond it → `TASK_ABANDONED` (`recovery.py:1644-1652`).
 
 ## 5. Concurrency controls
 
@@ -121,9 +121,9 @@ lineages. The event vocabulary (`src/paa/core/types.py:129`):
 | Task run exception | Logged, message nacked (redelivery) (`daemon.py:232`) |
 | Orchestrator `PaaError` | `EXECUTION_FAILED` event, re-project, return error (`src/paa/agents/orchestrator.py:467`) |
 | Sandbox step failure | `VALIDATION_FAILED`; retry up to budget (`src/paa/pipelines/builtin.py:812`) |
-| Recovery single lineage failure | Logged as `UNRECOVERABLE`; sweep continues (`recovery.py:1420-1431`) |
-| Hash-chain problem | Reported in `RecoveryReport.chain_problems`, never repaired (`recovery.py:1357-1367`) |
-| Queue enqueue failure in recovery | Logged, non-fatal; ledger already records the task as open (`recovery.py:2001-2006`) |
+| Recovery single lineage failure | Logged as `UNRECOVERABLE`; sweep continues (`recovery.py:1426-1437`) |
+| Hash-chain problem | Reported in `RecoveryReport.chain_problems`, never repaired (`recovery.py:1363-1373`) |
+| Queue enqueue failure in recovery | Logged, non-fatal; ledger already records the task as open (`recovery.py:2012-2017`) |
 
 ## 7. What is NOT present (honest gaps)
 

@@ -177,6 +177,44 @@ class TestSegmentInvariants:
         assert load_thread(paa_home, record.id).status is ThreadStatus.CLOSED
 
 
+class TestTheApprovalOptInStamp:
+    """The approval-preset opt-in is stamped on the segment the engine
+    opens — the STARTED row's fast-handle half: it survives the save/load
+    round trip, a close keeps the stamp it was opened with, and the
+    default posture is the explicit-sandbox one."""
+
+    def test_the_stamp_round_trips_through_the_record(self, paa_home: Path) -> None:
+        record = make_thread()
+        record.open_segment(
+            Segment(
+                segment_id="seg-1",
+                harness="codex",
+                started_at="2026-12-23T00:00:01.000+00:00",
+                packet_sha256="a" * 64,
+                approve_for_me=True,
+            )
+        )
+        save_thread(paa_home, record)
+
+        loaded = load_thread(paa_home, record.id)
+        assert loaded.segments[0].approve_for_me is True
+
+    def test_a_close_keeps_the_stamp_it_was_opened_with(self) -> None:
+        """``close_segment`` fills only the end fields: the opened half —
+        posture included — is the append-mostly contract."""
+        record = make_thread()
+        record.open_segment(
+            _segment("seg-1").model_copy(
+                update={"harness": "codex", "approve_for_me": True}
+            )
+        )
+        closed = _close(record, "seg-1")
+        assert closed.approve_for_me is True
+
+    def test_the_default_posture_is_the_explicit_sandbox_one(self) -> None:
+        assert _segment().approve_for_me is False
+
+
 class TestListing:
     def test_list_is_empty_when_no_threads_directory_exists(self, paa_home: Path) -> None:
         assert list_threads(paa_home) == []

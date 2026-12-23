@@ -147,10 +147,16 @@ class ContradictionDetector:
         connection is exactly the check-then-write race it exists to
         close, so the re-check must read the same snapshot the writes land
         in.
+
+        Each incumbent carries its parsed ``provenance`` because the
+        creator's pair threshold keys on *which extractor rule wrote each
+        side* of the pair — and the sentence fact may be the incumbent
+        rather than the challenger. Without it the threshold only ever saw
+        the challenger's half.
         """
         sql = (
             "SELECT id, entity_id, predicate, object_value, initial_confidence, "
-            "       memory_domain, last_queried_at "
+            "       memory_domain, last_queried_at, provenance "
             "FROM hot_serving_active_facts "
             "WHERE entity_id = ? AND predicate = ? AND object_value != ? "
             "  AND superseded_by IS NULL"
@@ -166,7 +172,11 @@ class ContradictionDetector:
         # immutable-at-write C0. Otherwise a fact that has sat unused beyond
         # its domain decay horizon can still trigger a high-confidence human
         # quarantine. Parse timestamps through the shared substrate helper:
-        # SQLite returns TEXT while PostgreSQL returns datetime objects.
+        # SQLite returns TEXT while PostgreSQL returns datetime objects. The
+        # provenance column goes through the file's own ``_loads`` (it parses
+        # either substrate's shape) so the incumbent's provenance arrives as
+        # the dict the creator's pair threshold reads — the same shape the
+        # challenger's carries.
         from paa.memory.decay import effective_confidence
         from paa.storage.relational.database import from_iso, utc_now
 
@@ -174,6 +184,7 @@ class ContradictionDetector:
         incumbents: list[dict[str, Any]] = []
         for row in rows:
             fact = dict(row)
+            fact["provenance"] = _loads(fact.get("provenance"))
             last_queried_at = fact.get("last_queried_at")
             initial = float(fact.get("initial_confidence", 1.0))
             if last_queried_at is None:
@@ -195,7 +206,11 @@ class ContradictionDetector:
         similarity: float,
         *,
         value_divergence: float | None = None,
+        threshold: float | None = None,
     ) -> ConflictAssessment:
+        effective_threshold = self._threshold if threshold is None else float(threshold)
+        if not 0.0 <= effective_threshold <= 1.0:
+            raise ValueError("threshold must be between 0 and 1")
         score = conflict_score(
             similarity,
             float(incumbent.get("confidence", incumbent.get("initial_confidence", 1.0))),
@@ -203,11 +218,11 @@ class ContradictionDetector:
             value_divergence=value_divergence if self._use_divergence else None,
         )
         return ConflictAssessment(
-            is_conflict=score >= self._threshold,
+            is_conflict=score >= effective_threshold,
             score=score,
             incumbent=incumbent,
             challenger=challenger,
-            threshold=self._threshold,
+            threshold=effective_threshold,
         )
 
     async def quarantine(
@@ -409,7 +424,14 @@ def _dumps(value: Any) -> str:
     return dumps(value)
 
 
-def _loads(value: str) -> dict[str, Any]:
+def _loads(value: Any) -> dict[str, Any]:
+    """Read a JSON column, whichever shape the substrate hands back.
+
+    ``Any`` rather than ``str`` because this is a column reader, not a
+    string parser: SQLite returns TEXT, and a JSONB column (if one ever
+    carries this data on PostgreSQL) comes back already parsed.
+    """
+
     from paa.storage.relational.database import loads
 
     return loads(value, {}) or {}
