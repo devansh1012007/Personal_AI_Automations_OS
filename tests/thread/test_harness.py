@@ -219,8 +219,9 @@ class TestContainmentAwareBindings:
         assert binding.host_path_argv is True
         with pytest.raises(ThreadError, match="fake-alpha") as excinfo:
             binding.ensure_backend_can_run(_StubSandbox(IsolationLevel.NAMESPACE))
-        # The refusal names the backend it refused, so the operator can act.
+        # The refusal names the backend and the supported way to retry.
         assert "stub-namespace" in str(excinfo.value)
+        assert "PAA_SANDBOX__BACKEND=subprocess" in str(excinfo.value)
 
     def test_the_refusal_covers_the_strongest_backend_too(self) -> None:
         with pytest.raises(ThreadError):
