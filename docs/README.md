@@ -50,8 +50,8 @@ Primary entry points:
 * `paa ledger <id>` — walk a task's event chain (`cli/main.py:268`)
 * `paa memory <subcommand>` — facts/search/signals/drain/world-model (`cli/main.py:1186`)
 * `paa observe -- <cmd>` — run any CLI under observation, leave the T1 evidence bundle (`src/paa/cli/observe.py:136`)
-* `paa record run -- <cmd>` — the flight recorder: the harness under the evidence boundary, tool calls through the MCP policy proxy, the attested bundle at close (`src/paa/cli/record.py:83`)
-* `paa record verify <run-dir>` — the flight record's own chain: schema, sequence, every link (`src/paa/cli/record.py:322`)
+* `paa record run -- <cmd>` — the flight recorder: the harness under the evidence boundary, tool calls through the MCP policy proxy, the attested bundle at close (`src/paa/cli/record.py:115`)
+* `paa record verify <run-dir>` — the flight record's own chain: schema, sequence, every link (`src/paa/cli/record.py:359`)
 * `paa attest build` / `paa verify` — the attested change bundle and its offline verifier (H3.1): mandate, diff, commands, tests, approvals, hash chain, Ed25519 signature (`src/paa/cli/attest.py:124`)
 * `paa chat` — the chat surface: TUI, or `--plain` (`src/paa/cli/chat.py:229`)
 * `paa mcp serve` — the stdio MCP server (`src/paa/cli/mcp.py:139`)
@@ -184,7 +184,7 @@ downstream consumers, then update the corresponding flow trace and this index.
   specialist install registry's package-bound manifest rows and its trust boundary
   (`src/paa/runtime.py:1209`), and the coding specialist is passed to the orchestrator
   (`src/paa/runtime.py:1222`).
-- Windows-host baseline for the 20261106-memory-remembering-agent run: `mypy` 3 pre-existing errors (`sandbox/subprocess_backend.py:1320`, win32) and 12 pre-existing pytest failures (see `00-mission.md` in the run folder; Linux CI gate is zero per AGENTS.md). Scoped gates for C01–C07 were green; the full `pytest tests/` suite was not run to completion in the final gate (see the run [SUMMARY.md](agent-ops/archive/20261106-memory-remembering-agent/SUMMARY.md) §5/§14).
+- Windows-host baseline for the 20261106-memory-remembering-agent run: `mypy` 3 pre-existing errors (`sandbox/subprocess_backend.py:1335`, win32) and 12 pre-existing pytest failures (see `00-mission.md` in the run folder; Linux CI gate is zero per AGENTS.md). Scoped gates for C01–C07 were green; the full `pytest tests/` suite was not run to completion in the final gate (see the run [SUMMARY.md](agent-ops/archive/20261106-memory-remembering-agent/SUMMARY.md) §5/§14).
 
 The [documentation audit](reviews/documentation-audit.md) records coverage, unresolved
 questions, and remaining gaps.
