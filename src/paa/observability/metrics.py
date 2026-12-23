@@ -256,6 +256,24 @@ METRIC_SPECS: Final[dict[str, MetricSpec]] = dict(
             "calls",
             "Model calls served by the configured frontier provider after escalation.",
         ),
+        _spec(
+            "model_failures",
+            MetricKind.COUNTER,
+            "calls",
+            "Structured model calls that raised before returning a response.",
+        ),
+        _spec(
+            "sandbox_step_peak_rss_mb",
+            MetricKind.HISTOGRAM,
+            "MB",
+            "Measured peak RSS reported by an individual sandbox step.",
+        ),
+        _spec(
+            "sandbox_steps_unmeasured",
+            MetricKind.COUNTER,
+            "steps",
+            "Sandbox steps whose watchdog did not report a peak RSS measurement.",
+        ),
     )
 )
 
