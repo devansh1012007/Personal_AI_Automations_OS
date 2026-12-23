@@ -62,6 +62,7 @@ __all__ = [
     "HarnessAdapter",
     "get_adapter",
     "known_adapters",
+    "parse_reported_version",
     "parse_version_range",
     "register_adapter",
     "version_in_range",
@@ -99,6 +100,17 @@ _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 #: an exactly-three-component dotted version. ``\Z`` + ``fullmatch`` so
 #: trailing garbage ("1.2.3; rm -rf /", "==1.2.3.4") cannot ride along.
 _VERSION_COMPARATOR_RE = re.compile(r"(>=|<=|==|>|<)\s*(\d+)\.(\d+)\.(\d+)\Z")
+
+#: The version token the gate compares, as the gate reads it: the first
+#: dotted ``X.Y.Z`` triple ANYWHERE in the reported banner — vendor banners
+#: put prose around it ("codex-cli 0.180.0", "v1.2.4", a banner line above
+#: the version line), so a read anchored anywhere else names a different
+#: token than the one the range is checked against. One pattern, two
+#: consumers (:func:`version_in_range` decides on it,
+#: :func:`parse_reported_version` quotes it), so the token a refusal
+#: message names is by construction the version the range was checked
+#: against.
+_REPORTED_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 
 def parse_version_range(range_str: str) -> tuple[tuple[str, int, int, int], ...]:
@@ -143,6 +155,23 @@ def _cmp(ver: tuple[int, int, int], op: str, ref: tuple[int, int, int]) -> bool:
     return ver < ref
 
 
+def parse_reported_version(reported: str) -> str:
+    """The first ``X.Y.Z`` token in ``reported``, exactly as written.
+
+    The token the version gate compares — the same read
+    :func:`version_in_range` decides on, so a message quoting it names by
+    construction the version the range was checked against. Digits and dots
+    only, by construction of the match, which is why a refusal message may
+    quote it under a CLI that renders its messages unescaped as rich
+    markup. No triple at all raises ``ValueError`` — the caller (the
+    launcher's version gate) refuses rather than guesses.
+    """
+    match = _REPORTED_VERSION_RE.search(reported)
+    if match is None:
+        raise ValueError(f"no X.Y.Z version found in {reported!r}")
+    return match.group(0)
+
+
 def version_in_range(reported: str, range_str: str) -> bool:
     """True iff the first ``X.Y.Z`` token in ``reported`` satisfies every comparator.
 
@@ -150,13 +179,12 @@ def version_in_range(reported: str, range_str: str) -> bool:
     the first dotted triple wins. No triple at all raises ``ValueError`` —
     the caller (the launcher's version gate) refuses rather than guesses.
     """
-    match = re.search(r"(\d+)\.(\d+)\.(\d+)", reported)
-    if match is None:
-        raise ValueError(f"no X.Y.Z version found in {reported!r}")
-    ver = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    token = parse_reported_version(reported)
+    major, minor, patch = token.split(".")
+    ver = (int(major), int(minor), int(patch))
     return all(
-        _cmp(ver, op, (major, minor, patch))
-        for op, major, minor, patch in parse_version_range(range_str)
+        _cmp(ver, op, (ref_major, ref_minor, ref_patch))
+        for op, ref_major, ref_minor, ref_patch in parse_version_range(range_str)
     )
 
 

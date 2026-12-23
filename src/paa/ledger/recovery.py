@@ -53,6 +53,7 @@ import enum
 import os
 import uuid
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -867,19 +868,24 @@ async def close_interrupted_calls(
     return calls
 
 
-def _is_coder_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_coder_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is coder/mandate audit, never task work.
 
-    Every non-neutral event type must be in :data:`_CODER_EVENT_TYPES`
-    and there must be at least one: an empty history (a stale head whose
-    rows were never written) is not evidence of anything, and a pure
-    ``RECOVERY_REPLAY_COMPLETED`` history is not a coder lineage.
+    ``kinds`` is the lineage's kind set — the distinct event types in
+    its history — and it is all the determination ever reads, so a
+    caller can answer this from the store's bounded DISTINCT-kind
+    query instead of selecting and deserialising every event row of
+    the lineage. Every non-neutral kind must be in
+    :data:`_CODER_EVENT_TYPES` and there must be at least one: an empty
+    history (a stale head whose rows were never written) is not
+    evidence of anything, and a pure ``RECOVERY_REPLAY_COMPLETED``
+    history is not a coder lineage.
     """
-    kinds = {e.event_type for e in events} - _CODER_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _CODER_EVENT_TYPES
+    non_neutral = kinds - _CODER_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _CODER_EVENT_TYPES
 
 
-def _is_chat_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_chat_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is chat/memory-consult audit, never task work.
 
     Same shape as :func:`_is_coder_only_lineage`, deliberately: one rule
@@ -887,11 +893,11 @@ def _is_chat_only_lineage(events: list[LedgerEvent]) -> bool:
     lineage mixing chat rows with task rows is *not* exempt — the task
     half decides, and the ordinary path recovers it.
     """
-    kinds = {e.event_type for e in events} - _CHAT_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _CHAT_EVENT_TYPES
+    non_neutral = kinds - _CHAT_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _CHAT_EVENT_TYPES
 
 
-def _is_pipeline_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_pipeline_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is pipeline-platform audit, never task work.
 
     Same shape as the coder/chat determinations, deliberately. A run's
@@ -899,11 +905,11 @@ def _is_pipeline_only_lineage(events: list[LedgerEvent]) -> bool:
     ``TASK_*`` rows is a task lineage the ordinary path recovers, and
     the phase-inert PIPELINE rows disturb nothing there.
     """
-    kinds = {e.event_type for e in events} - _PIPELINE_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _PIPELINE_EVENT_TYPES
+    non_neutral = kinds - _PIPELINE_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _PIPELINE_EVENT_TYPES
 
 
-def _is_thread_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_thread_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is thread control-plane audit, never task work.
 
     Same shape as the coder/chat/pipeline determinations, deliberately. A
@@ -911,11 +917,11 @@ def _is_thread_only_lineage(events: list[LedgerEvent]) -> bool:
     mixing these rows with ``TASK_*`` rows is a task lineage the ordinary
     path recovers, and the phase-inert THREAD rows disturb nothing there.
     """
-    kinds = {e.event_type for e in events} - _THREAD_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _THREAD_EVENT_TYPES
+    non_neutral = kinds - _THREAD_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _THREAD_EVENT_TYPES
 
 
-def _is_extension_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_extension_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is extension-surface audit, never task work.
 
     Same shape as the coder/chat/pipeline/thread determinations,
@@ -924,11 +930,11 @@ def _is_extension_only_lineage(events: list[LedgerEvent]) -> bool:
     task lineage the ordinary path recovers, and the phase-inert
     EXTENSION rows disturb nothing there.
     """
-    kinds = {e.event_type for e in events} - _EXTENSION_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _EXTENSION_EVENT_TYPES
+    non_neutral = kinds - _EXTENSION_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _EXTENSION_EVENT_TYPES
 
 
-def _is_pipeline_package_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_pipeline_package_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is pipeline-package audit, never task work.
 
     The fifth mirror of the same determination (W8, C8.6): a package
@@ -936,8 +942,8 @@ def _is_pipeline_package_only_lineage(events: list[LedgerEvent]) -> bool:
     these rows with ``TASK_*`` rows is a task lineage the ordinary path
     recovers, and the phase-inert package rows disturb nothing there.
     """
-    kinds = {e.event_type for e in events} - _PIPELINE_PACKAGE_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _PIPELINE_PACKAGE_EVENT_TYPES
+    non_neutral = kinds - _PIPELINE_PACKAGE_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _PIPELINE_PACKAGE_EVENT_TYPES
 
 
 def _discriminator_call_seq(event: LedgerEvent) -> int | None:
@@ -1149,11 +1155,12 @@ class RecoveryEngine:
 
     #: Default lease TTL, seconds. Sized to dominate one lineage's sweep
     #: work (the fold, the appends, the checkpoint) by an order of
-    #: magnitude, because the lease is refreshed before *every* lineage —
-    #: the TTL is the crash-recovery bound for a holder that died without
-    #: releasing, so a longer TTL buys mid-sweep exclusivity at the cost
-    #: of a longer wedge after a holder crash. 120 s keeps both sides
-    #: honest for a sweep whose per-lineage work is milliseconds.
+    #: magnitude, because the lease is refreshed before *every* lineage
+    #: and again after the chain-verification phase — the TTL is the
+    #: crash-recovery bound for a holder that died without releasing, so
+    #: a longer TTL buys mid-sweep exclusivity at the cost of a longer
+    #: wedge after a holder crash. 120 s keeps both sides honest for a
+    #: sweep whose per-lineage work is milliseconds.
     _SWEEP_LOCK_TTL_SECONDS: Final = 120.0
 
     def __init__(
@@ -1347,12 +1354,16 @@ class RecoveryEngine:
         """The sweep body, already holding the single-flight lease.
 
         The lease is refreshed before *every* lineage (one UPDATE on the
-        lock row, negligible next to that lineage's fold and appends), so
-        the TTL bounds a crash *between* lineages, never a slow page. If
-        the refresh ever fails — the lease lapsed, or someone took the
-        key over — the sweep stops where it is: continuing would break the
-        single-flight rule the lease exists to enforce, and the sweep's
-        own idempotence means the next boot finishes the remainder.
+        lock row, negligible next to that lineage's fold and appends), and
+        once more at the phase boundary — after chain verification, before
+        the first page fetch — so the TTL bounds a crash *between* work
+        units, never one slow unit: the acquire's first window otherwise
+        has to cover ``verify_all_chains`` too, and a verification phase
+        that eats it aborts every boot's sweep at lineage 0, recovering
+        nothing. If the refresh ever fails — the lease lapsed, or someone
+        took the key over — the sweep stops where it is: continuing would
+        break the single-flight rule the lease exists to enforce, and the
+        sweep's own idempotence means the next boot finishes the remainder.
         """
         if self._verify_chains:
             # A broken hash chain means history was edited or truncated. That
@@ -1365,6 +1376,23 @@ class RecoveryEngine:
                     affected=len(report.chain_problems),
                     detail={k[:8]: v[:2] for k, v in list(report.chain_problems.items())[:5]},
                 )
+
+        # The phase boundary: whatever of the acquire's TTL window the
+        # verification phase consumed, the page-and-recovery phase starts
+        # from a full one. A failed refresh here is the same honest stop
+        # the per-lineage refresh performs.
+        if (
+            lease is not None
+            and holder is not None
+            and not await lease.refresh(self._SWEEP_LOCK_KEY, holder, self._sweep_lock_ttl)
+        ):
+            report.lease_lost = True
+            log.warning(
+                "recovery.sweep_lease_lost",
+                lock_key=self._SWEEP_LOCK_KEY,
+                scanned_so_far=report.scanned,
+            )
+            return
 
         # Keyset pagination over the *whole* open set (RFC §17.4): none of
         # the audit vocabularies is terminal, and every SKIPPED_* branch
@@ -1500,8 +1528,13 @@ class RecoveryEngine:
             )
 
         events = await self._store.read_correlation(cid)
+        # The sweep holds the events anyway (the interrupted-call scan
+        # needs them), so the kind set is derived in place; the
+        # classifiers take only that set, which is the same answer the
+        # bounded store query hands a /health poll or TUI rebuild.
+        kinds = {e.event_type for e in events}
         interrupted = find_interrupted_calls(events)
-        if _is_coder_only_lineage(events):
+        if _is_coder_only_lineage(kinds):
             # Coder/mandate audit only (ADR-0046): never task work. No
             # workspace reconcile — a blanket rollback would discard
             # applied edits the model must be told about (D-6) — no
@@ -1520,7 +1553,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        if _is_chat_only_lineage(events):
+        if _is_chat_only_lineage(kinds):
             # Chat/memory-consult audit only (W4): never task work, for the
             # same reason a coder lineage is not — all eight types are
             # phase-inert, so without the exemption every open session
@@ -1542,7 +1575,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        if _is_pipeline_only_lineage(events):
+        if _is_pipeline_only_lineage(kinds):
             # Pipeline-platform audit only (W6, C6.2): never task work. A
             # journalled run resumes by replaying its call journal
             # (paa.pipelines.replay), never by re-queuing it as a task;
@@ -1566,7 +1599,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        if _is_thread_only_lineage(events):
+        if _is_thread_only_lineage(kinds):
             # Thread control-plane audit only (W7, C7.5): never task work.
             # A thread is resumed by opening the next segment under it,
             # never by re-queuing it as a task; no workspace reconcile (a
@@ -1584,7 +1617,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        if _is_extension_only_lineage(events):
+        if _is_extension_only_lineage(kinds):
             # Chat extension-surface audit only (W8, C8.4): never task
             # work. An install is re-driven by the operator running the
             # installer again, never by re-queuing it as a task; the
@@ -1600,7 +1633,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        if _is_pipeline_package_only_lineage(events):
+        if _is_pipeline_package_only_lineage(kinds):
             # Pipeline-package audit only (W8, C8.6): never task work.
             # The same operator-action rule the extension surface states,
             # for the kind that carries a capability review and a
@@ -1951,9 +1984,10 @@ class RecoveryEngine:
         A requeuer without the guarded method — a test double; the
         ``Requeuer`` protocol only promises ``enqueue`` — keeps the raw
         enqueue contract, and the single-flight lease remains its
-        mutual-exclusion story. The queue layer's documented check-then-act
-        window is what the lease closes for *concurrent sweeps*; repeated
-        *boots* are what this door makes idempotent.
+        mutual-exclusion story. The guarded form's own admission is atomic
+        (one write transaction on the sqlite substrate, a ``SET NX``
+        marker on redis), so *concurrent requeues* cannot double-enqueue;
+        repeated *boots* are what this door makes idempotent.
         """
         if self._requeuer is None:
             return
@@ -2025,12 +2059,8 @@ async def _is_system_tier_lineage(store: LedgerStore, cid: uuid.UUID) -> bool:
 
     if cid != TIER_SWEEPER_CORRELATION_ID:
         return False
-    events = await store.read_correlation(cid)
-    return bool(events) and all(
-        event.event_type
-        in (EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED)
-        for event in events
-    )
+    kinds = await store.read_correlation_event_types(cid)
+    return bool(kinds) and kinds <= _TIER_SWEEP_KINDS
 
 
 def _session_uuid(projection: TaskProjection) -> uuid.UUID | None:
@@ -2060,3 +2090,143 @@ def _session_uuid(projection: TaskProjection) -> uuid.UUID | None:
     the same class of mistake.
     """
     return uuid.UUID(projection.session_id) if projection.session_id else None
+
+
+#: The tier sweeper's whole vocabulary, in one place: its single
+#: deterministic lineage is exempted from task surfaces and from the
+#: sweep only while it holds TIER rows and nothing else.
+_TIER_SWEEP_KINDS = frozenset({EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED})
+
+
+_TASK_AUDIT_CANDIDATE_TYPES = (
+    _CODER_EVENT_TYPES
+    | _CHAT_EVENT_TYPES
+    | _PIPELINE_EVENT_TYPES
+    | _THREAD_EVENT_TYPES
+    | _EXTENSION_EVENT_TYPES
+    | _PIPELINE_PACKAGE_EVENT_TYPES
+    | _CODER_NEUTRAL_TYPES
+    | _CHAT_NEUTRAL_TYPES
+    | _PIPELINE_NEUTRAL_TYPES
+    | _THREAD_NEUTRAL_TYPES
+    | _EXTENSION_NEUTRAL_TYPES
+    | _PIPELINE_PACKAGE_NEUTRAL_TYPES
+    | _TIER_SWEEP_KINDS
+)
+
+
+def is_task_lineage(correlation_id: uuid.UUID, kinds: AbstractSet[EventType]) -> bool:
+    """Return whether an open lineage represents task work.
+
+    ``kinds`` is the lineage's kind set — the distinct event types in its
+    history — and classification never needs more than that: the caller
+    reads it from the store's bounded DISTINCT-kind query
+    (:meth:`LedgerStore.read_correlation_event_types`) instead of
+    selecting and deserialising every event row of the lineage, so a
+    /health poll, a TUI rebuild or a watchdog check classifies audit
+    heads without an O(events) read per head.
+
+    Only the audit-only vocabularies already used by the recovery sweep are
+    exempted. Mixed histories and unknown future event types remain visible
+    as tasks (fail closed against hiding real work). Empty histories also
+    remain visible because a stale/corrupt head is not proof of audit.
+    """
+    if not kinds:
+        return True
+    if (
+        _is_coder_only_lineage(kinds)
+        or _is_chat_only_lineage(kinds)
+        or _is_pipeline_only_lineage(kinds)
+        or _is_thread_only_lineage(kinds)
+        or _is_extension_only_lineage(kinds)
+        or _is_pipeline_package_only_lineage(kinds)
+    ):
+        return False
+
+    # The tier sweeper has one stable UUID and a TIER-only vocabulary. Do
+    # not exempt a near-match or a lineage reused for ordinary task work.
+    from paa.memory.tier import TIER_SWEEPER_CORRELATION_ID
+
+    return not (
+        correlation_id == TIER_SWEEPER_CORRELATION_ID and kinds <= _TIER_SWEEP_KINDS
+    )
+
+
+async def open_task_correlations(
+    store: LedgerStore,
+    *,
+    limit: int | None = None,
+    newest_first: bool = False,
+    page_size: int = 10_000,
+    max_scanned: int | None = None,
+) -> list[CorrelationHead]:
+    """Page non-terminal heads and return only actual task lineages.
+
+    Audit-only histories remain in the append-only ledger for inspection, but
+    are excluded from task dashboards and watchdogs. ``limit`` applies to
+    returned tasks rather than scanned heads, so thousands of old audit rows
+    cannot hide newer real tasks.
+
+    Classification of an audit-candidate head reads only the lineage's
+    distinct event kinds (one bounded ``SELECT DISTINCT`` per head), never
+    its events — a poll must not deserialise every audit row in the ledger
+    to decide that none of them is a task.
+
+    Unknown, mixed, empty or unreadable histories are retained in the result.
+    A classification failure must never hide potentially real task work.
+    """
+    if limit is not None and limit <= 0:
+        return []
+    if page_size <= 0:
+        raise ValueError(f"page_size must be positive, got {page_size}")
+    if max_scanned is not None and max_scanned <= 0:
+        return []
+
+    task_heads: list[CorrelationHead] = []
+    scanned = 0
+    after: tuple[str, str] | None = None
+    seen: set[str] = set()
+    while True:
+        page = await store.open_correlations(
+            limit=page_size, newest_first=newest_first, after=after
+        )
+        if not page:
+            break
+        for head in page:
+            if max_scanned is not None and scanned >= max_scanned:
+                return task_heads
+            scanned += 1
+            cid = head.correlation_id
+            key = str(cid)
+            if key in seen:
+                continue
+            seen.add(key)
+            latest = getattr(head, "latest_event_type", None)
+            if latest is None:
+                # Older projections and unknown head shapes are uncertain;
+                # keep them visible rather than hiding task work.
+                task_heads.append(head)
+            else:
+                latest_kind = getattr(latest, "value", latest)
+                if latest_kind not in _TASK_AUDIT_CANDIDATE_TYPES:
+                    task_heads.append(head)
+                else:
+                    try:
+                        kinds = await store.read_correlation_event_types(cid)
+                    except Exception as exc:  # keep uncertain lineages visible
+                        log.warning(
+                            "recovery.task_lineage_classification_failed",
+                            correlation_id=key,
+                            error=type(exc).__name__,
+                        )
+                        task_heads.append(head)
+                    else:
+                        if is_task_lineage(cid, kinds):
+                            task_heads.append(head)
+            if limit is not None and len(task_heads) >= limit:
+                return task_heads
+        last = page[-1]
+        after = (to_iso(last.updated_at), str(last.correlation_id))
+        if len(page) < page_size:
+            break
+    return task_heads

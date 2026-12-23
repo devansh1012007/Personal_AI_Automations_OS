@@ -602,7 +602,9 @@ class TestHealthOpenTasksArePaged:
 
         from paa.api import create_app
 
-        async def paged(*, limit: int, after: Any = None) -> list[Any]:
+        async def paged(
+            *, limit: int, after: Any = None, newest_first: bool = False
+        ) -> list[Any]:
             count = limit if after is None else 2
             return [
                 SimpleNamespace(updated_at=_tz_now(), correlation_id=uuid4())
