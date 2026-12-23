@@ -45,16 +45,16 @@ model (`src/paa/agents/orchestrator.py:9`, `policy.py:7`).
 (`src/paa/agents/orchestrator.py:427`). Phases:
 - `_hydrate` (`src/paa/pipelines/builtin.py:813`) — context builder; parks on
   `AWAITING_HUMAN_ATTESTATION` if density insufficient (`src/paa/pipelines/builtin.py:772`).
-- `_plan` (`src/paa/pipelines/builtin.py:824`) — planner; SIMPLE bypasses model
+- `_plan` (`src/paa/pipelines/builtin.py:889`) — planner; SIMPLE bypasses model
   (`src/paa/pipelines/builtin.py:895`); validates `max_plan_nodes()`
   (`src/paa/pipelines/builtin.py:433`).
-- `_check_policy` (`src/paa/pipelines/builtin.py:371`) — policy agent; blocked → `POLICY_BLOCKED`/
+- `_check_policy` (`src/paa/pipelines/builtin.py:457`) — policy agent; blocked → `POLICY_BLOCKED`/
   `SECURITY_VIOLATION`; human gate → `AWAITING_HUMAN_ATTESTATION`; else
-  `POLICY_CLEARED` (`src/paa/pipelines/builtin.py:483`).
-- `_execute_steps` (`src/paa/pipelines/builtin.py:806`) — per step: `EXECUTION_STARTED` → worker → critic
+  `POLICY_CLEARED` (`src/paa/pipelines/builtin.py:521`).
+- `_execute_steps` (`src/paa/pipelines/builtin.py:923`) — per step: `EXECUTION_STARTED` → worker → critic
   → `EXECUTION_COMPLETED`/`VALIDATION_FAILED`; retry up to `max_step_retries`
   (default 2, `src/paa/agents/orchestrator.py:197`).
-- `_commit` (`src/paa/pipelines/builtin.py:494`) — `MUTATION_COMMITTED` (terminal).
+- `_commit` (`src/paa/pipelines/builtin.py:632`) — `MUTATION_COMMITTED` (terminal).
 
 `mediate_delegation()` (`src/paa/agents/orchestrator.py:577`) enforces delegation graph bounds. `clear_human_gate()` (`src/paa/agents/orchestrator.py:786`) — only external callers clear gates. `boot()` (`src/paa/agents/orchestrator.py:875`) runs
 recovery.
