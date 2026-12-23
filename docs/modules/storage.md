@@ -77,7 +77,7 @@ DEGRADED/SHEDDING; 11 `StreamName`s; `ORCHESTRATOR_CORE` is control plane.
 | `SignalRepository` → `Database` + `CAS` | signal row + blob | Signal intake | `storage/coldlake/signals.py:115` |
 | `Observability runs` → `Database` | run rows | Execution traces | `runs.py` |
 | `Skills registry` → `Database` | skill rows | Skill catalog | `skills/registry.py:95` |
-| `Marketplace installer` → `Database` | package rows | Package registry | `src/paa/marketplace/installer.py:100` |
+| `Marketplace installer` → `Database` | package rows | Package registry | `src/paa/marketplace/installer.py:99` |
 
 ## Runtime behavior
 

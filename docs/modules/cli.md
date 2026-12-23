@@ -55,7 +55,7 @@ recovery is opt-in per command (an operator decision, `coder/agent.py:139`);
 `--mode ask|plan|accept_edits|bypass`, `--yes` (auto-approve), `--max-steps`,
 `--allow`/`--deny`, `--resume`, `--list-tools`. Confirm callback: `always_yes`
 under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
-(`cli/coder.py:233` — the callbacks at `:441`/`:447`).
+(`cli/coder.py:257` — the callbacks at `:518`/`:524`).
 
 ### `paa init` — the onboarding wizard (`init_wizard.py`)
 
@@ -105,7 +105,7 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - Batch commands (`paa submit`/`paa run`) print phase lines rather than
   streaming tokens; the chat surface streams reply deltas (`paa chat`).
 - `paa doctor` isolation level reflects the backend's own declaration
-  (`isolation_level`, never aspirational — `sandbox/base.py:782`).
+  (`isolation_level`, never aspirational — `sandbox/base.py:783`).
 
 ## External harness state directories
 

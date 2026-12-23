@@ -7,7 +7,7 @@ their siblings) closing MEDIUM findings in module batches without the rows being
 flipped — the exact drift the Track B wave found for the 31 boundary rows.
 
 **Mission:** reconcile the remaining MEDIUM rows to the live tree, module batch
-by module batch, per the plan's P2 recipe (`docs/audit/remediation/phase-p2-p3-medium-low.md`):
+by module batch, per the plan's P2 recipe (`docs/Audit/remediation/phase-p2-p3-medium-low.md`):
 verify each row against live code; fix what is genuinely still broken (fix +
 regression test, ≤5 findings per commit); flip what is already fixed to
 `FIXED-ON-TOUCH` with the covering test named.
