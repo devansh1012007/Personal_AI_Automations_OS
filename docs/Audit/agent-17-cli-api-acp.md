@@ -112,7 +112,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency / correctness
 - Component: cli/main.py, cli/pipeline.py
-- Location: src/paa/cli/main.py:172-179 (submit prints yellow `phase:` + error, raises nothing), main.py:186-191 (run), src/paa/cli/pipeline.py:428-432 (task pipeline door); contrast src/paa/cli/record.py:218-219, observe.py:197-198, thread.py:199-201 (`0` only for a clean subject), and `TaskOutcome.ok` = `phase is COMMITTED` (src/paa/agents/orchestrator.py:214-215).
+- Location: src/paa/cli/main.py:172-179 (submit prints yellow `phase:` + error, raises nothing), main.py:186-191 (run), src/paa/cli/pipeline.py:428-432 (task pipeline door); contrast src/paa/cli/record.py:250-251, observe.py:197-198, thread.py:199-201 (`0` only for a clean subject), and `TaskOutcome.ok` = `phase is COMMITTED` (src/paa/agents/orchestrator.py:214-215).
 - Root cause: the task door treats "drove the task to a terminal state" as success; every evidence surface (observe/record/eval/thread) explicitly takes the opposite, documented rule — "exit 0 only for a clean exit; a crashed subject is a successful observation".
 - Trigger: `paa submit "…" && next-step` in a script, where the task ends FAILED/BLOCKED/AWAITING_HUMAN.
 - Expected: one convention. Either submit exits 1 on `not outcome.ok` (like record/observe/thread, whose docstrings state the rule) or the task door documents why its exit is the command's fate, not the subject's.
@@ -154,7 +154,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency / security (defense-in-depth)
 - Component: cli/observe.py vs cli/record.py
-- Location: src/paa/cli/observe.py:41-60 + 174–186 (`_RESERVED_CHILD_ENV` refuses PATH/LD_PRELOAD/… with exit 2); src/paa/cli/record.py:137-143 (parses `--env` with no reserved check); src/paa/recorder/core.py:250-251 (`env = child_env_for_run(...); env.update(child_env)` — user keys override the sandbox-built env).
+- Location: src/paa/cli/observe.py:41-60 + 174–186 (`_RESERVED_CHILD_ENV` refuses PATH/LD_PRELOAD/… with exit 2); src/paa/cli/record.py:169-175 (parses `--env` with no reserved check); src/paa/recorder/core.py:250-251 (`env = child_env_for_run(...); env.update(child_env)` — user keys override the sandbox-built env).
 - Root cause: the two wrap doors were written with different validation; the recorder's core does not re-impose the reserved set.
 - Trigger: `paa record run --env LD_PRELOAD=/tmp/x -- some-harness`.
 - Expected: the same refusal both surfaces describe ("the sandbox owns PATH, HOME, temp and loader variables").
@@ -168,7 +168,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency
 - Component: cli (cross-command)
-- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:169-173,233–235; src/paa/cli/record.py:144-153,178–180; observe.py:197-204,201–203; attest.py:194-206,230–242; pipeline publish (main.py:1774). refusal→1: main.py:160-162 (submit mandate), main.py:271-277 (ledger anomaly), skills.py:160-163; usage→1: coder.py:159-207 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
+- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:169-173,233–235; src/paa/cli/record.py:176-185,178–180; observe.py:197-204,201–203; attest.py:194-206,230–242; pipeline publish (main.py:1915-1924). refusal→1: main.py:160-162 (submit mandate), main.py:271-277 (ledger anomaly), skills.py:160-163; usage→1: coder.py:159-207 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:262-277 (--console/--plain conflict→2).
 - Root cause: each wave set its own local contract (some documented in docstrings and pinned by tests — rollback 0/1/2 in src/paa/cli/main.py:497-527; thread "observe/record rule" in thread.py:31-33), but no shared rule was ever stated for the whole CLI, and `paa agent` never states one.
 - Trigger: any script branching on exit codes across commands.
 - Expected: one stated convention (e.g. typer's 2=usage; 1=refused/failed subject) in the CLI's module docstring, honored everywhere.
@@ -333,6 +333,6 @@ The command surface is unusually well-engineered for a project this size: comman
 1. **`paa submit`/CLI one-shots against a live `paa serve`** (skill edge case): two `Runtime`s on one SQLite file. Claim-based dispatch and WAL presumably make it safe, but that is storage territory — I traced call sites only. Recommend a storage-agent cross-check of SQLite locking under concurrent writers.
 2. **Double-boot-recovery under F-17-05**: whether concurrent `orchestrator.boot()` sweeps are idempotent is recovery-engine territory (wave-1 recovery owners); my finding only establishes no guard exists.
 3. **`GeminiProvider` build-path nuance**: `build_provider` passes `api_key_env` *names* into the provider (src/paa/models/registry.py:385-397), so the dotenv lookup in `spec.resolved_api_key()` is never used for gemini; F-17-01 covers it, but the router's healthcheck semantics for credential-less frontier providers belong to the models/chat agents (18) to judge.
-4. **`settings.chat.model` composite spellings**: doctor resolves bare provider names ("anthropic"); whether `provider:model` composite spellings exist elsewhere and would be mis-parsed by `resolve_spec` is chat-loop territory (agent 18) — src/paa/chat/loop.py:343/379 suggests `build_provider(settings.model)` handles it; I did not verify the composite grammar.
+4. **`settings.chat.model` composite spellings**: doctor resolves bare provider names ("anthropic"); whether `provider:model` composite spellings exist elsewhere and would be mis-parsed by `resolve_spec` is chat-loop territory (agent 18) — src/paa/chat/loop.py:348/384 suggests `build_provider(settings.model)` handles it; I did not verify the composite grammar.
 5. **uvicorn `--port 0`** silently becomes the settings port (`port or settings.api_port`, main.py:794) — noted in passing; no finding filed as it borders on deliberate.
 6. **ACP real-world conformance** remains the ADR's own stated open item (0053 lines 137–155): this audit can confirm internal consistency, not field-level agreement with agentclientprotocol.com.

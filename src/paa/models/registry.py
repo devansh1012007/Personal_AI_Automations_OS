@@ -355,10 +355,17 @@ def build_provider(
     timeout = float(getattr(settings, "request_timeout_seconds", 120.0))
     max_retries = int(getattr(settings, "max_retries", 2))
     max_transport_retries = int(getattr(settings, "max_transport_retries", 2))
+    # The opt-in whole-call bound (issue #136) — ``getattr`` for the same
+    # reason as the knobs above: this row builder is also called with a bare
+    # ``ModelSettings``-shaped object in tests, and the default must stay
+    # ``None`` (no default timeout exists).
+    call_timeout = getattr(settings, "call_timeout_seconds", None)
 
     if spec.kind == "echo":
         from paa.models.echo_provider import EchoProvider
 
+        # Echo is in-process: no wire call, so no whole-call bound to thread —
+        # the knob would be dead weight on an argument that cannot matter.
         return EchoProvider(
             model=model,
             tier=effective_tier,
@@ -376,6 +383,7 @@ def build_provider(
             timeout=timeout,
             max_retries=max_retries,
             max_transport_retries=max_transport_retries,
+            call_timeout=call_timeout,
             client=client,
         )
 
@@ -390,6 +398,7 @@ def build_provider(
             timeout=timeout,
             max_retries=max_retries,
             max_transport_retries=max_transport_retries,
+            call_timeout=call_timeout,
             client=client,
         )
 
@@ -404,6 +413,7 @@ def build_provider(
             timeout=timeout,
             max_retries=max_retries,
             max_transport_retries=max_transport_retries,
+            call_timeout=call_timeout,
             client=client,
         )
 
@@ -437,6 +447,7 @@ def build_provider(
         timeout=timeout,
         max_retries=max_retries,
         max_transport_retries=max_transport_retries,
+        call_timeout=call_timeout,
         client=client,
         chat_path=chat_path,
         models_path=spec.models_path,

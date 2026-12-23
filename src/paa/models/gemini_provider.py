@@ -88,6 +88,7 @@ class GeminiProvider(HttpModelProvider):
         max_transport_retries: int = 2,
         retry_backoff_base: float = 0.5,
         retry_backoff_cap: float = 5.0,
+        call_timeout: float | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         """Construct the provider.
@@ -96,7 +97,9 @@ class GeminiProvider(HttpModelProvider):
         (timeout, connection error, HTTP 408/429/5xx) is re-attempted before
         Gemini is declared unavailable, and ``retry_backoff_base`` /
         ``retry_backoff_cap`` are the timing constants behind it (SPEC
-        DEVIATION (docs/adr/0021)). The backoff pair is a constructor
+        DEVIATION (docs/adr/0021)). ``call_timeout`` is the opt-in
+        whole-call wall-clock bound (issue #136) — ``None`` keeps the legacy
+        budget. The backoff pair is a constructor
         argument rather than a setting because it is not an operational
         choice, and tests set it to ~0 so retry coverage runs instantly
         instead of sleeping half a second per attempt.
@@ -108,6 +111,7 @@ class GeminiProvider(HttpModelProvider):
             max_transport_retries=max_transport_retries,
             retry_backoff_base=retry_backoff_base,
             retry_backoff_cap=retry_backoff_cap,
+            call_timeout=call_timeout,
             client=client,
         )
         self._model = model

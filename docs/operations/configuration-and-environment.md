@@ -14,7 +14,7 @@ that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1551`).
 
 `.env` is read by **two** layers:
 1. **pydantic-settings** for `PAA_*` settings fields (`config.py:416`).
-2. **`dotenv_value(name)`** (`config.py:1416`) for variables that are *not*
+2. **`dotenv_value(name)`** (`config.py:1568`) for variables that are *not*
    settings fields — chiefly each provider's API key, named per registry row
    (`registry.ProviderSpec.api_key_env`). It parses `.env` **without** writing
    to `os.environ` (which would inject every `PAA_*` line into the process,
@@ -66,7 +66,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 
 `_propagate_home` re-roots storage paths when `home` is overridden directly
 (`config.py:1482`). `ensure_directories()` creates all state dirs
-(`config.py:1506`).
+(`config.py:1564`).
 
 ### `StorageSettings`
 

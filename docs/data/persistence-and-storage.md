@@ -16,7 +16,7 @@ are **never imported at module scope in a core path** (`AGENTS.md:59`).
 | Queue (durable messages) | SQLite | Redis | — (SQLite is the only alternative) | `storage/queue/__init__.py:get_queue` |
 | Cold lake (immutable blobs) | Filesystem CAS | S3 | — (filesystem is the only alternative) | `storage/coldlake/__init__.py:get_blob_store` |
 
-Settings (`src/paa/config.py:78`):
+Settings (`src/paa/config.py:79`):
 - `backend_relational` (`sqlite`\|`postgres`, default `sqlite`)
 - `backend_vector` (`auto`\|`qdrant_local`\|`qdrant_server`\|`numpy`, default `auto`)
 - `backend_graph` (`auto`\|`kuzu`\|`sqlite`, default `sqlite`)
@@ -151,7 +151,7 @@ recovery requeue (`recovery.py:1333`), API backpressure gate
 Every optional-backend factory (`_try_vector`, `_try_graph`, `_try_queue`,
 `get_blob_store`) catches `Exception` and returns `None`/fallback with a logged
 warning — never raises for a missing optional backend in `auto` mode
-(`runtime.py:1276`–`:1306`). The runtime must boot on a laptop with only core
+(`runtime.py:1289`–`:1319`). The runtime must boot on a laptop with only core
 dependencies installed (`AGENTS.md:60`).
 
 Degradation impact:

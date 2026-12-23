@@ -83,10 +83,10 @@ reproducibility (`context_agents.py` module docstring).
 ## Modification impact
 
 - Changing `token_ceiling`/`worker_token_ceiling` affects packet size
-  (`config.py:224`, `:220`).
+  (`config.py:229`, `:233`).
 - Changing `density_proceed`/`density_hydrate` changes routing behavior
-  (`config.py:187`, `:237`) with validator `density_hydrate < density_proceed`
-  (`config.py:247`).
+  (`config.py:246`, `:250`) with validator `density_hydrate < density_proceed`
+  (`config.py:258`).
 - Tests: covered via ledger suite / agents; context engine 353 tests per
   README (`tests/context/`).
 

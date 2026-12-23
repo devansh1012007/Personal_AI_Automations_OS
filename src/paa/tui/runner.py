@@ -13,7 +13,10 @@ What the runner owns:
 Every iteration:
 
 1. gather rows + info into a :class:`Snapshot`, render the dashboard
-2. read one command line
+2. read one command line (a DRIVE runs as a loop-owned :class:`asyncio`
+   task in the background, so the loop is never parked inside
+   ``rt.run`` — commands and redraws keep being served while the agent
+   runs, and the run stays observable and cancellable, issue #119)
 3. dispatch it (pure) then execute any side effect (``new`` / ``drive`` /
    ``gate``) against the runtime
 4. render inline panels for ``status`` / ``ledger`` / ``doctor`` / ``help``
@@ -22,7 +25,7 @@ Every iteration:
 The dashboard is a stable snapshot while the operator is typing. It is
 redrawn after each command, never concurrently with a blocking stdin read;
 this avoids moving the prompt or appending repeated dashboard copies to the
-terminal scrollback. Only EOF (Ctrl-D) or ``quit`` ends the loop.
+terminal scrollback. The loop ends on ``q``/``:quit``, on EOF (Ctrl-D), or on Ctrl+C at the prompt.
 
 Side effects produce a message (``output = await _execute(...)``); display
 results are :class:`rich.console.Group` panels returned from a helper. Both get
@@ -34,6 +37,8 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
+import signal
 import threading
 import uuid
 from collections.abc import Callable
@@ -556,8 +561,120 @@ class CommandOutput(NamedTuple):
     style: str = "dashboard.success"
 
 
-async def _execute(rt: Any, result: CommandResult) -> CommandOutput | None:
-    """Run a side-effecting command; return what to tell the operator, or None."""
+def _install_interrupt_handler(
+    loop: asyncio.AbstractEventLoop, on_interrupt: Callable[[], None]
+) -> Callable[[], None] | None:
+    """Route SIGINT to ``on_interrupt`` on the loop; return the uninstaller.
+
+    The loop-level hook converts Ctrl+C into a loop event so the first
+    interrupt can cancel an in-flight drive (issue #119) instead of raising
+    KeyboardInterrupt out of ``asyncio.run`` and killing the dashboard — the
+    plain chat's documented first-interrupt-stops-the-turn contract. Three
+    installation paths, in order:
+
+    * Unix: ``loop.add_signal_handler(SIGINT, ...)`` — the loop runs the
+      callback on its own thread, and CPython swaps the Python-level SIGINT
+      handler for a no-op, so no KeyboardInterrupt is raised at all.
+    * Loops without signal support (the Windows shape, where
+      ``add_signal_handler`` raises ``NotImplementedError``): bridge an
+      OS-level ``signal.signal`` handler to the loop thread via
+      ``call_soon_threadsafe``.
+    * Impossible installs (not the main thread, no wakeup fd) degrade to
+      ``None`` and never raise — the loop then runs without the hook, and
+      KeyboardInterrupt still reaches the caller the pre-fix way.
+    """
+    try:
+        loop.add_signal_handler(signal.SIGINT, on_interrupt)
+    except NotImplementedError:
+        previous = signal.getsignal(signal.SIGINT)
+
+        def _os_interrupt(sig: int, frame: Any) -> None:
+            # Runs on the OS's signal delivery thread: hop to the loop
+            # thread; a closed loop has nothing left to wake.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(on_interrupt)
+
+        try:
+            signal.signal(signal.SIGINT, _os_interrupt)
+        except (ValueError, OSError):
+            return None  # e.g. not the main thread — degrade, never raise
+
+        def _uninstall_bridge() -> None:
+            signal.signal(signal.SIGINT, previous)
+
+        return _uninstall_bridge
+    except (RuntimeError, ValueError, OSError):
+        # NotImplementedError is a RuntimeError subclass — the clause above
+        # handles it first; what lands here (not the main thread, no wakeup
+        # fd) cannot install any handler — degrade, never raise.
+        return None
+
+    def _uninstall_loop_handler() -> None:
+        # The loop may already be gone — the OS default returns with it.
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+            loop.remove_signal_handler(signal.SIGINT)
+
+    return _uninstall_loop_handler
+
+
+class _DriveSlot:
+    """The one in-flight DRIVE task the loop owns (issue #119).
+
+    One drive at a time: the runtime has no per-cid concurrency guard, so
+    the UI owns the invariant it always had implicitly — sequential side
+    effects. The slot is loop-local state, never module state, so two
+    dashboards can never fight over one slot.
+    """
+
+    def __init__(self) -> None:
+        self.task: asyncio.Task[Any] | None = None
+        self.cid: str | None = None
+
+    def busy(self) -> bool:
+        """A drive is in flight (created, not yet harvested)."""
+        return self.task is not None and not self.task.done()
+
+
+def _reap_drive(slot: _DriveSlot) -> CommandOutput | None:
+    """Harvest a *finished* drive task and clear the slot.
+
+    Returns the :class:`CommandOutput` to echo, or ``None`` when there is
+    nothing to reap. The loop prints the echo only after a read has
+    completed, so a drive outcome never lands under the operator's active
+    prompt (the pinned no-redraw-while-stdin-is-active contract). A cancelled
+    drive is the operator's cancel, not a failure; a refused one (``PaaError``
+    out of ``rt.run``) is reported like the pre-fix inline refusal was — plain
+    text with the error severity, never literal markup.
+    """
+    task = slot.task
+    if task is None or not task.done():
+        return None
+    cid = slot.cid or "unknown"
+    slot.task = None
+    slot.cid = None
+    if task.cancelled():
+        return CommandOutput(f"cancelled {cid}")
+    exc = task.exception()
+    if exc is not None:
+        return CommandOutput(redact(str(exc)), "dashboard.error")
+    outcome = task.result()
+    summary = f"ran {cid} -> {outcome.phase.value}"
+    err = getattr(outcome, "error", None)
+    if err:
+        return CommandOutput(f"{summary}\nerror: {redact(str(err))}", "dashboard.error")
+    # A failed outcome is a failure: ``ok=False`` must not ride the success
+    # token — it renders with the pending severity until the truth lands.
+    if not getattr(outcome, "ok", False):
+        return CommandOutput(summary, "dashboard.outcome.pending")
+    return CommandOutput(summary)
+
+
+async def _execute(rt: Any, result: CommandResult, drive: _DriveSlot) -> CommandOutput | None:
+    """Run a side-effecting command; return what to tell the operator, or None.
+
+    ``drive`` is the loop-owned slot the DRIVE branch parks its task in;
+    pass :class:`_DriveSlot()` for direct/unit calls.
+    """
     args = result.args
     cid_raw = args.get("correlation_id")
 
@@ -569,16 +686,64 @@ async def _execute(rt: Any, result: CommandResult) -> CommandOutput | None:
         case CommandKind.DRIVE:
             if not cid_raw:
                 return CommandOutput("drive requires an id", "dashboard.error")
-            outcome = await rt.run(_parse_correlation_id(cid_raw))
-            summary = f"ran {cid_raw} -> {outcome.phase.value}"
-            err = getattr(outcome, "error", None)
-            if err:
-                return CommandOutput(f"{summary}\nerror: {redact(str(err))}", "dashboard.error")
-            if not getattr(outcome, "ok", False):
-                return CommandOutput(summary, "dashboard.outcome.pending")
-            return CommandOutput(summary)
+            if drive.busy():
+                # One drive at a time (issue #119): the runtime has no
+                # per-cid concurrency guard, so the UI owns the invariant.
+                return CommandOutput(
+                    f"already driving {drive.cid or 'a task'}: one drive at a time",
+                    "dashboard.error",
+                )
+            # The run must be a task, never an inline await: parking the
+            # loop inside rt.run froze the dashboard for the whole agent
+            # run (issue #119). The loop observes the task alongside its
+            # command read and echoes the outcome when it finishes.
+            task = asyncio.ensure_future(rt.run(_parse_correlation_id(cid_raw)))
+            drive.task = task
+            drive.cid = cid_raw
+            return CommandOutput(f"driving {cid_raw} (cancel or Ctrl+C aborts)")
+        case CommandKind.CANCEL:
+            drive_task = drive.task
+            if drive_task is None or drive_task.done():
+                return CommandOutput("no drive in flight", "dashboard.error")
+            # Cancel, then await the unwind: the runtime closes the run row
+            # shielded on cancellation (Runtime._run_recorded catches
+            # BaseException), so the row's FAILED write lands before this
+            # echo — the plain chat's _wait_turn_unwound discipline. Only
+            # the drive's own CancelledError is swallowed (the _stop_turn
+            # idiom, chat/app.py); one aimed at this loop still propagates.
+            drive_task.cancel()
+            try:
+                await drive_task
+            except asyncio.CancelledError:
+                if not drive_task.cancelled():
+                    raise
+            except BaseException:
+                # A drive that lost no race at all — it failed outright
+                # before the cancel landed — raises here; the slot is
+                # cleared so the failure is reported once (by this raise,
+                # the same shape a mid-read refusal takes), not again by
+                # the post-read reap.
+                drive.task = None
+                drive.cid = None
+                raise
+            # Whether the cancel won or the drive completed first, the slot
+            # still owns the finished task, and _reap_drive reports the truth
+            # for both: "cancelled {cid}" when the cancel won, the
+            # outcome/exception when the drive completed instead — a
+            # completed drive must never be misreported as cancelled and
+            # have its outcome discarded.
+            reaped = _reap_drive(drive)
+            # The None arm is unreachable — the await above finished the
+            # task — but the reaper returns Optional, so it is narrowed.
+            return reaped
         case CommandKind.GATE:
-            assert cid_raw is not None, "gate requires a correlation id"
+            if cid_raw is None:
+                # Dead code on the loop path — dispatch() already refuses a
+                # flagless `gate` with usage — but _execute is a door tests
+                # and future callers drive directly, and a bare assert here
+                # crashed that path where the house shape is the same
+                # usage-error return the flagless decision form below takes.
+                return CommandOutput("gate requires a correlation id", "dashboard.error")
             # The dispatcher carries the decision tri-state ("y"/"n"/""):
             # "" means no --approve/--reject flag was given. A bare
             # `gate <id>` must never record a decision — collapsing it to
@@ -711,6 +876,33 @@ async def run_tui(
     # the read owns stdin; a fresh snapshot is rendered after the command is
     # handled, so concurrent writes cannot move the prompt.
     read_task: asyncio.Task[str | None] | None = None
+    # The loop-owned DRIVE task (issue #119) — see _DriveSlot.
+    drive = _DriveSlot()
+    quit_requested = False
+
+    def on_interrupt() -> None:
+        """First Ctrl+C mid-drive cancels the run; at the prompt it quits.
+
+        The two sides mirror the plain chat's interrupt contract (issue
+        #119): the first interrupt while a drive is in flight cancels it
+        and keeps the dashboard; an interrupt with no drive in flight
+        cancels the pending read, or — when no read exists yet — is acted
+        on before the loop parks on the next read, and quits, exactly like
+        ``q`` / Ctrl-D.
+        """
+        nonlocal quit_requested
+        if drive.busy():
+            drive_task = drive.task
+            if drive_task is not None:
+                drive_task.cancel()
+        else:
+            quit_requested = True
+            if read_task is not None and not read_task.done():
+                read_task.cancel()
+
+    uninstall_interrupt = _install_interrupt_handler(
+        asyncio.get_running_loop(), on_interrupt
+    )
     try:
         while True:
             task_errors: list[str] = []
@@ -736,15 +928,61 @@ async def run_tui(
                 # input() prompt or make every dashboard snapshot scroll forever.
                 console.clear()
             console.print(render_dashboard(snapshot, active))
+            if drive.busy():
+                # Heartbeat while a drive is in flight (issue #119): one
+                # bounded progress line per redraw, in the render slot only
+                # — the read that follows owns the terminal, and nothing is
+                # printed under an active prompt.
+                muted = active.colour("dashboard.muted")
+                console.print(
+                    f"[{muted}]driving {drive.cid or 'a task'}… "
+                    f"(cancel or Ctrl+C aborts)[/{muted}]"
+                )
 
+            if quit_requested:
+                # The flag's single polling point (issue #119, R-W2-001):
+                # an interrupt can land at any await — during the gathers or
+                # the render above (no read exists yet to cancel), or while
+                # a command was executing (no read exists again) — so it is
+                # consulted here, right before the loop would park on the
+                # next read. Parking with the flag set would defer the quit
+                # until input arrives, and the operator would have to
+                # interrupt a second time.
+                break
             if read_task is None:
                 read_task = asyncio.create_task(
                     _read_line(stdin, active.colour("dashboard.muted"))
                 )
-            # Never redraw while input() owns the terminal. Refresh after
-            # the next command has been handled.
-            raw = await asyncio.shield(read_task)
+            current_read = read_task
+            # Park until a line arrives, while also observing the drive:
+            # the run finishes whenever it finishes, and the loop must see
+            # it without ever parking inside rt.run (issue #119).
+            while True:
+                waitees: set[asyncio.Task[Any]] = {current_read}
+                drive_task = drive.task
+                if drive_task is not None and not drive_task.done():
+                    waitees.add(drive_task)
+                done, _pending = await asyncio.wait(
+                    waitees, return_when=asyncio.FIRST_COMPLETED
+                )
+                if current_read in done:
+                    break
+                # The drive finished while the read still owns stdin: its
+                # outcome is reaped and echoed only after the read
+                # completes — the pinned contract that nothing renders
+                # under the operator's active prompt — so keep waiting.
+            if current_read.cancelled():
+                # The interrupt path cancelled the read (quit at the
+                # prompt); nothing left to process.
+                break
+            raw = current_read.result()
             read_task = None
+            if drive.task is not None and drive.task.done():
+                # Echo the drive outcome now that the read has completed —
+                # whether it finished mid-read or together with the line.
+                reaped = _reap_drive(drive)
+                if reaped is not None:
+                    console.print(Text(reaped.text, style=active.colour(reaped.style)))
             if raw is None:
                 break
 
@@ -760,7 +998,7 @@ async def run_tui(
                 continue
 
             try:
-                output = await _execute(rt, result)
+                output = await _execute(rt, result, drive)
                 if output:
                     console.print(Text(output.text, style=active.colour(output.style)))
 
@@ -784,8 +1022,32 @@ async def run_tui(
 
             await asyncio.sleep(INLINE_PAUSE_SECONDS)
     finally:
+        if uninstall_interrupt is not None:
+            # Restore the OS default first: a Ctrl+C during teardown then
+            # behaves exactly as it did before this handler existed.
+            uninstall_interrupt()
         if read_task is not None and not read_task.done():
             read_task.cancel()
+        # The interrupt-quit path breaks the loop before the post-read reap,
+        # so a drive that already finished — including one that ended with
+        # an exception — can still sit unreaped in the slot. Harvest it
+        # here: the outcome is echoed (the honest, ledger-backed truth about
+        # the run) and the exception is retrieved, never left for the GC to
+        # warn "Task exception was never retrieved".
+        if drive.task is not None and drive.task.done():
+            reaped = _reap_drive(drive)
+            if reaped is not None:
+                console.print(Text(reaped.text, style=active.colour(reaped.style)))
+        drive_task = drive.task
+        if drive_task is not None and not drive_task.done():
+            # Leaving with a drive still in flight (EOF / quit) cancels it
+            # and waits for the unwind: the runtime's run row is closed
+            # shielded on cancellation (Runtime._run_recorded catches
+            # BaseException), and the await lets that write land before
+            # rt.close() — the plain chat's _wait_turn_unwound discipline.
+            drive_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await drive_task
         await rt.close()
 
 
