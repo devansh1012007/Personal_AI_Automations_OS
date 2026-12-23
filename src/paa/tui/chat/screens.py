@@ -949,7 +949,7 @@ class ActivateSkillModal(_PaaModal):
             id="activate-scroll",
         )
 
-     def note(self, text: str) -> None:
+    def note(self, text: str) -> None:
         self.query_one("#activate-help", Static).update(Text(text))
 
     def on_mount(self) -> None:
