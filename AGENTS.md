@@ -567,3 +567,8 @@ Commits and PRs are permitted. Create focused commits and a PR when appropriate,
 
 The board moved to [docs/agent-ops/BOARD.md](docs/agent-ops/BOARD.md) — live rows, the environment-of-record, archived campaigns, the verified-facts and known-left registers all live there now.
 Update rows in that file; this file is rules-only (see the line-number discipline under "The rules this tree holds itself to").
+
+
+## Human-centred product testing (required)
+
+For user-visible changes, cross-subsystem work, integrations, persistence, policy, or recovery, read [docs/development/testing-and-quality.md](docs/development/testing-and-quality.md). It is the product-level test contract: test real user journeys through public entry points, inspect CLI/TUI/API feedback, verify the persisted ledger/effects and recovery behavior, and exercise realistic failure paths. Unit tests and a green lint/type/test gate are necessary but do not by themselves prove end-to-end or UX correctness. Report actual commands, results, skips, platform/backend gaps, and what remains unverified.
