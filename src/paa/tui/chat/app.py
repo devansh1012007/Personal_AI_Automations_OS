@@ -836,11 +836,14 @@ class ChatApp(App[None]):
                 "saved_at": datetime.now(UTC).isoformat(),
             }
             temp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-            with temp.open("w", encoding="utf-8") as handle:
+            # Created 0o600 at open time, not chmod'd after: the payload is
+            # prompt text (secrets), and a chmod-after-write leaves a window
+            # — and a mid-write crash leaves an orphan — at the umask's mode.
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(json.dumps(payload))
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.chmod(temp, 0o600)
             os.replace(temp, path)
         except OSError:
             self.journal.log("ui.draft_save_failed")
