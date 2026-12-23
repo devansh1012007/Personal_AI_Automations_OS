@@ -107,6 +107,28 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - `paa doctor` isolation level reflects the backend's own declaration
   (`isolation_level`, never aspirational — `sandbox/base.py:782`).
 
+## External harness state directories
+
+Thread harness bindings pass only the environment variables named in their
+per-harness allowlist. They do not inherit the full operator environment.
+The sandbox continues to own HOME, PATH, temporary directories and loader
+variables; this keeps scratch files in the workspace and avoids exposing
+unrelated host secrets.
+
+For Codex, the binding forwards OPENAI_API_KEY when set and points CODEX_HOME
+at the operator's configured value or the default ~/.codex. For OpenCode, it
+forwards the XDG config, data, state and cache roots, using the operator's
+values or the standard user-home defaults. These app-specific roots let the
+CLIs reuse their own login/configuration without redirecting generic HOME or
+PATH for every child process. Relative state-root overrides are refused
+because they would resolve against the workspace rather than the operator's
+home.
+
+The external CLI still runs under its own vendor permissions and PAA's
+declared evidence cap; forwarding its app-state path is not a claim that PAA
+mediates the CLI's native tools. Do not use a process-isolated vendor harness
+for untrusted packages.
+
 ## Related documents
 
 - [`architecture/overview.md`](../architecture/overview.md) — entry points.
