@@ -130,6 +130,16 @@ def _fact_element(fact: Mapping[str, Any]) -> ContextElement | None:
     A fact without a usable id cannot be deduplicated or tie-broken (the
     rank key's final term is the id), so it is refused rather than packed
     with an invented identity.
+
+    ``relevance`` is the recall result's ``recall_score`` — the lexical
+    query-relevance chat recall stamps on every fact it serves (issue #142:
+    the hardcoded 1.0 declared every recalled fact equally relevant, so the
+    packet's ranking could not tell an on-topic fact from an unrelated
+    one). A caller that supplies no score gets 1.0 — the same
+    "selected by recall" precedent the hot-facts tier sets for facts it
+    picked itself (``context_agents._hot_facts``: a literal term match is
+    relevant because it matched). Out-of-range and NaN scores clamp through
+    ``_unit_float`` like every other unit float here.
     """
     fact_id = fact.get("id")
     if not isinstance(fact_id, str) or not fact_id:
@@ -137,7 +147,7 @@ def _fact_element(fact: Mapping[str, Any]) -> ContextElement | None:
     return ContextElement(
         id=f"{_FACT_ID_PREFIX}{fact_id}",
         content=_statement_of(fact),
-        relevance=1.0,
+        relevance=_unit_float(fact.get("recall_score"), 1.0),
         confidence=_unit_float(fact.get("confidence"), 1.0),
         importance=_unit_float(fact.get("importance"), 0.0),
         memory_domain=str(fact.get("memory_domain") or _FACT_DOMAIN_DEFAULT),
@@ -222,7 +232,10 @@ def build_context_bundle(
     :param recalled_facts: semantic facts from this turn's recall, as
         mappings with ``id`` plus the usual fact fields; a truthy
         ``quarantined`` key excludes the fact before ranking (see the module
-        docstring).
+        docstring). An optional ``recall_score`` (the query-relevance chat
+        recall stamps) becomes the element's ``relevance``; without one the
+        element reports 1.0 — "selected by recall", the hand-picked-fact
+        precedent.
     :param recent_turns: this session's last-k turns, oldest first, as
         ``{"role": ..., "text": ...}`` mappings.
     :param token_ceiling: explicit ceiling; ``None`` resolves the context
@@ -240,7 +253,8 @@ def build_context_bundle(
     )
 
     # The gatherer's quality floors are the task pipeline's policy, not chat's:
-    # recall already decided what memory stands behind (ranked by confidence,
+    # recall already decided what memory stands behind (ranked by query
+    # relevance with the confidence/importance standing as tiebreaks,
     # quarantine excluded), and the consult row this turn's facade wrote says
     # "served" — a packet that then silently dropped the fact would make the
     # ledger lie about what the model saw. The bundle keeps the gatherer's

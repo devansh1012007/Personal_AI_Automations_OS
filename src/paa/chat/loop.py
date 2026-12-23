@@ -44,7 +44,7 @@ import asyncio
 import json
 import re
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol
@@ -66,7 +66,7 @@ from paa.ledger.events import canonical_json
 from paa.ledger.replay import TaskProjection, project
 from paa.ledger.store import LedgerStore
 from paa.memory.creator import MemoryCreator, SignalEnvelope
-from paa.memory.facts import Fact, FactRepository
+from paa.memory.facts import Fact, FactRepository, trigram_similarity
 from paa.models.base import CompletionRequest, Message, ModelProvider, redact
 from paa.pipelines.base import (
     PROFILE_CAPABILITY_CEILING,
@@ -180,6 +180,14 @@ _MAX_SKILL_CALLS_PER_TURN: Final = 3
 #: Characters stripped around recall probe tokens. Punctuation would defeat
 #: the substring match ("Friday?" does not contain "Friday" for LIKE).
 _PROBE_STRIP: Final = ".,!?:;\"'()"
+
+#: Credit a hop-expanded fact inherits from the probe-matched fact that
+#: reached it. Half credit per hop is the shape of the whole budget: one hop
+#: from a strong match still outranks a weak direct match, and the expansion
+#: is one round only (see ``_consult_semantic``), so the decay is a promise
+#: the code structure keeps rather than a constant an unbounded walk would
+#: quietly break.
+_RECALL_HOP_DECAY: Final = 0.5
 
 #: A directive's skill name must satisfy the skill contract's own name
 #: pattern (``^[a-z0-9_\-.]+$``, :data:`paa.skills.contracts.SKILL_NAME_PATTERN`)
@@ -787,6 +795,30 @@ class ChatTurnFacade:
         ``search_facts_by_text``'s substring match. Quarantined facts — the
         records parked in ``hot_serving_unresolved_buffer`` awaiting a human
         — are excluded here and again by the bundle's marker filter.
+
+        Ranking carries a query-relevance term (issue #142): every served
+        fact's ``recall_score`` is the trigram similarity of the query to
+        the fact's statement — the repo's canonical lexical gate, pure and
+        deterministic, so the default install discriminates an on-topic fact
+        from an unrelated one without waiting for a vector backend. The rank
+        key is ``(-score, -confidence, -importance, id)`` (see
+        :func:`_ranked_by_recall`): relevance decides, the fact's own
+        standing breaks ties, the unique id makes the order total. A fact's
+        score is its own lexical fit or — for facts only the hop expansion
+        below found — the score of the fact that reached it, decayed one hop
+        (``_RECALL_HOP_DECAY``); a fact found both ways keeps the better of
+        the two.
+
+        The hop expansion is the one-shot analogue of what ``paa agent``
+        does by iterating ``recall_facts`` per entity: the top-k probe
+        matches' object values are resolved as entities, and each resolved
+        entity's live facts join the candidate pool with the parent's
+        decayed score — that is what puts ``Borealis is owned by Cygnus`` in
+        the served set when the query only names Atlas. It is bounded by
+        construction: one round, seeded only from probe-matched facts (never
+        from hop facts, so it is not a graph walk), at most ``k`` seeds, one
+        ``resolve_entity`` plus one ``limit=k`` ``query_facts`` per seed, and
+        the served set is still cut to ``k`` after ranking.
         """
         if k <= 0:
             return []
@@ -800,16 +832,70 @@ class ChatTurnFacade:
                 results[fact.id] = fact
             if len(results) >= k:
                 break
-        ranked = sorted(
-            results.values(), key=lambda f: (-f.confidence, -f.importance, f.id)
-        )
+        scores: dict[str, float] = {
+            fact.id: trigram_similarity(query, fact.statement) for fact in results.values()
+        }
+        # Seeds are the top-k probe matches only, so the expansion's fan-out
+        # is bounded by k regardless of how large the probe pool grew before
+        # the early break above.
+        for seed in _ranked_by_recall(results.values(), scores)[:k]:
+            await self._hop_expand(seed, scores, results, quarantined, k)
         shaped: list[dict[str, Any]] = []
-        for fact in ranked[:k]:
-            shaped.append(await self._fact_dict(fact))
+        for fact in _ranked_by_recall(results.values(), scores)[:k]:
+            shaped.append(await self._fact_dict(fact, recall_score=scores[fact.id]))
         return shaped
 
-    async def _fact_dict(self, fact: Fact) -> dict[str, Any]:
-        """One fact as the recall/bundle mapping, origin session resolved."""
+    async def _hop_expand(
+        self,
+        seed: Fact,
+        scores: dict[str, float],
+        results: dict[str, Fact],
+        quarantined: frozenset[str],
+        k: int,
+    ) -> None:
+        """One entity hop from ``seed``'s object value into the pool, in place.
+
+        The coder loop walks hops by iterating ``recall_facts`` once per
+        entity, driven by the model; the one-shot recall this method serves
+        cannot. This is the bounded surrogate: a fact that says ``Atlas has
+        dependency Borealis`` makes Borealis's own facts reachable even when
+        the query never mentions Borealis — the exact omission issue #142
+        filed. The hop is one round *by construction*: only probe-matched
+        seeds reach this method, and the facts it adds are never fed back
+        into it, so expansion cannot walk the graph.
+
+        Degrade-never-raise like every recall tier here: a blank object
+        value, or one that resolves to no entity, contributes nothing. Most
+        object values are phrases rather than entity names, so a miss is
+        the normal case, not a failure.
+        """
+        if not seed.object_value.strip():
+            return
+        entity = await self._facts.resolve_entity(seed.object_value)
+        if entity is None:
+            return
+        found = await self._facts.query_facts(entity_id=entity.id, limit=k)
+        hop_score = scores[seed.id] * _RECALL_HOP_DECAY
+        for fact in found:
+            if fact.id in quarantined:
+                continue
+            if fact.id in results:
+                # Probe-matched *and* hop-reachable: keep the better of the
+                # two scores rather than letting either tier silently win.
+                scores[fact.id] = max(scores[fact.id], hop_score)
+            else:
+                results[fact.id] = fact
+                scores[fact.id] = hop_score
+
+    async def _fact_dict(self, fact: Fact, *, recall_score: float) -> dict[str, Any]:
+        """One fact as the recall/bundle mapping, origin session resolved.
+
+        ``recall_score`` is the query-relevance the fact was served on — its
+        lexical fit to the query, or the decayed hop score for hop-expanded
+        facts. It rides the mapping because the context bundle reports it as
+        the fact element's relevance: recall and the packet it feeds must
+        agree on *why* a fact was served, not merely that it was.
+        """
         return {
             "id": fact.id,
             "statement": fact.statement,
@@ -820,6 +906,7 @@ class ChatTurnFacade:
             "predicate": fact.predicate,
             "object_value": fact.object_value,
             "source_signal_id": fact.source_signal_id,
+            "recall_score": recall_score,
             "session_id": await self._origin_session(fact),
         }
 
@@ -964,6 +1051,23 @@ def _recall_probes(query: str) -> list[str]:
     }
     probes.extend(sorted(tokens, key=lambda t: (-len(t), t)))
     return probes
+
+
+def _ranked_by_recall(
+    facts: Iterable[Fact], scores: Mapping[str, float]
+) -> list[Fact]:
+    """Recall's total order over candidates: best query fit first.
+
+    ``(-score, -confidence, -importance, id)`` — the relevance signal
+    decides, the fact's own standing breaks its ties, and the unique id
+    makes the order total (ids are UUIDs and carry no order of their own,
+    so the tiebreak is explicit rather than whichever order the store
+    happened to emit). Pure: same facts and scores, same order, so the
+    golden-determinism contract the bundle states is upheld here too.
+    """
+    return sorted(
+        facts, key=lambda f: (-scores[f.id], -f.confidence, -f.importance, f.id)
+    )
 
 
 # ---------------------------------------------------------------------------
