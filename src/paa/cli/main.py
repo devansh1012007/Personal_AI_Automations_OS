@@ -1455,9 +1455,7 @@ def runs_list(
             telemetry = row.telemetry or {}
             token_status = telemetry.get("token_usage_status")
             tokens = (
-                "unknown"
-                if token_status in {"not_observed", "failed_without_usage", "partial"}
-                else str(row.tokens_consumed)
+                str(row.tokens_consumed) if token_status == "complete" else "unknown"
             )
             table.add_row(
                 row.trace_id[:12],
