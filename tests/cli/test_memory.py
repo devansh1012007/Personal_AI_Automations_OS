@@ -8,6 +8,7 @@ the actual wiring end-to-end without a model server or a shared DB.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from pathlib import Path
 from typing import Any
@@ -68,20 +69,37 @@ async def _seed_entity(home: Path, name: str) -> str:
         await db.close()
 
 
-async def _seed_signal(home: Path, payload: object) -> str:
+async def _seed_signal(
+    home: Path,
+    payload: object,
+    *,
+    external_id: str | None = None,
+    received_at: str | None = None,
+    processed_at: str | None = None,
+) -> str:
+    """Insert one cold-lake row; ISO stamps default to "now" like the ingester.
+
+    The presentation tests pass explicit ``external_id``/``received_at``/
+    ``processed_at`` values so their assertions are deterministic — the
+    default ``to_iso(utc_now())`` matches what the real ingest path writes
+    for callers that only need a row to exist.
+    """
     signal_id = str(uuid.uuid4())
     db = await _connect_db(home)
     try:
         await db.execute(
             "INSERT INTO cold_lake_signals "
-            "(id, received_at, channel, raw_payload, content_hash, sync_status) "
-            "VALUES (?,?,?,?,?, 'unprocessed')",
+            "(id, received_at, channel, external_id, raw_payload, content_hash, "
+            "sync_status, processed_at) "
+            "VALUES (?,?,?,?,?,?, 'unprocessed', ?)",
             (
                 signal_id,
-                to_iso(utc_now()),
+                received_at or to_iso(utc_now()),
                 "test",
+                external_id,
                 dumps(payload),
                 "h" + uuid.uuid4().hex[:20],
+                processed_at,
             ),
         )
     finally:
@@ -423,6 +441,150 @@ class TestSignals:
 
         count = asyncio.run(_count())
         assert count == 1, f"expected exactly 1 unprocessed signal with id {signal_id}, got {count}"
+
+    def test_default_table_is_readable_at_80_columns(
+        self, paa_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Issue #143: the default signals table survives an 80-column terminal.
+
+        Six columns of full ISO timestamps plus an unbounded external_id
+        forced rich to crop every cell (``2026-12-23…``, ``gmail-thre…``, the
+        ``processed…`` header), leaving the id column the only usable one.
+        The default view now renders compact timestamps and bounded cells
+        with a marked cut; ``--wide`` and ``--json`` carry the full values.
+        """
+        monkeypatch.setenv("COLUMNS", "80")
+        external_id = "gmail-thread-9f2c1d4b7e8a9023f5a6b7c8d9e0f1a2b3c4d5e6f7"
+        asyncio.run(
+            _seed_signal(
+                paa_home,
+                {"facts": []},
+                external_id=external_id,
+                received_at="2026-12-21T13:04:52.123456+00:00",
+            )
+        )
+        result = _invoke(["signals"])
+        assert result.exit_code == 0, result.output
+        out = result.stdout
+        # Timestamps are compact: minute precision — no "T" separator, no
+        # seconds. Rich enforces the console width on table output itself,
+        # so a bare "every line fits 80 columns" assertion is vacuous — it
+        # restates the console's own behavior and cannot fail; the content
+        # assertions are the ones that carry the presentation contract.
+        assert "2026-12-21 13:04" in out, out
+        assert "T13:04" not in out, out
+        assert ":52" not in out, out
+        # The long external_id is cut, but honestly: the cut is marked and
+        # head plus tail survive, so the value stays identifiable.
+        assert external_id not in out, out
+        assert "…" in out, out
+        assert external_id[:4] in out, out
+        assert external_id[-4:] in out, out
+
+    def test_wide_shows_full_id_iso_and_external_id(
+        self, paa_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``--wide`` is the full-detail door: nothing is cut, id included.
+
+        The default view's footer promises that ``--wide`` shows "full
+        values"; the id is part of that promise, so the wide table renders
+        the full UUID — a door that claims full detail must not quietly cut
+        the one column an operator copies from it. Width is pinned wide
+        (the drain tests' ``COLUMNS`` pin, same reason: a render width is
+        machine state, not product behavior) because the full six-column
+        table is exactly what does not fit 80 columns.
+        """
+        monkeypatch.setenv("COLUMNS", "200")
+        external_id = "gmail-thread-9f2c1d4b7e8a9023f5a6b7c8d9e0f1a2b3c4d5e6f7"
+        signal_id = asyncio.run(
+            _seed_signal(
+                paa_home,
+                {"facts": []},
+                external_id=external_id,
+                received_at="2026-12-21T13:04:52.123456+00:00",
+                processed_at="2026-12-21T13:06:02.987654+00:00",
+            )
+        )
+        result = _invoke(["signals", "--wide"])
+        assert result.exit_code == 0, result.output
+        out = result.stdout
+        assert signal_id in out, out
+        assert "2026-12-21T13:04:52.123456+00:00" in out, out
+        assert "2026-12-21T13:06:02.987654+00:00" in out, out
+        assert external_id in out, out
+
+    def test_json_prints_records_matching_the_rows(
+        self, paa_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``--json`` is the machine door: the six SQL fields, ISO as stored.
+
+        Field names follow the SQL columns (``sync_status`` stays
+        ``sync_status``, not the table's "status" header), timestamps are
+        the stored ISO strings verbatim, and the output is one
+        newline-terminated JSON document a caller can ``json.loads``.
+        """
+        monkeypatch.setenv("COLUMNS", "80")
+        external_id = "github-pr-1043"
+        signal_id = asyncio.run(
+            _seed_signal(
+                paa_home,
+                {"facts": []},
+                external_id=external_id,
+                received_at="2026-12-21T13:04:52.123456+00:00",
+                processed_at="2026-12-21T13:06:02.987654+00:00",
+            )
+        )
+        result = _invoke(["signals", "--json"])
+        assert result.exit_code == 0, result.output
+        assert result.stdout.endswith("\n")
+        records = json.loads(result.stdout)
+        assert records == [
+            {
+                "id": signal_id,
+                "channel": "test",
+                "external_id": external_id,
+                "sync_status": "unprocessed",
+                "received_at": "2026-12-21T13:04:52.123456+00:00",
+                "processed_at": "2026-12-21T13:06:02.987654+00:00",
+            }
+        ]
+
+    def test_json_with_zero_signals_prints_an_empty_list(self, paa_home: Path) -> None:
+        """Zero rows through ``--json`` is ``[]`` — never the "no signals" prose.
+
+        The default view's empty store prints "no signals" for an operator;
+        the machine door must stay machine, and the exact bytes are pinned
+        here so a future edit that moves the ``as_json`` branch behind the
+        empty-rows guard fails here rather than in a caller's parser.
+        """
+        result = _invoke(["signals", "--json"])
+        assert result.exit_code == 0, result.output
+        assert result.stdout == "[]\n", repr(result.stdout)
+        assert json.loads(result.stdout) == []
+
+    def test_signal_json_time_normalises_server_shapes(self) -> None:
+        """``--json`` prints the same record shape on both substrates.
+
+        The sqlite substrate hands the column back as the TEXT it stores;
+        the Postgres one hands back a ``datetime``, which ``json.dumps``
+        refuses — the helper passes TEXT through verbatim and serialises
+        the datetime with the substrate's own ``to_iso``, so a caller
+        parsing the door's output needs one code path.
+        """
+        from datetime import UTC, datetime
+
+        from paa.cli.main import _signal_json_time
+
+        stored = "2026-12-21T13:04:52.123456+00:00"
+        assert _signal_json_time(stored) == stored
+        assert (
+            _signal_json_time(
+                datetime(2026, 12, 21, 13, 4, 52, 123456, tzinfo=UTC)
+            )
+            == stored
+        )
+        # The unprocessed row's NULL processed_at stays null in the output.
+        assert _signal_json_time(None) is None
 
 
 class TestWorldModel:
