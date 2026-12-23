@@ -99,7 +99,7 @@ Docs read: `docs/adr/0025-postgres-dialect-seam.md`, `docs/adr/0023-like-pattern
 - Confidence: likely (PG type-resolution rules are unambiguous; not executed against a live server in this audit)
 - Category: correctness / consistency
 - Component: memory.facts → storage dialect seam
-- Location: src/paa/memory/facts.py:1067-1069 (arm: `(COALESCE(e.canonical_name, f.entity_id) || ' ' || f.predicate || ' ' || f.object_value)`); callers at src/paa/chat/loop.py:775, src/paa/coder/runtime_tools.py:820, src/paa/mcp/server.py:889
+- Location: src/paa/memory/facts.py:1067-1069 (arm: `(COALESCE(e.canonical_name, f.entity_id) || ' ' || f.predicate || ' ' || f.object_value)`); callers at src/paa/chat/loop.py:811, src/paa/coder/runtime_tools.py:820, src/paa/mcp/server.py:889
 - Root cause: on SQLite every column is TEXT-affine and `||` coerces, so the arm works. On PostgreSQL `f.entity_id` is `UUID` (schema_postgres.sql:231) and `e.canonical_name` is `TEXT`; `COALESCE` requires a common type and there is no implicit `uuid→text` cast (only the explicit I/O conversion cast), so planning fails with `COALESCE types text and uuid cannot be matched` (SQLSTATE 42804). 42804 is not in `_POSTGRES_UNDEFINED` (`postgres.py:162-169`) nor in the retryable/malformed sets, so the failure arrives as a generic `StorageError` — not even a `QueryRejected` the fail-closed handler would catch.
 - Trigger: any call of the memory text search on the server substrate — MCP `memory_search`, chat recall probes, `paa memory search`, the API. Every call, not an edge case.
 - Expected: the same literal-substring search on both substrates (ADR-0025's "same logical behavior on both backends").
