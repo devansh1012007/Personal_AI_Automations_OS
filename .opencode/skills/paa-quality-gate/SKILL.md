@@ -53,6 +53,21 @@ code, not the checker.
   six tests. That is the host's fix (`python-is-python3`), never a reason to widen the
   sandbox `PATH`.
 
+## Human-centred product verification (required for feature changes)
+
+Read [docs/development/testing-and-quality.md](../../../docs/development/testing-and-quality.md) for the product-level testing contract. For any user-visible feature, integration, persistence, policy, recovery, or interface change:
+
+- Identify the affected user journey and exercise it through the real public entry point (CLI, TUI, API, MCP, ACP, or other supported adapter).
+- Test at least one realistic failure and the user's recovery path, not only the happy path.
+- Inspect user-visible feedback and state transitions; verify the ledger, persisted state, effect journal, or evidence artifact agrees with what PAA reports.
+- Test authorization/denial and secret handling when the operation crosses a trust boundary.
+- Use real service/backend contract tests where the claim concerns that backend. A fake or skipped optional suite is not proof of production behavior.
+- For TUI work, inspect actual terminal rendering, keyboard navigation, resize, narrow dimensions, and empty/loading/error/success states.
+- Separate shipped behavior from roadmap claims. Record anything blocked, skipped, platform-specific, or not tested.
+- Add a regression test that would fail if the defect were reintroduced.
+
+A green ruff/mypy/pytest run is necessary, but never call a user-facing workflow complete without the scenario evidence appropriate to the change.
+
 ## Before you claim green
 
 - Quote the actual command and its result. Never claim a test passed without running it.
