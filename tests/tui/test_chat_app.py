@@ -808,3 +808,54 @@ async def test_system_block_count_matches_its_strips(
         count = stream._plain_count(block, width)
         assert count == len(stream._strips(block))
         assert count > 1  # genuinely multi-line: the invariant is exercised
+
+
+
+async def test_startup_session_failure_is_reported_without_killing_the_tui(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed session create is actionable UI feedback, not an app crash."""
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+
+    async def fail_create_session() -> uuid.UUID:
+        raise OSError("database unavailable")
+
+    monkeypatch.setattr(wiring.service, "create_session", fail_create_session)
+    app = ChatApp(wiring)
+    async with app.run_test(notifications=True) as pilot:
+        await pilot.pause()
+        assert app._exception is None
+        assert any(
+            row.get("event") == "chat.operation_failed"
+            and row.get("operation") == "session.create"
+            for row in app.journal.ring
+        )
+
+
+async def test_memory_refresh_failure_is_reported_without_killing_the_tui(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A utility screen degrades visibly when its substrate read raises."""
+    async def fail_memory_snapshot(self: ChatApp) -> tuple[str, str, str, list[Any]]:
+        raise OSError("memory store unavailable")
+
+    monkeypatch.setattr(ChatApp, "memory_snapshot", fail_memory_snapshot)
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(notifications=True) as pilot:
+        await _wait_for_setup(app)
+        app.action_show_memory()
+        await pilot.pause()
+        assert app._exception is None
+        assert any(
+            row.get("event") == "chat.operation_failed"
+            and row.get("operation") == "memory.refresh"
+            for row in app.journal.ring
+        )
