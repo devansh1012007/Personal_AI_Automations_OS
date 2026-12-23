@@ -754,7 +754,12 @@ class ModelSettings(BaseModel):
     #: ``"none"`` to disable escalation entirely (air-gapped operation).
     escalation_provider: str = "anthropic"
     escalation_model: str = "claude-sonnet-5"
-    escalation_api_key_env: str = "ANTHROPIC_API_KEY"
+    #: The NAME of the environment variable the escalation credential is read
+    #: from — never the key itself. An empty name names no variable, so it is
+    #: refused here, at the configuration boundary, instead of threading
+    #: ``""`` into a provider to surface as a refusal message that quotes an
+    #: empty string.
+    escalation_api_key_env: str = Field(default="ANTHROPIC_API_KEY", min_length=1)
     escalation_base_url: str | None = None
     #: Base-URL override for a registry-selected escalation provider. ``None``
     #: uses the platform's published endpoint.

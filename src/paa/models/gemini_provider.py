@@ -142,11 +142,15 @@ class GeminiProvider(HttpModelProvider):
             # documented ``.env.example`` workflow reaches this provider too.
             if key := resolved_env_or_dotenv(name):
                 return key
+        names = self._api_key_envs
         raise ModelUnavailableError(
-            "no API key is configured for the gemini provider",
+            "no API key is configured for the gemini provider "
+            f"({_unset_names_clause(names)}; set it in the environment or in "
+            "./.env in the current working directory; the environment is "
+            "checked first)",
             provider=self.name,
             # The variable *names* are the actionable, safe part of the message.
-            api_key_envs=list(self._api_key_envs),
+            api_key_envs=list(names),
         )
 
     async def complete(self, request: CompletionRequest) -> CompletionResponse:
@@ -303,6 +307,26 @@ def _extract_text(candidate: dict[str, Any]) -> str:
     if not isinstance(parts, list):
         return ""
     return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+
+
+def _unset_names_clause(names: tuple[str, ...]) -> str:
+    """The "which variables are unset" clause of the refusal message.
+
+    Same grammar as the openai family's identically named helper — one
+    variable stated plainly, two as a neither/nor pair (this provider's
+    default candidates), three or more as a "none of" list — because the
+    refusal should read the same whichever family raises it. Deliberately a
+    twin rather than an import: a provider must not import another provider
+    (the ``_as_count`` precedent), and it is only the *lookup* recipe that is
+    shared through :func:`paa.config.resolved_env_or_dotenv`, which every
+    provider already imports.
+    """
+    if len(names) == 1:
+        return f"{names[0]} is not set"
+    if len(names) == 2:
+        return f"neither {names[0]} nor {names[1]} is set"
+    head = ", ".join(names[:-1])
+    return f"none of {head} or {names[-1]} is set"
 
 
 def _finish_reason(value: Any) -> str | None:

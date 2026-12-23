@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from paa.config import ModelSettings, reset_dotenv_cache
 from paa.models import build_frontier_provider, build_local_provider, get_model_router
@@ -273,3 +274,17 @@ def test_anthropic_fast_path_honours_the_api_base_override() -> None:
     )
     assert isinstance(frontier, AnthropicProvider)
     assert frontier.base_url == "https://proxy.test.invalid"
+
+
+def test_an_empty_escalation_api_key_env_is_refused_at_the_settings_boundary() -> None:
+    """An empty variable NAME names no variable — refuse it where it is set.
+
+    Before the guard, ``escalation_api_key_env=""`` threaded ``""`` into the
+    frontier provider, whose refusal then read ``("" is not set; set it in
+    the environment or in ./.env ...)`` — a refusal quoting an empty string
+    at the operator (the wave-2 review's R-W2-003). Emptiness can never be
+    meaningful for a *name*, so pydantic fails the configuration at the
+    boundary instead of letting it surface three layers later.
+    """
+    with pytest.raises(ValidationError, match="escalation_api_key_env"):
+        ModelSettings(escalation_api_key_env="")

@@ -138,7 +138,10 @@ class AnthropicProvider(HttpModelProvider):
         key = resolved_env_or_dotenv(self._api_key_env)
         if not key:
             raise ModelUnavailableError(
-                "no API key is configured for the escalation provider",
+                "no API key is configured for the escalation provider "
+                f"({self._api_key_env} is not set; set it in the environment "
+                "or in ./.env in the current working directory; the "
+                "environment is checked first)",
                 provider=self.name,
                 # The variable *name* is safe and is the actionable part of the
                 # message; the value is what must never appear.
