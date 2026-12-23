@@ -82,7 +82,7 @@ Runtime.build()
   └─ ChiefOrchestrator
 ```
 
-`src/paa/runtime.py:583`.
+`src/paa/runtime.py:1043`.
 
 ### 2. Optional backends degrade; they never raise
 
@@ -93,7 +93,7 @@ Each is attempted inside `_try_vector` / `_try_graph` / `_try_queue` /
 in-process fallback with a logged warning. The runtime must boot on a laptop
 with only core dependencies installed.
 
-`src/paa/runtime.py:1276`, `:1289`, `:1299`, `:1544`.
+`src/paa/runtime.py:1289`, `:1302`, `:1312`, `:1557`.
 
 ### 3. No generative reasoning in the control path
 
@@ -119,7 +119,7 @@ machine, so the default is a workspace jail + Job Object caps + AST pre-scan,
 documented as materially weaker than gVisor. A caller can branch on
 `isolation_level.is_real_containment`.
 
-`src/paa/sandbox/base.py:56`, `docs/adr/0006`.
+`src/paa/sandbox/base.py:99`, `docs/adr/0006`.
 
 ### 6. Provider-agnostic model layer with explicit escalation
 
