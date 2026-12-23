@@ -531,13 +531,29 @@ class TestWorkerPermissions:
         worker = WorkerCell(sandbox=None)
         assert Permission.SANDBOX_RUN in worker.required_permissions
 
-    async def test_worker_without_sandbox_returns_dry_run(self) -> None:
+    async def test_worker_without_sandbox_fails_closed_without_running_step(self) -> None:
         worker = WorkerCell(sandbox=None)
         result = await worker.run(
-            _msg(MessageType.EXECUTION_REQUEST, {"step": {"action": "x"}, "index": 0}), _ctx()
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {
+                    "step": {
+                        "action": "write a file",
+                        "command": ["python3", "-c", "raise SystemExit(99)"],
+                    },
+                    "index": 0,
+                },
+            ),
+            _ctx(),
         )
-        assert result.ok
-        assert result.value["dry_run"] is True
+
+        assert not result.ok
+        assert result.value is None
+        assert "sandbox is not configured" in result.error["message"]
+        assert result.telemetry == {
+            "no_sandbox_configured": True,
+            "step_executed": False,
+        }
 
 
 class TestWorkerSandboxWorkspace:

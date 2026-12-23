@@ -46,6 +46,46 @@ def _breaker_two_failures() -> ResilientChatModel:
     )
 
 
+class TestBreakerCountsTurns:
+    """#114: the breaker counts failed turns, not attempts within a turn.
+
+    The other tests here use one attempt per turn, where attempts and turns
+    coincide and the bug cannot show. These use the production default of
+    three attempts per turn.
+    """
+
+    def _model(self) -> ResilientChatModel:
+        return ResilientChatModel(
+            _TimeoutModel(),
+            attempts=3,
+            backoff=(0.0,),
+            breaker_threshold=3,
+            breaker_cooldown=30.0,
+        )
+
+    async def test_one_failed_turn_with_three_attempts_does_not_open(self) -> None:
+        model = self._model()
+        with pytest.raises(TimeoutError):
+            await model.reply("ping")
+        assert model.consecutive_failures == 1
+        assert model.breaker_open is False
+
+    async def test_two_failed_turns_do_not_open(self) -> None:
+        model = self._model()
+        for _ in range(2):
+            with pytest.raises(TimeoutError):
+                await model.reply("ping")
+        assert model.consecutive_failures == 2
+        assert model.breaker_open is False
+
+    async def test_three_failed_turns_open(self) -> None:
+        model = self._model()
+        for _ in range(3):
+            with pytest.raises(TimeoutError):
+                await model.reply("ping")
+        assert model.breaker_open is True
+
+
 class TestBreakerOpens:
     async def test_consecutive_failures_open_the_breaker(self) -> None:
         model = _breaker_two_failures()
