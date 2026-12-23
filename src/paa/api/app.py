@@ -474,8 +474,10 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=404, detail="no such task")
         from paa.ledger.recovery import is_task_lineage
 
-        events = await runtime.ledger.read_correlation(cid)
-        if not is_task_lineage(cid, events):
+        # Classification needs only the lineage's distinct kinds — one
+        # bounded read, never the event rows a rejection scan used to pull.
+        kinds = await runtime.ledger.read_correlation_event_types(cid)
+        if not is_task_lineage(cid, kinds):
             raise HTTPException(status_code=404, detail="no such task")
 
     return app
