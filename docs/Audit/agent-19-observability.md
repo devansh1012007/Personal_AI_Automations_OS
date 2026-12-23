@@ -169,7 +169,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Category: operations / log growth
 - Component: src/paa/observability/runs.py; src/paa/config.py; src/paa/cli/chat.py
 - Status: Partially resolved on the current branch: chat `runtime.log` is size-rotated; trace retention and purge scheduling remain unwired.
-- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:866 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:298-318 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1361-1373)
+- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:866 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:312-332 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1361-1373)
 - Root cause: trace retention was specified but no daemon loop, CLI command, or maintenance tick schedules `purge_older_than`; the chat runtime log now rotates by size.
 - Trigger: a long-lived chat deployment (the process is explicitly designed "to run for weeks", src/paa/observability/metrics.py:19-20).
 - Expected: the configured trace-retention sweep; bounded chat log files.
