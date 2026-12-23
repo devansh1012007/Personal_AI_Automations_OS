@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -128,7 +129,8 @@ def register_agent(app: typer.Typer) -> None:
             "--timeout",
             help="Whole-call bound on every provider HTTP request this run "
             "(seconds). Opt-in; without it no timeout is introduced. "
-            "Overrides PAA_MODELS__CALL_TIMEOUT_SECONDS for this invocation.",
+            "Must be a positive, finite number. Overrides "
+            "PAA_MODELS__CALL_TIMEOUT_SECONDS for this invocation.",
         ),
         workspace: str | None = typer.Option(
             None,
@@ -164,6 +166,21 @@ def register_agent(app: typer.Typer) -> None:
         if timeout is not None and timeout <= 0:
             console.print(
                 f"[red]--timeout must be a positive number of seconds[/red] "
+                f"— got {timeout}"
+            )
+            raise typer.Exit(1)
+
+        # A non-finite value is the same class of mistake by a different
+        # route, and the guard above cannot catch either: every comparison
+        # with ``nan`` is False, and ``inf`` compares positive. ``nan`` would
+        # cut every attempt instantly; ``inf`` (or anything that overflows
+        # to it, like ``1e400``) arms a bound that can never fire. Refused
+        # at this boundary — the same refusal the settings field's
+        # validator makes on the daemon's env-only spelling of the knob,
+        # which has no CLI guard of its own.
+        if timeout is not None and not math.isfinite(timeout):
+            console.print(
+                f"[red]--timeout must be a finite number of seconds[/red] "
                 f"— got {timeout}"
             )
             raise typer.Exit(1)
@@ -425,10 +442,26 @@ def _render_error(exc: PaaError, *, floor: str | None = None) -> None:
     # top-level ``timeout_seconds`` for the paths that surface it directly.
     timeout_seconds = details.get("underlying_timeout_seconds", details.get("timeout_seconds"))
     if timeout_seconds is not None:
-        bullets.append(
-            f"call timed out after {timeout_seconds}s "
-            "(PAA_MODELS__CALL_TIMEOUT_SECONDS / --timeout)"
-        )
+        # Whose timeout fired decides which knob the hint names. The
+        # opt-in bound's error says so in its own message ("model call
+        # exceeded the opt-in call timeout", copied verbatim into
+        # ``underlying_message`` by the router's wrapping); the legacy
+        # per-attempt httpx timeout carries a different message and is
+        # governed by the *request* timeout setting. Naming the wrong knob
+        # would point the operator at a setting that cannot change the
+        # failure being reported — the hint has to name the seconds that
+        # actually ran out.
+        failure_message = str(details.get("underlying_message") or exc.message)
+        if "opt-in call timeout" in failure_message:
+            bullets.append(
+                f"call timed out after {timeout_seconds}s "
+                "(PAA_MODELS__CALL_TIMEOUT_SECONDS / --timeout)"
+            )
+        else:
+            bullets.append(
+                f"request timed out after {timeout_seconds}s "
+                "(PAA_MODELS__REQUEST_TIMEOUT_SECONDS)"
+            )
         consumed.update({"timeout_seconds", "underlying_timeout_seconds"})
 
     provider = details.get("provider")

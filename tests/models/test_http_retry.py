@@ -988,3 +988,87 @@ def test_registry_threads_call_timeout_from_settings() -> None:
     assert isinstance(defaulted, OllamaProvider)
     # The default is the binding decision itself: no timeout is introduced.
     assert defaulted.call_timeout is None
+
+
+async def test_a_foreign_builtin_timeout_is_not_relabelled_as_the_opt_in_cut() -> None:
+    """A builtin ``TimeoutError`` from the transport is not the knob's cut.
+
+    ``wait_for`` is the only thing allowed to attach the opt-in wording to
+    a failure, and it fires exactly at the deadline; a builtin
+    ``TimeoutError`` raised *inside* the transport stack before that (httpx
+    wraps its own timeouts in ``httpx.TimeoutException``, so a raw builtin
+    one is a foreign raise — reachable through a caller-supplied client)
+    is the transport timing out. Relabelling it as the opt-in cut would
+    blame the knob and send the operator to ``--timeout`` for a failure
+    the per-attempt request timeout governs.
+    """
+
+    def boom(_req: httpx.Request) -> httpx.Response:
+        raise TimeoutError("simulated foreign timeout")
+
+    provider = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=5.0,
+        max_transport_retries=0,
+        call_timeout=10.0,
+        client=mock_client(CountingRecorder(boom)),
+    )
+
+    with (
+        structlog.testing.capture_logs() as logs,
+        pytest.raises(ModelUnavailableError) as excinfo,
+    ):
+        await provider.complete(_REQUEST)
+
+    assert excinfo.value.message == "request to the model endpoint timed out"
+    # The seconds carried are the per-attempt budget the transport was given,
+    # not the whole-call bound the knob would have named.
+    assert excinfo.value.details["timeout_seconds"] == 5.0
+    # And the knob's own feedback event never fired — nothing was cut.
+    assert not [entry for entry in logs if entry["event"] == "model.call_timeout"]
+
+
+async def test_a_builtin_timeout_on_the_legacy_path_is_left_untouched() -> None:
+    """No knob, no relabelling: a foreign builtin ``TimeoutError`` re-raises.
+
+    The knob-unset branch of the same clause exists to keep the legacy
+    behaviour byte-identical — a transport exception the loop never
+    translated before must still escape raw, never dressed up as a
+    ``ModelUnavailableError`` this loop invented.
+    """
+
+    def boom(_req: httpx.Request) -> httpx.Response:
+        raise TimeoutError("simulated foreign timeout")
+
+    provider = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=5.0,
+        max_transport_retries=0,
+        client=mock_client(CountingRecorder(boom)),
+    )
+
+    with pytest.raises(TimeoutError, match="simulated foreign timeout"):
+        await provider.complete(_REQUEST)
+
+
+@pytest.mark.parametrize("bad", [-1.0, 0.0, float("nan"), float("inf")])
+def test_a_nonsense_call_timeout_is_refused_at_construction(bad: float) -> None:
+    """The knob's invariant is enforced where the value enters the class.
+
+    Both reachable surfaces (the settings field, the CLI flag) refuse these
+    values at their own boundaries; a caller constructing a provider
+    directly gets the same refusal at the source, rather than a
+    deadline-in-the-past that errors every call while carrying the nonsense
+    it was given in ``timeout_seconds``.
+    """
+    with pytest.raises(ValueError, match="call_timeout"):
+        OpenAICompatibleProvider(
+            "test-model",
+            base_url="https://api.test.invalid",
+            api_key=FAKE_KEY,
+            call_timeout=bad,
+        )

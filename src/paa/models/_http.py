@@ -68,6 +68,28 @@ def _raise_chained(error: ModelUnavailableError, cause: BaseException | None) ->
     raise error from cause
 
 
+def _request_timeout_error(
+    name: str, url: str, effective_timeout: float
+) -> ModelUnavailableError:
+    """The legacy per-attempt timeout diagnosis, one shape for two sources.
+
+    ``httpx.TimeoutException`` (httpx's own timeout firing) and a foreign
+    builtin ``TimeoutError`` raised inside the transport stack before the
+    opt-in deadline are the same failure in different clothes: the
+    per-attempt budget ran out. Factored into one construction so the two
+    clauses that raise it cannot drift apart — the seconds carried are the
+    *request* timeout's, and the remediation hint the CLI renders off this
+    message therefore names ``PAA_MODELS__REQUEST_TIMEOUT_SECONDS``, never
+    the call-timeout knob (issue #136's two knobs are not interchangeable).
+    """
+    return ModelUnavailableError(
+        "request to the model endpoint timed out",
+        provider=name,
+        url=url,
+        timeout_seconds=effective_timeout,
+    )
+
+
 def _retry_after_seconds(response: httpx.Response) -> float | None:
     """``Retry-After`` as seconds, in either of the header's two legal forms.
 
@@ -160,6 +182,20 @@ class HttpModelProvider(ModelProvider):
         them to ~0 so retry coverage runs instantly instead of sleeping half a
         second per attempt.
         """
+        # The knob's invariant is refused at the boundary it enters, not
+        # clamped the way ``max_transport_retries`` is: a clamped timeout
+        # either always fires or never does, hiding the caller's mistake
+        # behind behaviour they did not ask for, and the nonsense value
+        # would travel into the eventual error's ``timeout_seconds`` — the
+        # failure should name the mistake instead of repeating it. The two
+        # reachable surfaces (the settings field, the CLI flag) refuse these
+        # values at their own boundaries; a direct constructor gets the
+        # same refusal here, at the source.
+        if call_timeout is not None and not (math.isfinite(call_timeout) and call_timeout > 0):
+            raise ValueError(
+                "call_timeout must be a positive, finite number of seconds or None — "
+                f"got {call_timeout}"
+            )
         super().__init__(max_retries=max_retries)
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
@@ -358,11 +394,18 @@ class HttpModelProvider(ModelProvider):
                     )
             except TimeoutError as exc:
                 # ``asyncio.wait_for`` fired (it raises the builtin
-                # ``TimeoutError`` since 3.11): the opt-in whole-call bound
-                # cut the attempt mid-flight. It is a transient stall like
-                # any other transport failure — retryable within whatever
-                # budget the deadline check leaves (which, the bound being
-                # the deadline, is none) — so the existing loop and its
+                # ``TimeoutError`` since 3.11) when — and only when — the
+                # deadline has passed: the moment it fires, the wall clock
+                # is at or past the deadline. A builtin ``TimeoutError``
+                # raised *inside* the transport stack before then is a
+                # foreign raise — httpx wraps its own timeouts in
+                # ``httpx.TimeoutException`` (the clause below), so a raw
+                # builtin one is not this loop's cut — and relabelling it as
+                # the opt-in timeout would blame a bound that never fired.
+                # The cut itself is a transient stall like any other
+                # transport failure — retryable within whatever budget the
+                # deadline check leaves (which, the bound being the
+                # deadline, is none) — so the existing loop and its
                 # exhaustion path surface this error unchanged.
                 if call_timeout is None:
                     # Not our bound: a transport-raised builtin ``TimeoutError``
@@ -372,29 +415,39 @@ class HttpModelProvider(ModelProvider):
                     # one escaping through here was never this loop's to
                     # translate.
                     raise
-                log.warning(
-                    "model.call_timeout",
-                    provider=self.name,
-                    attempt=attempt + 1,
-                    timeout_seconds=call_timeout,
-                    url=self._safe_url(url),
-                )
-                error = ModelUnavailableError(
-                    "model call exceeded the opt-in call timeout",
-                    provider=self.name,
-                    url=self._safe_url(url),
-                    timeout_seconds=call_timeout,
-                )
-                cause = exc
-                retryable = True
-                retry_after = None
-                status_code = None
+                if deadline - time.monotonic() > 0.0:
+                    # Before the deadline, so ``wait_for`` cannot have fired:
+                    # the transport raised this itself, and the honest
+                    # diagnosis is the request timeout — the same one the
+                    # ``httpx.TimeoutException`` clause below builds.
+                    error = _request_timeout_error(
+                        self.name, self._safe_url(url), effective_timeout
+                    )
+                    cause = exc
+                    retryable = True
+                    retry_after = None
+                    status_code = None
+                else:
+                    log.warning(
+                        "model.call_timeout",
+                        provider=self.name,
+                        attempt=attempt + 1,
+                        timeout_seconds=call_timeout,
+                        url=self._safe_url(url),
+                    )
+                    error = ModelUnavailableError(
+                        "model call exceeded the opt-in call timeout",
+                        provider=self.name,
+                        url=self._safe_url(url),
+                        timeout_seconds=call_timeout,
+                    )
+                    cause = exc
+                    retryable = True
+                    retry_after = None
+                    status_code = None
             except httpx.TimeoutException as exc:
-                error = ModelUnavailableError(
-                    "request to the model endpoint timed out",
-                    provider=self.name,
-                    url=self._safe_url(url),
-                    timeout_seconds=effective_timeout,
+                error = _request_timeout_error(
+                    self.name, self._safe_url(url), effective_timeout
                 )
                 cause = exc
                 retryable = True

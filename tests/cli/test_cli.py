@@ -764,6 +764,28 @@ class TestAgentCallTimeout:
         # Nothing was built — the refusal precedes the runtime.
         assert seen == []
 
+    @pytest.mark.parametrize("raw", ["nan", "inf", "1e400"])
+    def test_a_non_finite_timeout_is_refused_before_anything_is_built(
+        self, monkeypatch: pytest.MonkeyPatch, raw: str
+    ) -> None:
+        """``nan``/``inf`` are nonsense bounds, and they slip past the guard.
+
+        Every comparison with ``nan`` is False, so ``nan <= 0`` passes the
+        non-positive guard; ``inf`` (and spellings that overflow to it, like
+        ``1e400``) compares positive. Arming either is a defeat of the
+        guard's own intent: ``nan`` cuts every attempt instantly, ``inf``
+        never fires at all. Refused with the other flag checks, before any
+        runtime is built.
+        """
+        seen = self._recording_local_builder(monkeypatch)
+
+        result = runner.invoke(app, ["agent", "--timeout", raw, "--list-tools"])
+
+        assert result.exit_code == 1
+        assert "--timeout must be a finite number of seconds" in result.stdout
+        # Nothing was built — the refusal precedes the runtime.
+        assert seen == []
+
     def test_the_rendered_timeout_failure_names_the_bound(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -803,6 +825,47 @@ class TestAgentCallTimeout:
         # The detail itself is consumed by that bullet rather than repeated
         # in the generic leftover rendering.
         assert "timeout_seconds=0.5" not in result.stdout
+
+    def test_a_legacy_request_timeout_renders_the_request_timeout_knob(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The remediation hint names the timeout that actually fired.
+
+        A provider timing out under the *legacy per-attempt* httpx timeout
+        (the knob unset) carries the same ``timeout_seconds`` detail the
+        opt-in bound does — but those seconds are the request timeout's, and
+        pointing that failure at ``PAA_MODELS__CALL_TIMEOUT_SECONDS`` would
+        name a setting that cannot change it. The bullet follows the
+        failure's own message, not the mere presence of the detail.
+        """
+        from paa.models.base import ModelUnavailableError
+        from paa.models.router import EscalatingModelRouter
+
+        async def boom(*_args: object, **_kwargs: object) -> None:  # pragma: no cover
+            raise ModelUnavailableError(
+                "local provider failed and escalation is not permitted",
+                provider="echo",
+                underlying_error="ModelUnavailableError",
+                underlying_message="request to the model endpoint timed out",
+                underlying_provider="echo",
+                underlying_timeout_seconds=120.0,
+                escalation_block_reason="modality_below_escalation_floor:COMPLEX",
+                frontier_configured=False,
+            )
+
+        monkeypatch.setattr(EscalatingModelRouter, "complete_structured", boom)
+
+        result = runner.invoke(app, ["agent", "hello"])
+
+        assert result.exit_code == 1
+        assert (
+            "request timed out after 120.0s (PAA_MODELS__REQUEST_TIMEOUT_SECONDS)"
+            in result.stdout
+        )
+        # The call-timeout knob is NOT named: those seconds are not its.
+        assert "PAA_MODELS__CALL_TIMEOUT_SECONDS" not in result.stdout
+        # The detail is consumed by the bullet, not repeated in the leftover.
+        assert "timeout_seconds=120.0" not in result.stdout
 
 
 def _restamp_last_turn(path: Path, stamp: str) -> None:

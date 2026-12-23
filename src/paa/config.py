@@ -11,6 +11,7 @@ Configuration precedence: explicit kwargs > environment (``PAA_*``) >
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import stat
 import tempfile
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from paa.core.types import ComplexityModality, PermissionMode
@@ -844,6 +845,26 @@ class ModelSettings(BaseModel):
     #: assigns each a ``package:<id>@<sha256(file bytes)>`` source, and never
     #: imports or executes anything found there (§8.1 prohibitions).
     provider_discovery_package_dirs: tuple[str, ...] = ()
+
+    @field_validator("call_timeout_seconds")
+    @classmethod
+    def _finite_call_timeout(cls, value: float | None) -> float | None:
+        """Refuse a non-finite bound — the daemon's only knob boundary.
+
+        ``gt=0`` already refuses ``nan`` (no comparison with it is True),
+        negatives and zero; ``inf`` — and spellings that overflow to it,
+        like ``1e400`` — compares positive and passes it. An infinite
+        deadline never expires, so the knob would announce itself as armed
+        and cut nothing. The env spelling has no CLI flag to catch the typo
+        first, so the field is where it is refused (the constructor of the
+        HTTP providers refuses the same values at its own boundary).
+        """
+        if value is not None and not math.isfinite(value):
+            raise ValueError(
+                "call_timeout_seconds must be a finite number of seconds or None, "
+                f"got {value}"
+            )
+        return value
 
 
 class QueueSettings(BaseModel):
