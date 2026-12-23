@@ -168,7 +168,7 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/marketplace/installer.py:273",
+        "src/paa/marketplace/installer.py:272",
         "_gate_smoke_test",
     ),
 )
