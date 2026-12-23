@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from paa.coder.completion import verify_requested_artifacts
 from paa.coder.workspace import Workspace
 
@@ -114,6 +116,38 @@ def test_negation_guard_is_per_target_not_per_prompt(tmp_path: Path) -> None:
     assert result is not None
     assert result.requested == ("notes.md",)
     assert result.missing == ("notes.md",)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "deliverable"),
+    [
+        ("Without further ado, create notes.md.", "notes.md"),
+        ("If the file does not exist, create notes.md.", "notes.md"),
+        ("Don't worry about formatting, create notes.md.", "notes.md"),
+        ("I can't stress this enough: create notes.md.", "notes.md"),
+        ("Skip the preamble and write summary.md.", "summary.md"),
+    ],
+)
+def test_benign_pre_verb_negation_keeps_the_deliverable(
+    tmp_path: Path, prompt: str, deliverable: str
+) -> None:
+    """A preamble negation governs its own clause, not the deliverable verb.
+
+    Each of these prompts asks for the file. The negation-shaped word sits
+    before a *preamble* (the ado, the condition, the worry, the emphasis,
+    the fluff to skip) that ends at a comma, a colon, or an
+    "and"-joined clause — not before the creation verb itself. Reading
+    such a prompt as negated silently dropped the deliverable: no presence
+    check ran at all, which is the mirror image of counting a refusal as a
+    request.
+    """
+    workspace = Workspace(root=tmp_path.resolve())
+
+    result = verify_requested_artifacts(prompt, workspace)
+
+    assert result is not None, prompt
+    assert result.requested == (deliverable,)
+    assert result.missing == (deliverable,)
 
 
 def test_absolute_and_windows_targets_are_reported_missing(

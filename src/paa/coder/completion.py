@@ -49,9 +49,22 @@ _ARTIFACT_TARGET_RE = re.compile(
 #: name the absence-intent verbs the same instructions arrive in.
 _NEGATION_TOKEN_RE = re.compile(r"\b(?:never|not|avoid|skip|without)\b|n['\u2019]t", re.IGNORECASE)
 
-#: Clause boundaries: a negation token before the current clause (an earlier
-#: sentence's own refusal) must not silence this clause's request.
-_CLAUSE_BREAKS = ".;!?\n"
+#: Clause boundaries: a negation token from an *earlier* clause (its own
+#: refusal, its own condition, its own emphasis) must not silence this
+#: clause's request. Commas and colons are boundaries too: English writes
+#: the benign pre-verb shapes as "Without further ado, create notes.md" and
+#: "I can't stress this enough: create notes.md", and the negation-shaped
+#: word before that punctuation governs the *preamble* (the ado, the worry,
+#: the emphasis), not the creation verb after it.
+_CLAUSE_BREAKS = ".;!?,\n:"
+
+#: How many tokens before the verb a negation may sit and still be read as
+#: governing *that* verb. A negation modifying a creation verb is adjacent
+#: to it ("never create", "do not create", "we don't ever write"); a
+#: benign one names its own clause's object ("Skip the preamble and
+#: write") and sits further back than two tokens. Keep this >= 1 — a zero
+#: would make the slice below return the whole token list, not none of it.
+_NEGATION_WINDOW_TOKENS = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,10 +82,14 @@ class ArtifactVerification:
 
 
 def _is_negated_target(prompt: str, match: re.Match[str]) -> bool:
-    """Whether a negation token precedes this target within the same clause."""
+    """Whether a negation immediately governing the verb precedes this target."""
     prefix = prompt[: match.start()]
     boundary = max(prefix.rfind(break_) for break_ in _CLAUSE_BREAKS)
-    return _NEGATION_TOKEN_RE.search(prefix[boundary + 1 :]) is not None
+    # The window is the tail of the clause, not the whole clause: a negation
+    # further back than ``_NEGATION_WINDOW_TOKENS`` governs some earlier
+    # object (the preamble, the condition), not this target's verb.
+    window = " ".join(prefix[boundary + 1 :].split()[-_NEGATION_WINDOW_TOKENS:])
+    return _NEGATION_TOKEN_RE.search(window) is not None
 
 
 def verify_requested_artifacts(
@@ -81,14 +98,18 @@ def verify_requested_artifacts(
     """Check clearly named file targets without guessing semantic completion.
 
     Only paths immediately following an explicit creation/mutation verb are
-    considered, and a target whose clause negates it (never/not/don't/
-    avoid/skip/without) is not a deliverable at all: the instruction asks
-    for the file's *absence*, and a run that refuses to create it is
-    complete, not incomplete. Content quality, non-file deliverables and
-    implied goals are not inferred. Paths are resolved through the workspace
-    jail before checking regular-file presence; rooted forms (absolute,
-    Windows-drive, UNC) cannot live inside the jail by construction and are
-    reported as missing rather than silently unchecked.
+    considered, and a target whose clause negates it — a negation word
+    *immediately governing the verb* (never/not/don't/avoid/skip/without) —
+    is not a deliverable at all: the instruction asks for the file's
+    *absence*, and a run that refuses to create it is complete, not
+    incomplete. A negation that ends before a comma, colon or coordinating
+    "and" governs its own preamble, not the verb after it, so
+    "Without further ado, create notes.md" keeps the deliverable. Content
+    quality, non-file deliverables and implied goals are not inferred. Paths
+    are resolved through the workspace jail before checking regular-file
+    presence; rooted forms (absolute, Windows-drive, UNC) cannot live inside
+    the jail by construction and are reported as missing rather than
+    silently unchecked.
     """
     requested = tuple(
         dict.fromkeys(
