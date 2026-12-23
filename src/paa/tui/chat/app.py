@@ -105,7 +105,7 @@ from paa.tui.theme import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping, Sequence
 
 __all__ = ["SLASH_COMMANDS", "ChatApp", "ChatWiring"]
 
@@ -139,6 +139,38 @@ SLASH_COMMANDS: Final[dict[str, str]] = {
     "/help": "list the slash commands",
     "/quit": "leave paa chat",
 }
+
+
+def _context_query(
+    turns: Sequence[Mapping[str, str]], turn_id: str | None
+) -> str | None:
+    """The message ``/context``'s reconstructed packet is scored by.
+
+    The user row whose ``turn_id`` matches the ledger's last result's turn
+    — not the newest user row. A turn that wrote its user signal and then
+    failed or was cancelled leaves a newer user row than the turn the
+    result describes, and pairing that row's message with that turn's
+    recalled facts would score the wrong question against them. Rows that
+    carry no turn id (written before it was stamped) or a turn whose user
+    row never landed fall back to the newest user row — the pre-#142
+    approximation. No user rows at all: no query, the skeleton packet is
+    un-scored.
+    """
+    if turn_id is not None:
+        matched = next(
+            (
+                turn["text"]
+                for turn in reversed(turns)
+                if turn.get("role") == "user" and turn.get("turn_id") == turn_id
+            ),
+            None,
+        )
+        if matched is not None:
+            return matched
+    return next(
+        (turn["text"] for turn in reversed(turns) if turn.get("role") == "user"),
+        None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -499,14 +531,19 @@ class ChatApp(App[None]):
 
     async def _load_transcript(self) -> list[tuple[str, str]]:
         """Reconstruct the conversation from the cold lake (the verbatim home)."""
-        return await self._scan_session_turns(
+        rows = await self._scan_session_turns(
             _RESUME_WINDOW, error_event="chat.transcript_load_failed"
         )
+        return [(role, text) for role, text, _ in rows]
 
     async def _scan_session_turns(
         self, max_matches: int, *, error_event: str
-    ) -> list[tuple[str, str]]:
+    ) -> list[tuple[str, str, str]]:
         """This session's chat signals from the cold lake, oldest first.
+
+        Each row is ``(role, text, turn_id)`` — the writing turn's id rides
+        the signal payload (``facade.remember`` stamps it), empty for rows
+        written before it was stamped.
 
         The scan is the facade's own contract (``ChatTurnFacade._read_episodic``
         in :mod:`paa.chat.loop`): the channel is walked newest-first with
@@ -522,7 +559,7 @@ class ChatApp(App[None]):
         if signals is None or self._session_id is None or max_matches <= 0:
             return []
         wanted = str(self._session_id)
-        found: list[tuple[str, str]] = []
+        found: list[tuple[str, str, str]] = []
         try:
             async for signal in signals.iter_by_channel(CHAT_CHANNEL, newest_first=True):
                 try:
@@ -533,8 +570,11 @@ class ChatApp(App[None]):
                     continue
                 role = payload.get("role")
                 text = payload.get("text")
+                turn_id = payload.get("turn_id")
                 if isinstance(text, str) and role in (ROLE_USER, ROLE_ASSISTANT):
-                    found.append((str(role), text))
+                    found.append(
+                        (str(role), text, turn_id if isinstance(turn_id, str) else "")
+                    )
                 if len(found) >= max_matches:
                     break
         except Exception as exc:
@@ -972,11 +1012,21 @@ class ChatApp(App[None]):
                         }
                     )
         turns = await self._recent_turns(settings.last_k_turns)
+        # The query the reconstructed packet is scored by: the user row of
+        # the turn ``result`` describes — not the newest user row. A turn
+        # that wrote its user signal and then failed or was cancelled leaves
+        # a newer user row than the ledger's last completed turn, and pairing
+        # that row's message with the completed turn's recalled facts would
+        # score the wrong question against them (display-only, but wrong is
+        # wrong). Rows that predate turn-id stamping fall back to the newest
+        # user row — the pre-#142 approximation.
+        query = _context_query(turns, result.turn_id if result is not None else None)
         bundle = build_context_bundle(
             persona=settings.persona,
             recalled_facts=facts,
             recent_turns=turns,
             token_ceiling=result.token_ceiling if result is not None else None,
+            query=query,
         )
         provenance_lines = [f"facts packed: {len(bundle.provenance)}"]
         for item in bundle.provenance:
@@ -999,9 +1049,16 @@ class ChatApp(App[None]):
         )
 
     async def _recent_turns(self, k: int) -> list[dict[str, str]]:
-        """This session's last-k turns from the cold lake (oldest first)."""
+        """This session's last-k turns from the cold lake (oldest first).
+
+        Each row carries its writing turn's id: ``/context`` derives its
+        query from it (see :func:`_context_query`).
+        """
         rows = await self._scan_session_turns(k, error_event="chat.recent_turns_failed")
-        return [{"role": role, "text": text} for role, text in rows]
+        return [
+            {"role": role, "text": text, "turn_id": turn_id}
+            for role, text, turn_id in rows
+        ]
 
     async def export_transcript(self, path_arg: str | None) -> None:
         """/export — the transcript as markdown; the stream is the source."""

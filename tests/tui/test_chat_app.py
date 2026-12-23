@@ -38,7 +38,7 @@ from paa.memory.creator import MemoryCreator
 from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
-from paa.tui.chat.app import SLASH_COMMANDS, ChatApp
+from paa.tui.chat.app import SLASH_COMMANDS, ChatApp, _context_query
 from paa.tui.chat.errors import (
     ECHO_NOTICE,
     NEW_DURING_SETUP_NOTE,
@@ -192,6 +192,39 @@ async def test_transcript_scans_outside_any_row_window(
 
     recent = await app._recent_turns(3)
     assert [row["text"] for row in recent] == ["old user 1", "old user 2", "old user 3"]
+
+
+# ---------------------------------------------------------------------------
+# /context's query derivation (PR #210 review F-5): the reconstructed packet
+# is scored by the message of the turn the ledger's last result describes —
+# a turn that wrote its user signal and then failed or was cancelled leaves a
+# newer user row than that turn, and pairing it with the completed turn's
+# recalled facts would score the wrong question against them.
+# ---------------------------------------------------------------------------
+
+
+def test_context_query_follows_the_result_turn_not_the_newest_user_row() -> None:
+    """The user row whose turn id matches the result's turn is the query,
+    even when a later turn's user row is newer in the cold lake."""
+    turns = [
+        {"role": "user", "text": "which group owns Atlas?", "turn_id": "t-done"},
+        {"role": "assistant", "text": "Cygnus", "turn_id": "t-done"},
+        {"role": "user", "text": "what borealis project failed?", "turn_id": "t-failed"},
+    ]
+    assert _context_query(turns, "t-done") == "which group owns Atlas?"
+
+
+def test_context_query_falls_back_to_the_newest_user_row() -> None:
+    """Rows that carry no turn id (or a turn whose user row never landed) keep
+    the pre-#142 approximation — the newest user row; no rows, no query."""
+    turns = [
+        {"role": "user", "text": "older question", "turn_id": ""},
+        {"role": "assistant", "text": "older answer", "turn_id": ""},
+        {"role": "user", "text": "newest question", "turn_id": ""},
+    ]
+    assert _context_query(turns, None) == "newest question"
+    assert _context_query(turns, "t-never-landed") == "newest question"
+    assert _context_query([], None) is None
 
 
 # ---------------------------------------------------------------------------
