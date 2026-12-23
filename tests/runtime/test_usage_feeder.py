@@ -44,7 +44,7 @@ from paa.ledger.events import LedgerEvent
 from paa.ledger.replay import TaskPhase, replay
 from paa.models.base import StructuredTurn, TurnUsage
 from paa.observability.metrics import MetricsRegistry
-from paa.runtime import RouterModelAdapter, Runtime, TurnUsageRecorder
+from paa.runtime import RouterModelAdapter, Runtime, TurnUsageRecorder, _token_usage_status
 
 # ---------------------------------------------------------------------------
 # The additive event member (T-307's design, landed by T-309)
@@ -781,3 +781,22 @@ class TestRunUsageTelemetry:
         assert metrics.get_counter(
             "model_unreported_calls", provider="local", model="local-small"
         ) == 1
+
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        ({}, "not_observed"),
+        ({"unreported_samples": 1}, "unreported"),
+        ({"failed_calls": 1}, "failed_without_usage"),
+        ({"reported_samples": 2}, "complete"),
+        ({"reported_samples": 1, "unreported_samples": 1}, "partial"),
+        ({"reported_samples": 1, "partial_samples": 1}, "partial"),
+        ({"reported_samples": 1, "failed_calls": 1}, "partial"),
+    ],
+)
+def test_token_usage_status_keeps_unknown_and_partial_states_distinct(
+    usage: dict[str, int], expected: str
+) -> None:
+    assert _token_usage_status(usage) == expected
