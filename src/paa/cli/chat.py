@@ -163,9 +163,23 @@ def _resolved_settings(model: str | None) -> tuple[Settings, str]:
     ``lru_cache``d and its return value is shared) so a one-shot command can
     carry an override without writing anything back into the cache.
     """
+    from pydantic import ValidationError
+
     from paa.config import get_settings, resolve_chat_model
 
-    base = get_settings()
+    try:
+        base = get_settings()
+    except ValidationError as exc:
+        # A configuration error the operator caused is not a crash, and a
+        # traceback for "you set PAA_API_HOST to a public address" tells
+        # them less than the message the validator wrote. The root
+        # callback defers exactly this refusal to the command that needs
+        # the settings (main's ``_settings_or_refuse`` discipline, local
+        # here because the import graph is one-way: ``main`` imports the
+        # chat sub-app, never the reverse).
+        detail = "; ".join(str(err.get("msg", "")) for err in exc.errors())
+        console.print(f"[red]invalid configuration:[/red] {detail}")
+        raise typer.Exit(1) from exc
     effective, source = resolve_chat_model(model, base.chat, base.models)
     if effective == base.chat.model:
         return base, source
@@ -392,6 +406,10 @@ def chat(
         )
         raise typer.Exit(1)
 
+    from pydantic import ValidationError
+
+    from paa.core.errors import PaaError
+
     try:
         asyncio.run(
             _run_tui(
@@ -404,3 +422,18 @@ def chat(
         )
     except KeyboardInterrupt:  # pragma: no cover — the TUI handles Ctrl+C itself
         console.print("[dim]left paa chat[/dim]")
+    except (
+        PaaError,
+        ConnectionError,
+        TimeoutError,
+        RuntimeError,
+        ValidationError,
+    ) as exc:
+        # The surfaces' no-traceback contract, the acp door's tuple: a
+        # startup substrate failure (runtime build, wiring, app mount) is
+        # a refusal, not a crash report. The TUI's own turn loop handles
+        # its errors in place; this arm is the boot path. The settings
+        # validator's class is here for the mid-boot revalidation case —
+        # a config error is a config error wherever it surfaces.
+        console.print(f"[red]chat failed to start:[/red] {exc}")
+        raise typer.Exit(1) from exc
