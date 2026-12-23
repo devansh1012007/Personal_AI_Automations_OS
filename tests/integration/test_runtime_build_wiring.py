@@ -148,8 +148,22 @@ async def test_runtime_persists_finished_span_and_metrics_with_run_row(
         assert telemetry["scope"] == "run"
         assert telemetry["span"]["duration_ms"] > 0
         assert telemetry["metrics_scope"] == "runtime_process_cumulative"
-        assert telemetry["metrics"]["histograms"]["span_duration_ms"]["count"] >= 1
-        assert telemetry["resource_usage"]["peak_rss_mb"] is None
+        assert (
+            telemetry["metrics"]["histograms"]["span_duration_ms{span=task.run}"]["count"]
+            >= 1
+        )
+        assert telemetry["resource_usage"]["scope"] == "sandbox_steps"
+        assert telemetry["resource_usage"]["availability"] in {
+            "measured",
+            "not_reported",
+            "measurement_unavailable",
+        }
+        assert runs[0].peak_rss_mb == telemetry["resource_usage"]["peak_rss_mb"]
+        assert telemetry["skill_attribution"]["availability"] in {
+            "single_skill",
+            "multiple_skills",
+            "not_reported",
+        }
         assert runtime.metrics.get_histogram("span_duration_ms", span="task.run") is not None
     finally:
         await runtime.close()
