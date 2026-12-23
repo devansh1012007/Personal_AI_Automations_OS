@@ -58,8 +58,8 @@ async def test_version_refusal_message_quotes_the_observed_version() -> None:
 
     ``cli/thread.py`` renders ``exc.message`` and nothing else, so a version
     that lives only in the ``actual`` detail is a version the operator never
-    sees. The message must quote the token read from the probe output — and
-    only that token: the rest of the line must not ride along.
+    sees. The message must quote the token the gate parsed — and only that
+    token: the rest of the line must not ride along.
     """
     binding = HarnessBinding(
         name="python-probe",
@@ -188,12 +188,12 @@ async def test_version_refusal_quotes_a_version_on_the_second_line() -> None:
     assert excinfo.value.details["observed"] == "1.2.3"
 
 
-async def test_version_refusal_message_says_unrecognized_without_a_clean_token() -> None:
-    """A banner the token reader cannot parse is named, not guessed at.
+async def test_version_refusal_message_quotes_a_banner_with_prose_before_the_version() -> None:
+    """``Python 3.99.0`` — prose first, version second — is still quoted.
 
-    ``Python 3.99.0`` carries the version, but not as a clean leading token;
-    the message says the output was unrecognized and the raw output keeps
-    riding in the details, exactly where it lived before.
+    The gate's read searches the whole output, so the message names the
+    version even when the banner does not begin with it; the raw output
+    keeps riding in the details, exactly where it always has.
     """
     binding = HarnessBinding(
         name="python-probe",
@@ -209,18 +209,17 @@ async def test_version_refusal_message_says_unrecognized_without_a_clean_token()
             SubprocessSandbox(), binary=sys.executable, env={}
         )
 
-    assert "unrecognized version output" in excinfo.value.message
-    assert "3.99.0" not in excinfo.value.message
-    assert excinfo.value.details["observed"] is None
+    assert "3.99.0" in excinfo.value.message
+    assert excinfo.value.details["observed"] == "3.99.0"
     assert excinfo.value.details["actual"] == "Python 3.99.0"
 
 
 async def test_version_refusal_message_never_carries_probe_output_markup() -> None:
-    """A probe output that begins with markup brackets cannot inject them.
+    """A probe output wrapped in markup brackets cannot inject them.
 
-    The clean-token read is anchored to the first line's start and matches
-    digits and dots only, so ``[bold]3.99.0[/bold]`` is unrecognized output
-    rather than a version — and the brackets stay in the details.
+    The quoted token is the gate's own ``X.Y.Z`` match — digits and dots
+    only, by construction — so ``[bold]3.99.0[/bold]`` quotes the version
+    while every bracket stays out of the message, riding in the details.
     """
     binding = HarnessBinding(
         name="python-probe",
@@ -239,7 +238,8 @@ async def test_version_refusal_message_never_carries_probe_output_markup() -> No
     # The CLI renders exc.message unescaped: no bracket may survive into it.
     assert "[" not in excinfo.value.message
     assert "]" not in excinfo.value.message
-    assert "unrecognized version output" in excinfo.value.message
+    assert "3.99.0" in excinfo.value.message
+    assert excinfo.value.details["observed"] == "3.99.0"
     assert "[bold]3.99.0[/bold]" in excinfo.value.details["actual"]
 
 

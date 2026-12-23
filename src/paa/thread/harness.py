@@ -89,30 +89,6 @@ _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 #: pins the two regexes to each other.
 _VERSION_COMPARATOR_RE = re.compile(r"(>=|<=|==|>|<)\s*(\d+)\.(\d+)\.(\d+)\Z")
 
-#: The version token a refusal message may quote from probe output:
-#: digits and dots only, anchored to the start of the first line. The CLI
-#: renders ``exc.message`` unescaped as rich markup, so a bracket arriving
-#: through an interpolated token would be *markup* — the reason only
-#: validated substrings (the harness name, the grammar-checked version
-#: range) are interpolated in refusals at all. An output whose first line
-#: does not begin with such a token is never quoted: the message names it
-#: "unrecognized version output" and the raw output keeps riding in the
-#: error's details, exactly where it lived before.
-_CLEAN_VERSION_TOKEN_RE = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}")
-
-
-def _clean_version_token(output: str) -> str | None:
-    """The version token the version-refusal message may quote, if any.
-
-    Digits and dots only, from the very start of the output's first line
-    (a leading version banner is the shape vendor ``--version`` doors
-    print). ``None`` means the output does not begin with a token the
-    message can safely quote — the caller names that, it does not guess.
-    """
-    first_line = output.split("\n", 1)[0]
-    match = _CLEAN_VERSION_TOKEN_RE.match(first_line)
-    return match.group(0) if match is not None else None
-
 
 @dataclass(frozen=True, slots=True)
 class BindingContext:
@@ -438,16 +414,18 @@ class HarnessBinding:
         """Probe the installed CLI in a disposable sandbox before launch.
 
         A mismatch refusal names the observed version *in its message* — the
-        string the CLI prints unescaped — so the token it quotes is read
-        under the clean-token rule (a digits-and-dots run at the start of
-        the first line): the CLI renders the message as rich markup, and an
-        output that does not begin with such a token is named "unrecognized
-        version output" rather than quoted, with the raw output riding in
-        the details as it always has.
+        string the CLI prints unescaped as rich markup — so the token it
+        quotes is the one the gate itself parsed: the first dotted ``X.Y.Z``
+        triple anywhere in the probe output, read by the same parser
+        (:func:`~paa.evals.harnesses.parse_reported_version`) the range
+        check decides on. Digits and dots only, by construction of the
+        match, so no bracket from the output can ride into the message; the
+        raw output keeps riding in the error's details, exactly where it
+        always has.
         """
         if not self.version_range:
             return None
-        from paa.evals.harnesses import version_in_range
+        from paa.evals.harnesses import parse_reported_version, version_in_range
 
         with tempfile.TemporaryDirectory(prefix="paa-harness-version-") as scratch:
             try:
@@ -479,28 +457,23 @@ class HarnessBinding:
                 exit_code=result.exit_code,
             )
         try:
-            supported = version_in_range(output, self.version_range)
+            observed = parse_reported_version(output)
         except ValueError as exc:
             raise ThreadError(
                 "harness version probe returned no parseable version",
                 harness=self.name,
                 version_range=self.version_range,
             ) from exc
-        if not supported:
-            observed = _clean_version_token(output)
-            if observed is not None:
-                message = (
-                    f"installed {self.name!r} harness version {observed} is "
-                    f"outside the verified range {self.version_range}; update "
-                    "the CLI to a version in that range and retry"
-                )
-            else:
-                message = (
-                    f"installed {self.name!r} harness version is outside the "
-                    f"verified range {self.version_range} (unrecognized "
-                    "version output — see details); update the CLI to a "
-                    "version in that range and retry"
-                )
+        # The gate receives the parsed token itself: the first X.Y.Z triple
+        # of a bare triple is the triple, so this is the same decision the
+        # raw output would have produced — and the refusal below quotes, by
+        # construction, the exact version the range was checked against.
+        if not version_in_range(observed, self.version_range):
+            message = (
+                f"installed {self.name!r} harness version {observed} is "
+                f"outside the verified range {self.version_range}; update "
+                "the CLI to a version in that range and retry"
+            )
             raise ThreadError(
                 message,
                 harness=self.name,
