@@ -9,7 +9,8 @@ extra not installed. The ledger cannot tell which surface drove a turn; the
 differences are presentation only:
 
 * replies stream as plain text through the terminal, no markdown render;
-* the memory rail prints as indented dim lines after each completed turn;
+* only the conversation prints; per-turn diagnostics stay collapsed until
+  ``/details`` asks for them (``/details full`` adds the memory rail);
 * Ctrl+C follows the TUI's Esc contract, not the usual REPL one: the first
   interrupt stops the streaming turn (the service writes
   ``CHAT_TURN_CANCELLED``, shielded — this surface only has to *cancel*), and
@@ -77,6 +78,7 @@ PLAIN_SLASH_COMMANDS: Final[dict[str, str]] = {
     "/new": "start a fresh session",
     "/sessions": "list sessions (resume with --session next time)",
     "/memory": "memory snapshot — the substrate's own numbers",
+    "/details": "diagnostics for the last turn (/details full: memory rail)",
     "/model": "show or set the model; save persists it (opt-in)",
     "/help": "list the plain-mode slash commands",
     "/quit": "leave paa chat",
@@ -145,6 +147,7 @@ class PlainChat:
         self._turn_task: asyncio.Task[TurnResult] | None = None
         self._stop = False
         self._reply_open = False
+        self._last_result: TurnResult | None = None
 
     # -- entry -------------------------------------------------------------------
 
@@ -261,6 +264,7 @@ class PlainChat:
         """/new — one lineage, one header line (the TUI's wording)."""
         sid = await self._wiring.service.create_session()
         self._session_id = sid
+        self._last_result = None
         self._journal.log("chat.session_created", session_id=str(sid))
         self._note(
             f"session {str(sid)[:8]} started — isolated; semantic facts are global "
@@ -430,12 +434,7 @@ class PlainChat:
                 recalled=len(result.recalled_fact_ids),
                 tokens=result.tokens_consumed,
             )
-            self._note(
-                f"recalled {len(result.recalled_fact_ids)} fact(s) · signals "
-                f"{len(result.signal_ids)} · budget {result.bundle_tokens}/"
-                f"{result.token_ceiling} tokens"
-            )
-            await self._print_rail(result)
+            self._last_result = result
         else:
             self._journal.log(
                 "chat.turn_failed",
@@ -443,6 +442,7 @@ class PlainChat:
                 turn_id=result.turn_id,
                 reason=result.error,
             )
+            self._last_result = result
             self._note(f"✗ turn failed — {result.error or 'unknown reason'}")
         return result
 
@@ -499,6 +499,8 @@ class PlainChat:
             self._submit_degrading(self._show_memory())
         elif command == "/model":
             self._model_command(argument)
+        elif command == "/details":
+            self._submit_degrading(self._show_details(full=argument == "full"))
         elif command == "/help":
             self._print_help()
         elif command == "/quit":
@@ -508,6 +510,21 @@ class PlainChat:
                 f"unknown command '{command}' — not in the plain set. /help "
                 "lists what this build supports."
             )
+
+    async def _show_details(self, *, full: bool) -> None:
+        """/details — the last turn's diagnostics, on request only (#55)."""
+        result = self._last_result
+        if result is None:
+            self._note("Details — no turn yet in this session.")
+            return
+        self._note(
+            f"Details — model:{self._wiring.settings.model} · {result.status} · "
+            f"recalled {len(result.recalled_fact_ids)} fact(s) · signals "
+            f"{len(result.signal_ids)} · budget {result.bundle_tokens}/"
+            f"{result.token_ceiling} tokens"
+        )
+        if full:
+            await self._print_rail(result)
 
     async def _show_sessions(self) -> None:
         """/sessions — every session folded from the ledger, newest first."""
@@ -660,8 +677,8 @@ class PlainChat:
             markup=False,
         )
         hints = (
-            "type a message; /help for commands; Ctrl+C stops a streaming "
-            "reply; Ctrl+D leaves"
+            "type a message; /help for commands; /details for diagnostics; "
+            "Ctrl+C stops a streaming reply; Ctrl+D leaves"
         )
         if not readline_active:
             hints += " (no readline on this terminal)"

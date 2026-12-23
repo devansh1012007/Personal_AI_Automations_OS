@@ -470,3 +470,36 @@ class TestModelSave:
         assert "opt-in" in out
         assert "Nothing was written." in out
         assert "ui.model_saved" not in _events(chat)
+
+
+def test_diagnostics_are_collapsed_until_details_is_asked_for(loop_thread: Any) -> None:
+    """A turn prints the conversation only; /details opens the diagnostics (#55)."""
+    chat, out = _chat_with_output(loop_thread, _StreamShapeService(delay=0.0))
+    chat._session_id = uuid.uuid4()
+
+    chat._run_turn("hello")
+    assert "the late reply" in out.getvalue()
+    assert "budget" not in out.getvalue()
+    assert "consulted" not in out.getvalue()
+
+    chat._dispatch_slash("/details")
+    assert "Details" in out.getvalue() and "budget" in out.getvalue()
+    assert "consulted" not in out.getvalue()
+
+    chat._dispatch_slash("/details full")
+    assert "consulted" in out.getvalue()
+
+
+@pytest.mark.parametrize(("level", "expected"), [("INFO", "WARNING"), ("DEBUG", None)])
+def test_conversation_logging_is_quieted_unless_debugging(
+    monkeypatch: pytest.MonkeyPatch, level: str, expected: str | None
+) -> None:
+    from paa.config import ObservabilitySettings
+    from paa.observability import logging as paa_logging
+
+    seen: list[str] = []
+    monkeypatch.setattr(
+        paa_logging, "configure_logging", lambda s: seen.append(s.log_level.upper())
+    )
+    paa_logging.quiet_for_conversation(ObservabilitySettings(log_level=level))
+    assert seen == ([expected] if expected else [])

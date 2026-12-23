@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import logging
+import os
 import uuid
 from logging.handlers import RotatingFileHandler
 from typing import TYPE_CHECKING, Final
@@ -368,7 +369,12 @@ def chat(
     _check_model(settings)
 
     if plain:
+        from paa.observability.logging import quiet_for_conversation
         from paa.tui.chat.plain import run_plain_session
+
+        # Same rule as the CLI callback: under pytest the suite owns logging.
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            quiet_for_conversation(settings)
 
         run_plain_session(
             settings, session_id=parsed_session, model_source=model_source
