@@ -523,26 +523,17 @@ class WorkerCell(Agent):
         index = message.payload.get("index", 0)
 
         if self._sandbox is None:
-            # Posture: this is a *fabricated* success — no step ran. The
-            # fail-closed flip (return a structured failure here) is pinned
-            # as contract by the unowned
-            # tests/agents/test_reasoning.py::test_worker_without_sandbox_returns_dry_run
-            # (asserts ``result.ok`` and ``dry_run is True``), and the
-            # alternative fix site — the pipeline refusing to dispatch a
-            # worker stage with no sandbox — is pipelines/builtin.py. Both
-            # are outside this file's ownership, so the flip is theirs to
-            # make; until then the fabrication is at least loud, and the
-            # downstream ``dry_run`` flag records it for the validator.
-            log.warning(
-                "worker.no_sandbox_configured_step_not_executed",
+            # Fail closed (#83). A worker with no sandbox executed nothing, so a
+            # success result would tell the orchestrator and the operator that
+            # the step ran. Refuse instead, and let the caller decide.
+            log.error(
+                "worker.no_sandbox_configured_step_refused",
                 step_index=index,
-                detail=(
-                    "no sandbox is configured; the step was NOT executed and "
-                    "this success is a dry-run placeholder, not work performed"
-                ),
+                detail="no sandbox is configured; the step was not executed",
             )
-            return AgentResult.success(
-                {"step_index": index, "patch": "", "stdout": "", "dry_run": True},
+            return AgentResult.failure(
+                "no sandbox is configured: the worker refused to run the step "
+                "(fail closed). Configure a sandbox to execute plan steps.",
                 telemetry={"no_sandbox_configured": True},
             )
 
