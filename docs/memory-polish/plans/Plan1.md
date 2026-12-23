@@ -98,8 +98,8 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 
 *After:*
 1. Steps 1-4 unchanged (rule-based default preserved).
-2. Operator runs `paa memory facts <entity>` or `GET /memory/facts?entity=...` → reads `hot_serving_active_facts` via `FactRepository.query_facts` `[facts.py:948]`.
-3. Operator runs `paa memory search <text>` or `GET /memory/search` → `FactRepository.search_facts_by_text` `[facts.py:1003]`.
+2. Operator runs `paa memory facts <entity>` or `GET /memory/facts?entity=...` → reads `hot_serving_active_facts` via `FactRepository.query_facts` `[facts.py:1240]`.
+3. Operator runs `paa memory search <text>` or `GET /memory/search` → `FactRepository.search_facts_by_text` `[facts.py:1295]`.
 4. Operator runs `paa memory drain` or `POST /memory/drain` → triggers `creator.run_batch` on demand.
 5. Opt-in: `PAA_MODELS__EXTRACTION_MODEL` → LLM-backed `FactExtractor` called by `MemoryCreator` instead of `RuleBasedExtractor` for placed facts.
 6. Context building: `ContextGatherer` uses LLM ranking within budget, mechanical fallback.
