@@ -116,6 +116,33 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - [`operations/deployment-and-runtime.md`](../operations/deployment-and-runtime.md) — `paa serve`.
 
 
+## External thread harness setup
+
+The shipped vendor CLI bindings (Claude Code, Codex and OpenCode) execute
+binaries installed on the host. They cannot run inside the default Docker
+sandbox because the container intentionally does not mount the host's program
+installation. For these bindings, select the process backend explicitly:
+
+```bash
+PAA_SANDBOX__BACKEND=subprocess paa thread run <thread-id> --record
+```
+
+This is an explicit containment trade-off: the segment still runs with its
+workspace jail and resource limits, but process isolation does not provide the
+filesystem or network boundary of Docker. Do not use it for untrusted harnesses.
+
+Vendor facts are version-pinned and checked before a segment starts. The Codex
+binding is currently verified against **0.179.0** (`==0.179.0`); install a
+matching version before running it. On a mismatch the CLI reports both the
+required range and the installed version — the first `X.Y.Z` triple the
+version gate itself parsed from the probe output, wherever in the banner
+the vendor put it (`codex-cli 0.180.0` quotes 0.180.0). The quoted token
+is digits and dots only, by construction of the match, so no markup from
+the probe output can ride into the message; the raw output rides in the
+error's details. No version-range override is currently supported, because
+changing the pin without re-verifying vendor flags and environment facts
+would overstate the binding's guarantees.
+
 ### External thread task-completion and Codex approval
 
 A successful thread segment currently proves that the **harness process** exited

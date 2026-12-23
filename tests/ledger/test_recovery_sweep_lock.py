@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
 import structlog.testing
 
 from paa.core.types import EventType, new_correlation_id, new_session_id
@@ -85,7 +86,74 @@ class LeaseExpiringRequeuer:
         return payload
 
 
+class RecordingLease:
+    """Wraps the sweep lease, recording its calls in order.
+
+    The pins in this file that need a *failure* to be observable drive SQL
+    row state; ordering pins need the order of the lease's own calls, which
+    SQL cannot show — an injected hook, per the file's determinism rule.
+    """
+
+    def __init__(self, inner: SqliteDistributedLock) -> None:
+        self._inner = inner
+        self.events: list[str] = []
+
+    async def acquire(self, key: str, holder: str, ttl: float) -> bool:
+        won = await self._inner.acquire(key, holder, ttl)
+        self.events.append(f"acquire:{won}")
+        return won
+
+    async def release(self, key: str, holder: str) -> bool:
+        released = await self._inner.release(key, holder)
+        self.events.append(f"release:{released}")
+        return released
+
+    async def refresh(self, key: str, holder: str, ttl: float) -> bool:
+        won = await self._inner.refresh(key, holder, ttl)
+        self.events.append(f"refresh:{won}")
+        return won
+
+
 class TestSingleFlight:
+    async def test_the_lease_is_refreshed_before_the_first_page_fetch(
+        self,
+        ledger: LedgerStore,
+        db: Database,
+        requeuer: RecordingRequeuer,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The chain-verification phase sits inside a refresh window too.
+
+        The lease used to be first refreshed at lineage 0 of page 1, so the
+        acquire's single TTL window had to cover ``verify_all_chains`` *and*
+        the first page fetch: a home whose chain verification ate the
+        window aborted every boot's sweep at that first refresh, recovering
+        nothing, forever. The refresh at the phase boundary — after chain
+        verification, before the first page fetch — restores the invariant
+        the sweep's own docstring states: the TTL bounds a crash *between*
+        work units, never one slow unit.
+        """
+        await start_task(ledger)
+        eng = engine(ledger, db, requeuer=requeuer)
+        inner = eng._lease
+        assert isinstance(inner, SqliteDistributedLock)
+        lease = RecordingLease(inner)
+        eng._lease = lease
+
+        real_pages = ledger.open_correlations
+
+        async def recording_pages(*args: Any, **kwargs: Any) -> list[Any]:
+            lease.events.append("page")
+            return await real_pages(*args, **kwargs)
+
+        monkeypatch.setattr(ledger, "open_correlations", recording_pages)
+
+        report = await eng.boot_sweep()
+
+        assert report.scanned == 1
+        assert report.lease_lost is False
+        assert lease.events[:3] == ["acquire:True", "refresh:True", "page"], lease.events
+
     async def test_two_concurrent_sweeps_drive_the_task_exactly_once(
         self, ledger: LedgerStore, db: Database, requeuer: RecordingRequeuer
     ) -> None:

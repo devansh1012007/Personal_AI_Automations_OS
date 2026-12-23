@@ -431,10 +431,21 @@ class HarnessBinding:
         binary: str,
         env: dict[str, str] | None = None,
     ) -> str | None:
-        """Probe the installed CLI in a disposable sandbox before launch."""
+        """Probe the installed CLI in a disposable sandbox before launch.
+
+        A mismatch refusal names the observed version *in its message* — the
+        string the CLI prints unescaped as rich markup — so the token it
+        quotes is the one the gate itself parsed: the first dotted ``X.Y.Z``
+        triple anywhere in the probe output, read by the same parser
+        (:func:`~paa.evals.harnesses.parse_reported_version`) the range
+        check decides on. Digits and dots only, by construction of the
+        match, so no bracket from the output can ride into the message; the
+        raw output keeps riding in the error's details, exactly where it
+        always has.
+        """
         if not self.version_range:
             return None
-        from paa.evals.harnesses import version_in_range
+        from paa.evals.harnesses import parse_reported_version, version_in_range
 
         with tempfile.TemporaryDirectory(prefix="paa-harness-version-") as scratch:
             try:
@@ -454,7 +465,7 @@ class HarnessBinding:
                     error_type=type(exc).__name__,
                 ) from exc
 
-        output = (result.stdout + "\\n" + result.stderr).strip()
+        output = (result.stdout + "\n" + result.stderr).strip()
         if result.timed_out:
             raise ThreadError(
                 "harness version probe timed out", harness=self.name, timeout_seconds=10
@@ -466,19 +477,30 @@ class HarnessBinding:
                 exit_code=result.exit_code,
             )
         try:
-            supported = version_in_range(output, self.version_range)
+            observed = parse_reported_version(output)
         except ValueError as exc:
             raise ThreadError(
                 "harness version probe returned no parseable version",
                 harness=self.name,
                 version_range=self.version_range,
             ) from exc
-        if not supported:
+        # The gate receives the parsed token itself: the first X.Y.Z triple
+        # of a bare triple is the triple, so this is the same decision the
+        # raw output would have produced — and the refusal below quotes, by
+        # construction, the exact version the range was checked against.
+        if not version_in_range(observed, self.version_range):
+            message = (
+                f"installed {self.name!r} harness version {observed} is "
+                f"outside the verified range {self.version_range}; update "
+                "the CLI to a version in that range and retry"
+            )
             raise ThreadError(
-                "installed harness version is outside the verified range",
+                message,
                 harness=self.name,
                 version_range=self.version_range,
+                observed=observed,
                 actual=output[:160],
+                hint=f"required version range: {self.version_range}",
             )
         return output
 
@@ -518,10 +540,13 @@ class HarnessBinding:
             f"the {self.name!r} harness runs from the host install, which the "
             f"{sandbox.name!r} sandbox ({sandbox.isolation_level.name} isolation) "
             "cannot see: its argv names host paths and the child would fail "
-            "to start inside that filesystem view",
+            "to start inside that filesystem view; select the process backend "
+            "with PAA_SANDBOX__BACKEND=subprocess or use a container-visible "
+            "harness binding",
             harness=self.name,
             sandbox=sandbox.name,
             isolation_level=sandbox.isolation_level.name,
+            hint="PAA_SANDBOX__BACKEND=subprocess",
         )
 
 
