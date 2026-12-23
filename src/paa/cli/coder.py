@@ -322,14 +322,18 @@ def register_agent(app: typer.Typer) -> None:
                 # its absence is the mode doing its job, not an incomplete
                 # request. The verification is therefore downgraded to a note
                 # — the same honesty, without a false failure — rather than
-                # counted against the exit code.
+                # counted against the exit code. The note itself is gated on
+                # incompleteness: the presence check runs in this operator
+                # process in every mode, so a requested file that already
+                # existed was verified present even under PLAN, and the
+                # blanket "not created or verified" would overclaim there.
                 incomplete = (
                     verification is not None
                     and not verification.complete
                     and resolved_mode is not PermissionMode.PLAN
                 )
                 if verification is not None:
-                    if resolved_mode is PermissionMode.PLAN:
+                    if resolved_mode is PermissionMode.PLAN and not verification.complete:
                         console.print(
                             "[dim]plan mode is read-only: requested file "
                             "deliverables are not created or verified[/dim]"
