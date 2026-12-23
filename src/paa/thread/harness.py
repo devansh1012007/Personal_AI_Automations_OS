@@ -98,17 +98,18 @@ class BindingContext:
 
     Deliberately minimal: the workspace the segment runs in, the thread and
     segment identities (for env markers the harness can attribute its
-    output to), and — since delegated command children route through the
-    same registry — the bounded task brief the invocation carries. A thread
-    segment passes none: the workspace's ``TASK.md`` stays the thread's
-    work order. A binding that needed more than this would be a harness
-    that is not a harness.
+    output to), the bounded task brief delegated command children carry,
+    and the one explicit Codex approval preset opt-in. A thread segment
+    passes no task brief: the workspace's ``TASK.md`` stays the work order.
+    A binding that needed more than this would not be a harness.
     """
 
     workspace: Path
     thread_id: str
     segment_id: str
     task_prompt: str = ""
+    approve_for_me: bool = False
+    """Opt into Codex's automatic approval review for this one segment."""
 
     def __post_init__(self) -> None:
         if len(self.task_prompt) > _MAX_TASK_PROMPT_CHARS:
@@ -276,24 +277,43 @@ def _claude_argv(context: BindingContext) -> tuple[str, ...]:
 
 
 def _codex_argv(context: BindingContext) -> tuple[str, ...]:
-    """Codex's non-interactive segment command, per the installed 0.179.0 help.
+    """Codex's non-interactive segment command — two postures, one shape.
 
+    The shape both branches share, per the installed 0.179.0 help:
     ``exec`` with ``--json`` (JSONL events on stdout),
     ``--skip-git-repo-check`` (a thread workspace need not be a repo),
-    ``-s workspace-write`` (codex's own sandbox posture for the work) and
-    ``-C`` pinning its working root to the segment's workspace.
+    ``-C`` pinning its working root to the segment's workspace, and the
+    brief as the trailing prompt. The branches differ on the sandbox
+    posture:
+
+    * the default — ``-s workspace-write``, codex's own sandbox posture
+      for the work, the flag the 2026-12-18 probe verified;
+    * the opt-in — ``context.approve_for_me`` passes ``--approve-for-me``
+      (the approval-review preset) *instead of* the explicit sandbox flag:
+      the preset is itself a sandbox posture, so an explicit ``-s``
+      beside it would be two instructions for one slot.
+
+    Honesty note (ADR-0060): ``--approve-for-me``'s presence in the
+    installed 0.179.0 help has NOT been re-verified — the branch was
+    added 2026-12-23 in an environment with no ``codex`` binary to
+    probe. The row's fact comment carries the dated record.
     """
-    return (
+    argv = [
         _vendor_bin("codex"),
         "exec",
         "--json",
         "--skip-git-repo-check",
-        "-s",
-        "workspace-write",
-        "-C",
-        str(context.workspace),
-        _brief(context),
-    )
+    ]
+    if context.approve_for_me:
+        # The opt-in preset replaces the explicit sandbox posture rather
+        # than riding beside it — the preset itself is the sandbox-and-
+        # approval posture, and the flag's presence in the installed
+        # 0.179.0 help is pending re-verification (row fact comment).
+        argv.append("--approve-for-me")
+    else:
+        argv.extend(["-s", "workspace-write"])
+    argv.extend(["-C", str(context.workspace), _brief(context)])
+    return tuple(argv)
 
 
 def _opencode_argv(context: BindingContext) -> tuple[str, ...]:
@@ -460,10 +480,21 @@ class HarnessBinding:
         binary: str,
         env: dict[str, str] | None = None,
     ) -> str | None:
-        """Probe the installed CLI in a disposable sandbox before launch."""
+        """Probe the installed CLI in a disposable sandbox before launch.
+
+        A mismatch refusal names the observed version *in its message* — the
+        string the CLI prints unescaped as rich markup — so the token it
+        quotes is the one the gate itself parsed: the first dotted ``X.Y.Z``
+        triple anywhere in the probe output, read by the same parser
+        (:func:`~paa.evals.harnesses.parse_reported_version`) the range
+        check decides on. Digits and dots only, by construction of the
+        match, so no bracket from the output can ride into the message; the
+        raw output keeps riding in the error's details, exactly where it
+        always has.
+        """
         if not self.version_range:
             return None
-        from paa.evals.harnesses import version_in_range
+        from paa.evals.harnesses import parse_reported_version, version_in_range
 
         with tempfile.TemporaryDirectory(prefix="paa-harness-version-") as scratch:
             try:
@@ -483,7 +514,7 @@ class HarnessBinding:
                     error_type=type(exc).__name__,
                 ) from exc
 
-        output = (result.stdout + "\\n" + result.stderr).strip()
+        output = (result.stdout + "\n" + result.stderr).strip()
         if result.timed_out:
             raise ThreadError(
                 "harness version probe timed out", harness=self.name, timeout_seconds=10
@@ -495,19 +526,30 @@ class HarnessBinding:
                 exit_code=result.exit_code,
             )
         try:
-            supported = version_in_range(output, self.version_range)
+            observed = parse_reported_version(output)
         except ValueError as exc:
             raise ThreadError(
                 "harness version probe returned no parseable version",
                 harness=self.name,
                 version_range=self.version_range,
             ) from exc
-        if not supported:
+        # The gate receives the parsed token itself: the first X.Y.Z triple
+        # of a bare triple is the triple, so this is the same decision the
+        # raw output would have produced — and the refusal below quotes, by
+        # construction, the exact version the range was checked against.
+        if not version_in_range(observed, self.version_range):
+            message = (
+                f"installed {self.name!r} harness version {observed} is "
+                f"outside the verified range {self.version_range}; update "
+                "the CLI to a version in that range and retry"
+            )
             raise ThreadError(
-                "installed harness version is outside the verified range",
+                message,
                 harness=self.name,
                 version_range=self.version_range,
+                observed=observed,
                 actual=output[:160],
+                hint=f"required version range: {self.version_range}",
             )
         return output
 
@@ -547,10 +589,13 @@ class HarnessBinding:
             f"the {self.name!r} harness runs from the host install, which the "
             f"{sandbox.name!r} sandbox ({sandbox.isolation_level.name} isolation) "
             "cannot see: its argv names host paths and the child would fail "
-            "to start inside that filesystem view",
+            "to start inside that filesystem view; select the process backend "
+            "with PAA_SANDBOX__BACKEND=subprocess or use a container-visible "
+            "harness binding",
             harness=self.name,
             sandbox=sandbox.name,
             isolation_level=sandbox.isolation_level.name,
+            hint="PAA_SANDBOX__BACKEND=subprocess",
         )
 
 
@@ -624,6 +669,18 @@ CLAUDE_CODE = HarnessBinding(
 #: --help`` and the ``exec`` config docs: ``OPENAI_API_KEY`` (the
 #: ``--with-api-key`` example reads it via ``printenv``) and
 #: ``CODEX_HOME``.
+#:
+#: 2026-12-23 addendum, per ADR-0060 §5 (facts are verified per installed
+#: version, and this comment is the verification record): ``_codex_argv``
+#: grew an opt-in branch — a context with ``approve_for_me`` passes
+#: ``--approve-for-me`` (the approval-review preset) and drops the
+#: explicit ``-s workspace-write``. That flag's presence in the installed
+#: codex-cli 0.179.0 help has NOT been re-verified: the environment that
+#: made the change has no ``codex`` binary on PATH (probed with ``which
+#: codex`` → not found, so no ``codex exec --help`` could be read). The
+#: unconditional flags, the version pin and the env allowlist remain the
+#: 2026-12-18 probe's facts; re-verify the preset flag against an
+#: installed 0.179.0 before relying on the opt-in branch.
 CODEX = HarnessBinding(
     name="codex",
     description=(

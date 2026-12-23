@@ -41,8 +41,10 @@ import zstandard
 
 from paa.backup.errors import BackupVerificationError
 from paa.backup.manifest import (
+    EXPORTED_TABLES,
     LEDGER_TABLE,
     MAX_JSONL_LINE_BYTES,
+    MAX_TABLE_ROWS,
     Manifest,
     load_manifest,
 )
@@ -102,7 +104,10 @@ def read_jsonl_rows(path: Path, *, where: str) -> list[dict[str, Any]]:
 
     The exporter wrote one JSON object per line; a line longer than
     :data:`MAX_JSONL_LINE_BYTES` is a hostile set, not a big row — the
-    value is refused by name rather than parsed.
+    value is refused by name rather than parsed. The row cap is enforced
+    *while reading*, on the same principle: a file of millions of small
+    lines is refused at the :data:`MAX_TABLE_ROWS` cap, not after it has
+    been materialized and counted.
     """
     rows: list[dict[str, Any]] = []
     try:
@@ -125,6 +130,12 @@ def read_jsonl_rows(path: Path, *, where: str) -> list[dict[str, Any]]:
                 if not isinstance(row, dict):
                     raise BackupVerificationError(
                         f"{where}: line {index} is not a JSON object"
+                    )
+                if len(rows) == MAX_TABLE_ROWS:
+                    raise BackupVerificationError(
+                        f"{where}: line {index} takes the table past the "
+                        f"{MAX_TABLE_ROWS} row cap — refusing rather than "
+                        "reading an unbounded table"
                     )
                 rows.append(row)
     except FileNotFoundError as exc:
@@ -159,6 +170,19 @@ def verify_ledger_rows(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
             _record(
                 str(row.get("correlation_id", "?")),
                 f"{where}: missing columns {sorted(missing)}",
+            )
+            continue
+        version = row["state_version"]
+        if isinstance(version, bool) or not isinstance(version, int):
+            # The lineage sort below orders by this value before any
+            # per-row conversion guards it; a non-integer (a string, a
+            # null, a float) would crash the sort out of the door. It is
+            # a named row refusal instead — refused, never a traceback.
+            _record(
+                str(row["correlation_id"]),
+                f"{where}: state_version {version!r} is not an integer — the "
+                "lineage is ordered by it, and this build refuses to sort a "
+                "value it cannot compare",
             )
             continue
         if row["sequence_id"] in seen_sequences:
@@ -225,6 +249,26 @@ def verify_ledger_rows(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
             f"{_MAX_REPORTED_PROBLEMS} per lineage"
         )
     return problems
+
+
+def _require_canonical_tables(manifest: Manifest) -> None:
+    """Refuse a manifest that dropped a canonical table.
+
+    The exporter writes an entry for every table in
+    :data:`EXPORTED_TABLES` — an empty table travels as a zero-row
+    entry, so a set that is *missing* one is not an older or leaner set
+    (the schema_version gate pins the version): it is a partial one that
+    would pass the per-file checks green and restore a partial home.
+    Both doors run this — the verifier's and the importer's — before
+    anything is written anywhere.
+    """
+    missing = [name for name in EXPORTED_TABLES if name not in manifest.tables]
+    if missing:
+        raise BackupVerificationError(
+            f"manifest is missing the canonical table(s) {', '.join(missing)} — "
+            "the exporter always writes every one of them, so a set that drops "
+            "any is partial and would restore a partial home; refusing"
+        )
 
 
 def _verify_table_files(root: Path, manifest: Manifest) -> dict[str, int]:
@@ -360,6 +404,7 @@ def verify_backup(root: Path, *, home: Path | None = None) -> VerifyReport:
             f"manifest has no {LEDGER_TABLE} table — a backup without the ledger "
             "is not a paa-backup/1 set this build can verify"
         )
+    _require_canonical_tables(manifest)
 
     report = VerifyReport(
         root=root,

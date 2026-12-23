@@ -60,7 +60,7 @@ These were traced against actual source (file:line cited in the documents):
 2. **Orchestrator phases** hydrate→plan→policy→execute→commit (`src/paa/pipelines/builtin.py:656`–`862`), each emitting its ledger event before the side effect.
 3. **Model call with escalation** (`reasoning.py:101` → `src/paa/runtime.py:171` → `router.py:737` → `MODEL_ESCALATED` before frontier call at `src/paa/models/router.py:703`).
 4. **Signal ingestion → memory creation** (`api/app.py:175` → `signals.py:128` → `daemon.py:239` → `creator.py` → `facts.py:451`).
-5. **Crash recovery** (`daemon.py:64` → `src/paa/agents/orchestrator.py:1271` → `recovery.py:1289` → `ledger/replay.py:543` → workspace reconcile `recovery.py:1784`).
+5. **Crash recovery** (`daemon.py:64` → `src/paa/agents/orchestrator.py:1271` → `recovery.py:1290` → `ledger/replay.py:543` → workspace reconcile `recovery.py:1806`).
 6. **Coder agent tool loop** (`cli/coder.py:85` → `coder/agent.py:115` → `coder/loop.py:202` → `model_adapter.py:161` → `runtime_tools.py` tools).
 7. **Validation pipeline** schema→AST→patch→drift→tests (`validation/engine.py:215`, `validation/patch.py:270`).
 8. **Delegation safety** depth/cycle/node bounds (`delegation.py:87`, `src/paa/agents/orchestrator.py:577`).
