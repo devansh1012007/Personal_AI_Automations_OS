@@ -50,7 +50,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
   (`tests/thread/test_crash_truth.py:102`). What remains: no test kills *inside* preparation —
   between `TASK_REQUESTED` and the queue enqueue, or mid-manifest-walk of the workspace
   checkpoint — so the fault itself is covered only indirectly through the sweep-level requeue
-  pins. The class-6 single-flight work (`src/paa/ledger/recovery.py:1289`) closed the
+  pins. The class-6 single-flight work (`src/paa/ledger/recovery.py:1290`) closed the
   double-drive leg of this window, not the preparation kill itself.
 - **Decision (documented):** **resume** — the boot sweep re-queues open lineages and the run
   continues from its checkpoint; on workspace drift the decision is **reconcile** by rollback
@@ -130,7 +130,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
     (`tests/recorder/test_record.py:257`); appending onto a torn tail is refused
     (`tests/recorder/test_record.py:299`); machinery at `src/paa/recorder/record.py:320`.
   - pipelines: a torn final line from a crash is skipped, not fatal
-    (`tests/pipelines/test_replay.py:214`).
+    (`tests/pipelines/test_replay.py:215`).
   - interrupted sessions: a killed turn is closed exactly once
     (`tests/chat/test_replay_chaos.py:209`); the coder classify-interrupted table
     (`tests/coder/test_recovery_chaos.py:165`, `TestClassifyInterrupted` — applied /
@@ -178,10 +178,10 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
 - **Fault (verbatim):** "concurrent recovery sweeps and sweep-lock behavior."
 - **Coverage: PINNED.** Wave 0 called this the clearest gap (no sweep lock existed); wave 3
   closed both legs: `boot_sweep` is single-flight under a TTL lease row `lock:sweep:boot`
-  (`src/paa/ledger/recovery.py:1289`), and the requeue is idempotent on every substrate —
+  (`src/paa/ledger/recovery.py:1290`), and the requeue is idempotent on every substrate —
   `recovery.py` `_requeue` calls the queue layer's `requeue_if_absent` through the guarded
-  attribute read (`src/paa/ledger/recovery.py:1932`; the call site at
-  `src/paa/ledger/recovery.py:1984`), so a live queue message for the lineage suppresses
+  attribute read (`src/paa/ledger/recovery.py:1954`; the call site at
+  `src/paa/ledger/recovery.py:2007`), so a live queue message for the lineage suppresses
   the enqueue wherever the queue lives. Tests: `tests/ledger/test_recovery_sweep_lock.py`
   (8; two concurrent sweeps drive the task exactly once at
   `tests/ledger/test_recovery_sweep_lock.py:89`; a re-sweep does not enqueue a second copy
@@ -221,7 +221,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
   converged away (`tests/ledger/test_recovery_concurrent_writers.py:82`); a writer racing
   the restore is named, not absorbed (`tests/ledger/test_recovery_concurrent_writers.py:118`).
   Machinery: the post-restore re-manifest and raced detection log
-  `recovery.workspace_restore_raced` (`src/paa/ledger/recovery.py:1851`), and the
+  `recovery.workspace_restore_raced` (`src/paa/ledger/recovery.py:1873`), and the
   post-resume checkpoint is suppressed when residual exists so the raced tree never becomes
   the baseline (`src/paa/ledger/recovery.py:1751`).
 - **Decision (documented, T-302's per-fault table):** a writer landing before/during the
@@ -242,10 +242,10 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
 - **Coverage: PINNED** at the decision-table level (pre-existing; wave 0 called the remaining
   work "documentation only" — this register is that documentation). The exact state reduces
   to a dangling PROPOSED row: an interrupted *mutating* call never auto-repeats
-  (`tests/pipelines/test_replay.py:166`); a corrupt result row is OUTCOME_UNKNOWN, not a
-  forged null (`tests/pipelines/test_replay.py:119`); completed-without-attested-result is
-  OUTCOME_UNKNOWN (`tests/pipelines/test_replay.py:143`); an interrupted *pure* call
-  re-executes exactly once (`tests/pipelines/test_replay.py:156`); end-to-end, a crash-sweep
+  (`tests/pipelines/test_replay.py:167`); a corrupt result row is OUTCOME_UNKNOWN, not a
+  forged null (`tests/pipelines/test_replay.py:120`); completed-without-attested-result is
+  OUTCOME_UNKNOWN (`tests/pipelines/test_replay.py:144`); an interrupted *pure* call
+  re-executes exactly once (`tests/pipelines/test_replay.py:157`); end-to-end, a crash-sweep
   resume completes with zero duplicate effects (`tests/pipelines/test_replay_chaos.py:186`).
   Wave-3 adjacent accounting (spec §6.4) hardened the same boundary: a late/repeated usage
   record after an unknown settle changes nothing (`tests/agents/test_budget_late_usage.py:38`,
@@ -293,8 +293,8 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
 - **Fault (verbatim):** "restore/import interrupted at every durable boundary."
 - **Coverage: PINNED.** Wave 0 marked this MISSING (no import machinery existed; the class
   was owned by the D2 dependency). Wave 3 landed the whole door (task T-305, recovery
-  agent): the importer with its journal and lock (`src/paa/backup/importer.py:572` journal
-  open; lock path constant at `src/paa/backup/importer.py:117`), and the fault-class-10
+  agent): the importer with its journal and lock (`src/paa/backup/importer.py:573` journal
+  open; lock path constant at `src/paa/backup/importer.py:127`), and the fault-class-10
   matrix — `tests/backup/test_interrupted_import.py:256` — twelve cuts, each crashing *after*
   a boundary's durable write (manifest, blobs, blobs-mid, ledger-batch-k, ledger-mid-txn,
   tables, tables-mid, files, files-mid, rebuild, verify), then converging to exactly the
