@@ -392,7 +392,7 @@ class TurnUsageRecorder:
         """
         return self._unattributed
 
-    def _safe_counter(self, name: str, value: float = 1.0, **labels: str) -> None:
+    def _safe_counter(self, name: str, value: float = 1.0, /, **labels: str) -> None:
         """Update the metrics registry without letting telemetry break a model call."""
         if self._metrics is None:
             return
@@ -1152,8 +1152,6 @@ class Runtime:
                 events = await self.ledger.read_correlation(uuid.UUID(correlation_value))
                 for event in events:
                     payload = event.payload
-                    if not isinstance(payload, dict):
-                        continue
                     resource = payload.get("resource_usage")
                     if isinstance(resource, dict):
                         peak = resource.get("peak_rss_mb")
