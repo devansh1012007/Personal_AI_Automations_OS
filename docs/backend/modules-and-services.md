@@ -84,7 +84,7 @@ restores drift, re-queues resumable tasks, parks human-gated tasks.
 `WorkspaceSnapshotter`/`Requeuer` protocols.
 
 **Failure behavior:** One bad lineage does not abort the sweep
-(`ledger/recovery.py:1420-1431`). Recovery is idempotent — running twice yields the same end
+(`ledger/recovery.py:1426-1437`). Recovery is idempotent — running twice yields the same end
 state (`recovery.py:20`).
 
 ## 3. Agents — `agents/`
