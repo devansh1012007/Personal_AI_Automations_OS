@@ -33,6 +33,7 @@ from paa.sandbox.base import (
     SandboxResult,
     SandboxSession,
     SandboxSpec,
+    build_child_env,
 )
 from paa.sandbox.docker_backend import DockerSandbox
 from paa.sandbox.dryrun_backend import DryRunSandbox
@@ -921,6 +922,146 @@ class TestHonestRefusals:
         """The contract cannot be satisfied by instantiating the ABC itself."""
         with pytest.raises(TypeError):
             SandboxSession()  # type: ignore[abstract]
+
+
+# ---------------------------------------------------------------------------
+# Spawn-failure guidance (issue #133)
+# ---------------------------------------------------------------------------
+
+
+class TestSpawnFailureGuidance:
+    """A child that never started must explain itself (issue #133).
+
+    A bare name that resolves on the *host* PATH but not the sandbox
+    child's deliberately minimal PATH used to refuse with a one-liner whose
+    ``reason``/``command`` details the CLI doors drop — the exact dead end
+    the issue's reporter spent a debugging session on. The wording is now
+    the house style (what happened, why, next action) at the one raise
+    site every duplex consumer shares, and the sibling one-shot site inside
+    an envelope says the same thing.
+    """
+
+    async def test_a_bare_name_off_the_child_path_is_explained(
+        self, tmp_path: Path
+    ) -> None:
+        sandbox = SubprocessSandbox()
+        spec = SandboxSpec(
+            command=("definitely-not-a-binary-t133",),
+            workspace_path=tmp_path,
+            timeout_seconds=5.0,
+        )
+
+        with pytest.raises(SandboxError) as exc_info:
+            await sandbox.open(spec)
+
+        # The child PATH the guidance names is the one actually built for
+        # this child — derived, never a second hardcoded copy that could
+        # drift on the Windows branch of build_child_env.
+        child_path = build_child_env(spec, workspace=tmp_path)["PATH"]
+        message = exc_info.value.message
+        assert "definitely-not-a-binary-t133" in message
+        assert child_path in message
+        assert "deliberately minimal" in message
+        assert "absolute path" in message
+
+    async def test_the_guidance_never_echoes_argv_past_the_command_name(
+        self, tmp_path: Path
+    ) -> None:
+        """Secret safety: argv[0] only, never the rest of the argv.
+
+        The argv past the command name may carry a secret meant only for
+        the observed process — the observer's own documented rule for
+        sandbox-start failures — and the CLI doors render this message
+        verbatim, so it cannot be the place the argv leaks.
+        """
+        sandbox = SubprocessSandbox()
+        spec = SandboxSpec(
+            command=("definitely-not-a-binary-t133", "T133-SECRET-ARGUMENT"),
+            workspace_path=tmp_path,
+            timeout_seconds=5.0,
+        )
+
+        with pytest.raises(SandboxError) as exc_info:
+            await sandbox.open(spec)
+
+        assert "T133-SECRET-ARGUMENT" not in exc_info.value.message
+        # The ledger-payload contract survives the microcopy fix: the full
+        # command and the OS reason still ride the exception's details for
+        # the callers that read them.
+        assert exc_info.value.details["command"] == [
+            "definitely-not-a-binary-t133",
+            "T133-SECRET-ARGUMENT",
+        ]
+        assert exc_info.value.details["reason"]
+
+    async def test_the_one_shot_site_shares_the_vocabulary(
+        self, tmp_path: Path
+    ) -> None:
+        """``run_within``'s sibling raise site explains itself identically."""
+        sandbox = SubprocessSandbox()
+        session = await sandbox.open(session_spec(tmp_path, _ECHO_CHILD))
+        try:
+            with pytest.raises(SandboxError) as exc_info:
+                await sandbox.run_within(
+                    session,
+                    SandboxSpec(
+                        command=("definitely-not-a-binary-t133",),
+                        workspace_path=tmp_path,
+                        timeout_seconds=5.0,
+                    ),
+                )
+            message = exc_info.value.message
+            assert "definitely-not-a-binary-t133" in message
+            assert "deliberately minimal" in message
+            assert "absolute path" in message
+        finally:
+            await _close_regardless(session)
+
+    async def test_a_non_bare_name_failure_is_not_told_the_path_story(
+        self, tmp_path: Path
+    ) -> None:
+        """A non-executable absolute path is a different failure class.
+
+        The PATH story would be a lie for it — a path is resolved against
+        the filesystem, not searched for — so the wording must not claim
+        it, while still carrying the OS reason in the message itself (the
+        doors drop the details, and this half must not be a dead end
+        either).
+        """
+        non_executable = tmp_path / "not-a-program-t133"
+        non_executable.write_text("data", encoding="utf-8")
+
+        with pytest.raises(SandboxError) as exc_info:
+            await SubprocessSandbox().open(
+                SandboxSpec(
+                    command=(str(non_executable),),
+                    workspace_path=tmp_path,
+                    timeout_seconds=5.0,
+                )
+            )
+        message = exc_info.value.message
+        assert "deliberately minimal" not in message
+        assert "absolute path" not in message
+        assert exc_info.value.details["reason"] in message
+
+    async def test_a_missing_absolute_path_is_not_told_the_path_story(
+        self, tmp_path: Path
+    ) -> None:
+        """ENOENT on a *path* spelling: the guidance is for bare names only."""
+        missing = tmp_path / "definitely-not-here-t133"
+
+        with pytest.raises(SandboxError) as exc_info:
+            await SubprocessSandbox().open(
+                SandboxSpec(
+                    command=(str(missing),),
+                    workspace_path=tmp_path,
+                    timeout_seconds=5.0,
+                )
+            )
+        message = exc_info.value.message
+        assert "deliberately minimal" not in message
+        assert "absolute path" not in message
+        assert exc_info.value.details["reason"] in message
 
 
 # ---------------------------------------------------------------------------

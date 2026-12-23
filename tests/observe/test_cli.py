@@ -178,3 +178,80 @@ class TestObserveCommand:
         assert result.exit_code == 0, result.output
         assert "clean_exit" in result.output
         assert "bundle:" in result.output
+
+
+class TestSpawnRefusalGuidance:
+    """The issue #133 repro at the observe door.
+
+    The observe pipeline shares the subprocess backend's spawn raise site
+    with ``record run``, so the same bare name that resolves on the host
+    PATH but not the sandbox child's deliberately minimal PATH must refuse
+    with the full guidance here too — the command, the PATH restriction,
+    the absolute-path fix — never the argv past the command name.
+    """
+
+    @staticmethod
+    def _fake_harness(tmp_path: Path) -> Path:
+        """A harness that exists on the host filesystem only.
+
+        Its directory is prepended to the *host* PATH by the test — the
+        issue's exact shape: the name resolves in the operator's shell and
+        is invisible to the child's minimal PATH, so the child dies at the
+        exec before the shebang ever runs.
+        """
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        harness = bin_dir / "fake-harness-t133"
+        harness.write_text("#!/bin/sh\necho fake-harness-t133 spoke\n", encoding="utf-8")
+        harness.chmod(0o755)
+        return harness
+
+    def test_a_bare_name_off_the_child_path_refuses_with_guidance(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        harness = self._fake_harness(tmp_path)
+        monkeypatch.setenv("PATH", f"{harness.parent}{os.pathsep}{os.environ['PATH']}")
+        result = runner.invoke(
+            app,
+            [
+                "observe",
+                "--workspace", str(ws),
+                "--", "fake-harness-t133", "T133-SECRET-ARGUMENT",
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "observe refused" in result.output
+        # What happened, why, next action — all three in the one line the
+        # door prints (it renders the message only; the details never show).
+        assert "fake-harness-t133" in result.output
+        assert "deliberately minimal" in result.output
+        assert "absolute path" in result.output
+        # Secret safety: the argv past the command name never rides the
+        # refusal (it may carry a secret meant only for the harness).
+        assert "T133-SECRET-ARGUMENT" not in result.output
+
+    def test_the_suggested_absolute_path_actually_runs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The control that keeps the advice honest: what the message says
+        to do works — the same harness by absolute path observes cleanly."""
+        import os
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        harness = self._fake_harness(tmp_path)
+        monkeypatch.setenv("PATH", f"{harness.parent}{os.pathsep}{os.environ['PATH']}")
+        result = runner.invoke(
+            app,
+            [
+                "observe",
+                "--workspace", str(ws),
+                "--", str(harness),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "clean_exit" in result.output
