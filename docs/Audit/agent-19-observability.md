@@ -88,7 +88,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Root cause: `verify_record` maps scan problems onto `chain_ok`/`seq_ok` by substring (`"seq"`, `"digest"`, `"chain diverges"`, `"not valid JSON"`, `"not a JSON object"`, `"does not exist"`). The other defect messages — `carries unknown kind`, `carries schema … not …`, `is missing the '<field>' field` — match none, leaving `chain_ok=True`; and `ok` does not consult the `problems` list. An attacker who tampers a middle event (e.g. rewrites its `kind`) and edits the unanchored summary (`chain_root`, `events`) to match the truncated verified prefix gets `ok=True`.
 - Trigger: replicated by executing record.py's exact verdict logic on a 4-event record with event 2's `kind` rewritten and the summary edited: result `VERDICT ok: True`, problems `["line 2 carries unknown kind 'hax_kind'"]`.
 - Expected: the reviewer's door fails closed — any reported problem means not-ok (src/paa/recorder/record.py:290-293's own docstring: "Green only when every door held").
-- Actual: `paa record verify` prints the problem but exits 0 (cli/record.py:308-309 keys solely on `verdict.ok`).
+- Actual: `paa record verify` prints the problem but exits 0 (cli/record.py:345-346 keys solely on `verdict.ok`).
 - Impact: the one command whose job is to say "this record is trustworthy" can bless a record it has just reported a defect on.
 - Recommended fix: `ok` must require `problems == ()`, and/or classify the three remaining defect messages into `chain_ok`; stop string-matching and return typed defect reasons from `_scan_events`.
 - Missing test: `test_a_rewritten_kind_or_schema_is_red_even_with_an_edited_summary` in tests/recorder/ (existing tamper tests only substitute payloads without recomputation and never edit the summary, tests/recorder/test_record.py:103-143).
@@ -98,7 +98,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Confidence: confirmed
 - Category: security / consistency
 - Component: src/paa/cli/record.py vs src/paa/cli/observe.py; src/paa/sandbox/base.py
-- Location: src/paa/cli/record.py:137-143 (no reserved-key filter) and src/paa/recorder/record.py:249-250 (`env.update(dict(child_env) …)`); src/paa/cli/observe.py:41-60 + 174-186 (`_RESERVED_CHILD_ENV` refusal with the stated rationale); src/paa/sandbox/base.py:713 (`env.update(spec.env)` — caller allowlist unconditionally wins over the safe base built at src/paa/sandbox/base.py:661-709)
+- Location: src/paa/cli/record.py:169-175 (no reserved-key filter) and src/paa/recorder/record.py:249-250 (`env.update(dict(child_env) …)`); src/paa/cli/observe.py:41-60 + 174-186 (`_RESERVED_CHILD_ENV` refusal with the stated rationale); src/paa/sandbox/base.py:730 (`env.update(spec.env)` — caller allowlist unconditionally wins over the safe base built at src/paa/sandbox/base.py:661-709)
 - Root cause: `build_child_env` builds a minimal PATH/HOME/TMPDIR base precisely so a child cannot preload a library or repoint PATH (observe.py:38-41 says so in prose); `spec.env` then overrides it. The observe CLI filters the dangerous keys; the record CLI — whose whole promise is "the harness runs inside PAA's evidence boundary" (recorder/core.py:1-27) — does not. `--env` values also override the `PAA_RECORD_*` stanza (src/paa/recorder/core.py:250-251), so a caller can silently repoint the harness's proxy at another run dir.
 - Trigger: `paa record run --env LD_PRELOAD=/tmp/x.so -- ./harness` (or `--env PATH=…`).
 - Expected: same refusal the observe door enforces, for the same reason.
@@ -169,7 +169,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Category: operations / log growth
 - Component: src/paa/observability/runs.py; src/paa/config.py; src/paa/cli/chat.py
 - Status: Partially resolved on the current branch: chat `runtime.log` is size-rotated; trace retention and purge scheduling remain unwired.
-- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:866 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:312-332 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1361-1373)
+- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:866 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:326-346 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1361-1373)
 - Root cause: trace retention was specified but no daemon loop, CLI command, or maintenance tick schedules `purge_older_than`; the chat runtime log now rotates by size.
 - Trigger: a long-lived chat deployment (the process is explicitly designed "to run for weeks", src/paa/observability/metrics.py:19-20).
 - Expected: the configured trace-retention sweep; bounded chat log files.
