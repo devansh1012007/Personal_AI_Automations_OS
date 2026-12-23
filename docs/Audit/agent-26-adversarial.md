@@ -111,7 +111,7 @@ Builder/verifier split is careful: observed vs asserted rows, blob-backed citati
 - Confidence: confirmed
 - Category: consistency / docs-vs-code
 - Component: ledger/recovery + runtime wiring
-- Location: src/paa/ledger/recovery.py:979-1023 (`RecoveryEngine.checkpoint` — only writer of `hot_serving_recovery_marks`), :1326–1331 (`_reconcile_workspace` returns empty when no mark), src/paa/runtime.py:685-690 (`RecoveryEngine(ledger, db, requeuer=queue, ...)` — no `snapshotter`), src/paa/storage/relational/schema_sqlite.sql:517
+- Location: src/paa/ledger/recovery.py:979-1023 (`RecoveryEngine.checkpoint` — only writer of `hot_serving_recovery_marks`), :1326–1331 (`_reconcile_workspace` returns empty when no mark), src/paa/runtime.py:685-690 (`RecoveryEngine(ledger, db, requeuer=queue, ...)` — no `snapshotter`), src/paa/storage/relational/schema_sqlite.sql:535
 - Root cause: Nothing in `src/` calls `checkpoint()` (grep: only the definition), and `Runtime.build` wires no snapshotter, so `_latest_mark` is always None and the drift→`STATE_ROLLBACK_TRIGGERED` path never executes in production.
 - Trigger: Any crash that leaves the workspace drifted from the last known-good state.
 - Expected: README's crash-recovery property: "checks workspace state against recorded manifests, and resumes only work that is safe to resume".

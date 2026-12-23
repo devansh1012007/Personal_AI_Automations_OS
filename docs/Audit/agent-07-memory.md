@@ -57,7 +57,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 1. **Write-through-cold-lake order**: `api/app.py:203-222` → `SignalRepository.record` (idempotent on `(channel, external_id)`, JSON-validated pre-insert, CAS offload >64 KB) → daemon `_ingestion_loop` (`daemon.py:239-257`) → `MemoryCreator.run_batch` → `_claim` (SELECT+UPDATE in one tx) → extract → resolve → conflict check → `_commit` (entities + facts + `sync_status='processed'` in **one** transaction) → `_enqueue_embeddings` (pending = durable queue). Order is enforced; the coder tool path (`runtime_tools.py:540-646`) additionally takes a single-row claim, releases on failure, and waits out a lost race — matches ADR-0022 exactly.
 2. **Chat remember**: `chat/loop.py:603-674` — lake row per turn; assistant turns episodic-only (marked processed without extraction); degrade path when the signal repo is absent (see F-07-02).
 3. **MCP memory_remember**: `mcp/server.py:909-958` — same shape, same degrade path.
-4. **Entity resolution ladder**: exact (`canonical_name_norm`) → alias (`aliases_norm` expansion) → fuzzy (phrase pass, then broad pass as a *gate* decision; count-proxy order, Python Jaccard gate, `>=` last-max tie-break over a total order) — both dialects verified against ADR-0029 decisions 1–9 and ADR-0044 stored normalisation (norm columns written by `facts.py:446-447`, read at `facts.py:594/636`; FTS triggers index norm text, `schema_sqlite.sql:265-282`; v6 Python backfill `migrations.py:1343-1420`; graph second writer honours the fold, `src/paa/storage/graph/sqlite_backend.py:95-104`).
+4. **Entity resolution ladder**: exact (`canonical_name_norm`) → alias (`aliases_norm` expansion) → fuzzy (phrase pass, then broad pass as a *gate* decision; count-proxy order, Python Jaccard gate, `>=` last-max tie-break over a total order) — both dialects verified against ADR-0029 decisions 1–9 and ADR-0044 stored normalisation (norm columns written by `facts.py:446-447`, read at `facts.py:594/636`; FTS triggers index norm text, `schema_sqlite.sql:274-291`; v6 Python backfill `migrations.py:1343-1420`; graph second writer honours the fold, `src/paa/storage/graph/sqlite_backend.py:95-104`).
 5. **Contradiction**: `creator._detect_conflicts` → `find_incumbents` → `assess` (similarity pinned 1.0, value divergence from trigram) → `quarantine` (buffer insert + incumbent degrade in one tx). `resolve`/`open_conflicts` traced — see F-07-03/04/05.
 6. **Decay/eviction**: derived-confidence read path (`_to_fact`), keyset-paginated sweep, strict `<` floor comparison, archive-before-delete, `touch`/`touch_many` recall clocks — see F-07-07/09.
 7. **Tier sweeper call sites**: `curator.py:166-171` (construction, dry-run from global settings) and `curator.py:260-262` (decay-phase composition); ledger-before-move and one-rung-per-tick verified; tier tests noted under agent-04's scope.
@@ -72,7 +72,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: likely (static analysis; not executable here — no PG, no test run)
 - Category: correctness / backend-switch survivability
 - Component: memory/facts.py
-- Location: src/paa/memory/facts.py:1066-1068 (statement arm), with DDL src/paa/storage/relational/schema_postgres.sql:252-253 (id UUID, entity_id UUID, canonical_name TEXT)
+- Location: src/paa/memory/facts.py:1069-1071 (statement arm), with DDL src/paa/storage/relational/schema_postgres.sql:268-269 (id UUID, entity_id UUID, canonical_name TEXT)
 - Root cause: the third LIKE arm renders the fact statement as `COALESCE(e.canonical_name, f.entity_id) || ' ' || ...`. On SQLite both are TEXT so it works; on PostgreSQL `COALESCE` cannot match TEXT and UUID (only explicit casts are allowed between them), so the server raises a type-resolution error (SQLSTATE 42804) before the query runs. 42804 is in none of `postgres.py`'s classification sets (`postgres.py:141-193`), so it surfaces as an unclassified `StorageError`, not even a fail-closed `QueryRejected`.
 - Trigger: any keyword fact search on the server substrate: CLI `paa memory search` (cli/main.py:1431-1435), API `GET /memory/search` (api/app.py:260), coder `recall_facts` tier 2 (runtime_tools.py:820), chat `_consult_semantic` (chat/loop.py:760), MCP memory search (mcp/server.py:889).
 - Expected: keyword recall answers on both substrates (ADR-0029's core promise: same answer on both).
@@ -115,7 +115,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed (no callers anywhere in src or tests)
 - Category: correctness / roadmap gap
 - Component: memory/contradiction.py
-- Location: src/paa/memory/contradiction.py:275-340 (`resolve`); buffer schema src/paa/storage/relational/schema_sqlite.sql:338-354; only live consumers of the buffer are read-only (chat/loop.py:805-826, tui/chat/wiring.py:227-235)
+- Location: src/paa/memory/contradiction.py:275-340 (`resolve`); buffer schema src/paa/storage/relational/schema_sqlite.sql:356-372; only live consumers of the buffer are read-only (chat/loop.py:805-826, tui/chat/wiring.py:227-235)
 - Root cause: quarantine writes both records into `hot_serving_unresolved_buffer` and degrades the incumbent, but no CLI command, API route, TUI action or curator phase ever calls `resolve`. The buffer only ever drains if someone edits the DB by hand. Worse, `resolve`'s `"challenger"` branch (and the challenger half of `"both"`) restores/deletes the incumbent but **never writes the challenger fact** — the challenger exists only as a JSON blob in the buffer row (`_challenger_of` gives it `id=None`, src/paa/memory/creator.py:2163-2173), so even a manual tie-break for the challenger leaves memory with the incumbent degraded to 0.2 and no challenger anywhere.
 - Trigger: any quarantined contradiction (the RFC §4.2 protocol's step 4).
 - Expected: a human can enact the tie-break; the chosen record ends up in hot serving.
@@ -174,7 +174,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Category: consistency (provenance)
 - Component: memory/curator.py
 - Location: src/paa/memory/curator.py:305-371 (merge picks survivor, absorbs use_count/created_at, `DELETE` losers at 357–360); invariant stated at src/paa/memory/facts.py:3-8 ("the old row stays addressable, so the chain of evidence ... can always be walked backwards")
-- Root cause: the merge deletes loser rows rather than superseding them (`FactRepository.supersede` exists for exactly this shape, facts.py:894-924, but is never called — see F-07-12). Each deleted loser's `source_signal_id` → cold-lake link vanishes from hot serving; the merged fact carries only the survivor's provenance.
+- Root cause: the merge deletes loser rows rather than superseding them (`FactRepository.supersede` exists for exactly this shape, facts.py:896-927, but is never called — see F-07-12). Each deleted loser's `source_signal_id` → cold-lake link vanishes from hot serving; the merged fact carries only the survivor's provenance.
 - Trigger: any exact-duplicate pair (the creator never dedupes; ADR-0022 documents this).
 - Expected: "why did you think that?" stays answerable for merged memory.
 - Actual: the survivor's evidence chain is walkable, the losers' signals become unreachable from memory (the lake rows still exist, but no fact points at them); the losers' embedding points are dropped only at the later reconcile phase, and never if no vector store is attached.
@@ -227,7 +227,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: roadmap gap
 - Component: memory/facts.py
-- Location: src/paa/memory/facts.py:894-946 (`supersede`, `supersession_chain`, `latest_version`); only callers are tests (tests/memory/test_facts.py:461, tests/memory/test_counts_p006.py:39, tests/coder/test_runtime_tools.py:789,1444)
+- Location: src/paa/memory/facts.py:896-949 (`supersede`, `supersession_chain`, `latest_version`); only callers are tests (tests/memory/test_facts.py:461, tests/memory/test_counts_p006.py:39, tests/coder/test_runtime_tools.py:789,1444)
 - Root cause: the creator writes append-only or quarantines; the curator deletes; nothing supersedes. The chain-of-evidence-via-`superseded_by` mechanism the module docstring leads with is unreachable from production code.
 - Impact: superseded tails can never form (so no recall bug), but the documented behaviour ("new information supersedes old information") does not exist; contradictions below the conflict threshold simply coexist as two live facts.
 - Recommended fix: either wire supersede into creator/curator for refinement-type updates (same entity+predicate, similar value → supersede rather than append), or state plainly in facts.py's docstring that supersession is currently test-only infrastructure.

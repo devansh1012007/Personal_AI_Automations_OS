@@ -46,10 +46,10 @@ skipped regardless of any explicit floor.
 ### `facts.py` — FactRepository
 `upsert_entity` (idempotent on canonical_name; aliases unioned; importance max)
 (`memory/facts.py:363`). `add_fact` appends a new version, never overwrites; `supersede`
-links versions (refuses cycles) (`memory/facts.py:894`, `:894`). `supersession_chain` walks
-back with visited-set guard (`memory/facts.py:926`). `query_facts` filters decayed confidence
+links versions (refuses cycles) (`memory/facts.py:896`, `:894`). `supersession_chain` walks
+back with visited-set guard (`memory/facts.py:929`). `query_facts` filters decayed confidence
 in Python (derived, can't push to SQL), bounded `max_scan=10_000`
-(`memory/facts.py:948`).
+(`memory/facts.py:951`).
 
 `resolve_entity` (`memory/facts.py:501`) is a three-rung ladder — exact → alias → fuzzy —
 and the **gate is the authority**: a Python character-trigram Jaccard
