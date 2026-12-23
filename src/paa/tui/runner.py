@@ -13,7 +13,10 @@ What the runner owns:
 Every iteration:
 
 1. gather rows + info into a :class:`Snapshot`, render the dashboard
-2. read one command line
+2. read one command line (a DRIVE runs as a loop-owned :class:`asyncio`
+   task in the background, so the loop is never parked inside
+   ``rt.run`` — commands and redraws keep being served while the agent
+   runs, and the run stays observable and cancellable, issue #119)
 3. dispatch it (pure) then execute any side effect (``new`` / ``drive`` /
    ``gate``) against the runtime
 4. render inline panels for ``status`` / ``ledger`` / ``doctor`` / ``help``
@@ -34,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import threading
 import uuid
 from collections.abc import Callable
@@ -527,10 +531,70 @@ async def _read_line(stdin: Any, muted: str) -> str | None:
     return await _read_on_daemon_thread(_real_read)
 
 
+class _DriveSlot:
+    """The one in-flight DRIVE task the loop owns (issue #119).
+
+    One drive at a time: the runtime has no per-cid concurrency guard, so
+    the UI owns the invariant it always had implicitly — sequential side
+    effects. The slot is loop-local state, never module state, so two
+    dashboards can never fight over one slot.
+    """
+
+    def __init__(self) -> None:
+        self.task: asyncio.Task[Any] | None = None
+        self.cid: str | None = None
+
+    def busy(self) -> bool:
+        """A drive is in flight (created, not yet harvested)."""
+        return self.task is not None and not self.task.done()
+
+
+def _reap_drive(
+    slot: _DriveSlot, transcript: list[str], theme: Theme
+) -> tuple[str, bool] | None:
+    """Harvest a *finished* drive task and clear the slot.
+
+    Returns ``(echo text, failed)`` or ``None`` when there is nothing to
+    reap. The loop prints the echo only after a read has completed, so a
+    drive outcome never lands under the operator's active prompt (the
+    pinned no-redraw-while-stdin-is-active contract). A cancelled drive is
+    the operator's cancel, not a failure; a refused one (``PaaError`` out
+    of ``rt.run``) is reported like the pre-fix inline refusal was.
+    """
+    task = slot.task
+    if task is None or not task.done():
+        return None
+    cid = slot.cid or "unknown"
+    slot.task = None
+    slot.cid = None
+    error = theme.colour("dashboard.error")
+    if task.cancelled():
+        transcript.append(f"[{error}]cancelled[/{error}] {cid}")
+        return (f"cancelled {cid}", False)
+    exc = task.exception()
+    if exc is not None:
+        transcript.append(f"[{error}]error:[/{error}] {exc}")
+        return (str(exc), True)
+    outcome = task.result()
+    ok = theme.colour("dashboard.outcome.ok")
+    colour = ok if getattr(outcome, "ok", False) else theme.colour(
+        "dashboard.outcome.pending"
+    )
+    transcript.append(f"[{colour}]ran[/{colour}] {cid} -> {outcome.phase.value}")
+    err = getattr(outcome, "error", None)
+    if err:
+        transcript.append(f"[{error}]error:[/{error}] {err}")
+    return (f"ran {cid} -> {outcome.phase.value}", False)
+
+
 async def _execute(
-    rt: Any, result: CommandResult, transcript: list[str], theme: Theme
+    rt: Any, result: CommandResult, transcript: list[str], theme: Theme, drive: _DriveSlot
 ) -> str | None:
-    """Run a side-effecting command; append transcript lines; return text or None."""
+    """Run a side-effecting command; append transcript lines; return text or None.
+
+    ``drive`` is the loop-owned slot the DRIVE branch parks its task in;
+    pass :class:`_DriveSlot()` for direct/unit calls.
+    """
     args = result.args
     cid_raw = args.get("correlation_id")
     ok = theme.colour("dashboard.outcome.ok")
@@ -545,15 +609,22 @@ async def _execute(
         case CommandKind.DRIVE:
             if not cid_raw:
                 return f"[{error}]drive requires an id[/{error}]"
-            outcome = await rt.run(_parse_correlation_id(cid_raw))
-            colour = ok if getattr(outcome, "ok", False) else theme.colour(
-                "dashboard.outcome.pending"
-            )
-            transcript.append(f"[{colour}]ran[/{colour}] {cid_raw} -> {outcome.phase.value}")
-            err = getattr(outcome, "error", None)
-            if err:
-                transcript.append(f"[{error}]error:[/{error}] {err}")
-            return f"ran {cid_raw} -> {outcome.phase.value}"
+            if drive.busy():
+                # One drive at a time (issue #119): the runtime has no
+                # per-cid concurrency guard, so the UI owns the invariant.
+                return (
+                    f"[{error}]already driving {drive.cid or 'a task'}: "
+                    f"one drive at a time[/{error}]"
+                )
+            # The run must be a task, never an inline await: parking the
+            # loop inside rt.run froze the dashboard for the whole agent
+            # run (issue #119). The loop observes the task alongside its
+            # command read and echoes the outcome when it finishes.
+            task = asyncio.ensure_future(rt.run(_parse_correlation_id(cid_raw)))
+            drive.task = task
+            drive.cid = cid_raw
+            transcript.append(f"[{ok}]driving[/{ok}] {cid_raw}")
+            return f"driving {cid_raw} (cancel or Ctrl+C aborts)"
         case CommandKind.GATE:
             assert cid_raw is not None, "gate requires a correlation id"
             # The dispatcher carries the decision tri-state ("y"/"n"/""):
@@ -695,6 +766,8 @@ async def run_tui(
     # the read owns stdin; a fresh snapshot is rendered after the command is
     # handled, so concurrent writes cannot move the prompt.
     read_task: asyncio.Task[str | None] | None = None
+    # The loop-owned DRIVE task (issue #119) — see _DriveSlot.
+    drive = _DriveSlot()
     try:
         transcript: list[str] = []
         while True:
@@ -721,15 +794,57 @@ async def run_tui(
                 # input() prompt or make every dashboard snapshot scroll forever.
                 console.clear()
             console.print(render_dashboard(snapshot, active))
+            if drive.busy():
+                # Heartbeat while a drive is in flight (issue #119): one
+                # bounded progress line per redraw, in the render slot only
+                # — the read that follows owns the terminal, and nothing is
+                # printed under an active prompt.
+                muted = active.colour("dashboard.muted")
+                console.print(
+                    f"[{muted}]driving {drive.cid or 'a task'}… "
+                    f"(cancel or Ctrl+C aborts)[/{muted}]"
+                )
 
             if read_task is None:
                 read_task = asyncio.create_task(
                     _read_line(stdin, active.colour("dashboard.muted"))
                 )
-            # Never redraw while input() owns the terminal. Refresh after
-            # the next command has been handled.
-            raw = await asyncio.shield(read_task)
+            current_read = read_task
+            # Park until a line arrives, while also observing the drive:
+            # the run finishes whenever it finishes, and the loop must see
+            # it without ever parking inside rt.run (issue #119).
+            while True:
+                waitees: set[asyncio.Task[Any]] = {current_read}
+                drive_task = drive.task
+                if drive_task is not None and not drive_task.done():
+                    waitees.add(drive_task)
+                done, _pending = await asyncio.wait(
+                    waitees, return_when=asyncio.FIRST_COMPLETED
+                )
+                if current_read in done:
+                    break
+                # The drive finished while the read still owns stdin: its
+                # outcome is reaped and echoed only after the read
+                # completes — the pinned contract that nothing renders
+                # under the operator's active prompt — so keep waiting.
+            if current_read.cancelled():
+                # The interrupt path cancelled the read (quit at the
+                # prompt); nothing left to process.
+                break
+            raw = current_read.result()
             read_task = None
+            if drive.task is not None and drive.task.done():
+                # Echo the drive outcome now that the read has completed —
+                # whether it finished mid-read or together with the line.
+                reaped = _reap_drive(drive, transcript, active)
+                if reaped is not None:
+                    text, failed = reaped
+                    style = (
+                        active.colour("dashboard.error")
+                        if failed
+                        else active.colour("dashboard.success")
+                    )
+                    console.print(Text(text, style=style))
             if raw is None:
                 break
 
@@ -745,7 +860,7 @@ async def run_tui(
                 continue
 
             try:
-                text = await _execute(rt, result, transcript, active)
+                text = await _execute(rt, result, transcript, active, drive)
                 if text:
                     console.print(Text(text, style=active.colour("dashboard.success")))
 
@@ -771,6 +886,16 @@ async def run_tui(
     finally:
         if read_task is not None and not read_task.done():
             read_task.cancel()
+        drive_task = drive.task
+        if drive_task is not None and not drive_task.done():
+            # Leaving with a drive still in flight (EOF / quit) cancels it
+            # and waits for the unwind: the runtime's run row is closed
+            # shielded on cancellation (Runtime._run_recorded catches
+            # BaseException), and the await lets that write land before
+            # rt.close() — the plain chat's _wait_turn_unwound discipline.
+            drive_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await drive_task
         await rt.close()
 
 
