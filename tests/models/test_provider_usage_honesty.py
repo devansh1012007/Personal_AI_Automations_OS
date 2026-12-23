@@ -224,3 +224,22 @@ class TestRouterUnreportedCalls:
         assert usage["unreported_calls"] == 1
         assert usage["prompt_tokens"] == 2
         assert usage["completion_tokens"] == 2
+
+
+    async def test_surfaced_usage_carries_selected_provider_and_model(self) -> None:
+        provider = _ScriptedProvider(
+            structured=StructuredTurn(
+                payload={"answer": 1},
+                usage=TurnUsage(prompt_tokens=4, completion_tokens=6),
+            )
+        )
+        router = _router(provider)
+
+        turn = await router.complete_structured_with_usage(
+            _request(), {"type": "object"}
+        )
+
+        assert turn.usage is not None
+        assert turn.usage.provider == "scripted"
+        assert turn.usage.model == "scripted-model"
+        assert turn.usage.escalated is False
