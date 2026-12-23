@@ -7,7 +7,7 @@
 - **Main responsibility:** The `paa` Typer command line — the primary human entry point; every command except `serve` is one-shot (build Runtime, do one thing, print, close).
 - **Architectural layer:** Edge
 - **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`)
-- **Public interfaces:** `app` (`cli/main.py:59`), `register_agent` (`cli/coder.py:86`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:37`)
+- **Public interfaces:** `app` (`cli/main.py:60`), `register_agent` (`cli/coder.py:107`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:37`)
 - **Other modules that depend on it:** `runtime.py` (all commands build `Runtime`), `coder/agent.py` (`paa agent`)
 
 ## Purpose and responsibilities
@@ -47,15 +47,18 @@ the command is inherently long-running):
 | `paa chat` | `cli/chat.py:229` | The chat surface (SPEC 2 §3.1 C4.4): Textual TUI, or `--plain` for terminals without the `[tui]` extra; `--session`/`--resume` name a lineage; `--model` overrides `PAA_CHAT__MODEL`; `--theme <name>` picks the palette (W9B-4 — builtins or `PAA_HOME/themes/<name>.toml`; the plain loop refuses the flag, it has no palette) |
 | `paa mcp serve` | `cli/mcp.py:139` | The stdio MCP server (SPEC 2 §3.1 C4.5): JSON-RPC 2.0 over stdin/stdout, spawned by the MCP client; the session is journalled as a `builtin.mcp-host` pipeline run (W9-C9.4, see [`interfaces/mcp-server.md`](../interfaces/mcp-server.md)) |
 
-All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:116`) —
+All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:118`) —
 recovery is opt-in per command (an operator decision, `coder/agent.py:139`);
 `serve` also does not run recovery at build (daemon does it at start, `daemon.py:100`).
 
 ### `paa agent` (`coder.py`)
 `--mode ask|plan|accept_edits|bypass`, `--yes` (auto-approve), `--max-steps`,
-`--allow`/`--deny`, `--resume`, `--list-tools`. Confirm callback: `always_yes`
+`--allow`/`--deny`, `--resume`, `--list-tools`, `--verbose` (print the post-hook
+per-step session transcript), `--timeout <seconds>` (opt-in whole-call bound on
+every provider HTTP request; positive and finite, refused otherwise; overrides
+`PAA_MODELS__CALL_TIMEOUT_SECONDS` for this invocation). Confirm callback: `always_yes`
 under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
-(`cli/coder.py:233` — the callbacks at `:441`/`:447`).
+(`cli/coder.py:306` — the callbacks at `:609`/`:615`).
 
 ### `paa init` — the onboarding wizard (`init_wizard.py`)
 
@@ -77,21 +80,21 @@ the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
 and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:1837` with a lazy import, so no cited line above it moves.
+`cli/main.py:2117` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 
 - `submit` default `run=True` (`cli/main.py:152`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
   construction (`config.py:1454`).
-- Every command closes the `Runtime` in `finally` (`cli/main.py:209`, `:230`, etc.).
+- Every command closes the `Runtime` in `finally` (`cli/main.py:258`, `:280`, etc.).
 
 ## Failure behavior
 
 - Invalid correlation id → `typer.Exit(1)` (`cli/main.py:1152`).
 - Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:574-576`).
-- `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:302-303`).
-- Unknown mode → printed red, exit 1 (`cli/main.py:945-946`, `cli/coder.py:138-142`).
+- `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:437-445`).
+- Unknown mode → printed red, exit 1 (`cli/main.py:1217-1219`, `cli/coder.py:169-175`).
 
 ## Modification impact
 
@@ -105,7 +108,7 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - Batch commands (`paa submit`/`paa run`) print phase lines rather than
   streaming tokens; the chat surface streams reply deltas (`paa chat`).
 - `paa doctor` isolation level reflects the backend's own declaration
-  (`isolation_level`, never aspirational — `sandbox/base.py:782`).
+  (`isolation_level`, never aspirational — `sandbox/base.py:783`).
 
 ## External harness state directories
 
@@ -186,3 +189,12 @@ Honesty note (ADR-0060): the preset flag's presence in the pinned codex-cli
 carries the dated record. The opt-in itself is a recorded fact on the evidence
 chain: the segment's `THREAD_SEGMENT_STARTED` row carries an additive
 `approve_for_me` key and the thread record's segment is stamped with it.
+
+### Task counts and audit history
+
+The ledger retains non-terminal chat, coder, pipeline, thread and extension
+histories for inspection. These audit-only lineages are not runnable tasks:
+`paa doctor`, `/health`, the dashboard task table and the stall watchdog
+exclude them from task counts. A lineage that mixes task lifecycle events
+with audit events remains a task. Unknown, empty or unreadable histories are
+kept visible rather than silently hidden.

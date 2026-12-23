@@ -44,10 +44,31 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from paa.coder.completion import verify_requested_artifacts
 from paa.coder.permissions import PermissionMode
 from paa.coder.shell_tools import BASH_TOOL_NAME
 from paa.core.errors import PaaError
 from paa.core.types import ComplexityModality
+
+
+def _print_transcript(session: Any) -> None:
+    """Render the durable, post-hook transcript as a compact step trace."""
+    console.print("[bold]session transcript[/bold]")
+    for turn in session.turns:
+        role = getattr(turn.role, "value", str(turn.role))
+        if role == "tool_call":
+            detail = json.dumps(turn.tool_arguments, sort_keys=True, ensure_ascii=False)
+            label = f"tool -> {turn.tool_name or 'unknown'}"
+        elif role == "tool_result":
+            detail = turn.content
+            label = f"tool <- {turn.tool_name or 'unknown'}"
+        else:
+            detail = turn.content
+            label = role
+        if len(detail) > 2_000:
+            detail = detail[:2_000] + "... [truncated]"
+        console.print(f"[cyan]{escape(label)}[/cyan] {escape(detail)}")
+
 
 __all__ = ["register_agent"]
 
@@ -102,6 +123,9 @@ def register_agent(app: typer.Typer) -> None:
             help="Auto-approve every ASK. Without this the agent stops and waits.",
         ),
         max_steps: int = typer.Option(25, "--max-steps", help="Cap on think→act cycles."),
+        verbose: bool = typer.Option(
+            False, "--verbose", help="Print the post-hook per-step session transcript."
+        ),
         allow: list[str] = typer.Option(
             None, "--allow", help="Pre-allow a rule, e.g. `read_ledger`."
         ),
@@ -345,16 +369,69 @@ def register_agent(app: typer.Typer) -> None:
                 )
 
                 result = await built.ask(prompt or "")
+                if verbose:
+                    _print_transcript(built.session)
                 console.print()
-                # The model's final text is data: escaped so a stray
-                # bracketed fragment in the answer cannot MarkupError-crash
-                # the CLI after the run's tokens were spent (escape("") is
-                # "", so the no-text fallback below is unchanged).
+                # A model final turn is a loop stop reason, not a proof that
+                # explicit file deliverables exist. Check only unambiguous
+                # requested paths; never infer content correctness.
+                verification = verify_requested_artifacts(
+                    prompt or "", resolved_workspace
+                )
+                # PLAN mode refuses the mutating tools by design, so a named
+                # deliverable legitimately does not exist after a plan run:
+                # its absence is the mode doing its job, not an incomplete
+                # request. The verification is therefore downgraded to a note
+                # — the same honesty, without a false failure — rather than
+                # counted against the exit code. The note itself is gated on
+                # incompleteness: the presence check runs in this operator
+                # process in every mode, so a requested file that already
+                # existed was verified present even under PLAN, and the
+                # blanket "not created or verified" would overclaim there.
+                incomplete = (
+                    verification is not None
+                    and not verification.complete
+                    and resolved_mode is not PermissionMode.PLAN
+                )
+                if verification is not None:
+                    if resolved_mode is PermissionMode.PLAN and not verification.complete:
+                        console.print(
+                            "[dim]plan mode is read-only: requested file "
+                            "deliverables are not created or verified[/dim]"
+                        )
+                    elif verification.workspace_unavailable:
+                        console.print(
+                            "[red]deliverables unverifiable[/red]: "
+                            "named file targets require --workspace"
+                        )
+                    else:
+                        console.print(
+                            f"[{'yellow' if incomplete else 'green'}]deliverables: "
+                            f"{len(verification.present)}/{len(verification.requested)} "
+                            "requested files present[/]"
+                        )
+                        if verification.missing:
+                            missing = ", ".join(verification.missing)
+                            console.print(
+                                f"[yellow]missing: {escape(missing)}[/yellow]"
+                            )
+                        else:
+                            console.print(
+                                "[dim]file presence checked; content and semantic "
+                                "correctness are not independently verified[/dim]"
+                            )
+                # The model's final text is data: escape it before Rich renders.
                 console.print(escape(result.final_text) or "[dim](no final text)[/dim]")
                 console.print(
                     f"[dim]{result.steps} steps, {result.tool_calls} tool calls, "
                     f"{result.denied_calls} denied, stopped: {result.stopped_reason}[/dim]"
                 )
+                if incomplete:
+                    console.print(
+                        "[red]incomplete request: one or more explicit file "
+                        "deliverables are missing; resume the session to continue[/red]"
+                    )
+                    raise typer.Exit(1)
             except PaaError as exc:
                 # A model failure (timeout, provider down, modality blocked) must be
                 # reported cleanly rather than dumped as a traceback. The agent's
