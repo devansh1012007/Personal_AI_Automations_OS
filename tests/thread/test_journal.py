@@ -335,21 +335,19 @@ class TestTheBootSweepExemptsThreads:
         assert requeuer.calls == []
 
     def test_the_lineage_predicate_is_exact(self) -> None:
-        """Unit level: what is and is not a thread-only lineage."""
-        mandate = LedgerEvent.create(CID, EventType.MANDATE_GRANTED, payload={"v": 1})
-        created = LedgerEvent.create(CID, EventType.THREAD_CREATED, payload={"v": 1})
-        task = LedgerEvent.create(CID, EventType.TASK_REQUESTED, payload={})
-        stale = LedgerEvent.create(
-            CID, EventType.RECOVERY_REPLAY_COMPLETED, payload={"v": 1}
-        )
-        assert _is_thread_only_lineage([created])
-        assert _is_thread_only_lineage([mandate, created])
+        """Unit level: what is and is not a thread-only kind set."""
+        grant = {EventType.MANDATE_GRANTED}
+        created = {EventType.THREAD_CREATED}
+        task = {EventType.TASK_REQUESTED}
+        stale = {EventType.RECOVERY_REPLAY_COMPLETED}
+        assert _is_thread_only_lineage(created)
+        assert _is_thread_only_lineage(grant | created)
         # A stale recovery audit row must not flip a thread lineage to task work.
-        assert _is_thread_only_lineage([mandate, created, stale])
+        assert _is_thread_only_lineage(grant | created | stale)
         # Mixing task rows in means the ordinary path recovers it.
-        assert not _is_thread_only_lineage([created, task])
+        assert not _is_thread_only_lineage(created | task)
         # Empty is no lineage at all — the caller's problem, not ours.
-        assert not _is_thread_only_lineage([])
+        assert not _is_thread_only_lineage(set())
 
     async def test_a_mixed_lineage_stays_on_the_ordinary_path(
         self, ledger: LedgerStore, db: Database
