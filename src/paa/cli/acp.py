@@ -311,7 +311,10 @@ def client(
         )
         raise typer.Exit(2) from exc
     except (PaaError, ConnectionError, TimeoutError, RuntimeError) as exc:
-        console.print(f"[red]acp client failed:[/red] {exc}")
+        console.print(f"[red]acp client failed:[/red] {rich.markup.escape(str(exc))}")
+        hint = _duplex_hint(exc)
+        if hint:
+            console.print(hint, markup=False, highlight=False)
         raise typer.Exit(1) from exc
     colour = "green" if stop == "end_turn" else "yellow"
     console.print(f"[{colour}]stop reason: {stop or 'none'}[/{colour}]")
@@ -373,6 +376,24 @@ def opencode(
         ask=ask,
         pass_env=pass_env,
         unattended=unattended,
+    )
+
+
+def _duplex_hint(exc: Exception) -> str | None:
+    """The workaround for a backend that cannot hold an ACP session open.
+
+    The switch is left to the operator on purpose: falling back by itself
+    would trade a container for advisory process containment unasked.
+    """
+    from paa.core.errors import PaaError
+
+    if not (isinstance(exc, PaaError) and exc.details.get("duplex_unsupported")):
+        return None
+    return (
+        "ACP needs a two-way session, which this sandbox backend cannot provide. "
+        "To run it with the subprocess backend, set PAA_SANDBOX__BACKEND=subprocess "
+        "and run the command again. That is weaker, advisory containment (no "
+        "container), and --unattended refuses it."
     )
 
 
