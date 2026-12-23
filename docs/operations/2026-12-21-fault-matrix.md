@@ -50,12 +50,12 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
   (`tests/thread/test_crash_truth.py:102`). What remains: no test kills *inside* preparation —
   between `TASK_REQUESTED` and the queue enqueue, or mid-manifest-walk of the workspace
   checkpoint — so the fault itself is covered only indirectly through the sweep-level requeue
-  pins. The class-6 single-flight work (`src/paa/ledger/recovery.py:1290`) closed the
+  pins. The class-6 single-flight work (`src/paa/ledger/recovery.py:1296`) closed the
   double-drive leg of this window, not the preparation kill itself.
 - **Decision (documented):** **resume** — the boot sweep re-queues open lineages and the run
   continues from its checkpoint; on workspace drift the decision is **reconcile** by rollback
   (the `RecoveryOutcome` vocabulary — RESUMED / ROLLED_BACK and the rest — at
-  `src/paa/ledger/recovery.py:157`). Sourced from the wave-0 matrix's class-1 row plus the
+  `src/paa/ledger/recovery.py:159`). Sourced from the wave-0 matrix's class-1 row plus the
   outcome enum's own docstring; no wave-3 report changed the decision.
 - **Residual gaps + owners:** the two named fail-firsts (kill between submit and enqueue; kill
   during the manifest walk). Owner: a future wave with the `tests/ledger` + `tests/runtime`
@@ -178,10 +178,10 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
 - **Fault (verbatim):** "concurrent recovery sweeps and sweep-lock behavior."
 - **Coverage: PINNED.** Wave 0 called this the clearest gap (no sweep lock existed); wave 3
   closed both legs: `boot_sweep` is single-flight under a TTL lease row `lock:sweep:boot`
-  (`src/paa/ledger/recovery.py:1290`), and the requeue is idempotent on every substrate —
+  (`src/paa/ledger/recovery.py:1296`), and the requeue is idempotent on every substrate —
   `recovery.py` `_requeue` calls the queue layer's `requeue_if_absent` through the guarded
-  attribute read (`src/paa/ledger/recovery.py:1954`; the call site at
-  `src/paa/ledger/recovery.py:2007`), so a live queue message for the lineage suppresses
+  attribute read (`src/paa/ledger/recovery.py:2018`; the call site at
+  `src/paa/ledger/recovery.py:2021`), so a live queue message for the lineage suppresses
   the enqueue wherever the queue lives. Tests: `tests/ledger/test_recovery_sweep_lock.py`
   (8; two concurrent sweeps drive the task exactly once at
   `tests/ledger/test_recovery_sweep_lock.py:89`; a re-sweep does not enqueue a second copy
@@ -221,9 +221,9 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
   converged away (`tests/ledger/test_recovery_concurrent_writers.py:82`); a writer racing
   the restore is named, not absorbed (`tests/ledger/test_recovery_concurrent_writers.py:118`).
   Machinery: the post-restore re-manifest and raced detection log
-  `recovery.workspace_restore_raced` (`src/paa/ledger/recovery.py:1873`), and the
+  `recovery.workspace_restore_raced` (`src/paa/ledger/recovery.py:1884`), and the
   post-resume checkpoint is suppressed when residual exists so the raced tree never becomes
-  the baseline (`src/paa/ledger/recovery.py:1751`).
+  the baseline (`src/paa/ledger/recovery.py:1762`).
 - **Decision (documented, T-302's per-fault table):** a writer landing before/during the
   restore's steps → **reconcile (converge)**: the full-tree restore reverts it, the tree ends
   exactly at the checkpoint; a writer landing at/after the restore → **detect-and-name,
