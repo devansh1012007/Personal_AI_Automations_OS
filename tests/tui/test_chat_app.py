@@ -35,7 +35,7 @@ from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
 from paa.tui.chat.app import ChatApp
-from paa.tui.chat.errors import ECHO_NOTICE
+from paa.tui.chat.errors import ECHO_NOTICE, SESSION_STARTING_NOTE
 from paa.tui.chat.screens import ChatScreen, LedgerScreen, MemoryScreen, PolicyScreen
 from paa.tui.chat.wiring import ChatWiring
 
@@ -287,6 +287,94 @@ async def test_utility_screens_render_honestly_before_setup_finishes(
         ) or "no Python frames"
         details.append(f"{task.get_name()}: {task.get_coro()!r}; stack: {location}")
     assert not details, "async tasks survived ChatApp.run_test():\n" + "\n".join(details)
+
+
+async def test_enter_before_setup_refuses_visibly_and_keeps_the_text(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Issue #120: Enter during the setup window says why it went nowhere.
+
+    The prompt keeping the text was already correct (``_submit`` clears it
+    only on acceptance); the missing half was the explanation — the pressed
+    key looked dead. One dim system line, one journal row, no turn state. Once
+    setup lands, a second Enter submits the kept text as a real turn.
+    """
+    # The debounced crash-safety draft is orthogonal to this contract, and its
+    # restore-at-setup-completion can clobber a prompt typed mid-setup on a
+    # slow host (a separate wart, out of scope here); neutralise it so the
+    # refusal behaviour under test is measured, not the draft race.
+    gate = asyncio.Event()
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    gated = dataclasses.replace(wiring, service=_GatedService(wiring.service, gate))
+    app = ChatApp(gated)
+    monkeypatch.setattr(app, "note_draft", lambda _text: None)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        assert app.session_id_or_none is None  # setup parked mid-flight
+
+        chat.prompt.focus()
+        await pilot.pause()
+        await pilot.press(*"hello pre setup")
+        await pilot.press("enter")
+
+        # The refusal is visible: exactly the one system note, journaled —
+        # and no turn was ever submitted (no user block either).
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        notes: list[str] = []
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            notes = [text for role, text in chat.stream.messages() if role == "system"]
+            if SESSION_STARTING_NOTE in notes:
+                break
+        assert SESSION_STARTING_NOTE in notes
+        assert notes == [SESSION_STARTING_NOTE]
+        assert not any(role == "user" for role, _ in chat.stream.messages())
+        assert any(
+            row.get("event") == "chat.turn_refused" and row.get("reason") == "no-session"
+            for row in app.journal.ring
+        )
+        assert not any(row.get("event") == "chat.turn_submitted" for row in app.journal.ring)
+        # The prompt kept the text: a refusal destroys nothing.
+        assert chat.prompt.value == "hello pre setup"
+
+        # Setup lands; a second Enter submits the kept text as a real turn.
+        gate.set()
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app.session_id_or_none is not None:
+                break
+        assert app.session_id_or_none is not None
+        await _wait_for_setup(app)
+
+        await pilot.press("enter")
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        messages: list[tuple[str, str]] = []
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            messages = chat.stream.messages()
+            if any(role == "assistant" and text.strip() for role, text in messages):
+                break
+        assert ("user", "hello pre setup") in messages
+        assert ("assistant", "hello pre setup") in messages
+
+        turn_task = app._turn_task
+        assert turn_task is not None
+        await asyncio.wait_for(turn_task, timeout=_TURN_TIMEOUT_SECONDS)
+
+    # The Pilot context must leave no asyncio task attached to this test's
+    # loop (same contract as the pre-setup screens test above).
+    await asyncio.sleep(0)
+    current = asyncio.current_task()
+    pending = [
+        task
+        for task in asyncio.all_tasks()
+        if task is not current and not task.done()
+    ]
+    assert not pending, [task.get_coro() for task in pending]
 
 
 async def test_memory_rail_hides_on_narrow_terminal(

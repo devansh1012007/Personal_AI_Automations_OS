@@ -154,6 +154,34 @@ def test_setup_failure_degrades_and_the_repl_still_opens(
     assert "chat.setup_error" in _events(chat)
 
 
+def test_sessionless_turns_refuse_visibly_and_the_repl_survives(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #120: a sessionless REPL refuses each line out loud, not silently.
+
+    After a failed setup the REPL used to drop every subsequent message with
+    zero feedback — alive-looking, functionally dead. Each typed line now
+    yields exactly one note that names the recovery door (``/new``, which is
+    in the plain slash set), the refusal is journaled, and no turn is ever
+    submitted while sessionless.
+    """
+    chat = _chat(loop_thread, _BrokenSetupService())
+    _feed(monkeypatch, ["are you alive?", "still there?", "/quit"])
+
+    chat.run()  # must return; refusing a line is not dying
+
+    out = chat._console.file.getvalue()  # type: ignore[attr-defined]
+    # The one-time setup degrade note, still exactly once — no duplicates.
+    assert out.lower().count("storage error") == 1
+    # One refusal note per typed message, each naming the recovery door.
+    refusals = [line for line in out.splitlines() if "no session yet" in line]
+    assert len(refusals) == 2, out
+    assert all("/new" in line for line in refusals)
+    assert "chat.turn_refused" in _events(chat)
+    assert "chat.turn_submitted" not in _events(chat)
+    assert "ui.exit" in _events(chat)  # /quit still ends the run
+
+
 def test_cancel_waits_out_the_shielded_unwind(loop_thread: Any) -> None:
     """The Ctrl+C sequence (cancel, then wait) returns only after the unwind.
 
