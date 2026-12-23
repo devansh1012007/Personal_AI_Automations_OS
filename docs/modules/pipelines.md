@@ -42,9 +42,9 @@ Three rules the module holds at all costs:
 ### `pipelines/slots.py` — the declaration and the builtins' asks
 `PipelineDeclaration` (`pipelines/slots.py:86`) is the closed vocabulary;
 the seven in-process builtins declare through it — plan-execute-critique
-(`:196`), chat (`:233`), coder (`:279`), observe (`:328`), improve (`:371`,
-the C8.1 ask: `commit` and nothing else) and manager (`:415`). The seventh
-is P6's last adapter: `builtin.mcp-host` (`:453`, W9-C9.4) — the
+(`:203`), chat (`:240`), coder (`:286`), observe (`:335`), improve (`:378`,
+the C8.1 ask: `commit` and nothing else) and manager (`:422`). The seventh
+is P6's last adapter: `builtin.mcp-host` (`:460`, W9-C9.4) — the
 externally-driven MCP session, whose declaration states the two facts that
 separate every external-harness adapter from the in-process six:
 `resume = "none"` (spec §6 — the host refuses to mark such a run
@@ -53,7 +53,7 @@ capability ask restating the six tools' own `TOOL_MANIFEST` union (derived
 in `mcp/host.py`, so it cannot drift); the session's own shape is
 documented in [`interfaces/mcp-server.md`](../interfaces/mcp-server.md).
 Slot refs declare the interface they satisfy (`CONTEXT_PROVIDER_INTERFACE`,
-`:149`) and a bad ref is refused at load, not at call time.
+`:156`) and a bad ref is refused at load, not at call time.
 
 ### `pipelines/base.py` — capabilities, grants, the pipeline and facade protocols
 The `Capability` enum (`pipelines/base.py:83`) is the closed ask vocabulary;
@@ -108,14 +108,14 @@ equality, divergence halt, unknown-outcome never auto-repeats, cancel within
 grace, budget exhaustion, no secrets in journal. Each vocabulary instantiates
 the checks in its own terms and may mark a check `n/a` with a pointer to
 where the property is pinned — a masked green is the thing the standard
-exists to stop. `every_builtin_conformance` (`:2558`) is the CI entry.
-`installed_conformance` (`:2290`) drives the six checks through the sandboxed
+exists to stop. `every_builtin_conformance` (`:2560`) is the CI entry.
+`installed_conformance` (`:2292`) drives the six checks through the sandboxed
 adapter against an installed package's own bytes; its no-secrets row states
 the honest split — the goal rides the args file and the PROPOSED fingerprint,
 never a host-written payload text, while the child's own answer rides the
 recorded result ADR-0050 serves back. The external-harness adapters
 instantiate the same six in their own vocabulary: `observe_conformance`
-drives the bundle writer, and `mcp_host_conformance` (`:1825`, W9-C9.4)
+drives the bundle writer, and `mcp_host_conformance` (`:1827`, W9-C9.4)
 drives the UNCHANGED MCP server in-process over its own framing — four
 checks real (the deterministic `mcp.session` call, the classified transport
 death, the between-frames cancel, the no-secrets scan with the server's own
@@ -243,10 +243,10 @@ run → one ctx call → final result. A test drives it through the RPC host
 
 ### `pipelines/conformance.py` — the `paa pipeline test` door
 The named-conformance map `NAMED_CONFORMANCE_RUNNERS`
-(`pipelines/conformance.py:2284`) is THE contract every caller resolves a
+(`pipelines/conformance.py:2286`) is THE contract every caller resolves a
 pipeline name through — the Loop Console and the CLI door both; a pipeline
 registered without a runner earns `no_runner_report`
-(`:2828`) — RED, never missing. `run_named_conformance` (`:2315`) drives
+(`:2830`) — RED, never missing. `run_named_conformance` (`:2317`) drives
 one name on a caller-provided throwaway ledger; `paa pipeline test
 <name|all>` renders the standard's own `render_reports` and exits 0/1.
 The door drives the in-process runners; the sandboxed and RPC transports

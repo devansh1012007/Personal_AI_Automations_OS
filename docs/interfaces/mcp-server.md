@@ -26,7 +26,7 @@ only the session-shaped rows: the per-call policy gate, the per-call
 `TOOL_CALL_*` lineages and the chat-session journaling above are exactly
 what they were.
 
-The registration (`src/paa/pipelines/slots.py:453`) declares the two
+The registration (`src/paa/pipelines/slots.py:460`) declares the two
 facts that make the honesty explicit:
 
 - `resume = "none"` — an MCP session is not journalled for replay (each
@@ -46,7 +46,7 @@ the declaration, including the capability ask — the union of the six
 tools' own asks, so what a session's tools may exercise is stated, not
 inferred. The six-check conformance standard runs against the session
 vocabulary too (`mcp_host_conformance`,
-`src/paa/pipelines/conformance.py:1825`). One gap, stated rather than
+`src/paa/pipelines/conformance.py:1827`). One gap, stated rather than
 implied: the session's run lineage and the per-call tool-call lineages
 are deliberately not correlated in v1.
 
