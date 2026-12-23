@@ -137,13 +137,13 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: performance
 - Component: paa.tui.chat.screens
-- Location: src/paa/tui/chat/screens.py:565-572 (`on_input_changed` -> `run_worker(self.refresh_ledger(), exclusive=True)` per keystroke), screens.py:511-548 (`refresh_ledger` = full `session_events()` read + `verify_chain()`), src/paa/ledger/store.py:536-585 (verify_chain re-reads the whole lineage and re-hashes every event), screens.py:511-548 (every event added to the DataTable, no cap)
-- Root cause: The filter is implemented as a full refresh, and the app's own comment calls the fill "cheap, local" (screens.py:565) — it is O(lineage) twice per keystroke (one read for the table, a second read + N hash recomputations inside verify_chain).
+- Location: src/paa/tui/chat/screens.py:572-579 (`on_input_changed` debounces and filters the cached snapshot), screens.py:518-550 (`refresh_ledger` reads and verifies the lineage once before storing the rows), src/paa/ledger/store.py:536-585 (`verify_chain` performs the one-time lineage verification), screens.py:518-550 (the verified rows populate the DataTable).
+- Root cause: The earlier audit snapshot predates PR #66. The current screen caches the verified rows and debounces local filtering, so keystrokes do not re-read the lineage.
 - Trigger: The skill's own edge case: a 10k-message session (~60k events incl. consults), then typing a 10-character filter.
 - Expected: Filter the already-loaded rows in memory; verify on mount/refresh key only; cap or virtualize the table.
-- Actual: Event-loop starvation on long conversations — each keystroke blocks the UI on DB reads and hashing; memory grows with the whole lineage in a DataTable.
+- Actual: The resolved implementation filters the cached rows locally; the historical per-keystroke database read and verification are no longer present.
 - Impact: The ledger screen — the "explain why" view — becomes unusable exactly on the sessions where it matters most.
-- Recommended fix: Cache events + verdict; filter client-side; recompute only on `r`.
+- Recommended fix: Already implemented by PR #66; retain the cached-snapshot and debounce behaviour.
 - Missing test: A long-lineage refresh test asserting keystrokes do not re-trigger `read_correlation`/`verify_chain` (a call-count assertion would fail immediately).
 
 ### [F-18-07] Every send re-folds the whole session lineage: O(n) per turn, O(n^2) over a conversation
@@ -246,18 +246,18 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Recommended fix: Add `mark_failed()` rendering the failure glyph in the block; use `finalize_streaming` only for completed replies.
 - Missing test: Pilot test asserting distinct rendered state for a failed turn.
 
-### [F-18-14] Exit mid-turn in the TUI: no confirmation, no cancel-then-write ordering guarantee; the turn can end as an outcome-less PROPOSED
+### [F-18-14 — superseded] Quit awaits active-turn cleanup before exiting
 - Severity: Low
 - Confidence: likely
 - Category: consistency
 - Component: paa.tui.chat.app / paa.chat.loop
-- Location: src/paa/tui/chat/app.py:1306-1309 (`action_quit` -> `self.exit()` without checking `self._turn_task`), src/paa/chat/loop.py:1105-1114 (the shielded `turn_cancelled` write runs as a detached inner task once the awaiting task is cancelled again)
+- Location: src/paa/tui/chat/app.py:1310-1313 (`action_quit` awaits `_stop_turn()` before calling `self.exit()`), src/paa/chat/loop.py:1211-1217 (the turn-cancellation path awaits the journal write before returning).
 - Root cause: Quitting while streaming relies on loop shutdown to cancel the turn task; if cancellation lands during the shielded journal write, `asyncio.shield` keeps the write alive only while the loop lives. On immediate app exit the pending write can be destroyed, leaving `CHAT_TURN_PROPOSED` with no outcome (the exact state the comment at src/paa/chat/loop.py:1106-1110 tries to prevent). The recovery sweep deliberately skips chat lineages (tests/chat/test_loop.py:252-282), so the row stays outcome-less; the plain surface prints a resume hint (plain.py:167-172) but the TUI prints nothing.
 - Trigger: Ctrl+C / /quit while a reply streams.
 - Expected: Cancel the turn, await it, then exit; surface the interrupted-turn fact on next resume.
 - Actual: Race window (small but real); no recovery instruction on the TUI path.
 - Impact: Ledger shows a turn that "crashed" when the operator left; UI/ledger mismatch until manual inspection.
-- Recommended fix: `action_quit` should cancel `_turn_task`, await it (it awaits the shielded write), then exit; optionally note unfinished turns in the resume system line.
+- Recommended fix: The current implementation already awaits active-turn cleanup before exiting; no further code change is indicated by this finding.
 - Missing test: Pilot quit-mid-turn test asserting the CANCELLED row exists after app shutdown.
 
 ### [F-18-15] Cancelled turns leave no recoverable trace in the conversation after restart, while the UI claims the partial reply is "not lost"
