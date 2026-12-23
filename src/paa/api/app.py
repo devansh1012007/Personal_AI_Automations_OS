@@ -275,7 +275,10 @@ def create_app(runtime: Runtime) -> FastAPI:
 
         try:
             await runtime.orchestrator.clear_human_gate(
-                cid, approved=body.approved, note=body.note
+                cid,
+                approved=body.approved,
+                note=body.note,
+                approver=body.approver.model_dump(),
             )
         except PaaError as exc:
             raise HTTPException(status_code=409, detail=redact(str(exc))) from exc
