@@ -26,6 +26,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import rich.markup
 import typer
 from rich.console import Console
 
@@ -210,7 +211,11 @@ def observe(
         console.print(f"[red]observe refused: PROCESS_SANDBOX_UNATTENDED[/red] {exc}")
         raise typer.Exit(2) from exc
     except PaaError as exc:
-        console.print(f"[red]observe refused:[/red] {exc.message}")
+        # The record door's own pattern (cli/record.py): the refusal message
+        # may interpolate operator text (issue #133 put argv[0] in it), and a
+        # spelling like ``[/]`` in a command name would otherwise raise
+        # MarkupError — a traceback — where this door owes a named refusal.
+        console.print(f"[red]observe refused:[/red] {rich.markup.escape(exc.message)}")
         raise typer.Exit(2) from exc
 
     if as_json:

@@ -153,23 +153,35 @@ def _spawn_failure_message(
     Only ``argv[0]`` is ever interpolated: the rest of the argv may carry a
     secret meant only for the observed process (the observe pipeline's
     documented rule for sandbox-start failures), and the CLI doors render
-    this message verbatim. Every other failure — an absolute path that does
-    not exist, a non-executable file, a malformed program — keeps its own
-    wording with the OS reason inline, so the failure classes stay
-    distinguishable and neither is a dead end.
+    this message verbatim. The OS reason rides every branch — the bare-name
+    guidance appends it (a bare ENOENT is also what a *found* program
+    reports when its shebang interpreter is missing, and the doors drop the
+    details that would otherwise carry it), and every other failure — an
+    absolute path that does not exist, a non-executable file, a malformed
+    program — keeps its own wording with the reason inline, so the failure
+    classes stay distinguishable and neither is a dead end.
     """
     argv0 = command[0]
+    detail = str(exc)
     if isinstance(exc, FileNotFoundError) and _is_bare_name(argv0):
         child_path = env.get("PATH", "")
         lookup = "where" if IS_WINDOWS else "command -v"
-        return (
+        guidance = (
             f"{opener}: the command {argv0!r} is a bare name, and the sandbox "
             f"child's PATH is deliberately minimal ({child_path}) — never the "
             f"host's PATH — so a name that resolves in your shell may not "
             f"resolve here; pass the binary's absolute path instead (find it "
             f"with: {lookup} {argv0})"
         )
-    detail = str(exc)
+        # The errno rides the line here too, uniform with the non-bare
+        # branches: a bare ENOENT is also what a *found* program reports when
+        # its shebang interpreter is missing — for that child the PATH story
+        # (hedged "may not resolve") is not the cause — and the doors render
+        # the message only, dropping details["reason"]. With the reason
+        # inline, the operator can compare it across the absolute-path retry
+        # the advice suggests: an errno that survives the rerun says the name
+        # was never the problem.
+        return f"{guidance} ({detail})" if detail else guidance
     return f"{opener} ({detail})" if detail else opener
 
 

@@ -1063,6 +1063,48 @@ class TestSpawnFailureGuidance:
         assert "absolute path" not in message
         assert exc_info.value.details["reason"] in message
 
+    async def test_a_found_program_with_a_missing_interpreter_keeps_the_reason_inline(
+        self, tmp_path: Path
+    ) -> None:
+        """A bare ENOENT is also what a *found* program reports.
+
+        A script whose shebang interpreter does not exist dies with the same
+        FileNotFoundError a never-found name does, so the guidance branch
+        fires for it too — and the PATH story (hedged "may not resolve") is
+        then not the cause. The OS reason must ride the printed message as
+        well, so the operator who follows the advice and re-runs by absolute
+        path can see the errno survive the retry: that is the trail that
+        says the name was never the problem.
+        """
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        script = bin_dir / "bad-shebang-t133"
+        script.write_text("#!/nonexistent-interpreter-t133\n", encoding="utf-8")
+        script.chmod(0o755)
+
+        sandbox = SubprocessSandbox()
+        spec = SandboxSpec(
+            command=("bad-shebang-t133",),
+            workspace_path=tmp_path,
+            timeout_seconds=5.0,
+            # The caller allowlist (base.py) lets the Python API point the
+            # child PATH at the script's directory — the supported way to
+            # make the name resolvable while the interpreter is not.
+            env={"PATH": str(bin_dir)},
+        )
+
+        with pytest.raises(SandboxError) as exc_info:
+            await sandbox.open(spec)
+
+        message = exc_info.value.message
+        # The PATH guidance stays (the common cause), and the reason the
+        # doors drop from details arrives inline too.
+        assert "bad-shebang-t133" in message
+        assert str(bin_dir) in message
+        assert "deliberately minimal" in message
+        assert "absolute path" in message
+        assert exc_info.value.details["reason"] in message
+
 
 # ---------------------------------------------------------------------------
 # The one-shot wrapper kept its old contract

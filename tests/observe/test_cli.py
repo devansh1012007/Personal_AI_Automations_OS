@@ -255,3 +255,26 @@ class TestSpawnRefusalGuidance:
         )
         assert result.exit_code == 0, result.output
         assert "clean_exit" in result.output
+
+    def test_a_hostile_command_name_is_rendered_as_text(
+        self, tmp_path: Path
+    ) -> None:
+        """The name is operator-supplied text, and the observe door escapes
+        the refusal's message (the record door's own discipline): a hostile
+        closing-tag spelling such as ``[/]`` used to raise MarkupError — a
+        traceback, exit 1 — where this door owes a named refusal, exit 2; its
+        brackets must survive to the console instead of being eaten as rich
+        tags."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        result = runner.invoke(
+            app,
+            [
+                "observe",
+                "--workspace", str(ws),
+                "--", "fake[/]notmarkup-t133",
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "observe refused" in result.output
+        assert "fake[/]notmarkup-t133" in result.output
