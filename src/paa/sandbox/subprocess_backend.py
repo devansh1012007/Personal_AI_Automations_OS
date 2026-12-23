@@ -123,6 +123,56 @@ _EXIT_POLL_SECONDS = 0.05
 _EXIT_OBSERVE_SECONDS = 0.25
 
 
+def _is_bare_name(program: str) -> bool:
+    """A program spelling with no path separator in either platform syntax.
+
+    Windows accepts both ``\\`` and ``/`` as separators, so both must be
+    rejected before a failure to find the program can be blamed on a PATH
+    lookup: a spelling that *is* a path is resolved relative to the cwd or
+    the filesystem, not searched for, and the PATH story would be a lie.
+    """
+    return os.sep not in program and (os.altsep is None or os.altsep not in program)
+
+
+def _spawn_failure_message(
+    opener: str, exc: OSError | ValueError, command: tuple[str, ...], env: dict[str, str]
+) -> str:
+    """The refusal wording for a child that never started (issue #133).
+
+    House style — what happened, why, next action — for the one boundary
+    every duplex-session and one-shot spawn failure shares. The common case
+    is the diagnosability trap the issue names: a bare command name that
+    resolves on the *host* PATH but not on the sandbox child's deliberately
+    minimal PATH (:func:`paa.sandbox.base.build_child_env` builds it from
+    scratch; widening it is forbidden — AGENTS.md), so the child dies with
+    a bare ENOENT and nothing in the old one-liner said why. The child PATH
+    in the wording is read from ``env`` — the environment actually built
+    for this child — so it can never drift from the platform branch
+    ``build_child_env`` took.
+
+    Only ``argv[0]`` is ever interpolated: the rest of the argv may carry a
+    secret meant only for the observed process (the observe pipeline's
+    documented rule for sandbox-start failures), and the CLI doors render
+    this message verbatim. Every other failure — an absolute path that does
+    not exist, a non-executable file, a malformed program — keeps its own
+    wording with the OS reason inline, so the failure classes stay
+    distinguishable and neither is a dead end.
+    """
+    argv0 = command[0]
+    if isinstance(exc, FileNotFoundError) and _is_bare_name(argv0):
+        child_path = env.get("PATH", "")
+        lookup = "where" if IS_WINDOWS else "command -v"
+        return (
+            f"{opener}: the command {argv0!r} is a bare name, and the sandbox "
+            f"child's PATH is deliberately minimal ({child_path}) — never the "
+            f"host's PATH — so a name that resolves in your shell may not "
+            f"resolve here; pass the binary's absolute path instead (find it "
+            f"with: {lookup} {argv0})"
+        )
+    detail = str(exc)
+    return f"{opener} ({detail})" if detail else opener
+
+
 # ---------------------------------------------------------------------------
 # Windows Job Object — genuinely kernel-enforced memory containment
 # ---------------------------------------------------------------------------
@@ -934,7 +984,12 @@ class SubprocessSandboxSession(SandboxSession):
         except (OSError, ValueError) as exc:
             job.close()
             raise SandboxError(
-                "failed to start a one-shot inside the session envelope",
+                _spawn_failure_message(
+                    "failed to start a one-shot inside the session envelope",
+                    exc,
+                    spec.command,
+                    env,
+                ),
                 command=list(spec.command),
                 workspace_path=str(workspace),
                 reason=str(exc),
@@ -1183,7 +1238,12 @@ class SubprocessSandbox(Sandbox):
         except (OSError, ValueError) as exc:
             job.close()
             raise SandboxError(
-                "failed to start sandboxed session process",
+                _spawn_failure_message(
+                    "failed to start sandboxed session process",
+                    exc,
+                    spec.command,
+                    env,
+                ),
                 command=list(spec.command),
                 workspace_path=str(workspace),
                 reason=str(exc),
