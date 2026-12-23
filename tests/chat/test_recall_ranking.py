@@ -15,10 +15,14 @@ What is pinned here
   reports it as the fact element's ``relevance`` instead of 1.0, and the
   on-path link ranks above the unrelated fact.
 * The bounds of the hop expansion: one round only (a hop fact never seeds
-  another hop), at most ``k`` seeds, at most ``k`` object resolutions and at
-  most ``k`` pool joins per seed, and the served set still cut to ``k`` — and
-  under hub load the tier's structural discrimination keeps the chain link
-  above the entity's freshest chatter.
+  another hop), at most ``k`` seeds, at most ``k`` object resolutions and
+  at most ``k`` pool joins per seed, and the served set still cut to ``k``.
+  Under hub load the tier's structural discrimination keeps the chain link
+  above the entity's freshest phrase chatter — measured scope, not a
+  guarantee: the extended hub test pins the filed single-seed shape (margins
+  documented at ``_RECALL_HOP_DECAY``), while chatter re-entering via the
+  in-results branch (a second seed, same entity) or exhausting the
+  freshest-first resolution budget ahead of an older link can re-tie it.
 * Determinism: the same query over the same store serves the same facts in
   the same order with the same scores, ties break on the unique id (the
   repo's total-order convention), and the packet bytes are stable.

@@ -918,15 +918,24 @@ class ChatTurnFacade:
             if fact.id in quarantined:
                 continue
             if fact.id in results:
-                # Probe-matched *and* hop-reachable: keep the better of the
-                # two scores rather than letting either tier silently win.
+                # A fact the pool already holds — probe-matched, or added by
+                # an earlier seed's hop — keeps the better of the two scores
+                # rather than letting either tier silently win. No structural
+                # check (no resolution SQL) is spent on a fact the tier
+                # already fetched and scored, so the second decay below
+                # never applies to it.
                 scores[fact.id] = max(scores[fact.id], parent * _RECALL_HOP_DECAY)
                 continue
             # Structure keeps the parent's full decayed credit; a fact that
-            # does not continue the chain decays again, so chatter cannot
-            # tie the link and outvote it on recency.
+            # does not continue the chain decays again, separating the link
+            # from chatter among facts new to this hop. The honest bound is
+            # one seed per entity, not a tie guarantee: a fact already in
+            # results takes the branch above at single decay, so a second
+            # seed's hop to the same entity lets chatter re-tie the link —
+            # a known limit, deferred here rather than worked around.
             credit = parent * _RECALL_HOP_DECAY * _RECALL_HOP_DECAY
             object_value = fact.object_value.strip()
+            # Budget is spent freshest-first, so an older link's check can starve (known limit).
             if resolves_left > 0 and len(object_value.split()) == 1:
                 resolves_left -= 1
                 if await self._facts.resolve_entity(object_value) is not None:
