@@ -200,7 +200,7 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 | OpenRouter key in exception chain | `models/router.py` | Key scrubbed; errors carry no chain | existing `test_key_secrecy` |
 | No vector store attached | `creator.py:1084` (`VectorEmbeddingSink`) | Facts stay `pending`; recall degrades, never dies | existing |
 | Memory command with no DB | `cli/main.py` | Clean refusal via `_settings_or_refuse` | C01 |
-| Concurrent drain + daemon drain | `creator.py:1336-1363` (`_claim`) | Atomic claim; second caller gets none | existing |
+| Concurrent drain + daemon drain | `creator.py:1536-1563` (`_claim`) | Atomic claim; second caller gets none | existing |
 | LLM summarizer raises | `src/paa/memory/world_model.py:216-226` | Falls back to deterministic path | C06 |
 
 ---

@@ -1155,11 +1155,12 @@ class RecoveryEngine:
 
     #: Default lease TTL, seconds. Sized to dominate one lineage's sweep
     #: work (the fold, the appends, the checkpoint) by an order of
-    #: magnitude, because the lease is refreshed before *every* lineage —
-    #: the TTL is the crash-recovery bound for a holder that died without
-    #: releasing, so a longer TTL buys mid-sweep exclusivity at the cost
-    #: of a longer wedge after a holder crash. 120 s keeps both sides
-    #: honest for a sweep whose per-lineage work is milliseconds.
+    #: magnitude, because the lease is refreshed before *every* lineage
+    #: and again after the chain-verification phase — the TTL is the
+    #: crash-recovery bound for a holder that died without releasing, so
+    #: a longer TTL buys mid-sweep exclusivity at the cost of a longer
+    #: wedge after a holder crash. 120 s keeps both sides honest for a
+    #: sweep whose per-lineage work is milliseconds.
     _SWEEP_LOCK_TTL_SECONDS: Final = 120.0
 
     def __init__(
@@ -1353,12 +1354,16 @@ class RecoveryEngine:
         """The sweep body, already holding the single-flight lease.
 
         The lease is refreshed before *every* lineage (one UPDATE on the
-        lock row, negligible next to that lineage's fold and appends), so
-        the TTL bounds a crash *between* lineages, never a slow page. If
-        the refresh ever fails — the lease lapsed, or someone took the
-        key over — the sweep stops where it is: continuing would break the
-        single-flight rule the lease exists to enforce, and the sweep's
-        own idempotence means the next boot finishes the remainder.
+        lock row, negligible next to that lineage's fold and appends), and
+        once more at the phase boundary — after chain verification, before
+        the first page fetch — so the TTL bounds a crash *between* work
+        units, never one slow unit: the acquire's first window otherwise
+        has to cover ``verify_all_chains`` too, and a verification phase
+        that eats it aborts every boot's sweep at lineage 0, recovering
+        nothing. If the refresh ever fails — the lease lapsed, or someone
+        took the key over — the sweep stops where it is: continuing would
+        break the single-flight rule the lease exists to enforce, and the
+        sweep's own idempotence means the next boot finishes the remainder.
         """
         if self._verify_chains:
             # A broken hash chain means history was edited or truncated. That
@@ -1371,6 +1376,23 @@ class RecoveryEngine:
                     affected=len(report.chain_problems),
                     detail={k[:8]: v[:2] for k, v in list(report.chain_problems.items())[:5]},
                 )
+
+        # The phase boundary: whatever of the acquire's TTL window the
+        # verification phase consumed, the page-and-recovery phase starts
+        # from a full one. A failed refresh here is the same honest stop
+        # the per-lineage refresh performs.
+        if (
+            lease is not None
+            and holder is not None
+            and not await lease.refresh(self._SWEEP_LOCK_KEY, holder, self._sweep_lock_ttl)
+        ):
+            report.lease_lost = True
+            log.warning(
+                "recovery.sweep_lease_lost",
+                lock_key=self._SWEEP_LOCK_KEY,
+                scanned_so_far=report.scanned,
+            )
+            return
 
         # Keyset pagination over the *whole* open set (RFC §17.4): none of
         # the audit vocabularies is terminal, and every SKIPPED_* branch
@@ -1962,9 +1984,10 @@ class RecoveryEngine:
         A requeuer without the guarded method — a test double; the
         ``Requeuer`` protocol only promises ``enqueue`` — keeps the raw
         enqueue contract, and the single-flight lease remains its
-        mutual-exclusion story. The queue layer's documented check-then-act
-        window is what the lease closes for *concurrent sweeps*; repeated
-        *boots* are what this door makes idempotent.
+        mutual-exclusion story. The guarded form's own admission is atomic
+        (one write transaction on the sqlite substrate, a ``SET NX``
+        marker on redis), so *concurrent requeues* cannot double-enqueue;
+        repeated *boots* are what this door makes idempotent.
         """
         if self._requeuer is None:
             return
