@@ -54,7 +54,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 
 ## Execution paths traced
 
-1. **Write-through-cold-lake order**: `api/app.py:203-222` → `SignalRepository.record` (idempotent on `(channel, external_id)`, JSON-validated pre-insert, CAS offload >64 KB) → daemon `_ingestion_loop` (`daemon.py:239-257`) → `MemoryCreator.run_batch` → `_claim` (SELECT+UPDATE in one tx) → extract → resolve → conflict check → `_commit` (entities + facts + `sync_status='processed'` in **one** transaction) → `_enqueue_embeddings` (pending = durable queue). Order is enforced; the coder tool path (`runtime_tools.py:540-646`) additionally takes a single-row claim, releases on failure, and waits out a lost race — matches ADR-0022 exactly.
+1. **Write-through-cold-lake order**: `api/app.py:191-210` → `SignalRepository.record` (idempotent on `(channel, external_id)`, JSON-validated pre-insert, CAS offload >64 KB) → daemon `_ingestion_loop` (`daemon.py:239-257`) → `MemoryCreator.run_batch` → `_claim` (SELECT+UPDATE in one tx) → extract → resolve → conflict check → `_commit` (entities + facts + `sync_status='processed'` in **one** transaction) → `_enqueue_embeddings` (pending = durable queue). Order is enforced; the coder tool path (`runtime_tools.py:540-646`) additionally takes a single-row claim, releases on failure, and waits out a lost race — matches ADR-0022 exactly.
 2. **Chat remember**: `chat/loop.py:603-674` — lake row per turn; assistant turns episodic-only (marked processed without extraction); degrade path when the signal repo is absent (see F-07-02).
 3. **MCP memory_remember**: `mcp/server.py:909-958` — same shape, same degrade path.
 4. **Entity resolution ladder**: exact (`canonical_name_norm`) → alias (`aliases_norm` expansion) → fuzzy (phrase pass, then broad pass as a *gate* decision; count-proxy order, Python Jaccard gate, `>=` last-max tie-break over a total order) — both dialects verified against ADR-0029 decisions 1–9 and ADR-0044 stored normalisation (norm columns written by `facts.py:446-447`, read at `facts.py:594/636`; FTS triggers index norm text, `schema_sqlite.sql:247-264`; v6 Python backfill `migrations.py:1343-1420`; graph second writer honours the fold, `src/paa/storage/graph/sqlite_backend.py:95-104`).
@@ -74,7 +74,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Component: memory/facts.py
 - Location: src/paa/memory/facts.py:1066-1068 (statement arm), with DDL src/paa/storage/relational/schema_postgres.sql:236-237 (id UUID, entity_id UUID, canonical_name TEXT)
 - Root cause: the third LIKE arm renders the fact statement as `COALESCE(e.canonical_name, f.entity_id) || ' ' || ...`. On SQLite both are TEXT so it works; on PostgreSQL `COALESCE` cannot match TEXT and UUID (only explicit casts are allowed between them), so the server raises a type-resolution error (SQLSTATE 42804) before the query runs. 42804 is in none of `postgres.py`'s classification sets (`postgres.py:141-193`), so it surfaces as an unclassified `StorageError`, not even a fail-closed `QueryRejected`.
-- Trigger: any keyword fact search on the server substrate: CLI `paa memory search` (cli/main.py:1434-1438), API `GET /memory/search` (api/app.py:260), coder `recall_facts` tier 2 (runtime_tools.py:820), chat `_consult_semantic` (chat/loop.py:760), MCP memory search (mcp/server.py:889).
+- Trigger: any keyword fact search on the server substrate: CLI `paa memory search` (cli/main.py:1438-1442), API `GET /memory/search` (api/app.py:246), coder `recall_facts` tier 2 (runtime_tools.py:820), chat `_consult_semantic` (chat/loop.py:760), MCP memory search (mcp/server.py:889).
 - Expected: keyword recall answers on both substrates (ADR-0029's core promise: same answer on both).
 - Actual: on PostgreSQL every keyword search raises; on coder recall the exception propagates past the vector-fallback guard (only `_vector_fallback` is guarded, runtime_tools.py:897), so the tool errors instead of degrading.
 - Impact: a backend switch to Postgres breaks keyword recall across every surface; only entity-name recall and (if wired) the vector tier survive. CI cannot see it: every test that exercises this path (tests/coder/test_runtime_tools.py:739-812, tests/memory/test_facts.py) runs SQLite only; `tests/storage/test_entity_parity.py` covers entity resolution, not fact search.
@@ -200,7 +200,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: ux / correctness
 - Component: api/app.py
-- Location: src/paa/api/app.py:234-252 (`query_facts(entity_id=entity)`, no resolution); contrast cli/main.py:1153-1173 (resolve then query); Plan1.md's success criterion "GET /memory/facts?entity=..." implies a name
+- Location: src/paa/api/app.py:222-239 (`query_facts(entity_id=entity)`, no resolution); contrast cli/main.py:1157-1177 (resolve then query); Plan1.md's success criterion "GET /memory/facts?entity=..." implies a name
 - Root cause: the query parameter is bound straight into `f.entity_id = ?`. Entity ids are UUIDs; an entity *name* matches nothing, and the route returns `[]` rather than an error.
 - Trigger: any API caller passing a name (the natural reading, and what the CLI teaches).
 - Expected: name accepted (or a 404/400 naming the mismatch).
@@ -264,7 +264,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: ux
 - Component: cli/main.py
-- Location: src/paa/cli/main.py:1153-1173 (`resolve_entity(entity)` defaults `fuzzy=True`; `Entity.match`/`score` are discarded; the table title echoes the user's spelling)
+- Location: src/paa/cli/main.py:1157-1177 (`resolve_entity(entity)` defaults `fuzzy=True`; `Entity.match`/`score` are discarded; the table title echoes the user's spelling)
 - Trigger: a typo'd entity name clearing the 0.34 floor.
 - Expected: the operator can tell an exact hit from a fuzzy guess (`Entity.match` exists precisely so a fuzzy resolution "does not silently look identical to an exact one", src/paa/memory/facts.py:286-291).
 - Actual: no indication; rows may belong to another entity.

@@ -37,7 +37,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 
 ## Execution paths traced
 
-1. **README Quick start → CLI registry**: every command in README.md:41-68 traced to `src/paa/cli/main.py` and cli/ submodules: init (main.py:2196-2203), doctor (:449), submit (:144), ledger (:263), recover (:431), serve (:724), chat (chat.py:228 callback), observe (src/paa/cli/main.py:1696), record run (src/paa/cli/record.py:83), record verify (:322), attest build (attest.py:124), verify (main.py:1752), mcp serve (src/paa/cli/mcp.py:139), memory facts (main.py:1153), agent (coder.py:89). Extras `vector/graph/embeddings/api/tui` verified in pyproject.toml:37-62. `paa rollback` (main.py:317) verified for README:186's effect-registry claim; `runtime.py:465-467` span/execution-run claim verified at runtime.py:444-467. [Re-anchored 2026-12-14 — the wave-3 registry shifts and the misses the mechanical-delta remap left.]
+1. **README Quick start → CLI registry**: every command in README.md:41-68 traced to `src/paa/cli/main.py` and cli/ submodules: init (main.py:2200-2207), doctor (:449), submit (:144), ledger (:263), recover (:431), serve (:724), chat (chat.py:228 callback), observe (src/paa/cli/main.py:1987), record run (src/paa/cli/record.py:83), record verify (:322), attest build (attest.py:124), verify (main.py:2001), mcp serve (src/paa/cli/mcp.py:139), memory facts (main.py:1413), agent (coder.py:110). Extras `vector/graph/embeddings/api/tui` verified in pyproject.toml:37-62. `paa rollback` (main.py:472) verified for README:186's effect-registry claim; `runtime.py:465-467` span/execution-run claim verified at runtime.py:444-467. [Re-anchored 2026-12-14 — the wave-3 registry shifts and the misses the mechanical-delta remap left.]
 2. **ACP claim audit**: README.md:263/274/276 ("no ACP server or client exists", "planned W7") → src/paa/cli/acp.py (serve:83, client:132) → src/paa/acp/{server 490, client 666, protocol 275, fs 145}.py → ADR-0053 (docs/adr/0053-acp-v1-minimal.md:1-17, "Accepted", "Recorded 2026-11-25 by Wave 7 task C7.6") → tests/acp/ (7 test files, 2,174 LOC per inventory) → AGENTS.md board W7-C7.6 row + "Known left" lines 867–868.
 3. **Docs path:line lock**: tests/conventions/test_docs_references.py (scope: docs/** + README + AGENTS; exclusions {"docs/agent-ops","docs/plans"} asserted at :187; admits "wrong without being broken" blind spot). Sampled cited anchors in docs/README.md §A, repository-map.md entry-points, deployment-and-runtime.md startup, glossary.md, security doc against actual files.
 4. **Duplication**: byte-diff of docs/plans/archive/w3-w5.md vs "docs/plans/archive/w3-w5.md" (identical), plans/w6-w7-w9.md vs plans-and-audits copy (6 drift hunks, citation-line drift), docs/MCP_AND_PLUGINS.md root vs plans-and-audits copy (143 diff lines; root = post-C5.3 updated, plans-and-audits = pre-W5 snapshot claiming `DockerSandbox` implements `open()`).
@@ -60,7 +60,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Actual: ACP v1 exists: `paa acp serve`/`paa acp client` (src/paa/cli/acp.py:84,132), full implementation src/paa/acp/ (1,596 LOC), ADR-0053 Accepted ("Recorded 2026-11-25 by Wave 7 task C7.6"), tests/acp/ (7 files), docs/agent-ops/BOARD.md:115 (the W7-C7.6 "ACP v1 … done" row; the audit-time pointer quoted "C7.6 ACP v1 … done in Wave 7" but had already drifted to the H3.1 bullet — wrong-without-broken; re-anchored by reading at the 2026-12-15 board move, re-pointed again at the 2026-12-21 board edit). VISION.md Horizon 0 (~line 229) and ROADMAP.md:38 say an ACP server exists — three top-level docs, three positions, README's is the false one.
 - Impact: README is the doc most readers trust first; this inverts reality for a headline feature and undermines the README's own "honest status" contract.
 - Recommended fix: rewrite the three README lines to reflect ACP v1 shipped (ADR-0053), keep the honest note that gVisor duplex containment for MCP/ACP sessions remains open; align VISION/ROADMAP wording to one position.
-- Missing test: a conventions test asserting that every "X does not exist / is planned" claim in README's status sections names no registered CLI group that exists (`paa acp` is registered at main.py:1995) — a semantic claim lock, which the mechanical path:line lock cannot provide.
+- Missing test: a conventions test asserting that every "X does not exist / is planned" claim in README's status sections names no registered CLI group that exists (`paa acp` is registered at main.py:1999) — a semantic claim lock, which the mechanical path:line lock cannot provide.
 
 ### [F-23-02] ROADMAP "Where things stand" is three waves stale and contradicts the current tree
 - Severity: Medium
@@ -81,11 +81,11 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (consistency)
 - Component: README.md / docs/README.md
-- Location: README.md:331 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doctor/serve/mode/tui/agent/memory/chat/mcp`") vs docs/README.md:40 ("`paa submit/run/status/ledger/recover/doctor/serve/agent/mode/tui/memory/chat/mcp/pipeline/observe/attest/verify/rollback`") vs actual registry (src/paa/cli/main.py:131-1624)
+- Location: README.md:331 ("The CLI includes `paa submit/run/status/ledger/recover/gate/doctor/serve/mode/tui/agent/memory/chat/mcp`") vs docs/README.md:40 ("`paa submit/run/status/ledger/recover/doctor/serve/agent/mode/tui/memory/chat/mcp/pipeline/observe/attest/verify/rollback`") vs actual registry (src/paa/cli/main.py:132-1628)
 - Root cause: hand-maintained lists; Wave 7/8/9 registrations (observe, attest, verify, record, eval, thread, acp, skills, improve, pipeline, init, rollback) never fully propagated.
-- Trigger: any reader checking CLI surface; the README's Quick start itself (README.md:56-74) uses `paa observe`, `paa record`, `paa attest`, `paa verify` — none of which README.md:331 lists, and `paa acp` (a whole top-level group, main.py:1995) is absent from both lists.
+- Trigger: any reader checking CLI surface; the README's Quick start itself (README.md:56-74) uses `paa observe`, `paa record`, `paa attest`, `paa verify` — none of which README.md:331 lists, and `paa acp` (a whole top-level group, main.py:1999) is absent from both lists.
 - Expected: one accurate inventory, or a generated one.
-- Actual: two contradictory partial lists; real surface is 18 commands/groups including init (main.py:2196-2203) and rollback (main.py:317).
+- Actual: two contradictory partial lists; real surface is 18 commands/groups including init (main.py:2200-2207) and rollback (main.py:472).
 - Impact: low per-instance but it is the first touchpoint for every new user/agent; also feeds F-23-01's confusion.
 - Recommended fix: generate the list from the Typer app (or a test pinning the inventory to a golden set).
 - Missing test: a conventions test that renders `paa --help`-equivalent command names and diffs them against the README/docs inventory strings.
@@ -179,7 +179,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (dated-proposal reads as current)
 - Component: docs/plans/2026-11-27-polish-roadmap.md
-- Location: docs/plans/2026-11-27-polish-roadmap.md:3 ("Status: DESIGN. No production code.") vs shipped reality: `paa init` (src/paa/cli/main.py:190; AGENTS.md W9B-1 row), themes (`paa chat --theme`/`paa tui --theme`; W9B-4), docs site (`python -m paa.docssite --check`; W9B-5), observability wiring (W9B-2)
+- Location: docs/plans/2026-11-27-polish-roadmap.md:3 ("Status: DESIGN. No production code.") vs shipped reality: `paa init` (src/paa/cli/main.py:191; AGENTS.md W9B-1 row), themes (`paa chat --theme`/`paa tui --theme`; W9B-4), docs site (`python -m paa.docssite --check`; W9B-5), observability wiring (W9B-2)
 - Root cause: the W9B campaign executed the polish roadmap's rows but the roadmap's own status line was never flipped (unlike plans/2026-11-21-next-spec-2.md, which honestly reads "PROPOSED-EXECUTED (W4+W5+W6 landed…)").
 - Trigger: a reader triaging docs/plans/ by status lines concludes the roadmap rows are unbuilt.
 - Expected: plan status matches its execution state (the tree's own convention).
@@ -221,7 +221,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (accuracy)
 - Component: docs/README.md, docs/operations/deployment-and-runtime.md, docs/backend/overview.md
-- Location: docs/README.md:47 (the `paa serve` row named `cli/main.py` line 477, def at line 573), docs/README.md:48 (doctor named line 311, def at line 407), docs/README.md:49 (recover named line 293, def at line 389), docs/README.md:56 (`paa chat` named `chat.py` line 211, callback at line 219); docs/operations/deployment-and-runtime.md:36-41 (cited `runtime.py` lines 760-780 for `_try_*` — actually 858+; line 901 lands in a docstring; lines 598/575 mis-aimed); docs/backend/overview.md:17-27 (the gate row's line 266 is rollback's def; the serve row's line 477)
+- Location: docs/README.md:47 (the `paa serve` row named `cli/main.py` line 477, def at line 573), docs/README.md:48 (doctor named line 311, def at line 407), docs/README.md:49 (recover named line 293, def at line 389), docs/README.md:56 (`paa chat` named `chat.py` line 211, callback at line 219); docs/operations/deployment-and-runtime.md:36-41 (cited `runtime.py` lines 760-780 for `_try_*` — actually 858+; line 901 lands in a docstring; lines 598/575 mis-aimed); docs/backend/overview.md:13-27 (the gate row's line 266 is rollback's def; the serve row's line 477)
 - Root cause: CLI/runtime insert-shifts (W7 union re-anchored 42+59 citations in some files; these files' §A/§startup tables were not in that pass, or were re-anchored against different lines).
 - Trigger: reader follows the citation and lands on unrelated code.
 - Expected: per AGENTS.md:488-503 ("A `path:line` in the documentation is a promise"), the sentence and the line agree.
@@ -306,7 +306,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Category: docs (accuracy)
 - Component: README.md
 - Location: README.md:289-318 (e.g. "Sandbox … Tested | 201", "Ledger … 71") vs AGENTS.md:328-329 ("its per-subsystem test counts in the build-status table are approximate — the total line is stale too, so reconcile neither against it") vs docs/architecture/repository-map.md:139-153 (a third, different set: "tests/sandbox/ 39 tests", "tests/ledger/ 71")
-- Root cause: the generated-status discipline (scripts/status.py, CI `status --check` at .github/workflows/ci.yml:538) covers only the `<!-- STATUS:BEGIN/END -->` block, not the hand-maintained table above it.
+- Root cause: the generated-status discipline (scripts/status.py, CI `status --check` at .github/workflows/ci.yml:541) covers only the `<!-- STATUS:BEGIN/END -->` block, not the hand-maintained table above it.
 - Trigger: anyone quoting per-subsystem numbers.
 - Expected: one set of numbers, generated.
 - Actual: two divergent hand-maintained sets plus a self-admitted disclaimer.
@@ -333,7 +333,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 n/a — docs tooling. Inspected instead:
 - `tests/conventions/test_docs_references.py` (the docs path:line lock): scope = all `docs/**` + README + AGENTS.md; exclusions `{"docs/agent-ops", "docs/plans"}` asserted at :187; three assertions (path names exactly one file, line exists, not blank); self-documented blind spot "wrong without being broken". This lock is real, runs in the suite, and explains why none of the anchor-drift findings fail CI.
 - `src/paa/docssite` render gate (`python -m paa.docssite --check`: defects, determinism, 1,669 citation links, no-prose walk; referenced docs/README.md:185-192, AGENTS.md W9B-5 row) — not executed (read-only rule; would modify `site/`), existence and gate doors verified from code/board.
-- `scripts/status.py --check` wired into CI (.github/workflows/ci.yml:538) — README's generated block is machine-enforced; nothing else numeric is.
+- `scripts/status.py --check` wired into CI (.github/workflows/ci.yml:541) — README's generated block is machine-enforced; nothing else numeric is.
 - Gap (recorded as F-23-17): no markdown-link lock; gap (F-23-11): no settings-field coverage lock.
 
 ## Conclusions

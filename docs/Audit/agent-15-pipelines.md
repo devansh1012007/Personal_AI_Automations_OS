@@ -34,7 +34,7 @@ Fully read (every line):
 
 **Total: 17 files, 12,060 LOC** (all 11,578 LOC of the assigned module plus the child SDK).
 
-Targeted-depth supporting reads (cross-module evidence for findings/cross-checks): `src/paa/ledger/events.py:60-110` (idempotency key), `src/paa/ledger/store.py:114-150` (dedupe-returns-existing), `src/paa/ledger/replay.py:200-240` (attempts fold rule), `src/paa/ledger/recovery.py:425-439, 1230-1270` (sweep event set + retry ceiling), `src/paa/agents/orchestrator.py:460-560` (host failure path, `emit` default attempt=0), `src/paa/cli/pipeline.py` (run doors, ~lines 143-700), `src/paa/runtime.py:450-500` (manager dispatch), `docs/modules/pipelines.md` (Known gaps), `docs/adr/0050`, `0052`, `0055`.
+Targeted-depth supporting reads (cross-module evidence for findings/cross-checks): `src/paa/ledger/events.py:60-110` (idempotency key), `src/paa/ledger/store.py:114-150` (dedupe-returns-existing), `src/paa/ledger/replay.py:200-240` (attempts fold rule), `src/paa/ledger/recovery.py:426-440, 1230-1270` (sweep event set + retry ceiling), `src/paa/agents/orchestrator.py:460-560` (host failure path, `emit` default attempt=0), `src/paa/cli/pipeline.py` (run doors, ~lines 143-700), `src/paa/runtime.py:450-500` (manager dispatch), `docs/modules/pipelines.md` (Known gaps), `docs/adr/0050`, `0052`, `0055`.
 
 ## Execution paths traced
 
@@ -99,7 +99,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed (mechanism code-traced end-to-end; trigger requires a deterministic pre-critique failure)
 - Category: correctness / recovery
 - Component: pipelines.builtin + ledger.replay/recovery interplay
-- Location: src/paa/pipelines/builtin.py:782-791 (`for attempt in range(self._max_step_retries + 1)` — restarts at 0 every drive); src/paa/ledger/replay.py:220 (`attempts` increments only on *new* EXECUTION_STARTED rows); src/paa/ledger/recovery.py:1431-1437 (abandon ceiling reads `projection.attempts`); src/paa/ledger/store.py:119-142 (deduped append adds no row)
+- Location: src/paa/pipelines/builtin.py:782-791 (`for attempt in range(self._max_step_retries + 1)` — restarts at 0 every drive); src/paa/ledger/replay.py:220 (`attempts` increments only on *new* EXECUTION_STARTED rows); src/paa/ledger/recovery.py:1437-1443 (abandon ceiling reads `projection.attempts`); src/paa/ledger/store.py:119-142 (deduped append adds no row)
 - Root cause: the retry counter is per-drive, not run-history-aware. If the original run crashed after `EXECUTION_STARTED(attempt=0, step-N)` but before `VALIDATION_FAILED(attempt=0, step-N)` (e.g. a deterministic exception inside the worker call), the resume's `EXECUTION_STARTED(0)` and the follow-on `EXECUTION_FAILED(attempt=1)` collide with existing keys and are suppressed — `attempts` never grows past 1, so `attempts >= max_attempts` (3) never fires; every sweep requeues the task, which re-executes the failing step (real worker calls, real tokens/effects) and fails identically, forever.
 - Trigger: a task whose step N fails deterministically before any critique/VALIDATION row lands, plus repeated recovery sweeps requeueing it.
 - Expected: either the resume continues the attempt numbering (the projection knows how many attempts were consumed), or recovery counts fully-deduped failed drives toward the ceiling so the task is abandoned.
@@ -197,7 +197,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: consistency
 - Component: pipelines.journal + ledger.recovery
-- Location: src/paa/pipelines/journal.py:95-105 (`PIPELINE_JOURNAL_EVENT_TYPES`) vs src/paa/ledger/recovery.py:422-430 (`_PIPELINE_EVENT_TYPES`)
+- Location: src/paa/pipelines/journal.py:95-105 (`PIPELINE_JOURNAL_EVENT_TYPES`) vs src/paa/ledger/recovery.py:423-431 (`_PIPELINE_EVENT_TYPES`)
 - Root cause: journal.py's docstring says recovery "keeps its own copy in sync"; the two sets are identical today but nothing enforces it (no test, no shared constant — ledger deliberately does not import pipelines).
 - Trigger: adding a new `PIPELINE_*` event type to `core.types` and one set but not the other.
 - Expected: a pin proving the two agree on their shared members (the sweep's set is the authority for skipping, the journal's for reading).

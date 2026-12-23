@@ -226,7 +226,7 @@ contract (the living contract is
 - **The sweep carries the effect**: window 2 (kill between mutation and
   COMPLETED) re-serializes the PROPOSED's effect through the total reader
   and copies it onto the FAILED close (`close_interrupted_calls`,
-  `src/paa/ledger/recovery.py:754`) — refuse-don't-guess, never verbatim.
+  `src/paa/ledger/recovery.py:755`) — refuse-don't-guess, never verbatim.
 - **Scope still coincides with the owner lineage** for every producer
   that exists today; the task-to-lineages resolution remains the
   operator's (unchanged v1 boundary, restated in effects.md).

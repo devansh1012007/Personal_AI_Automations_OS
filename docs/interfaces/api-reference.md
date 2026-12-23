@@ -55,7 +55,7 @@ minimal install.
 **Behavior:**
 1. Calls `_admit(runtime, essential=False)`; if the queue is deep (SHEDDING),
    returns **HTTP 429** "runtime under backpressure; retry shortly"
-   (`api/app.py:508`).
+   (`api/app.py:507`).
 2. `runtime.submit(goal, modality, required_slots, workspace_path,
    target_agent)` → writes `TASK_REQUESTED` + `TASK_QUEUED`, enqueues to the
    queue, returns `correlation_id` (`src/paa/runtime.py:334`, `src/paa/agents/orchestrator.py:300`).
@@ -69,7 +69,7 @@ minimal install.
 ```
 
 ### `GET /tasks/{correlation_id}`
-**Handler:** `api/app.py:237`
+**Handler:** `api/app.py:225`
 **Response:** `TaskStatusResponse` (`api/schemas.py:81`)
 ```json
 {
@@ -91,7 +91,7 @@ minimal install.
 for the projection. Invalid UUID → 400.
 
 ### `POST /tasks/{correlation_id}/gate`
-**Handler:** `api/app.py:260`
+**Handler:** `api/app.py:246`
 **Request:** `GateRequest` (`api/schemas.py:88`) `{ "approved": bool, "note": "string|null" }`
 **Behavior:** `runtime.orchestrator.clear_human_gate(cid, approved, note)`.
 409 if the task is not awaiting human attestation (`PaaError`). Returns the
@@ -101,13 +101,13 @@ Only an external caller reaches this; nothing in the automated path can clear
 its own gate (`src/paa/agents/orchestrator.py:707`).
 
 ### `POST /tasks/{correlation_id}/correction`
-**Handler:** `api/app.py:177`
+**Handler:** `api/app.py:165`
 **Body:** `{ "correction": "string" }` (arbitrary dict; reads `.get("correction", "")`)
 **Behavior:** `runtime.orchestrator.record_correction(cid, correction)` → writes
 `USER_CORRECTION` event. Returns 202 `{"status": "recorded"}`.
 
 ### `GET /ledger/{correlation_id}`
-**Handler:** `api/app.py:298`
+**Handler:** `api/app.py:285`
 **Response:** list of `LedgerEventView` (`api/schemas.py:145`)
 ```json
 [
@@ -119,7 +119,7 @@ its own gate (`src/paa/agents/orchestrator.py:707`).
 explainability endpoint — walk the causal chain backwards via `causation_id`.
 
 ### `POST /signals`
-**Handler:** `api/app.py:418`
+**Handler:** `api/app.py:404`
 **Request:** `SignalRequest` (`api/schemas.py:103`)
 ```json
 { "channel": "string (min 1)", "payload": {...}, "external_id": "string|null" }
@@ -131,7 +131,7 @@ explainability endpoint — walk the causal chain backwards via `causation_id`.
 **Behavior:**
 1. `_admit(runtime, essential=False)` → 429 under backpressure.
 2. Builds `SignalRepository` over `runtime.db` + cold-lake CAS
-   (`_signal_repo`, `api/app.py:375`); 503 if cold lake not configured.
+   (`_signal_repo`, `api/app.py:361`); 503 if cold lake not configured.
 3. If `external_id` set, checks `get_by_external_id` for a pre-existing row
    (`duplicate` flag).
 4. `repo.record(channel, payload, external_id)` → idempotent insert.
@@ -156,15 +156,15 @@ FastAPI):
 
 | Status | Condition | Source |
 |---|---|---|
-| 400 | Invalid correlation_id UUID | `_parse_uuid` (`api/app.py:554`) |
-| 404 | No such task (head is None / no events) | `task_status` (`api/app.py:237`), `ledger` (`api/app.py:298`) |
-| 409 | Task not awaiting human gate | `clear_gate` (`api/app.py:260`) |
-| 429 | Queue under backpressure (SHEDDING) | `_admit` (`api/app.py:508`) |
-| 503 | Cold lake not configured | `ingest_signal` (`api/app.py:418`) |
+| 400 | Invalid correlation_id UUID | `_parse_uuid` (`api/app.py:553`) |
+| 404 | No such task (head is None / no events) | `task_status` (`api/app.py:225`), `ledger` (`api/app.py:285`) |
+| 409 | Task not awaiting human gate | `clear_gate` (`api/app.py:246`) |
+| 429 | Queue under backpressure (SHEDDING) | `_admit` (`api/app.py:507`) |
+| 503 | Cold lake not configured | `ingest_signal` (`api/app.py:404`) |
 
 Backpressure: essential control-plane traffic is always admitted; only
 discretionary ingestion (`/tasks` without `run`? actually all task submission and signals)
-is shed when depth ≥ `shed_load_depth` (`api/app.py:508`, `backpressure.py:115`).
+is shed when depth ≥ `shed_load_depth` (`api/app.py:507`, `backpressure.py:115`).
 
 ## Authentication / authorization
 

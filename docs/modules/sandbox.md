@@ -13,9 +13,9 @@
 ## Purpose and responsibilities
 
 Containment with honesty: `IsolationLevel` (NONE/PROCESS/NAMESPACE/VM) is
-declared per-backend, never aspirational (`sandbox/base.py:59`). gVisor (`runsc`, VM)
+declared per-backend, never aspirational (`sandbox/base.py:60`). gVisor (`runsc`, VM)
 is unavailable on the target Windows machine, so containment is pluggable and
-callers can branch on `isolation_level.is_real_containment` (`sandbox/base.py:98`).
+callers can branch on `isolation_level.is_real_containment` (`sandbox/base.py:99`).
 The sandbox is "a guard against a confused agent, not a hostile one" for the
 subprocess backend (`sandbox/base.py:26`).
 
@@ -48,7 +48,7 @@ subprocess backend (`sandbox/base.py:26`).
   from `"start_timeout"` (the *start* overran): the first is a workload
   problem, the second a host problem.
 - `resolve_workspace()` / `assert_inside_workspace()`: resolve paths (collapse
-  `..`, follow symlinks) then jail (`:610`, `:628`).
+  `..`, follow symlinks) then jail (`:610`, :629).
 - `build_child_env()`: builds from empty; never inherits `os.environ`;
   Windows bootstrap keys inherited by value only when present (`:660`).
 - `Sandbox.diagnose()`: async, returns the facts for `paa doctor`. The base
@@ -62,10 +62,10 @@ subprocess backend (`sandbox/base.py:26`).
   a failed diagnostic is normalised identically by the CLI and the TUI.
 - `sandbox_report_rows(facts)`: the one renderer both surfaces use, so the
   two cannot drift into disagreeing about the same host.
-- `SandboxSession` (`sandbox/base.py:491`) + `Sandbox.open` (:791) / `Sandbox.run_within`
+- `SandboxSession` (`sandbox/base.py:492`) + `Sandbox.open` (:791) / `Sandbox.run_within`
   (`:767`): the **duplex, long-lived** execution contract (SPEC 2 C5.2) — `open(spec)`
   returns a session with `read` (`:554`, one chunk, `b""` = EOF, `TimeoutError`
-  on an empty wait), `write` (`:564`) and `close` (`:577`, idempotent, returns
+  on an empty wait), `write` (`:565`) and `close` (`:577`, idempotent, returns
   the final `SandboxResult`). A session holds *the one-shot path's containment
   open*: env allowlist, workspace jail, resource envelope (Job Object or
   watchdog — no `setrlimit`, see the subprocess backend), whole-tree kill on
@@ -111,7 +111,7 @@ subprocess backend (`sandbox/base.py:26`).
   `diagnose()` probes the daemon and reports whether the requested runtime is
   actually registered, whether the daemon is reachable, and whether the image
   the sandbox would run is present. Refuses `open`
-  (`docker_backend.py:1028`): the plumbing is known but would ship untested
+  (`docker_backend.py:1037`): the plumbing is known but would ship untested
   (no daemon on the dev machine; the suite exercises the backend behind the
   `_exec` seam). `--user` is derived from the workspace's
   owner, and the workspace path is translated through
@@ -158,7 +158,7 @@ rules the containment posture most runs actually get):
   isolation emits `sandbox.weak_isolation_selected` naming the backend, the
   isolation level and ADR-0006 (`:143`), because a caller that requires real
   containment must check `sandbox.isolation_level.is_real_containment`
-  (`sandbox/base.py:98`) rather than assume the factory would have refused —
+  (`sandbox/base.py:99`) rather than assume the factory would have refused —
   the factory's contract is a warning, never an exception, and a silent
   downgrade would be the dangerous version of this factory. Dry-run (NONE)
   is not on the walk at all: an auto that could execute nothing while
@@ -209,14 +209,14 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
 | `WorkerCell` → `Sandbox` | `run(spec)` | Execute step | `reasoning.py:502` |
 | `PytestRunner` → `Sandbox` | `run(spec)` | Run tests | `validation/test_runner.py` |
 | `Runtime._acquire_sandbox` → `get_sandbox` | select backend | Compose runtime | `runtime.py:1152` |
-| `ClawHubAdapter` → `Sandbox` | `run(SandboxSpec)` | Run skill entrypoint | `skills/adapters/claw_hub.py:458` |
+| `ClawHubAdapter` → `Sandbox` | `run(SandboxSpec)` | Run skill entrypoint | `skills/adapters/claw_hub.py:457` |
 | `RecursionGuard` → `MODALITY_PROFILES` | read ceilings | Depth/node bounds | `recursion.py:153` |
 
 ## Runtime behavior
 
 - Backend selected at runtime build; worker reuses the same sandbox instance.
 - `timeout_seconds=None` means "wait forever" (MAX modality, human-attested)
-  (`sandbox/base.py:228`).
+  (`sandbox/base.py:229`).
 - `allow_network=False` on subprocess is not enforced (logged gap); enforced by
   policy + AST scanner.
 - The **start** and the **work** are separate budgets, and only the container
@@ -267,10 +267,10 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
 
 - Duplex sessions are subprocess-only for now: Docker, WSL and dry-run refuse
   `open` loudly (unbuildable/untestable on the hosts this repo can run —
-  `docker_backend.py:1028`, `wsl_backend.py:272`, `dryrun_backend.py:127`);
+  `docker_backend.py:1037`, `wsl_backend.py:272`, `dryrun_backend.py:127`);
   the base `run_within` refuses for them accordingly.
 - Subprocess sandbox cannot enforce `allow_network` or filesystem confinement
-  beyond the cwd jail (`sandbox/base.py:71`, `sandbox/base.py:628`).
+  beyond the cwd jail (`sandbox/base.py:72`, `sandbox/base.py:629`).
 - Windows Job Object assignment races `CreateProcess` (sub-millisecond window,
   documented).
 - Six pre-existing test failures: sandbox runs `python` where only `python3`

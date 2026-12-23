@@ -69,7 +69,7 @@ Configuration: `StorageSettings.cold_lake_path` (default `~/.paa/cold_lake`),
 ### `SignalRepository` (`signals.py:99`)
 Write-once intake for raw external events:
 - Idempotent on `(channel, external_id)`; a pre-existing row returns the
-  incumbent via the `duplicate` flag (`api/app.py:256`).
+  incumbent via the `duplicate` flag (`api/app.py:242`).
 - Oversized payloads (> `DEFAULT_INLINE_THRESHOLD_BYTES = 65536`) offloaded to
   CAS with a `cas://` stub in `raw_payload`.
 - `record()` validates UTF-8/JSON before INSERT (`StorageError` on invalid;
@@ -79,7 +79,7 @@ Write-once intake for raw external events:
 - Status transitions: `mark_processed`, `mark_malformed`, `mark_quarantined`,
   `release` (back to `unprocessed` only if currently `processing`).
 
-Consumers: API `POST /signals` (`api/app.py:175`), daemon ingestion loop
+Consumers: API `POST /signals` (`api/app.py:165`), daemon ingestion loop
 (`daemon.py:239` → `MemoryCreator`).
 
 ## 3. Vector — `src/paa/storage/vector/`
@@ -132,8 +132,8 @@ SHEDDING decision on queue depth; control-plane streams always accepted.
 
 Consumers: `Runtime` (`src/paa/runtime.py:637`), `ChiefOrchestrator.submit` enqueues
 (`src/paa/agents/orchestrator.py:334`), daemon dispatch claims (`daemon.py:159`),
-recovery requeue (`recovery.py:1333`), API backpressure gate
-(`api/app.py:200`).
+recovery requeue (`recovery.py:1339`), API backpressure gate
+(`api/app.py:188`).
 
 ## 6. Writes, transactions, and durability
 

@@ -112,7 +112,6 @@ import importlib.metadata
 import json
 import platform
 import re
-import sys
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -1184,13 +1183,8 @@ class SpecialistInstaller:
                     "the staged package",
                     "",
                 )
-            # The Docker worker image is a separate filesystem: the host's
-            # sys.executable path is not mounted into it. The supported worker
-            # image provides python3 on PATH; native backends must keep the
-            # exact host interpreter used by the installer.
-            interpreter = "python3" if self._sandbox.name == "docker" else sys.executable
             spec = SandboxSpec(
-                command=(interpreter, str(entry_path)),
+                command=(self._sandbox.python_interpreter(), str(entry_path)),
                 workspace_path=Path(scratch),
                 read_only_mounts=(stage.resolve(),),
                 timeout_seconds=self._smoke_timeout_s,

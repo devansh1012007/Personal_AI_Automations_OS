@@ -32,7 +32,7 @@ truth, and recovery replays it. Four resumption models were on the table
 The two loops that exist today share no interface, and that is the evidence
 this ADR rests on: R2 is proven at task granularity (the orchestrator's stage
 guards), R3 is proven at tool-call granularity (the coder journal and
-`ledger/recovery.py:578`'s interrupted-call sweep). Neither alone covers the
+`ledger/recovery.py:579`'s interrupted-call sweep). Neither alone covers the
 other's case: an arbitrary loop is opaque to the host, so the host cannot
 re-derive "where it was" from events alone (R2's requirement), and stage
 guards cannot be written by a third party in another language (R2's cost).
@@ -94,11 +94,11 @@ itself:
    twice and diffing the call sequence.
 3. **Unknown outcomes are never auto-repeated.** A `PROPOSED` row with no
    outcome is classified `applied` / `not_applied` / `unknown` by the same
-   decision table `src/paa/ledger/recovery.py:501` already implements for tool calls,
+   decision table `src/paa/ledger/recovery.py:304-327` already implements for tool calls,
    and a mutating call classified `unknown` is reported to the pipeline as
    `-32008 OutcomeUnknown` — the pipeline decides, the host never re-executes
    on its behalf. This is D-6, lifted from the coder journal
-   (`src/paa/ledger/recovery.py:205`) to the platform, unchanged: repeating a shell or
+   (`src/paa/ledger/recovery.py:314-317`) to the platform, unchanged: repeating a shell or
    git effect whose outcome is unknown can duplicate a commit; asking is
    cheaper than duplicating.
 

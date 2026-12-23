@@ -8,7 +8,7 @@ Verified against `src/paa/ledger/recovery.py`, `src/paa/ledger/store.py`,
 
 | Trigger | Entry | File |
 |---|---|---|
-| CLI | `paa recover` | `cli/main.py:303` → `Runtime.boot_recovery()` |
+| CLI | `paa recover` | `cli/main.py:304` → `Runtime.boot_recovery()` |
 | Service start | `paa serve` → `Daemon.start()` | `daemon.py:108` |
 | Runtime build | `Runtime.build(run_recovery=True)` (default) | `runtime.py:1238` |
 
@@ -16,48 +16,48 @@ All lead to `ChiefOrchestrator.boot()` → `RecoveryEngine.boot_sweep()`.
 
 ## Step-by-step sweep
 
-`RecoveryEngine.boot_sweep(limit=1000)` (`recovery.py:1290`):
+`RecoveryEngine.boot_sweep(limit=1000)` (`recovery.py:1296`):
 
 ### 1. Verify hash chains
 
-`verify_all_chains()` (`ledger/store.py:447`): for every lineage, `verify_chain()` checks
+`verify_all_chains()` (`ledger/store.py:470`): for every lineage, `verify_chain()` checks
 each event's digest recomputes, `prev_hash` links to predecessor, versions dense.
-Problems are **reported, never auto-repaired** (`recovery.py:1357-1367`) — silently
+Problems are **reported, never auto-repaired** (`recovery.py:1363-1373`) — silently
 fixing tampered history defeats auditability.
 
 ### 2. Enumerate open lineages
 
-`open_correlations()` (`ledger/store.py:379`) reads `WHERE is_terminal = 0
+`open_correlations()` (`ledger/store.py:402`) reads `WHERE is_terminal = 0
 ORDER BY updated_at ASC` from the **head projection** — deliberately **not**
 the queue (`recovery.py:9`), because the queue is volatile and may have lost
 messages; the ledger is not.
 
-### 3. Recover each lineage (`recover_correlation`, `recovery.py:1446`)
+### 3. Recover each lineage (`recover_correlation`, `recovery.py:1452`)
 
 For each head:
 
 a. `project(store, cid)` → `TaskProjection` (replay from ledger, `ledger/replay.py:543`).
 b. If `projection.is_terminal` → head projection lagged (crash between ledger
    insert and head upsert); `_mark_head_terminal()`; outcome `ALREADY_TERMINAL`
-   (`:1485-1489`).
+   (`:1491-1495`).
 c. If `phase is AWAITING_HUMAN` → `PARKED_HUMAN`; a crash is never consent
-   (`:1621-1631`).
+   (`:1632-1642`).
 d. If `attempts >= max_attempts` → `TASK_ABANDONED` event; outcome `ABANDONED`
-   (`:1633-1641`).
-e. `_reconcile_workspace(projection)` (`:1784`):
+   (`:1644-1652`).
+e. `_reconcile_workspace(projection)` (`:1795`):
    - Read latest `hot_serving_recovery_marks` checkpoint for the lineage.
    - Compare live filesystem manifest vs checkpoint hash.
    - Match → no drift (`[], []`).
    - Drift → `STATE_ROLLBACK_TRIGGERED` event with drifted/restored paths
-     (`:1643-1647`); `snapshotter.restore(root, expected)`; outcome `ROLLED_BACK`.
-   - No checkpoint ever taken → nothing can have drifted (`:1800-1806`).
-f. `_requeue(projection)` (`recovery.py:1954`): enqueue to `StreamName.ORCHESTRATOR_CORE`
+     (`:1860`); `snapshotter.restore(root, expected)`; outcome `ROLLED_BACK`.
+   - No checkpoint ever taken → nothing can have drifted (`:1834`).
+f. `_requeue(projection)` (`recovery.py:1965`): enqueue to `StreamName.ORCHESTRATOR_CORE`
    with `{correlation_id, session_id, resume_phase, resume_step_index,
    recovered: true}`. Enqueue failure logged, non-fatal — ledger already
-   records the task as open, so a later sweep retries (`recovery.py:2000-2005`).
-g. `_record_sweep()` (`recovery.py:1707`): append `RECOVERY_REPLAY_COMPLETED` audit event,
+   records the task as open, so a later sweep retries (`recovery.py:2011-2016`).
+g. `_record_sweep()` (`recovery.py:1718`): append `RECOVERY_REPLAY_COMPLETED` audit event,
    suppressed if the latest event is already one (keeps repeated sweeps
-   no-op; ADR-0010 idempotency fix) (`src/paa/ledger/recovery.py:1707`).
+   no-op; ADR-0010 idempotency fix) (`src/paa/ledger/recovery.py:1718`).
 
 ## Outcomes
 
@@ -71,14 +71,14 @@ g. `_record_sweep()` (`recovery.py:1707`): append `RECOVERY_REPLAY_COMPLETED` au
 | `ALREADY_TERMINAL` | Head projection lagged; task actually finished | No |
 
 `RecoveryReport` aggregates `started_at`, `finished_at`, `scanned`,
-`recoveries[]`, `chain_problems` (`recovery.py:382-392`).
+`recoveries[]`, `chain_problems` (`recovery.py:383-393`).
 
 ## Idempotency
 
 Recovery is idempotent: running twice yields the same end state
 (`recovery.py:20`). A crash during recovery is survivable because each sweep
 re-reads the ledger and the audit-event suppression prevents unbounded growth
-(`src/paa/ledger/recovery.py:1707`).
+(`src/paa/ledger/recovery.py:1718`).
 
 ## Sequence diagram
 
@@ -143,11 +143,11 @@ runs each via `Runtime.run(cid)`, which re-projects and resumes at
 
 | Failure | Handling |
 |---|---|
-| Hash-chain problem | Reported in `RecoveryReport.chain_problems`, never repaired (`recovery.py:1357-1367`) |
-| Single lineage throws | Logged as `UNRECOVERABLE`; sweep continues (`recovery.py:1420-1431`) |
-| Requeue fails | Logged non-fatal; ledger already open; next sweep retries (`recovery.py:2001-2006`) |
-| Workspace missing | Logged warning, no drift recorded (`recovery.py:1808-1811`) |
-| No checkpoint taken | Nothing can have drifted (`recovery.py:1800-1806`) |
+| Hash-chain problem | Reported in `RecoveryReport.chain_problems`, never repaired (`recovery.py:1363-1373`) |
+| Single lineage throws | Logged as `UNRECOVERABLE`; sweep continues (`recovery.py:1426-1437`) |
+| Requeue fails | Logged non-fatal; ledger already open; next sweep retries (`recovery.py:2012-2017`) |
+| Workspace missing | Logged warning, no drift recorded (`recovery.py:1819-1822`) |
+| No checkpoint taken | Nothing can have drifted (`recovery.py:1811-1817`) |
 
 ## Persistence
 

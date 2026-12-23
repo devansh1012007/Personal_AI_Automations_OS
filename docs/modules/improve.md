@@ -6,7 +6,7 @@
 - **Path:** `src/paa/improve/`
 - **Main responsibility:** The guarded self-improvement cycle (SPEC 2 Wave 8, row C8.1): reflection over the real ledger → a deterministic patch proposal → deterministic validation → a human gate → a commit that lands only as an attested change bundle (C7.2).
 - **Architectural layer:** Control / edge
-- **Entrypoints:** `run_improve_pipeline()` (`cli/improve.py:57`); the `improve` verb registered at `cli/main.py:1720`; `paa pipeline run improve.reflection-loop`
+- **Entrypoints:** `run_improve_pipeline()` (`cli/improve.py:58`); the `improve` verb registered at `cli/main.py:1995`; `paa pipeline run improve.reflection-loop`
 - **Public interfaces:** `ImproveFacade`, `ImproveReflectionLoop` (`pipeline.py`); `PatchProposal`, `FileChange`, `proposal_from_report` (`proposal.py`); `run_validation`, `ValidationVerdict`, `CommandOutcome` (`validation.py`); `Approver`, `HumanDecision`, `refuse_all`, `terminal_approver` (`gate.py`); `guarded_git_commit`, `is_git_repository` (`gitcommit.py`)
 - **Other modules that depend on it:** `cli/improve.py`, `cli/pipeline.py` (the registry door), `pipelines/conformance.py` (the six-check runner)
 
@@ -14,7 +14,7 @@
 
 The owner's "after MVP" item, made concrete: a loop that improves the system
 using its own recorded history, guarded at every step that could touch
-anything. Five journalled stages on one facade (`improve/pipeline.py:117`), each a
+anything. Five journalled stages on one facade (`improve/pipeline.py:118`), each a
 typed operation through the call journal (PROPOSED before any effect, then
 COMPLETED or FAILED) and each replay-aware:
 
@@ -62,11 +62,11 @@ change process. The prototypical classifier the ADR speaks of lives in
 
 ### `improve/pipeline.py` — ImproveFacade and ImproveReflectionLoop
 
-`ImproveReflectionLoop` (`improve/pipeline.py:868`) drives the five stages in the
+`ImproveReflectionLoop` (`improve/pipeline.py:869`) drives the five stages in the
 row's own order; `ImproveFacade` implements each one — `reflect`
 (`:248`), `propose` (`:291`), `validate` (`:339`), `ask_human` (`:402`),
 `commit_proposal` (:449). The gate's decision reaches the commit stage
-through `carry_approval` (`:586`), and the commit stage refuses without a
+through `carry_approval` (`:587`), and the commit stage refuses without a
 carried *approval* — the guard runs before any effect, so an unguarded call
 leaves the repository byte-identical. Refusal paths are first-class
 outcomes: validation failure and human refusal both end the run `failed`
@@ -113,7 +113,7 @@ environment, and reads the new HEAD — all under a wall budget
 
 **In:** the repository to improve (a git working-tree root), the ledger
 (the reflection input), the gate commands (`--gate`, shell-split at the
-door, `cli/improve.py:157`), and the approver seam.
+door, `cli/improve.py:158`), and the approver seam.
 
 **Out:** artifacts under `PAA_HOME/improve/<run-id-hex>/` —
 `proposal.json` (the proposal artifact), `validation/repo/` (the scratch
@@ -125,7 +125,7 @@ itself, whose subject names the bundle id.
 ## The two doors, and their parity
 
 `paa improve` and `paa pipeline run improve.reflection-loop` are the same
-cycle through one shared driver (`cli/improve.py:57`), so both journal
+cycle through one shared driver (`cli/improve.py:58`), so both journal
 identically and leave the same artifacts — the observe pattern, restated.
 Exit codes follow the observe convention (the subject's fate, not the
 observation's): 0 the cycle completed (or found nothing to propose), 1 it

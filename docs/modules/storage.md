@@ -70,14 +70,14 @@ DEGRADED/SHEDDING; 11 `StreamName`s; `ORCHESTRATOR_CORE` is control plane.
 | Component | Relationship | Why | Source |
 |---|---|---|---|
 | `LedgerStore` → `Database` | SQL INSERT/SELECT | Ledger persistence | `ledger/store.py:30` |
-| `RecoveryEngine` → `Database` | recovery marks SQL | Workspace checkpoints | `recovery.py:927` |
+| `RecoveryEngine` → `Database` | recovery marks SQL | Workspace checkpoints | `recovery.py:933` |
 | `PolicyRiskAgent` → `Database` | policy rules SQL | Operator rules | `policy.py:273` |
 | `Context builders` → `Database` | facts SQL | Context candidates | `context_agents.py:144` |
 | `Memory/*` → `Database` | entities/facts SQL | Memory persistence | `memory/facts.py:363` |
 | `SignalRepository` → `Database` + `CAS` | signal row + blob | Signal intake | `storage/coldlake/signals.py:115` |
 | `Observability runs` → `Database` | run rows | Execution traces | `runs.py` |
 | `Skills registry` → `Database` | skill rows | Skill catalog | `skills/registry.py:95` |
-| `Marketplace installer` → `Database` | package rows | Package registry | `src/paa/marketplace/installer.py:100` |
+| `Marketplace installer` → `Database` | package rows | Package registry | `src/paa/marketplace/installer.py:99` |
 
 ## Runtime behavior
 
