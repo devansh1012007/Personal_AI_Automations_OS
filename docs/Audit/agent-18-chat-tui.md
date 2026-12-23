@@ -73,7 +73,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Actual: `clear_human_gate(cid, approved=False)` fires, `HUMAN_GATE_REJECTED` is written on the lineage, and the task is terminally rejected. The transcript line does say `approved=False`, but only after the destructive row landed.
 - Impact: A deterministic human gate (the system's central approval mechanism) can be permanently rejected by an ambiguous one-word command in the operator's own dashboard. UI state matches the ledger, but the ledger records a decision the operator did not make.
 - Recommended fix: In dispatcher.py, refuse a flag-less `gate` (raise ValueError with usage), or map `""` to a distinct CommandResult kind; in runner.py, stop deriving a bool from a string tri-state.
-- Missing test: `dispatch("gate <uid>", snapshot)` default-case test plus a runner `_execute` test asserting no `clear_human_gate` call when no flag was passed. Existing tests (tests/tui/test_dispatcher.py:116-130) cover only `--approve`/`--reject`.
+- Missing test: `dispatch("gate <uid>", snapshot)` default-case test plus a runner `_execute` test asserting no `clear_human_gate` call when no flag was passed. Existing tests (tests/tui/test_dispatcher.py:131-145) cover only `--approve`/`--reject`.
 
 ### [F-18-02] The `paa chat` product never wires the extension surface — skills installed from its own Loop Console can never be dispatched by its turns
 - Severity: High
@@ -214,7 +214,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Actual: `note=None` written; the attestation loses the human's stated reason.
 - Impact: Weakens the audit value of gate decisions; a comment asserts behavior the code does not have.
 - Recommended fix: Parse the note into args (handling both `--note=v` and `--note v`) and pass it through.
-- Missing test: `dispatch("gate <uid> --approve --note=hi")` asserting `args["note"] == "hi"` (the existing test only asserts approved, tests/tui/test_dispatcher.py:116-130).
+- Missing test: `dispatch("gate <uid> --approve --note=hi")` asserting `args["note"] == "hi"` (the existing test only asserts approved, tests/tui/test_dispatcher.py:131-145).
 
 ### [F-18-12] Unhandled worker exceptions crash the whole chat app (Textual default), against the surface's own "no raw traceback" rule
 - Severity: Medium
@@ -319,7 +319,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux
 - Component: paa.tui.runner
-- Location: src/paa/tui/runner.py:67-96 (`_gather_rows` catches Exception, logs `tui.rows_failed`, returns `[]`), src/paa/tui/runner.py:582 + src/paa/tui/dashboard.py:107-119 (empty rows -> "no active tasks" panel; Snapshot has no error field)
+- Location: src/paa/tui/runner.py:67-96 (`_gather_rows` catches Exception, logs `tui.rows_failed`, returns `[]`), src/paa/tui/runner.py:582 + src/paa/tui/dashboard.py:126-138 (empty rows -> "no active tasks" panel; Snapshot has no error field)
 - Root cause: Panel isolation (a good pattern) with no error surfacing into the snapshot the dashboard renders; the warning goes to structlog, not to the operator's screen.
 - Trigger: Transient DB failure during a poll tick.
 - Expected: The dashboard (which has a transcript channel) to show "ledger read failed" instead of an empty-state that reads as "all quiet".
@@ -375,7 +375,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness
 - Component: paa.tui.dashboard
-- Location: src/paa/tui/dashboard.py:57 (`strftime("%H:%:%M:%S")` — stray colon), dashboard.py:380 (`strftime("%H:%:%S")` — missing `%M`)
+- Location: src/paa/tui/dashboard.py:57 (`strftime("%H:%:%M:%S")` — stray colon), dashboard.py:414 (`strftime("%H:%:%S")` — missing `%M`)
 - Root cause: Typo'd format strings.
 - Trigger: Any `status`/`ledger` panel with a datetime.
 - Expected: `HH:MM:SS`.
