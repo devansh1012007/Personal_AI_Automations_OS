@@ -175,7 +175,7 @@ Tests inspected: see "Tests inspected" below.
 - Trigger: Any consumer picking `memory_importance_index` from `paa.context` would get different numbers than the runtime's actual ranking math.
 - Expected: One equation per RFC section, or an explicit statement of which is authoritative.
 - Actual: Two live-ish implementations of §15.12 with different behavior at high use counts; five exported "pure equations" are dead weight presented as runtime semantics.
-- Impact: Mostly drift/confusion risk; `total_memory_cost` (the one wired sibling, curator.py:475,528) and `attention_allocation_score` are fine.
+- Impact: Mostly drift/confusion risk; `total_memory_cost` (the one wired sibling, curator.py:490,528) and `attention_allocation_score` are fine.
 - Recommended fix: Mark the unwired equations clearly as analysis-only in the package docs; reconcile the two §15.12 forms in one direction (metrics.py cites the curator rationale; decay.py cites the clamp rationale — they cannot both be the record).
 - Missing test: A cross-module parity test (or a documented non-parity assertion) between decay.importance_index and metrics.memory_importance_index.
 
