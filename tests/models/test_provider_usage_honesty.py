@@ -243,3 +243,20 @@ class TestRouterUnreportedCalls:
         assert turn.usage.provider == "scripted"
         assert turn.usage.model == "scripted-model"
         assert turn.usage.escalated is False
+
+
+
+    async def test_unreported_usage_keeps_provider_and_model_identity(self) -> None:
+        provider = _ScriptedProvider(
+            structured=StructuredTurn(payload={"answer": 1}, usage=None)
+        )
+        router = _router(provider)
+
+        turn = await router.complete_structured_with_usage(
+            _request(), {"type": "object"}
+        )
+
+        assert turn.usage is None
+        assert turn.provider == "scripted"
+        assert turn.model == "scripted-model"
+        assert turn.escalated is False
