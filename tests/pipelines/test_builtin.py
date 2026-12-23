@@ -406,7 +406,7 @@ def test_resource_usage_payload_keeps_only_finite_non_negative_rss() -> None:
         "source": "sandbox_watchdog",
     }
 
-    for value in (None, True, -1, float("nan"), float("inf"), "12.5"):
+    for value in (None, True, -1, 10**10000, float("nan"), float("inf"), "12.5"):
         unavailable = _resource_usage_payload(
             SimpleNamespace(telemetry={"peak_rss_mb": value})
         )
