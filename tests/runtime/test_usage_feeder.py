@@ -740,3 +740,19 @@ class TestRunUsageTelemetry:
         assert metrics.get_counter(
             "model_unreported_calls", provider="unknown", model="unknown"
         ) == 1
+
+
+    def test_failed_calls_are_not_counted_as_unreported_usage(self) -> None:
+        metrics = MetricsRegistry()
+        recorder = TurnUsageRecorder(metrics=metrics)
+        cid = uuid.uuid4()
+        recorder.attach(cid)
+
+        recorder.record_failure(cid)
+        usage = recorder.detach(cid)
+
+        assert usage["failed_calls"] == 1
+        assert usage["unreported_samples"] == 0
+        assert metrics.get_counter(
+            "model_failures", provider="unknown", model="unknown"
+        ) == 1
