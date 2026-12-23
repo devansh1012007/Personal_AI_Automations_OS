@@ -1122,7 +1122,17 @@ class Runtime:
         else:
             token_usage_status = "complete"
 
-        escalated: bool | None = bool(usage.get("escalated_calls", 0)) if providers else None
+        has_provider_identity = any(
+            isinstance(item, dict)
+            and (
+                item.get("provider") not in (None, "unknown")
+                or item.get("model") not in (None, "unknown")
+            )
+            for item in providers.values()
+        )
+        escalated: bool | None = (
+            bool(usage.get("escalated_calls", 0)) if has_provider_identity else None
+        )
         resource_measurements: list[dict[str, Any]] = []
         skill_names: set[str] = set()
         evidence_status = "available"
