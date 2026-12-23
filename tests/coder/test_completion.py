@@ -212,19 +212,61 @@ def test_absolute_and_windows_targets_are_reported_missing(
     """Rooted paths are extracted and classified, not silently ignored.
 
     An absolute POSIX path, a Windows drive path and a UNC path cannot be
-    resolved through the workspace jail by construction, so each is reported
-    as a missing deliverable — the honest outcome for a request the jail
-    cannot verify — rather than the request never matching at all.
+    resolved through the workspace jail by construction, so each *absent*
+    rooted target is reported as missing — the honest outcome for a request
+    the jail cannot verify — rather than the request never matching at all.
+    The absolute case points under this test's own ``tmp_path`` so the
+    verdict is a fact about a file the test controls, not about whatever
+    happens to live at a hard-coded machine path.
     """
     workspace = Workspace(root=tmp_path.resolve())
+    absent = tmp_path / "never-created.md"
 
     result = verify_requested_artifacts(
-        r"Create /tmp/notes.md. Then write C:\notes.md to disk."
+        f"Create {absent}. Then write C:\\notes.md to disk."
         r" Finally save \\server\share\notes.md.",
         workspace,
     )
 
     assert result is not None
-    assert result.requested == ("/tmp/notes.md", "C:\\notes.md", "\\\\server\\share\\notes.md")
-    assert result.missing == ("/tmp/notes.md", "C:\\notes.md", "\\\\server\\share\\notes.md")
+    assert result.requested == (
+        str(absent),
+        "C:\\notes.md",
+        "\\\\server\\share\\notes.md",
+    )
+    assert result.missing == (
+        str(absent),
+        "C:\\notes.md",
+        "\\\\server\\share\\notes.md",
+    )
     assert result.present == ()
+
+
+def test_rooted_target_present_on_disk_is_present_not_missing(
+    tmp_path: Path,
+) -> None:
+    """A rooted file that genuinely exists is present, not "missing".
+
+    The rooted form cannot resolve inside the workspace jail, but the
+    presence check itself is not jailed: it runs in the operator's process
+    (the CLI after the run, never the sandboxed agent), and that process
+    can stat the rooted path directly. Reporting a genuinely present file
+    as missing made the CLI exit 1 on a factually wrong "incomplete
+    request" line — the same class of lie as counting a refused
+    deliverable as requested.
+    """
+    workspace_root = tmp_path / "workspace"
+    workspace_root.mkdir()
+    rooted = tmp_path / "elsewhere" / "notes.md"
+    rooted.parent.mkdir()
+    rooted.write_text("present outside the jail", encoding="utf-8")
+
+    result = verify_requested_artifacts(
+        f"Create {rooted}.", Workspace(workspace_root.resolve())
+    )
+
+    assert result is not None
+    assert result.requested == (str(rooted),)
+    assert result.present == (str(rooted),)
+    assert result.missing == ()
+    assert result.complete

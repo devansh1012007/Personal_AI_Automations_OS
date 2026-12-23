@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from paa.coder.workspace import Workspace, WorkspaceViolation, assert_inside_workspace
 
@@ -14,10 +14,11 @@ __all__ = ["ArtifactVerification", "verify_requested_artifacts"]
 #: UNC. Every alternative ends in the extension pattern — the "this names a
 #: file, not a directory or a bare word" test the whole extraction rests on.
 #: The relative form is the only one the workspace jail can resolve; the
-#: rooted forms are captured so the guards below can classify them honestly
-#: as unverifiable-outside-the-jail instead of the request never matching at
-#: all, which would silently drop a deliverable the operator explicitly
-#: named ("Create /tmp/notes.md please." would otherwise produce no report).
+#: rooted forms are captured so the guards below can presence-check them
+#: directly (this checker runs in the operator's process, outside the jail)
+#: instead of the request never matching at all, which would silently drop
+#: a deliverable the operator explicitly named ("Create /tmp/notes.md
+#: please." would otherwise produce no report).
 _TARGET_PATH = (
     # POSIX-absolute: ``/tmp/notes.md``.
     r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.[A-Za-z0-9][A-Za-z0-9_-]{0,15}"
@@ -108,16 +109,18 @@ def verify_requested_artifacts(
     Only paths immediately following an explicit creation/mutation verb are
     considered, and a target whose clause negates it — a negation word
     *immediately governing the verb* (never/not/cannot/don't/avoid/skip/
-    without/no) — is not a deliverable at all: the instruction asks for the
-    file's *absence*, and a run that refuses to create it is complete, not
-    incomplete. A negation that ends before a comma, colon or coordinating
-    "and" governs its own preamble, not the verb after it, so
+    without/no) — is not a deliverable at all: the instruction asks
+    for the file's *absence*, and a run that refuses to create it is
+    complete, not incomplete. A negation that ends before a comma, colon or
+    coordinating "and" governs its own preamble, not the verb after it, so
     "Without further ado, create notes.md" keeps the deliverable. Content
-    quality, non-file deliverables and implied goals are not inferred. Paths
-    are resolved through the workspace jail before checking regular-file
-    presence; rooted forms (absolute, Windows-drive, UNC) cannot live inside
-    the jail by construction and are reported as missing rather than
-    silently unchecked.
+    quality, non-file deliverables and implied goals are not inferred.
+    Paths are resolved through the workspace jail before checking
+    regular-file presence; rooted forms (absolute, Windows-drive, UNC)
+    cannot live inside the jail by construction and are statted directly
+    instead — this checker runs in the operator's process, outside the
+    jail, so a genuinely present rooted file is present, and only an
+    absent one is missing.
     """
     requested = tuple(
         dict.fromkeys(
@@ -141,17 +144,28 @@ def verify_requested_artifacts(
     for raw_path in requested:
         relative = PurePosixPath(raw_path)
         # Rooted forms — POSIX-absolute, Windows drive, UNC (and any path
-        # carrying a backslash) — can never resolve inside the jail by
-        # construction, so they are reported missing rather than resolved:
-        # the operator asked for a file the workspace cannot vouch for, and
-        # a silent pass would claim a deliverable nothing verified.
+        # carrying a backslash) — can never resolve *inside* the jail by
+        # construction, so they are not resolved through it. The checker
+        # itself, though, runs in the operator's process (this CLI after the
+        # run, never the jailed agent), so the rooted path is statted
+        # directly: a genuinely present file is present, and only an absent
+        # rooted target is missing. The blanket "missing" this loop used to
+        # apply turned a file the operator could see into a factually wrong
+        # exit-1 "incomplete request" line.
         if (
             relative.is_absolute()
-            or not relative.parts
-            or any(part in ("", ".", "..") for part in relative.parts)
             or (len(raw_path) >= 2 and raw_path[1] == ":")
             or "\\" in raw_path
         ):
+            # ``is_file`` is the check, not a traversal of the jail: an
+            # unreadable rooted path is absent for all this check can
+            # honestly say, which is the missing classification.
+            if Path(raw_path).is_file():
+                present.append(raw_path)
+            else:
+                missing.append(raw_path)
+            continue
+        if not relative.parts or any(part in ("", ".", "..") for part in relative.parts):
             missing.append(raw_path)
             continue
         try:
