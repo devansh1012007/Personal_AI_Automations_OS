@@ -86,7 +86,7 @@ Supporting files — read substantially (the sections bearing on queue/cold-lake
 - Confidence: likely
 - Category: correctness / ops
 - Component: storage.coldlake (minio_backend factory)
-- Location: src/paa/storage/coldlake/minio_backend.py:646-655 (`boto3.client(...)` — no `region_name`), src/paa/storage/coldlake/minio_backend.py:1319-1352 (`_blob_store_from_settings` passes none), src/paa/config.py:114-125 (no region setting exists), docker-compose.yml:128-142 (endpoint/bucket/credentials set, no `AWS_DEFAULT_REGION` anywhere in the repo — `rg AWS_DEFAULT_REGION` returns nothing)
+- Location: src/paa/storage/coldlake/minio_backend.py:646-655 (`boto3.client(...)` — no `region_name`), src/paa/storage/coldlake/minio_backend.py:1319-1352 (`_blob_store_from_settings` passes none), src/paa/config.py:115-126 (no region setting exists), docker-compose.yml:128-142 (endpoint/bucket/credentials set, no `AWS_DEFAULT_REGION` anywhere in the repo — `rg AWS_DEFAULT_REGION` returns nothing)
 - Root cause: `S3BlobStore.__init__` accepts `region` but the only production factory, `_blob_store_from_settings`, has no setting to pass. botocore raises `NoRegionError` when building an S3 client without a region, even with `endpoint_url` supplied. Every other construction site in the repository passes a region explicitly (tests/storage/conftest.py:342, tests/storage/test_s3_live.py:256,379,425 — `region_name="us-east-1"`), which is evidence the authors knew one is required.
 - Trigger: `backend_coldlake=s3` (the advertised Docker topology, compose line 131) with the environment compose actually ships.
 - Expected: the cold lake comes up with the stack, or fails loudly with an actionable configuration error.

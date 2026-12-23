@@ -61,6 +61,7 @@ class OpenAICompatibleProvider(HttpModelProvider):
         max_transport_retries: int = 2,
         retry_backoff_base: float = 0.5,
         retry_backoff_cap: float = 5.0,
+        call_timeout: float | None = None,
         client: httpx.AsyncClient | None = None,
         schema_name: str = "structured_output",
         chat_path: str = "/v1/chat/completions",
@@ -84,7 +85,9 @@ class OpenAICompatibleProvider(HttpModelProvider):
 
         ``max_transport_retries`` retries transient failures only; see
         :class:`paa.models._http.HttpModelProvider` (SPEC DEVIATION
-        (docs/adr/0021)). ``retry_backoff_base`` and ``retry_backoff_cap``
+        (docs/adr/0021)). ``call_timeout`` is the opt-in whole-call
+        wall-clock bound (issue #136) — ``None`` keeps the legacy budget.
+        ``retry_backoff_base`` and ``retry_backoff_cap``
         are the timing constants behind that retry — the first wait and the
         ceiling the exponential schedule grows into. They are constructor
         arguments rather than settings because they are not operational
@@ -117,6 +120,7 @@ class OpenAICompatibleProvider(HttpModelProvider):
             max_transport_retries=max_transport_retries,
             retry_backoff_base=retry_backoff_base,
             retry_backoff_cap=retry_backoff_cap,
+            call_timeout=call_timeout,
             client=client,
         )
         self._model = model

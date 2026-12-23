@@ -14,7 +14,7 @@ that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1551`).
 
 `.env` is read by **two** layers:
 1. **pydantic-settings** for `PAA_*` settings fields (`config.py:416`).
-2. **`dotenv_value(name)`** (`config.py:1416`) for variables that are *not*
+2. **`dotenv_value(name)`** (`config.py:1568`) for variables that are *not*
    settings fields — chiefly each provider's API key, named per registry row
    (`registry.ProviderSpec.api_key_env`). It parses `.env` **without** writing
    to `os.environ` (which would inject every `PAA_*` line into the process,
@@ -93,7 +93,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `vault_path` | `~/.paa/vault` | World model |
 | `workspace_root` | `~/.paa/workspaces` | Sandbox jail root |
 | `zstd_level` | `3` (1–22) | CAS compression |
-| `zstd_level` validator | ge=1, le=22 | `config.py:141` |
+| `zstd_level` validator | ge=1, le=22 | `config.py:147` |
 | `all_paths()` | — | Directories that must exist before boot |
 
 The pre-ADR-0026 names — `minio_endpoint`, `minio_bucket`, `minio_secure`,
