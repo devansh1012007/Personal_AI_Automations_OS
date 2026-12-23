@@ -707,7 +707,13 @@ async def _execute(
             transcript.append(f"[{error}]cancelled[/{error}] {cid}")
             return f"cancelled {cid}"
         case CommandKind.GATE:
-            assert cid_raw is not None, "gate requires a correlation id"
+            if cid_raw is None:
+                # Dead code on the loop path — dispatch() already refuses a
+                # flagless `gate` with usage — but _execute is a door tests
+                # and future callers drive directly, and a bare assert here
+                # crashed that path where the house shape is the same
+                # usage-error return the flagless decision form below takes.
+                return f"[{error}]gate requires a correlation id[/{error}]"
             # The dispatcher carries the decision tri-state ("y"/"n"/""):
             # "" means no --approve/--reject flag was given. A bare
             # `gate <id>` must never record a decision — collapsing it to
