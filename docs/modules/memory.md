@@ -47,11 +47,16 @@ skipped regardless of any explicit floor.
 `upsert_entity` (idempotent on canonical_name; aliases unioned; importance max)
 (`memory/facts.py:373`). `add_fact` appends a new version — and collapses an exact
 duplicate into the live row it repeats (confidence/importance max, idle clock
-re-anchored, evidence appended to provenance; issue #141); `supersede`
-links versions (refuses cycles) (`memory/facts.py:1096`). `supersession_chain` walks
-back with visited-set guard (`memory/facts.py:1158`). `query_facts` filters decayed confidence
+re-anchored, evidence appended to provenance; issue #141). That duplicate key
+(domain and scope included) is the **write path's own choice, deliberately
+stricter than the nightly curator's consolidation** (`curator.py` groups on
+`(entity, predicate, object)` alone): a cross-domain or cross-scope pair stays
+two live facts until the nightly run folds them under the broader key — not a
+system invariant. `supersede` links versions (refuses cycles)
+(`memory/facts.py:1156`). `supersession_chain` walks
+back with visited-set guard (`memory/facts.py:1218`). `query_facts` filters decayed confidence
 in Python (derived, can't push to SQL), bounded `max_scan=10_000`
-(`memory/facts.py:1180`).
+(`memory/facts.py:1240`).
 
 `resolve_entity` (`memory/facts.py:522`) is a three-rung ladder — exact → alias → fuzzy —
 and the **gate is the authority**: a Python character-trigram Jaccard
@@ -90,7 +95,7 @@ ADR-0025.
 ### `creator.py` — MemoryCreator
 Ingests unprocessed signals into hot-serving facts/entities. Called by daemon
 ingestion loop (`src/paa/memory/creator.py:1442`). Also owns the
-pending-embedding backlog drain (`src/paa/memory/creator.py:1867`),
+pending-embedding backlog drain (`src/paa/memory/creator.py:1875`),
 called after each ingestion batch (`src/paa/daemon.py:254`). The creator is
 deterministic and replay-stable — every field is a pure function of the
 signal payload — so re-running it over a persisted signal recreates the

@@ -72,7 +72,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: likely (static analysis; not executable here — no PG, no test run)
 - Category: correctness / backend-switch survivability
 - Component: memory/facts.py
-- Location: src/paa/memory/facts.py:1311-1313 (statement arm), with DDL src/paa/storage/relational/schema_postgres.sql:236-237 (id UUID, entity_id UUID, canonical_name TEXT)
+- Location: src/paa/memory/facts.py:1371-1373 (statement arm), with DDL src/paa/storage/relational/schema_postgres.sql:236-237 (id UUID, entity_id UUID, canonical_name TEXT)
 - Root cause: the third LIKE arm renders the fact statement as `COALESCE(e.canonical_name, f.entity_id) || ' ' || ...`. On SQLite both are TEXT so it works; on PostgreSQL `COALESCE` cannot match TEXT and UUID (only explicit casts are allowed between them), so the server raises a type-resolution error (SQLSTATE 42804) before the query runs. 42804 is in none of `postgres.py`'s classification sets (`postgres.py:141-193`), so it surfaces as an unclassified `StorageError`, not even a fail-closed `QueryRejected`.
 - Trigger: any keyword fact search on the server substrate: CLI `paa memory search` (cli/main.py:1431-1435), API `GET /memory/search` (api/app.py:260), coder `recall_facts` tier 2 (runtime_tools.py:820), chat `_consult_semantic` (chat/loop.py:760), MCP memory search (mcp/server.py:889).
 - Expected: keyword recall answers on both substrates (ADR-0029's core promise: same answer on both).
@@ -86,7 +86,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: correctness
 - Component: memory/creator.py (consumed by chat + mcp)
-- Location: src/paa/chat/loop.py:643-650 and src/paa/mcp/server.py:933-938 call `process_signal(payload_mapping)`; src/paa/memory/creator.py:1834 → 1712–1730 (`_envelope_from_row`, `signal_id = str(row["id"])` at 1730)
+- Location: src/paa/chat/loop.py:643-650 and src/paa/mcp/server.py:933-938 call `process_signal(payload_mapping)`; src/paa/memory/creator.py:1842 → 1712–1730 (`_envelope_from_row`, `signal_id = str(row["id"])` at 1730)
 - Root cause: `process_signal` accepts `Mapping`, but `_load` treats every non-envelope mapping as a *cold-lake row*: it reads `row["id"]` unconditionally. The chat/MCP degrade payloads (`{"session_id","turn_id","role","text"[,"provenance"]}`) have no `id` key, so the call raises `KeyError('id')` before extraction ever runs.
 - Trigger: any remember when `SignalRepository` construction failed (`chat/service.py:158-164`) or the MCP server was built without signals — the exact "degrade-never-raise" branch both callers document.
 - Expected: per the docstrings, "the semantic path still runs on the bare payload envelope" — text extracted, facts written, outcome reported.
@@ -102,7 +102,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Category: correctness / consistency
 - Component: memory/contradiction.py + memory/facts.py
 - Location: src/paa/memory/contradiction.py:151-188 (`find_incumbents` SELECT — selects `last_queried_at` but computes no decayed confidence), 191–205 (`assess` falls back to `initial_confidence`); contract stated at src/paa/memory/facts.py:336-342 (`Fact.as_dict`: "the *decayed* value wins — a stale incumbent should not defend its position with a confidence it no longer has")
-- Root cause: `find_incumbents` returns raw rows with `initial_confidence` only; `assess` reads `incumbent.get("confidence", incumbent.get("initial_confidence", 1.0))`. The challenger dict (`src/paa/memory/creator.py:2163-2173`) carries both keys, but the incumbent never gets a decayed `confidence`, so the fallback key wins. `last_queried_at` is even selected — evidently for exactly this derivation — and then ignored.
+- Root cause: `find_incumbents` returns raw rows with `initial_confidence` only; `assess` reads `incumbent.get("confidence", incumbent.get("initial_confidence", 1.0))`. The challenger dict (`src/paa/memory/creator.py:2171-2181`) carries both keys, but the incumbent never gets a decayed `confidence`, so the fallback key wins. `last_queried_at` is even selected — evidently for exactly this derivation — and then ignored.
 - Trigger: any signal whose candidate shares (entity_id, predicate) with a stale incumbent (long `last_queried_at`, decayed effective confidence well below C₀).
 - Expected: per the documented contract, the harmonic mean uses the incumbent's *current* confidence, so a long-idle belief pages fewer humans.
 - Actual: the incumbent defends its position at full C₀ forever; e.g. a tool-domain fact with C₀=0.95 unrecalled for 90 days (λ=0.05) has effective confidence ≈0.004 yet still scores `0.95 × divergence` and quarantines the challenger.
@@ -116,7 +116,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Category: correctness / roadmap gap
 - Component: memory/contradiction.py
 - Location: src/paa/memory/contradiction.py:275-340 (`resolve`); buffer schema src/paa/storage/relational/schema_sqlite.sql:320-336; only live consumers of the buffer are read-only (chat/loop.py:805-826, tui/chat/wiring.py:227-235)
-- Root cause: quarantine writes both records into `hot_serving_unresolved_buffer` and degrades the incumbent, but no CLI command, API route, TUI action or curator phase ever calls `resolve`. The buffer only ever drains if someone edits the DB by hand. Worse, `resolve`'s `"challenger"` branch (and the challenger half of `"both"`) restores/deletes the incumbent but **never writes the challenger fact** — the challenger exists only as a JSON blob in the buffer row (`_challenger_of` gives it `id=None`, src/paa/memory/creator.py:2163-2173), so even a manual tie-break for the challenger leaves memory with the incumbent degraded to 0.2 and no challenger anywhere.
+- Root cause: quarantine writes both records into `hot_serving_unresolved_buffer` and degrades the incumbent, but no CLI command, API route, TUI action or curator phase ever calls `resolve`. The buffer only ever drains if someone edits the DB by hand. Worse, `resolve`'s `"challenger"` branch (and the challenger half of `"both"`) restores/deletes the incumbent but **never writes the challenger fact** — the challenger exists only as a JSON blob in the buffer row (`_challenger_of` gives it `id=None`, src/paa/memory/creator.py:2171-2181), so even a manual tie-break for the challenger leaves memory with the incumbent degraded to 0.2 and no challenger anywhere.
 - Trigger: any quarantined contradiction (the RFC §4.2 protocol's step 4).
 - Expected: a human can enact the tie-break; the chosen record ends up in hot serving.
 - Actual: the human has no tool; the buffer grows unboundedly; the degraded incumbent sits at 0.2 forever; quarantined-incumbent ids are excluded from chat semantic recall (chat/loop.py:757-764) while remaining visible to every other recall surface.
@@ -148,7 +148,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Root cause: the docstring's atomicity argument ("Under `BEGIN IMMEDIATE` that makes the claim atomic against any other writer") is SQLite-only. On PostgreSQL, two `run_batch` callers (the daemon's 1 Hz loop plus operator `POST /memory/drain` or `paa memory drain`) can both SELECT the same `unprocessed` rows under READ COMMITTED; the loser's conditional UPDATE then matches 0 rows — and that rowcount is never verified — so the loser proceeds to extract and commit **all** of them again (facts are append-only; `add_fact` mints new UUIDs).
 - Trigger: two drains racing on the server substrate; the daemon makes one contender run permanently.
 - Expected: exactly one writer per signal (ADR-0022: "Whoever wins writes the facts; the loser writes nothing").
-- Actual: duplicated facts with identical provenance; both sets enqueued for embedding; self-heals only when the nightly consolidation merges exact duplicates (curator.py:301-362) — and vector recall can serve both copies until then.
+- Actual: duplicated facts with identical provenance; both sets enqueued for embedding; self-heals only when the nightly consolidation merges exact duplicates (curator.py:301-376) — and vector recall can serve both copies until then.
 - Impact: duplicate memory under concurrent load on the server substrate; the same two-substrates-one-answer class ADR-0029 exists to prevent.
 - Recommended fix: verify the claim per row (the coder tool already does this at runtime_tools.py:602-607) and drop the rows it did not win; or use `SELECT ... FOR UPDATE SKIP LOCKED` via the dialect seam.
 - Missing test: a two-creator concurrent `run_batch` test on the server substrate (the SQLite case is safe by locking, so the default suite cannot see this).
@@ -173,8 +173,8 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: consistency (provenance)
 - Component: memory/curator.py
-- Location: src/paa/memory/curator.py:317-383 (merge picks survivor, absorbs use_count/created_at, `DELETE` losers at 357–360); invariant stated at src/paa/memory/facts.py:3-8 ("the old row stays addressable, so the chain of evidence ... can always be walked backwards")
-- Root cause: the merge deletes loser rows rather than superseding them (`FactRepository.supersede` exists for exactly this shape, facts.py:1096-1156, but is never called — see F-07-12). Each deleted loser's `source_signal_id` → cold-lake link vanishes from hot serving; the merged fact carries only the survivor's provenance.
+- Location: src/paa/memory/curator.py:317-397 (merge picks survivor, absorbs use_count/created_at, `DELETE` losers at 357–360); invariant stated at src/paa/memory/facts.py:3-8 ("the old row stays addressable, so the chain of evidence ... can always be walked backwards")
+- Root cause: the merge deletes loser rows rather than superseding them (`FactRepository.supersede` exists for exactly this shape, facts.py:1156-1216, but is never called — see F-07-12). Each deleted loser's `source_signal_id` → cold-lake link vanishes from hot serving; the merged fact carries only the survivor's provenance.
 - Trigger: any exact-duplicate pair (the creator never dedupes; ADR-0022 documents this).
 - Expected: "why did you think that?" stays answerable for merged memory.
 - Actual: the survivor's evidence chain is walkable, the losers' signals become unreachable from memory (the lake rows still exist, but no fact points at them); the losers' embedding points are dropped only at the later reconcile phase, and never if no vector store is attached.
@@ -214,8 +214,8 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed (mechanism)
 - Category: correctness (dedup)
 - Component: memory/creator.py + memory/curator.py
-- Location: divergence=0 when values differ only by case: creator.py:1424-1432 with facts.py:168-221 (trigram_similarity folds case → 1.0); consolidation groups on exact `object_value`: curator.py:330-333
-- Trigger: the same assertion arriving as "acme" and "Acme" (verbatim object values; predicates are normalised at creator.py:2172-2180 but values are not).
+- Location: divergence=0 when values differ only by case: creator.py:1424-1432 with facts.py:168-221 (trigram_similarity folds case → 1.0); consolidation groups on exact `object_value`: curator.py:344-347
+- Trigger: the same assertion arriving as "acme" and "Acme" (verbatim object values; predicates are normalised at creator.py:2180-2188 but values are not).
 - Expected: near-duplicates bounded (checklist item 2).
 - Actual: both facts stay live forever: contradiction says "identical, no conflict" and consolidation says "different values, not a duplicate". Only byte-identical duplicates merge.
 - Impact: slow unbounded near-dup growth; recall ranks both.
@@ -227,7 +227,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: roadmap gap
 - Component: memory/facts.py
-- Location: src/paa/memory/facts.py:1096-1175 (`supersede`, `supersession_chain`, `latest_version`); only callers are tests (tests/memory/test_facts.py:462, tests/memory/test_counts_p006.py:39, tests/coder/test_runtime_tools.py:789,1444)
+- Location: src/paa/memory/facts.py:1156-1235 (`supersede`, `supersession_chain`, `latest_version`); only callers are tests (tests/memory/test_facts.py:462, tests/memory/test_counts_p006.py:39, tests/coder/test_runtime_tools.py:789,1444)
 - Root cause: the creator writes append-only or quarantines; the curator deletes; nothing supersedes. The chain-of-evidence-via-`superseded_by` mechanism the module docstring leads with is unreachable from production code.
 - Impact: superseded tails can never form (so no recall bug), but the documented behaviour ("new information supersedes old information") does not exist; contradictions below the conflict threshold simply coexist as two live facts.
 - Recommended fix: either wire supersede into creator/curator for refinement-type updates (same entity+predicate, similar value → supersede rather than append), or state plainly in facts.py's docstring that supersession is currently test-only infrastructure.
@@ -277,7 +277,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: docs
 - Component: memory/creator.py
-- Location: src/paa/memory/creator.py:1834 (caller passes `check_persistence=True`) and 1712 (signature) — the body never references it
+- Location: src/paa/memory/creator.py:1842 (caller passes `check_persistence=True`) and 1712 (signature) — the body never references it
 - Trigger: reading the code.
 - Expected: a parameter named for a behavioural contract does something (the `persisted` flag is instead inferred from row keys at 1748).
 - Actual: dead argument implying a check that does not happen.

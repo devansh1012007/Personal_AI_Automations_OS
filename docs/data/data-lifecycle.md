@@ -82,8 +82,13 @@ and facts via `FactRepository.upsert_entity` / `add_fact` (`memory/facts.py:373`
 
 Facts are **never overwritten**: `add_fact` appends a new version — an exact
 duplicate collapses into the live row it repeats instead (issue #141) — and
-`supersede` links `old → new` (`memory/facts.py:1096`, refuses cycles).
-`supersession_chain` walks back with a visited-set guard (`memory/facts.py:1158`).
+`supersede` links `old → new` (`memory/facts.py:1156`, refuses cycles). The
+write path's duplicate key (domain and scope included) is deliberately
+stricter than the nightly curator's consolidation key
+(`(entity, predicate, object)` alone): a cross-domain or cross-scope pair
+stays two live facts until the nightly run folds them under the broader key —
+a write-time choice, not a system invariant.
+`supersession_chain` walks back with a visited-set guard (`memory/facts.py:1218`).
 
 Confidence stored is `initial_confidence` (C₀); the effective confidence
 `C(t) = C₀·e⁻ˡᵃᵐᵇᵈᵃ·t` is computed lazily at read time
@@ -93,7 +98,7 @@ Confidence stored is `initial_confidence` (C₀); the effective confidence
 - `FactRepository.query_facts()` filters by `min_confidence` on **decayed**
   confidence in Python (cannot push into SQL because it's derived), bounded by
   `max_scan=10_000`, sorted by `(-confidence, -importance, created_at)`
-  (`facts.py:1180`).
+  (`facts.py:1240`).
 - `resolve_entity()` (`facts.py:522`): a three-rung ladder — exact → alias →
   fuzzy — in which the **Python gate is the authority**. The gate is a
   character-trigram Jaccard similarity over the 3-grams of the raw,

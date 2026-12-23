@@ -108,7 +108,7 @@ still apply on replay. Code revert restores neither the facts nor the
 retention clocks — `use_count`/`last_queried_at` reset on replay.
 
 **Backlog watch (no throttle dial).** `drain_pending_embeddings` moves one
-batch of 100 per call (`src/paa/memory/creator.py:1867`) and the daemon
+batch of 100 per call (`src/paa/memory/creator.py:1875`) and the daemon
 drain-calls back-to-back while signals keep arriving
 (`src/paa/daemon.py:254`), so a large backlog drains at embedder speed with
 no rate dial — observe `memory.embedding_drain` `pending_count`
