@@ -233,9 +233,13 @@ inside the selected `--workspace`. It reports the number present and names any
 missing targets; a missing or unverifiable target makes the command exit
 non-zero so automation does not mistake a partial result for success.
 
-A target whose clause negates it ("Make sure we never create backup.dump",
-"Don't write secrets.md to disk") is a request for the file's absence, so
-a run that correctly refuses to create it is complete, not incomplete.
+Two instructions are deliberately *not* treated as deliverables. A target
+whose clause negates it ("Make sure we never create backup.dump", "Don't
+write secrets.md to disk") is a request for the file's absence, so a run
+that correctly refuses to create it is complete, not incomplete. And
+`--mode plan` is read-only by design — every mutating tool is refused — so
+a plan run over a prompt that names a file cannot end with that file on
+disk; the check is downgraded to a note there instead of a failure.
 
 Rooted paths (absolute POSIX, Windows drive, UNC) are extracted and reported
 as missing rather than silently skipped: they cannot resolve inside the

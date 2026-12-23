@@ -487,3 +487,82 @@ class TestArtifactCompletionCli:
         assert "missing: summary.md" in result.output
         assert "tool -> write_file" in result.output
         assert "task_completion" not in result.output
+
+    def test_plan_mode_run_is_not_incomplete_when_deliverables_are_absent(
+        self,
+        agent_settings: Settings,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``--mode plan`` is read-only by design; missing files are expected.
+
+        PLAN mode refuses every mutating tool, so a prompt that names a file
+        deliverable cannot end with that file on disk. Treating the absence
+        as an incomplete request would report the mode working as designed
+        as a failure and exit non-zero; the verification is therefore
+        downgraded to a note instead of a refusal.
+        """
+        import paa.config
+
+        workspace_root = tmp_path / "workspace"
+        workspace_root.mkdir()
+        monkeypatch.setattr(paa.config, "get_settings", lambda: agent_settings)
+
+        class FakeLedger:
+            async def append(self, _event: object) -> None:
+                return None
+
+        class FakeAgent:
+            def __init__(self, session: Session, workspace: Any) -> None:
+                self.session = session
+                self.workspace = workspace
+                self.runtime = type(
+                    "RuntimeStub", (), {"ledger": FakeLedger(), "model_router": None}
+                )()
+                self.tools: dict[str, object] = {}
+
+            async def ask(self, prompt: str) -> LoopResult:
+                # PLAN refuses the mutating tools, so nothing is written: the
+                # deliverable named in the prompt legitimately does not exist.
+                self.session.user(prompt)
+                self.session.assistant("Here is the plan; nothing was written.")
+                return LoopResult(
+                    final_text="Here is the plan; nothing was written.",
+                    steps=1,
+                    tool_calls=0,
+                    denied_calls=0,
+                    stopped_reason="model_finished",
+                )
+
+            async def close(self) -> None:
+                return None
+
+        async def fake_build(
+            _cls: type,
+            settings: Settings,
+            *,
+            session: Session | None = None,
+            workspace: Any = None,
+            **_kwargs: Any,
+        ) -> FakeAgent:
+            return FakeAgent(
+                session or Session(transcript_dir=settings.home / "sessions"),
+                workspace,
+            )
+
+        monkeypatch.setattr(CoderAgent, "build", classmethod(fake_build))
+        result = CliRunner().invoke(
+            app,
+            [
+                "agent",
+                "Create notes.md containing three items.",
+                "--workspace",
+                str(workspace_root),
+                "--mode",
+                "plan",
+            ],
+        )
+
+        assert result.exit_code == 0
+        assert "incomplete request" not in result.output
+        assert "plan mode is read-only" in result.output

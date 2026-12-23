@@ -317,9 +317,24 @@ def register_agent(app: typer.Typer) -> None:
                 verification = verify_requested_artifacts(
                     prompt or "", resolved_workspace
                 )
-                incomplete = verification is not None and not verification.complete
+                # PLAN mode refuses the mutating tools by design, so a named
+                # deliverable legitimately does not exist after a plan run:
+                # its absence is the mode doing its job, not an incomplete
+                # request. The verification is therefore downgraded to a note
+                # — the same honesty, without a false failure — rather than
+                # counted against the exit code.
+                incomplete = (
+                    verification is not None
+                    and not verification.complete
+                    and resolved_mode is not PermissionMode.PLAN
+                )
                 if verification is not None:
-                    if verification.workspace_unavailable:
+                    if resolved_mode is PermissionMode.PLAN:
+                        console.print(
+                            "[dim]plan mode is read-only: requested file "
+                            "deliverables are not created or verified[/dim]"
+                        )
+                    elif verification.workspace_unavailable:
                         console.print(
                             "[red]deliverables unverifiable[/red]: "
                             "named file targets require --workspace"
