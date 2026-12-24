@@ -21,21 +21,20 @@ Three differences carry the whole implementation:
 * **Auth.** The key goes in the ``x-goog-api-key`` header, never the query
   string — a credential in a URL would defeat ``_safe_url`` and land in a log.
   It is read from the environment (or the CWD ``.env``, via
-  :func:`~paa.config.dotenv_value`) at call time, stored only by variable
-  *name*, and passed through :func:`~paa.models.base.redact` before any
-  response body can reach an exception.
+  :func:`~paa.config.resolved_env_or_dotenv`) at call time, stored only by
+  variable *name*, and passed through :func:`~paa.models.base.redact` before
+  any response body can reach an exception.
 """
 
 from __future__ import annotations
 
-import os
 import time
 from typing import Any
 
 import httpx
 import structlog
 
-from paa.config import dotenv_value
+from paa.config import resolved_env_or_dotenv
 from paa.models._http import HttpModelProvider
 from paa.models.adapter_blocks import validate_request_blocks
 from paa.models.base import (
@@ -89,6 +88,7 @@ class GeminiProvider(HttpModelProvider):
         max_transport_retries: int = 2,
         retry_backoff_base: float = 0.5,
         retry_backoff_cap: float = 5.0,
+        call_timeout: float | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         """Construct the provider.
@@ -97,7 +97,9 @@ class GeminiProvider(HttpModelProvider):
         (timeout, connection error, HTTP 408/429/5xx) is re-attempted before
         Gemini is declared unavailable, and ``retry_backoff_base`` /
         ``retry_backoff_cap`` are the timing constants behind it (SPEC
-        DEVIATION (docs/adr/0021)). The backoff pair is a constructor
+        DEVIATION (docs/adr/0021)). ``call_timeout`` is the opt-in
+        whole-call wall-clock bound (issue #136) — ``None`` keeps the legacy
+        budget. The backoff pair is a constructor
         argument rather than a setting because it is not an operational
         choice, and tests set it to ~0 so retry coverage runs instantly
         instead of sleeping half a second per attempt.
@@ -109,6 +111,7 @@ class GeminiProvider(HttpModelProvider):
             max_transport_retries=max_transport_retries,
             retry_backoff_base=retry_backoff_base,
             retry_backoff_cap=retry_backoff_cap,
+            call_timeout=call_timeout,
             client=client,
         )
         self._model = model
@@ -134,20 +137,24 @@ class GeminiProvider(HttpModelProvider):
 
     @property
     def has_credentials(self) -> bool:
-        return any(os.environ.get(name) or dotenv_value(name) for name in self._api_key_envs)
+        return any(resolved_env_or_dotenv(name) for name in self._api_key_envs)
 
     def _api_key(self) -> str:
         for name in self._api_key_envs:
-            # Environment first, then the CWD ``.env`` — the same contract
-            # :func:`paa.config.dotenv_value` exists to cover, so the documented
-            # ``.env.example`` workflow reaches this provider too.
-            if key := os.environ.get(name) or dotenv_value(name):
+            # The shared two-hop lookup — environment first, then the CWD
+            # ``.env`` (:func:`paa.config.resolved_env_or_dotenv`) — so the
+            # documented ``.env.example`` workflow reaches this provider too.
+            if key := resolved_env_or_dotenv(name):
                 return key
+        names = self._api_key_envs
         raise ModelUnavailableError(
-            "no API key is configured for the gemini provider",
+            "no API key is configured for the gemini provider "
+            f"({_unset_names_clause(names)}; set it in the environment or in "
+            "./.env in the current working directory; the environment is "
+            "checked first)",
             provider=self.name,
             # The variable *names* are the actionable, safe part of the message.
-            api_key_envs=list(self._api_key_envs),
+            api_key_envs=list(names),
         )
 
     async def complete(self, request: CompletionRequest) -> CompletionResponse:
@@ -304,6 +311,26 @@ def _extract_text(candidate: dict[str, Any]) -> str:
     if not isinstance(parts, list):
         return ""
     return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+
+
+def _unset_names_clause(names: tuple[str, ...]) -> str:
+    """The "which variables are unset" clause of the refusal message.
+
+    Same grammar as the openai family's identically named helper — one
+    variable stated plainly, two as a neither/nor pair (this provider's
+    default candidates), three or more as a "none of" list — because the
+    refusal should read the same whichever family raises it. Deliberately a
+    twin rather than an import: a provider must not import another provider
+    (the ``_as_count`` precedent), and it is only the *lookup* recipe that is
+    shared through :func:`paa.config.resolved_env_or_dotenv`, which every
+    provider already imports.
+    """
+    if len(names) == 1:
+        return f"{names[0]} is not set"
+    if len(names) == 2:
+        return f"neither {names[0]} nor {names[1]} is set"
+    head = ", ".join(names[:-1])
+    return f"none of {head} or {names[-1]} is set"
 
 
 def _finish_reason(value: Any) -> str | None:

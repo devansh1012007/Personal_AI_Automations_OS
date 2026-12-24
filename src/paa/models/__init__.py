@@ -21,10 +21,8 @@ Typical wiring::
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING
 
-from paa.config import dotenv_value
 from paa.models.anthropic_provider import AnthropicProvider
 from paa.models.base import (
     CompletionRequest,
@@ -130,12 +128,15 @@ def build_local_provider(settings: ModelSettings) -> ModelProvider:
 
     These fast paths construct their providers directly rather than through
     :func:`~paa.models.registry.build_provider`, so they thread
-    :attr:`~paa.config.ModelSettings.max_transport_retries` themselves — the
-    transport-retry budget is the same knob on every path (SPEC DEVIATION
-    (docs/adr/0021)).
+    :attr:`~paa.config.ModelSettings.max_transport_retries` and
+    :attr:`~paa.config.ModelSettings.call_timeout_seconds` themselves — the
+    transport-retry budget and the opt-in whole-call bound are the same
+    knobs on every path (SPEC DEVIATION (docs/adr/0021), issue #136).
     """
     name = settings.local_provider
     if name == "echo":
+        # Echo is in-process: no wire call, so no whole-call bound to thread —
+        # the knob would be dead weight on an argument that cannot matter.
         return EchoProvider(
             model=settings.local_model,
             max_retries=settings.max_retries,
@@ -163,6 +164,7 @@ def build_local_provider(settings: ModelSettings) -> ModelProvider:
             timeout=settings.request_timeout_seconds,
             max_retries=settings.max_retries,
             max_transport_retries=settings.max_transport_retries,
+            call_timeout=settings.call_timeout_seconds,
         )
     if name == "ollama":
         return OllamaProvider(
@@ -171,6 +173,7 @@ def build_local_provider(settings: ModelSettings) -> ModelProvider:
             timeout=settings.request_timeout_seconds,
             max_retries=settings.max_retries,
             max_transport_retries=settings.max_transport_retries,
+            call_timeout=settings.call_timeout_seconds,
         )
     return build_provider(
         name,
@@ -188,9 +191,11 @@ def build_frontier_provider(settings: ModelSettings) -> ModelProvider | None:
     the router simply has nowhere to escalate to, and says so when asked.
 
     The direct constructions here thread
-    :attr:`~paa.config.ModelSettings.max_transport_retries` themselves, so the
-    transport-retry budget does not diverge between these fast paths and the
-    registry rows (SPEC DEVIATION (docs/adr/0021)).
+    :attr:`~paa.config.ModelSettings.max_transport_retries` and
+    :attr:`~paa.config.ModelSettings.call_timeout_seconds` themselves, so
+    neither the transport-retry budget nor the opt-in whole-call bound
+    diverges between these fast paths and the registry rows (SPEC DEVIATION
+    (docs/adr/0021), issue #136).
     """
     name = settings.escalation_provider
     if name == "none":
@@ -204,20 +209,20 @@ def build_frontier_provider(settings: ModelSettings) -> ModelProvider | None:
         return OpenAICompatibleProvider(
             settings.escalation_model,
             base_url=settings.escalation_base_url,
-            # The same two-hop lookup the registry rows get
-            # (:meth:`ProviderSpec.resolved_api_key`): environment first, then
-            # the CWD ``.env``. Without the second hop a credential placed in
-            # ``.env`` per the documented workflow is read by config and
-            # ignored here, surfacing as a 401 instead of a resolvable key.
-            api_key=(
-                os.environ.get(settings.escalation_api_key_env)
-                or dotenv_value(settings.escalation_api_key_env)
-            ),
+            # The variable NAME is threaded; the provider resolves it per call
+            # (environment first, then the CWD ``.env`` — the same two hops the
+            # registry rows get) and refuses a keyless request naming the
+            # variable. Pre-resolving the value here instead sent the request
+            # unauthenticated when the key was in neither place, surfacing as a
+            # provider 401 (issue #144), and left the fast path blind to a key
+            # that appeared after startup.
+            api_key_env=settings.escalation_api_key_env,
             tier=ModelTier.FRONTIER,
             name="openai_compatible",
             timeout=settings.request_timeout_seconds,
             max_retries=settings.max_retries,
             max_transport_retries=settings.max_transport_retries,
+            call_timeout=settings.call_timeout_seconds,
         )
     if name == "anthropic":
         return AnthropicProvider(
@@ -231,6 +236,7 @@ def build_frontier_provider(settings: ModelSettings) -> ModelProvider | None:
             timeout=settings.request_timeout_seconds,
             max_retries=settings.max_retries,
             max_transport_retries=settings.max_transport_retries,
+            call_timeout=settings.call_timeout_seconds,
         )
     # Any other registry platform (gemini, openai, groq, openrouter ...). The
     # platform's own default credential variable is used unless the deployment

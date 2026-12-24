@@ -9,8 +9,9 @@ safety property — an API key must never reach a log line, a URL or an exceptio
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -18,6 +19,51 @@ import httpx
 #: A credential-shaped token. Long enough to trip the generic redactor in
 #: :func:`paa.models.base.redact`, and distinctive enough to grep for.
 FAKE_KEY = "sk-test-abcdef0123456789ABCDEF"
+
+
+def stalled_client(seconds: float, *, content: str = "late") -> httpx.AsyncClient:
+    """An async client whose every request stalls ``seconds`` before answering.
+
+    The handler is *async* on purpose — that is the only way a
+    :class:`httpx.MockTransport` can simulate a provider that never finishes
+    a request while leaving the event loop free to run the thing that is
+    supposed to cut it (a sync handler's ``time.sleep`` would block the loop
+    itself, and ``asyncio.wait_for`` could never fire). ``await
+    asyncio.sleep`` is what a stalled provider looks like from inside the
+    loop: a coroutine that simply does not complete. The canned answer it
+    eventually returns is a valid chat completion, so a runtime with *no*
+    whole-call bound finishes the call "successfully" after the stall —
+    which is exactly the discriminator the issue-#136 tests need.
+    """
+    async def stall(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(seconds)
+        return openai_chat_response(content)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(stall))
+
+
+def dribbling_client(bytes_total: int, interval: float) -> httpx.AsyncClient:
+    """An async client whose response body arrives one byte at a time.
+
+    This is the hostile shape issue #136 is really about: httpx's read
+    timeout is a *per-chunk* budget, and a body that yields a byte every
+    ``interval`` keeps resetting it — a transport with only the httpx
+    timeout is bounded by nothing, while an ``asyncio.wait_for`` whole-call
+    bound cuts it mid-body. The bytes are spaces: the body is invalid JSON
+    on purpose, so a call that is *not* cut fails later as a non-JSON
+    response rather than pretending to succeed.
+    """
+    async def dribble(_request: httpx.Request) -> httpx.Response:
+        async def slow_stream() -> AsyncIterator[bytes]:
+            for _ in range(bytes_total):
+                yield b" "
+                await asyncio.sleep(interval)
+
+        return httpx.Response(
+            200, content=slow_stream(), headers={"content-type": "application/json"}
+        )
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(dribble))
 
 
 class RequestRecorder:
