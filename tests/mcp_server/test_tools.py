@@ -424,6 +424,44 @@ class TestContextBundle:
         assert payload["provenance"] == []
         assert payload["turns"] == []
 
+    async def test_bundle_relevance_discriminates_under_the_query(self, mcp) -> None:
+        """Issue #142: the packet's fact relevance must follow the query.
+
+        The default install has no embeddings extra, so lexical overlap is
+        all the bundle has — and that is enough: the served fact's relevance
+        lands strictly between 0 and 1 (``Friday`` overlaps the query,
+        ``Apollo`` does not) instead of the flat 1.0 that ranked every
+        served fact equal.
+        """
+        h = mcp()
+        await h.initialize()
+        sid = await h.service.create_session(scope="mcp")
+        await h.call(
+            "tools/call",
+            {
+                "name": "memory_remember",
+                "arguments": {"statement": TURN_1, "session_id": str(sid)},
+            },
+        )
+        payload = structured(
+            (
+                await h.call(
+                    "tools/call",
+                    {
+                        "name": "context_bundle",
+                        "arguments": {"session_id": str(sid), "query": TURN_2},
+                    },
+                )
+            )["result"]
+        )
+        fact_elements = [
+            element
+            for element in payload["packet"]["elements"]
+            if str(element["id"]).startswith("fact:")
+        ]
+        assert fact_elements, "the remembered fact must be served"
+        assert 0.0 < fact_elements[0]["relevance"] < 1.0
+
 
 class TestSessionsList:
     async def test_sessions_list_folds_every_session(self, mcp) -> None:

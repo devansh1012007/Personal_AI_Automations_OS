@@ -22,9 +22,9 @@ nullable columns are `canonical_name_norm` and `aliases_norm` on
 **The entity table stores its own fold.** `upsert_entity` writes
 `canonical_name_norm = fold_case(canonical_name)` and `aliases_norm` as
 folded JSON with `ensure_ascii=False` in the same statement as the row, via
-`_aliases_norm_value` (`src/paa/memory/facts.py:247`). The exact rung reads
-`canonical_name_norm = fold_case(term)` (`src/paa/memory/facts.py:594`), the
-alias rung expands `aliases_norm` (`src/paa/memory/facts.py:662`), and the
+`_aliases_norm_value` (`src/paa/memory/facts.py:257`). The exact rung reads
+`canonical_name_norm = fold_case(term)` (`src/paa/memory/facts.py:613`), the
+alias rung expands `aliases_norm` (`src/paa/memory/facts.py:680`), and the
 dialect seam counts over `e.canonical_name_norm` and `e.aliases_norm`
 (`src/paa/storage/relational/dialect.py:388` and
 `src/paa/storage/relational/dialect.py:459`). FTS5 sync indexes the

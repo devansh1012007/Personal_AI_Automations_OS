@@ -30,13 +30,12 @@ mislabelled row would make "did this leave the machine?" answer wrongly.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 import httpx
 
-from paa.config import dotenv_value
+from paa.config import resolved_env_or_dotenv
 from paa.models.base import ModelProvider, ModelTier
 
 if TYPE_CHECKING:
@@ -114,18 +113,25 @@ class ProviderSpec:
     no_models_listing: bool = False
 
     def resolved_api_key(self) -> str | None:
-        """The first configured key value, or ``None``. Read at build time.
+        """The first configured key value, or ``None``.
 
-        Environment first, then the CWD ``.env``. The second lookup is what makes
-        the documented `.env.example` workflow actually work: pydantic-settings
-        consumes that file for ``PAA_*`` fields, but a provider key is not a
-        settings field — it is named per registry row — so without this the
-        credential is read by config and ignored by the model layer.
+        Environment first, then the CWD ``.env`` — :func:`paa.config.
+        resolved_env_or_dotenv`, the one implementation of the two hops every
+        provider shares. The second lookup is what makes the documented
+        `.env.example` workflow actually work: pydantic-settings consumes that
+        file for ``PAA_*`` fields, but a provider key is not a settings field —
+        it is named per registry row — so without it the credential is read by
+        config and ignored by the model layer.
+
+        This is the *spec-level* view of that lookup. The rows hand their
+        variable names to the provider, which re-runs the same two hops per
+        call and refuses a keyless generation request naming the variable
+        (issue #144) — so the value a request uses is resolved at request time,
+        not build time, and this method answers the question tests ask:
+        "is this row's key configured right now?".
         """
         for name in self.api_key_env:
-            if value := os.environ.get(name):
-                return value
-            if value := dotenv_value(name):
+            if value := resolved_env_or_dotenv(name):
                 return value
         return None
 
@@ -335,6 +341,11 @@ def build_provider(
     the whole layer honours one set of knobs. Constructing a provider performs
     no I/O and opens no socket — safe to call during synchronous startup wiring.
 
+    A row that names credential variables is *built* keyless when nothing is
+    resolvable — the provider itself re-resolves per call and refuses, naming
+    the variable, at request time (issue #144) — so construction stays I/O-free
+    and a key that appears after startup still works.
+
     :raises UnknownProviderError: when ``name`` matches no row or alias.
     """
     spec = resolve_spec(name)
@@ -344,10 +355,17 @@ def build_provider(
     timeout = float(getattr(settings, "request_timeout_seconds", 120.0))
     max_retries = int(getattr(settings, "max_retries", 2))
     max_transport_retries = int(getattr(settings, "max_transport_retries", 2))
+    # The opt-in whole-call bound (issue #136) — ``getattr`` for the same
+    # reason as the knobs above: this row builder is also called with a bare
+    # ``ModelSettings``-shaped object in tests, and the default must stay
+    # ``None`` (no default timeout exists).
+    call_timeout = getattr(settings, "call_timeout_seconds", None)
 
     if spec.kind == "echo":
         from paa.models.echo_provider import EchoProvider
 
+        # Echo is in-process: no wire call, so no whole-call bound to thread —
+        # the knob would be dead weight on an argument that cannot matter.
         return EchoProvider(
             model=model,
             tier=effective_tier,
@@ -365,6 +383,7 @@ def build_provider(
             timeout=timeout,
             max_retries=max_retries,
             max_transport_retries=max_transport_retries,
+            call_timeout=call_timeout,
             client=client,
         )
 
@@ -379,6 +398,7 @@ def build_provider(
             timeout=timeout,
             max_retries=max_retries,
             max_transport_retries=max_transport_retries,
+            call_timeout=call_timeout,
             client=client,
         )
 
@@ -393,26 +413,25 @@ def build_provider(
             timeout=timeout,
             max_retries=max_retries,
             max_transport_retries=max_transport_retries,
+            call_timeout=call_timeout,
             client=client,
         )
 
     # spec.kind == "openai"
     from paa.models.openai_compatible_provider import OpenAICompatibleProvider
 
-    # An explicit ``api_key_env`` override takes the SAME two-step lookup as
-    # the spec-default path: environment first, then the CWD ``.env``. The
-    # override used to consult ``os.environ`` only, so a caller that forwarded
-    # a non-default variable name (``escalation_api_key_env``, say) pointed at
-    # a credential placed in ``.env`` per the documented workflow — and got
-    # ``None``, sending the request unauthenticated to surface as a provider
-    # 401 instead of the configuration error ``dotenv_value`` exists to
-    # produce. ``dotenv_value`` reads the file only; it never writes
-    # ``os.environ``, so the environment-first order is preserved either way.
-    api_key = (
-        (os.environ.get(api_key_env) or dotenv_value(api_key_env))
-        if api_key_env
-        else spec.resolved_api_key()
-    )
+    # The variable *names* are threaded, not a resolved value: the provider
+    # re-resolves per call (environment first, then the CWD ``.env`` — the two
+    # hops :meth:`ProviderSpec.resolved_api_key` documents) and refuses a
+    # keyless generation request naming the variable. Resolving the value here
+    # instead discarded the name at exactly this boundary, so a key missing
+    # from both the environment and ``./.env`` sent the request out
+    # unauthenticated to surface as the provider's own 401 — naming neither the
+    # variable nor the file it should have come from (issue #144; the same
+    # hole the comment this one replaced described for the override name).
+    # An explicit ``api_key_env`` override takes the same shape: one name,
+    # looked up by the provider at call time.
+    key_envs = (api_key_env,) if api_key_env else spec.api_key_env
     chat_path = (
         spec.chat_path_template.format(model=model)
         if spec.chat_path_template
@@ -422,12 +441,13 @@ def build_provider(
     return OpenAICompatibleProvider(
         model,
         base_url=base or "http://localhost:8000",
-        api_key=api_key or None,
+        api_key_env=key_envs,
         tier=effective_tier,
         name=spec.name,
         timeout=timeout,
         max_retries=max_retries,
         max_transport_retries=max_transport_retries,
+        call_timeout=call_timeout,
         client=client,
         chat_path=chat_path,
         models_path=spec.models_path,
