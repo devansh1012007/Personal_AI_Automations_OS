@@ -115,7 +115,7 @@ class TestSimpleCommands:
     def test_help_lists_core_commands(self) -> None:
         result = runner.invoke(app, ["--help"])
         assert result.exit_code == 0
-        for cmd in ("submit", "status", "ledger", "recover", "gate", "doctor", "serve"):
+        for cmd in ("submit", "status", "ledger", "runs", "recover", "gate", "doctor", "serve"):
             assert cmd in result.stdout
 
     def test_mode_valid(self) -> None:

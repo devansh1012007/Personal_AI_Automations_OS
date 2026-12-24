@@ -475,7 +475,7 @@ passed>0).
 | Structured output invalid | `src/paa/models/router.py:364` | Escalate trigger; `StructuredOutputError` after retries |
 | Policy violation | `policy.py:166` | `STATUS_BLOCKED` verdict → `POLICY_BLOCKED`/`SECURITY_VIOLATION` event |
 | Missing permission | `agents/base.py:333` | `AgentResult.failure` (`PermissionDeniedError`) |
-| Sandbox step failure | `src/paa/pipelines/builtin.py:812` | `VALIDATION_FAILED`; retry up to `max_step_retries` |
+| Sandbox step failure | `src/paa/pipelines/builtin.py:813` | `VALIDATION_FAILED`; retry up to `max_step_retries` |
 | Validation failure | `validation/engine.py:235` | Binary FAIL; critic can only downgrade |
 | Sandbox memory breach | `watchdog.py` | Kill; `killed_reason="memory"` |
 | Queue depth (backpressure) | `backpressure.py:115` | Degrade modality / shed discretionary ingestion (HTTP 429) |
