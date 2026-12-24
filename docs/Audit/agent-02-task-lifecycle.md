@@ -96,7 +96,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Actual: the only `CRITIQUE_CONCLUDED` row says FAIL; the committed projection carries `validation_verdict="FAIL_REJECT_RETRY"` with `phase=COMMITTED`. That verdict is operator-visible (src/paa/coder/runtime_tools.py:283 `task_status`, src/paa/tui/dashboard.py:364).
 - Impact: the audit trail — the repo's stated source of truth — contradicts the commit decision for every retried-then-passed step. Known trap: `tests/agents/test_orchestrator.py:292` (`test_a_retried_step_records_one_critique_not_three`) pins the suppression and names the loss, but the committed-with-FAIL-verdict consequence is pinned nowhere and never fixed.
 - Recommended fix: pass `attempt=attempt` (and/or a critique ordinal discriminator) in `_critique`'s emit so each attempt's verdict is its own row; keep the store's dedupe for true redeliveries.
-- Missing test: a critic-fails-then-passes test asserting the committed projection's `validation_verdict == "PASS"` (today it asserts only `COMMITTED` + presence of `VALIDATION_FAILED`, tests/agents/test_orchestrator.py:1009-999 [re-anchored 2026-12-13 — the assertion starts on 998; 997 is the preceding blank line]).
+- Missing test: a critic-fails-then-passes test asserting the committed projection's `validation_verdict == "PASS"` (today it asserts only `COMMITTED` + presence of `VALIDATION_FAILED`, tests/agents/test_orchestrator.py:1009-1011 [re-anchored 2026-12-24 — `test_worker_retries_then_succeeds`; the phase assertion is on 1009 and the VALIDATION_FAILED assertion on 1011]).
 
 ### [F-02-03] A resumed run restarts the per-step attempt counter at 0, so post-crash retries collide with the original run's ledger keys
 - Severity: Medium
