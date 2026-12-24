@@ -34,6 +34,7 @@ from textual.widgets import (
     ListView,
     RichLog,
     Static,
+    TextArea,
 )
 from textual.widgets.data_table import CellDoesNotExist
 
@@ -41,6 +42,7 @@ from paa.chat.loop import CHAT_CAPABILITIES
 from paa.core.errors import PaaError
 from paa.pipelines.conformance import ConformanceReport, render_reports
 from paa.pipelines.registry import RegisteredPipeline
+from paa.tui.chat.composer import Composer
 from paa.tui.chat.console import (
     PERSONAL_SOURCE_WORD,
     ConsoleService,
@@ -170,7 +172,7 @@ class ChatScreen(Screen[None]):
         with Horizontal(id="chat-body"):
             yield MessageStream(id="msg-stream")
             yield MemoryRail(id="rail")
-        yield Input(id="prompt", placeholder="message — or / for commands")
+        yield Composer(id="prompt", placeholder="message — or / for commands (Ctrl+J: new line)")
         yield Footer(show_command_palette=True)
 
     @property
@@ -186,8 +188,8 @@ class ChatScreen(Screen[None]):
         return self.query_one("#chat-header", ChatHeader)
 
     @property
-    def prompt(self) -> Input:
-        return self.query_one("#prompt", Input)
+    def prompt(self) -> Composer:
+        return self.query_one("#prompt", Composer)
 
     def on_mount(self) -> None:
         """Kick session setup and apply the initial terminal-width layout."""
@@ -202,7 +204,7 @@ class ChatScreen(Screen[None]):
         self.rail.styles.width = 28 if width < 120 else 36
         self.rail.styles.display = "none" if width < 96 else "block"
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
+    def on_composer_submitted(self, event: Composer.Submitted) -> None:
         """Enter on the prompt: slash command or one chat turn.
 
         Empty and slash lines clear at once (a slash command is dispatched,
@@ -210,13 +212,18 @@ class ChatScreen(Screen[None]):
         clears it only once the app accepted the turn, so a refusal — the
         setup window, 'already streaming', breaker open — keeps the message
         in the prompt and in the crash-safety draft instead of destroying
-        it before anyone saw it.
+        it before anyone saw it. ``//`` is a literal slash, so it is a turn.
         """
         event.stop()
-        text = event.value.strip()
-        if not text or text.startswith("/"):
-            event.input.value = ""
-            if not text:
+        # Keep the indentation of pasted code; trim only surrounding blank space.
+        text = event.value.strip("\n").rstrip()
+        stripped = text.lstrip()
+        command = stripped.startswith("/") and not stripped.startswith("//")
+        if command:
+            text = stripped
+        if not stripped or command:
+            event.composer.value = ""
+            if not stripped:
                 return
         self.run_worker(self._submit(text), exclusive=False)
 
@@ -238,9 +245,9 @@ class ChatScreen(Screen[None]):
         if user_blocks_after > user_blocks_before:
             self.prompt.value = ""
 
-    def on_input_changed(self, event: Input.Changed) -> None:
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
         """Debounced draft journaling (spec §3.2 crash-safety, 250 ms)."""
-        _chat_app(self).note_draft(event.value)
+        _chat_app(self).note_draft(event.text_area.text)
 
 
 class _PaaModal(ModalScreen[None]):

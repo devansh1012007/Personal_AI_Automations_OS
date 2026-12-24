@@ -169,8 +169,14 @@ def _stored_table_sql(path: Path) -> str:
 
 
 def test_schema_version_is_seven() -> None:
-    """The migration list's last entry names this migration's version."""
-    assert SCHEMA_VERSION == 8
+    """The migration list's last entry names this migration's version.
+
+    The name carries the historical version this test first pinned; the
+    value is the CURRENT version — v8 (stored fact normalisation, #95) and
+    v9 (the entity rowid pinned as an INTEGER PRIMARY KEY, #96) landed
+    after this file's own v7.
+    """
+    assert SCHEMA_VERSION == 9
 
 
 async def test_a_fresh_database_admits_the_pipeline_kind(tmp_path: Path) -> None:

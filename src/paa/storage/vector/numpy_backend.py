@@ -401,6 +401,19 @@ class NumpyVectorStore(VectorStore):
                 await asyncio.to_thread(self._flush_one, target)
             return removed
 
+    async def count_stale(self, collection: str, ids: Iterable[str]) -> int:
+        """Read-only preview of :meth:`retain_only` under the same keep rules.
+
+        The scan runs under the store lock so it observes the same atomic
+        snapshot a deleting pass would; it mutates nothing and never flushes,
+        so a dry-run caller can never corrupt the on-disk collection.
+        """
+        keep_ids = {str(point_id) for point_id in ids}
+        async with self._lock:
+            self._guard_open()
+            target = await self._require_collection(collection)
+            return sum(1 for point_id in target.ids if point_id not in keep_ids)
+
     async def count(self, collection: str) -> int:
         async with self._lock:
             self._guard_open()
