@@ -80,7 +80,10 @@ class TestTasks:
             )
         )
 
-        gate = client.post(f"/tasks/{cid}/gate", json={"approved": True})
+        gate = client.post(
+            f"/tasks/{cid}/gate",
+            json={"approved": True, "approver": {"kind": "os-user", "id": "ci"}},
+        )
         correction = client.post(
             f"/tasks/{cid}/correction", json={"correction": "this is not a task"}
         )
