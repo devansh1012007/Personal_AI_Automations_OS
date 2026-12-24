@@ -353,3 +353,15 @@ namespaces, the non-root user with no capabilities of its own — and not by run
 socket-is-host-root cost is unchanged and still accepted, and the `--host-uds=all`
 registration stays exactly as recorded above, because the docker socket mount still needs
 it under gVisor the moment the daemon is put back under runsc.
+
+---
+
+## Amendment — the workers get no host sockets (issue #84)
+
+*Amended 2026-12-24.* This supersedes the `--host-uds=all` registration recorded
+above. That flag applied to `runsc`, the runtime of the untrusted worker
+containers, while the only container that mounts a host socket, the daemon, runs
+outside gVisor. So `runsc` is now registered with no `--host-uds` flag (gVisor's
+default, `none`), and a second runtime, `runsc-uds`, carries `--host-uds=open`
+for an operator who puts the daemon under gVisor. `--host-uds` takes a category,
+not a list of sockets; the mounts decide which sockets are visible.

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from paa.core.types import ComplexityModality
 
 __all__ = [
+    "ApproverAsserted",
     "BatchReportView",
     "FactView",
     "GateRequest",
@@ -93,11 +94,19 @@ class TaskStatusResponse(BaseModel):
     is_terminal: bool
 
 
+class ApproverAsserted(BaseModel):
+    """Who the caller says is deciding. Recorded, not authenticated."""
+
+    kind: str = Field(min_length=1, max_length=64, pattern=r"\S")
+    id: str = Field(min_length=1, max_length=256, pattern=r"\S")
+
+
 class GateRequest(BaseModel):
     """Clear a task parked on AWAITING_HUMAN_ATTESTATION."""
 
     approved: bool
     note: str | None = None
+    approver: ApproverAsserted
 
 
 class SignalRequest(BaseModel):

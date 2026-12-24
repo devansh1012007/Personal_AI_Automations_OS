@@ -165,10 +165,14 @@ async def test_skill_install_modal_tracks_review_for_one_candidate_only(
         await pilot.pause()
         await modal.show_results(["first skill", "second skill"])
         assert not modal.is_reviewed(0)
-        modal.review_candidate(0, "first skill trust metadata")
+        modal.review_candidate(
+            0, "first skill trust metadata", confirmation_phrase="INSTALL UNVERIFIED first skill"
+        )
         assert modal.is_reviewed(0)
         assert not modal.is_reviewed(1)
-        modal.review_candidate(1, "second skill trust metadata")
+        modal.review_candidate(
+            1, "second skill trust metadata", confirmation_phrase="INSTALL UNVERIFIED second skill"
+        )
         assert modal.is_reviewed(1)
         assert not modal.is_reviewed(0)
 
