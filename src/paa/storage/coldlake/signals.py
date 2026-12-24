@@ -103,7 +103,7 @@ class Signal(BaseModel):
     session — the cold lake serves channels with no session identity at
     all — and such a row is invisible to session-scoped reads, exactly as
     it was before the column existed. Derived state, never truth: the
-    payload and the external_id both stay on the row (ADR-0058).
+    payload and the external_id both stay on the row (ADR-0063).
     """
 
     @property
@@ -157,7 +157,7 @@ class SignalRepository:
         pass the pre-check. Both paths return the incumbent, so callers never
         have to distinguish "I wrote it" from "someone beat me to it".
 
-        ``session_id`` (#107, ADR-0058) defaults *from the payload*: when the
+        ``session_id`` (#107, ADR-0063) defaults *from the payload*: when the
         payload is a mapping carrying a non-empty string ``session_id``, the
         column is stamped from it, so every writer through this door gets the
         session-filtered reads for free — chat, MCP and any foreign API
@@ -433,7 +433,7 @@ class SignalRepository:
     ) -> list[Signal]:
         """One session's newest rows on a channel — bounded, newest first.
 
-        The session-scoped episodic window (#107, ADR-0058): the predicate
+        The session-scoped episodic window (#107, ADR-0063): the predicate
         and the cut both live in storage, under the composite index
         ``(channel, session_id, received_at DESC)``, so the read touches
         ``limit`` rows no matter how much unrelated traffic the channel
@@ -581,7 +581,7 @@ def _as_json_text(payload: str | bytes | Mapping[str, Any] | Sequence[Any]) -> s
 
 
 def _payload_session(raw_payload: str | bytes | Mapping[str, Any] | Sequence[Any]) -> str | None:
-    """The session a mapping payload names, or ``None`` (ADR-0058).
+    """The session a mapping payload names, or ``None`` (ADR-0063).
 
     Only a *mapping* payload can name one: a string or bytes payload is
     verbatim foreign JSON whose meaning is not this repository's to guess,

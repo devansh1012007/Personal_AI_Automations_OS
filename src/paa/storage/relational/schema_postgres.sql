@@ -150,12 +150,12 @@ CREATE TABLE IF NOT EXISTS cold_lake_signals (
     arrival_seq    BIGINT GENERATED ALWAYS AS IDENTITY NOT NULL,
     -- The chat lineage this row belongs to, lifted out of the JSON payload
     -- so a session-scoped read can be filtered and ordered by an index
-    -- (#107; ADR-0058). Nullable: the cold lake serves channels that have
+    -- (#107; ADR-0063). Nullable: the cold lake serves channels that have
     -- no session identity at all (webhooks, cron ticks), and a row whose
     -- payload and external_id name no session is honestly unattributed.
     -- Derived state, never truth: the payload and the external_id both
     -- stay on the row, and migration v9 backfills the column from them,
-    -- so replay can rebuild it (ledger-first rule, AGENTS.md:84-86). Last
+    -- so replay can rebuild it (the ledger-first rule in AGENTS.md). Last
     -- column, as every migration-added column is: ``ALTER TABLE ... ADD
     -- COLUMN`` appends, and a fresh database and a migrated one must have
     -- the same column order (the migration suite compares them).
@@ -171,7 +171,7 @@ CREATE INDEX IF NOT EXISTS idx_cold_signals_unprocessed
     ON cold_lake_signals(received_at ASC) WHERE sync_status = 'unprocessed';
 CREATE UNIQUE INDEX IF NOT EXISTS uq_cold_signals_external
     ON cold_lake_signals(channel, external_id) WHERE external_id IS NOT NULL;
--- The session-scoped episodic window (#107, ADR-0058): channel + session
+-- The session-scoped episodic window (#107, ADR-0063): channel + session
 -- narrows to one session's rows, and received_at DESC serves the newest-k
 -- cut. The id tiebreak lives in the query, not the index — an index entry
 -- per (channel, session, received_at) is what the seek needs. Declared

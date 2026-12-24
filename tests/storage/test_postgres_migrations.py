@@ -63,6 +63,7 @@ from paa.storage.relational.migrations import (
     ARRIVAL_SEQUENCES,
     JSONB_COLUMNS,
     SCHEMA_VERSION,
+    SESSION_WINDOW_INDEX,
 )
 from paa.storage.relational.postgres import PostgresDatabase
 
@@ -501,6 +502,89 @@ async def test_the_arrival_column_numbers_the_rows_that_already_existed(
             "SELECT arrival_seq FROM queue_messages ORDER BY arrival_seq"
         )
         assert [row["arrival_seq"] for row in rows] == [1, 2, 3, 4]
+    finally:
+        await db.close()
+
+
+async def test_v9_backfills_the_session_column_on_the_server(
+    postgres_dsn: str,
+) -> None:
+    """Version 9's session backfill, on the server: payload first, id next.
+
+    The SQLite half is pinned in ``test_migrations.py``; this runs the
+    same migration's Python backfill against a live server's transaction —
+    the engine where the placeholders, the transaction connection and the
+    catalog guards all differ from the SQLite half.
+    """
+    db = PostgresDatabase(postgres_dsn)
+    await db.connect()
+    await db.close()
+    # The inverse of version 9 alone — the window index and the session
+    # column dropped, the log rewound to 8 — so the rows below are written
+    # into the shape a real v8 database had.
+    await _execute(postgres_dsn, f"DROP INDEX IF EXISTS {SESSION_WINDOW_INDEX}")
+    await _execute(
+        postgres_dsn, "ALTER TABLE cold_lake_signals DROP COLUMN session_id"
+    )
+    await _execute(
+        postgres_dsn, "DELETE FROM schema_migrations WHERE version > 8"
+    )
+
+    session = "00000000-0000-0000-0000-0000000000aa"
+    other = "00000000-0000-0000-0000-0000000000bb"
+    # Three chat rows: the payload names the session; only the external id
+    # does; neither does. The migration is what attributes them.
+    await _execute(
+        postgres_dsn,
+        "INSERT INTO cold_lake_signals (id, received_at, channel, external_id, "
+        "raw_payload, content_hash) VALUES (%s, %s, 'chat.turn', %s, %s, '0')",
+        (
+            uuid.uuid4(),
+            _BASE_TIME,
+            f"{session}:t-1:user",
+            f'{{"session_id": "{session}", "role": "user", "text": "a"}}',
+        ),
+    )
+    await _execute(
+        postgres_dsn,
+        "INSERT INTO cold_lake_signals (id, received_at, channel, external_id, "
+        "raw_payload, content_hash) VALUES (%s, %s, 'chat.turn', %s, %s, '0')",
+        (
+            uuid.uuid4(),
+            _BASE_TIME + timedelta(seconds=1),
+            f"{other}:t-2:user",
+            '{"role": "user", "text": "b"}',
+        ),
+    )
+    await _execute(
+        postgres_dsn,
+        "INSERT INTO cold_lake_signals (id, received_at, channel, external_id, "
+        "raw_payload, content_hash) VALUES (%s, %s, 'chat.turn', NULL, %s, '0')",
+        (uuid.uuid4(), _BASE_TIME + timedelta(seconds=2), '{"role": "user", "text": "c"}'),
+    )
+
+    db = PostgresDatabase(postgres_dsn)
+    await db.connect()
+    try:
+        assert await _versions(db) == list(range(1, SCHEMA_VERSION + 1))
+        rows = await db.fetch_all(
+            "SELECT external_id, session_id FROM cold_lake_signals "
+            "WHERE channel = 'chat.turn' ORDER BY external_id"
+        )
+        attributed = {
+            row["external_id"]: row["session_id"]
+            for row in rows
+            if row["external_id"] is not None
+        }
+        assert attributed[f"{session}:t-1:user"] == session
+        assert attributed[f"{other}:t-2:user"] == other
+        # The unattributable row stays NULL — honestly, not repaired.
+        assert any(row["session_id"] is None for row in rows)
+        indexes = await db.fetch_all(
+            "SELECT indexname FROM pg_indexes "
+            "WHERE schemaname = current_schema() AND tablename = 'cold_lake_signals'"
+        )
+        assert SESSION_WINDOW_INDEX in {row["indexname"] for row in indexes}
     finally:
         await db.close()
 
