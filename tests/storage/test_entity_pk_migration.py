@@ -36,6 +36,18 @@ from paa.storage.relational.database import Database
 from paa.storage.relational.migrations import SCHEMA_VERSION, description_for
 from paa.storage.relational.postgres import PostgresDatabase
 
+#: The server the gated class runs against, or ``None`` when there is none.
+DSN = os.environ.get("PAA_TEST_POSTGRES_DSN")
+
+#: The gate's minimal and dev shapes name a server while installing no
+#: psycopg (the driver is the ``postgres`` extra, which only the ``all``
+#: shape carries) — there the class skips, because the extras-gated
+#: suites SKIP rather than fail (ci.yml's own contract).
+HAS_PSYCOPG = (
+    importlib.util.find_spec("psycopg") is not None
+    and importlib.util.find_spec("psycopg_pool") is not None
+)
+
 _ENTITY = "hot_serving_entity_index"
 _STAMP = "2026-01-01T00:00:00+00:00"
 

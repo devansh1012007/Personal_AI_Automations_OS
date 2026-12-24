@@ -50,14 +50,13 @@ async def postgres_dsn() -> AsyncIterator[str]:
     """
     if POSTGRES_DSN is None:
         pytest.skip("needs PAA_TEST_POSTGRES_DSN")
-    # The ``postgres`` extra carries the driver, and an install can name a
-    # server without it — CI does exactly that on the minimal and dev gates,
-    # which set the DSN above but do not install the extra. A missing driver
-    # skips rather than errors, the way the s3 lane's ``boto3`` guard does:
-    # a missing driver is a missing driver, not a pass.
-    psycopg = pytest.importorskip(
-        "psycopg", reason="needs the postgres extra (paa[postgres])"
-    )
+    # The driver is optional separately from the server: the gate's minimal
+    # and dev shapes set the DSN job-wide while installing no psycopg (the
+    # driver is the ``postgres`` extra, which only the ``all`` shape
+    # carries), so a user of this fixture that carries no skipif guard of
+    # its own still skips rather than errors — the extras-gated suites
+    # SKIP rather than fail (ci.yml's own contract).
+    psycopg = pytest.importorskip("psycopg")
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
     info = conninfo_to_dict(POSTGRES_DSN)
