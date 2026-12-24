@@ -82,7 +82,7 @@ Runtime.build()
   └─ ChiefOrchestrator
 ```
 
-`src/paa/runtime.py:1358`.
+`src/paa/runtime.py:1371`.
 
 ### 2. Optional backends degrade; they never raise
 
@@ -93,7 +93,7 @@ Each is attempted inside `_try_vector` / `_try_graph` / `_try_queue` /
 in-process fallback with a logged warning. The runtime must boot on a laptop
 with only core dependencies installed.
 
-`src/paa/runtime.py:1608`, `:1621`, `:1631`, `:1876`.
+`src/paa/runtime.py:1621`, `:1634`, `:1644`, `:1889`.
 
 ### 3. No generative reasoning in the control path
 
@@ -119,7 +119,7 @@ machine, so the default is a workspace jail + Job Object caps + AST pre-scan,
 documented as materially weaker than gVisor. A caller can branch on
 `isolation_level.is_real_containment`.
 
-`src/paa/sandbox/base.py:56`, `docs/adr/0006`.
+`src/paa/sandbox/base.py:99`, `docs/adr/0006`.
 
 ### 6. Provider-agnostic model layer with explicit escalation
 
@@ -192,9 +192,9 @@ These are deliberate, documented, and cited in source:
 
 | Deviation | Where | Rationale |
 |---|---|---|
-| Embedded SQLite/Qdrant/Kuzu instead of Postgres/Redis/S3 | ADR-0001–0005, `config.py:74` | Target machine has ~3.5 GB free RAM, no Docker |
-| gVisor unavailable; pluggable sandbox | ADR-0006, `config.py:531` | Windows target, no runsc |
-| Provider-agnostic models; explicit escalation | ADR-0007/0015, `config.py:726` | vLLM needs CUDA + 8.5 GB VRAM |
+| Embedded SQLite/Qdrant/Kuzu instead of Postgres/Redis/S3 | ADR-0001–0005, `config.py:79` | Target machine has ~3.5 GB free RAM, no Docker |
+| gVisor unavailable; pluggable sandbox | ADR-0006, `config.py:533` | Windows target, no runsc |
+| Provider-agnostic models; explicit escalation | ADR-0007/0015, `config.py:728` | vLLM needs CUDA + 8.5 GB VRAM |
 | Idempotency key includes `attempt` + `discriminator` | ADR-0008, `src/paa/ledger/events.py:104` | Retries must be possible |
 | Head projection replaces partial recovery index | ADR-0010, `ledger/store.py:48` | Partial index never shrinks |
 | `EXECUTION_COMPLETED` is per-step, not terminal | ADR-0010, `core/types.py:273` | Treating it as terminal skips remaining steps |

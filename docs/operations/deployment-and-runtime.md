@@ -26,21 +26,21 @@ live-server run still needs a pass (parity + backend verification pending).
 
 ## Runtime startup
 
-Programmatic: `Runtime.build()` (`src/paa/runtime.py:1358`):
+Programmatic: `Runtime.build()` (`src/paa/runtime.py:1371`):
 1. `Settings()` → `ensure_directories()` creates all state dirs
-   (`config.py:1506`).
+   (`config.py:1564`).
 2. `Database` connects + applies `schema_sqlite.sql`.
 3. `LedgerStore(db)`.
 4. Model router built (or a `model_adapter` injected); `RouterModelAdapter`
    wraps it.
 5. Optional backends: `_try_vector`, `_try_graph`, `_try_queue` — degrade, never
-   raise (`runtime.py:1608-1640`).
+   raise (`runtime.py:1621-1650`).
 6. `_build_agents()` constructs planner, policy, worker, critic, context
-   builders, router (`runtime.py:1938`).
-7. `_acquire_sandbox()` — 40s bounded probe, falls back to subprocess (`runtime.py:1876`).
-8. `ChiefOrchestrator` assembled with all collaborators (`runtime.py:1544`).
+   builders, router (`runtime.py:1951`).
+7. `_acquire_sandbox()` — 40s bounded probe, falls back to subprocess (`runtime.py:1889`).
+8. `ChiefOrchestrator` assembled with all collaborators (`runtime.py:1557`).
 9. `boot_recovery()` runs `RecoveryEngine.boot_sweep()` before accepting work
-   (`runtime.py:1317`).
+   (`runtime.py:1330`).
 
 CLI one-shot commands build a `Runtime`, do one thing, print, and close
 (`cli/main.py:118`). `paa serve` builds one `Runtime`, starts the `Daemon` and
@@ -97,7 +97,7 @@ preview tick plus ~6h of cadence — but only if you know to look.
 **Restore is cold-lake replay, not code revert.** Reverting the curator code
 changes future behaviour; it does not bring deleted facts back. To restore a
 deleted fact, re-run the creator over its persisted signal: facts carry
-`source_signal_id` into `cold_lake_signals` (`src/paa/memory/facts.py:295`),
+`source_signal_id` into `cold_lake_signals` (`src/paa/memory/facts.py:852`),
 and `MemoryCreator.run_batch` claims `unprocessed` signals
 (`src/paa/memory/creator.py:1442`). The operator steps are: set the affected
 signal(s) back to `unprocessed`, then `paa memory drain` (or
@@ -108,7 +108,7 @@ still apply on replay. Code revert restores neither the facts nor the
 retention clocks — `use_count`/`last_queried_at` reset on replay.
 
 **Backlog watch (no throttle dial).** `drain_pending_embeddings` moves one
-batch of 100 per call (`src/paa/memory/creator.py:1867`) and the daemon
+batch of 100 per call (`src/paa/memory/creator.py:1875`) and the daemon
 drain-calls back-to-back while signals keep arriving
 (`src/paa/daemon.py:254`), so a large backlog drains at embedder speed with
 no rate dial — observe `memory.embedding_drain` `pending_count`
@@ -145,7 +145,7 @@ All state under `PAA_HOME` (default `~/.paa`, outside the repo):
 - `GET /health` returns backend type names and open task count
   (`api/app.py:71`).
 - `src/paa/observability/` (logging, metrics, tracing, runs) is wired into
-  the runtime's run door (`runtime.py:1531` builds the tracer), queryable with
+  the runtime's run door (`runtime.py:1544` builds the tracer), queryable with
   `paa runs list/show`, and tested —
   the SPAN-to-EVENT correspondence asserted against the ledger's own rows,
   runtime telemetry persistence, and the OTLP egress bridge over a real wire

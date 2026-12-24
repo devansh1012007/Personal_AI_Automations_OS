@@ -961,19 +961,32 @@ class Runtime:
             goal = await self._recorded_request_field(correlation_id, "goal")
             text = goal if isinstance(goal, str) else ""
             # The manager door's own contract, the same one the CLI parses:
-            # the goal carries the operator's decomposition as JSON.
+            # the goal carries the operator's decomposition as JSON. The
+            # shape it must take is stated once, on the manager's
+            # declaration (``goal_contract``), and rendered into both
+            # refusals below — the same source the CLI door and ``pipeline
+            # inspect`` render from (#139).
+            manager_row = registry.get(ManagerPipeline.name)
+            # Unreachable while the built-ins ship (the manager row is
+            # registered in every registry); kept honest anyway: the
+            # refusals degrade to their pre-contract wording rather than
+            # crash on a row that is somehow absent.
+            contract = (
+                manager_row.declaration.goal_contract if manager_row else None
+            )
+            goal_shape = f" {contract}" if contract else ""
             try:
                 decomposition = json.loads(text) if text.strip() else None
             except json.JSONDecodeError as exc:
                 raise PaaError(
                     f"a builtin.manager task's goal must be the JSON "
-                    f"decomposition: {exc}",
+                    f"decomposition:{goal_shape} (parse failed: {exc})",
                     actual=ManagerPipeline.name,
                 ) from exc
             if not isinstance(decomposition, dict):
                 raise PaaError(
-                    "a builtin.manager task's goal must be a JSON object: "
-                    '{"delegations": [{"pipeline": ..., "goal": ...}, ...]}',
+                    f"a builtin.manager task's goal must be a JSON object:"
+                    f"{goal_shape}",
                     actual=ManagerPipeline.name,
                 )
             task = PipelineTask(

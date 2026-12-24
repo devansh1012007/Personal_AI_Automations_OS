@@ -98,8 +98,8 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 
 *After:*
 1. Steps 1-4 unchanged (rule-based default preserved).
-2. Operator runs `paa memory facts <entity>` or `GET /memory/facts?entity=...` → reads `hot_serving_active_facts` via `FactRepository.query_facts` `[facts.py:948]`.
-3. Operator runs `paa memory search <text>` or `GET /memory/search` → `FactRepository.search_facts_by_text` `[facts.py:1003]`.
+2. Operator runs `paa memory facts <entity>` or `GET /memory/facts?entity=...` → reads `hot_serving_active_facts` via `FactRepository.query_facts` `[facts.py:1240]`.
+3. Operator runs `paa memory search <text>` or `GET /memory/search` → `FactRepository.search_facts_by_text` `[facts.py:1295]`.
 4. Operator runs `paa memory drain` or `POST /memory/drain` → triggers `creator.run_batch` on demand.
 5. Opt-in: `PAA_MODELS__EXTRACTION_MODEL` → LLM-backed `FactExtractor` called by `MemoryCreator` instead of `RuleBasedExtractor` for placed facts.
 6. Context building: `ContextGatherer` uses LLM ranking within budget, mechanical fallback.
@@ -236,7 +236,7 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 | ID | Type | Description | Likelihood x impact | Mitigation or how to verify | Owner | Status |
 |---|---|---|---|---|---|---|
 | R1 | risk | LLM extractor hallucinates a fact | medium x high | Containment rules apply (stop on suspicion, quarantine, one transaction); rule-based default unchanged | agent | open |
-| R2 | assumption | OpenRouter reachable when `extraction_model` set | medium x medium | Router already has transport retries + 429 handling `[config.py:770-778]`; failure degrades to error, not crash | agent | open |
+| R2 | assumption | OpenRouter reachable when `extraction_model` set | medium x medium | Router already has transport retries + 429 handling `[config.py:780-787]`; failure degrades to error, not crash | agent | open |
 | R3 | question | Should LLM extraction be per-signal opt-in or global config? | — | Global config field (simpler); per-signal can be added later | operator | open |
 
 **Pre-mortem top causes of failure:**

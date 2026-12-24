@@ -121,11 +121,11 @@ responsibility and the files it contains. All paths are repository-relative.
 | `paa recover` | `cli/main.py:575` | `recover` |
 | `paa ledger` | `cli/main.py:268` | `ledger` |
 | `paa gate` | `cli/main.py:548` | `gate` |
-| `paa agent` | `src/paa/cli/coder.py:85` | `register_agent` → `agent` |
+| `paa agent` | `src/paa/cli/coder.py:107` | `register_agent` → `agent` |
 | `paa tui` | `cli/main.py:940` | `tui` |
 | `paa memory` | `cli/main.py:1186` | `memory_app`: facts/search/signals/drain/world-model |
 | `paa observe` | `src/paa/cli/observe.py:136` | `observe`: run a CLI under observation, leave a T1 bundle (SPEC 2 W7) |
-| `paa chat` | `src/paa/cli/chat.py:229` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
+| `paa chat` | `src/paa/cli/chat.py:313` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:139` | stdio MCP server (SPEC 2 W4) |
 | Programmatic runtime | `src/paa/runtime.py:1358` | `Runtime.build()` |
 | API factory | `src/paa/api/app.py:54` | `create_app(runtime)` |
