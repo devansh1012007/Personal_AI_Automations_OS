@@ -1186,8 +1186,13 @@ class ChiefOrchestrator:
         approved: bool,
         resume_phase: TaskPhase | None = None,
         note: str | None = None,
+        approver: Mapping[str, str] | None = None,
     ) -> TaskProjection:
         """Record a human's decision on a parked task.
+
+        ``approver`` is ``{"kind": ..., "id": ...}`` as *asserted* by the
+        caller. It is recorded as ``approver_asserted`` and is not
+        authentication. When omitted the key is absent, as in older events.
 
         Only a real caller reaches this. Nothing in the automated path can
         clear its own gate, which is what makes ``AWAITING_HUMAN_ATTESTATION``
@@ -1213,6 +1218,15 @@ class ChiefOrchestrator:
         in ``ledger/replay.py`` instead of asserting a phase the task had
         not reached.
         """
+        asserted: dict[str, str] | None = None
+        if approver is not None:
+            asserted = {
+                "kind": str(approver.get("kind") or "").strip(),
+                "id": str(approver.get("id") or "").strip(),
+            }
+            if not all(asserted.values()):
+                raise PaaError("an asserted approver needs a non-empty kind and id")
+
         state = await project(self._ledger, correlation_id)
         if state.phase is not TaskPhase.AWAITING_HUMAN:
             raise PaaError(
@@ -1244,6 +1258,7 @@ class ChiefOrchestrator:
                 "note": note,
                 "gate": question.discriminator,
                 "gate_role": question.role,
+                **({"approver_asserted": asserted} if asserted else {}),
             },
             modality=state.modality,
             role=AgentRole.ORCHESTRATOR,

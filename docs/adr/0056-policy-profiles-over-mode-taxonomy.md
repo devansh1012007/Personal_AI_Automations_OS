@@ -105,7 +105,7 @@ table at `src/paa/ledger/profiles.py:125`.
 
 5. **A profile implies its mode; a conflicting explicit mode is refused at
    settings load.** The `PolicySettings.profile` field plus the
-   `_profile_implies_its_mode` validator (`src/paa/config.py:491`) refuse
+   `_profile_implies_its_mode` validator (`src/paa/config.py:521`) refuse
    `PAA_POLICY__PROFILE=read_only` + `PAA_POLICY__MODE=LOCKDOWN` (and any
    other mismatch) instead of precedence-resolving. No consumer needs a
    "profile overrides mode" branch: the settings object *is* the
