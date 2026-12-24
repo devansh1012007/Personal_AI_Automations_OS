@@ -77,7 +77,12 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
     # and is stored unmangled, `drive "<uuid>"` reaches the id parser bare.
     rest = [_unquote(tok) for tok in parts[1:]]
 
-    if head in {"q", ":q", ":quit", "exit", "quit!"}:
+    # `quit` (#145) closes the discoverability hole: the dashboard footer
+    # and help panel advertise `q`, and the natural long spelling answering
+    # "unknown command" was a trap, not a feature. It rides the same QUIT
+    # kind as every other spelling, so the runner's single quit path
+    # (its QUIT break) handles them all identically.
+    if head in {"q", ":q", ":quit", "quit", "exit", "quit!"}:
         return CommandResult(kind=CommandKind.QUIT)
     if head in {"help", "?", "h"}:
         return CommandResult(kind=CommandKind.HELP, note="type 'help' for the command list")
