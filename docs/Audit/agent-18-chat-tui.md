@@ -124,7 +124,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Component: paa.tui.chat.app
 - Location: src/paa/tui/chat/app.py:650-671 (`switch_session` clears the stream without checking `self._turn_task`), src/paa/tui/chat/app.py:611-649 (`new_session`, same), src/paa/tui/chat/app.py:739-789 (`_drive_turn` completion path re-reads `self.chat_screen` and writes rail/system lines unconditionally), widgets.py:294-312 (finalize/mark no-op when no live block remains)
 - Root cause: The turn task is bound to neither the session nor the screen state; after a switch, `chat.stream.clear()` removes the live block, so `finalize_streaming(result.reply)` silently does nothing — the completed reply (which IS in the old session's ledger/cold lake) never appears anywhere. `_update_rail` then fills the *new* session's rail with the old turn's facts, and `self._last_result` is set for `/context` to reconstruct the wrong session's packet (src/paa/tui/chat/app.py:764, 985-1050).
-- Trigger: Ctrl+O -> switch (or /new) while the spinner is live; or send in the new session, which is blocked with "already streaming" (src/paa/tui/chat/app.py:716-721) until the user presses Esc — which cancels the *old* session's turn.
+- Trigger: Ctrl+O -> switch (or /new) while the spinner is live; or send in the new session, which is blocked with "already streaming" (src/paa/tui/chat/app.py:729-734) until the user presses Esc — which cancels the *old* session's turn.
 
 - Expected: Cancel-or-carry the turn on switch; or route its completion to a session-scoped buffer.
 - Actual: Reply invisible; rail/budget/`_last_result` contaminated across sessions; the only way to speak again cancels the old session's in-flight turn (recorded CANCELLED there).
