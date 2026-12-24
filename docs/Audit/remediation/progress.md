@@ -85,17 +85,21 @@ re-applies had closed them; the ledger had not been flipped). The two real gaps:
   202) landed on `audit/p2m-small`, plus row 111's door-level pin
   (`audit/p2m-cli`, merged PR #38) and row 149's newest-window pin.
 
-Row 82 (WorkerContextBuilder available-but-unwired, documented in its own
-docstring) is `WONTFIX-DOCUMENTED` per the plan's judgement-item rule; the
-wiring point is named in the ledger row.
+Row 82 (WorkerContextBuilder available-but-unwired) was reopened by issue
+#82 and closed `FIXED-ON-TOUCH` by the docs reconciliation (`5a351cc9` +
+`b1367045`, branch `fix/82-worker-context-builder`): the module docstring and
+the five docs that restated the enforcement claim now say the builder is
+available-but-unwired — the worker receives no retrieved-context packet at
+all — and a wiring-disclosure test pins the disclosure. The wiring itself
+stays deferred to its owners (the `pipelines/builtin.py` execute stage).
 
 | Severity | Total | Fixed | Remaining |
 |---|---|---|---|
 | CRITICAL | 4 | 4 | 0 |
 | HIGH | 69 | 69 | 0 |
-| MEDIUM | 211 | 210 | 0 (1 wontfix-documented) |
+| MEDIUM | 211 | 211 | 0 |
 | LOW | 389 | 1 | 388 |
-| **Total** | **673** | **284** | **388** |
+| **Total** | **673** | **285** | **388** |
 
 **MEDIUMs remaining: zero.** The open ledger is the 388 LOWs for the P3 themed
 sweeps (doc drift, error-message quality, dead code, judgement triage).
@@ -112,9 +116,9 @@ disposition: `docs/agent-ops/archive/20261218-p2m-verify/reports/W5-low.md`.
 |---|---|---|---|
 | CRITICAL | 4 | 4 | 0 |
 | HIGH | 69 | 69 | 0 |
-| MEDIUM | 211 | 210 | 0 (1 wontfix-documented) |
+| MEDIUM | 211 | 211 | 0 |
 | LOW | 389 | 377 | 0 (12 wontfix-documented) |
-| **Total** | **673** | **660** | **0 (13 wontfix-documented)** |
+| **Total** | **673** | **661** | **0 (12 wontfix-documented)** |
 
 **Every one of the 673 audit findings now carries a terminal status. The
 remediation campaign is complete** — the plan's remaining work is operator-gated
