@@ -75,9 +75,9 @@ is durable before any work (`orchestrator.py` docstring).
 
 `_check_policy()` (`src/paa/pipelines/builtin.py:371`):
 1. Skip if `policy_decision` already present (resume).
-2. `PolicyRiskAgent.run(message, ctx)` (`policy.py:164`):
-   - Permissions check (:218), LOCKDOWN network (`:205`), irreversible ops
-     under SAFE (`:511`), paths (`:428`), operator rules from DB (:243),
+2. `PolicyRiskAgent.run(message, ctx)` (`policy.py:161`):
+   - Permissions check (:218), LOCKDOWN network (`:202`), irreversible ops
+     under SAFE (`:343`), paths (`:428`), operator rules from DB (:243),
      anti-goals (cosine ≥ 0.82 or phrase match, `:270`).
    - Risk score [0,1]; `_needs_gate()` decides human-gate need by mode (`:318`).
 3. Blocked → `POLICY_BLOCKED` (or `SECURITY_VIOLATION` on anti-goal) → phase
