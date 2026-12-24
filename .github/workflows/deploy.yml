@@ -88,7 +88,7 @@ jobs:
           .venv/bin/python -m paa.docssite --out site
 
       - name: configure pages
-        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         with:
           # Pages was not enabled on this repository when the workflow
           # first ran; enablement turns it on here so a fresh checkout
@@ -96,13 +96,13 @@ jobs:
           enablement: true
 
       - name: upload the site artifact
-        uses: actions/upload-pages-artifact@0252fc4ba7626f0298f0cf00902a25c6afc77fa8 # v3.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
 
       - name: deploy to github pages
         id: deployment
-        uses: actions/deploy-pages@f33f41b675f0ab2dc5a6863c9a170fe83af3571e # v4.0.0
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   # ------------------------------------------------------------------
   # The release. Version tags only (v*). A release publishes exactly what

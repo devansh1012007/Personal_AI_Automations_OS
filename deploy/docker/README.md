@@ -49,29 +49,29 @@ daemon configuration — a registry mirror, a log driver, a storage driver —
 merge this file into it instead of replacing it, or the host loses those
 settings along with the daemon.
 
-## What the `runtimeArgs` are for
+## Two runtimes, and why
 
-gVisor does **not** let a container open a host Unix socket merely because the
-socket was bind-mounted into it. The socket has to be named explicitly in the
-runtime's `runtimeArgs`:
+| Runtime | `--host-uds` | Who uses it |
+| --- | --- | --- |
+| `runsc` | unset (gVisor's default, `none`) | the sandbox worker containers |
+| `runsc-uds` | `open` | only a `paa` daemon you choose to run under gVisor |
 
-```json
-"runtimeArgs": [
-  "--host-uds=all"
-]
-```
+The workers run untrusted code and get no host socket: they mount the task
+workspace and nothing else, so they need no `--host-uds` at all. Do not add one
+to `runsc`.
 
-Without them, the `docker` client inside the `paa` container fails with
-`permission denied while trying to connect to the docker API` — an error that
-reads like a socket-permission problem and not like a gVisor problem, and that
-makes the whole gVisor path look half-working. This is the single most likely
-way to get the deployment wrong.
+The `paa` daemon mounts the Docker socket. By default it does not run under
+gVisor. If you put it there, use `runtime: runsc-uds`: gVisor refuses to open a
+bind-mounted host socket without the flag, and the `docker` client then fails
+with `permission denied while trying to connect to the docker API`. `open` lets
+the sandbox connect to an existing socket and cannot create one.
 
-**Both** socket spellings are listed because `/var/run` is a symlink to `/run`
-on the host but not necessarily inside the container, and gVisor matches the
-host Unix-domain sockets. The same flag appears
-in `docker-compose.gvisor.yml` and `docs/deployment/docker.md` — keep the
-three in step.
+`--host-uds` takes a category (`none|open|create|all`), not a list of paths. What
+limits *which* sockets are reachable is what you mount into the container.
+
+**Upgrading:** an older copy of this file registered `runsc` with
+`--host-uds=all`. Remove that argument from `/etc/docker/daemon.json` and restart
+Docker.
 
 ## The path
 

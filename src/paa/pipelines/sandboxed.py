@@ -125,10 +125,16 @@ _RUN_TIMEOUT_SECONDS = 120.0
 #: "what install tested" and "what a run grants" stay one number.
 _RUN_MEMORY_MB = 256
 
-#: The closed status vocabulary a child's result may carry — the
-#: ``PipelineStatus`` values the host itself uses, so a run's terminal
-#: state is never a string the child invented.
-_RESULT_STATUSES = frozenset({status.value for status in PipelineStatus})
+#: The closed status vocabulary a child's result may carry — the frozen
+#: ``paa-pipeline/1`` final-result vocabulary (ADR-0055 §5), stated as a
+#: literal and deliberately **not** derived from :class:`PipelineStatus`:
+#: the enum also carries host-only members the host mints itself
+#: (``not_implemented``, the recorded-not-executed word, #106) that a child
+#: may never emit, so deriving the accepted set from the enum would
+#: silently widen the frozen vocabulary with every host-only word. A
+#: child's stdout carrying one folds to FAILED below, exactly like any
+#: word the enum does not know.
+_RESULT_STATUSES = frozenset({"completed", "failed", "needs_human"})
 
 #: The child's summary as the host carries it, capped at the journal's
 #: reason budget — a longer summary carries risk, not information, and

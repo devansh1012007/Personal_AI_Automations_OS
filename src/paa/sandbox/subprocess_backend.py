@@ -1502,6 +1502,14 @@ class SubprocessSandbox(Sandbox):
             job.terminate()
 
         if IS_WINDOWS:
+            # KNOWN GAP (tracked follow-up): ``taskkill /T`` walks the child
+            # list of a *live* root only — once the root has exited, /T
+            # cannot enumerate its descendants, so a grandchild survives this
+            # fallback whenever the job object is not active (its creation
+            # failed, or the run never created one). The job object above is
+            # the mechanism that actually covers that case on Windows; this
+            # branch is the degraded fallback, and its blind spot is
+            # documented rather than hidden.
             if proc.returncode is None:
                 with contextlib.suppress(Exception):
                     killer = await asyncio.create_subprocess_exec(

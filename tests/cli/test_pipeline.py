@@ -802,7 +802,14 @@ class TestManagerRun:
     def test_manager_runs_two_delegations_end_to_end(
         self, tmp_path: Path
     ) -> None:
-        """Two different workers, aggregated, journalled, traceable."""
+        """Two stub workers, honestly aggregated, journalled, traceable.
+
+        Both delegations are recorded by the host's shared stub runner
+        table — nothing executes — so the aggregate is the host-only
+        ``not_implemented`` (#106): the door prints the word, exits 1,
+        and the journal and the trace carry it. A CI check on the exit
+        code can no longer read unexecuted work as a success.
+        """
         import json
 
         goal = json.dumps(
@@ -816,8 +823,8 @@ class TestManagerRun:
         run = runner.invoke(
             app, ["pipeline", "run", "builtin.manager", "--goal", goal]
         )
-        assert run.exit_code == 0
-        assert "completed" in run.stdout
+        assert run.exit_code == 1
+        assert "not_implemented" in run.stdout
         # The aggregate line and both children are on the surface.
         assert "2 delegation(s)" in run.stdout
         assert "builtin.chat" in run.stdout
@@ -833,6 +840,8 @@ class TestManagerRun:
         assert "PIPELINE_RUN_STARTED" in trace.stdout
         assert "sub_run" in trace.stdout
         assert "PIPELINE_RUN_COMPLETED" in trace.stdout
+        # The run-completed row carries the same honest word.
+        assert "not_implemented" in trace.stdout
 
     def test_manager_refuses_malformed_delegations_cleanly(self) -> None:
         """A non-object goal or a malformed decomposition refuses loudly."""
@@ -895,8 +904,13 @@ class TestManagerRun:
                 "--overlay", str(good),
             ],
         )
-        assert run.exit_code == 0
+        # The overlay applied — and the composition is still a stub
+        # composition: tightening limits does not make unexecuted work
+        # green (#106), so the door confirms the overlay and exits 1
+        # with the host-only status word on the surface.
+        assert run.exit_code == 1
         assert "overlay applied" in run.stdout
+        assert "not_implemented" in run.stdout
 
         bad = tmp_path / "widen.toml"
         bad.write_text("[limits]\nmax_tokens = 999999999\n", encoding="utf-8")
