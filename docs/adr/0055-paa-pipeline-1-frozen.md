@@ -98,7 +98,7 @@ exists at all.
    importing `paa` is the one thing a child SDK must not do — the coupling
    the wire exists to remove would come back as an import. The two copies
    are held equal by test
-   (`tests/pipelines/test_rpc_host.py:447`), which is the strongest
+   (`tests/pipelines/test_rpc_host.py:448`), which is the strongest
    mechanism available offline. The freeze makes that pin cheap: the
    string cannot drift within the major, so the test is a tripwire against
    accident, not a synchronisation burden. A third implementation (a
@@ -145,3 +145,54 @@ To move back: there is no path within the major — renaming or removing
 anything at 1 is not available at any price short of a v2, which is the
 point of this record. The additive rule is the only door, and it only
 opens one way.
+
+## Amendment 2026-12-24 (run 20261224-ux-fixes, T-106 / #106): a host-only status member, and the wire stays three-valued
+
+`PipelineStatus` (`src/paa/pipelines/base.py:318`) gained a fourth
+member: `NOT_IMPLEMENTED = "not_implemented"`, the honest non-success
+for a composition delegation that was **recorded but never executed**
+(the shared stub runner table `default_host_runners` mints for every
+runnable builtin until the real one-shot drivers land — the audits'
+P0-2 follow-up). Before the member existed, that runner fabricated a
+terminal `COMPLETED` for work that never ran, and both production doors
+trusted the word: `paa pipeline run` printed green and exited 0, and
+`Runtime.run`'s execution-run row closed `exit_code=0` (#106).
+
+This record's §5 freeze is **not widened** by the new member, and the
+distinction is now stated in code as well as here:
+
+- **The freeze governs what a *child* may say; the enum is the host's
+  vocabulary.** A host may mint a word no child may emit. The
+  child-facing doors pin their accepted vocabulary to the literal frozen
+  three — `completed` / `failed` / `needs_human` — and never derive it
+  from the enum: the sandboxed adapter's `_RESULT_STATUSES`
+  (`src/paa/pipelines/sandboxed.py:137`) is a literal, and the RPC
+  host's run-result fold (`src/paa/pipelines/rpc_host.py:1077`) refuses
+  any resolved status outside the three, naming the closed vocabulary.
+  Before this amendment the sandboxed door derived its set from the enum
+  (`frozenset({status.value for status in PipelineStatus})`), which is
+  exactly the coupling that would have silently widened the freeze the
+  moment the host needed a word of its own.
+- **A child emitting `not_implemented` folds to FAILED** at both
+  child-facing doors, by the same closed-vocabulary rule as a word
+  nobody knows — pinned by test in both `tests/pipelines/test_sandboxed.py`
+  and `tests/pipelines/test_rpc_host.py`. The child SDK's own copy
+  (`src/paa_pipeline/client.py`, `_RESULT_STATUSES`) is untouched: a
+  child built with it cannot emit the word at all.
+- **The member is additive in the §2 sense**: nothing at 1 is renamed,
+  removed, or made mandatory. An old host replaying a new journal that
+  carries `not_implemented` degrades the child to FAILED — the honest
+  direction (old code refuses to call unexecuted work complete) — and a
+  new host serves a recorded `not_implemented` exactly (the replay fold
+  resolves it; pinned in `tests/pipelines/test_compose.py`).
+- **The aggregate propagates it** (`ManagerPipeline.run`): a composition
+  bearing a `not_implemented` child is never `COMPLETED`, and the
+  precedence is `needs_human` > `failed` > `not_implemented` >
+  `completed`. The two production doors need no edits for this — they
+  already treat only `COMPLETED` as success — which is the acceptance
+  #106 asks for: the CLI exits 1 and the run row closes `exit_code=1`.
+
+The issue's "skipped" criterion maps to the replay's SERVE path: a
+re-run is *served* a recorded child result with zero re-execution, and
+it surfaces with the recorded status — recorded, not skipped, because
+the ledger already owns the distinction.

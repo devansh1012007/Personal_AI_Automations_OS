@@ -19,12 +19,12 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Key behaviors:**
 - `dotenv_value` parses `.env` **without** writing to `os.environ` — provider
   API keys are named per registry row, not stored as settings fields
-  (`config.py:1516`).
+  (`config.py:1526`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
-  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1454`).
+  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1464`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
-  (`config.py:1482`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:1564`).
+  (`config.py:1492`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:1574`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
@@ -308,7 +308,7 @@ grams (`facts.py:146`, refused at `facts.py:574`), because the count proxy's
 `CASE` sum would otherwise hit SQLite's expression-depth limit and be refused
 as "expression tree is too large" — which is not a `QueryRejected` and would
 escape the ladder.
-`supersede` refuses cycles (`memory/facts.py:1156`).
+`supersede` refuses cycles (`memory/facts.py:1172`).
 
 **Known bound:** the parity is exact for ASCII and **bounded** outside it.
 The candidate query folds the *column* with the engine's `lower()`
@@ -475,7 +475,7 @@ passed>0).
 | Structured output invalid | `src/paa/models/router.py:364` | Escalate trigger; `StructuredOutputError` after retries |
 | Policy violation | `policy.py:166` | `STATUS_BLOCKED` verdict → `POLICY_BLOCKED`/`SECURITY_VIOLATION` event |
 | Missing permission | `agents/base.py:333` | `AgentResult.failure` (`PermissionDeniedError`) |
-| Sandbox step failure | `src/paa/pipelines/builtin.py:812` | `VALIDATION_FAILED`; retry up to `max_step_retries` |
+| Sandbox step failure | `src/paa/pipelines/builtin.py:813` | `VALIDATION_FAILED`; retry up to `max_step_retries` |
 | Validation failure | `validation/engine.py:235` | Binary FAIL; critic can only downgrade |
 | Sandbox memory breach | `watchdog.py` | Kill; `killed_reason="memory"` |
 | Queue depth (backpressure) | `backpressure.py:115` | Degrade modality / shed discretionary ingestion (HTTP 429) |

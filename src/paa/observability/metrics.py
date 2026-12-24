@@ -220,6 +220,60 @@ METRIC_SPECS: Final[dict[str, MetricSpec]] = dict(
             "Duration of one finished span, labelled by span name. The "
             "tracer's companion metric — not an RFC §10.1 name.",
         ),
+        _spec(
+            "model_calls",
+            MetricKind.COUNTER,
+            "calls",
+            "Structured model calls with the selected provider and model labels.",
+        ),
+        _spec(
+            "model_unreported_calls",
+            MetricKind.COUNTER,
+            "calls",
+            "Model calls for which the provider supplied no token usage.",
+        ),
+        _spec(
+            "model_unattributed_calls",
+            MetricKind.COUNTER,
+            "calls",
+            "Usage samples that could not be associated with an active run.",
+        ),
+        _spec(
+            "model_prompt_tokens",
+            MetricKind.COUNTER,
+            "tokens",
+            "Provider-reported prompt tokens; unknown counts are not added.",
+        ),
+        _spec(
+            "model_completion_tokens",
+            MetricKind.COUNTER,
+            "tokens",
+            "Provider-reported completion tokens; unknown counts are not added.",
+        ),
+        _spec(
+            "model_escalations",
+            MetricKind.COUNTER,
+            "calls",
+            "Model calls served by the configured frontier provider after escalation.",
+        ),
+        _spec(
+            "model_failures",
+            MetricKind.COUNTER,
+            "calls",
+            "Structured model calls that raised before returning a response.",
+        ),
+        _spec(
+            "sandbox_step_peak_rss_mb",
+            MetricKind.HISTOGRAM,
+            "MB",
+            "Measured peak RSS reported by an individual sandbox step.",
+        ),
+        _spec(
+            "sandbox_steps_unmeasured",
+            MetricKind.COUNTER,
+            "steps",
+            "Sandbox steps whose watchdog did not report a peak RSS measurement.",
+        ),
     )
 )
 
