@@ -56,7 +56,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:625-635, MEMORY_RECALL_CONSULTED), episodic_turns fence (718-747), remember (637-716, user extracted / assistant episodic-only), _consult_semantic probes (796-825), quarantine exclusion (807-814; context_bundle.py:423-424).
 6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:275-299) -> bounded rounds (1117-1139) -> dispatch_skill (extensions.py:863-964: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
 7. **Console install/activate**: screens.py:990-1086 -> ConsoleService.install (console.py:448-465) -> ChatExtensionSurface.install (extensions.py:515-616, five gates, zero-trace refusal).
-8. **Dashboard TUI (`paa tui`)**: run_tui loop (src/paa/tui/runner.py:850-966) -> dispatch (dispatcher.py:53-186) -> _execute gate/new/drive (672-778) -> clear_human_gate (orchestrator.py:1182-1253).
+8. **Dashboard TUI (`paa tui`)**: run_tui loop (src/paa/tui/runner.py:850-966) -> dispatch (dispatcher.py:53-186) -> _execute gate/new/drive (672-778) -> clear_human_gate (orchestrator.py:1182-1269).
 9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1075-1081); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:185-201 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
 
 ## Findings
@@ -66,7 +66,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness / security
 - Component: paa.tui (dashboard runner + dispatcher)
-- Location: src/paa/tui/runner.py:752-755 (`decision = args.get("approved", "")`; `approved: bool | None = decision == "y"`), src/paa/tui/dispatcher.py:174-177 (approved may be `""` when no flag given), src/paa/agents/orchestrator.py:1240 (`approved=False` emits `HUMAN_GATE_REJECTED`)
+- Location: src/paa/tui/runner.py:752-755 (`decision = args.get("approved", "")`; `approved: bool | None = decision == "y"`), src/paa/tui/dispatcher.py:174-177 (approved may be `""` when no flag given), src/paa/agents/orchestrator.py:1249 (`approved=False` emits `HUMAN_GATE_REJECTED`)
 - Root cause: The dispatcher intentionally permits `gate <id>` with neither `--approve` nor `--reject` (usage string at dispatcher.py:135-137 shows the flags as optional; `approved` stays `None` -> `args["approved"]=""`). The runner collapses that third state into `False` because it only tests `== "y"`.
 - Trigger: Operator types `gate <correlation-id>` to inspect/clear a parked task without remembering the flag.
 - Expected: Refuse with the usage message, or treat flag-less as a display command.
@@ -215,7 +215,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Location: src/paa/tui/dispatcher.py:132-173 (`--note=`/`--note ` tokens are parsed into `args["note"]`; the comment notes the rationale rides clear_human_gate into the ledger record), src/paa/tui/runner.py:756-758 (reads `args.get("note")` — the dispatcher now sets the key)
 - Root cause: The note never enters `CommandResult.args`; the runner-side consumer is dead code.
 - Trigger: `gate <id> --approve --note=reason`.
-- Expected: Note persisted on the `HUMAN_GATE_*` payload (`note` field, orchestrator.py:1240-1244 accepts it).
+- Expected: Note persisted on the `HUMAN_GATE_*` payload (`note` field, orchestrator.py:1249-1253 accepts it).
 - Actual: `note=None` written; the attestation loses the human's stated reason.
 - Impact: Weakens the audit value of gate decisions; a comment asserts behavior the code does not have.
 - Recommended fix: Parse the note into args (handling both `--note=v` and `--note v`) and pass it through.
