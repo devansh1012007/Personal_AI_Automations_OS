@@ -640,7 +640,7 @@ jobs:
   platforms:
     name: platform tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60  # diagnostic (temporary): let the suite report failures instead of cancelling at 30
     strategy:
       fail-fast: false
       matrix:
