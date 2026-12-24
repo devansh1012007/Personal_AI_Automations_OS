@@ -61,9 +61,18 @@ a protected directory (the child is not root). Symlinks are never chmod'd
 mode, so a link inside the writable area pointing at a protected path
 writes into a read-only inode and fails. If a chmod fails mid-window the
 partial window is rolled back and the call is refused with
-``PROTECTED_PATH_UNENFORCEABLE`` — never silently degraded — and on
-non-POSIX hosts (where mode bits cannot bind the child the way the claim
-requires) every call is refused the same way.
+``PROTECTED_PATH_UNENFORCEABLE`` — never silently degraded — and a host
+where the window's *file* clause cannot bind at all is refused the same
+way. On Windows the window takes the read-only-attribute form: ``chmod``
+to ``0444`` sets the attribute, an ordinary same-user open-for-write
+fails with access denied exactly as it fails against a ``0444`` inode,
+and the same disclosed hole exists on both platforms — the owner can
+clear the mark (``chmod`` on POSIX, the attribute on Windows), which is
+what the scan and the backstop are for. What Windows cannot carry is the
+directory clause: the attribute is not consulted for create/delete/
+rename, so protected directories are left out of the window there rather
+than chmod'd into a mark the OS ignores, and directory-level drift is
+the backstop's to fail after the fact.
 
 **Layer 3 — the drift backstop**: the protected set is probed (size,
 mtime, content digest for files within a cap) before the child starts and
@@ -92,7 +101,10 @@ changes inside protected directories, and the backstop fails the call as
 ``PROTECTED_PATH_DRIFT`` when the protected set changed anyway — after
 the fact, detection rather than prevention, which is exactly why the
 backstop exists. The enforcement guarantee is scoped to the subprocess
-backend on POSIX. Container backends mount the same workspace read-write
+backend, in the two forms the window takes: on POSIX the mode bits bind
+file writes *and* directory membership; on Windows the read-only
+attribute binds file writes while directory membership is the
+backstop's to detect. Container backends mount the same workspace read-write
 and their children run as unverified users (a root-in-container user
 defeats mode bits outright), so ``protected_paths_enforced=True`` asserts
 *the three layers ran on this call*; the verified enforcement claim behind
@@ -181,13 +193,17 @@ OUTPUT_CAP_BYTES: int = 64 * 1024
 #: backstop — and every refusal names its reason
 #: (``REASON_PROTECTED_REFERENCE`` / ``REASON_PROTECTED_UNENFORCEABLE`` /
 #: ``REASON_PROTECTED_DRIFT``). The *guarantee* the flag stands for is
-#: scoped to the subprocess backend on POSIX: a same-user, non-root child
-#: cannot write what the window made read-only, cannot slip a listed
-#: reference spelling past the scan, and cannot leave the protected set
-#: changed without the backstop failing the call. It is not a claim about
-#: container backends (unverified against a container user, which may be
-#: root) and not a claim that a same-user child cannot ``chmod`` — mode
-#: changes need only ownership, and the drift backstop is the layer that
+#: scoped to the subprocess backend, in the two forms the window takes:
+#: on POSIX the mode bits bind file writes and directory membership; on
+#: Windows the read-only attribute binds file writes while directory
+#: membership falls to the backstop's detection. Either way a same-user,
+#: non-root child cannot write what the window made read-only, cannot
+#: slip a listed reference spelling past the scan, and cannot leave the
+#: protected set changed without the backstop failing the call. It is not
+#: a claim about container backends (unverified against a container
+#: user, which may be root) and not a claim that a same-user child
+#: cannot clear the mark — mode bits on POSIX, the attribute on Windows;
+#: ownership suffices for both, and the drift backstop is the layer that
 #: catches them.
 PROTECTED_PATHS_ENFORCED: bool = True
 
@@ -371,7 +387,11 @@ def _parse_bool(value: Any, field: str) -> tuple[bool | None, str | None]:
 #: Modes the read-only window applies. ``0444`` blocks open-for-write on a
 #: file; ``0555`` blocks creation, deletion and rename inside a directory.
 #: Neither blocks a same-user ``chmod`` (ownership suffices) — the scan and
-#: the drift backstop are the layers that cover mode tampering.
+#: the drift backstop are the layers that cover mode tampering. The
+#: ``0555`` directory binding is POSIX-only: on Windows the ``0444``
+#: file pair is still applied (the read-only attribute a ``0444`` chmod
+#: sets does bind same-user opens for write) while directories are
+#: dropped from the plan — see :func:`_window_chmod_plan`.
 _READONLY_FILE_MODE = 0o444
 _READONLY_DIR_MODE = 0o555
 
@@ -465,15 +485,21 @@ class _DriftProbe:
 
 
 def _enforcement_supported() -> bool:
-    """Whether the read-only window can actually bind a child here.
+    """Whether the read-only window can bind a child's writes here at all.
 
-    POSIX only: mode bits bind a same-user child's writes there, and that
-    is the platform the verified claim is made on. Elsewhere (Windows) the
-    directory modes are not enforced by the OS and the read-only attribute
-    does not deliver the contract, so the tool refuses rather than run
-    with a window it cannot honour.
+    Both supported platforms have a binding form of the window's file
+    clause — POSIX mode bits, and on Windows the read-only attribute a
+    ``0444`` chmod sets — and each fails an ordinary same-user
+    open-for-write (and each can be cleared by the owner afterwards,
+    which is what the scan and the backstop cover). The platform split
+    that *does* exist — directory membership binds only on POSIX — is
+    handled inside :func:`_window_chmod_plan`, which drops the directory
+    pairs on Windows rather than chmod'ing a mark the OS will not
+    enforce. This gate stays for a host where neither form binds: a
+    window that cannot hold anything is a lie, and the tool refuses it
+    outright rather than run under one.
     """
-    return os.name == "posix"
+    return os.name in ("posix", "nt")
 
 
 def _script_tokens(script: str) -> list[str]:
@@ -745,13 +771,22 @@ def _window_chmod_plan(obj: _ProtectedObject) -> list[tuple[Path, int]]:
             return []
         return [(obj.resolved, _READONLY_FILE_MODE)]
     if stat.S_ISDIR(target_mode):
-        plan = [(obj.resolved, _READONLY_DIR_MODE)]
+        # The directory pairs are POSIX-only: ``0555`` binds membership
+        # changes (create/delete/rename) there, while the Windows
+        # read-only attribute is not consulted for those operations —
+        # chmod'ing a directory on Windows would record a "protected"
+        # mark the OS ignores, which is exactly the silent degrade this
+        # layer refuses. The files inside keep their ``0444`` pair on
+        # both platforms (the attribute does bind file opens for write),
+        # and directory-level drift stays the backstop's job on Windows.
+        plan = [] if IS_WINDOWS else [(obj.resolved, _READONLY_DIR_MODE)]
         for dirpath, dirnames, filenames in os.walk(obj.resolved, followlinks=False):
             for name in dirnames:
                 candidate = Path(dirpath) / name
                 if candidate.is_symlink():
                     continue  # never chmod through a link
-                plan.append((candidate, _READONLY_DIR_MODE))
+                if not IS_WINDOWS:
+                    plan.append((candidate, _READONLY_DIR_MODE))
             for name in filenames:
                 candidate = Path(dirpath) / name
                 if candidate.is_symlink():
@@ -875,9 +910,10 @@ class BashTool:
         "network), plus stdout/stderr capped at 64KB combined. "
         "protected_paths_enforced is True: scripts referencing a protected "
         "path (.git, .env*, PAA_HOME) are refused before execution, "
-        "protected objects are made read-only for the duration of the "
-        "child, and the protected set is re-probed afterwards (drift fails "
-        "the call). Non-POSIX hosts are refused as unenforceable. "
+        "protected files are made read-only for the duration of the "
+        "child, and the protected set is re-probed afterwards (drift "
+        "fails the call; on Windows directory membership is caught by "
+        "the backstop rather than write-blocked). "
         "Mutating: prompts in ASK mode and is refused in PLAN mode."
     )
 
@@ -1058,8 +1094,10 @@ class BashTool:
         honest answers are ``False`` for confinement and severance — the
         cwd is jailed, not chrooted, and the host network stack is shared —
         while ``protected_paths_enforced`` is ``True``: the three layers
-        the module docstring names run on every call, with their verified
-        guarantee scoped to this subprocess backend on POSIX.
+        the module docstring names run on every call, the window's file
+        clause binding through mode bits on POSIX and the read-only
+        attribute on Windows, with directory membership a POSIX-only
+        prevention that the backstop detects elsewhere.
         """
         isolation = self._sandbox.isolation_level
         severed = (not allow_network) and (isolation >= IsolationLevel.NAMESPACE)

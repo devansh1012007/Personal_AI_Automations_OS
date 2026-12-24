@@ -61,7 +61,7 @@ Emitter sites read (with 40–90 lines of context each):
 - src/paa/coder/journal.py:478-661 (before/denied/after + `_blobbed`)
 - src/paa/pipelines/journal.py:214-363 (CallJournal)
 - src/paa/pipelines/packages.py:354-423 (_PackageJournal)
-- src/paa/pipelines/conformance.py:1117-1161 (seed lineage)
+- src/paa/pipelines/conformance.py:1149-1193 (seed lineage)
 - src/paa/chat/session.py:280-349; src/paa/chat/extensions.py:132-200
 - src/paa/thread/journal.py:60-139; src/paa/thread/engine.py:230-299
 - src/paa/evals/runner.py:255-314, 435–455; src/paa/cli/coder.py:200-249
@@ -230,7 +230,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Root cause: ADR-0046 deliberately makes unknown stored event-type strings raise (`_row_to_event`, src/paa/ledger/store.py:490-508) — correct for lineage reads. But the head projection parses the enum per row, so `open_correlations()` raises on the first unknown head row, and `boot_sweep` calls it (and `verify_all_chains`) before the per-lineage error isolation begins — the sweep's own rule "one bad lineage must not abort the sweep" (src/paa/ledger/recovery.py:1139) does not hold for this failure class.
 - Trigger: mixed-version fleet — an open lineage whose latest event was written by a newer binary (e.g. a coder event at the head of an open coder lineage) read by an older binary.
 - Expected: per ADR-0046 "the failure is a raised ValueError on first read of *that lineage*" — the refusal is by design, but the sweep is supposed to degrade per-lineage.
-- Actual: `boot_sweep` raises before scanning anything; `orchestrator.boot()` (orchestrator.py:910) raises; `api/app.py:148`, `cli/main.py:606`, `tui/runner.py` (six call sites) all raise; the runtime cannot start on the shared home. Arguably consistent with the ADR's "refuse to open the forward-written home, loudly" — hence Low, not Medium — but the blast radius is "everything that lists open correlations", which no ADR states.
+- Actual: `boot_sweep` raises before scanning anything; `orchestrator.boot()` (orchestrator.py:910) raises; `api/app.py:148`, `cli/main.py:615`, `tui/runner.py` (six call sites) all raise; the runtime cannot start on the shared home. Arguably consistent with the ADR's "refuse to open the forward-written home, loudly" — hence Low, not Medium — but the blast radius is "everything that lists open correlations", which no ADR states.
 - Recommended fix: catch the `ValueError` per head row in `open_correlations` (returning an opaque marker or skipping with a logged problem) so the sweep can still report the lineages it can read, or wrap the verify+list phase of `boot_sweep` in the same per-lineage isolation the recovery loop already has.
 - Missing test: a head row + ledger row carrying an unknown event-type string → `boot_sweep` completes and reports the lineage (as `UNRECOVERABLE` or a named new outcome) instead of raising.
 
