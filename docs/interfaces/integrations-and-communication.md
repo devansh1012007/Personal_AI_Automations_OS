@@ -80,7 +80,7 @@ the ingestion API on `127.0.0.1:8787` (`AGENTS.md:217`).
 
 S3 credentials: `s3_access_key_env` / `s3_secret_key_env` store env-var
 **names** (default `PAA_S3_ACCESS_KEY` / `PAA_S3_SECRET_KEY`), never
-values (`config.py:159`–`:131`).
+values (`config.py:169`–`:131`).
 
 ## 3. Internal (in-process) communication
 
@@ -121,7 +121,7 @@ uvicorn over the FastAPI app plus the daemon loops over one shared runtime
 
 ## 5. Timeouts, retries, idempotency
 
-- Model: `request_timeout_seconds=120`, `max_retries=2` (`config.py:392`).
+- Model: `request_timeout_seconds=120`, `max_retries=2` (`config.py:402`).
 - Structured output: `max_retries` repair attempts per provider (`models/base.py:906`).
 - Task step: `max_step_retries=2` per step (`src/paa/agents/orchestrator.py:186`); `EXECUTION_STARTED`
   uses `attempt` + `discriminator="step-N"` for idempotency.
