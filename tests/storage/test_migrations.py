@@ -75,6 +75,7 @@ from paa.storage.relational.migrations import (
     MIGRATIONS,
     SCHEMA_PLACEHOLDER,
     SCHEMA_VERSION,
+    SESSION_WINDOW_INDEX,
     Migration,
     _is_absent_version_log,
     description_for,
@@ -393,7 +394,8 @@ def _rebuild_marketplace_without_pipeline(conn: sqlite3.Connection) -> None:
 def _reverse_shape_after(path: Path, *, drop_arrival: bool) -> None:
     """Undo every SQLite shape change the versions above the target made.
 
-    One helper, used by all three downgrade helpers: version 8's fact norm
+    One helper, used by all the downgrade helpers: version 9's session
+    column and its window index on the cold lake, version 8's fact norm
     columns, version 7's marketplace rebuild, version 6's norm columns (with
     the FTS trigger swap), version 5's tier columns, and — when
     ``drop_arrival`` — version 2's arrival columns and the triggers that
@@ -403,6 +405,8 @@ def _reverse_shape_after(path: Path, *, drop_arrival: bool) -> None:
     """
     conn = _raw(path)
     try:
+        conn.execute(f"DROP INDEX IF EXISTS {SESSION_WINDOW_INDEX}")
+        conn.execute("ALTER TABLE cold_lake_signals DROP COLUMN session_id")
         conn.execute(
             "ALTER TABLE hot_serving_active_facts DROP COLUMN object_value_norm"
         )
@@ -427,6 +431,18 @@ def _reverse_shape_after(path: Path, *, drop_arrival: bool) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def _downgrade_to_v8(path: Path) -> None:
+    """Turn a current database back into the version-8 state.
+
+    The inverse of version 9 alone — the session column and its window
+    index dropped, the log rewound to 8 — so a test can carry a database
+    that has chat rows but no session attribution from v8 to v9 and watch
+    the backfill fill it.
+    """
+    _reverse_shape_after(path, drop_arrival=False)
+    _rewind_versions(path, 8)
 
 
 def _downgrade_to_v1(path: Path) -> None:
@@ -1114,18 +1130,25 @@ async def test_a_version_3_database_is_migrated_forward(tmp_path: Path) -> None:
 
 
 async def test_the_arrival_column_is_the_last_column_of_its_table(db: Database) -> None:
-    """The migration appends the column, so the schema has to declare it last.
+    """The migration appends its column, so the schema has to declare it last.
 
     ``ALTER TABLE ... ADD COLUMN`` puts the new column at the end of the
     table, so a migrated table's column order matches a fresh one's only
-    because ``arrival_seq`` is declared last in the schema file. A column
-    added to the file above it would leave the two orders different — and
-    the fresh-versus-migrated comparison would then fail, which is what
-    this test is here to explain.
+    because every migration-added column is declared last in the schema
+    file, in migration order. On ``queue_messages`` the v2 arrival column
+    is the last one added; on ``cold_lake_signals`` v9's session column
+    (#107) sits above it, because v9 appended after v2 — a column added to
+    the file above them would leave the two orders different, and the
+    fresh-versus-migrated comparison would then fail, which is what this
+    test is here to explain.
     """
     columns = await _columns(db)
-    for table, sequence in ARRIVAL_SEQUENCES.items():
-        assert columns[table][-1][0] == sequence.column
+    assert (
+        columns["queue_messages"][-1][0] == ARRIVAL_SEQUENCES["queue_messages"].column
+    )
+    cold = [name for name, *_ in columns["cold_lake_signals"]]
+    assert cold[-1] == "session_id"
+    assert cold[-2] == ARRIVAL_SEQUENCES["cold_lake_signals"].column
 
 
 async def test_a_migrated_database_fills_arrival_seq_in_order(tmp_path: Path) -> None:
@@ -1208,6 +1231,180 @@ async def test_the_migration_backfills_the_rows_that_already_existed(
             "SELECT id, arrival_seq FROM queue_messages ORDER BY arrival_seq"
         )
         assert [r["arrival_seq"] for r in rows] == [1, 2, 3]
+    finally:
+        await db.close()
+
+
+# ---------------------------------------------------------------------------
+# Version 9 — the session column on the chat signal row (#107)
+# ---------------------------------------------------------------------------
+
+
+def _insert_chat_signal_raw(
+    path: Path,
+    signal_id: str,
+    *,
+    external_id: str | None,
+    raw_payload: str,
+    channel: str = "chat.turn",
+) -> None:
+    """Write one pre-v9 signal row behind the runtime's back."""
+    conn = _raw(path)
+    try:
+        conn.execute(
+            "INSERT INTO cold_lake_signals "
+            "(id, received_at, channel, external_id, raw_payload, content_hash) "
+            "VALUES (?, '2026-01-01T00:00:00+00:00', ?, ?, ?, '0')",
+            (signal_id, channel, external_id, raw_payload),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_the_v9_reversal_really_removed_the_session_shape(
+    tmp_path: Path,
+) -> None:
+    """The reversal is a fact the suite checks, not one it assumes.
+
+    A v8 database has neither the session column nor the window index, and
+    without this check a reversal that quietly stopped reversing them would
+    leave every v9 step guard-satisfied — the ``ALTER TABLE ... ADD
+    COLUMN``, the ``CREATE INDEX`` and the backfill never executed by any
+    test, and the suite unable to tell.
+    """
+    path = tmp_path / "paa.db"
+    db = Database(path)
+    await db.connect()
+    await db.close()
+    _downgrade_to_v8(path)
+
+    conn = _raw(path)
+    try:
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(cold_lake_signals)")
+        }
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+    finally:
+        conn.close()
+
+    assert "session_id" not in columns
+    assert SESSION_WINDOW_INDEX not in indexes
+
+
+async def test_v9_backfills_the_session_from_the_payload_and_the_external_id(
+    tmp_path: Path,
+) -> None:
+    """A v8 database with chat rows migrates so every attributable row is.
+
+    The backfill's two derivations, both pinned: the payload's
+    ``session_id`` (the channel's documented contract, covering any
+    writer's rows) and — for rows whose payload cannot be read — the
+    ``external_id`` prefix the runtime's own writers stamp
+    (``<session_id>:<turn_id>:<role>``). A chat row that names a session
+    neither way is honestly unattributable and stays NULL, and a row on
+    another channel is not the backfill's to attribute at all.
+    """
+    path = tmp_path / "paa.db"
+    db = Database(path)
+    await db.connect()
+    await db.close()
+    _downgrade_to_v8(path)
+
+    session = "00000000-0000-0000-0000-0000000000aa"
+    other = "00000000-0000-0000-0000-0000000000bb"
+    _insert_chat_signal_raw(
+        path,
+        "s-payload",
+        external_id=f"{session}:t-1:user",
+        raw_payload=f'{{"session_id": "{session}", "role": "user", "text": "a"}}',
+    )
+    # The external-id fallback: a payload that names no session (a foreign
+    # writer, or one whose payload is not a document) is attributed from
+    # the stamped external id alone.
+    _insert_chat_signal_raw(
+        path,
+        "s-external",
+        external_id=f"{other}:t-2:user",
+        raw_payload='{"role": "user", "text": "b"}',
+    )
+    # Unattributable: no session in the payload, no session-bearing
+    # external id. NULL is the honest value, not an error to repair.
+    _insert_chat_signal_raw(
+        path,
+        "s-none",
+        external_id=None,
+        raw_payload='{"role": "user", "text": "c"}',
+    )
+    # Not the backfill's to attribute: another channel's rows are left
+    # alone even when their payload happens to carry a session-shaped key.
+    _insert_chat_signal_raw(
+        path,
+        "s-other-channel",
+        external_id="webhook-1",
+        raw_payload=f'{{"session_id": "{session}", "text": "d"}}',
+        channel="webhook",
+    )
+
+    db = Database(path)
+    await db.connect()
+    try:
+        assert await _versions(db) == list(range(1, SCHEMA_VERSION + 1))
+        rows = {
+            row["id"]: row["session_id"]
+            for row in await db.fetch_all(
+                "SELECT id, session_id FROM cold_lake_signals"
+            )
+        }
+        assert rows["s-payload"] == session
+        assert rows["s-external"] == other
+        assert rows["s-none"] is None
+        assert rows["s-other-channel"] is None
+
+        # The index the bounded read seeks arrived with the column.
+        index_rows = await db.fetch_all(
+            "SELECT name FROM sqlite_master WHERE type = 'index' "
+            "AND tbl_name = 'cold_lake_signals'"
+        )
+        names = {row["name"] for row in index_rows}
+        assert SESSION_WINDOW_INDEX in names
+
+        # And the second connect is a no-op: the version is current, the
+        # backfill does not re-run, and nothing moves.
+        await db.close()
+        db = Database(path)
+        await db.connect()
+        rows_again = {
+            row["id"]: row["session_id"]
+            for row in await db.fetch_all(
+                "SELECT id, session_id FROM cold_lake_signals"
+            )
+        }
+        assert rows_again == rows
+    finally:
+        await db.close()
+
+
+async def test_the_migration_really_adds_the_session_column_the_reversal_removed(
+    tmp_path: Path,
+) -> None:
+    """The other half of the pair: the migration puts it back (v9)."""
+    path = tmp_path / "paa.db"
+    db = Database(path)
+    await db.connect()
+    await db.close()
+    _downgrade_to_v1(path)
+
+    db = Database(path)
+    await db.connect()
+    try:
+        columns = await _columns(db)
+        assert "session_id" in [name for name, *_ in columns["cold_lake_signals"]]
     finally:
         await db.close()
 

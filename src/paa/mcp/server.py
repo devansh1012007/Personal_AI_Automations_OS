@@ -1159,10 +1159,10 @@ class MCPServer:
         """The session a tool call binds to, resolved before any journal row.
 
         The explicit ``session_id`` argument wins; ``PAA_MCP__DEFAULT_SESSION``
-        is the fallback. A named session must exist (``resume`` is the fold's
-        own check) — a session id that names no lineage is invalid params,
-        raised here so no ``TOOL_CALL_PROPOSED`` row is written for a call
-        that could never run.
+        is the fallback. A named session must exist — the probe is the same
+        existence check ``resume`` makes — a session id that names no lineage
+        is invalid params, raised here so no ``TOOL_CALL_PROPOSED`` row is
+        written for a call that could never run.
         """
         raw = args.get("session_id")
         if raw is None and tool in _SESSION_FALLBACK_TOOLS:
@@ -1186,7 +1186,10 @@ class MCPServer:
         except ValueError:
             raise McpError(INVALID_PARAMS, f"session_id {raw!r} is not a uuid") from None
         try:
-            await self._chat.resume_session(session_id)
+            # The existence probe, not the fold (#107): the record the resume
+            # fold produced was discarded here, and every session-scoped tool
+            # call re-folded the whole lineage to prove the session exists.
+            await self._chat.require_session(session_id)
         except SessionNotFoundError:
             raise McpError(
                 INVALID_PARAMS, f"no chat session lineage for {session_id}"

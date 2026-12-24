@@ -148,6 +148,18 @@ CREATE TABLE IF NOT EXISTS cold_lake_signals (
     -- column here and a rowid capture there — the column carries it on both
     -- dialects. See docs/adr/0025-postgres-dialect-seam.md.
     arrival_seq    BIGINT GENERATED ALWAYS AS IDENTITY NOT NULL,
+    -- The chat lineage this row belongs to, lifted out of the JSON payload
+    -- so a session-scoped read can be filtered and ordered by an index
+    -- (#107; ADR-0058). Nullable: the cold lake serves channels that have
+    -- no session identity at all (webhooks, cron ticks), and a row whose
+    -- payload and external_id name no session is honestly unattributed.
+    -- Derived state, never truth: the payload and the external_id both
+    -- stay on the row, and migration v9 backfills the column from them,
+    -- so replay can rebuild it (ledger-first rule, AGENTS.md:84-86). Last
+    -- column, as every migration-added column is: ``ALTER TABLE ... ADD
+    -- COLUMN`` appends, and a fresh database and a migrated one must have
+    -- the same column order (the migration suite compares them).
+    session_id     TEXT,
     CONSTRAINT ck_signal_status CHECK (
         sync_status IN ('unprocessed', 'processing', 'processed', 'malformed', 'quarantined')
     )
@@ -159,6 +171,15 @@ CREATE INDEX IF NOT EXISTS idx_cold_signals_unprocessed
     ON cold_lake_signals(received_at ASC) WHERE sync_status = 'unprocessed';
 CREATE UNIQUE INDEX IF NOT EXISTS uq_cold_signals_external
     ON cold_lake_signals(channel, external_id) WHERE external_id IS NOT NULL;
+-- The session-scoped episodic window (#107, ADR-0058): channel + session
+-- narrows to one session's rows, and received_at DESC serves the newest-k
+-- cut. The id tiebreak lives in the query, not the index — an index entry
+-- per (channel, session, received_at) is what the seek needs. Declared
+-- last, as every migration-added index is: a database carried forward by
+-- migration v9 creates it after the base indexes, and a fresh one must
+-- agree on the order the engine reports them in.
+CREATE INDEX IF NOT EXISTS idx_cold_signals_session
+    ON cold_lake_signals(channel, session_id, received_at DESC);
 
 CREATE TABLE IF NOT EXISTS cold_lake_artifacts_archive (
     id                 UUID PRIMARY KEY,

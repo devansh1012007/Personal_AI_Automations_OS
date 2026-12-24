@@ -850,6 +850,132 @@ async def test_iter_by_channel_filters_and_orders(signals: SignalRepository) -> 
     assert [s.id for s in oldest_first] == [s.id for s in reversed(everything)]
 
 
+# ---------------------------------------------------------------------------
+# Signals — the session column and the session-scoped window (#107)
+# ---------------------------------------------------------------------------
+
+
+async def test_record_persists_the_session_id_column(signals: SignalRepository) -> None:
+    """The explicit kwarg wins over the payload, and lands in the row."""
+    signal = await signals.record(
+        "chat.turn", {"session_id": "from-payload", "text": "hi"}, "chat-1",
+        session_id="from-kwarg",
+    )
+
+    assert signal.session_id == "from-kwarg"
+    fetched = await signals.get(signal.id)
+
+    assert fetched is not None
+    assert fetched.session_id == "from-kwarg"
+
+
+async def test_record_derives_the_session_from_a_mapping_payload(
+    signals: SignalRepository,
+) -> None:
+    """The payload's own session id stamps the column (ADR-0058) — every
+    writer through the door gets the session-filtered reads for free."""
+    derived = await signals.record(
+        "chat.turn", {"session_id": "s-1", "text": "hi"}, "chat-2"
+    )
+
+    assert derived.session_id == "s-1"
+    fetched = await signals.get(derived.id)
+
+    assert fetched is not None
+    assert fetched.session_id == "s-1"
+
+
+async def test_payloads_that_name_no_session_leave_the_column_null(
+    signals: SignalRepository,
+) -> None:
+    """A verbatim string payload is foreign JSON; an empty or absent
+    session key is not a session. NULL is the honest value for both."""
+    as_text = await signals.record("webhook", '{"session_id": "s-1"}')
+
+    assert as_text.session_id is None
+
+    absent = await signals.record("chat.turn", {"text": "hi"}, "chat-3")
+    empty = await signals.record("chat.turn", {"session_id": "", "text": "hi"}, "chat-4")
+    not_a_str = await signals.record("chat.turn", {"session_id": 7, "text": "hi"}, "chat-5")
+
+    assert absent.session_id is None
+    assert empty.session_id is None
+    assert not_a_str.session_id is None
+
+
+async def test_recent_by_session_returns_the_sessions_newest_rows(
+    signals: SignalRepository,
+) -> None:
+    """One session's rows, newest first, cut at k — nothing else's."""
+    for i in range(4):
+        await signals.record(
+            "chat.turn", {"session_id": "a", "n": i}, f"a-{i}"
+        )
+    for i in range(4):
+        await signals.record(
+            "chat.turn", {"session_id": "b", "n": i}, f"b-{i}"
+        )
+    await signals.record("webhook", {"session_id": "a", "n": 99}, "w-1")
+    unattributed = await signals.record("chat.turn", {"text": "anon"})
+
+    window = await signals.recent_by_session("chat.turn", "a", limit=3)
+
+    # The k newest of session a only: b's rows, the other channel and the
+    # unattributed row are never in it.
+    assert [s.external_id for s in window] == ["a-3", "a-2", "a-1"]
+    assert all(s.session_id == "a" for s in window)
+    assert unattributed.id not in {s.id for s in window}
+
+
+async def test_recent_by_session_cuts_ties_reproducibly(
+    signals: SignalRepository, db: Database,
+) -> None:
+    """Same-instant rows order by the unique id, so the cut is stable."""
+    for i in range(12):
+        await signals.record("chat.turn", {"session_id": "a", "n": i}, f"a-{i}")
+    await db.execute(
+        "UPDATE cold_lake_signals SET received_at = ? WHERE channel = ?",
+        ("2026-01-01T00:00:00+00:00", "chat.turn"),
+    )
+
+    first = await signals.recent_by_session("chat.turn", "a", limit=6)
+    second = await signals.recent_by_session("chat.turn", "a", limit=6)
+
+    assert len(first) == 6
+    assert [s.id for s in first] == [s.id for s in second]
+    rows = await db.fetch_all(
+        "SELECT id FROM cold_lake_signals WHERE channel = ? AND session_id = ? "
+        "ORDER BY received_at DESC, id DESC",
+        ("chat.turn", "a"),
+    )
+    assert [s.id for s in first] == [row["id"] for row in rows[:6]]
+
+
+async def test_recent_by_session_refuses_a_negative_limit(
+    signals: SignalRepository,
+) -> None:
+    with pytest.raises(ValueError, match="negative"):
+        await signals.recent_by_session("chat.turn", "a", limit=-1)
+
+
+async def test_recent_by_session_uses_the_session_window_index(
+    db: Database, signals: SignalRepository,
+) -> None:
+    """The read seeks the composite index rather than scanning the channel."""
+    await signals.record("chat.turn", {"session_id": "a", "text": "hi"}, "a-0")
+
+    plan = await db.fetch_all(
+        "EXPLAIN QUERY PLAN SELECT id, received_at FROM cold_lake_signals "
+        "WHERE channel = ? AND session_id = ? "
+        "ORDER BY received_at DESC, id DESC LIMIT ?",
+        ("chat.turn", "a", 6),
+    )
+    detail = " ".join(str(row["detail"]) for row in plan)
+
+    assert "idx_cold_signals_session" in detail
+    assert "SCAN" not in detail.upper()
+
+
 async def test_count_by_status(signals: SignalRepository) -> None:
     for i in range(3):
         await signals.record("email", {"n": i}, f"msg-{i}")

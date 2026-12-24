@@ -218,6 +218,29 @@ class ChatService:
             )
         return record
 
+    async def require_session(self, session_id: uuid.UUID) -> None:
+        """Prove a session's lineage exists — one indexed read (#107).
+
+        The existence question the turn path asks ("a send to an unknown
+        session fails") does not need the fold's answer, and re-folding the
+        whole lineage per turn made cumulative send cost quadratic as a
+        session grew: turn *t* read ~ 1+6(t-1) ledger rows to decide
+        "yes, it exists". :meth:`LedgerStore.latest_event` answers the
+        *same* question — is the lineage non-empty — from the same table
+        under the same predicate (``correlation_id = ?``), backed by
+        ``idx_ledger_correlation_seq``: one row instead of O(session
+        events), and it cannot disagree with the fold's input because it
+        reads the ledger the fold would read. Callers that want the record
+        itself still take :meth:`resume_session` — the fold is the price
+        of the record, paid by the consumers that use it.
+        """
+        latest = await self._ledger.latest_event(session_id)
+        if latest is None:
+            raise SessionNotFoundError(
+                f"no chat session lineage for {session_id}",
+                session_id=str(session_id),
+            )
+
     async def list_sessions(self, *, limit: int = 100) -> list[ChatSessionRecord]:
         """Every session, newest first — folded from the ledger, never indexed."""
         return await list_sessions(self._ledger, limit=limit)
@@ -257,7 +280,10 @@ class ChatService:
         """
         if not text.strip():
             raise PaaError("chat message must not be empty", session_id=str(session_id))
-        await self.resume_session(session_id)  # a send to an unknown session fails here
+        # The existence probe, not the fold (#107): the record this used to
+        # fold was discarded — send() only needed "the lineage exists" —
+        # and the fold made every turn pay O(session events) for it.
+        await self.require_session(session_id)
 
         turn_id = str(uuid.uuid4())
         journal = ChatSessionJournal(self._ledger, session_id)
