@@ -98,7 +98,11 @@ DEFAULT_IMAGE = "paa/base_worker:v4.1"
 #: Where the workspace is mounted **inside the container**. It is not the path
 #: the runtime knows the workspace by — that is a path on the host — so
 #: anything the container is told about its own filesystem has to use this.
-_CONTAINER_WORKSPACE = Path("/workspace")
+#: A ``PurePosixPath`` on purpose: the container is Linux even when the CLI
+#: that builds its argv runs on Windows, where a concrete ``Path`` renders
+#: "/workspace" with the host's backslashes (``HOME=\\workspace``) — an env
+#: value that names no directory the container has.
+_CONTAINER_WORKSPACE = PurePosixPath("/workspace")
 
 #: The ``PATH`` a Linux container gets when the inherited one is
 #: Windows-shaped. It matches the Linux branch of
