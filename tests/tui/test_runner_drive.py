@@ -541,6 +541,15 @@ async def test_a_real_drive_completes_inside_the_loop_and_echoes_the_phase(
             while True:
                 projection = await rt.project(cid)
                 if projection.phase is TaskPhase.COMMITTED:
+                    # Grace for the COMMITTED-visible -> run-returned race:
+                    # project() can report COMMITTED while rt.run is still
+                    # unwinding. Releasing the gated "q" read at that exact
+                    # instant can beat the runner's post-read reap echo
+                    # ("ran … -> COMMITTED"), so QUIT tears the loop down and
+                    # the finally block cancels the still-in-flight drive
+                    # instead of echoing it. Sleep briefly so rt.run returns
+                    # first and the reap echo lands.
+                    await asyncio.sleep(0.25)
                     release.set()
                     return
                 await asyncio.sleep(0.05)
@@ -570,6 +579,12 @@ async def test_a_cancelled_real_drive_is_re_drivable_to_committed(
             while True:
                 projection = await rt.project(cid)
                 if projection.phase is TaskPhase.COMMITTED:
+                    # Grace for the COMMITTED-visible -> run-returned race
+                    # (see the sister test above): release the gated "q"
+                    # read only after rt.run has had time to return, so the
+                    # runner's reap echo ("ran … -> COMMITTED") lands before
+                    # QUIT tears the loop down.
+                    await asyncio.sleep(0.25)
                     release.set()
                     return
                 await asyncio.sleep(0.05)

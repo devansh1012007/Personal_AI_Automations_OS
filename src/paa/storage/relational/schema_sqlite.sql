@@ -209,7 +209,16 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_checksum
 -- =====================================================================
 
 CREATE TABLE IF NOT EXISTS hot_serving_entity_index (
-    id                TEXT PRIMARY KEY,
+    -- PLAN:techdebt:#96 — the rowid is the FTS join key (the candidates SQL
+    -- joins e.rowid = f.rowid and the sync triggers key on new.rowid), and
+    -- an implicit rowid is NOT VACUUM-stable on a table without an INTEGER
+    -- PRIMARY KEY. entity_seq pins it: an explicit INTEGER PRIMARY KEY is a
+    -- rowid alias, so the join and trigger text stay byte-identical AND the
+    -- correspondence survives VACUUM. id keeps its uniqueness as a plain
+    -- UNIQUE constraint; migration v9 rebuilds the table (and the three FK
+    -- children, whose references must follow) preserving every rowid.
+    entity_seq        INTEGER PRIMARY KEY,
+    id                TEXT NOT NULL UNIQUE,
     class             TEXT NOT NULL,
     canonical_name    TEXT NOT NULL UNIQUE,
     aliases           TEXT NOT NULL DEFAULT '[]',

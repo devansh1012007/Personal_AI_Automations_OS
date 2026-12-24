@@ -15,7 +15,7 @@
 Provider-agnostic and local-first with explicit, ledger-logged escalation
 (ADR-0007/0015). Swapping the model is a config change, not a rewrite
 (`models/base.py:13`). The model seam is `ModelLike.complete_structured(prompt,
-schema)`; `RouterModelAdapter` (`src/paa/runtime.py:133`) and `RouterToolCallingModel`
+schema)`; `RouterModelAdapter` (`src/paa/runtime.py:155`) and `RouterToolCallingModel`
 (`coder/model_adapter.py:123`) are the only two places that know about
 `EscalatingModelRouter`.
 
@@ -101,7 +101,7 @@ resolution; the undocumented tolerance that fallback carried (a
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `RouterModelAdapter` → `EscalatingModelRouter` | `complete_structured()` | Bridge agents' ModelLike to router | `src/paa/runtime.py:148` |
+| `RouterModelAdapter` → `EscalatingModelRouter` | `complete_structured()` | Bridge agents' ModelLike to router | `src/paa/runtime.py:184` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:26` |
 | `Router` → local/frontier `ModelProvider` | `complete/complete_structured` | Inference + escalation | `src/paa/models/router.py:432`, `:437` |
 | `Router` → `LedgerStore` | `append(MODEL_ESCALATED)` | Audit escalation | `router.py:654` |
@@ -135,7 +135,7 @@ resolution; the undocumented tolerance that fallback carried (a
 - Adding a provider = add a `ProviderSpec` row to `registry.py:_SPECS` (+ a
   provider class if new `kind`) — data, not code (`models/registry.py:149`).
 - Changing `escalate_at_or_above` changes when escalation occurs
-  (`config.py:690`).
+  (`config.py:720`).
 - Changing `canonical_json`/schema validation affects model output parsing
   (`base.py`).
 - Changing how the model configuration is *resolved* (which object counts as
