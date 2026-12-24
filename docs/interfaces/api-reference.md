@@ -23,7 +23,7 @@ minimal install.
 
 ### `GET /health`
 **Handler:** `api/app.py:147`
-**Response:** `HealthResponse` (`api/schemas.py:156`)
+**Response:** `HealthResponse` (`api/schemas.py:165`)
 ```json
 {
   "status": "ok",
@@ -41,7 +41,7 @@ minimal install.
 
 ### `POST /tasks`
 **Handler:** `api/app.py:107`
-**Request:** `TaskRequestBody` (`api/schemas.py:51`)
+**Request:** `TaskRequestBody` (`api/schemas.py:52`)
 ```json
 {
   "goal": "string (min 1)",
@@ -55,7 +55,7 @@ minimal install.
 **Behavior:**
 1. Calls `_admit(runtime, essential=False)`; if the queue is deep (SHEDDING),
    returns **HTTP 429** "runtime under backpressure; retry shortly"
-   (`api/app.py:508`).
+   (`api/app.py:511`).
 2. `runtime.submit(goal, modality, required_slots, workspace_path,
    target_agent)` → writes `TASK_REQUESTED` + `TASK_QUEUED`, enqueues to the
    queue, returns `correlation_id` (`src/paa/runtime.py:334`, `src/paa/agents/orchestrator.py:300`).
@@ -63,14 +63,14 @@ minimal install.
    `queued=False` and the final phase. Otherwise returns `queued=True`,
    `phase="QUEUED"`.
 
-**Response:** `TaskSubmitResponse` (`api/schemas.py:67`)
+**Response:** `TaskSubmitResponse` (`api/schemas.py:68`)
 ```json
 { "correlation_id": "uuid", "phase": "QUEUED|<final phase>", "queued": bool }
 ```
 
 ### `GET /tasks/{correlation_id}`
 **Handler:** `api/app.py:237`
-**Response:** `TaskStatusResponse` (`api/schemas.py:81`)
+**Response:** `TaskStatusResponse` (`api/schemas.py:82`)
 ```json
 {
   "correlation_id": "uuid",
@@ -92,8 +92,8 @@ for the projection. Invalid UUID → 400.
 
 ### `POST /tasks/{correlation_id}/gate`
 **Handler:** `api/app.py:260`
-**Request:** `GateRequest` (`api/schemas.py:88`) `{ "approved": bool, "note": "string|null" }`
-**Behavior:** `runtime.orchestrator.clear_human_gate(cid, approved, note)`.
+**Request:** `GateRequest` (`api/schemas.py:89`) `{ "approved": bool, "note": "string|null", "approver": {"kind", "id"} }` (approver required; asserted, not authenticated)
+**Behavior:** `runtime.orchestrator.clear_human_gate(cid, approved, note, approver)`.
 409 if the task is not awaiting human attestation (`PaaError`). Returns the
 updated task status.
 
@@ -107,8 +107,8 @@ its own gate (`src/paa/agents/orchestrator.py:707`).
 `USER_CORRECTION` event. Returns 202 `{"status": "recorded"}`.
 
 ### `GET /ledger/{correlation_id}`
-**Handler:** `api/app.py:298`
-**Response:** list of `LedgerEventView` (`api/schemas.py:145`)
+**Handler:** `api/app.py:301`
+**Response:** list of `LedgerEventView` (`api/schemas.py:154`)
 ```json
 [
   { "sequence_id": int|null, "state_version": int|null, "event_type": "string",
@@ -119,19 +119,19 @@ its own gate (`src/paa/agents/orchestrator.py:707`).
 explainability endpoint — walk the causal chain backwards via `causation_id`.
 
 ### `POST /signals`
-**Handler:** `api/app.py:418`
-**Request:** `SignalRequest` (`api/schemas.py:103`)
+**Handler:** `api/app.py:421`
+**Request:** `SignalRequest` (`api/schemas.py:112`)
 ```json
 { "channel": "string (min 1)", "payload": {...}, "external_id": "string|null" }
 ```
-**Response:** `SignalResponse` (`api/schemas.py:103`)
+**Response:** `SignalResponse` (`api/schemas.py:112`)
 ```json
 { "signal_id": "uuid", "channel": "string", "duplicate": bool }
 ```
 **Behavior:**
 1. `_admit(runtime, essential=False)` → 429 under backpressure.
 2. Builds `SignalRepository` over `runtime.db` + cold-lake CAS
-   (`_signal_repo`, `api/app.py:375`); 503 if cold lake not configured.
+   (`_signal_repo`, `api/app.py:378`); 503 if cold lake not configured.
 3. If `external_id` set, checks `get_by_external_id` for a pre-existing row
    (`duplicate` flag).
 4. `repo.record(channel, payload, external_id)` → idempotent insert.
@@ -143,28 +143,28 @@ FastAPI):
 
 | Schema | Fields | File |
 |---|---|---|
-| `TaskRequestBody` | goal, modality?, required_slots?, workspace_path?, target_agent?, run (bool, default false) | `schemas.py:51` |
-| `TaskSubmitResponse` | correlation_id, phase, queued | `schemas.py:67` |
-| `TaskStatusResponse` | correlation_id, phase, modality, plan_steps, completed_steps, current_step_index, attempts, tokens_consumed, awaiting_reason?, policy_reason?, errors[], is_terminal | `schemas.py:81` |
-| `GateRequest` | approved, note? | `schemas.py:88` |
-| `SignalRequest` | channel, payload, external_id? | `schemas.py:103` |
-| `SignalResponse` | signal_id, channel, duplicate | `schemas.py:103` |
-| `LedgerEventView` | sequence_id?, state_version?, event_type, agent_role?, recorded_at, payload | `schemas.py:145` |
-| `HealthResponse` | status, version, backends{}, open_tasks | `schemas.py:156` |
+| `TaskRequestBody` | goal, modality?, required_slots?, workspace_path?, target_agent?, run (bool, default false) | `schemas.py:52` |
+| `TaskSubmitResponse` | correlation_id, phase, queued | `schemas.py:68` |
+| `TaskStatusResponse` | correlation_id, phase, modality, plan_steps, completed_steps, current_step_index, attempts, tokens_consumed, awaiting_reason?, policy_reason?, errors[], is_terminal | `schemas.py:82` |
+| `GateRequest` | approved, note? | `schemas.py:89` |
+| `SignalRequest` | channel, payload, external_id? | `schemas.py:112` |
+| `SignalResponse` | signal_id, channel, duplicate | `schemas.py:112` |
+| `LedgerEventView` | sequence_id?, state_version?, event_type, agent_role?, recorded_at, payload | `schemas.py:154` |
+| `HealthResponse` | status, version, backends{}, open_tasks | `schemas.py:165` |
 
 ## Error responses
 
 | Status | Condition | Source |
 |---|---|---|
-| 400 | Invalid correlation_id UUID | `_parse_uuid` (`api/app.py:554`) |
-| 404 | No such task (head is None / no events) | `task_status` (`api/app.py:237`), `ledger` (`api/app.py:298`) |
+| 400 | Invalid correlation_id UUID | `_parse_uuid` (`api/app.py:557`) |
+| 404 | No such task (head is None / no events) | `task_status` (`api/app.py:237`), `ledger` (`api/app.py:301`) |
 | 409 | Task not awaiting human gate | `clear_gate` (`api/app.py:260`) |
-| 429 | Queue under backpressure (SHEDDING) | `_admit` (`api/app.py:508`) |
-| 503 | Cold lake not configured | `ingest_signal` (`api/app.py:418`) |
+| 429 | Queue under backpressure (SHEDDING) | `_admit` (`api/app.py:511`) |
+| 503 | Cold lake not configured | `ingest_signal` (`api/app.py:421`) |
 
 Backpressure: essential control-plane traffic is always admitted; only
 discretionary ingestion (`/tasks` without `run`? actually all task submission and signals)
-is shed when depth ≥ `shed_load_depth` (`api/app.py:508`, `backpressure.py:115`).
+is shed when depth ≥ `shed_load_depth` (`api/app.py:511`, `backpressure.py:115`).
 
 ## Authentication / authorization
 

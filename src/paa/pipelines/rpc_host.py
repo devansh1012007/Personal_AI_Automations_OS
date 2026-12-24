@@ -245,7 +245,7 @@ from paa.pipelines.rpc_contracts import (
     TokenVerificationError,
     TokenVerifier,
 )
-from paa.pipelines.sandboxed import _bounded_summary, _metrics_of
+from paa.pipelines.sandboxed import _RESULT_STATUSES, _bounded_summary, _metrics_of
 from paa.pipelines.slots import PipelineDeclaration
 from paa.sandbox.base import (
     Sandbox,
@@ -1083,6 +1083,12 @@ def _fold_run_result(raw: Any) -> PipelineResult:
     Artifacts pass shape-checked: the wire carries
     ``[{"kind", "sha256"}]`` and the fold keeps exactly that.
 
+    The status vocabulary is the sandboxed adapter's own too: the frozen
+    three (ADR-0055 §5), not whatever :class:`PipelineStatus` knows — the
+    enum carries host-only members (``not_implemented``, #106) that a
+    child may not emit, and a reply carrying one folds to FAILED by the
+    closed-vocabulary rule below, same as an unknown word.
+
     The reply stays effect-free — enforced: a reply that carries declared
     effects fails the run with the reason naming the journalled declare
     method, because silently folding them away is the pre-P-104 bug this
@@ -1102,6 +1108,21 @@ def _fold_run_result(raw: Any) -> PipelineResult:
             status=PipelineStatus.FAILED,
             summary="pipeline.run result carries an unknown status; the "
             "vocabulary is closed",
+        )
+    if resolved.value not in _RESULT_STATUSES:
+        # The word resolved because the enum knows it — but the wire is
+        # not the enum: the frozen final-result vocabulary is the three
+        # (ADR-0055 §5 and its #106 amendment), and a host-only status is
+        # host-minted by definition, so a child emitting one is a child
+        # reaching for a word it was never given. The refusal names the
+        # word it tried and the vocabulary that stays closed.
+        return PipelineResult(
+            status=PipelineStatus.FAILED,
+            summary=(
+                "pipeline.run result carries the host-only status "
+                f"'{resolved.value}'; the child-facing vocabulary is the "
+                "frozen three (completed/failed/needs_human)"
+            ),
         )
     if raw.get("effects") is not None:
         return PipelineResult(

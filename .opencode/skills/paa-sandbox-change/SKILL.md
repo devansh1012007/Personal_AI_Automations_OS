@@ -38,9 +38,8 @@ system directory is a broken host, not a broken sandbox.
 - The daemon holds the Docker socket (ADR-0024). The socket's GID must be a
   supplementary group of the container user: `docker-compose.yml` passes
   `group_add: ["${DOCKER_GID:-999}"]`; set `DOCKER_GID=$(stat -c %g /var/run/docker.sock)`.
-- Under gVisor the daemon also needs `runtimeArgs: ["--host-uds=all"]` - a bind-mounted
-  Unix socket does not pass through by itself. Both socket spellings are listed because
-  `/var/run` is a symlink to `/run` on the host but not necessarily in the container. Keep
+- Under gVisor the daemon needs its own `runsc-uds` runtime (`--host-uds=open`); the
+  workers' `runsc` carries no `--host-uds` flag, and `all` must never return. Keep
   `deploy/docker/daemon.json`, `docker-compose.gvisor.yml`, and `docs/deployment/docker.md`
   in step.
 - The socket is host root. That is deliberate, recorded, and reversible - but a daemon

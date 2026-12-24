@@ -10,7 +10,7 @@ evidence:
 
 | Original finding | Now | Evidence |
 |---|---|---|
-| Pipeline selection — Unsupported | **Working** | Explicit, mandate-scoped selection at the core door: `Runtime.submit(pipeline=...)` validates through `registry.select` before any event is emitted (`src/paa/runtime.py:568`), the choice rides the `TASK_REQUESTED` payload, and `Runtime.run` reads it back from the lineage to dispatch (`src/paa/runtime.py:678`); `paa pipeline run` (`src/paa/cli/pipeline.py:249`) and the chat console select through the same registry. |
+| Pipeline selection — Unsupported | **Working** | Explicit, mandate-scoped selection at the core door: `Runtime.submit(pipeline=...)` validates through `registry.select` before any event is emitted (`src/paa/runtime.py:703`), the choice rides the `TASK_REQUESTED` payload, and `Runtime.run` reads it back from the lineage to dispatch (`src/paa/runtime.py:813`); `paa pipeline run` (`src/paa/cli/pipeline.py:249`) and the chat console select through the same registry. |
 | Pipeline registry — Unsupported | **Working** | `PipelineRegistry` (`src/paa/pipelines/registry.py:393`) scans builtins, the operator's local manifests, and the installer's staged packages; selection refuses unknown names and out-of-scope ones (`src/paa/pipelines/registry.py:541`). |
 | Stable pipeline abstraction — Design-only | **Working** | `src/paa/pipelines/` ships the base vocabulary, the built-in strategy over the frozen facade, the call journal, tighten-only overlays, and the six-check conformance standard. |
 | Declarative stage composition — Design-only | **Working** | Declarations with slots/params/limits plus tighten-only overlays (ADR-0052); `paa pipeline inspect` renders what a declaration says. |
@@ -59,11 +59,11 @@ No tracked files were modified during this audit.
 
 | Capability | Status | Evidence and conclusion |
 |---|---|---|
-| Built-in task lifecycle | **Working** | `src/paa/agents/orchestrator.py:582` hosts the run; since P1.2 the strategy is `BuiltinPlanExecuteCritique` (`src/paa/pipelines/builtin.py:725-1006`) over the frozen facade — hydrate → plan → policy → execute/critique/retry → commit. |
-| Runtime composition | **Working** | `src/paa/runtime.py:368-1271` wires the built-in runtime; since the 2026-11-28 round, the core runtime selects pipelines itself (`Runtime.submit(pipeline=...)`, `src/paa/runtime.py:568`) and `builtin.manager` composes registered workers through the shared host-runner table (`src/paa/pipelines/compose.py:755`). |
-| Planner/worker/policy/critic chain | **Working** | `src/paa/pipelines/builtin.py:656-862`; tests in `tests/agents/test_orchestrator.py:64-210` cover ordering, policy blocking, retry, gates, and resumed steps. |
+| Built-in task lifecycle | **Working** | `src/paa/agents/orchestrator.py:582` hosts the run; since P1.2 the strategy is `BuiltinPlanExecuteCritique` (`src/paa/pipelines/builtin.py:792-1097`) over the frozen facade — hydrate → plan → policy → execute/critique/retry → commit. |
+| Runtime composition | **Working** | `src/paa/runtime.py:524-2070` wires the built-in runtime; since the 2026-11-28 round, the core runtime selects pipelines itself (`Runtime.submit(pipeline=...)`, `src/paa/runtime.py:703`) and `builtin.manager` composes registered workers through the shared host-runner table (`src/paa/pipelines/compose.py:832`). |
+| Planner/worker/policy/critic chain | **Working** | `src/paa/pipelines/builtin.py:792-1097`; tests in `tests/agents/test_orchestrator.py:64-210` cover ordering, policy blocking, retry, gates, and resumed steps. |
 | Deterministic permissions and risk checks | **Working** | `src/paa/agents/policy.py:123-184`; policy is model-independent and covers permissions, lockdown/network, irreversible operations, protected paths, operator rules, and anti-goals. |
-| Worker sandbox and validation | **Working on the built-in path** | `src/paa/runtime.py:1633-1649` composes `CriticValidatorAdapter`, `DeterministicValidationEngine`, sandbox, and `WorkerCell`. |
+| Worker sandbox and validation | **Working on the built-in path** | `src/paa/runtime.py:2007-2019` composes `CriticValidatorAdapter`, `DeterministicValidationEngine`, sandbox, and `WorkerCell`. |
 | Append-only ledger | **Working** | `src/paa/ledger/store.py:102-166` performs idempotency, state versioning, hash chaining, event insertion, and head projection atomically. |
 | Replay and recovery | **Working for ledger-aware orchestrator tasks** | `src/paa/ledger/recovery.py:1068-1124` and `src/paa/ledger/recovery.py:1142-1342`; `tests/ledger/test_recovery.py:71-431` covers recovery, idempotence, gates, drift rollback, and process death. |
 | Delegation/recursion protection | **Working** | `src/paa/agents/base.py` and orchestrator delegation mediation around `src/paa/agents/orchestrator.py:577`. |
@@ -71,7 +71,7 @@ No tracked files were modified during this audit.
 | Coder harness composition | **Partial** | `src/paa/coder/agent.py:115-248` composes a runtime, router-backed model, runtime tools, permissions, hooks, and session, but it is a separate front end rather than an interchangeable runtime pipeline. |
 | Coder loop ledger integration | **Unsupported** | `src/paa/coder/loop.py:149-205` records to `Session` (`user`, `assistant`, `tool_call`, `tool_result`), not `LedgerEvent`, task projections, workspace checkpoints, or `RecoveryEngine`. |
 | Stable pipeline abstraction | **Working** (was Design-only) | `src/paa/pipelines/` implements the vocabulary, the built-in strategy over the frozen `CapabilityFacade`, the call journal, overlays, and the six-check conformance standard; `paa-pipeline/1` is the frozen wire protocol (ADR-0055). |
-| Pipeline selection | **Working** (was Unsupported) | `Runtime.submit(pipeline=...)` validates the explicit, mandate-scoped selection before any event and records it on `TASK_REQUESTED`; `Runtime.run` (`src/paa/runtime.py:678`) reads it back from the lineage to dispatch — the default task pipeline through the orchestrator, `builtin.manager` as a composition, anything else refused loudly with its one-shot door named. |
+| Pipeline selection | **Working** (was Unsupported) | `Runtime.submit(pipeline=...)` validates the explicit, mandate-scoped selection before any event and records it on `TASK_REQUESTED`; `Runtime.run` (`src/paa/runtime.py:813`) reads it back from the lineage to dispatch — the default task pipeline through the orchestrator, `builtin.manager` as a composition, anything else refused loudly with its one-shot door named. |
 | Pipeline registry | **Working** (was Unsupported) | `PipelineRegistry` (`src/paa/pipelines/registry.py:393`) scans builtins, local manifests, and installed stagings; `select` (`pipelines/registry.py:541`) is explicit and mandate-scoped, never scored. |
 | Declarative stage composition | **Working** (was Design-only) | Declarations carry params, slots, limits, capabilities, resume, and evidence tier; overlays tighten only (ADR-0052). |
 | Marketplace pipeline package type | **Working** (was Unsupported) | `pipeline` is a valid kind (`src/paa/marketplace/package.py:48`); the publish flow builds signed pipeline-kind `.paapkg` archives carrying the declaration's compatibility range and protocol. |
@@ -93,8 +93,8 @@ A developer can add tools/skills or build a separate application around the code
 
 At audit time, `ChiefOrchestrator.run()` directly invoked every stage and
 there was no dispatch boundary. P1.2 closed exactly this: the stages moved to
-`BuiltinPlanExecuteCritique` (`src/paa/pipelines/builtin.py:656-862`) behind the
-frozen `CapabilityFacade` (`src/paa/pipelines/builtin.py:371-516`), and the
+`BuiltinPlanExecuteCritique` (`src/paa/pipelines/builtin.py:792-1097`) behind the
+frozen `CapabilityFacade` (`src/paa/pipelines/builtin.py:344-790`), and the
 orchestrator became the host (submission, backpressure, recovery, gates,
 failure recording). Replacing the strategy is now a pipeline swap, not a
 source change.
@@ -109,7 +109,7 @@ The design document correctly identifies the need for a `RuntimeContext`, but th
 
 > Closed. `TaskRequest` carries `pipeline`, `Runtime.submit` validates the
 > selection through `registry.select` before any event, and `Runtime.run`
-> dispatches on the recorded choice (`src/paa/runtime.py:568`, `:598-602`). The
+> dispatches on the recorded choice (`src/paa/runtime.py:703`, `:733-737`). The
 > original finding follows.
 
 `TaskRequest`/`Runtime.submit()` carry task data but no pipeline identifier. `Runtime.run()` always dispatches to the built-in orchestrator. There is no explicit selection, session default, global default, `can_handle()` scoring, confidence threshold, activation state, or compatibility check.

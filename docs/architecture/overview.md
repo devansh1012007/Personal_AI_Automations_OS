@@ -82,7 +82,7 @@ Runtime.build()
   └─ ChiefOrchestrator
 ```
 
-`src/paa/runtime.py:1043`.
+`src/paa/runtime.py:1395`.
 
 ### 2. Optional backends degrade; they never raise
 
@@ -93,7 +93,7 @@ Each is attempted inside `_try_vector` / `_try_graph` / `_try_queue` /
 in-process fallback with a logged warning. The runtime must boot on a laptop
 with only core dependencies installed.
 
-`src/paa/runtime.py:1313`, `:1326`, `:1336`, `:1581`.
+`src/paa/runtime.py:1645`, `:1658`, `:1668`, `:1913`.
 
 ### 3. No generative reasoning in the control path
 
@@ -129,7 +129,7 @@ so the privacy boundary is auditable. The model seam is the narrow
 `ModelLike.complete_structured(prompt, schema)` protocol; `RouterModelAdapter`
 is the only place that knows about `EscalatingModelRouter`.
 
-`src/paa/models/router.py:123`, `src/paa/runtime.py:148`.
+`src/paa/models/router.py:123`, `src/paa/runtime.py:179`.
 
 ## The task lifecycle (every arrow writes a ledger event first)
 

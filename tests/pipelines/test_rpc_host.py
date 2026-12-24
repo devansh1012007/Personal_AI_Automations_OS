@@ -74,6 +74,7 @@ from paa.pipelines.rpc_host import (
     TOKENS_ENV,
     RpcPipelineError,
     RpcPipelineHost,
+    _fold_run_result,
     _range_satisfied,
 )
 from paa.pipelines.slots import PipelineDeclaration
@@ -447,6 +448,23 @@ class TestProtocolPins:
         assert paa_pipeline.PROTOCOL_VERSION == PIPELINE_PROTOCOL
         assert paa_pipeline.TOKENS_ENV == TOKENS_ENV
         assert paa_pipeline.BEARER_ENV == BEARER_ENV
+
+    def test_the_wire_fold_refuses_the_host_only_status(self) -> None:
+        """The frozen three stay the wire's vocabulary, enum or no enum.
+
+        ``not_implemented`` resolves — the enum knows it (#106) — but the
+        fold accepts only the frozen three, so a child reaching for a
+        host-minted word folds to FAILED with the closed vocabulary named,
+        while a reply carrying any of the three still resolves to itself.
+        The enum grew a fourth member; the wire did not.
+        """
+        refused = _fold_run_result({"status": "not_implemented", "summary": "x"})
+        assert refused.status is PipelineStatus.FAILED
+        assert "host-only" in refused.summary
+        assert "frozen three" in refused.summary
+        for word in ("completed", "failed", "needs_human"):
+            folded = _fold_run_result({"status": word, "summary": "s"})
+            assert folded.status.value == word
 
     async def test_a_range_excluding_the_facade_version_is_refused_before_launch(
         self, tmp_path: Path, ledger: LedgerStore

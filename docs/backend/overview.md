@@ -4,7 +4,7 @@ PAA's "backend" is not a separate service — it is the in-process cognitive
 runtime exposed through a CLI, a loopback FastAPI ingestion API, and a programmatic
 `Runtime`. There is no separate backend/frontend split in the traditional sense:
 the CLI and API are both thin edges over the same `Runtime` object
-(`src/paa/runtime.py:191`).
+(`src/paa/runtime.py:524`).
 
 ## Backend entry points
 
@@ -19,11 +19,11 @@ the CLI and API are both thin edges over the same `Runtime` object
 | `paa doctor` | `cli/main.py:316` | Reports which backends/sandbox are actually live, plus the chat model, MCP token env and TUI extra |
 | `paa serve [host] [port]` | `cli/main.py:659` | Starts FastAPI API + background daemon over one shared runtime |
 | `paa agent "prompt"` | `src/paa/cli/coder.py:44` | Tool-using coder loop over the runtime |
-| `paa memory <subcommand>` | `cli/main.py:1485` | Facts/search/signals/drain/world-model reads over the memory subsystem |
+| `paa memory <subcommand>` | `cli/main.py:1613` | Facts/search/signals/drain/world-model reads over the memory subsystem |
 | `paa chat` | `src/paa/cli/chat.py:295` | The chat surface — Textual TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:139` | Stdio MCP server exposing memory + chat as tools (SPEC 2 W4) |
 | `paa tui` | `cli/main.py:784` | Interactive dashboard |
-| `Runtime.build()` | `src/paa/runtime.py:583` | Programmatic composition root (used by all edges) |
+| `Runtime.build()` | `src/paa/runtime.py:1395` | Programmatic composition root (used by all edges) |
 
 ## Backend module responsibilities
 
@@ -59,7 +59,7 @@ by:
    over it (`cli/main.py:659`). The API delegates to the same `Runtime`.
 3. **Programmatic `Runtime`** — `async with await Runtime.build() as rt:
    cid = await rt.submit(...); outcome = await rt.run(cid)`
-   (`runtime.py:379`).
+   (`runtime.py:524`).
 
 All three converge on `ChiefOrchestrator` (`src/paa/agents/orchestrator.py:172`).
 

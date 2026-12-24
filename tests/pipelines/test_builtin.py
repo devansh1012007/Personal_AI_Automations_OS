@@ -534,3 +534,26 @@ class TestStageAgents:
         assert stages.policy is None
         assert stages.worker is None
         assert stages.critic is None
+
+
+
+def test_resource_usage_payload_keeps_only_finite_non_negative_rss() -> None:
+    from types import SimpleNamespace
+
+    from paa.pipelines.builtin import _resource_usage_payload
+
+    measured = _resource_usage_payload(
+        SimpleNamespace(telemetry={"peak_rss_mb": 12.5})
+    )
+    assert measured == {
+        "peak_rss_mb": 12.5,
+        "availability": "measured",
+        "source": "sandbox_watchdog",
+    }
+
+    for value in (None, True, -1, 10**10000, float("nan"), float("inf"), "12.5"):
+        unavailable = _resource_usage_payload(
+            SimpleNamespace(telemetry={"peak_rss_mb": value})
+        )
+        assert unavailable["peak_rss_mb"] is None
+        assert unavailable["availability"] == "not_reported"
