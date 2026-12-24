@@ -19,6 +19,7 @@ The explanation that a comment key would have carried lives in
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -93,43 +94,55 @@ def test_every_top_level_directive_is_one_the_daemon_knows() -> None:
     )
 
 
-def test_the_runsc_runtime_is_registered_with_the_host_uds_flag() -> None:
-    """The socket has to be permitted, or the gVisor path looks half-working.
+def _runtime_args(name: str) -> list[str]:
+    runtime = json.loads(DAEMON_JSON.read_text(encoding="utf-8"))["runtimes"][name]
+    assert runtime["path"].endswith("runsc")
+    return list(runtime.get("runtimeArgs", []))
 
-    gVisor does not let a container open a host Unix socket merely because
-    it was bind-mounted in. The permission is a *flag on the runtime* — the
-    pinned build spells it ``--host-uds`` and takes a category
-    (``none|open|create|all``), not a path.
 
-    The older spelling, ``--hostuds=<path>``, is **gone** from the pinned
-    build: a runtime handed it exits 2 with "flag provided but not
-    defined", and the daemon reports "failed to create shim task" with no
-    hint that the runtime's own flags are the problem. The daemon does not
-    validate a runtime's flags when it registers one, so ``docker info``
-    listing ``runsc`` proves nothing about the runtime working — which is
-    why the deployment guide verifies with a container as well.
+def test_the_worker_runtime_opens_no_host_sockets() -> None:
+    """``runsc`` runs untrusted plan steps, which mount no host socket (#84)."""
+    args = _runtime_args("runsc")
+    assert not any("host-uds" in arg or "hostuds" in arg for arg in args), args
+
+
+def test_the_daemon_runtime_can_only_connect() -> None:
+    """A daemon under gVisor needs to connect to the Docker socket, nothing more.
+
+    ``--host-uds`` takes a category (``none|open|create|all``), not a path, and
+    the older ``--hostuds=<path>`` makes the pinned build exit 2.
     """
-    parsed = json.loads(DAEMON_JSON.read_text(encoding="utf-8"))
-    runsc = parsed["runtimes"]["runsc"]
-    assert runsc["path"].endswith("runsc")
-    args = runsc["runtimeArgs"]
-    assert "--host-uds=all" in args
-    # The old spelling would be accepted by the daemon and refused by the
-    # runtime, so its absence is worth asserting rather than assuming.
-    assert not any("hostuds" in arg for arg in args), args
+    assert _runtime_args("runsc-uds") == ["--host-uds=open"]
 
 
-def test_the_host_uds_flag_agrees_with_the_compose_override() -> None:
-    """Three files carry the flag; they have to carry the same one.
+#: An argument that lets a sandbox create host sockets, as written in a config
+#: or snippet (quoted), in either token or ``=`` form.
+_TOO_WIDE = re.compile(
+    r"""["'](?:--)?(?:fsgofer-host-uds|host-uds(?:=|["'],\s*["'])(?:all|create))["']"""
+)
 
-    The deployment guide, the compose override and this file all document
-    the same registration. A flag that differs between them is a flag that
-    is wrong in one of them, and the operator cannot tell which.
-    """
-    compose = (REPO_ROOT / "docker-compose.gvisor.yml").read_text(encoding="utf-8")
-    guide = (REPO_ROOT / "docs" / "deployment" / "docker.md").read_text(encoding="utf-8")
-    for text in (compose, guide):
-        assert "--host-uds=all" in text
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "deploy/docker/daemon.json",
+        "deploy/docker/README.md",
+        "docker-compose.gvisor.yml",
+        "docker-compose.yml",
+        "docs/deployment/docker.md",
+        "docs/MCP_AND_PLUGINS.md",
+        "AGENTS.md",
+    ],
+)
+def test_host_uds_all_does_not_come_back(path: str) -> None:
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    assert not _TOO_WIDE.findall(text), f"{path} widens --host-uds again"
+
+
+def test_the_guard_recognises_the_spellings_it_forbids() -> None:
+    for bad in ('"--host-uds=all"', '"--host-uds=create"', '"--host-uds", "all"'):
+        assert _TOO_WIDE.search(bad), bad
+    assert not _TOO_WIDE.search('"--host-uds=open"')
 
 
 @pytest.mark.parametrize("name", ["daemon.json", "README.md"])
@@ -140,4 +153,3 @@ def test_the_deploy_docker_directory_ships_both(name: str) -> None:
     that is actually distributed with it.
     """
     assert (DEPLOY_DOCKER / name).exists()
-
