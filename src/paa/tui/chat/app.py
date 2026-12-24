@@ -36,10 +36,14 @@ only; no screen mutates memory or the ledger.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from inspect import isawaitable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
@@ -122,22 +126,173 @@ _RAIL_FACT_LIMIT: Final[int] = 12
 #: a 10k-turn resume does not have to materialise all of it to be usable.
 _RESUME_WINDOW: Final[int] = 500
 
+
+
+def _markdown_code_fence(text: str) -> str:
+    """Return a code fence longer than every backtick run in untrusted text."""
+    longest = 0
+    current = 0
+    for char in text:
+        if char == "`":
+            current += 1
+            longest = max(longest, current)
+        else:
+            current = 0
+    return "`" * max(3, longest + 1)
+
 #: The slash set — each entry is wired in :meth:`ChatApp._dispatch_slash`.
+
+@dataclass(frozen=True)
+class _CommandSpec:
+    """One command row — the single source for both chat surfaces.
+
+    ``name``/``help_text`` build the public slash set and the /help
+    listing; ``display`` is the palette's first column; ``slash`` is the
+    dispatcher's ``(chat, argument)`` handler (async handlers return a
+    coroutine, sync ones return ``None``); ``palette`` builds the
+    palette's callable — argument-less by design, because the palette
+    cannot type one.
+    """
+
+    name: str
+    help_text: str
+    display: str
+    slash: Callable[[ChatApp, str], Any]
+    palette: Callable[[ChatApp], Callable[[], Any]]
+
+
+def _palette_model(chat: ChatApp) -> Callable[[], Any]:
+    """Ctrl+P's /model: the bare form (nothing to mis-type) with the prompt
+    focused, so the operator types ``/model <name>`` right there."""
+
+    def run() -> None:
+        chat.run_worker(chat.model_command(""), exclusive=True)
+        chat.back_to_chat()
+
+    return run
+
+
+#: The command table (issue #124) — one row per slash command; the palette
+#: and the slash set are both derived from it, so the two surfaces cannot
+#: drift apart again. The palette used to miss ``/model``, ``/help`` and
+#: ``/fork`` while its docstring claimed "the palette's whole surface".
+_COMMANDS: Final[tuple[_CommandSpec, ...]] = (
+    _CommandSpec(
+        name="/new",
+        help_text="start a fresh session",
+        display="new session",
+        slash=lambda chat, argument: chat.new_session(),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.new_session(), exclusive=True
+        ),
+    ),
+    _CommandSpec(
+        name="/sessions",
+        help_text="list sessions — switch, resume, archive",
+        display="sessions — list, switch, archive",
+        slash=lambda chat, argument: chat.action_show_sessions(),
+        palette=lambda chat: chat.action_show_sessions,
+    ),
+    _CommandSpec(
+        name="/memory",
+        help_text="memory dashboard (Ctrl+M)",
+        display="memory dashboard",
+        slash=lambda chat, argument: chat.action_show_memory(),
+        palette=lambda chat: chat.action_show_memory,
+    ),
+    _CommandSpec(
+        name="/ledger",
+        help_text="this session's event chain (Ctrl+L)",
+        display="ledger — this session's event chain",
+        slash=lambda chat, argument: chat.action_show_ledger(),
+        palette=lambda chat: chat.action_show_ledger,
+    ),
+    _CommandSpec(
+        name="/policy",
+        help_text="grants and the denial log (Ctrl+K)",
+        display="policy — grants and denials",
+        slash=lambda chat, argument: chat.action_show_policy(),
+        palette=lambda chat: chat.action_show_policy,
+    ),
+    _CommandSpec(
+        name="/console",
+        help_text="the Loop Console — registry, install, fork, conformance (Ctrl+B)",
+        display="loops console — registry, install, fork, conformance",
+        slash=lambda chat, argument: chat.action_show_console(),
+        palette=lambda chat: chat.action_show_console,
+    ),
+    _CommandSpec(
+        name="/context",
+        help_text="the assembled context packet, verbatim",
+        display="context packet — verbatim",
+        slash=lambda chat, argument: chat.show_context(),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.show_context(), exclusive=True
+        ),
+    ),
+    _CommandSpec(
+        name="/compact",
+        help_text="toggle compact density",
+        display="toggle compact density",
+        slash=lambda chat, argument: chat.toggle_compact(),
+        palette=lambda chat: chat.toggle_compact,
+    ),
+    _CommandSpec(
+        name="/fork",
+        help_text="branch a session from a turn (not yet in this build)",
+        display="fork — not yet in this build",
+        slash=lambda chat, argument: chat.fork_notice(),
+        palette=lambda chat: chat.fork_notice,
+    ),
+    _CommandSpec(
+        name="/export",
+        help_text="write the transcript to a markdown file",
+        display="export transcript",
+        slash=lambda chat, argument: chat.export_transcript(argument or None),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.export_transcript(None), exclusive=True
+        ),
+    ),
+    _CommandSpec(
+        name="/model",
+        help_text="show or set the model; save persists it (opt-in)",
+        display="model — show, or set via /model <name>",
+        slash=lambda chat, argument: chat.model_command(argument),
+        palette=_palette_model,
+    ),
+    _CommandSpec(
+        name="/doctor",
+        help_text="chat-surface checks",
+        display="doctor — surface checks",
+        slash=lambda chat, argument: chat.show_doctor(),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.show_doctor(), exclusive=True
+        ),
+    ),
+    _CommandSpec(
+        name="/help",
+        help_text="list the slash commands (start with // to send a literal /)",
+        display="help — list the slash commands",
+        slash=lambda chat, argument: chat.show_help(),
+        palette=lambda chat: chat.show_help,
+    ),
+    _CommandSpec(
+        name="/quit",
+        help_text="leave paa chat",
+        display="quit",
+        slash=lambda chat, argument: chat.action_quit(),
+        palette=lambda chat: chat.action_quit,
+    ),
+)
+
+#: The slash set — the table's (name, help) pairs; each entry is wired
+#: through :meth:`ChatApp._dispatch_slash`.
 SLASH_COMMANDS: Final[dict[str, str]] = {
-    "/new": "start a fresh session",
-    "/sessions": "list sessions — switch, resume, archive",
-    "/memory": "memory dashboard (Ctrl+M)",
-    "/ledger": "this session's event chain (Ctrl+L)",
-    "/policy": "grants and the denial log (Ctrl+K)",
-    "/console": "the Loop Console — registry, install, fork, conformance (Ctrl+B)",
-    "/context": "the assembled context packet, verbatim",
-    "/compact": "toggle compact density",
-    "/fork": "branch a session from a turn (not yet in this build)",
-    "/export": "write the transcript to a markdown file",
-    "/model": "show or set the model; save persists it (opt-in)",
-    "/doctor": "chat-surface checks",
-    "/help": "list the slash commands",
-    "/quit": "leave paa chat",
+    spec.name: spec.help_text for spec in _COMMANDS
+}
+
+_COMMANDS_BY_NAME: Final[dict[str, _CommandSpec]] = {
+    spec.name: spec for spec in _COMMANDS
 }
 
 
@@ -181,46 +336,17 @@ def _context_query(
 def _palette_actions(chat: ChatApp) -> list[tuple[str, str, Callable[[], Any]]]:
     """(display, help, callable) triples — the palette's whole surface.
 
-    The palette invokes entries through ``call_later``, which awaits coroutine
-    callables, so ``/quit`` may be the app's async ``action_quit`` directly.
-    The turn-driving entries stay synchronous closures and hand their async
-    work to :meth:`run_worker` from inside.
+    Every slash command in the table plus the two function keys; because
+    both surfaces derive from :data:`_COMMANDS`, they cannot drift apart
+    (issue #124). The palette invokes entries through ``call_later``,
+    which awaits coroutine callables, so ``/quit`` may be the app's async
+    ``action_quit`` directly. The turn-driving entries stay synchronous
+    closures and hand their async work to :meth:`run_worker` from inside.
     """
-    return [
-        ("sessions — list, switch, archive", "/sessions", chat.action_show_sessions),
-        ("memory dashboard", "/memory", chat.action_show_memory),
-        ("ledger — this session's event chain", "/ledger", chat.action_show_ledger),
-        ("policy — grants and denials", "/policy", chat.action_show_policy),
-        (
-            "loops console — registry, install, fork, conformance",
-            "/console",
-            chat.action_show_console,
-        ),
-        (
-            "new session",
-            "/new",
-            lambda: chat.run_worker(chat.new_session(), exclusive=True),
-        ),
-        (
-            "context packet — verbatim",
-            "/context",
-            lambda: chat.run_worker(chat.show_context(), exclusive=True),
-        ),
-        ("toggle compact density", "/compact", chat.toggle_compact),
-        (
-            "export transcript",
-            "/export",
-            lambda: chat.run_worker(chat.export_transcript(None), exclusive=True),
-        ),
-        (
-            "doctor — surface checks",
-            "/doctor",
-            lambda: chat.run_worker(chat.show_doctor(), exclusive=True),
-        ),
-        ("toggle high-contrast theme", "F2", chat.action_toggle_theme),
-        ("log drawer", "F12", chat.show_log_drawer),
-        ("quit", "/quit", chat.action_quit),
-    ]
+    triples = [(spec.display, spec.name, spec.palette(chat)) for spec in _COMMANDS]
+    triples.append(("toggle high-contrast theme", "F2", chat.action_toggle_theme))
+    triples.append(("log drawer", "F12", chat.show_log_drawer))
+    return triples
 
 
 class ChatCommandProvider(Provider):
@@ -263,7 +389,7 @@ class ChatApp(App[None]):
     #msg-stream { width: 1fr; }
     #rail { width: 36; }
     #prompt {
-        dock: bottom; height: 1; border: none; padding: 0 1;
+        dock: bottom; height: auto; min-height: 1; max-height: 8; border: none; padding: 0 1;
         background: transparent; color: $foreground;
     }
     #prompt:focus { background: $surface; }
@@ -332,6 +458,11 @@ class ChatApp(App[None]):
         self.theme = CHAT_THEME_NAME
         self._wiring = wiring
         self._session_id = session_id
+        # Draft binding (issue #126): a null-session draft may only restore
+        # into a boot that asked for no session — ``paa chat --resume <id>``
+        # is a different lineage and must not inherit another boot's unsent
+        # text.
+        self._booted_with_resume: bool = session_id is not None
         self.journal = journal if journal is not None else journal_for_home(wiring.home)
         self._start_on_console = start_on_console
         self._console: ConsoleService | None = None
@@ -724,7 +855,11 @@ class ChatApp(App[None]):
     # -- turns -------------------------------------------------------------------
 
     async def handle_input(self, text: str) -> None:
-        """One submitted line: slash command or a chat turn."""
+        """One submitted message: slash command or a chat turn."""
+        if text.lstrip().startswith("//"):
+            # Escape: "//path" sends the literal message "/path" (#121).
+            await self.send_turn(text.replace("/", "", 1))
+            return
         if text.startswith("/"):
             await self._dispatch_slash(text)
             return
@@ -949,9 +1084,19 @@ class ChatApp(App[None]):
         return home / "ui" / "chat-draft.json"
 
     def _save_draft_now(self) -> None:
+        """Atomically persist the pending draft (temp file + ``os.replace``).
+
+        A crash mid-write must leave either the old whole draft or the new
+        whole draft on disk, never a truncated file (issue #126): the
+        destination is only ever touched by an atomic rename of a fully
+        written, fsynced temporary. The file is owner-only because prompt
+        text may carry secrets, and a failed save is journaled rather than
+        silently dropped.
+        """
         path = self._draft_path()
         if path is None:
             return
+        temp: Path | None = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
@@ -959,11 +1104,40 @@ class ChatApp(App[None]):
                 "draft": self._pending_draft,
                 "saved_at": datetime.now(UTC).isoformat(),
             }
-            path.write_text(json.dumps(payload), encoding="utf-8")
+            temp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+            # Created 0o600 at open time, not chmod'd after: the payload is
+            # prompt text (secrets), and a chmod-after-write leaves a window
+            # — and a mid-write crash leaves an orphan — at the umask's mode.
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp, path)
         except OSError:
             self.journal.log("ui.draft_save_failed")
+            if temp is not None:
+                # Cleanup is best-effort; the failure is already journaled.
+                with contextlib.suppress(OSError):
+                    temp.unlink(missing_ok=True)
 
     def _restore_draft(self) -> None:
+        """Restore this boot's own draft into the prompt, if there is one.
+
+        Binding is strict (issue #126): a draft saved with a session id
+        restores only into that session, and a null-session draft only into
+        a boot that asked for no session. A corrupt or foreign-shaped file
+        is treated as absent — and the drop is journaled, because the
+        crash-safety feature failing silently is exactly the case an
+        operator cannot diagnose.
+
+        The restore only fills an EMPTY prompt (review R-W2-002): setup can
+        complete while the operator is already mid-type — exactly the
+        window issue #120's note promises "your text is kept" — and the
+        on-disk draft predates that text whenever the 250 ms debounce has
+        not fired yet. The live prompt wins; the restore still serves its
+        crash-safety purpose when nothing was typed.
+        """
         path = self._draft_path()
         chat = self.chat_screen
         if path is None or chat is None or not path.exists():
@@ -971,18 +1145,34 @@ class ChatApp(App[None]):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            self.journal.log("ui.draft_restore_failed")
             return
-        current = str(self._session_id) if self._session_id else ""
-        if not payload.get("session_id") or str(payload.get("session_id")) == current:
-            draft = payload.get("draft")
-            # Restore only fills an EMPTY prompt (review R-W2-002): setup can
-            # complete while the operator is already mid-type — exactly the
-            # window issue #120's note promises "your text is kept" — and the
-            # on-disk draft predates that text whenever the 250 ms debounce
-            # has not fired yet. The live prompt wins; the restore still
-            # serves its crash-safety purpose when nothing was typed.
-            if isinstance(draft, str) and draft and not chat.prompt.value:
-                chat.prompt.value = draft
+        if not isinstance(payload, dict):
+            self.journal.log("ui.draft_restore_failed")
+            return
+        saved_session = payload.get("session_id")
+        draft = payload.get("draft")
+        if not isinstance(draft, str) or (
+            saved_session is not None and not isinstance(saved_session, str)
+        ):
+            self.journal.log("ui.draft_restore_failed")
+            return
+        if not draft:
+            # A well-formed empty draft (teardown after a sent turn) is a
+            # no-op, not a failure.
+            return
+        if saved_session is None:
+            if self._booted_with_resume:
+                return
+        else:
+            current = str(self._session_id) if self._session_id else ""
+            if saved_session != current:
+                return
+        # Restore only fills an EMPTY prompt (review R-W2-002): live typing
+        # wins — the on-disk draft can predate the operator's text whenever
+        # the 250 ms debounce has not fired yet.
+        if not chat.prompt.value:
+            chat.prompt.value = draft
 
     # -- slash commands -----------------------------------------------------------
 
@@ -991,46 +1181,33 @@ class ChatApp(App[None]):
         command = parts[0].lower()
         argument = parts[1].strip() if len(parts) > 1 else ""
         self.journal.log("ui.slash", command=command, argument=argument)
-        if command == "/new":
-            await self.new_session()
-        elif command == "/sessions":
-            self.action_show_sessions()
-        elif command == "/memory":
-            self.action_show_memory()
-        elif command == "/ledger":
-            self.action_show_ledger()
-        elif command == "/policy":
-            self.action_show_policy()
-        elif command == "/console":
-            self.action_show_console()
-        elif command == "/context":
-            await self.show_context()
-        elif command == "/compact":
-            self.toggle_compact()
-        elif command == "/fork":
-            self.system_line(
-                "fork — not yet in this build: the chat service has no fork API "
-                "(sessions are ledger lineages; forking needs a lineage-copy "
-                "primitive). Next: /new starts a fresh session."
-            )
-        elif command == "/export":
-            await self.export_transcript(argument or None)
-        elif command == "/model":
-            await self.model_command(argument)
-        elif command == "/doctor":
-            await self.show_doctor()
-        elif command == "/help":
-            lines = [
-                f"{name}  —  {help_text}" for name, help_text in SLASH_COMMANDS.items()
-            ]
-            self.system_line("commands:\n" + "\n".join(lines))
-        elif command == "/quit":
-            self.exit()
-        else:
+        spec = _COMMANDS_BY_NAME.get(command)
+        if spec is None:
             self.system_line(
                 f"unknown command '{command}' — not in the slash set. Type /help "
                 "to list what this build supports."
             )
+            return
+        # Both /quit surfaces share action_quit's contract (drain the active
+        # turn before exit) because the table routes them to one handler.
+        result = spec.slash(self, argument)
+        if isawaitable(result):
+            await result
+
+    def show_help(self) -> None:
+        """/help — the whole slash set, once each, from the shared table."""
+        lines = [
+            f"{name}  —  {help_text}" for name, help_text in SLASH_COMMANDS.items()
+        ]
+        self.system_line("commands:\n" + "\n".join(lines))
+
+    def fork_notice(self) -> None:
+        """/fork — honest notice: this build has no fork primitive yet."""
+        self.system_line(
+            "fork — not yet in this build: the chat service has no fork API "
+            "(sessions are ledger lineages; forking needs a lineage-copy "
+            "primitive). Next: /new starts a fresh session."
+        )
 
     def toggle_compact(self) -> None:
         """/compact — density toggle for power users."""
@@ -1120,7 +1297,14 @@ class ChatApp(App[None]):
         ]
 
     async def export_transcript(self, path_arg: str | None) -> None:
-        """/export — the transcript as markdown; the stream is the source."""
+        """/export — the transcript as markdown; the stream is the source.
+
+        Each untrusted entry is fenced as a literal text block. The fence is
+        longer than any backtick run in that entry, so transcript text cannot
+        close its own block and escape into the surrounding Markdown. Opening
+        the destination in exclusive-create mode makes the no-overwrite rule
+        atomic with respect to competing exports and existing paths.
+        """
         chat = self.chat_screen
         if chat is None or self._session_id is None:
             return
@@ -1143,14 +1327,29 @@ class ChatApp(App[None]):
             lines = [f"# paa chat transcript — session {self._session_id}", ""]
             entries = chat.stream.messages()
             for role, text in entries:
-                if role == "system":
-                    lines.append(f"*{text}*")
-                elif role == ROLE_USER:
-                    lines.append(f"**user:** {text}")
-                else:
-                    lines.append(f"**assistant:** {text}")
-                lines.append("")
-            path.write_text("\n".join(lines), encoding="utf-8")
+                fence = _markdown_code_fence(text)
+                lines.extend(
+                    [
+                        f"**{role}:**",
+                        f"{fence}text",
+                        text,
+                        fence,
+                        "",
+                    ]
+                )
+            content = "\n".join(lines)
+            try:
+                # "x" uses exclusive creation: an existing file or symlink
+                # raises FileExistsError instead of being truncated.
+                with path.open("x", encoding="utf-8") as output:
+                    output.write(content)
+            except FileExistsError:
+                self.system_line(
+                    f"export refused — {path} already exists. Choose a new path; "
+                    "nothing was overwritten."
+                )
+                self.journal.log("ui.export_refused_exists", path=str(path))
+                return
             self.system_line(f"exported {len(entries)} entries → {path}")
             self.journal.log("ui.export", path=str(path))
         except OSError as exc:

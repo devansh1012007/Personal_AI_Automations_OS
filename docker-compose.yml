@@ -239,11 +239,11 @@ services:
       # network is denied). See
       # docs/adr/0024 for the decision and its alternatives.
       #
-      # Under gVisor the socket also needs `--host-uds=all` in the daemon's
-      # runtime registration — see docker-compose.gvisor.yml: the flag is a
-      # category, not a path, and covers both socket spellings because
-      # /var/run is a symlink to /run on the host but not necessarily inside
-      # the container.
+      # If you put this service under gVisor, use the `runsc-uds` runtime
+      # (--host-uds=open), not the workers' `runsc`, which opens no host
+      # socket — see docker-compose.gvisor.yml. Both socket spellings are
+      # covered because /var/run is a symlink to /run on the host but not
+      # necessarily inside the container.
       - /var/run/docker.sock:/var/run/docker.sock
     # The socket is root:<docker-gid> mode 0660. The daemon user is uid 10001
     # and is not in the host's docker group, so the GID is added as a

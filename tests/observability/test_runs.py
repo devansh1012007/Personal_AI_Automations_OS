@@ -1583,3 +1583,19 @@ class TestTheStatsPayload:
             "mean_tokens": 200.0,
             "is_significant": False,
         }
+
+
+
+async def test_a_partial_finish_can_add_skill_attribution(
+    runs: ExecutionRunRepository,
+) -> None:
+    cid = new_correlation_id()
+    trace_id = await runs.start_run(correlation_id=cid, agent_role="orchestrator")
+    first = await runs.finish_run(trace_id, exit_code=0)
+    assert first is not None
+    assert first.skill_name is None
+
+    updated = await runs.finish_run(trace_id, exit_code=None, skill_name="deploy")
+    assert updated is not None
+    assert updated.skill_name == "deploy"
+    assert updated.exit_code == 0
