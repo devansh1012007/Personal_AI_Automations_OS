@@ -1,9 +1,12 @@
 {
   "runtimes": {
     "runsc": {
+      "path": "/usr/local/bin/runsc"
+    },
+    "runsc-uds": {
       "path": "/usr/local/bin/runsc",
       "runtimeArgs": [
-        "--host-uds=all"
+        "--host-uds=open"
       ]
     }
   }

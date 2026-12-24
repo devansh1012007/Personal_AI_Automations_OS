@@ -792,16 +792,17 @@ def test_slash_completer_offers_only_the_plain_slash_set() -> None:
     assert _slash_completer("/m", 0) == "/memory"
     assert _slash_completer("/m", 1) == "/model"
     assert _slash_completer("/m", 2) is None
-    # The full set for the bare slash, /help first (sorted, deterministic).
+    # The full set for the bare slash, /details first (sorted, deterministic;
+    # the /details command itself arrived from main with the 8b092839 merge).
     offers = [_slash_completer("/", state) for state in range(8)]
     assert offers == [
+        "/details",
         "/help",
         "/memory",
         "/model",
         "/new",
         "/quit",
         "/sessions",
-        None,
         None,
     ]
     assert _slash_completer("hello there", 0) is None
@@ -815,3 +816,43 @@ def test_prime_readline_registers_the_completer_and_binds_tab() -> None:
 
     assert _prime_readline(None) is True
     assert readline.get_completer() is _slash_completer
+
+
+# ---------------------------------------------------------------------------
+# Main (post-divergence): diagnostics collapse until /details is asked for,
+# and conversation logging is quieted unless debugging. Kept verbatim from
+# the merge; unrelated to #122 but same file, same append point.
+# ---------------------------------------------------------------------------
+
+
+def test_diagnostics_are_collapsed_until_details_is_asked_for(loop_thread: Any) -> None:
+    """A turn prints the conversation only; /details opens the diagnostics (#55)."""
+    chat, out = _chat_with_output(loop_thread, _StreamShapeService(delay=0.0))
+    chat._session_id = uuid.uuid4()
+
+    chat._run_turn("hello")
+    assert "the late reply" in out.getvalue()
+    assert "budget" not in out.getvalue()
+    assert "consulted" not in out.getvalue()
+
+    chat._dispatch_slash("/details")
+    assert "Details" in out.getvalue() and "budget" in out.getvalue()
+    assert "consulted" not in out.getvalue()
+
+    chat._dispatch_slash("/details full")
+    assert "consulted" in out.getvalue()
+
+
+@pytest.mark.parametrize(("level", "expected"), [("INFO", "WARNING"), ("DEBUG", None)])
+def test_conversation_logging_is_quieted_unless_debugging(
+    monkeypatch: pytest.MonkeyPatch, level: str, expected: str | None
+) -> None:
+    from paa.config import ObservabilitySettings
+    from paa.observability import logging as paa_logging
+
+    seen: list[str] = []
+    monkeypatch.setattr(
+        paa_logging, "configure_logging", lambda s: seen.append(s.log_level.upper())
+    )
+    paa_logging.quiet_for_conversation(ObservabilitySettings(log_level=level))
+    assert seen == ([expected] if expected else [])

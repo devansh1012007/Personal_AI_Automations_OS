@@ -43,7 +43,7 @@ All 45 High findings were independently verified (challenger: 34/34 from waves 1
 - **F-25-01** Host-git integrity gate bypassed via `extensions.worktreeConfig` + `.git/config.worktree` + subdirectory `.gitattributes` — clean filter executes on the host during `git_stage`; probe (`git config --local --list`) cannot see it (reproduced end-to-end).
 
 **High — integrity/evidence**
-- **F-15-01** Composition doors record `COMPLETED` for stub delegations that never executed (`compose.py:755-779`).
+- **F-15-01** Composition doors record `COMPLETED` for stub delegations that never executed (`compose.py:832-859`).
 - **F-16-01** `coder.tool-loop` door runs without a tool journal — zero `TOOL_CALL_*` rows on that path.
 - **F-26-01** Crash-resume re-invokes provider while duplicate `EXECUTION_STARTED` dedupes away — repeat work invisible in ledger.
 - **F-15-03** (←F-02-02) Critique emits `CRITIQUE_CONCLUDED` without `attempt`; retried-then-passed steps commit FAIL verdicts.
