@@ -110,7 +110,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    probe failure = refusal) → fixed argv in `_run_git` (git_tools.py:268-291, which DOES insert
    `-c core.fsmonitor=false` at :283, contra my initial reading of the per-tool argv builders).
    Bypass reproduced end-to-end (F-25-01).
-10. **ADR-0035 enforcement points**: `_IRREVERSIBLE_PATTERNS` (policy.py:43-53, pattern at :52
+10. **ADR-0035 enforcement points**: `_IRREVERSIBLE_PATTERNS` (policy.py:46-56, pattern at :52
     with the ADR's `;|\n|$` terminator set), one matcher `_matches` (:56-65) shared by SAFE
     hard-block `_check_irreversible` (:232-239) and `_risk_score` (:323-334 → AUTO/ASK gating
     `_needs_gate` :336-370). Renderer `_render`/`_flatten` (:374-393, :85-98) space-joins
@@ -391,7 +391,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: security / correctness
 - Component: agents/policy (ADR-0035 enforcement)
-- Location: src/paa/agents/policy.py:52 (pattern), :85-98 + :374-393 (`_flatten`
+- Location: src/paa/agents/policy.py:55 (pattern), :85-98 + :374-393 (`_flatten`
   space-joins argv lists; `_render` newline-joins parts — the terminator `\n` only fires
   at the *end* of a flattened value), :56-65 (one matcher for SAFE block and risk score)
 - Root cause: the pattern requires `\w+` then `\s*(;|\n|$)`; any character after the table
@@ -410,7 +410,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   re-reported here).
 - Impact: the exact hole ADR-0035 closed (position/format-dependent verdicts on an
   unrecoverable operation) is reopenable by how the command is spelled; SAFE mode's
-  "hard-block anything unrecoverable" promise (policy.py:246) fails for these forms.
+  "hard-block anything unrecoverable" promise (policy.py:409) fails for these forms.
 - Recommended fix: per-value scanning (flatten each step value to its own scanned line) or
   a pattern tolerant of trailing tokens/quotes, e.g.
   `\bDELETE\s+FROM\s+[\w."'` + backtick + `\[\]]+` with the ADR-0035 terminator set; decide the
