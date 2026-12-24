@@ -434,6 +434,7 @@ TYPE_CHECKING_NOTES: dict[str, str] = {
 OPTIONAL_EXTRA_MODULES: dict[str, frozenset[str]] = {
     "paa.storage.graph.kuzu_backend": frozenset({"kuzu"}),
     "paa.tui.chat.app": frozenset({"textual"}),
+    "paa.tui.chat.composer": frozenset({"textual"}),
     "paa.tui.chat.screens": frozenset({"textual"}),
     "paa.tui.chat.theme": frozenset({"textual"}),
     "paa.tui.chat.widgets": frozenset({"textual"}),

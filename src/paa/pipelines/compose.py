@@ -637,9 +637,13 @@ class ManagerPipeline:
     Every delegation runs: a parked or failed sibling does not stop the
     others, because the decomposition named them all and independence is
     the operator's claim to make. The aggregate surfaces the strongest
-    need — ``needs_human`` over ``failed`` over ``completed`` — with
-    per-child statuses in metrics and the children's artifacts carried
-    under prefixed kinds (provenance kept).
+    need — ``needs_human`` over ``failed`` over ``not_implemented`` over
+    ``completed`` — with per-child statuses in metrics and the children's
+    artifacts carried under prefixed kinds (provenance kept). A child
+    that was recorded but never executed (the stub runner's
+    ``not_implemented``, #106) outranks ``completed`` exactly as a
+    failure does: a composition that did not do all of its work is
+    never a success, whatever the executed children said.
     """
 
     name = "builtin.manager"
@@ -655,10 +659,21 @@ class ManagerPipeline:
             return PipelineResult(
                 status=PipelineStatus.FAILED,
                 summary=delegations,
-                metrics={"delegations": 0, "completed": 0, "failed": 0, "needs_human": 0},
+                metrics={
+                    "delegations": 0,
+                    "completed": 0,
+                    "failed": 0,
+                    "needs_human": 0,
+                    "not_implemented": 0,
+                },
             )
 
-        counts = {"completed": 0, "failed": 0, "needs_human": 0}
+        counts = {
+            "completed": 0,
+            "failed": 0,
+            "needs_human": 0,
+            "not_implemented": 0,
+        }
         children: list[dict[str, Any]] = []
         artifacts: list[PipelineArtifact] = []
         for index, entry in enumerate(delegations, start=1):
@@ -686,13 +701,16 @@ class ManagerPipeline:
             status = PipelineStatus.NEEDS_HUMAN
         elif counts["failed"]:
             status = PipelineStatus.FAILED
+        elif counts["not_implemented"]:
+            status = PipelineStatus.NOT_IMPLEMENTED
         else:
             status = PipelineStatus.COMPLETED
         return PipelineResult(
             status=status,
             summary=(
                 f"{len(delegations)} delegation(s): {counts['completed']} completed, "
-                f"{counts['failed']} failed, {counts['needs_human']} needs human"
+                f"{counts['failed']} failed, {counts['needs_human']} needs human, "
+                f"{counts['not_implemented']} not implemented"
             ),
             metrics={"delegations": len(delegations), **counts, "children": children},
             artifacts=artifacts,
@@ -816,21 +834,24 @@ def default_host_runners(registry: PipelineRegistry) -> dict[str, ChildRunner]:
 
     Each registered runnable builtin except the manager itself gets the
     one-shot driver shape the CLI door established: the runner records the
-    delegation as received — and marks the result as a **stub**, because
-    nothing executed. Wiring the full one-shot drivers per worker is the
-    improve-wave follow-up; until it lands, the stub's outcome carries
-    ``metrics["stub"]`` and a summary that says "recorded, not executed",
-    so a recorded delegation is never indistinguishable from work that ran
-    (the composition contract itself is pinned in
-    ``tests/pipelines/test_compose.py`` against real workers). Stated once
-    here — and consumed by both ``paa pipeline run`` and ``Runtime.run`` —
-    so the two doors cannot drift apart.
+    delegation as received — and answers it with the host-only
+    ``NOT_IMPLEMENTED`` status (ADR-0055's amendment, #106), because
+    nothing executed: a recorded delegation must never read as work that
+    succeeded. ``metrics["stub"]`` and the "recorded, not executed"
+    summary stay as the human-readable half of the same marking. Wiring
+    the full one-shot drivers per worker is the improve-wave follow-up;
+    until it lands, a composition containing a stub child aggregates to a
+    non-success status on every door — ``paa pipeline run`` exits 1 and
+    ``Runtime.run``'s execution-run row closes with ``exit_code=1`` —
+    exactly as it would for a failing child. Stated once here — and
+    consumed by both ``paa pipeline run`` and ``Runtime.run`` — so the
+    two doors cannot drift apart.
     """
     from paa.pipelines.base import PipelineResult, PipelineStatus
 
     async def _runner(run: ChildRun) -> PipelineResult:
         return PipelineResult(
-            status=PipelineStatus.COMPLETED,
+            status=PipelineStatus.NOT_IMPLEMENTED,
             summary=(
                 f"delegation recorded, not executed (stub runner): {run.name}"
             ),
