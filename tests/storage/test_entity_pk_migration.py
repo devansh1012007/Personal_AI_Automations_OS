@@ -51,6 +51,21 @@ HAS_PSYCOPG = (
 _ENTITY = "hot_serving_entity_index"
 _STAMP = "2026-01-01T00:00:00+00:00"
 
+#: The server the PostgreSQL parity class runs against, or ``None`` when
+#: there is none — the guard every server-backed storage module carries,
+#: because CI names a server on gates that do not install the driver.
+DSN = os.environ.get("PAA_TEST_POSTGRES_DSN")
+
+#: Whether this install carries the ``postgres`` extra. The parity class
+#: pairs the ``requires_postgres`` marker with this guard, exactly as its
+#: siblings do (``test_postgres_migrations.py`` is the reference), so an
+#: install that names a server without the driver **skips** instead of
+#: erroring the fixture.
+HAS_PSYCOPG = (
+    importlib.util.find_spec("psycopg") is not None
+    and importlib.util.find_spec("psycopg_pool") is not None
+)
+
 #: The entity columns the v7 table carried (the shape before v9): the copy
 #: in the downgrade helper reads exactly these, in this order.
 _V7_ENTITY_COLUMNS = (
