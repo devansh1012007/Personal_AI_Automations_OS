@@ -46,7 +46,14 @@ from paa.tui.chat.errors import (
     ErrorKind,
     microcopy,
 )
-from paa.tui.chat.screens import ChatScreen, LedgerScreen, MemoryScreen, PolicyScreen
+from paa.tui.chat.screens import (
+    ChatScreen,
+    ConsoleScreen,
+    LedgerScreen,
+    MemoryScreen,
+    PolicyScreen,
+    SessionsScreen,
+)
 from paa.tui.chat.widgets import ROLE_SYSTEM
 from paa.tui.chat.wiring import ChatWiring
 
@@ -1117,3 +1124,70 @@ async def test_system_block_count_matches_its_strips(
         count = stream._plain_count(block, width)
         assert count == len(stream._strips(block))
         assert count > 1  # genuinely multi-line: the invariant is exercised
+
+
+
+async def test_startup_session_failure_is_reported_without_killing_the_tui(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed session create is actionable UI feedback, not an app crash."""
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+
+    async def fail_create_session() -> uuid.UUID:
+        raise OSError("database unavailable")
+
+    monkeypatch.setattr(wiring.service, "create_session", fail_create_session)
+    app = ChatApp(wiring)
+    async with app.run_test(notifications=True) as pilot:
+        await pilot.pause()
+        assert app._exception is None
+        assert any(
+            row.get("event") == "chat.operation_failed"
+            and row.get("operation") == "session.create"
+            for row in app.journal.ring
+        )
+
+
+@pytest.mark.parametrize(
+    ("screen_type", "show_action", "refresh_method", "operation"),
+    [
+        (SessionsScreen, "action_show_sessions", "_refresh_sessions", "sessions.refresh"),
+        (MemoryScreen, "action_show_memory", "_refresh_memory", "memory.refresh"),
+        (LedgerScreen, "action_show_ledger", "_refresh_ledger", "ledger.refresh"),
+        (PolicyScreen, "action_show_policy", "_refresh_policy", "policy.refresh"),
+        (ConsoleScreen, "action_show_console", "_refresh_console", "console.refresh"),
+    ],
+    ids=["sessions", "memory", "ledger", "policy", "console"],
+)
+async def test_utility_screen_refresh_failure_is_reported_without_killing_the_tui(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    screen_type: type[Any],
+    show_action: str,
+    refresh_method: str,
+    operation: str,
+) -> None:
+    """Every substrate-backed utility screen survives and journals a failed refresh."""
+    async def fail_refresh(self: Any) -> None:
+        raise OSError("substrate unavailable")
+
+    monkeypatch.setattr(screen_type, refresh_method, fail_refresh)
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(notifications=True) as pilot:
+        await _wait_for_setup(app)
+        getattr(app, show_action)()
+        await pilot.pause()
+        assert isinstance(app.screen, screen_type)
+        assert app._exception is None
+        assert any(
+            row.get("event") == "chat.operation_failed"
+            and row.get("operation") == operation
+            for row in app.journal.ring
+        )
