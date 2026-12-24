@@ -41,6 +41,7 @@ so the W6 re-expression (C6.x) is a host change, not an event change.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 import uuid
@@ -124,6 +125,10 @@ DeltaSink = Callable[[str], Awaitable[None]]
 #: :func:`paa.chat.context_bundle.build_context_bundle` satisfies and an
 #: overlay's replacement must too. Stated as a plain callable because the
 #: slot's contract is "same inputs, same bundle shape out", not a class.
+#: The facade threads the turn's ``query`` to a provider whose signature
+#: declares one (issue #142 — relevance needs the question); a replacement
+#: written against the earlier four-keyword shape is called exactly as
+#: before, because the slot cannot force a new keyword on old code.
 ContextProvider = Callable[..., Any]
 
 
@@ -565,6 +570,7 @@ class ChatTurnFacade:
         recalled_facts: list[dict[str, Any]],
         recent_turns: list[dict[str, Any]],
         token_ceiling: int,
+        query: str | None = None,
     ) -> Any:
         """Run the context-provider slot: assemble this turn's packet.
 
@@ -573,13 +579,22 @@ class ChatTurnFacade:
         an overlay's ``context_provider`` ref to is the one that runs —
         with the shipped compiler as the default when no overlay filled
         the slot. Pure: same inputs, same packet.
+
+        ``query`` is the turn's message (issue #142): the question this
+        turn's recall was consulted for, and what the shipped compiler
+        scores relevance by. It rides the call only when the provider's
+        signature declares it — a replacement compiled against the earlier
+        shape keeps working, flat relevance and all.
         """
-        return self._context_provider(
-            persona=persona,
-            recalled_facts=recalled_facts,
-            recent_turns=recent_turns,
-            token_ceiling=token_ceiling,
-        )
+        kwargs: dict[str, Any] = {
+            "persona": persona,
+            "recalled_facts": recalled_facts,
+            "recent_turns": recent_turns,
+            "token_ceiling": token_ceiling,
+        }
+        if query is not None and _provider_accepts_query(self._context_provider):
+            kwargs["query"] = query
+        return self._context_provider(**kwargs)
 
     # -- capabilities --------------------------------------------------------
 
@@ -944,6 +959,29 @@ class ChatTurnFacade:
         return await project(self._ledger, self._session_id)
 
 
+def _provider_accepts_query(provider: ContextProvider) -> bool:
+    """Whether the provider's signature declares a ``query`` parameter.
+
+    The slot's replacement is a plain callable, so the seam cannot force a
+    new keyword on old code — the same discipline the native skill adapter
+    applies to an optional secret broker (skills/adapters/native.py). A
+    provider that declares ``query`` (or catches ``**kwargs``) receives the
+    turn's question; one that does not is called exactly as before, which
+    keeps every overlay-era replacement working while the shipped compiler
+    becomes query-aware.
+
+    Deterministic: a signature is a property of the callable, not of the
+    call site, so the same provider always takes the same branch.
+    """
+    try:
+        parameters = inspect.signature(provider).parameters
+    except (TypeError, ValueError):  # pragma: no cover — exotic callables
+        return False
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        return True
+    return "query" in parameters
+
+
 def _recall_probes(query: str) -> list[str]:
     """The probe order for one recall: whole phrase first, then tokens.
 
@@ -1032,6 +1070,7 @@ class ChatLoop:
                 recalled_facts=recalled,
                 recent_turns=turns,
                 token_ceiling=facade.tokens_budget,
+                query=text,
             )
             # The prompt renders the packet, not the inputs: persona and
             # history are what the bundle packed (a ceiling that evicted the

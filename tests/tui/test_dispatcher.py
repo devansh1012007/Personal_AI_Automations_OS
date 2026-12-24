@@ -26,15 +26,30 @@ def test_parse_correlation_id_invalid() -> None:
 
 @pytest.mark.parametrize(
     "raw",
-    ["", "   ", ":q", ":quit", "exit", "Q"],
+    ["", "   ", ":q", ":quit", "exit", "Q", "q", "quit", "quit!"],
 )
 def test_quit_commands(raw: str) -> None:
     result = dispatch(raw, _rows())
     # Empty / whitespace -> IGNORE (swallow and continue); everything else quits.
+    # `q` (the footer's advertised cue) and `quit` (the natural long
+    # spelling, #145) deserve their own rows; `quit!` pins the advertised
+    # short-bang spelling.
     if raw in {"", "   "}:
         assert result.kind is CommandKind.IGNORE
     else:
         assert result.kind is CommandKind.QUIT
+
+
+@pytest.mark.parametrize("raw", ["qq", "quiet", "query the ledger"])
+def test_embedded_q_is_ordinary_input_not_a_quit(raw: str) -> None:
+    """#145 pin — quit spellings are exact head tokens, not prefixes.
+
+    A bare `q` keypress is ordinary prompt input in the line-based input()
+    model; a line that merely starts with (or contains) `q` must reach the
+    unknown-command refusal, never exit the dashboard.
+    """
+    with pytest.raises(ValueError, match="unknown command"):
+        dispatch(raw, _rows())
 
 
 def test_help() -> None:
