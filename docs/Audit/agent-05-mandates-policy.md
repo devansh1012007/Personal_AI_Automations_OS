@@ -307,7 +307,7 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 2. **The authorization perimeter has two model-decided holes and one door-dependent hole.** The SUPERVISED gate trusts the planner's `mutates` boolean (F-05-01) and the pipeline door's PLAN mode lets the runtime-mutating tools through (F-05-02) — both are exactly the "treated as read-only/gated that actually aren't" class this audit was asked to find, and both have named missing tests.
 3. **Authority is recorded more faithfully than it is enforced.** Mandates honestly label identity as asserted and content-address the policy — but scope fields are recorded, not enforced (F-05-04); the policy binding is checked at submit, not at run (F-05-05); human releases carry no identity (F-05-06). The ledger can answer "who claimed to ask for this and under which policy was it granted"; it cannot answer "who approved the gate" or "under which policy did the queued run execute".
 4. **Attest bundles: integrity is genuine, provenance is producer-trusted.** The tamper matrix, signed blob index, algorithm dispatch and integrity-vs-origin split are real and well-tested; "observed" rows ultimately rest on an unsigned observe-bundle file the builder never validates (F-05-07). Scenario J is achievable at build time and invisible to the verifier.
-5. **ADR-0040's cost gate is truthfully advisory** — log-only suggestions, disabled by default, no deletion/quarantine (curator.py:537-650). ADR-0038/0040's claims hold in the code read.
+5. **ADR-0040's cost gate is truthfully advisory** — log-only suggestions, disabled by default, no deletion/quarantine (curator.py:517-617). ADR-0038/0040's claims hold in the code read.
 
 ## Unresolved concerns
 

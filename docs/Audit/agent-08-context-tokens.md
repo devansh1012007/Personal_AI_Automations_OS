@@ -86,7 +86,7 @@ Tests inspected: see "Tests inspected" below.
 - Confidence: confirmed (math/code); production impact depends on workload language
 - Category: correctness / robustness
 - Component: src/paa/context/budget.py, src/paa/config.py
-- Location: src/paa/context/budget.py:73-97 (`CharEstimator`, `math.ceil(len(text)/4.0)`), src/paa/context/budget.py:17 (docstring: "always correct in *direction*"); src/paa/config.py:264-266 (`chars_per_token: float = Field(default=4.0, gt=0)`); src/paa/context/budget.py:129 (`TiktokenEstimator` pinned `cl100k_base`).
+- Location: src/paa/context/budget.py:73-97 (`CharEstimator`, `math.ceil(len(text)/4.0)`), src/paa/context/budget.py:17 (docstring: "always correct in *direction*"); src/paa/config.py:262-263 (`chars_per_token: float = Field(default=4.0, gt=0)`); src/paa/context/budget.py:117 (`TiktokenEstimator` pinned `cl100k_base`).
 - Root cause: `len()` counts code points. For English, ~4 chars/token is fair; for CJK, cl100k and Anthropic/Gemini tokenizers spend ≈1 token per character (often more), so the heuristic under-estimates by roughly 4×. Nothing in code, settings, or docs adjusts or warns per script/provider; the only "exact" estimator is OpenAI-cl100k and is never used by default (deliberately, gatherer.py:310-319).
 - Trigger: Any packet whose elements are CJK (or emoji-dense) content — e.g. a chat session in Japanese; recalled facts in Chinese.
 - Expected: "Token ceiling cannot be exceeded" (skill invariant) should hold against the provider tokenizer that will actually consume the prompt, or the docs should scope the invariant to the estimator's own accounting.
@@ -175,7 +175,7 @@ Tests inspected: see "Tests inspected" below.
 - Trigger: Any consumer picking `memory_importance_index` from `paa.context` would get different numbers than the runtime's actual ranking math.
 - Expected: One equation per RFC section, or an explicit statement of which is authoritative.
 - Actual: Two live-ish implementations of §15.12 with different behavior at high use counts; five exported "pure equations" are dead weight presented as runtime semantics.
-- Impact: Mostly drift/confusion risk; `total_memory_cost` (the one wired sibling, curator.py:555,608) and `attention_allocation_score` are fine.
+- Impact: Mostly drift/confusion risk; `total_memory_cost` (the one wired sibling, curator.py:527,528) and `attention_allocation_score` are fine.
 - Recommended fix: Mark the unwired equations clearly as analysis-only in the package docs; reconcile the two §15.12 forms in one direction (metrics.py cites the curator rationale; decay.py cites the clamp rationale — they cannot both be the record).
 - Missing test: A cross-module parity test (or a documented non-parity assertion) between decay.importance_index and metrics.memory_importance_index.
 

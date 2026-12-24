@@ -166,11 +166,11 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Category: correctness / policy
 - Component: paa.chat.loop
 - Location: src/paa/chat/loop.py:621 (`del role, budget` — `facade.think(prompt, budget=facade.tokens_budget)` at 1098-1102/1133-1137 discards it), src/paa/chat/loop.py:354-362 (`ProviderChatModel` hardcodes `max_tokens=1024`), src/paa/chat/loop.py:377-389 (`build_chat_model` resolves a provider straight from the registry — never `rt.model_router`), src/paa/tui/chat/wiring.py:104-106 (same construction on the product path)
-- Root cause: The ceiling (ChatSettings.token_budget, config.py:1351) is consumed only by `build_context_bundle` (src/paa/chat/loop.py:523-525, 1068-1074). Nothing enforces it on `think`, and no routing/fallback/budget policy of the runtime's model router applies to chat turns.
+- Root cause: The ceiling (ChatSettings.token_budget, config.py:1361) is consumed only by `build_context_bundle` (src/paa/chat/loop.py:523-525, 1068-1074). Nothing enforces it on `think`, and no routing/fallback/budget policy of the runtime's model router applies to chat turns.
 - Trigger: A provider whose completion exceeds the ceiling, or an operator who assumes the chat budget caps spend.
 - Expected: The budget line the UI advertises ("budget {used}/{ceiling} tokens", src/paa/tui/chat/app.py:905-910) to mean something about the turn's spend.
 - Actual: The gauge reports bundle packing only; output tokens are whatever the provider's fixed 1024 cap yields; no router-level retry/fallback.
-- Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:1294-1304 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
+- Impact: Budget display overstates enforcement; agent-13's "no locality audit" observation lands here: the seam is registry-direct by documented design (config.py:1304-1314 — "model names a *registry row*"), but the unenforced `budget` parameter is a real gap inside that design.
 - Recommended fix: Either honor `budget` in `think` (derive the provider max_tokens from the ceiling) or stop accepting it; state the router bypass in one place.
 - Missing test: A facade test asserting the model call's max_tokens is derived from the ceiling (or that passing budget raises).
 

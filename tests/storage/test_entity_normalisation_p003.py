@@ -199,10 +199,11 @@ def test_schema_version_is_six() -> None:
     """The runner's version is derived from the migration list's last entry.
 
     The name carries the historical version this test first pinned; the
-    value is the CURRENT version — v7 (W8, C8.6: the marketplace kind
-    vocabulary admits 'pipeline') is the latest now. The test's purpose
-    (version derived from the migration list, never restated) is
-    unchanged.
+    value is the CURRENT version — after this file's own v6 came v7 (W8,
+    C8.6: the marketplace kind vocabulary), v8 (stored fact normalisation,
+    #95) and v9 (the entity rowid pinned as an INTEGER PRIMARY KEY, #96).
+    The test's purpose (version derived from the migration list, never
+    restated) is unchanged.
     """
     assert SCHEMA_VERSION == 9
 

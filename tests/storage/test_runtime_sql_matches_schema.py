@@ -99,14 +99,14 @@ _NOT_RUNTIME_TABLES: Final[dict[str, str]] = {
     # migration's copy step does, and it is gone before the version row
     # is written.
     "marketplace_packages_v6": "v7's transient rebuild source",
-    # Version 8's SQLite rebuild (issue #96): the four pre-migration tables
+    # Version 9's SQLite rebuild (issue #96): the four pre-migration tables
     # under the transient names the renames leave them holding — shapes no
     # runtime statement reads, only that one migration's copy steps do, and
     # they are gone before the version row is written.
-    "hot_serving_entity_index_v7_old": "v8's transient rebuild source",
-    "hot_serving_active_facts_v7_old": "v8's transient rebuild source",
-    "hot_serving_relationships_v7_old": "v8's transient rebuild source",
-    "hot_serving_task_workspaces_vault_v7_old": "v8's transient rebuild source",
+    "hot_serving_entity_index_v7_old": "v9's transient rebuild source",
+    "hot_serving_active_facts_v7_old": "v9's transient rebuild source",
+    "hot_serving_relationships_v7_old": "v9's transient rebuild source",
+    "hot_serving_task_workspaces_vault_v7_old": "v9's transient rebuild source",
     # The specialist evidence table (interop WS3): one table owned by
     # the marketplace module, whose DDL lives beside its gates
     # (specialist_installer.py, SPECIALIST_REGISTRY_TABLE) rather than

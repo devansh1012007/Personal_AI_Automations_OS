@@ -432,7 +432,7 @@ async def _match_rowids(db: Database, gram: str) -> set[int]:
 async def _rowid_of(db: Database, entity_id: str) -> int:
     """The rowid one entity row carries — the FTS table's join key for it.
 
-    Read as ``entity_seq`` (v8 pinned the rowid as an INTEGER PRIMARY KEY,
+    Read as ``entity_seq`` (v9 pinned the rowid as an INTEGER PRIMARY KEY,
     so the alias is the column SQLite names in the result); the value is
     what the join keys on, and it is the same number it always was.
     """

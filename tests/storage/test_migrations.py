@@ -43,14 +43,17 @@ followed would still pass while exercising nothing: the migration's
 suite could not tell.
 
 The reversal undoes every SQLite shape change the migration list makes, not
-just version 2's. Versions 5-7 change the SQLite shape too — version 5 adds
+just version 2's. Versions 5-9 change the SQLite shape too — version 5 adds
 the tier columns, version 6 the stored-normalisation columns (and re-points
 the FTS sync at them), version 7 rebuilds ``marketplace_packages`` under a
-widened kind CHECK — so a "version 1/2/3" database that still carried those
-would be a state no real deployment can be in, and migrations 5-7's
-``ALTER TABLE`` and rebuild statements would be guard-skipped in every test
-in this file. ``_reverse_shape_after`` is the exact inverse of each of those
-changes, which is what keeps the fresh-versus-migrated comparison honest.
+widened kind CHECK, version 8 the fact row's stored-normalisation columns,
+and version 9 pins the entity rowid as an INTEGER PRIMARY KEY (rebuilding
+the entity table and its three FK children) — so a "version 1/2/3" database
+that still carried those would be a state no real deployment can be in, and
+migrations 5-9's ``ALTER TABLE`` and rebuild statements would be
+guard-skipped in every test in this file. ``_reverse_shape_after`` is the
+exact inverse of each of those changes, which is what keeps the
+fresh-versus-migrated comparison honest.
 """
 
 from __future__ import annotations
@@ -391,7 +394,7 @@ def _rebuild_marketplace_without_pipeline(conn: sqlite3.Connection) -> None:
 
 
 def _rebuild_entity_without_entity_seq(conn: sqlite3.Connection) -> None:
-    """The inverse of v8: the entity table back to its implicit rowid.
+    """The inverse of v9: the entity table back to its implicit rowid.
 
     A PRIMARY KEY column cannot be dropped, so the table is rebuilt under
     the rename dance. ``PRAGMA legacy_alter_table`` keeps the three FK
@@ -448,22 +451,29 @@ def _rebuild_entity_without_entity_seq(conn: sqlite3.Connection) -> None:
 def _reverse_shape_after(path: Path, *, drop_arrival: bool) -> None:
     """Undo every SQLite shape change the versions above the target made.
 
-    One helper, used by all three downgrade helpers: version 8's entity
-    rebuild (the rowid back to implicit), version 7's marketplace rebuild,
-    version 6's norm columns (with the FTS trigger swap), version 5's tier
-    columns, and — when ``drop_arrival`` — version 2's arrival columns and
-    the triggers that fill them. Each reversal is the exact inverse of the
-    migration that made the change, so the databases these helpers build
-    are states a real deployment could actually have been in.
+    One helper, used by all three downgrade helpers: version 9's entity
+    rebuild (the rowid back to implicit), version 8's fact norm columns,
+    version 7's marketplace rebuild, version 6's norm columns (with the FTS
+    trigger swap), version 5's tier columns, and — when ``drop_arrival`` —
+    version 2's arrival columns and the triggers that fill them. Each
+    reversal is the exact inverse of the migration that made the change, so
+    the databases these helpers build are states a real deployment could
+    actually have been in.
     """
     conn = _raw(path)
-    # Full autocommit: the v8 reversal's PRAGMA legacy_alter_table is a
+    # Full autocommit: the v9 reversal's PRAGMA legacy_alter_table is a
     # silent no-op inside a transaction, and every statement here is one
     # the shape either gains or loses — there is no partial state worth
     # rolling back on a helper that exists to build an old shape.
     conn.isolation_level = None
     try:
         _rebuild_entity_without_entity_seq(conn)
+        conn.execute(
+            "ALTER TABLE hot_serving_active_facts DROP COLUMN object_value_norm"
+        )
+        conn.execute(
+            "ALTER TABLE hot_serving_active_facts DROP COLUMN predicate_norm"
+        )
         _rebuild_marketplace_without_pipeline(conn)
         for name in _OLD_FTS_TRIGGERS:
             conn.execute(f"DROP TRIGGER IF EXISTS {name}")
@@ -488,21 +498,23 @@ def _downgrade_to_v1(path: Path) -> None:
     """Turn a current database back into the version-1 shape.
 
     The inverse of every SQLite shape change the migration list makes,
-    version by version: the ``marketplace_packages`` rebuild of version 7 is
-    undone with the same rename/create/copy/drop dance under the narrower
-    kind CHECK, version 6's stored-normalisation columns are dropped and the
-    FTS triggers return to the raw-column sync (SQLite refuses to drop a
-    column a trigger references), version 5's tier columns are dropped, and
-    version 2's ``arrival_seq`` columns and the triggers that fill them are
-    dropped last. Then the version marker is rewound to the base version.
+    version by version: version 9's entity rebuild (the rowid back to
+    implicit) and version 8's fact norm columns are undone, the
+    ``marketplace_packages`` rebuild of version 7 is undone with the same
+    rename/create/copy/drop dance under the narrower kind CHECK, version 6's
+    stored-normalisation columns are dropped and the FTS triggers return to
+    the raw-column sync (SQLite refuses to drop a column a trigger
+    references), version 5's tier columns are dropped, and version 2's
+    ``arrival_seq`` columns and the triggers that fill them are dropped
+    last. Then the version marker is rewound to the base version.
 
     Version 3 is a PostgreSQL-only change (JSONB to text) and version 4
     changes the *contents* of one column rather than the shape of the
     database, so SQLite needs nothing else.
 
     Reversing **all** of the shape is the point: a "version 1" database that
-    still carried the v5-v7 columns would be a state no real deployment can
-    be in, and migrations 5-7's ``ALTER TABLE`` and rebuild statements would
+    still carried the v5-v9 columns would be a state no real deployment can
+    be in, and migrations 5-9's ``ALTER TABLE`` and rebuild statements would
     be guard-skipped in every test here — the headline fresh-versus-migrated
     shape comparison would pass even if those migrations' SQL were deleted.
     """
@@ -513,18 +525,18 @@ def _downgrade_to_v1(path: Path) -> None:
 def _downgrade_to_v2(path: Path) -> None:
     """Turn a current database back into the version-2 state.
 
-    The inverse of versions 3-8, which is what separates a version-2
+    The inverse of versions 3-9, which is what separates a version-2
     database from a current one. Version 3 changes no shape on SQLite at
     all — its columns were always text — so there is no shape to reverse
     there; version 4 changes the *contents* of one column rather than the
     shape of the database, so what is reversed is the **form** of the trace
-    id: the unhyphenated one that version 4's step rewrites. Versions 5-7
+    id: the unhyphenated one that version 4's step rewrites. Versions 5-9
     change the SQLite shape, so the same reversal ``_downgrade_to_v1`` runs
     here too, minus version 2's own ``arrival_seq`` columns — a
     version-2 database *has* those.
 
     So on SQLite a version-2 database differs from a current database in
-    its log, the form of its trace id, and the shape versions 5-8 added.
+    its log, the form of its trace id, and the shape versions 5-9 added.
     The PostgreSQL half of this is a real shape to reverse — the JSON
     columns are still ``JSONB`` there — and it is covered by
     ``tests/storage/test_postgres_migrations.py``.
@@ -537,8 +549,8 @@ def _downgrade_to_v2(path: Path) -> None:
 def _downgrade_to_v3(path: Path) -> None:
     """Turn a current database back into the version-3 state.
 
-    The inverse of versions 4-8: the run rows carry the old form of the
-    trace id again, the shape versions 5-8 added is reversed, and the log
+    The inverse of versions 4-9: the run rows carry the old form of the
+    trace id again, the shape versions 5-9 added is reversed, and the log
     stops at version 3.
     """
     _write_run_raw(path, "0123456789abcdef0123456789abcdef")
@@ -1141,8 +1153,8 @@ async def test_a_version_2_database_is_migrated_forward(tmp_path: Path) -> None:
 async def test_a_version_3_database_is_migrated_forward(tmp_path: Path) -> None:
     """The same for version 3, the other intermediate version.
 
-    The database starts genuinely v3-shaped — versions 5-7's shape is
-    reversed, so migrations 5, 6 and 7 all have real work to do behind the
+    The database starts genuinely v3-shaped — versions 5-9's shape is
+    reversed, so migrations 5 through 9 all have real work to do behind the
     version-4 step — and is carried the rest of the way: every migration,
     every version row, and the trace id rewrite.
     """

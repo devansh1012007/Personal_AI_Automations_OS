@@ -1479,75 +1479,6 @@ def _entity_norm_backfill_step(table: str, column: str) -> MigrationStep:
     )
 
 
-async def _backfill_fact_norm(conn: TransactionConnection) -> None:
-    """Fill the fact table's stored-normalisation columns, folding in Python.
-
-    The entity backfill's fact-side twin (issue #95): the fold is decided
-    in one place (:func:`fold_case`), never an SQL ``lower()`` — the two
-    engines' ``lower()`` are the divergence this migration exists to
-    close. Only rows whose normalised columns are ``NULL`` are read, so
-    the backfill is re-runnable by construction; a crash mid-backfill
-    rolls back with the migration transaction, and a partial state is
-    repaired on re-run. The fold is computed from the *stored* raw pair,
-    so a stripped predicate and its fold can never disagree.
-    """
-    async with conn.execute(
-        "SELECT id, predicate, object_value "
-        "FROM hot_serving_active_facts "
-        "WHERE predicate_norm IS NULL OR object_value_norm IS NULL"
-    ) as cur:
-        rows = await cur.fetchall()
-    for row in rows:
-        await conn.execute(
-            "UPDATE hot_serving_active_facts "
-            "SET predicate_norm = ?, object_value_norm = ? WHERE id = ?",
-            (
-                fold_case(str(row["predicate"])),
-                fold_case(str(row["object_value"])),
-                str(row["id"]),
-            ),
-        )
-
-
-def _fact_norm_backfill_step(table: str) -> MigrationStep:
-    """The Python-executed backfill for the fact table's normalisation columns.
-
-    The guard asks about the finished effect ("no row is unnormalised"),
-    the same shape as the entity backfill's, so the crash-mid-step state
-    (columns exist, rows never filled) is repaired rather than skipped
-    behind an add-column guard.
-    """
-    guard = (
-        "SELECT 1 FROM hot_serving_active_facts "
-        "WHERE predicate_norm IS NULL OR object_value_norm IS NULL LIMIT 1"
-    )
-    return MigrationStep(
-        description=f"{table} backfills the stored-normalisation columns",
-        table=table,
-        column="predicate_norm",
-        sqlite=EngineStep(
-            guarded=(
-                GuardedStatement(
-                    guard=guard,
-                    guard_params=(),
-                    statements=(),
-                    python=_backfill_fact_norm,
-                ),
-            )
-        ),
-        postgres=EngineStep(
-            guarded=(
-                GuardedStatement(
-                    guard=guard,
-                    guard_params=(),
-                    statements=(),
-                    python=_backfill_fact_norm,
-                ),
-            )
-        ),
-    )
-
-
 def _entity_pk_rebuild_step(table: str, column: str) -> MigrationStep:
     """The step that pins the entity rowid with an INTEGER PRIMARY KEY (#96).
 
@@ -1582,6 +1513,9 @@ def _entity_pk_rebuild_step(table: str, column: str) -> MigrationStep:
     then re-runs it whole). The rebuilt CREATE statements match the
     ``.sql`` file's shapes exactly, so a migrated table and a fresh one
     expose the same columns, constraints and STRICT flag.
+    The facts child's rebuild carries the fact row's stored-
+    normalisation columns (#95) along with the rest: the step runs
+    after that migration, so a v8 database hands its folds to the copy.
     """
     legacy = f"{table}_v7_old"
     return MigrationStep(
@@ -1665,6 +1599,11 @@ def _entity_pk_rebuild_step(table: str, column: str) -> MigrationStep:
                             "                       CONSTRAINT ck_fact_tier CHECK (tier IN ('T0',"
                             " 'T1', 'T2', 'T3', 'T4')),"
                             "    tier_updated_at    TEXT,"
+                        # The fact row's v8 stored-normalisation columns (#95)
+                        # ride along: this step runs after v8, and the CREATE
+                        # matches the .sql file's shape exactly.
+                            "    predicate_norm     TEXT,"
+                            "    object_value_norm  TEXT,"
                             "    CONSTRAINT ck_fact_conf CHECK (initial_confidence BETWEEN 0.0 AND "
                             "1.0),"
                             "    CONSTRAINT ck_fact_imp CHECK (importance BETWEEN 0.0 AND 1.0),"
@@ -1679,12 +1618,14 @@ def _entity_pk_rebuild_step(table: str, column: str) -> MigrationStep:
                             " memory_domain, memory_scope, initial_confidence,"
                             " importance, use_count, source_signal_id, provenance,"
                             " embedding_status, created_at, last_queried_at,"
-                            " superseded_by, tier, tier_updated_at) "
+                            " superseded_by, tier, tier_updated_at,"
+                            " predicate_norm, object_value_norm) "
                             "SELECT rowid, id, entity_id, predicate, object_value,"
                             " memory_domain, memory_scope, initial_confidence,"
                             " importance, use_count, source_signal_id, provenance,"
                             " embedding_status, created_at, last_queried_at,"
-                            " superseded_by, tier, tier_updated_at "
+                            " superseded_by, tier, tier_updated_at,"
+                            " predicate_norm, object_value_norm "
                             "FROM hot_serving_active_facts_v7_old"
                         ),
                         "DROP TABLE hot_serving_active_facts_v7_old",
@@ -1848,6 +1789,75 @@ def _entity_pk_rebuild_step(table: str, column: str) -> MigrationStep:
                         f"ADD COLUMN {column} BIGINT "
                         "GENERATED ALWAYS AS IDENTITY NOT NULL",
                     ),
+                ),
+            )
+        ),
+    )
+
+
+async def _backfill_fact_norm(conn: TransactionConnection) -> None:
+    """Fill the fact table's stored-normalisation columns, folding in Python.
+
+    The entity backfill's fact-side twin (issue #95): the fold is decided
+    in one place (:func:`fold_case`), never an SQL ``lower()`` — the two
+    engines' ``lower()`` are the divergence this migration exists to
+    close. Only rows whose normalised columns are ``NULL`` are read, so
+    the backfill is re-runnable by construction; a crash mid-backfill
+    rolls back with the migration transaction, and a partial state is
+    repaired on re-run. The fold is computed from the *stored* raw pair,
+    so a stripped predicate and its fold can never disagree.
+    """
+    async with conn.execute(
+        "SELECT id, predicate, object_value "
+        "FROM hot_serving_active_facts "
+        "WHERE predicate_norm IS NULL OR object_value_norm IS NULL"
+    ) as cur:
+        rows = await cur.fetchall()
+    for row in rows:
+        await conn.execute(
+            "UPDATE hot_serving_active_facts "
+            "SET predicate_norm = ?, object_value_norm = ? WHERE id = ?",
+            (
+                fold_case(str(row["predicate"])),
+                fold_case(str(row["object_value"])),
+                str(row["id"]),
+            ),
+        )
+
+
+def _fact_norm_backfill_step(table: str) -> MigrationStep:
+    """The Python-executed backfill for the fact table's normalisation columns.
+
+    The guard asks about the finished effect ("no row is unnormalised"),
+    the same shape as the entity backfill's, so the crash-mid-step state
+    (columns exist, rows never filled) is repaired rather than skipped
+    behind an add-column guard.
+    """
+    guard = (
+        "SELECT 1 FROM hot_serving_active_facts "
+        "WHERE predicate_norm IS NULL OR object_value_norm IS NULL LIMIT 1"
+    )
+    return MigrationStep(
+        description=f"{table} backfills the stored-normalisation columns",
+        table=table,
+        column="predicate_norm",
+        sqlite=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=guard,
+                    guard_params=(),
+                    statements=(),
+                    python=_backfill_fact_norm,
+                ),
+            )
+        ),
+        postgres=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=guard,
+                    guard_params=(),
+                    statements=(),
+                    python=_backfill_fact_norm,
                 ),
             )
         ),
@@ -2415,15 +2425,6 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         version=8,
         description=(
-            "the entity rowid is pinned as an INTEGER PRIMARY KEY (#96)"
-        ),
-        steps=(
-            _entity_pk_rebuild_step("hot_serving_entity_index", "entity_seq"),
-        ),
-    ),
-    Migration(
-        version=9,
-        description=(
             "stored normalisation on the fact row for keyword search (#95)"
         ),
         steps=(
@@ -2442,6 +2443,15 @@ MIGRATIONS: tuple[Migration, ...] = (
                 "hot_serving_active_facts", "object_value_norm"
             ),
             _fact_norm_backfill_step("hot_serving_active_facts"),
+        ),
+    ),
+    Migration(
+        version=9,
+        description=(
+            "the entity rowid is pinned as an INTEGER PRIMARY KEY (#96)"
+        ),
+        steps=(
+            _entity_pk_rebuild_step("hot_serving_entity_index", "entity_seq"),
         ),
     ),
 )
