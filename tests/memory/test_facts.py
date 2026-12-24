@@ -351,7 +351,7 @@ class TestTheGateModel:
         )
 
         rows = await db.fetch_all(
-            "SELECT rowid, canonical_name FROM hot_serving_entity_index"
+            "SELECT entity_seq AS rowid, canonical_name FROM hot_serving_entity_index"
         )
         assert len(rows) == len(corpus) + 1
         for row in rows:
@@ -377,11 +377,15 @@ class TestTheGateModel:
         first = await repo.upsert_entity("project", "aba")
         second = await repo.upsert_entity("project", "abba")
 
+        # entity_seq IS the rowid since v9 pinned it as an INTEGER PRIMARY
+        # KEY; SQLite names the alias in the result, so alias it back.
         first_row = await db.fetch_one(
-            "SELECT rowid FROM hot_serving_entity_index WHERE id = ?", (first,)
+            "SELECT entity_seq AS rowid FROM hot_serving_entity_index WHERE id = ?",
+            (first,),
         )
         second_row = await db.fetch_one(
-            "SELECT rowid FROM hot_serving_entity_index WHERE id = ?", (second,)
+            "SELECT entity_seq AS rowid FROM hot_serving_entity_index WHERE id = ?",
+            (second,),
         )
         assert first_row is not None and second_row is not None
 

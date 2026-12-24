@@ -45,7 +45,11 @@ from paa.storage.vector.embeddings import (
     get_embedder,
 )
 from paa.storage.vector.numpy_backend import NumpyVectorStore
-from paa.storage.vector.qdrant_backend import QdrantVectorStore, qdrant_available
+from paa.storage.vector.qdrant_backend import (
+    QdrantVectorStore,
+    qdrant_api_key_from_settings,
+    qdrant_available,
+)
 from paa.storage.vector.store import (
     ABSOLUTE_FACTS_INDEX,
     ACTIVE_FACTS,
@@ -125,18 +129,30 @@ def get_vector_store(settings: Settings | StorageSettings) -> VectorStore:
                 "backend_vector='qdrant_server' requires storage.qdrant_url",
                 substrate="qdrant",
             )
-        return QdrantVectorStore(url=storage.qdrant_url)
+        return QdrantVectorStore(
+            url=storage.qdrant_url,
+            api_key=qdrant_api_key_from_settings(storage),
+            timeout_seconds=storage.qdrant_timeout_seconds,
+        )
 
     if backend == "qdrant_local":
-        return QdrantVectorStore(path=storage.qdrant_path)
+        return QdrantVectorStore(
+            path=storage.qdrant_path, timeout_seconds=storage.qdrant_timeout_seconds
+        )
 
     # -- auto --------------------------------------------------------------
     if qdrant_available():
         if storage.qdrant_url:
             log.debug("vector.auto_selected", backend="qdrant_server", url=storage.qdrant_url)
-            return QdrantVectorStore(url=storage.qdrant_url)
+            return QdrantVectorStore(
+                url=storage.qdrant_url,
+                api_key=qdrant_api_key_from_settings(storage),
+                timeout_seconds=storage.qdrant_timeout_seconds,
+            )
         log.debug("vector.auto_selected", backend="qdrant_local", path=str(storage.qdrant_path))
-        return QdrantVectorStore(path=storage.qdrant_path)
+        return QdrantVectorStore(
+            path=storage.qdrant_path, timeout_seconds=storage.qdrant_timeout_seconds
+        )
 
     store = NumpyVectorStore.from_settings(storage)
     log.warning(
