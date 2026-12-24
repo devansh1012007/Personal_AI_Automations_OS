@@ -190,12 +190,14 @@ def test_schema_version_is_five() -> None:
 
     The name carries the historical version this test first pinned; the
     value is the CURRENT version — v6 landed (ADR-0036/P-003 stored
-    normalisation), then v7 (W8, C8.6: the marketplace kind vocabulary
-    admits 'pipeline') — so 7 is the expected number now. The test's purpose
+    normalisation), v7 (W8, C8.6: the marketplace kind vocabulary admits
+    'pipeline'), v8 (#95: stored normalisation on the fact row), then v9
+    (#107: the session column on the chat signal row) — so 9 is the
+    expected number now. The test's purpose
     (version derived from the migration list, never restated) is
     unchanged. [C4 deliberate update: REV-W4 rates this STALE-not-defect.]
     """
-    assert SCHEMA_VERSION == 8
+    assert SCHEMA_VERSION == 9
 
 
 async def test_a_fresh_database_has_the_tier_columns(tmp_path: Path) -> None:
