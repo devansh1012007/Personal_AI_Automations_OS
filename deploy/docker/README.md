@@ -52,16 +52,23 @@ settings along with the daemon.
 ## What the `runtimeArgs` are for
 
 gVisor does **not** let a container open a host Unix socket merely because the
-socket was bind-mounted into it. The socket has to be named explicitly in the
-runtime's `runtimeArgs`:
+socket was bind-mounted into it. The permission has to be granted to the
+*runtime*, as a category in its `runtimeArgs`:
 
 ```json
 "runtimeArgs": [
-  "--host-uds=all"
+  "--host-uds=open"
 ]
 ```
 
-Without them, the `docker` client inside the `paa` container fails with
+The pinned runsc build takes a category — `none|open|create|all` — and `open`
+is connect-only: enough for a `paa` daemon deliberately put back under runsc
+to reach the bind-mounted Docker socket, and the most the untrusted sandbox
+worker containers may ever be granted (they mount no host Unix socket at all,
+and the `all` category would additionally allow them to *create* host-side
+sockets — an overgrant narrowed by issue #84).
+
+Without the flag, the `docker` client inside the `paa` container fails with
 `permission denied while trying to connect to the docker API` — an error that
 reads like a socket-permission problem and not like a gVisor problem, and that
 makes the whole gVisor path look half-working. This is the single most likely

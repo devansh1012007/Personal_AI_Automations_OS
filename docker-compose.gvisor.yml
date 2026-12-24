@@ -24,7 +24,7 @@
 #         { "runtimes": { "runsc": {
 #             "path": "/usr/local/bin/runsc",
 #             "runtimeArgs": [
-#                 "--host-uds=all" ] } } }
+#                 "--host-uds=open" ] } } }
 #     then `systemctl restart docker`.
 #
 #   * NOTE the `runtimeArgs` above. gVisor does not let a container open a
@@ -34,16 +34,22 @@
 #     problem and not like a gVisor problem. This is the single most common
 #     way to get the gVisor path half-working.
 #
-#     `--host-uds=all` is a category, not a path, and there is no spelling
-#     that names one socket to grant — the permission is the runtime's, all
-#     sockets or none. It covers BOTH socket spellings (`/var/run/docker.sock`
-#     and `/run/docker.sock`), because /var/run is a symlink to /run on the
-#     host but not necessarily inside the container. Without the flag, gVisor
-#     does not grant access to host Unix-domain sockets at all. The older
-#     `--hostuds=<path>` spelling is gone from the pinned build: a runtime
-#     given it exits 2, and the daemon reports a failed task with no hint
-#     that the RUNTIME's flags are the problem.
-#     deploy/docker/daemon.json carries the same `--host-uds=all` entry —
+#     `--host-uds=open` is a category, not a path, and there is no spelling
+#     that names one socket to grant — the permission is the runtime's, and
+#     the grammar is `none|open|create|all`. `open` is connect-only: the
+#     worker containers below mount no host Unix socket at all, so `all`
+#     (which additionally allows *creating* host-side sockets) was a pure
+#     overgrant for them — issue #84 narrowed it, because connect-only is
+#     exactly what a `paa` daemon deliberately put back under runsc needs
+#     to reach the bind-mounted Docker socket. `open` covers BOTH socket
+#     spellings (`/var/run/docker.sock` and `/run/docker.sock`), because
+#     /var/run is a symlink to /run on the host but not necessarily inside
+#     the container. Without the flag, gVisor does not grant access to host
+#     Unix-domain sockets at all. The older `--hostuds=<path>` spelling is
+#     gone from the pinned build: a runtime given it exits 2, and the daemon
+#     reports a failed task with no hint that the RUNTIME's flags are the
+#     problem.
+#     deploy/docker/daemon.json carries the same `--host-uds=open` entry —
 #     keep them in step.
 #
 #   * The SANDBOX WORKER containers run under gVisor. The `paa` daemon itself

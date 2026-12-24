@@ -79,7 +79,7 @@ Everything else in this document is plumbing around those two.
 | Sandbox contract | **two contracts: `run` for one-shots, `open` for long-lived duplex children (`SandboxSession`)** | `src/paa/sandbox/base.py:734-760` — `Sandbox.run(spec) -> SandboxResult` alongside `Sandbox.open(spec)` |
 | Docker + gVisor backend | **one-shot `run()` implemented, honest; `open()` refused for now** | `src/paa/sandbox/docker_backend.py` — `run()` adds `--runtime runsc` only when the daemon reports it and reports `IsolationLevel.VM` only then, else `NAMESPACE`; `DockerSandbox.open()` raises `SandboxError` until a daemon-backed duplex session can be tested. |
 | gVisor container hardening | **already good** | `--read-only`, `--tmpfs /tmp`, `--memory`+`--memory-swap`, `--cpus`, `--pids-limit`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--network none` |
-| `runsc` on this host | **installed and registered** | `/usr/local/bin/runsc` → `runsc version release-20261012.0` (official release, checksum-verified); `/etc/docker/daemon.json` registers the runtime with `--host-uds=all` (kept for the *sandboxed worker containers* still under gVisor; the daemon itself no longer needs it now that it is off runsc — see §3.14.1). |
+| `runsc` on this host | **installed and registered** | `/usr/local/bin/runsc` → `runsc version release-20261012.0` (official release, checksum-verified); `/etc/docker/daemon.json` registers the runtime with `--host-uds=open` — connect-only, narrowed from `all` by issue #84 — held for the runsc escape hatch (the untrusted worker containers that do run under runsc mount no host Unix socket at all; see §3.14.1). |
 | Docker daemon | **works, `runsc` and `runc`** | `docker info --format '{{json .Runtimes}}'` lists `runsc`; the runtime reports `VM` only when it is confirmed present, else `NAMESPACE`. |
 | The worker image `paa/base_worker:v4.1` | **built in Phase 0** | `deploy/worker/Dockerfile` — the image `DockerSandbox` launches for a plan step. It never existed before: it was a *string* in `src/paa/sandbox/docker_backend.py:91`, `src/paa/ledger/events.py:213` and the two SQL schemas, with no Dockerfile behind it. |
 | The toolbox image `paa/toolbox:v1` | **built in Phase 0** | `deploy/toolbox/Dockerfile` — the image MCP servers and plugin commands run in. Carries Node 24, because most published MCP servers are npm packages started with `npx`. |
@@ -981,7 +981,7 @@ into it. The daemon's runtime registration must carry the passthrough:
     "runsc": {
       "path": "/usr/local/bin/runsc",
       "runtimeArgs": [
-        "--host-uds=all"
+        "--host-uds=open"
       ]
     }
   }
@@ -991,11 +991,14 @@ into it. The daemon's runtime registration must carry the passthrough:
 Without it, `docker` inside a container that runs under runsc fails with a permission error
 that reads like a socket-permission problem and not like a gVisor problem. The `paa` daemon
 container is on the host runtime now (see the Decision 2 note above), so the flag is dormant
-for it — the registration keeps `--host-uds=all` (in step across
+for it — the registration keeps `--host-uds=open` (in step across
 `deploy/docker/daemon.json`, `docker-compose.gvisor.yml` and the docs) so that putting the
-daemon back under runsc does not half-work. **This was the single most likely first-hour
-failure of the whole design while the daemon was under gVisor**, so it gets a Phase 0
-verification step and a `paa doctor` check.
+daemon back under runsc does not half-work, and connect-only is the whole of what that
+hatch needs: issue #84 narrowed the category from `all`, because the untrusted worker
+containers that actually run under runsc mount no host Unix socket at all, and `all`
+would have let them *create* host-side sockets besides. **This was the single most
+likely first-hour failure of the whole design while the daemon was under gVisor**, so it
+gets a Phase 0 verification step and a `paa doctor` check.
 
 ### 2 — The docker CLI has to be in the image
 
@@ -1084,7 +1087,7 @@ socket flag's spelling and the ledger's memory-enforcement string — and
   ```json
   { "runtimes": { "runsc": {
       "path": "/usr/local/bin/runsc",
-      "runtimeArgs": ["--host-uds=all"] } } }
+      "runtimeArgs": ["--host-uds=open"] } } }
   ```
   `systemctl restart docker`.
 * Verify: `docker info --format '{{json .Runtimes}}'` lists `runsc`; then
@@ -1698,7 +1701,7 @@ the baseline is red — *do not expand the count* is the gate, not "make it zero
 | Risk | Handling |
 |---|---|
 | gVisor is not installed / not registered | Phase 0 makes it a hard prerequisite; `DockerSandbox` already reports `NAMESPACE` honestly when `runsc` is absent, and the plugin loader **refuses to start a container** whose isolation level is below what the plugin's risk profile demands. |
-| The `paa` container cannot reach the Docker socket (gVisor blocks host Unix sockets by default — a risk only if the `paa` service is put back under runsc; on the default runtime the mount opens normally) | §3.14.1 — `--host-uds=all` in the daemon's runtime registration, verified in Phase 0 from *inside* a runsc-hosted container. This is the most likely first-hour failure, so it is verified first. |
+| The `paa` container cannot reach the Docker socket (gVisor blocks host Unix sockets by default — a risk only if the `paa` service is put back under runsc; on the default runtime the mount opens normally) | §3.14.1 — `--host-uds=open` in the daemon's runtime registration, verified in Phase 0 from *inside* a runsc-hosted container. This is the most likely first-hour failure, so it is verified first. |
 | The docker socket is host root | Accepted deliberately (Decision 2). Recorded in §3.14.3 so it reads as a decision, not an oversight. The daemon is the only holder; it runs on the host runtime — not under gVisor (issue #52, §3.14) — and its own exposure is a loopback API. |
 | A plugin escapes the container | gVisor's syscall boundary is the answer. Residual risk: a gVisor escape. Mitigated by minimal images, `--read-only`, no socket *inside* the tool container, all caps dropped, no egress by default. |
 | A plugin silently becomes read-only because its name matches no glob | The declared-mutating union, fail-closed default, and `mutating_tools=(*DEFAULT_MUTATING_TOOLS, *MUTATING_RUNTIME_TOOLS, *runtime.tools.mutating_names())`. |

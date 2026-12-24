@@ -239,7 +239,7 @@ services:
       # network is denied). See
       # docs/adr/0024 for the decision and its alternatives.
       #
-      # Under gVisor the socket also needs `--host-uds=all` in the daemon's
+      # Under gVisor the socket also needs `--host-uds=open` in the daemon's
       # runtime registration — see docker-compose.gvisor.yml: the flag is a
       # category, not a path, and covers both socket spellings because
       # /var/run is a symlink to /run on the host but not necessarily inside

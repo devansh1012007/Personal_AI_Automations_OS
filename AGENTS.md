@@ -251,7 +251,7 @@ have bitten:
   alone is not enough. `docker-compose.yml` passes `group_add: ["${DOCKER_GID:-999}"]`; set
   `DOCKER_GID=$(stat -c %g /var/run/docker.sock)` in `.env`. Without it: *"permission denied
   while trying to connect to the docker API"*.
-- **Under gVisor the socket also needs `runtimeArgs: ["--host-uds=all"]`** in the Docker
+- **Under gVisor the socket also needs `runtimeArgs: ["--host-uds=open"]`** in the Docker
   daemon's runtime registration. gVisor does
   not pass a host Unix socket through merely because it was bind-mounted in. Both socket
   spellings are listed because `/var/run` is a symlink to `/run` on the host but not

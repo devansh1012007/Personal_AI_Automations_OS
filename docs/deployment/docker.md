@@ -181,11 +181,15 @@ It is **opt-in** and **Linux-only**.
    { "runtimes": { "runsc": {
        "path": "/usr/local/bin/runsc",
        "runtimeArgs": [
-         "--host-uds=all" ] } } }
+         "--host-uds=open" ] } } }
    ```
 
-   The permission is a **category**, not a path: `--host-uds=all` lets the
-   sandbox connect to host Unix-domain sockets. Keep this flag in step with
+   The permission is a **category**, not a path: `--host-uds=open` lets the
+   sandbox connect to host Unix-domain sockets — connect only. The maximal
+   `all` also permits *creating* host-side sockets; issue #84 narrowed it,
+   because the untrusted worker containers that actually run under runsc
+   mount no host Unix socket at all, while connect-only is exactly what a
+   daemon put back under runsc needs. Keep this flag in step with
    `deploy/docker/daemon.json` and `docker-compose.gvisor.yml`.
 
    > **The spelling changed, and the old one is worse than useless.** The
@@ -229,10 +233,13 @@ socket was bind-mounted into it. The permission has to be given to the
 reads like a socket-permission problem and not like a gVisor problem, and that
 makes the whole gVisor path look half-working.
 
-The flag is `--host-uds=all`: it permits the sandbox to connect to host
-Unix-domain sockets. The three places that carry it must agree:
-`deploy/docker/daemon.json`, `docker-compose.gvisor.yml`, and this document —
-and `tests/deployment/test_daemon_config.py` is what keeps them in step.
+The flag is `--host-uds=open`: it permits the sandbox to connect to host
+Unix-domain sockets — connect(2) only, not creating them (`all`/`create` also
+allow bind(2) on host paths; issue #84 narrowed that overgrant, because the
+untrusted workers mount no host socket). The five places that carry it
+must agree: `deploy/docker/daemon.json`, `docker-compose.gvisor.yml`,
+`deploy/docker/README.md`, the base `docker-compose.yml` socket comment,
+and this document — `tests/deployment/test_daemon_config.py` keeps them in step.
 
 If you run the `paa` container itself under runsc — which the override does
 **not** do by default; see [Why the daemon container is not under
@@ -1036,13 +1043,13 @@ the restore is the cold-lake signal replay described there.
   given to the *runtime*:
 
   ```json
-  "runtimeArgs": [ "--host-uds=all" ]
+  "runtimeArgs": [ "--host-uds=open" ]
   ```
 
   A ready-to-copy file is `deploy/docker/daemon.json`.
 - **`failed to create shim task … did not terminate successfully: exit status 2`**
   under `--runtime=runsc` — the runtime was given a flag it does not have.
-  The pinned build spells the socket permission `--host-uds=all`; the older
+  The pinned build spells the socket permission `--host-uds=open`; the older
   `--hostuds=<path>` was removed, and a runtime handed it exits 2 with "flag
   provided but not defined". The daemon does not validate a runtime's flags
   when it registers one, so `docker info` will still list `runsc`.

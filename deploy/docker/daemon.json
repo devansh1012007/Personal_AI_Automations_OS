@@ -3,7 +3,7 @@
     "runsc": {
       "path": "/usr/local/bin/runsc",
       "runtimeArgs": [
-        "--host-uds=all"
+        "--host-uds=open"
       ]
     }
   }

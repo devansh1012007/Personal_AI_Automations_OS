@@ -101,6 +101,13 @@ def test_the_runsc_runtime_is_registered_with_the_host_uds_flag() -> None:
     pinned build spells it ``--host-uds`` and takes a category
     (``none|open|create|all``), not a path.
 
+    The category is ``open``: connect-only. The untrusted sandbox worker
+    containers that actually run under runsc mount no host Unix socket at
+    all, so ``all`` — which adds ``create``, i.e. ``bind(2)`` on host
+    paths — was a pure overgrant for them (issue #84, audit ledger row
+    288), while connect-only is exactly what a ``paa`` daemon deliberately
+    put back under runsc needs to reach the bind-mounted Docker socket.
+
     The older spelling, ``--hostuds=<path>``, is **gone** from the pinned
     build: a runtime handed it exits 2 with "flag provided but not
     defined", and the daemon reports "failed to create shim task" with no
@@ -113,23 +120,64 @@ def test_the_runsc_runtime_is_registered_with_the_host_uds_flag() -> None:
     runsc = parsed["runtimes"]["runsc"]
     assert runsc["path"].endswith("runsc")
     args = runsc["runtimeArgs"]
-    assert "--host-uds=all" in args
+    assert "--host-uds=open" in args
+    # Issue #84's tripwire: `all` was the overgrant (connect + create for
+    # containers that hold no host socket at all). A revert to it must
+    # fail here rather than sail through as the pre-fix value did.
+    assert "--host-uds=all" not in args
     # The old spelling would be accepted by the daemon and refused by the
     # runtime, so its absence is worth asserting rather than assuming.
     assert not any("hostuds" in arg for arg in args), args
 
 
-def test_the_host_uds_flag_agrees_with_the_compose_override() -> None:
-    """Three files carry the flag; they have to carry the same one.
+def test_the_host_uds_flag_value_is_a_category_runsc_accepts() -> None:
+    """The value is a category, because runsc's grammar has no per-path form.
 
-    The deployment guide, the compose override and this file all document
-    the same registration. A flag that differs between them is a flag that
-    is wrong in one of them, and the operator cannot tell which.
+    The pinned build's ``--host-uds`` takes ``none|open|create|all``. The
+    per-path spelling that would name one socket was removed and makes the
+    runtime exit 2, and the daemon does not validate a runtime's flags at
+    registration — so an invented value (``--host-uds=/var/run/docker.sock``)
+    surfaces only as a failed shim task, long after the misconfiguration.
+    The shape is therefore asserted here: exactly one ``--host-uds`` token,
+    and a value inside the grammar the pinned runsc accepts.
     """
-    compose = (REPO_ROOT / "docker-compose.gvisor.yml").read_text(encoding="utf-8")
-    guide = (REPO_ROOT / "docs" / "deployment" / "docker.md").read_text(encoding="utf-8")
-    for text in (compose, guide):
-        assert "--host-uds=all" in text
+    parsed = json.loads(DAEMON_JSON.read_text(encoding="utf-8"))
+    args = parsed["runtimes"]["runsc"]["runtimeArgs"]
+    uds_tokens = [arg for arg in args if arg.startswith("--host-uds=")]
+    assert len(uds_tokens) == 1, args
+    assert uds_tokens[0].split("=", 1)[1] in {"none", "open", "create", "all"}
+
+
+#: The files that carry the flag beside ``daemon.json`` itself. The
+#: agreement test reads every one of them: the two the audit-ledger row-288
+#: recipe always named (the compose override and the deployment guide),
+#: plus the two that used to be unenforced carriers (the ready-to-copy
+#: README beside the file, and the base compose file's socket comment) —
+#: a flag that differs between them is a flag that is wrong in one of them,
+#: and the operator cannot tell which.
+_FLAG_CARRIERS = (
+    "docker-compose.gvisor.yml",
+    "docs/deployment/docker.md",
+    "deploy/docker/README.md",
+    "docker-compose.yml",
+)
+
+
+def test_the_host_uds_flag_agrees_with_the_compose_override() -> None:
+    """Five files carry the flag; they have to carry the same one.
+
+    The deployment guide, the compose override, the README beside the
+    file itself, the base compose file's socket comment and this file all
+    document the same registration. A flag that differs between them is a
+    flag that is wrong in one of them, and the operator cannot tell which.
+    """
+    for relative in _FLAG_CARRIERS:
+        text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+        assert "--host-uds=open" in text, relative
+        # The pre-#84 overgrant must not come back anywhere. Every carrier
+        # moved from `all` to `open` as one change; a single file drifting
+        # back on its own is exactly what this loop exists to catch.
+        assert "--host-uds=all" not in text, relative
 
 
 @pytest.mark.parametrize("name", ["daemon.json", "README.md"])

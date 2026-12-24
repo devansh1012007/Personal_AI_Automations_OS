@@ -353,3 +353,42 @@ namespaces, the non-root user with no capabilities of its own — and not by run
 socket-is-host-root cost is unchanged and still accepted, and the `--host-uds=all`
 registration stays exactly as recorded above, because the docker socket mount still needs
 it under gVisor the moment the daemon is put back under runsc.
+
+---
+
+## Amendment — the host-UDS category is narrowed from `all` to `open`
+
+*Amended 2026-12-24 by the issue #84 fix (`fix(sandbox): narrow the runsc host-uds
+grant from all to open (#84)`, riding the issue #84 PR). Everything above stands —
+the socket mount, the `group_add`, the static Docker client, the registration's
+`--host-uds` spelling, the `--user` invariant, the two images, the networks, and the
+cgroup measurement — except one word of the registration: its category is `open`
+now, not `all`.*
+
+### What changed
+
+The `runtimeArgs` of the runsc registration — in `deploy/docker/daemon.json`,
+`docker-compose.gvisor.yml`, `docs/deployment/docker.md`, `deploy/docker/README.md`,
+the base compose file's socket comment, `AGENTS.md` and `docs/MCP_AND_PLUGINS.md` —
+grant `open` instead of `all`, as one coordinated change (the audit-ledger row 288
+recipe, pulled forward by issue #84). The agreement test
+(`test_the_host_uds_flag_agrees_with_the_compose_override` in
+`tests/deployment/test_daemon_config.py`) pins the new value across five carriers and
+asserts `all` is absent from each, and the registration test asserts `open` is present
+and `all` is absent from the file itself — a revert to `all` fails the suite.
+
+### Why
+
+`all` was chosen when this record was written because the `paa` daemon itself ran
+under `runsc` then and needed to open the Docker socket — it was the faithful
+translation of the removed per-path `--hostuds=<path>` grant. The issue #52 amendment
+above then moved the daemon off runsc, and the flag became a pure overgrant: the only
+containers it binds are the **untrusted worker and tool containers**, which mount no
+host Unix socket at all, while the one would-be consumer (the daemon, in the escape
+hatch) needs connect-only. `open` is exactly that: the hatch stays fully working —
+a daemon deliberately put back under runsc can still open the bind-mounted socket —
+and the workers lose the `create` right (`bind(2)` on host paths) that nothing in
+this design ever needed. The grammar (`none|open|create|all`) has no per-socket form,
+so `open` is the least the runtime can express; the residual — a runsc container can
+still *connect* to any host Unix socket it can name and reach — is the grammar's floor,
+and the structural removal of that reach is the executor-sidecar path named above.
