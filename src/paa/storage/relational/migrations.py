@@ -2044,13 +2044,16 @@ async def _pre_repair_corrupt_entity_attributes(conn: TransactionConnection) -> 
 
 
 async def _pre_repair_corrupt_fact_provenance(conn: TransactionConnection) -> None:
-    """Repair corrupt ``provenance`` blobs before v5's add-column steps.
+    """Repair corrupt ``provenance`` blobs before v5's and v8's add-column steps.
 
-    v5 adds ``tier``/``tier_updated_at`` to ``hot_serving_active_facts``,
-    whose ``ck_fact_prov_json`` CHECK (``json_valid(provenance)``)
-    re-validates over existing rows when the first ADD COLUMN lands. The
-    fail-soft residue is ``'{}'`` — the column's declared default and the
-    value the facts reader's ``loads`` default produces.
+    v5 adds ``tier``/``tier_updated_at`` and v8 adds the
+    stored-normalisation columns to ``hot_serving_active_facts``, and the
+    table's ``ck_fact_prov_json`` CHECK (``json_valid(provenance)``)
+    re-validates over existing rows when the first ADD COLUMN of either
+    migration lands — v8's step list reuses this repair as its first step
+    for exactly that reason. The fail-soft residue is ``'{}'`` — the
+    column's declared default and the value the facts reader's ``loads``
+    default produces.
     """
     await _rewrite_blobs_failing_json_valid(
         conn,

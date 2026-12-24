@@ -109,6 +109,26 @@ class TestListAndInspect:
         assert "builtin.chat" in result.stdout
         assert "context_provider" in result.stdout
         assert "recall_k" in result.stdout
+        # A free-text goal states no contract, so the goal line renders
+        # only for a declaration that carries one (issue #139's other
+        # half: the surfaces gain nothing for the pipelines they cover).
+        assert "goal:" not in result.stdout
+
+    def test_inspect_shows_the_managers_goal_contract(self) -> None:
+        """The manager's goal grammar is on the inspect surface (#139).
+
+        The expected shape — with a concrete example — is the one thing
+        a black-box operator could not learn from any door before this
+        field: it lived only in docstrings and refusal strings. Now the
+        declaration states it once and inspect renders it.
+        """
+        result = runner.invoke(app, ["pipeline", "inspect", "builtin.manager"])
+        assert result.exit_code == 0
+        assert "builtin.manager" in result.stdout
+        assert "delegations" in result.stdout
+        assert "example" in result.stdout
+        assert "builtin.chat" in result.stdout
+        assert "answer two questions" in result.stdout
 
     def test_inspect_unknown_refuses(self) -> None:
         result = runner.invoke(app, ["pipeline", "inspect", "nope"])
@@ -821,6 +841,16 @@ class TestManagerRun:
         )
         assert result.exit_code == 1
         assert "JSON" in result.stdout
+        # The refusal is actionable (#139): it embeds the declared goal
+        # contract — the shape and a concrete example — instead of the
+        # bare parser position, and it keeps that position detail rather
+        # than swallowing it. Whitespace is normalised because rich
+        # soft-wraps long refusal lines at word boundaries.
+        assert "delegations" in result.stdout
+        assert "example" in result.stdout
+        assert "answer two questions" in result.stdout
+        assert "parse failed" in result.stdout
+        assert "line 1 column 1" in " ".join(result.stdout.split())
 
         import json as _json
 
@@ -833,6 +863,20 @@ class TestManagerRun:
         # a named outcome, never a crash.
         assert "failed" in result.stdout
         assert "delegations" in result.stdout
+
+    def test_manager_refuses_a_non_object_goal_with_the_same_contract(self) -> None:
+        """JSON that is not an object embeds the same declared shape.
+
+        The two CLI refusals share one contract source (the manager's
+        declaration), so both name the shape the goal must take.
+        """
+        result = runner.invoke(
+            app, ["pipeline", "run", "builtin.manager", "--goal", "[1]"]
+        )
+        assert result.exit_code == 1
+        assert "must be a JSON object" in result.stdout
+        assert "delegations" in result.stdout
+        assert "example" in result.stdout
 
     def test_manager_honours_limit_overlays_and_refuses_the_rest(
         self, tmp_path: Path

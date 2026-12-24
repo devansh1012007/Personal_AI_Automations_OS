@@ -50,7 +50,7 @@ The one-line status area names outcomes with glyphs (✓/✗), never colour alon
 
 ### The doors
 
-Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:479`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:598`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:290`).
+Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:409`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:514`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:290`).
 
 ## Inputs and outputs
 

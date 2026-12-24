@@ -1813,20 +1813,28 @@ class MemoryCreator:
                     if assessment.is_conflict:
                         raise _CommitConflict(assessment)
 
-                fact_ids.append(
-                    await self._facts.add_fact(
-                        entity_id,
-                        candidate.predicate,
-                        candidate.object_value,
-                        candidate.domain,
-                        candidate.confidence,
-                        candidate.importance,
-                        envelope.id if envelope.persisted else None,
-                        dict(candidate.provenance),
-                        now=now,
-                        conn=conn,
-                    )
+                fact_id = await self._facts.add_fact(
+                    entity_id,
+                    candidate.predicate,
+                    candidate.object_value,
+                    candidate.domain,
+                    candidate.confidence,
+                    candidate.importance,
+                    envelope.id if envelope.persisted else None,
+                    dict(candidate.provenance),
+                    now=now,
+                    conn=conn,
                 )
+                # The same triple twice in ONE signal (a duplicated line in
+                # the payload, or an extractor that repeats itself)
+                # collapses into one row — the second candidate returns the
+                # first's id — so ``facts_written`` names each written fact
+                # once. No consumer assumed uniqueness, but the embedding
+                # hand-off and the journal read the list as "the facts this
+                # signal left behind", and a fact named twice is not two
+                # facts.
+                if fact_id not in fact_ids:
+                    fact_ids.append(fact_id)
 
             if envelope.persisted:
                 await conn.execute(
