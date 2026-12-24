@@ -12,11 +12,8 @@ a cosine threshold. All of it is replayable and auditable months later.
 
 from __future__ import annotations
 
-import math
-import os
 import re
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -228,166 +225,6 @@ class PolicyVerdict(dict[str, Any]):
         )
 
 
-# -- server-derived step facts (#103) ----------------------------------------
-#
-# The planner's ``mutates``, ``risk_profile`` and ``required_permissions`` are
-# claims a model made. The gate derives the same facts from the step's own
-# executable and takes the stricter value: a planner may add risk, a permission
-# or a mutation, and can never remove one the command requires. A command the
-# gate cannot classify is treated as mutating and high-risk (fail closed).
-
-#: Executables that only read state when run with their own arguments.
-_READ_ONLY_EXECUTABLES = frozenset(
-    {
-        "ls",
-        "cat",
-        "head",
-        "tail",
-        "wc",
-        "pwd",
-        "echo",
-        "grep",
-        "rg",
-        "stat",
-        "file",
-        "which",
-        "date",
-        "uname",
-        "whoami",
-        "id",
-    }
-)
-#: Git subcommands that only read repository state.
-_READ_ONLY_GIT = frozenset({"status", "log", "diff", "show", "rev-parse", "ls-files"})
-#: Executables that reach the network; each needs ``NET_EGRESS``.
-_NETWORK_EXECUTABLES = frozenset(
-    {
-        "curl",
-        "wget",
-        "ssh",
-        "scp",
-        "sftp",
-        "rsync",
-        "nc",
-        "ncat",
-        "telnet",
-        "ftp",
-        "pip",
-        "pip3",
-        "npm",
-        "pnpm",
-        "yarn",
-        "uv",
-        "cargo",
-        "go",
-        "apt",
-        "apt-get",
-        "brew",
-    }
-)
-_NETWORK_GIT = frozenset({"push", "fetch", "pull", "clone", "remote", "ls-remote"})
-#: Executables that remove data; each needs ``FILE_DELETE``.
-_DELETE_EXECUTABLES = frozenset({"rm", "rmdir", "unlink", "shred", "truncate"})
-
-#: Risk floors. The irreversible floor matches the score :meth:`_risk_score`
-#: already gives those patterns (0.8), so AUTO still asks a human for them.
-_FLOOR_IRREVERSIBLE = 0.8
-_FLOOR_HIGH = 0.5
-
-
-@dataclass(frozen=True)
-class _DerivedFacts:
-    """What the gate can establish about one step from its own command."""
-
-    has_command: bool
-    read_only: bool
-    network: bool
-    delete: bool
-    irreversible: bool
-
-    @property
-    def mutates(self) -> bool:
-        return not self.read_only
-
-
-def _derive_facts(step: dict[str, Any]) -> _DerivedFacts:
-    command = step.get("command")
-    if not isinstance(command, list) or not command:
-        # No argv: the worker runs its no-op default (``python3 -c pass``), so a
-        # step without a command has no effect the gate must classify.
-        return _DerivedFacts(False, True, False, False, False)
-    if not all(isinstance(arg, str) for arg in command):
-        # An argv the gate cannot read is not proof of anything: treat it as
-        # mutating, the same fail-closed rule as an unknown executable.
-        return _DerivedFacts(True, False, False, False, False)
-    exe = os.path.basename(command[0]).lower()
-    args = command[1:]
-    sub = args[0] if exe == "git" and args else ""
-    text = " ".join(command)
-    irreversible = any(
-        _matches(pattern, _render_statement(text)) for pattern, _ in _IRREVERSIBLE_PATTERNS
-    )
-    network = (
-        exe in _NETWORK_EXECUTABLES
-        or (exe == "git" and sub in _NETWORK_GIT)
-        or _NET_PATTERNS.search(text) is not None
-    )
-    read_only = exe in _READ_ONLY_EXECUTABLES or (
-        exe == "git"
-        and sub in _READ_ONLY_GIT
-        # ``git diff --output=<file>`` writes; it is not read-only.
-        and not any(arg.startswith("--output") for arg in args)
-    )
-    delete = exe in _DELETE_EXECUTABLES
-    return _DerivedFacts(True, read_only, network, delete, irreversible)
-
-
-def _risk_floor(facts: _DerivedFacts) -> float:
-    if facts.irreversible:
-        return _FLOOR_IRREVERSIBLE
-    if facts.network or facts.delete:
-        return _FLOOR_HIGH
-    # A plain mutation is a mutation, not a high-risk action: SUPERVISED gates
-    # it through ``mutates``, and AUTO keeps approving ordinary commands.
-    return 0.0
-
-
-def _finite_risk(value: Any) -> float:
-    """A planner's risk claim as a number; anything unreadable counts as maximal."""
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return 1.0
-    return number if math.isfinite(number) else 1.0
-
-
-def _effective_step(step: Any) -> dict[str, Any]:
-    """The step the gate judges: the planner's claims, raised to the derived facts.
-
-    Only the stricter value survives for each field: ``mutates`` is the claim
-    OR the derived mutation; ``risk_profile`` is the larger of the two;
-    ``required_permissions`` is the union. Every check and the ledger evidence
-    read this one classification, so none of them sees the model's lower claim.
-    """
-    if not isinstance(step, dict):
-        # A step the gate cannot read is treated as mutating and high-risk.
-        return {"mutates": True, "risk_profile": _FLOOR_HIGH, "required_permissions": []}
-    facts = _derive_facts(step)
-    declared = {str(name) for name in (step.get("required_permissions") or [])}
-    if facts.has_command:
-        declared.add(Permission.SANDBOX_RUN.value)
-    if facts.network:
-        declared.add(Permission.NET_EGRESS.value)
-    if facts.delete:
-        declared.add(Permission.FILE_DELETE.value)
-    return {
-        **step,
-        "mutates": bool(step.get("mutates", True)) or facts.mutates,
-        "risk_profile": max(_finite_risk(step.get("risk_profile", 0.0)), _risk_floor(facts)),
-        "required_permissions": sorted(declared),
-    }
-
-
 class PolicyRiskAgent(Agent):
     """Evaluates a plan before any sandbox boots."""
 
@@ -439,9 +276,7 @@ class PolicyRiskAgent(Agent):
         later exactly as it was decided.
         """
         started = time.perf_counter()
-        raw_steps = message.payload.get("steps", [])
-        # Judge the derived classification, never the planner's raw claims (#103).
-        steps: list[dict[str, Any]] = [_effective_step(step) for step in raw_steps]
+        steps: list[dict[str, Any]] = message.payload.get("steps", [])
         goal: str = message.payload.get("goal", "")
         blob = self._render(goal, steps)
 
@@ -451,14 +286,11 @@ class PolicyRiskAgent(Agent):
         # that both declares an ungranted permission and trips the air-gap
         # check, not the permissions bookkeeping (D3, Phase 2; the strict
         # xfail that pinned this reorder lives no more).
-        # Permissions come after the pattern checks: a plan the old gate refused
-        # for an irreversible or read-only reason keeps that reason, because the
-        # permission refusal is now also derived from the same command (#103).
         checks = (
             self._check_lockdown(blob, steps, ctx),
+            self._check_permissions(steps, ctx),
             self._check_irreversible(blob, ctx),
             self._check_read_only(blob, ctx),
-            self._check_permissions(steps, ctx),
             self._check_paths(blob),
             rule_block,
             await self._check_anti_goals(blob),
@@ -567,7 +399,8 @@ class PolicyRiskAgent(Agent):
         # no `-delete` and stay allowed; `-exec rm ...` already trips the rm
         # row above.
         (r"\bfind\b.*\s-delete\b", "file removal via find"),
-        (r"\b(rmdir|mv|cp|touch|mkdir|chmod|chown|ln|truncate|dd|shred)\b", "filesystem mutation"),
+        (r"\b(rmdir|mv|cp|touch|mkdir|chmod|chown|ln|truncate|dd|shred)\b",
+         "filesystem mutation"),
         (r"\bsed\s+(?:\S+\s+)*-i\b", "in-place edit"),
         (r"\btee\b", "file write via tee"),
         # bash's "&>file" spelling (== ">file 2>&1") is a real file-writing
@@ -580,22 +413,15 @@ class PolicyRiskAgent(Agent):
         # in prose passes (lookbehind excludes a preceding '-'), every real
         # redirect ("x>file", "> f", ">>log", "2>err") matches.
         (r"(?<![-&])>(?!&\d)", "output redirection"),
-        (
-            r"\bgit\s+(add|apply|am|cherry-pick|clean|commit|merge|mv|pull|push|"
-            r"rebase|reset|restore|revert|rm|stash|switch|checkout)\b",
-            "git mutation",
-        ),
+        (r"\bgit\s+(add|apply|am|cherry-pick|clean|commit|merge|mv|pull|push|"
+         r"rebase|reset|restore|revert|rm|stash|switch|checkout)\b", "git mutation"),
         # branch/tag LIST forms are read-only; everything else mutates.
-        (
-            r"\bgit\s+(branch|tag)\s+"
-            r"(?!--list|-l\b|-a\b|-r\b|-v\b|-n\b|--all\b|--remotes\b|--contains\b|--points-at\b)",
-            "git branch/tag mutation",
-        ),
+        (r"\bgit\s+(branch|tag)\s+"
+         r"(?!--list|-l\b|-a\b|-r\b|-v\b|-n\b|--all\b|--remotes\b|--contains\b|--points-at\b)",
+         "git branch/tag mutation"),
         (r"\b(npm|yarn|pnpm|pip|pip3|uv|cargo)\s+install\b", "package installation"),
-        (
-            r"\bapt(?:-get)?\s+(?:\S+\s+)*(install|remove|purge|upgrade)\b",
-            "system package mutation",
-        ),
+        (r"\bapt(?:-get)?\s+(?:\S+\s+)*(install|remove|purge|upgrade)\b",
+         "system package mutation"),
     )
 
     def _check_read_only(self, blob: str, ctx: AgentContext) -> PolicyVerdict | None:
