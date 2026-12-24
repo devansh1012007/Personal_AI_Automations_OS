@@ -25,13 +25,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import sys
 
 import typer
 from pydantic import ValidationError
 
-from paa.config import MCPSettings, get_settings
+from paa.config import MCPSettings, get_settings, resolved_env_or_dotenv
 
 __all__ = ["app"]
 
@@ -63,16 +62,19 @@ class _StdoutSink:
 async def _resolve_token(token_env: str | None) -> str | None:
     """The configured token value, or ``None`` to run unauthenticated.
 
-    The environment wins; the process ``.env`` is the fallback (the same
-    two-step every provider key resolves with — see
-    :func:`paa.config.dotenv_value`). Only the *name* of the variable is ever
-    configured or logged; the value goes nowhere but the comparison.
+    The environment wins; the process ``.env`` is the fallback — the shared
+    two hops every credential resolves with
+    (:func:`paa.config.resolved_env_or_dotenv`), so a token placed in the
+    repository ``.env`` works from a foreign CWD exactly like a provider key.
+    Only the *name* of the variable is ever configured or logged; the value
+    goes nowhere but the comparison.
     """
-    from paa.config import dotenv_value
-
     name = token_env if token_env else get_settings().mcp.token_env
-    value = os.environ.get(name) or dotenv_value(name)
-    return value or None
+    # The helper can never answer ``""`` (an empty exported value falls
+    # through to the ``.env`` hop, whose cache drops empty values), so this
+    # is the old ``value or None`` normalisation made vacuous — kept absent
+    # on purpose rather than re-implemented per site.
+    return resolved_env_or_dotenv(name)
 
 
 async def _stdin_reader() -> tuple[asyncio.StreamReader, asyncio.ReadTransport]:

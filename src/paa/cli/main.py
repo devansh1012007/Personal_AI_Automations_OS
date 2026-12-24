@@ -889,12 +889,11 @@ def doctor() -> None:
             # registry *lookup*, deliberately not a network call; a key is
             # reported by its environment-variable NAME only, never a value.
             import importlib.util
-            import os
 
             from paa.config import (
                 chat_model_source_label,
-                dotenv_value,
                 resolve_chat_model,
+                resolved_env_or_dotenv,
             )
             from paa.models.registry import UnknownProviderError, resolve_spec
 
@@ -921,7 +920,7 @@ def doctor() -> None:
                         (
                             name
                             for name in spec.api_key_env
-                            if os.environ.get(name) or dotenv_value(name)
+                            if resolved_env_or_dotenv(name)
                         ),
                         None,
                     )
@@ -944,7 +943,7 @@ def doctor() -> None:
                             f"(local row; no key env; {source_note})",
                         )
             mcp_token_env = settings.mcp.token_env
-            if os.environ.get(mcp_token_env) or dotenv_value(mcp_token_env):
+            if resolved_env_or_dotenv(mcp_token_env):
                 table.add_row(
                     "mcp token env",
                     f"{mcp_token_env} set (initialize must present it)",
