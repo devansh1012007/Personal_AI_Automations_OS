@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from pydantic import ValidationError
 
 from paa.config import ModelSettings, PolicySettings, Settings
 from paa.core.types import ComplexityModality, PermissionMode
@@ -247,3 +248,49 @@ async def test_the_factory_s_router_does_not_probe_it_under_lockdown(
 
     assert "frontier:anthropic" not in report
     assert report["local:echo"] is True
+
+
+def test_call_timeout_env_spelling_reaches_the_model_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``PAA_MODELS__CALL_TIMEOUT_SECONDS`` is the knob's durable env spelling.
+
+    The issue's daemon half depends on this: there is no flag on the daemon
+    path, so the deployment-level surface is the only one that reaches it.
+    Unset, the field reads ``None`` — the binding opt-in decision (no
+    default timeout exists), pinned here at the settings layer so a
+    regression that flips the default fails before any provider is built.
+    """
+    monkeypatch.delenv("PAA_MODELS__CALL_TIMEOUT_SECONDS", raising=False)
+
+    unset = Settings(_env_file=None, home=tmp_path)
+    assert unset.models.call_timeout_seconds is None
+
+    monkeypatch.setenv("PAA_MODELS__CALL_TIMEOUT_SECONDS", "9")
+    set_via_env = Settings(_env_file=None, home=tmp_path)
+
+    assert set_via_env.models.call_timeout_seconds == 9.0
+
+
+def test_call_timeout_env_spelling_rejects_non_finite_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daemon's spelling of the knob refuses ``inf``, not arms it.
+
+    ``gt=0`` already refuses ``nan`` (no comparison with it is True) and all
+    non-positive values; ``inf`` — and spellings that overflow to it, like
+    ``1e400`` — compares positive and passes it. An infinite deadline never
+    expires, so the knob would announce itself as armed and cut nothing:
+    the refusal has to live on the field, because this env spelling is the
+    daemon path's *only* boundary — there is no CLI flag there to catch the
+    typo first.
+    """
+    for raw in ("inf", "1e400"):
+        monkeypatch.setenv("PAA_MODELS__CALL_TIMEOUT_SECONDS", raw)
+        with pytest.raises(ValidationError, match="finite"):
+            Settings(_env_file=None, home=tmp_path)
+
+    # ``nan`` is refused too — by the field's own ``gt=0``, a layer earlier.
+    monkeypatch.setenv("PAA_MODELS__CALL_TIMEOUT_SECONDS", "nan")
+    with pytest.raises(ValidationError, match="greater than 0"):
+        Settings(_env_file=None, home=tmp_path)

@@ -50,7 +50,7 @@ from paa.core.errors import PaaError
 from paa.memory.facts import FactRepository
 from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
-from paa.tui.chat.errors import ECHO_NOTICE, ErrorKind, classify, microcopy
+from paa.tui.chat.errors import ECHO_NOTICE, NO_SESSION_NOTE, ErrorKind, classify, microcopy
 from paa.tui.chat.journal import Journal, journal_for_home
 from paa.tui.chat.render import TerminalSanitizer, fmt_tokens, sanitize
 from paa.tui.chat.wiring import ChatWiring
@@ -283,6 +283,15 @@ class PlainChat:
         """
         session_id = self._session_id
         if session_id is None:
+            # Why a visible refusal and not silence (issue #120): setup failed
+            # at boot and nothing retried since, so every line typed here was
+            # dropped forever with zero feedback — the REPL looked alive but
+            # was dead. One dim note naming the recovery door + one journal
+            # row; /new really is the retry (a healthy substrate recovers).
+            self._note(NO_SESSION_NOTE)
+            self._journal.log(
+                "chat.turn_refused", surface="plain", reason="no-session"
+            )
             return
         if self._turn_fut is not None and not self._turn_fut.done():
             self._note(

@@ -710,6 +710,23 @@ RESERVED_CHILD_ENV: frozenset[str] = frozenset(
 )
 
 
+def child_search_path() -> str:
+    """The ``PATH`` every sandboxed child gets, built without reading the host's.
+
+    On Windows it is derived from ``SystemRoot``; elsewhere it is fixed.
+    """
+    if IS_WINDOWS:
+        system_root = os.environ.get("SYSTEMROOT") or r"C:\Windows"
+        return os.pathsep.join(
+            [
+                f"{system_root}\\system32",
+                system_root,
+                f"{system_root}\\System32\\Wbem",
+            ]
+        )
+    return "/usr/local/bin:/usr/bin:/bin"
+
+
 def build_child_env(
     spec: SandboxSpec,
     *,
@@ -757,17 +774,11 @@ def build_child_env(
         # A minimal PATH derived from SystemRoot rather than the host PATH.
         # The host PATH leaks the shape of the developer's toolchain and can
         # place attacker-writable directories ahead of system ones.
-        env["PATH"] = os.pathsep.join(
-            [
-                f"{system_root}\\system32",
-                system_root,
-                f"{system_root}\\System32\\Wbem",
-            ]
-        )
+        env["PATH"] = child_search_path()
         env["TEMP"] = ws
         env["TMP"] = ws
     else:
-        env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+        env["PATH"] = child_search_path()
         env["HOME"] = ws
         env["TMPDIR"] = ws
         env["LANG"] = "C.UTF-8"
