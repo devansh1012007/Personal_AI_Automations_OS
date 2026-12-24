@@ -81,6 +81,18 @@ def _require_shell() -> None:
         pytest.skip(f"shell {st.shell_executable()} not on PATH")
 
 
+#: The shell tool refuses to run on Windows — protected-path enforcement
+#: is POSIX-only machinery (the read-only window's chmod + the drift
+#: backstop), and the refuse-silent-degrade rule means a jail that cannot
+#: be enforced runs nothing. The tests below assert what a *successful*
+#: run reports; on Windows there is no successful run to observe.
+_requires_enforcement = pytest.mark.skipif(
+    IS_WINDOWS,
+    reason="the shell tool refuses on Windows: protected-path "
+    "enforcement is POSIX-only (refuse-silent-degrade)",
+)
+
+
 class TestShellArgv:
     def test_windows_argv_is_pwsh_no_profile(self, monkeypatch: Any) -> None:
         monkeypatch.setattr(st, "IS_WINDOWS", True)
@@ -135,6 +147,7 @@ class TestArgumentValidation:
         assert "unknown argument" in str(payload["error"])
         assert dry.invocations == []
 
+    @_requires_enforcement
     async def test_timeout_defaults_to_120(self, tmp_path: Path) -> None:
         dry = DryRunSandbox(stdout="hi")
         tool = st.BashTool(_ws(tmp_path), sandbox=dry)
@@ -154,6 +167,7 @@ class TestArgumentValidation:
             assert "exceed" in str(payload["error"])
         assert dry.invocations == []
 
+    @_requires_enforcement
     async def test_timeout_at_cap_runs(self, tmp_path: Path) -> None:
         dry = DryRunSandbox(stdout="hi")
         tool = st.BashTool(_ws(tmp_path), sandbox=dry)
@@ -175,6 +189,7 @@ class TestArgumentValidation:
             assert payload["ok"] is False, bad
         assert dry.invocations == []
 
+    @_requires_enforcement
     async def test_timeout_numeric_string_accepted(self, tmp_path: Path) -> None:
         dry = DryRunSandbox(stdout="hi")
         tool = st.BashTool(_ws(tmp_path), sandbox=dry)
@@ -266,6 +281,7 @@ class TestCombinedCapInBytes:
 
 class TestExecutionRealSandbox:
     @pytest.mark.slow
+    @_requires_enforcement
     async def test_echo_reports_exit_and_isolation(self, tmp_path: Path) -> None:
         _require_shell()
         tool = st.BashTool(_ws(tmp_path), sandbox=SubprocessSandbox())
@@ -279,6 +295,7 @@ class TestExecutionRealSandbox:
         assert "hello-shell" in str(payload["stdout"])
 
     @pytest.mark.slow
+    @_requires_enforcement
     async def test_nonzero_exit_is_surfaced_not_a_tool_fault(
         self, tmp_path: Path
     ) -> None:
@@ -290,6 +307,7 @@ class TestExecutionRealSandbox:
         assert payload["timed_out"] is False
 
     @pytest.mark.slow
+    @_requires_enforcement
     async def test_cwd_is_the_workspace(self, tmp_path: Path) -> None:
         _require_shell()
         (tmp_path / "cwd.py").write_text(
@@ -302,6 +320,7 @@ class TestExecutionRealSandbox:
         assert Path(str(payload["stdout"]).strip()).resolve() == tmp_path.resolve()
 
     @pytest.mark.slow
+    @_requires_enforcement
     async def test_timeout_kills_and_reports(self, tmp_path: Path) -> None:
         _require_shell()
         tool = st.BashTool(_ws(tmp_path), sandbox=SubprocessSandbox())
@@ -317,6 +336,7 @@ class TestExecutionRealSandbox:
         assert elapsed < 30.0, f"timeout took {elapsed:.1f}s"
 
     @pytest.mark.slow
+    @_requires_enforcement
     async def test_timeout_kills_process_tree(self, tmp_path: Path) -> None:
         _require_shell()
         heartbeat = tmp_path / "heartbeat.bin"
@@ -363,6 +383,7 @@ class TestExecutionRealSandbox:
         )
 
     @pytest.mark.slow
+    @_requires_enforcement
     async def test_combined_cap_truncates_and_marks(self, tmp_path: Path) -> None:
         _require_shell()
         (tmp_path / "big.py").write_text(
@@ -384,6 +405,7 @@ class TestExecutionRealSandbox:
         assert "short-out" in str(small["stdout"])
 
     @pytest.mark.slow
+    @_requires_enforcement
     async def test_canary_absent_but_allowlisted_present(
         self, tmp_path: Path, monkeypatch: Any
     ) -> None:
@@ -466,6 +488,7 @@ class TestJailProtect:
             reset_settings_cache()
 
     @pytest.mark.slow
+    @_requires_enforcement
     async def test_missing_workspace_refused(self, tmp_path: Path) -> None:
         missing = tmp_path / "does-not-exist"
         ws = Workspace(root=missing)
@@ -504,6 +527,7 @@ class TestProtectedPathsFlag:
     this class pins only that the flag surfaces on every payload shape.
     """
 
+    @_requires_enforcement
     async def test_success_payload_states_the_flag(self, tmp_path: Path) -> None:
         tool = st.BashTool(_ws(tmp_path), sandbox=DryRunSandbox(stdout="hi"))
         payload = _payload(await tool.run({"command": "echo hi"}))

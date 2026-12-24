@@ -200,7 +200,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Trigger: `paa pipeline --help`.
 - Expected/Actual: the help names 4 of 7 verbs; a newcomer can miss the entire package platform (new/install/publish/test).
 - Recommended fix: "List, inspect, run, trace, author, install, publish and conformance-test pipelines."
-- Missing test: help-text assertion like tests/cli/test_init.py:545-560 [re-anchored 2026-12-13 — the wizard help-text assertions moved with the step-6 insert] does for init.
+- Missing test: help-text assertion like tests/cli/test_init.py:550-565 [re-anchored 2026-12-13 — the wizard help-text assertions moved with the step-6 insert] does for init.
 
 ### [F-17-11] README quick-start command `paa memory facts` fails without its required argument
 - Severity: Low

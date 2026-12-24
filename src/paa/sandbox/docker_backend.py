@@ -37,7 +37,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any
 
 import structlog
@@ -98,7 +98,11 @@ DEFAULT_IMAGE = "paa/base_worker:v4.1"
 #: Where the workspace is mounted **inside the container**. It is not the path
 #: the runtime knows the workspace by — that is a path on the host — so
 #: anything the container is told about its own filesystem has to use this.
-_CONTAINER_WORKSPACE = Path("/workspace")
+#: A :class:`PurePosixPath` because the container's filesystem is Linux even
+#: when the CLI that assembles the argv runs on Windows, where a concrete
+#: ``Path`` would render with backslashes (``HOME=\workspace``) and name a
+#: directory that does not exist there.
+_CONTAINER_WORKSPACE = PurePosixPath("/workspace")
 
 #: The ``PATH`` a Linux container gets when the inherited one is
 #: Windows-shaped. It matches the Linux branch of
@@ -400,7 +404,15 @@ class DockerSandbox(Sandbox):
         translation and did not get one, and the symptom is a mount that
         looks fine and contains nothing.
         """
-        raw = posixpath.normpath(str(path))
+        # ``as_posix`` for the concrete-``Path`` input: on a Windows host the
+        # runtime's workspace is a ``WindowsPath`` whose ``str`` renders with
+        # backslashes, which matches no map entry and is handed to the daemon
+        # verbatim — the mount it cannot resolve this method exists to
+        # prevent. The forward-slash rendering is the same string on POSIX,
+        # so the green path is unchanged.
+        raw = posixpath.normpath(
+            path.as_posix() if isinstance(path, PurePath) else str(path)
+        )
         try:
             pairs = self._settings.host_path_pairs
         except ValueError as exc:

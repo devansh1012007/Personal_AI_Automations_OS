@@ -781,6 +781,13 @@ class TestCollectKeepsTheCapturedPrefix:
         assert "root-exit-ok" in result.stdout
         assert result.truncated_output is True
 
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="POSIX-only: the grandchild keeps the stderr write end open past the\n"
+        "drain bound via fd inheritance and its own session; Windows handles are not\n"
+        "inherited by default, so the pipe closes with the root and the drain-bound\n"
+        "path this test exists for cannot be exceeded",
+    )
     async def test_the_one_shot_keeps_its_stderr_when_the_drain_times_out(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

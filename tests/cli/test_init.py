@@ -106,6 +106,11 @@ def _fresh_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """
     real_home = tmp_path / "realhome"
     monkeypatch.setenv("HOME", str(real_home))
+    # ``Path.home()`` reads ``USERPROFILE`` on Windows, not ``HOME`` — the
+    # isolation has to cover both spellings or the default-home resolution
+    # leaks to the runner's real home there and every wizard write lands
+    # in the wrong ``.env`` value.
+    monkeypatch.setenv("USERPROFILE", str(real_home))
     for key in _WIZARD_KEYS:
         monkeypatch.delenv(key, raising=False)
     return real_home
