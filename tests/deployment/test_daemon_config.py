@@ -115,6 +115,64 @@ def test_the_daemon_runtime_can_only_connect() -> None:
     assert _runtime_args("runsc-uds") == ["--host-uds=open"]
 
 
+#: A spelled ``--host-uds`` category: the ``=`` form or the space form.
+_UDS_CATEGORY = re.compile(r"--host-uds(?:=|\s)(none|open|create|all)")
+
+
+#: The files beside ``daemon.json`` that carry the host-UDS story. Ported
+#: from the superseded sibling PR #233's ``_FLAG_CARRIERS`` (a five-file
+#: agreement for its shared-runtime ``open`` flip) and re-targeted at this
+#: branch's two-runtime split: what must agree across these files now is
+#: that the connect-only category belongs to the opt-in ``runsc-uds``
+#: escape hatch and to nothing else — the workers' ``runsc`` carries no
+#: host-UDS argument at all.
+_RUNSC_UDS_CARRIERS = (
+    "docker-compose.gvisor.yml",
+    "docs/deployment/docker.md",
+    "deploy/docker/README.md",
+    "docker-compose.yml",
+)
+
+
+def test_the_runsc_uds_flag_agrees_with_every_carrier() -> None:
+    """Five carriers describe the host-UDS runtimes; they have to agree.
+
+    Ported from superseded PR #233 (which asserted the shared-runtime
+    five-file agreement for the ``open`` flip) and adapted to this branch's
+    two-runtime reality: ``daemon.json`` registers the flag on exactly one
+    runtime — the opt-in ``runsc-uds``, connect-only — while every other
+    carrier names that escape hatch and spells the same connect-only
+    category wherever it spells a live one at all. The deploy README carries
+    its agreement as the two-runtime table (``runsc`` unset for workers,
+    ``open`` for ``runsc-uds``), so it is asserted structurally rather than
+    by flag spelling — its upgrade note legitimately names the retired
+    ``all`` it tells operators to remove.
+    """
+    parsed = json.loads(DAEMON_JSON.read_text(encoding="utf-8"))
+    # The file itself: exactly one runtime carries the flag, and it is the
+    # escape hatch carrying connect-only.
+    carrying = {
+        name
+        for name, runtime in parsed["runtimes"].items()
+        if any(arg.startswith("--host-uds") for arg in runtime.get("runtimeArgs", []))
+    }
+    assert carrying == {"runsc-uds"}, carrying
+    assert parsed["runtimes"]["runsc-uds"]["runtimeArgs"] == ["--host-uds=open"]
+    # The prose/compose carriers: the escape hatch is named, and every
+    # category spelled next to the flag is the connect-only one.
+    for relative in _RUNSC_UDS_CARRIERS:
+        text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+        assert "runsc-uds" in text, relative
+        categories = set(_UDS_CATEGORY.findall(text))
+        if relative == "deploy/docker/README.md":
+            # The agreement there is the table row tying `open` to
+            # `runsc-uds` — and the workers' row stays unset.
+            assert "`runsc-uds` | `open`" in text, relative
+            assert "`runsc` | unset" in text, relative
+        else:
+            assert categories == {"open"}, (relative, categories)
+
+
 #: An argument that lets a sandbox create host sockets, as written in a config
 #: or snippet (quoted), in either token or ``=`` form.
 _TOO_WIDE = re.compile(
