@@ -94,11 +94,11 @@ def _downgrade_to_v7(path: Path) -> None:
     try:
         conn.execute(f"ALTER TABLE {_TABLE} DROP COLUMN {_OBJECT_NORM}")
         conn.execute(f"ALTER TABLE {_TABLE} DROP COLUMN {_PREDICATE_NORM}")
-        conn.execute("DELETE FROM schema_migrations WHERE version > 8")
+        conn.execute("DELETE FROM schema_migrations WHERE version > 7")
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) "
             "VALUES (?, ?, ?)",
-            (8, _STAMP, description_for(8)),
+            (7, _STAMP, description_for(7)),
         )
         conn.commit()
     finally:
