@@ -76,7 +76,7 @@ Everything else in this document is plumbing around those two.
 | MCP server → `SkillContract` mapping | **works** | `src/paa/skills/adapters/mcp.py:683-736` |
 | MCP server process launch | **via `SandboxSession` — fixed in C5.3 (Wave 5)** | `src/paa/skills/adapters/mcp.py:221-286` — `sandbox.open(spec)` with the `SandboxSpec` env allowlist, workspace-jail cwd, memory ceiling and whole-tree kill on close; the ad-hoc `create_subprocess_exec` this row used to describe is gone, and a dispatch with no sandbox is refused. Only `SubprocessSandbox` implements `open()` today (`PROCESS`, not gVisor); Docker/WSL/dry-run refuse. |
 | The claim that this is contained | **was false; the false claim was deleted in C5.3** | the containment story is now stated honestly with the backend's own `IsolationLevel` label — `src/paa/skills/adapters/mcp.py:8-38` — and refusals at the boundary are `TOOL_CALL_DENIED` ledger rows (`manifest ∩ mandate ∩ policy`) |
-| Sandbox contract | **two contracts: `run` for one-shots, `open` for long-lived duplex children (`SandboxSession`)** | `src/paa/sandbox/base.py:717-743` — `Sandbox.run(spec) -> SandboxResult` alongside `Sandbox.open(spec)` |
+| Sandbox contract | **two contracts: `run` for one-shots, `open` for long-lived duplex children (`SandboxSession`)** | `src/paa/sandbox/base.py:734-760` — `Sandbox.run(spec) -> SandboxResult` alongside `Sandbox.open(spec)` |
 | Docker + gVisor backend | **one-shot `run()` implemented, honest; `open()` refused for now** | `src/paa/sandbox/docker_backend.py` — `run()` adds `--runtime runsc` only when the daemon reports it and reports `IsolationLevel.VM` only then, else `NAMESPACE`; `DockerSandbox.open()` raises `SandboxError` until a daemon-backed duplex session can be tested. |
 | gVisor container hardening | **already good** | `--read-only`, `--tmpfs /tmp`, `--memory`+`--memory-swap`, `--cpus`, `--pids-limit`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--network none` |
 | `runsc` on this host | **installed and registered** | `/usr/local/bin/runsc` → `runsc version release-20261012.0` (official release, checksum-verified); `/etc/docker/daemon.json` registers the runtime with `--host-uds=all` (kept for the *sandboxed worker containers* still under gVisor; the daemon itself no longer needs it now that it is off runsc — see §3.14.1). |
@@ -223,7 +223,7 @@ between the runtime and the tool.
 
 ### L5 — Environment & secrets
 
-`build_child_env` (`src/paa/sandbox/base.py:661-715`) builds the child env **from empty**. The host
+`build_child_env` (`src/paa/sandbox/base.py:661-732`) builds the child env **from empty**. The host
 env is never inherited. The plugin manifest declares env vars **by name**
 (`token_env = "ACME_API_KEY"`); the host resolves the *value* at spawn time from
 `os.environ` / `config.dotenv_value` and passes only the named ones.
